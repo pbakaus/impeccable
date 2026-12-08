@@ -1,15 +1,15 @@
 # New visual work
 
-Use this flow for a new surface or replacement visual identity. PRODUCT.md owns product truth, DESIGN.md owns durable visual decisions, and a surface brief holds one route's strategy. Complete [init.md](init.md) first if PRODUCT.md is missing (never for a missing DESIGN.md). See [region-map.md](region-map.md) for region maps.
+Use this flow for a new surface or replacement visual identity. PRODUCT.md owns product truth, DESIGN.md owns durable visual decisions, and a surface brief holds route strategy. Complete [init.md](init.md) first if PRODUCT.md is missing (never for missing DESIGN.md). See [region-map.md](region-map.md) for region maps.
 
 ## 1. Decide what is already true
 
 Read DESIGN.md, representative code, tokens, components, and assets.
 
-- **Redesign:** preserve product truth, content, function, constraints, and explicit brand commitments; replace the old visual world rather than polishing it. The old look is evidence of what the subject is, not authority over what it becomes.
+- **Redesign:** preserve product truth, content, function, constraints, and explicit brand commitments; replace the old visual world rather than polishing it. The old look is evidence of the subject, not authority over what it becomes.
 - **Established world:** inherit it. Missing DESIGN.md never erases coherent code identity; document it instead of inventing one. <!-- rule:skill-new-work-gate -->
 - **Incomplete brand:** preserve confirmed assets and recognizable traits, then expand the system with the user for this surface.
-- **Seeded world:** DESIGN.md's frontmatter names a catalog `world:` (from `impeccable world <id>`) with no code carrying it yet (starter CSS does not count). Treat it as established even when boot reports no visual authority, and never roll or replace it unless the user explicitly asks for a redesign (step 4 of [new-work-world.md](new-work-world.md)). Its prose and colors stay directional until the first build resolves them and `document` records the system. Surface rolls deal structures only for this world. Pass DESIGN.md's `Reference image:` as the comp reference, or on code-led builds download it into `.impeccable/reference/` (never `.impeccable/mocks/`) and open that path before coding.
+- **Seeded world:** DESIGN.md's frontmatter names a catalog `world:` (from `impeccable world <id>`) with no code carrying it yet (starter CSS does not count). Treat it as established even when boot reports no visual authority, and never roll or replace it unless the user explicitly asks for a redesign (step 4 of [new-work-world.md](new-work-world.md)). Its prose and colors stay directional until the first build resolves them and `document` records the system. Surface rolls deal structures only for this world, where the world's `Reference image:` line in DESIGN.md is the comps' anchor; on code-led builds download it into `.impeccable/reference/` (never `.impeccable/mocks/`) and open that path before coding.
 - **No visual authority:** create a new world with the user.
 
 A section, component, feature, or state inside an established surface inherits that surface. Never turn a local addition into a new identity exercise.
@@ -37,11 +37,11 @@ Keep the visual system fixed. Derive five to seven materially different structur
 
 `{{scripts_path}}/impeccable concept-seed --scope surface --mode <mode>`
 
-The script deals three structures so the user gets a real choice outside the ranking rut. Present them on the decision page as equal-salience cards, with the dealt lead first plus steer and re-roll controls, each card's `label` and `thesis` in the plain words a direction round uses and a `title` like "Pick a layout for your Subscribe page". Each card declares `kind`: `assigned` for the dealt lead, `dealt` for the other dealt structures, or `challenger` with `catalogId` (SOURCE ID) for a winning challenger; include no canon or pick card at surface scope.
+The script deals three structures. Present them on the decision page as equal-salience cards (dealt lead first, with steer and re-roll controls), each carrying plain-word `label`, `thesis`, `title` (like "Pick a layout for your Subscribe page"), and `kind` (`assigned` on dealt lead, `dealt` on the others, or `challenger` with `catalogId` for a winning challenger; no canon or pick card at surface scope).
 
-- **Comp-led (with image generation):** Follow concept-seed's PRESENTATION block. Declare a `comp` under `.impeccable/mocks/decision/` on each card and generate them after serving in reading order under [visualize.md](visualize.md) and MODE RULES. Anchor each comp on an existing page screenshot (or a seeded world's `Reference image:`) via reference image (`impeccable generate-image --ref` or the harness tool), because pixel references stay faithful while prose paraphrases drift.
-- **Code-led (or without image generation):** Give each card a first-viewport `html` sketch per the PRESENTATION block, or fall back to `wireframe` (`impeccable serve-question --schema`). Where pages already built in this world exist, the round is code-led whatever the PRESENTATION block printed, with `buildPath.value` `code`: sketches, never generated comps, unless the person asks for pictures.
-- **Locking a card sets the build path:** A locked comp builds comp-led and discharges [visualize.md](visualize.md)'s three-option round; a locked sketch builds code-led matching that composition. Skip the roll for local extensions or narrow, precisely specified requests.
+- **Comp-led (with image generation):** Follow concept-seed's PRESENTATION block. Declare a `comp` under `.impeccable/mocks/decision/` per card and generate them after serving in reading order under [visualize.md](visualize.md) and MODE RULES. Anchor each comp on an existing page screenshot (or a seeded world's `Reference image:`) as a reference image (the harness image tool's input image, or `impeccable generate-image --ref`) with a short prompt in visualize.md's shape; pixel references stay faithful while prose paraphrases drift.
+- **Code-led (or without image generation):** Give each card a first-viewport `html` sketch per PRESENTATION, or fall back to `wireframe` (`impeccable serve-question --schema`). Where pages already built in this world exist, the round is code-led whatever the PRESENTATION block printed, with `buildPath.value` `code`: sketches, never generated comps, unless the person asks for pictures.
+- **Locking a card sets the build path:** A locked comp builds comp-led and discharges [visualize.md](visualize.md)'s three-option round; a locked sketch builds code-led matching that composition. Skip the roll for local extensions or narrow, specified requests.
 
 ### Create or replace the visual world
 
@@ -51,11 +51,11 @@ Read [new-work-world.md](new-work-world.md), follow it, and return for step 4 on
 
 Never ask comp-led versus code-led inside a round; follow concept-seed's PRESENTATION block, and let a user who wants the other path say so in chat.
 
-- **Defaults:** Operate and Read surfaces are always code-led. Persuade and Experience surfaces use `buildPath` from `.impeccable/config.local.json` over `.impeccable/config.json`, defaulting to comp-led with image generation; without image generation, state code-led in one line with no toggle.
-- **Payload:** With image generation, pass `buildPath: { "value": <default>, "toggle": true }`; the page draws no switch, and ANSWER returns `buildPath` and `buildPathFlipped`. A flip binds this session only, except when `buildPathFlipped` is true on Persuade or Experience with no recorded `buildPath`: ask once after the round whether to make it the standing default, writing yes (flipped value) or "no, just this once" (original default) to `.impeccable/config.json`. Never ask on Operate, Read, or an untouched default; update without asking when the user requests a new default in words.
-- **Comp-led:** The chosen comp is law, generated before building if missing, and audited by the finish review; fix rounds are expected.
-- **Code-led:** The chosen HTML sketch sets the composition, QUALITY BAR boards calibrate finish, and ambition lives in FIRST VIEWPORT plus a named signature interaction and motion grammar. Still declare each card's `comp` path as a flip reserve: if `--wait` ever returns `BUILD PATH FLIPPED`, generate open cards' comps (lead first) and wait again.
-- **Fallback:** Structured-tool fallbacks carry no toggle and follow PRESENTATION's path. Use `followup: true` via `--update` for later rounds over the same table. <!-- rule:skill-build-path-round -->
+- **Defaults:** Operate and Read are always code-led. Persuade and Experience read `buildPath` from `.impeccable/config.local.json` over `.impeccable/config.json`, defaulting to comp-led with image generation; without image generation, state code-led in one line with no toggle.
+- **Payload:** With image generation, pass `buildPath: { "value": <default>, "toggle": true }`; ANSWER returns `buildPath` and `buildPathFlipped`. Flips bind this session only, except when `buildPathFlipped` is true on Persuade or Experience with no recorded `buildPath`: ask once afterward whether to keep it as default, writing yes (flipped value) or "no, just this once" (original default) to `.impeccable/config.json`. Never ask on Operate, Read, or an untouched default; update directly when the user requests a new default in words.
+- **Comp-led:** Chosen comp is law, generated before building if missing, audited by finish review; fix rounds are expected.
+- **Code-led:** Chosen HTML sketch sets composition, QUALITY BAR calibrates finish, and ambition lives in FIRST VIEWPORT plus a named signature interaction and motion grammar. Still declare each card's `comp` path as a flip reserve: if `--wait` returns `BUILD PATH FLIPPED`, generate open cards' comps (lead first) and wait again.
+- **Fallback:** Structured-tool fallbacks carry no toggle and follow PRESENTATION. Use `followup: true` via `--update` for later rounds over the same table. <!-- rule:skill-build-path-round -->
 
 ## 4. Commit the world
 
@@ -71,18 +71,18 @@ Your measured rendition prior: warm, bookish, family, and child-facing subjects 
 
 ## 5. Record the decision
 
-Before writing code, record the chosen direction as a development-only contract under `## Direction contract` in the relevant surface brief (creating or updating it even when no other strategy needs persistence). Write six short blocks totaling roughly 150 words without counting words:
+Before writing code, record the chosen direction as a development-only contract under `## Direction contract` in the relevant surface brief (creating or updating it even when no other strategy needs persistence). Write six short blocks (~150 words; do not count words):
 
 - **THESIS:** The one idea this surface owns and the category default it refuses.
-- **OWN-WORLD:** The palette and component language, recognizable with all content removed.
+- **OWN-WORLD:** The palette and component language, recognizable with content removed.
 - **STORY:** What the visitor understands, believes, and does.
-- **FIRST VIEWPORT:** The exact composition, scale, and primary action placement.
+- **FIRST VIEWPORT:** Exact composition, scale, and primary action placement.
 - **FORM:** The chosen form, its ordered-list position, and the SEED REFERENCE concept-seed printed (`seed:` and 16 hex), never the raw seed key (use `seed: none (unavailable)` if unavailable, or write `seed: none (pinned)` in place of both the list position and the reference, followed by the quoted words that pin it, when a direction pinned whole skipped the roll).
 - **FINISH:** Verbatim: `"unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance"`.
 
 If any block reads like a mood, the direction is not decided yet. <!-- rule:skill-decide-then-build -->
 
-Never copy the direction contract into implementation source or any browser-delivered artifact: no HTML or framework comments, hidden DOM, `<template>` elements, `data-*` attributes, rendered JSX or TSX, serialized props or state, React Server Component payloads, client bundles, metadata or JSON-LD, accessibility-only text, or sibling served files.
+Never copy the direction contract into implementation source or any browser-delivered artifact: no HTML or framework comments, hidden DOM, `<template>`, `data-*` attributes, rendered JSX or TSX, serialized props or state, React Server Component payloads, client bundles, metadata or JSON-LD, accessibility-only text, or sibling served files.
 
 On a new or replacement world, the shipped documenter writes DESIGN.md from the built world at finish (section 7); ordinary extensions do not rewrite DESIGN.md. <!-- rule:skill-design-md-from-the-build -->
 
@@ -93,9 +93,9 @@ Read before updating, write, then read the brief once more to verify all six con
 
 Keep the brief small (scope, mode, audience, job, proof, constraints, direction, open decisions) without duplicating PRODUCT.md or DESIGN.md tokens.
 
-On a comp-led build with any image generation available (native tool or API fallback), never skip [visualize.md](visualize.md) (three compositional options: chosen decision comp plus two variations, unless a surface roll already locked a comp). This step is proven to produce the most compositional and ambitious work. On a code-led build, skip by contract and carry ambition in FIRST VIEWPORT and the named signature interaction. <!-- rule:skill-visualize-before-build -->
+On comp-led builds with any image generation available (native or API fallback), never skip [visualize.md](visualize.md) (three options: chosen decision comp plus two variations, unless a surface roll locked a comp). On code-led builds, skip by contract and carry ambition in FIRST VIEWPORT and the named signature interaction. <!-- rule:skill-visualize-before-build -->
 
-For `shape`, return the selected direction to [shape.md](shape.md) and stop before persistence or implementation.
+For `shape`, return the direction to [shape.md](shape.md) and stop before persistence or implementation.
 
 ## 6. Build with full commitment
 
@@ -124,34 +124,34 @@ Preserve semantics, accessibility, performance, responsiveness, project conventi
 
 Inspect target sizes in one capture pass per breakpoint into `.impeccable/review/`:
 
-- **Web:** Run `{{scripts_path}}/impeccable first-viewport <page> --thesis <FIRST VIEWPORT selector> --action <primary action selector> --capture .impeccable/review` (writes `desktop.png` and `mobile.png`, checks fold, gaps, sample labels, and dead actions; build no custom harness). Pass `--figures-supplied` only when the user supplied the figures. Add `user-<width>.png` if the harness reports the user's viewport width.
+- **Web:** Run `{{scripts_path}}/impeccable first-viewport <page> --thesis <FIRST VIEWPORT selector> --action <primary action selector> --capture .impeccable/review` (writes `desktop.png` and `mobile.png`, checks fold, gaps, sample labels, and dead actions; no custom harness). Pass `--figures-supplied` only when the user supplied the figures. Add `user-<width>.png` if the harness reports the user's viewport width.
 - **Native:** Capture shipped device classes per OS (`phone.png`, `tablet.png`, suffixed per OS on adaptive) per the platform reference.
 - **Interactive surfaces:** Run one pass driving every reachable state (open, closed, hover, focus, error, empty, overlong content) for overlap and clipping.
 
-Validate captures before sending: settle entrance motion first, capture full-page shots from the top, match comp pixel dimensions for comp comparisons, and open every image once to confirm no blank, wrong, or half-loaded regions (invalid captures force `disposition: recapture`). <!-- rule:skill-capture-validity -->
+Validate captures before sending: settle entrance motion, shoot full-page from the top, match comp pixel dimensions for comp comparisons, and open every image once to confirm no blank, wrong, or half-loaded regions (invalid captures force `disposition: recapture`). <!-- rule:skill-capture-validity -->
 
-Walk the direction contract over the captures to verify every STORY action works, code-drawn subjects read at shipped size, and Persuade surfaces explain what, why, and the primary action within seconds. On comp-led builds, run `{{scripts_path}}/impeccable comp-diff --comp <approved comp> --build .impeccable/review/desktop.png --spec .impeccable/build/spec.json --out-dir .impeccable/review/diff/final` and fix missing or contradicted regions. Fix material gaps in one batch and confirm once; open build-phase gates stay open until passed.
-
-After confirmation, stop in-thread defect hunts. On hookless web builds, run `{{scripts_path}}/impeccable detect --json` once on changed targets, fix mechanical issues, and pass remaining findings to the reviewer; native platforms skip the detector and note so in the packet.
+Walk the direction contract over captures to verify every STORY action works, code-drawn subjects read at shipped size, and Persuade surfaces explain what, why, and the primary action within seconds. On comp-led builds, run `{{scripts_path}}/impeccable comp-diff --comp <approved comp> --build .impeccable/review/desktop.png --spec .impeccable/build/spec.json --out-dir .impeccable/review/diff/final` and fix missing or contradicted regions. Fix material gaps in one batch and confirm once; open build-phase gates stay open until passed.
 
 ### Finish review handoff
 
-Spawn `impeccable-finish-reviewer` (`impeccable_finish_reviewer` in Codex; `/impeccable-finish-reviewer` in Cursor; on Copilot, say "Use the impeccable-finish-reviewer agent") fresh with no forked history (`fork_turns: 0` in Codex). Never read agent definitions first; wait with one long timeout and respawn once on empty or thrashed returns. Pass the request, confirmed answers, artifact path, `.impeccable/review/` screenshots, direction contract, hook or detector findings, QUALITY BAR and approved comp paths (or chosen decision comp on code-led builds), comp-led `.impeccable/build/state.json`, spec, `.impeccable/review/diff/hero/` and `final/`, `craft-floor.md`, the build path and image-generation status, and on native `[ios.md](ios.md)`, `[android.md](android.md)`, or both on adaptive plus "no detector ran". Only harnesses without subagents run [degraded/finish-reviewer.md](degraded/finish-reviewer.md) inline after leaving build context, disclosed in one line. <!-- rule:skill-finish-separate-reviewer -->
+After that confirmation, polishing in this thread is over: stop in-thread defect hunts. On hookless web builds, run `{{scripts_path}}/impeccable detect --json` once on changed targets, fix mechanical issues, and pass remaining findings to the reviewer; native platforms skip the detector and note so in the packet.
+
+Spawn `impeccable-finish-reviewer` (`impeccable_finish_reviewer` in Codex; `/impeccable-finish-reviewer` in Cursor; Copilot: "Use the impeccable-finish-reviewer agent") fresh with no forked history (`fork_turns: 0` in Codex). Never read agent definitions first; wait with one long timeout and respawn once on empty or thrashed returns. Pass request, confirmed answers, artifact path, `.impeccable/review/` screenshots, direction contract, hook/detector findings, QUALITY BAR and approved comp paths (or chosen decision comp on code-led builds), comp-led `.impeccable/build/state.json`, spec, `.impeccable/review/diff/hero/` and `final/`, `craft-floor.md`, build path and image-gen status, and on native `[ios.md](ios.md)`, `[android.md](android.md)`, or both on adaptive plus "no detector ran". Only harnesses without subagents run [degraded/finish-reviewer.md](degraded/finish-reviewer.md) inline after leaving build context, disclosed in one line. <!-- rule:skill-finish-separate-reviewer -->
 
 Act on the disposition word (always one of four):
 
 - **recapture:** Evidence failed; recapture cleanly and run a fresh full review, never a verdict pass.
 - **rebuild:** Fidelity failed wholesale; re-derive named regions and assets immediately and send recaptures for a fresh full review. Inform the user; consult only on a second rebuild or when discarding approved content.
 - **ship:** Report the verdict at scope and proceed to documentation.
-- **fix:** Apply material fixes in one batch strictly from reviewer findings (never run a second detector), rebuild once, and recapture the same files (on comp-led builds, rerun `{{scripts_path}}/impeccable build-phase advance` while a phase stays open). Return recaptures to the same reviewer for a Verdict Pass (or [degraded/finish-reviewer.md](degraded/finish-reviewer.md)). Unattended runs get one correction round and that verdict is final. Attended runs may run a second batch if fixes stay partial; if still open after the second verdict, let the user choose between shipping and another round. Stop whenever a round resolves nothing. <!-- rule:skill-verdict-bounds-the-finish -->
+- **fix:** Apply material fixes in one batch strictly from reviewer findings (never run a second detector), rebuild once, and recapture the same files (on comp-led builds, rerun `{{scripts_path}}/impeccable build-phase advance` while a phase stays open). Send recaptures to the same reviewer for a Verdict Pass (or [degraded/finish-reviewer.md](degraded/finish-reviewer.md)). Unattended runs get one correction round (final verdict); attended runs may take a second batch if fixes stay partial, then let the user choose between shipping and another round. Stop when a round resolves nothing. <!-- rule:skill-verdict-bounds-the-finish -->
 
-Rasters created or replaced in a rebuild or fix round keep [visualize.md](visualize.md)'s provenance rules, and abandoned rasters are deleted in the same batch. Before sending recaptures back, run `{{scripts_path}}/impeccable embed-prompt --scan <asset-dir...>` across shipping raster directories and embed the missing prompt or origin on flagged files without deleting them. <!-- rule:skill-late-raster-provenance -->
+Rasters created or replaced in a rebuild or fix round keep [visualize.md](visualize.md)'s provenance rules; delete abandoned rasters in the same batch. Before sending recaptures back, run `{{scripts_path}}/impeccable embed-prompt --scan <asset-dir...>` across shipping raster directories and embed missing prompts or origins without deleting flagged files. <!-- rule:skill-late-raster-provenance -->
 
-Report the final verdict under the reviewer's disposition word and scope without softening open findings or calling a Verdict Pass whole-surface approval. When the user challenges `ship` with their own evidence, put it in a fresh packet and spawn a fresh reviewer for a full review rather than patching inline. <!-- rule:skill-user-evidence-reopens-review -->
+Report the final verdict under the reviewer's disposition word and scope without softening open findings or calling a Verdict Pass whole-surface approval. When the user challenges `ship` with evidence, put it in a fresh packet and spawn a fresh reviewer for a full review rather than patching inline. <!-- rule:skill-user-evidence-reopens-review -->
 
 ### Documentation and close
 
-After the last correction, if DESIGN.md exists at the write boundary on a new or replacement world or approved system change, show it first. {{ask_instruction}} Offer refresh, overwrite, or merge (seeded worlds' first builds auto-refresh, keeping `world:` and sidecar `seededFrom`). Then spawn the shipped documenter, `impeccable-documenter` (`impeccable_documenter` in Codex), in parallel with the post-correction verdict or review (respawning after any later batch once the prior run returns), passing the project root, artifact path, direction contract, PRODUCT.md, [document.md](document.md), write boundary, and that choice. Without subagents, load [degraded/documenter.md](degraded/documenter.md) and [document.md](document.md). New, replacement, seeded worlds, and approved system changes must write token-bearing DESIGN.md and `.impeccable/design.json`; extensions check against the incumbent system, preserve files, report evidence, and leave pre-existing drift alone. Finish only when both complete. <!-- rule:skill-documenter-records-the-world -->
+After the last correction, if DESIGN.md exists at the write boundary on a new or replacement world or approved system change, show it first. {{ask_instruction}} Offer refresh, overwrite, or merge (seeded worlds' first builds auto-refresh, keeping `world:` and sidecar `seededFrom`). Then spawn the shipped documenter, `impeccable-documenter` (`impeccable_documenter` in Codex), in parallel with the post-correction verdict or review (respawning after any later batch once the prior run returns), passing project root, artifact path, direction contract, PRODUCT.md, [document.md](document.md), write boundary, and that choice. Without subagents, load [degraded/documenter.md](degraded/documenter.md) and [document.md](document.md). New, replacement, seeded worlds, and approved system changes must write token-bearing DESIGN.md and `.impeccable/design.json`; extensions check against the incumbent system, preserve files, report evidence, and leave pre-existing drift alone. Finish only when both complete. <!-- rule:skill-documenter-records-the-world -->
 
 On comp-led builds, run `{{scripts_path}}/impeccable build-phase finish --disposition <ship|fix|rebuild|recapture>` before closing; any edit after the last captured gate requires rerunning `finish --disposition ship`. Never record `fix` over an open gate; follow its route or report it open.
 
