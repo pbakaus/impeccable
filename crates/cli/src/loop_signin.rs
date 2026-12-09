@@ -132,7 +132,9 @@ fn handoff_at(account: &impeccable_account::config::Account, sock: &Path) -> Out
     let Some(authorize) = reply.get("authorize").and_then(Value::as_str) else {
         return Outcome::Fallback;
     };
-    let Some(query) = extract_authorize_query(authorize, account.is_loopback()) else {
+    let Some((query, expected_redirect)) =
+        extract_authorize_query_and_redirect(authorize, account.is_loopback())
+    else {
         send_refused(&mut stream, "invalid_authorize");
         return Outcome::Fallback;
     };
@@ -165,7 +167,7 @@ fn handoff_at(account: &impeccable_account::config::Account, sock: &Path) -> Out
         send_refused(&mut stream, "invalid_redirect");
         return Outcome::Fallback;
     };
-    if !impeccable_account::http::is_loopback_http_redirect(redirect) {
+    if !redirect_matches_expected(redirect, &expected_redirect) {
         send_refused(&mut stream, "invalid_redirect");
         return Outcome::Fallback;
     }
@@ -323,7 +325,10 @@ fn read_bounded_line(
 }
 
 #[cfg(target_os = "macos")]
-fn extract_authorize_query(raw: &str, allow_http_loopback: bool) -> Option<String> {
+fn extract_authorize_query_and_redirect(
+    raw: &str,
+    allow_http_loopback: bool,
+) -> Option<(String, url::Url)> {
     let parsed = url::Url::parse(raw).ok()?;
     let is_loopback_host = match parsed.host() {
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
@@ -337,7 +342,32 @@ fn extract_authorize_query(raw: &str, allow_http_loopback: bool) -> Option<Strin
         return None;
     }
     let query = parsed.query()?;
-    (!query.is_empty()).then(|| query.to_string())
+    if query.is_empty() {
+        return None;
+    }
+    // Require a single loopback `redirect_uri` in Loop's authorize URL so the
+    // server's `{ redirect }` can be pinned to that exact origin and path.
+    let mut redirects = parsed
+        .query_pairs()
+        .filter(|(k, _)| k == "redirect_uri")
+        .map(|(_, v)| v.into_owned());
+    let redirect_uri = redirects.next()?;
+    if redirects.next().is_some() || !impeccable_account::http::is_loopback_http_redirect(&redirect_uri) {
+        return None;
+    }
+    let expected = url::Url::parse(&redirect_uri).ok()?;
+    Some((query.to_string(), expected))
+}
+
+#[cfg(target_os = "macos")]
+fn redirect_matches_expected(redirect: &str, expected: &url::Url) -> bool {
+    if !impeccable_account::http::is_loopback_http_redirect(redirect) {
+        return false;
+    }
+    let Ok(actual) = url::Url::parse(redirect) else {
+        return false;
+    };
+    actual.origin() == expected.origin() && actual.path() == expected.path()
 }
 
 #[cfg(target_os = "macos")]
@@ -459,15 +489,20 @@ mod tests {
 
     #[test]
     fn authorize_query_validation_rejects_http_for_non_loopback() {
-        assert_eq!(
-            extract_authorize_query("https://impeccable.style/app/oauth/authorize?client_id=impeccable-mac&state=abc", false).as_deref(),
-            Some("client_id=impeccable-mac&state=abc")
-        );
-        assert!(extract_authorize_query("http://impeccable.style/app/oauth/authorize?x=1", false).is_none());
-        assert!(extract_authorize_query("http://localhost:8788/app/oauth/authorize?x=1", false).is_none());
-        assert!(extract_authorize_query("javascript://localhost/x?a=1", true).is_none());
-        assert!(extract_authorize_query("http://127.0.0.1:8788/app/oauth/authorize?x=1", true).is_some());
-        assert!(extract_authorize_query("https://impeccable.style/app/oauth/authorize", false).is_none());
+        let ok_url = "https://impeccable.style/app/oauth/authorize?client_id=impeccable-mac&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Fcallback&state=abc";
+        let (q, expected) = extract_authorize_query_and_redirect(ok_url, false).unwrap();
+        assert_eq!(q, "client_id=impeccable-mac&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Fcallback&state=abc");
+        assert!(redirect_matches_expected("http://127.0.0.1:54321/callback?code=c&state=abc", &expected));
+        assert!(!redirect_matches_expected("http://127.0.0.1:9999/callback?code=c", &expected));
+        assert!(!redirect_matches_expected("http://127.0.0.1:54321/other?code=c", &expected));
+        assert!(!redirect_matches_expected("http://localhost:54321/callback?code=c", &expected));
+
+        assert!(extract_authorize_query_and_redirect("http://impeccable.style/app/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Fcallback", false).is_none());
+        assert!(extract_authorize_query_and_redirect("http://localhost:8788/app/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Fcallback", false).is_none());
+        assert!(extract_authorize_query_and_redirect("javascript://localhost/x?redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Fcallback", true).is_none());
+        assert!(extract_authorize_query_and_redirect("http://127.0.0.1:8788/app/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Fcallback", true).is_some());
+        assert!(extract_authorize_query_and_redirect("https://impeccable.style/app/oauth/authorize?client_id=impeccable-mac", false).is_none());
+        assert!(extract_authorize_query_and_redirect("https://impeccable.style/app/oauth/authorize?redirect_uri=https%3A%2F%2Fevil.example%2Fcb", false).is_none());
     }
 
     #[test]
@@ -524,7 +559,10 @@ mod tests {
 
         let (root, account) = make_signed_in_account("ok", &api_url);
         let (_sock, sock_listener) = bind_signin_sock(&root, "dev");
-        let auth_url = format!("http://127.0.0.1:{api_port}/app/oauth/authorize?client_id=impeccable-mac&state=st1&code_challenge=ch1");
+        let expected_query = format!(
+            "client_id=impeccable-mac&redirect_uri=http%3A%2F%2F127.0.0.1%3A{cb_port}%2Fcallback&state=st1&code_challenge=ch1"
+        );
+        let auth_url = format!("http://127.0.0.1:{api_port}/app/oauth/authorize?{expected_query}");
         let sock_thread = thread::spawn(move || {
             let (mut s, _) = sock_listener.accept().unwrap();
             let mut r = BufReader::new(s.try_clone().unwrap());
@@ -554,7 +592,7 @@ mod tests {
         let (head, body) = posted.lock().unwrap().clone();
         assert!(head.to_ascii_lowercase().contains("authorization: bearer at_test_bearer_token"), "{head}");
         let body_json: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(body_json["query"], "client_id=impeccable-mac&state=st1&code_challenge=ch1");
+        assert_eq!(body_json["query"], expected_query);
         assert!(cb_seen_path.lock().unwrap().starts_with("GET /callback?code=SECRET_ONE_USE_CODE&state=st1 "), "{:?}", cb_seen_path.lock().unwrap());
 
         let _ = std::fs::remove_dir_all(&root);
@@ -579,7 +617,7 @@ mod tests {
 
         let (root, account) = make_signed_in_account("refused", &api_url);
         let (_sock, sock_listener) = bind_signin_sock(&root, "dev");
-        let auth_url = format!("http://127.0.0.1:{api_port}/app/oauth/authorize?client_id=impeccable-mac&state=s2");
+        let auth_url = format!("http://127.0.0.1:{api_port}/app/oauth/authorize?client_id=impeccable-mac&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Fcallback&state=s2");
         let received_refusal = Arc::new(Mutex::new(String::new()));
         let recv_clone = received_refusal.clone();
         let sock_thread = thread::spawn(move || {
@@ -659,7 +697,7 @@ mod tests {
         });
         let (root2, account2) = make_signed_in_account("200fail", &api_url);
         let (_sock2, listener2) = bind_signin_sock(&root2, "dev");
-        let auth_url = format!("http://127.0.0.1:{api_port}/oauth/authorize?client_id=impeccable-mac&state=s3");
+        let auth_url = format!("http://127.0.0.1:{api_port}/oauth/authorize?client_id=impeccable-mac&redirect_uri=http%3A%2F%2F127.0.0.1%3A{cb_port}%2Fcb&state=s3");
         let sock_t = thread::spawn(move || {
             let (mut s, _) = listener2.accept().unwrap();
             let mut r = BufReader::new(s.try_clone().unwrap());
@@ -698,7 +736,7 @@ mod tests {
         });
         let (root, account) = make_signed_in_account("nonloop", &api_url);
         let (_sock, listener) = bind_signin_sock(&root, "dev");
-        let auth_url = format!("http://127.0.0.1:{api_port}/oauth/authorize?client_id=impeccable-mac&state=s4");
+        let auth_url = format!("http://127.0.0.1:{api_port}/oauth/authorize?client_id=impeccable-mac&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Fcallback&state=s4");
         let got_refusal = Arc::new(Mutex::new(String::new()));
         let got_clone = got_refusal.clone();
         let sock_t = thread::spawn(move || {
@@ -722,6 +760,62 @@ mod tests {
         let refusal: serde_json::Value = serde_json::from_str(&got_refusal.lock().unwrap()).unwrap();
         assert_eq!(refusal["type"], "sign-in-refused");
         assert_eq!(refusal["reason"], "invalid_redirect");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn handoff_refuses_loopback_redirect_with_mismatched_port_or_path() {
+        let wrong_port_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let wrong_port = wrong_port_listener.local_addr().unwrap().port();
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_port = api_listener.local_addr().unwrap().port();
+        let api_url = format!("http://127.0.0.1:{api_port}");
+        let api_t = thread::spawn(move || {
+            let (mut s, _) = api_listener.accept().unwrap();
+            let _ = read_http_request(&mut s);
+            let payload = serde_json::json!({
+                "redirect": format!("http://127.0.0.1:{wrong_port}/callback?code=SECRET")
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            s.write_all(resp.as_bytes()).unwrap();
+        });
+        let (root, account) = make_signed_in_account("wrongport", &api_url);
+        let (_sock, listener) = bind_signin_sock(&root, "dev");
+        let expected_port = wrong_port.wrapping_add(1).max(1024);
+        let auth_url = format!(
+            "http://127.0.0.1:{api_port}/oauth/authorize?client_id=impeccable-mac&redirect_uri=http%3A%2F%2F127.0.0.1%3A{expected_port}%2Fcallback&state=s5"
+        );
+        let got_refusal = Arc::new(Mutex::new(String::new()));
+        let got_clone = got_refusal.clone();
+        let sock_t = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = r.read_line(&mut line);
+            let reply = format!("{}\n", serde_json::json!({ "authorize": auth_url }));
+            s.write_all(reply.as_bytes()).unwrap();
+            s.flush().unwrap();
+            let mut second = String::new();
+            let _ = r.read_line(&mut second);
+            *got_clone.lock().unwrap() = second;
+        });
+
+        let outcome = handoff_for_account(&account, &root);
+        sock_t.join().unwrap();
+        api_t.join().unwrap();
+
+        assert_eq!(outcome, Outcome::Fallback);
+        let refusal: serde_json::Value = serde_json::from_str(&got_refusal.lock().unwrap()).unwrap();
+        assert_eq!(refusal["type"], "sign-in-refused");
+        assert_eq!(refusal["reason"], "invalid_redirect");
+        // Verify the mismatched loopback listener was never dialed.
+        wrong_port_listener.set_nonblocking(true).unwrap();
+        assert!(wrong_port_listener.accept().is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
