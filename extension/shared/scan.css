@@ -69,7 +69,7 @@
 .scan:is([data-state="found"], [data-state="clean"]) .scan-go { margin: 6px -10px 0 0; justify-self: end; }
 .scan #btn-settings { grid-area: set; margin-top: 6px; }
 /* Nothing outlined on the page (findings about the whole page alone): no Hide outlines, and Settings takes its place. */
-.scan .scan-acts > #btn-toggle[hidden] { display: none; }
+.scan .scan-acts > :is(#btn-toggle, #btn-copy-all)[hidden] { display: none; }
 .scan[data-state="clean"] #btn-settings, .scan #btn-toggle[hidden] ~ #btn-settings { justify-self: start; margin-left: -10px; }
 .scan #btn-copy-all { grid-area: copy; width: 100%; height: 44px; margin-top: 16px; }
 

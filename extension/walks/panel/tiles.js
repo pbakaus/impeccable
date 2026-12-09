@@ -167,3 +167,6 @@ export const HEAT_NONE = `<svg viewBox="0 0 170 100" aria-hidden="true" fill="no
 }).join('')}</svg>`;
 /** A small arrow after a link that opens a tab. */
 export const OUT = '<svg viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 8 8 1M2.5 1H8v5.5"/></svg>';
+
+/** Your journeys with none yet: a page, and a cursor at the end of its way across it. */
+export const NO_JOURNEYS = '<svg viewBox="0 0 190 104" aria-hidden="true"><rect x="3" y="3" width="184" height="98" rx="10" fill="#fff"/><path d="M3 21h184"/><path d="M12 12h.1M20 12h.1M28 12h.1" stroke-width="3"/><path d="M26 78c20 0 18-34 42-34s20 30 44 30 20-28 34-30" stroke-dasharray="1 6"/><circle cx="26" cy="78" r="5" fill="#fff"/><path class="cur" d="M144 36l20 9-9 3-3 9z"/></svg>';

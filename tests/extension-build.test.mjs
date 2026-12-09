@@ -670,7 +670,7 @@ for (const byTab of [false, true]) it(`canceling a parked lazy session releases 
 
 function lazyCandidatesHarness() {
   const messages = [];
-  const elements = [{ name: 'a' }, { name: 'b' }];
+  const elements = ['a', 'b'].map(name => ({ name, localName: 'p', childNodes: [], getRootNode: () => ({}) }));
   const sessions = new Map();
   const observers = [];
   const events = {};

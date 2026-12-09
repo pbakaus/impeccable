@@ -179,14 +179,14 @@ const withoutOff = (findings) => (cards() ? pick(findings, (_, { type }) => !set
 /**
  * The findings taken off the cards' list (issue-cards.js `removed`, its words from walks/panel/panel.js), kept for the page:
  * left out of the count, the list, what is copied, the toolbar's number and the page's outlines, whole-page ones too. A
- * finding is the same one while its rule, its place and its words are, and its px within 1.
+ * finding is the same one while its rule and its place are, whatever it measures now; the whole page's while its words are,
+ * whatever their numbers.
  */
 const removed = globalThis.ImpeccableIssueCards?.removed;
 const scanned = () => currentScan?.url ?? tabUrl;
-const marksOf = (place, type) => {
-  let off = 0;
-  const detail = String(place.detail ?? '').replace(/ \(and \d+ more\)/, '').replace(/(\d+(?:\.\d+)?)px/g, (_, px) => { off += Number(px); return 'px'; });
-  return { id: [type, place.isPageLevel === true ? '' : place.selector, detail], off };
+const marksOf = ({ selector, place, detail, isPageLevel }, type) => {
+  if (isPageLevel !== true) return { id: [type, selector], place: place && [type, place] };
+  return { id: [type, '', String(detail ?? '').replace(/ \(and \d+ more\)/, '').replace(/(?<![\w#])\d+(\.\d+)?/g, '0')] }; // an h2 is not a number
 };
 const isRemoved = (item, { type, detail }) => !!cards() && removed?.has('slop', scanned(), marksOf({ ...item, detail }, type)) === true;
 const pick = (findings, which) => findings.map((item) => ({ ...item, findings: item.findings.filter((finding) => which(item, finding)) })).filter((item) => item.findings.length);
@@ -195,21 +195,8 @@ async function takeOff(found, back = false) {
   await removed.set('slop', scanned(), found, back);
   updateFindings(shownFindings);
 }
-let removedLine = null;
-/** Under the list, or under Nothing left to fix: how many were taken off, and Put back. */
-function showRemoved(away) {
-  const n = away.reduce((sum, item) => sum + item.findings.length, 0);
-  if (String(n) !== (removedLine?.dataset.n ?? '0')) {
-    removedLine?.remove();
-    removedLine = n ? removed.line(n, removed.words, async () => {
-      const gone = pick(shownFindings, isRemoved); // a rescan may have changed which, at the same number
-      if (!gone.length) return;
-      const [{ isPageLevel, findings: [{ type }] }] = gone;
-      await takeOff(gone.flatMap((item) => item.findings.map((finding) => marksOf({ ...item, detail: finding.detail }, finding.type))), true);
-      cards()?.focus(isPageLevel ? `page:${type}` : type);
-    }) : null;
-    if (removedLine) { removedLine.dataset.n = String(n); findingsList.after(removedLine); }
-  }
+/** With nothing on the list, whether nothing was found or all of it was removed. */
+function sayClean(n) {
   const clean = root.querySelector?.('.scan-clean');
   if (!clean || !removed?.left) return;
   cleanWords ??= clean.textContent;
@@ -219,7 +206,7 @@ function showRemoved(away) {
 let cleanWords;
 const cardActions = {
   get remove() {
-    return removed?.words && { words: removed.words, run: (items, type) => takeOff(items.map((item) => marksOf(item, type))), rest: () => removedLine?.querySelector('button') };
+    return removed?.words && { words: removed.words, run: (items, type, back) => takeOff(items.map((item) => marksOf(item, type)), back) };
   },
   onLight(selector, as) {
     if (activeTabId != null) Promise.resolve(chrome.runtime.sendMessage(selector ? { action: 'highlight', tabId: activeTabId, selector, as } : { action: 'unhighlight', tabId: activeTabId })).catch(() => {});
@@ -255,7 +242,7 @@ let carded = false;
 function drawFindings(findings) {
   if (cards()) {
     carded = true;
-    cards().render(findingsList, findings, settings.disabledRules, cardActions);
+    cards().render(findingsList, findings, settings.disabledRules, cardActions, pick(shownFindings, isRemoved), shownFindings);
     showRulesOff();
     return;
   }
@@ -274,10 +261,12 @@ function updateFindings(all) {
   countDisplay.classList.toggle('has-findings', count > 0);
   countLabel.textContent = count === 1 ? 'issue' : 'issues';
   btnToggle.disabled = count === 0;
+  // Slop check with every rule found turned off, or every finding removed: nothing is left to copy.
+  btnCopyAll.hidden = !!cards() && count === 0;
   // Findings about the whole page alone, or of rules turned off: nothing is outlined, so there is nothing to hide.
   btnToggle.hidden = findings.length > 0 && withoutOff(findings).every((item) => item.isPageLevel === true);
   drawFindings(findings);
-  showRemoved(cards() ? pick(all, isRemoved) : []);
+  sayClean(cards() ? pick(all, isRemoved).length : 0);
   tellPage(all);
   show();
 }
