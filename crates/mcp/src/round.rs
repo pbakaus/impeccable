@@ -46,7 +46,7 @@ const WHEN: &str = "A design round's payload file (the serve-question payload), 
 Send a direction or layout round here, in place of the decision page, when every card it draws has an HTML sketch and none has a generated comp. \
 First shoot each sketch with the impeccable command you run for this skill (its launcher when impeccable isn't on your PATH): shot <sketch> --viewport <the card's htmlFrame, 1440x900 when it declares none> --out <the payload's folder>/<card id>, and set that card's picture to the png it writes. \
 Then post once with round and wait_seconds: the looks arrive as one card and the pictures upload here, so leave out interaction and attachments. \
-The answer's looks gives each letter's card id. Words with a pick are that card's steer; words alone ask for three more: re-roll and post again with the same question_key. \
+The answer's looks gives each letter's card id. Words with a pick are that card's steer. An answer of kind more, or words alone, asks for three more, steered by any words: re-roll and post again with the same question_key. \
 When the reply names the decision page (Loop is closed, or it can't take the round), serve the round there as usual; fix any other refusal and post again. A round with comps stays on the decision page.";
 
 /// What the card says under its title when the agent gives no notes: the way to ask for other looks.
