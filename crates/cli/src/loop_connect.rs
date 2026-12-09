@@ -386,7 +386,7 @@ const AGENTS: &[AgentDescription] = &[
         mcp_file: "opencode.json", mcp_in_home: false, mcp_manual_file: Some("opencode.jsonc"),
         mcp_format: McpFormat::Json { section: "mcp" },
         registration: Registration::Journal,
-        rule: "AGENTS.md", rule_override: None, rule_existing_only: true, post_add: &[], follow_up: None,
+        rule: "AGENTS.md", rule_override: None, rule_existing_only: false, post_add: &[], follow_up: None,
         record: RecordLayout::Global, approve_tools: false, wake_gate: Some(CLI_WAKE),
         hooks: &[], plugin: Some(include_str!("../assets/opencode-loop-plugin.ts")),
     },
@@ -743,7 +743,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
             continue;
         }
         let file = rule_file(harness, &agent.root);
-        let noted = d.writes_rule(&agent.root) && note_missing_rule_file(&support, &file);
+        let noted = harness != "claude" && d.writes_rule(&agent.root) && note_missing_rule_file(&support, &file);
         let result = connect_one(io, &agent, &helper, &support);
         if noted && result.is_err() && fs::symlink_metadata(&file).is_err() {
             forget_missing_rule_file(&support, &file);
@@ -754,7 +754,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
                 let mut upgrade_failures = Vec::new();
                 if harness == "claude" {
                     for extra_root in other_claude_hook_folders(io, &home, &agent, &helper, &support) {
-                        match upgrade_claude_hooks(&home, &agent, extra_root.clone(), &helper, &support) {
+                        match upgrade_claude_hooks(io, &home, &agent, extra_root.clone(), &helper, &support) {
                             Ok(true) => upgraded.push(extra_root),
                             Ok(false) => {}
                             Err(e) => upgrade_failures.push((extra_root, e)),
@@ -853,17 +853,20 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
         // engine's folder at all.
         let resources_ok = loop_installed
             && installed.iter().any(|s| s.harness == harness && s.root == agent.root)
-            && run_spec("status", &spec(&agent, &helper)).is_ok_and(|s| {
+            && run_spec("status", &spec(io, &agent, &helper)).is_ok_and(|s| {
                 s["installed"] == true
                     && s["resources"]
                         .as_array()
                         .is_some_and(|r| r.iter().all(|x| x["state"] != "conflict"))
             });
-        // Present only where the agent reads it: under an override, the override must carry it.
-        // The Impeccable block's loop line, or an older CLI's engine block holding the same
-        // line until the next connect folds it in.
-        let instruction = agent_block::present(&rule_file(harness, &agent.root), "loop")
-            || fs::read_to_string(rule_file(harness, &agent.root)).is_ok_and(|t| t.contains(agent_block::LOOP));
+        // Present only where the agent reads it: Claude Code is hook-only (its user-level
+        // SessionStart hook delivers How we build and Loop lines); other agents use their rule file.
+        let instruction = if harness == "claude" {
+            crate::switch_sync::claude_user_hook_wired(io, &agent.root)
+        } else {
+            agent_block::present(&rule_file(harness, &agent.root), "loop")
+                || fs::read_to_string(rule_file(harness, &agent.root)).is_ok_and(|t| t.contains(agent_block::LOOP))
+        };
         // The wake record is shared per agent; it speaks for this folder only when it names it.
         let connected = record_enabled(&support, d, &agent.root);
         let hooks_required = d.hooks_required(loop_version.as_ref());
@@ -872,7 +875,7 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
             "agent": harness, "label": label, "detected": true, "supported": true,
             "update": update_step(d, loop_version.as_ref()),
             "signIn": sign_in, "hooksRequired": hooks_required,
-            "mcp": mcp, "hooks": hooks, "instruction": instruction, "instructionRequired": d.writes_rule(&agent.root) && crate::switch_sync::source(io, harness, &agent.root) == crate::switch_sync::Source::Block && !crate::switch_sync::rule_read_by_unoffered(io, harness, &agent.root),
+            "mcp": mcp, "hooks": hooks, "instruction": instruction, "instructionRequired": harness == "claude" || (d.writes_rule(&agent.root) && crate::switch_sync::source(io, harness, &agent.root) == crate::switch_sync::Source::Block),
             "manualMcp": manual_mcp(&agent),
             "connected": connected && (hooks_required || resources_ok),
         }));
@@ -1186,8 +1189,8 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
             return Err(with_mcp(format!("couldn't add the Loop line to {}: {e}", block_file.display())));
         }
     }
-    // 2. Loop's hooks, through the engine.
-    let spec = spec(agent, helper);
+    // 2. Hooks through the engine (including Claude Code's standalone SessionStart hook).
+    let spec = spec(io, agent, helper);
     // An installation whose state can't be read is never treated as absent: a failure
     // below would then undo hooks that were working.
     let was_installed = match run_spec("status", &spec) {
@@ -1195,13 +1198,14 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
         Err((_, msg)) => return Err(with_mcp(format!("couldn't read its hooks: {msg}"))),
     };
     if let Err((_, msg)) = run_spec("apply", &spec) {
-        return Err(with_mcp(match recover_spec(&spec) {
+        let err = match recover_spec(&spec) {
             Ok(r) if r["state"] == "conflict" => format!(
                 "{msg}; its half-applied hooks couldn't be rolled back because a file changed, see impeccable agents recover"
             ),
             Ok(_) => msg,
             Err((_, m)) => format!("{msg}; rolling back its hooks also failed: {m}"),
-        }));
+        };
+        return Err(with_mcp(err));
     }
     // The record as it was, so a failure puts it back: Loop keeps waking exactly what
     // it woke before, and nothing this connect only began.
@@ -1250,16 +1254,22 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
     if let Err(e) = drop_legacy_hooks(agent, helper, &spec, true) {
         return Err(rollback(format!("couldn't take out its older Loop hooks: {e}")));
     }
-    // 4. The "ask through Loop" line, in the agent's one source of How we build lines: its rule
-    // file, or nothing there when its session hook carries them (and the Loop line with them).
-    if agent.description.writes_rule(&agent.root) {
+    // 4. The "ask through Loop" line, in the agent's one source of How we build lines:
+    // Claude Code is hook-only (clear any legacy block from CLAUDE.md once its hook is wired);
+    // other harnesses use their rule file unless their hook carries it.
+    if agent.harness == "claude" {
+        if crate::switch_sync::claude_user_hook_wired(io, &agent.root) {
+            let file = rule_file(agent.harness, &agent.root);
+            if let Err(e) = agent_block::write_switches(&file, &[]) {
+                return Err(rollback(format!("couldn't update its rule file: {e}")));
+            }
+        }
+    } else if agent.description.writes_rule(&agent.root) {
         let file = rule_file(agent.harness, &agent.root);
         let wrote = if crate::switch_sync::source(io, agent.harness, &agent.root) == crate::switch_sync::Source::Hook {
             agent_block::write_switches(&file, &[]).map(|_| ())
         } else {
-            // Not where a harness Loop isn't offered for reads it too (opencode's fallback to CLAUDE.md).
-            let on = !crate::switch_sync::rule_read_by_unoffered(io, agent.harness, &agent.root);
-            agent_block::set(&file, "loop", on).map(|_| ())
+            agent_block::set(&file, "loop", true).map(|_| ())
         };
         if let Err(e) = wrote {
             return Err(rollback(format!("couldn't add the Loop line to its rule file: {e}")));
@@ -1401,12 +1411,17 @@ pub(crate) fn disconnect(io: &Io) -> Result<String> {
             }
         }
         match run_spec("undo", spec) {
-            Ok(result) => match result["conflicts"].as_array().map_or(0, Vec::len) {
-                0 => out.push_str(&format!("{label}: disconnected.\n")),
-                kept => out.push_str(&format!(
-                    "{label}: disconnected; {kept} hooks you changed were left in place.\n"
-                )),
-            },
+            Ok(result) => {
+                if spec.harness == "claude" && impeccable_account::sign_in_recorded(io) {
+                    crate::claude_session::install_for(io, &spec.root);
+                }
+                match result["conflicts"].as_array().map_or(0, Vec::len) {
+                    0 => out.push_str(&format!("{label}: disconnected.\n")),
+                    kept => out.push_str(&format!(
+                        "{label}: disconnected; {kept} hooks you changed were left in place.\n"
+                    )),
+                }
+            }
             Err((_, msg)) => {
                 failed = true;
                 out.push_str(&format!("{label}: hooks not removed: {msg}\n"));
@@ -2051,6 +2066,7 @@ fn other_claude_hook_folders(
 /// without touching its MCP server configuration or moving `configDir` off `primary`.
 /// Returns `Ok(true)` when `settings.json` changed.
 fn upgrade_claude_hooks(
+    io: &Io,
     home: &Path,
     primary: &Agent,
     root: PathBuf,
@@ -2073,7 +2089,7 @@ fn upgrade_claude_hooks(
     };
     let settings = extra.root.join("settings.json");
     let before = fs::read(&settings).ok();
-    let spec = spec(&extra, helper);
+    let spec = spec(io, &extra, helper);
     let was_installed = match run_spec("status", &spec) {
         Ok(s) => s["installed"] == true,
         Err((_, msg)) => return Err(format!("couldn't read its hooks: {msg}")),
@@ -2131,6 +2147,9 @@ fn upgrade_claude_hooks(
         }
     }
     record_extra_account(support, primary, &extra.root)?;
+    if crate::switch_sync::claude_user_hook_wired(io, &extra.root) {
+        let _ = agent_block::write_switches(&extra.root.join("CLAUDE.md"), &[]);
+    }
     let after = fs::read(&settings).ok();
     let changed = match (before.as_deref().and_then(|b| serde_json::from_slice::<Value>(b).ok()), after.as_deref().and_then(|b| serde_json::from_slice::<Value>(b).ok())) {
         (Some(a), Some(b)) => a != b,
@@ -2217,7 +2236,7 @@ fn shell_words(line: &str) -> Vec<String> {
 }
 
 /// Loop's hooks and approvals, with journal-owned MCP entries in the same apply.
-fn spec(agent: &Agent, helper: &Path) -> Spec {
+fn spec(io: &Io, agent: &Agent, helper: &Path) -> Spec {
     let mut spec = mcp_spec(agent);
     let version = bundle_version(helper).as_deref().and_then(loop_version);
     let guarded = version.as_ref().is_some_and(|v| *v >= GUARDED_SINCE);
@@ -2238,6 +2257,18 @@ fn spec(agent: &Agent, helper: &Path) -> Spec {
                 timeout: Some(h.timeout), run_async: h.background.then_some(true), async_rewake: h.background.then_some(true),
             }
         }).collect();
+    if harness == "claude" && cfg!(unix) {
+        if let Some(launcher) = launcher_path(io) {
+            spec.hooks.push(Hook {
+                event: "SessionStart".into(),
+                matcher: None,
+                command: crate::claude_session::command(&launcher),
+                timeout: Some(crate::claude_session::TIMEOUT),
+                run_async: None,
+                async_rewake: None,
+            });
+        }
+    }
     if agent.description.approve_tools {
         spec.mcp_approvals.push(McpApproval { server: MCP_NAME.into(), mode: "approve".into() });
     }
@@ -2577,6 +2608,7 @@ fn taste_targets(io: &Io, home: &Path, agents: &[String]) -> Vec<PathBuf> {
         .filter_map(|d| agent(io, home, d.harness))
         .filter(|a| installed.iter().any(|s| s.harness == a.harness && s.root == a.root))
         .filter(|a| a.description.writes_rule(&a.root))
+        .filter(|a| crate::switch_sync::source(io, a.harness, &a.root) == crate::switch_sync::Source::Block)
         .map(|a| rule_file(a.harness, &a.root))
         .collect()
 }
