@@ -8,7 +8,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
 
-import { readHandoff, readStartedHandoff, resultLink } from '../extension/walks/handoff.js';
+import { readAgentHandoff, readHandoff, readStartedHandoff, resultLink } from '../extension/walks/handoff.js';
 import { MAX_OTHER_SITES, MAX_SITE_QUESTIONS, admit, onlyThisTab, verdict } from '../extension/walks/guard.js';
 import { isSignInPage, lookInPage } from '../extension/walks/signin.js';
 import { listen } from '../extension/walks/panel/voice.js';
@@ -56,6 +56,35 @@ describe('walk contract with the web app', () => {
     ['most other sites a walk may go to', 'guard.js', /const MAX_OTHER_SITES = (.+);/, '8'],
   ]) {
     it(`keeps the ${what}`, () => { assert.equal(source(file).match(pattern)?.[1], expected); });
+  }
+});
+
+// A journey the person's own agent started, handed over with no page (REN-3189): walked only on sites they always allow.
+describe('agent journey hand-off', () => {
+  // Codex's read: the gate must exist in the builds themselves, not only in tests that pass `auto` in.
+  it('lets the person’s agent act in the build loaded unpacked, and not in the store build', async () => {
+    const dev = await import(pathToFileURL(path.join(ROOT, 'extension/shared/build.js')).href);
+    const store = await import(pathToFileURL(path.join(STORE(), 'shared/build.js')).href);
+    assert.deepEqual([dev.BUILD.agent, store.BUILD.agent], [true, false]);
+  });
+
+  const always = ['http://localhost:3000', 'https://shop.example'];
+  it('takes a block whose start and every site it may drive are always allowed, its socket on our server', () => {
+    const read = readAgentHandoff(JSON.stringify(block({ allow: ['https://shop.example'] })), undefined, always);
+    assert.deepEqual([read.ok, read.handoff?.site], [true, 'http://localhost:3000']);
+  });
+  for (const [label, over, sites, why] of [
+    ['a start on a site not always allowed', { url: 'http://localhost:4000/' }, always, 'url'],
+    ['a site it may drive that is not always allowed', { allow: ['https://pay.example'] }, always, 'url'],
+    ['any start, with nothing always allowed', {}, [], 'url'],
+    ['one of our own pages', { url: 'https://app.impeccable.style/app/acme' }, [...always, 'https://app.impeccable.style'], 'url'],
+    // Nor our own app as a site it may drive, though the person always allows it (cross-model read).
+    ['our own app as a site it may drive', { allow: ['https://app.impeccable-staging.style'] }, [...always, 'https://app.impeccable-staging.style'], 'url'],
+    ['a socket on another host', { socket: 'wss://example.com/api/outings/o1/socket' }, always, 'socket'],
+  ]) {
+    it(`refuses ${label}`, () => {
+      assert.deepEqual(readAgentHandoff(JSON.stringify(block(over)), undefined, sites), { ok: false, why });
+    });
   }
 });
 
@@ -780,8 +809,12 @@ describe('walk worker', () => {
         return onSession.slice(from).filter(([sid, m]) => sid === 'f1' && m.startsWith('Fetch.')).map(([, m]) => m);
       };
       assert.deepEqual(await answer('GET', 'https://ads.example/pixel'), ['Fetch.continueRequest'], 'a read goes');
+      const { walk: counted } = await import('../extension/walks/driver.js');
+      const [refusedBefore, heldBefore] = [counted.refusedWrites ?? 0, counted.heldWrites ?? 0];
       assert.deepEqual(await answer('POST', 'https://ads.example/collect'), ['Fetch.failRequest'], 'a write off the site is refused');
       assert.deepEqual(await answer('POST', 'http://localhost:3000/api/x'), ['Fetch.fulfillRequest'], 'a write to the site is held');
+      // Counted as the page's are (cross-model read).
+      assert.deepEqual([counted.refusedWrites - refusedBefore, counted.heldWrites - heldBefore], [1, 1], 'a frame’s writes counted');
       // A sign-in button in a frame ("Sign in with Google", One Tap) doesn't pause it (floor read on #1950); nor does a
       // frame inside the frame. The frame's own top document has a parent (the walked page), as Chrome sends it.
       frameFire('f1', 'Page.frameNavigated', { frame: { id: 'T1', parentId: 'main', url: 'https://accounts.google.com/gsi/button?client_id=x' } });
@@ -850,6 +883,51 @@ describe('walk worker', () => {
 
   // REN-3192: the persona's hand stays on the walk's own sites. Chrome's own hit test decides what is under the pointer
   // (Greptile on #1948: a closed shadow root, a scaled frame), so nothing the page draws hides a frame on another site.
+  // A pause or a take-over while Chrome hit-tests stops the move or wheel it was for; a release refused where the pointer
+  // is now lets go where the press was, so no drag stays held (cross-model read).
+  it('sends nothing more after a pause during the hit test, and never leaves a refused release held down', async () => {
+    const { ops, command, current } = await walked();
+    page.seen = {};
+    const kept = answers['DOM.getNodeForLocation'];
+    const mouse = (from) => args.slice(from).filter((a, i) => sent[from + i] === 'Input.dispatchMouseEvent').map((a) => `${a.type}:${a.button}`);
+    try {
+      let go;
+      answers['DOM.getNodeForLocation'] = () => new Promise((resolve) => { go = () => resolve({ backendNodeId: 1, frameId: 'main' }); });
+      let from = sent.length;
+      const moving = ops.mouse({ action: 'move', x: 5, y: 5 }).then(() => 'moved', (err) => err.name);
+      for (let turn = 0; turn < 50 && !go; turn++) await settle(1);
+      await command('pause');
+      go();
+      await moving;
+      assert.deepEqual(mouse(from), [], 'no move after the pause');
+      await command('resume');
+      assert.equal(current().state, 'walking');
+      // Pressed on the page at (7, 7); the pointer then over a frame that can't be named: the release is refused there.
+      answers['DOM.getNodeForLocation'] = () => ({ backendNodeId: 1, frameId: 'main' });
+      await ops.mouse({ action: 'move', x: 7, y: 7 });
+      await ops.mouse({ action: 'down' });
+      answers['DOM.getNodeForLocation'] = () => ({ backendNodeId: 2, frameId: 'nowhere' });
+      from = sent.length;
+      assert.equal(await ops.mouse({ action: 'up' }).then(() => 'up', (err) => err.name), 'NotAllowed');
+      assert.deepEqual(mouse(from), ['mouseReleased:none'], 'the press cancelled with no button: nothing clicked');
+      // Paused while the release was checked, the press is cancelled the same way: the click never finishes after the pause.
+      answers['DOM.getNodeForLocation'] = () => ({ backendNodeId: 1, frameId: 'main' });
+      await ops.mouse({ action: 'down' });
+      let release;
+      answers['DOM.getNodeForLocation'] = () => new Promise((resolve) => { release = () => resolve({ backendNodeId: 1, frameId: 'main' }); });
+      from = sent.length;
+      const up = ops.mouse({ action: 'up' }).then(() => 'up', (err) => err.name);
+      for (let turn = 0; turn < 50 && !release; turn++) await settle(1);
+      await command('pause');
+      release();
+      await up;
+      assert.deepEqual(mouse(from), ['mouseReleased:none'], 'a release paused midway clicks nothing');
+      await command('resume');
+    } finally {
+      answers['DOM.getNodeForLocation'] = kept;
+    }
+  });
+
   it('never reaches into a frame on another site, as Chrome hit-tests it and where the frame is now', async () => {
     const { ops } = await walked();
     const kept = { at: answers['DOM.getNodeForLocation'], node: answers['DOM.describeNode'], tree: answers['Page.getFrameTree'] };
@@ -2291,6 +2369,58 @@ describe('walk worker', () => {
 
   // Nor with a sign-in on the page, before the walk has paused for it (cross-model read): a password typed there would
   // go out through the open window.
+  // An op waits for the latest change of the rules, not only the one it found: a close made while it waited is waited for
+  // too, so no press goes out before the close's rules are up (Greptile on #1957).
+  it('acts only once the latest change of its rules is up', async () => {
+    const { ops } = await walked();
+    page.seen = {};
+    const dnr = chrome.declarativeNetRequest;
+    const { updateSessionRules } = dnr;
+    let applied = 0;
+    let pressedAt = null;
+    const { sendCommand } = chrome.debugger;
+    try {
+      dnr.updateSessionRules = async (change) => { await settle(30); applied += 1; return updateSessionRules.call(dnr, change); };
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        if (method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed') pressedAt ??= applied;
+        return sendCommand(target, method, params);
+      };
+      const opening = ops.writes({ open: true });
+      await settle(2);
+      const pressing = ops.mouse({ action: 'click', x: 1, y: 1 }).catch(() => undefined);
+      await settle(2);
+      const closing = ops.writes({ open: false });
+      await Promise.all([opening.catch(() => undefined), closing, pressing]);
+      assert.equal(pressedAt, 2, 'pressed only once both changes were up');
+    } finally {
+      dnr.updateSessionRules = updateSessionRules;
+      chrome.debugger.sendCommand = sendCommand;
+    }
+  });
+
+  // A close that comes while an open waits for the guard wins: the open never undoes it (cross-model read).
+  it('keeps writes closed when a close comes while an open waits for the guard', async () => {
+    const { ops } = await walked();
+    const { walk: now } = await import('../extension/walks/driver.js');
+    page.seen = {};
+    const dnr = chrome.declarativeNetRequest;
+    const { updateSessionRules } = dnr;
+    try {
+      // Open first, so the close below changes the rules and the open after it has a guard to wait for.
+      await ops.writes({ open: true });
+      dnr.updateSessionRules = async (change) => { await settle(40); return updateSessionRules.call(dnr, change); };
+      const first = ops.writes({ open: false });
+      const opening = ops.writes({ open: true }).then(() => 'opened', (err) => err.name);
+      await settle(5);
+      await ops.writes({ open: false });
+      await first;
+      assert.equal(await opening, 'Paused', 'the earlier open is refused');
+      assert.equal(now.writesOpen === true, false, 'writes stay closed');
+    } finally {
+      dnr.updateSessionRules = updateSessionRules;
+    }
+  });
+
   it('opens no write window while the page asks for a sign-in', async () => {
     const { ops } = await walked();
     const { walk: now } = await import('../extension/walks/driver.js');
@@ -2390,6 +2520,75 @@ describe('walk worker', () => {
     }
   });
 
+  // REN-3189, Codex's second read: a journey the person's agent started with no press goes only where it was taken on for.
+  // `free` doesn't loosen it, no other port on this machine opens, and it is never filmed (filming hides its Stop).
+  // A sign-out while the server is asked to start a journey ends it, though the start arrives after (cross-model floor read
+  // on #1932): the token the worker took before asking moves the moment sign-out begins, before anything waits.
+  it('moves the agent-journey token the moment a sign-out begins, so a start already asked for is no longer wanted', async () => {
+    await walked();
+    const link = await import('../extension/walks/link.js');
+    const before = link.agentJourneyToken();
+    const ending = link.endAgentJourney();
+    assert.notEqual(link.agentJourneyToken(), before, 'moved before any await');
+    await ending;
+  });
+
+  // Greptile on #1932: a journey the person's agent started took every site its hand-off granted, whatever open's own
+  // list said, so one held to A could write to B. Held to open's list, as any walk is (driver.js `allowedFor`).
+  it('holds a journey the person’s agent started to the sites open names, of those it was granted', async () => {
+    const { ops, rearm, dispatch } = await walked();
+    const driver = await import('../extension/walks/driver.js');
+    page.seen = {};
+    const reopen = async (allow) => {
+      await ops.close();
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira', ...(allow ? { allow } : {}) });
+      return [driver.walk.allowed, driver.walk.writable];
+    };
+    try {
+      driver.grant([SITE, 'https://other.example'], { agentJourney: true });
+      assert.deepEqual(await reopen([SITE]), [[SITE], [SITE]], 'open names its start alone');
+      assert.deepEqual(await reopen(undefined), [[SITE, 'https://other.example'], [SITE, 'https://other.example']], 'open names none: what it was granted');
+    } finally {
+      driver.grant([]);
+      await ops.close().catch(() => undefined);
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira', signInPage: true }).catch(() => undefined);
+    }
+  });
+
+  it('keeps a journey the person’s agent started to its sites: no free writes, no other local port, no film', async () => {
+    const { ops, rearm, dispatch } = await walked();
+    const driver = await import('../extension/walks/driver.js');
+    page.seen = {};
+    const reopen = async (url) => {
+      await ops.close();
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      return ops.open({ url, name: 'Mira', free: true }).then(() => 'opened', (err) => err.name);
+    };
+    try {
+      // Our own app among the sites it was taken on for never joins the walk's, nor gets a write rule (cross-model read).
+      driver.grant([SITE, 'https://app.impeccable-staging.style', 'https://app.impeccable.style'], { agentJourney: true });
+      assert.equal(await reopen('http://localhost:4444/admin'), 'NotAllowed', 'another port on this machine');
+      assert.equal(await reopen(`${SITE}/`), 'opened');
+      assert.deepEqual(driver.walk.allowed, [SITE], 'our own app is not one of its sites');
+      await settle(5);
+      assert.deepEqual(await answeredAs('POST', 'https://sik.search.example.com/search', 'Fetch'), ['Fetch.failRequest'], 'free asked, held anyway');
+      assert.equal(await ops.cdp({ method: 'Page.startScreencast', params: {} }).then(() => 'filmed', (err) => err.name), 'NotSupported');
+      // Codex's third read: the refused film leaves the pill and its Stop in view (badge.js keeps no film veil).
+      const badge = await import('../extension/walks/badge.js');
+      assert.equal(badge.filmVeiled(), false, 'the pill shows again');
+      // REN-3189: the server opens no writes on it; only the person's Yes in the pill does.
+      assert.equal(await ops.writes({ open: true }).then(() => 'opened', (err) => err.name), 'NotAllowed');
+    } finally {
+      driver.grant([]);
+      await reopen(`${SITE}/`);
+    }
+  });
+
   // On a free walk nothing holds a write, so a submit the server did not mark (a click, Enter or Space) is
   // asked here first, and the server told so its clock stops; a search, a GET form and a plain link are not.
   it('asks before a submit the server did not mark on a free walk, never before a search or a GET form', async () => {
@@ -2416,7 +2615,8 @@ describe('walk worker', () => {
     const icon = node('my-icon', '', {}, payButton, false);
     const deleteButton = node('button', 'Delete', { type: 'button' });
     const field = node('x-field', '', {}, post, false);
-    const at = { 10: shadowed(node('svg', '', {}, null, false), icon), 11: { nodeType: 3, parentElement: deleteButton }, 12: shadowed(node('button', 'Go', { type: 'submit' }), field),
+    const darkMode = node('x-switch', '', { role: 'switch', 'aria-label': 'Dark mode' }, null, false);
+    const at = { 13: shadowed(node('button', '', { type: 'button' }), darkMode), 10: shadowed(node('svg', '', {}, null, false), icon), 11: { nodeType: 3, parentElement: deleteButton }, 12: shadowed(node('button', 'Go', { type: 'submit' }), field),
       1: node('button', 'Add to basket', { type: 'button' }), 2: node('button', 'Go', {}, search), 3: node('button', 'Filter', {}, filter), 4: node('a', 'Order history', { href: '/orders' }), 5: node('button', 'Place order', {}, post), 6: node('iframe', '', {}, null, false), 7: node('button', 'Pay now', {}, post), 9: node('app-card', 'Details', {}, null, false) };
     const dom = vm.createContext({ document: { elementFromPoint: (x) => (x === 7 ? node('div', '', {}, null, false) : at[x] ?? null), activeElement: null } });
     const was = answers['Runtime.evaluate'];
@@ -2474,6 +2674,8 @@ describe('walk worker', () => {
       assert.deepEqual((await tried('mouse', { action: 'click', x: 10, y: 1 })).asked, ['send', true], 'an icon in a component, in a "Pay now"');
       assert.deepEqual((await tried('mouse', { action: 'click', x: 11, y: 1 })).asked, ['send', true], 'the text of a "Delete"');
       assert.deepEqual((await tried('mouse', { action: 'click', x: 12, y: 1 })).asked, ['send', true], 'a submit in a component, in a form that posts');
+      // A plain button inside a component that is a switch presses the switch (cross-model read).
+      assert.deepEqual((await tried('mouse', { action: 'click', x: 13, y: 1 })).asked?.[0], 'send', 'a button inside a switch component');
       dom.document.activeElement = Object.defineProperty(node('iframe', '', {}, null, false), 'contentDocument', { get() { throw new Error('cross-origin'); } });
       assert.deepEqual((await tried('keyboard', { action: 'press', key: 'Enter' })).asked, ['send', false], 'Enter into another site’s frame');
       dom.document.activeElement = Object.assign(node('div', 'Delete account', {}, null, false), { shadowRoot: { activeElement: node('button', 'Show more', { type: 'button' }) } });
@@ -2982,6 +3184,24 @@ describe('walk worker', () => {
     });
   }
 
+  // Two starts never both take the browser: one that comes while a start waits on storage leaves it to that one, and
+  // the start, seeing it, takes nothing (cross-model read).
+  it('takes no walk when something else took the browser while it waited', async () => {
+    const { dispatch } = await ownTab();
+    const { set } = chrome.storage.session;
+    try {
+      chrome.storage.session.set = async (values) => {
+        if (values.handoff) dispatch({ type: 'agent', name: 'Your agent', site: SHOP });
+        return set.call(chrome.storage.session, values);
+      };
+      assert.deepEqual(await fromMain({ walks: 'walk', handoff: started(), tabId: 21 }), { ok: false, why: 'busy' });
+      assert.equal((await chrome.storage.session.get('handoff')).handoff, undefined, 'the page’s walk left nothing to take it');
+    } finally {
+      chrome.storage.session.set = set;
+      dispatch({ type: 'stop' });
+    }
+  });
+
   it('walks the person’s own tab where it is: no tab opened or closed, no move, no resize, no film', async () => {
     const { ops, current } = await ownTab();
     const before = sockets.length;
@@ -3285,6 +3505,67 @@ describe('walk worker', () => {
     }
   });
 
+
+  // The tab may move between the look before the debugger came and the debugger being on: looked at again with the
+  // hold on, and a walk of a tab now elsewhere, or on a page of ours, doesn't start (cross-model read).
+  for (const [label, url] of [['another site', 'https://bank.example/'], ['a page of ours', 'https://impeccable.reviews/app/acme']]) {
+    it(`starts no walk of the person’s tab that moved to ${label} as the debugger came`, async () => {
+      const { ops } = await ownTab();
+      const tree = answers['Page.getFrameTree'];
+      let reads = 0;
+      // The first look, as the walk is set up, is on the site; by the look after the hold is on, the tab has moved.
+      answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: `moved-${reads}`, url: (reads += 1) === 1 ? `${SHOP}/` : url } } });
+      try {
+        const before = sockets.length;
+        assert.equal((await (await import('../extension/walks/link.js')).adopt(started(), 21)).ok, true);
+        for (let turn = 0; turn < 50 && sockets.length === before; turn++) await settle(1);
+        await assert.rejects(ops.open({ url: `${SHOP}/`, name: 'Ines' }), { name: 'NotAllowed' });
+      } finally {
+        answers['Page.getFrameTree'] = tree;
+        await ops.close().catch(() => undefined);
+        sockets.at(-1)?.onclose?.({ reason: 'cancelled' });
+      }
+    });
+  }
+
+  // A frame already running on the person's tab is guarded before the reload a phone size calls for (cross-model read).
+  it('reloads the person’s tab at phone size only once a frame already running on it is guarded', async () => {
+    const { ops, dispatch } = await ownTab();
+    const { sendCommand } = chrome.debugger;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let reloadedEarly = null;
+    let fired = false;
+    chrome.debugger.sendCommand = async (target, method, params) => {
+      if (target.sessionId === 'early' && method === 'Fetch.enable') await gate;
+      // As Chrome does: frames already there are handed over before auto-attach answers.
+      if (!target.sessionId && method === 'Target.setAutoAttach' && !fired) {
+        fired = true;
+        fireOn(21, 'Target.attachedToTarget', { sessionId: 'early', targetInfo: { type: 'iframe', targetId: 'T-early', url: 'https://widget.example/embed' }, waitingForDebugger: false });
+      }
+      if (method === 'Page.reload') reloadedEarly ??= !released;
+      if (method === 'Page.captureScreenshot') return { data: 'eA==' };
+      return sendCommand(target, method, params);
+    };
+    let released = false;
+    try {
+      const before = sockets.length;
+      assert.equal((await (await import('../extension/walks/link.js')).adopt(started(), 21, 'phone')).ok, true);
+      for (let turn = 0; turn < 50 && sockets.length === before; turn++) await settle(1);
+      const loaded = setInterval(() => fireOn(21, 'Page.lifecycleEvent', { frameId: 'main', name: 'load', loaderId: 'again' }), 2);
+      const opening = ops.open({ url: `${SHOP}/`, name: 'Ines' }).finally(() => clearInterval(loaded));
+      await settle(40);
+      released = true;
+      release();
+      await opening;
+      assert.equal(reloadedEarly, false, 'no reload before the frame is guarded');
+    } finally {
+      chrome.debugger.sendCommand = sendCommand;
+      await ops.close().catch(() => undefined);
+      sockets.at(-1)?.onclose?.({ reason: 'cancelled' });
+      dispatch({ type: 'stop' });
+    }
+  });
 
   it('gives back the size of a tab the last worker sized and never let go of, as the next worker starts', async () => {
     await ownTab();

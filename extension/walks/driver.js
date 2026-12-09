@@ -200,7 +200,17 @@ const writesOf = (tab) => ({ held: tab.heldWrites ?? 0, refused: tab.refusedWrit
 
 /** The origins the hand-off allowed beyond this machine (guard.js `admit`). */
 let granted = [];
-export function grant(origins) { granted = Array.isArray(origins) ? origins : []; }
+/**
+ * `strict`: a journey the person's own agent started with no press (REN-3189). It goes only to the sites the person
+ * always allows that it was taken on for (`granted`, its start first), never to this machine's other ports, writes only
+ * there whatever the server says, and is never filmed, so its pill and Stop stay in view.
+ */
+let strict = false;
+export function grant(origins, { agentJourney = false } = {}) {
+  // Exact origins, never our own app's (cross-model read): every path a walk opens by takes its sites from here.
+  granted = (Array.isArray(origins) ? origins : []).filter((origin) => typeof origin === 'string' && webOrigin(origin) === origin && !isOwnPage(`${origin}/`));
+  strict = agentJourney === true;
+}
 
 /**
  * The origins one `open` may walk: what the hand-off granted, less whatever the op's own list leaves out. The server
@@ -402,9 +412,17 @@ function frameEvent(sessionId, method, params) {
       const allowed = signIn.length ? [...tab.allowed, ...signIn] : tab.allowed;
       const writable = [...tab.writable, ...signIn, ...(tab.free && !lookOnly() ? [webOrigin(url)] : [])];
       const holds = holding(tab, Date.now());
+      const atSignIn = driver.by === 'sign-in';
       // A frame inside it, before its page loads: its host joins the network rules first, as on the page.
       const ready = params.resourceType === 'Document' ? frameLoads(tab, url) : Promise.resolve();
-      void ready.then(() => (walk !== tab || tab.ending ? undefined : held(sendTo(tab.tabId, sessionId), params, null, allowed, writable, (refused) => say({ event: 'blocked', what: 'frame', url: refused }), holds, tab.agent)));
+      void ready.then(() => (walk !== tab || tab.ending ? undefined : held(sendTo(tab.tabId, sessionId), params, null, allowed, writable, (refused) => say({ event: 'blocked', what: 'frame', url: refused }), holds, tab.agent).then((became) => {
+        // Counted as the page's are, and a write held at a sign-in tells the panel so (cross-model read).
+        if (became === 'refused' && !reads(params)) tab.refusedWrites = (tab.refusedWrites ?? 0) + 1;
+        if (became === 'held') {
+          tab.heldWrites = (tab.heldWrites ?? 0) + 1;
+          if (atSignIn) for (const hook of hooks.withheld) hook();
+        }
+      })));
       break;
     }
     case 'Page.frameNavigated': {
@@ -550,6 +568,8 @@ async function roll({ format = 'jpeg', quality = 50, maxWidth, maxHeight }) {
   const tab = walk;
   if (!tab) throw fail('OutingClosed', 'no tab is open');
   if (hush) throw fail('Paused', 'no film starts while the journey is paused');
+  // Filming veils the pill (badge.js): a journey nobody pressed Start on keeps its Stop in view instead.
+  if (tab.strict) throw fail('NotSupported', 'a journey your agent started is not filmed, so its Stop stays in view');
   const film = { on: true, id: (filmed += 1), done: null, last: '', sentAt: 0 };
   tab.film = film;
   film.done = (async () => {
@@ -1140,7 +1160,14 @@ function submitsAt(at, enter, start) {
       const sends = tag === 'button' ? type === '' || type === 'submit' : tag === 'input' && (type === 'submit' || type === 'image' || (enter && !/^(?:button|reset|checkbox|radio|file|range|color)$/.test(type)));
       if (!reads && sends) return said[0] ?? 'the form’s submit button';
     }
-    if (el.closest(control) === el) break;
+    if (el.closest(control) === el) {
+      // A control inside a component that is itself a switch (role="switch" on its host, a button in its shadow root)
+      // presses the switch (cross-model read): asked about as one.
+      for (let host = up(el); host; host = up(host)) {
+        if (host.getAttribute?.('role') === 'switch' || host.getAttribute?.('aria-pressed') != null) return norm(host.getAttribute('aria-label') ?? '') || 'the switch';
+      }
+      break;
+    }
     el = up(el);
   }
   return null;
@@ -2035,9 +2062,18 @@ async function adopt(name, allow, free, named, signInPage) {
     // The person's history before the walk is theirs: going back never reaches it.
     walk.firstIndex = (await cmd('Page.getNavigationHistory')).currentIndex ?? 0;
     await arm(cmd);
+    // Where the tab is now, with the hold on: it may have moved since it was looked at before the debugger came (cross-model
+    // read). Off its site, or on a page of ours, the walk doesn't start.
+    const now = (await cmd('Page.getFrameTree')).frameTree.frame;
+    const at = now.url + (now.urlFragment ?? '');
+    if (!onSite(at, [site]) || isOwnPage(at)) throw fail('NotAllowed', 'the tab moved off the site it was started on');
+    walk.url = at;
     await sizeTo(device);
-    // Guarded before the reload a phone or tablet size calls for: what that reload starts meets the network rules.
+    // Guarded before the reload a phone or tablet size calls for: what that reload starts meets the network rules, and
+    // frames already running are guarded first (cross-model read).
     for (const hook of hooks.opened) { still(); await hook(walk); }
+    await guardReady();
+    still();
     if (Object.hasOwn(DEVICES, device ?? '')) await reloadSized();
     still();
     return { value: { tabId, group, before: { width: tab.width, height: tab.height } } };
@@ -2071,11 +2107,19 @@ export const ops = {
   // `signInPage`: the server takes the one still of a sign-in page (`sign-in-page`); an older one never says it, and gets none.
   // `[AGENT]`: the person's own agent drives (agent.js), not a server: it is asked nothing before a submit (control.js).
   async open(req) {
-    const { url, name, allow, free, helpers: named, signInPage } = req;
+    const { url, name, allow, helpers: named, signInPage } = req;
     const agent = req[AGENT] === true;
+    // A journey the person's agent started (never the person's own agent driving, agent.js): its writes are held
+    // whatever the server says.
+    const held = strict && !agent;
+    const free = held ? false : req.free;
     if (walk || opening) throw fail('NotSupported', 'an outing has one tab');
     if (adopted && !agent) return adopt(name, allow, free, named, signInPage);
-    const site = admit(url, agent ? allow : allowedFor(allow), agent);
+    // Its first tab opens only at the start it was taken on for, and it goes only to the sites it was taken on for: no
+    // other port on this machine, nothing the server adds.
+    if (held && webOrigin(url) !== granted[0]) throw fail('NotAllowed', 'a journey your agent started opens only where it was started');
+    // Held to open's own list as any walk is (`allowedFor`): its start, and of the rest only what that list keeps (Greptile on #1932).
+    const site = held ? { origin: granted[0], allowed: [...new Set([granted[0], ...allowedFor(allow)])] } : admit(url, agent ? allow : allowedFor(allow), agent);
     const me = { stopped: false };
     opening = me;
     // Stopped or let go at any point from here: the walk never starts, and the tab made for it goes.
@@ -2098,7 +2142,7 @@ export const ops = {
       still();
       await chrome.debugger.attach({ tabId: tab.id }, '1.3');
       still();
-      walk = { tabId: tab.id, name, url: 'about:blank', origin: site.origin, allowed: site.allowed, writable: site.allowed, free: free === true, agent, named: named === true, signInPage: signInPage === true, mainFrame: undefined, loader: undefined, inflight: new Map(), quietSince: Date.now(), statuses: new Map(), watchers: new Set(), mouse: { x: 0, y: 0, down: false } };
+      walk = { tabId: tab.id, name, url: 'about:blank', origin: site.origin, allowed: site.allowed, writable: site.allowed, free: free === true, agent, strict: held, named: named === true, signInPage: signInPage === true, mainFrame: undefined, loader: undefined, inflight: new Map(), quietSince: Date.now(), statuses: new Map(), watchers: new Set(), mouse: { x: 0, y: 0, down: false } };
       await cmd('Page.enable');
       await watchNetwork();
       await cmd('Page.setLifecycleEventsEnabled', { enabled: true });
@@ -2341,6 +2385,8 @@ export const ops = {
         if (walk.agent) return null;
         const hit = await frameAt(px, py).catch(() => ({ off: 'null' }));
         if (hit.off !== null) throw fail('NotAllowed', 'a journey never reaches into a frame on another site');
+        // Paused or taken over while Chrome hit-tested: nothing more of this goes to the page.
+        overtaken(at);
         return hit.node;
       };
       // A wheel turned where the pointer is: the page scrolls as it would for a person.
@@ -2371,7 +2417,20 @@ export const ops = {
         await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: m.x, y: m.y, button: 'left', buttons: 1, clickCount: 1 });
       }
       if (action === 'up' || action === 'click') {
-        if (action === 'up') await onOwnSite(m.x, m.y);
+        if (action === 'up') {
+          try {
+            await onOwnSite(m.x, m.y);
+          } catch (err) {
+            // Refused where the pointer is now (or paused meanwhile): the press is cancelled, never finished, so no drag is
+            // left held down and nothing is clicked. Measured on Chrome for Testing 158: a release with no button fires
+            // neither mouseup nor click, and the next move holds no button (Greptile on #1932).
+            if (m.down) {
+              m.down = false;
+              await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'none', buttons: 0, clickCount: 0 }).catch(() => undefined);
+            }
+            throw err;
+          }
+        }
         // A button pressed is let go of whatever came meanwhile: a pause never leaves it held down.
         m.down = false;
         await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'left', buttons: 0, clickCount: 1 });
@@ -2498,3 +2557,6 @@ const screenshotOnce = ops.screenshot;
 
 // No op names where it acts: the walked tab, and nowhere else (guard.js).
 for (const [name, run] of Object.entries(ops)) ops[name] = (req = {}) => { onlyThisTab(req); return run(req); };
+
+/** Whether the walk under way is a journey the person's agent started with no press (REN-3189): its writes open only on the person's Yes. */
+export const strictWalk = () => walk?.strict === true;

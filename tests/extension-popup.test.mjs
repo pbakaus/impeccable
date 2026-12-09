@@ -2184,15 +2184,16 @@ for (const [label, status] of [['no account', { ok: true, available: false }], [
 
 // The Options page of a build loaded unpacked, with the worker's answers stubbed: `answer(msg)` answers each message,
 // and every message is kept in order.
-async function optionsPage(answer) {
+async function optionsPage(answer, { sites = [] } = {}) {
   const els = {};
-  const el = (id) => (els[id] ??= { id, hidden: false, textContent: '', value: '', listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; }, replaceChildren() {}, setAttribute() {} });
+  const el = (id) => (els[id] ??= { id, hidden: false, textContent: '', value: '', listeners: {}, children: [], addEventListener(type, fn) { this.listeners[type] = fn; }, replaceChildren(...kids) { this.children = kids; }, append(...kids) { this.children.push(...kids); }, setAttribute() {} });
+  const written = [];
   const sent = [];
   const context = {
     document: { getElementById: el, body: { dataset: {} }, createElement: () => el(Math.random().toString()) },
     chrome: {
       runtime: { lastError: null, sendMessage: (msg, done) => { sent.push(msg); Promise.resolve(answer(msg)).then(done); } },
-      storage: { local: { get: async () => ({}), set: async () => {} }, onChanged: { addListener() {} } },
+      storage: { local: { get: async () => ({ agentSites: sites }), set: async (values) => { written.push(values); } }, onChanged: { addListener() {} } },
     },
     URL,
   };
@@ -2200,9 +2201,21 @@ async function optionsPage(answer) {
   vm.createContext(context);
   for (const file of ['popup/words.js', 'popup/settings.js']) vm.runInContext(readFileSync(path.join(SOURCE, file), 'utf8'), context);
   await new Promise((resolve) => setTimeout(resolve, 0));
-  return { el, sent };
+  return { el, sent, written };
 }
 const PRODUCTION_STATUS = { ok: true, available: true, signedIn: false, server: 'https://api.impeccable.style', unpacked: true };
+
+// Greptile on #1932: Options' Remove wrote the list from its own page, and could undo an Always allow saved meanwhile,
+// or be undone by one. It asks the worker, the list's one writer, and writes nothing itself.
+test('Options removes a site your agent may always use through the worker, never by writing the list itself', async () => {
+  const page = await optionsPage(() => PRODUCTION_STATUS, { sites: ['https://linear.app', 'https://figma.com'] });
+  const rows = page.el('agent-sites-list').children;
+  assert.equal(rows.length, 2);
+  const remove = rows[1].children[1];
+  await remove.listeners.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(page.sent.filter((m) => m.account === 'forget-site'))), [{ account: 'forget-site', origin: 'https://figma.com' }]);
+  assert.equal(page.written.length, 0);
+});
 
 // Paul's report (7 Dec): typing staging into Server and pressing Sign in signed in to production.
 test('Options signs in to the server typed in its field, even when Sign in is pressed before the field commits', async () => {

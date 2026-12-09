@@ -47,7 +47,7 @@
 // of ours is removed when this worker starts, looked at again with each request the tab asks for, and often while any
 // is up, so none outlives its walk.
 import { boundaryHeld, endWalk, fail, frameHosts, hooks, note, signingInFrom, walk, writesHeld, writesHeldElsewhere } from './driver.js';
-import { STAGING_APP, STAGING_READ_ONLY, STAGING_REFUSED } from './guard.js';
+import { STAGING_APP, STAGING_READ_ONLY, STAGING_REFUSED, isOwnPage } from './guard.js';
 
 /**
  * A RE2 filter for one of the guard's path patterns on the staging app: what the Fetch hold doesn't see (a frame in a
@@ -145,7 +145,8 @@ function wanted() {
     { id: FRAMES_OUT, priority: 1, action: block, condition: { tabIds: [walk.tabId], ...(signingIn ? { excludedInitiatorDomains: hostsOf([signingIn]) } : {}), requestMethods: WRITES, ...NOT_TOP } },
     { id: ELSEWHERE_OUT, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, ...theirs], initiatorDomains: starters, requestMethods: WRITES, ...EVERY_KIND } },
     { id: POPUP_POSTS, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, -1, ...theirs], requestMethods: WRITES, ...EVERY_KIND } },
-    ...exactOrigins(walk.writable).slice(0, WRITABLE_MAX).map((origin, n) => ({ id: WRITABLE_FIRST + n, priority: 2, action: { type: 'allow' }, condition: { urlFilter: `|${origin}/`, requestMethods: WRITES, ...EVERY_KIND } })),
+    // Never a write rule for our own app, whatever a walk was given (cross-model read).
+    ...exactOrigins(walk.writable).filter((origin) => !isOwnPage(`${origin}/`, walk.agent)).slice(0, WRITABLE_MAX).map((origin, n) => ({ id: WRITABLE_FIRST + n, priority: 2, action: { type: 'allow' }, condition: { urlFilter: `|${origin}/`, requestMethods: WRITES, ...EVERY_KIND } })),
   ] : [];
   // The write hold, above WRITABLE: the walked tab's follows the Fetch hold (lifted for the moments after the person's
   // own press at a sign-in); beyond it (a tab the walk or a page opened, a worker), it never lifts for that. A tab that

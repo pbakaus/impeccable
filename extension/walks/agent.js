@@ -80,6 +80,20 @@ async function alwaysSites() {
 }
 
 /**
+ * The one writer of the sites the person always allows: each change in turn, reading the list as the one before it
+ * left it, so an Always allow and a Remove never undo each other (Greptile on #1932). Every change goes through here:
+ * the agent's own Always allow, a journey's (account/worker.js), and Options' Remove, which asks the worker.
+ */
+let sitesEdits = Promise.resolve();
+function editSites(change) {
+  const done = sitesEdits.then(async () => { await chrome.storage.local.set({ [SITES_KEY]: change(await alwaysSites()) }); });
+  sitesEdits = done.catch(() => undefined);
+  return done;
+}
+export const addSite = (origin) => editSites((now) => [...new Set([...now, origin])]);
+export const removeSite = (origin) => editSites((now) => now.filter((kept) => kept !== origin));
+
+/**
  * Whether the agent may use `origin`: allowed for this session, always allowed, or the person says so now. By exact
  * scheme, host and port: one site's Allow covers none of its neighbours.
  */
@@ -90,7 +104,7 @@ async function mayUse(origin) {
   const stopNotice = notice(host);
   const said = await askSite(host).finally(stopNotice);
   if (said === 'once' || said === 'always') askNext = false;
-  if (said === 'always') await chrome.storage.local.set({ [SITES_KEY]: [...new Set([...(await alwaysSites()), origin])] });
+  if (said === 'always') await addSite(origin);
   if (said !== 'once' && said !== 'always') return false;
   return allow(origin);
 }

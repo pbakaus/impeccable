@@ -25,6 +25,10 @@ export const COPY = {
     title: 'Your agent wants to start a journey',
     line: ({ persona, site, task }) => [`${persona || 'A persona'}${site ? ` on ${site}` : ''}`, task].filter(Boolean).join(': '),
     start: 'Start',
+    /** On a site not always allowed yet (REN-3189): the press allows it, and journeys there start on their own after. */
+    allowStart: (host) => `Always allow ${host} and start`,
+    /** What that press also does, said on the notice (the floor read): the site joins the list the person's own agent uses too. */
+    allowNote: (host) => `${host} joins the sites your agent may always use. Remove it in Options.`,
     later: 'Not now',
   },
   signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', signingIn: 'Finish in the window Chrome opened.' },
