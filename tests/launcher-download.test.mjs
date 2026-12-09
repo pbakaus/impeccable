@@ -920,8 +920,60 @@ test('sh launcher fails closed when IMPECCABLE_BIN is set but not runnable (neve
   }
 });
 
-test('cmd launcher fails closed when IMPECCABLE_BIN is set but not runnable', () => {
+test('cmd launcher source fails closed when IMPECCABLE_BIN is set but missing or a directory', () => {
   const cmd = fs.readFileSync(path.join(ROOT, 'skill/scripts/impeccable.cmd'), 'utf8');
   assert.match(cmd, /if not exist "%IMPECCABLE_BIN%" goto bad_env_bin/);
+  assert.match(cmd, /if exist "%IMPECCABLE_BIN%\\\." goto bad_env_bin/);
   assert.match(cmd, /:bad_env_bin[\s\S]*refusing to fall back[\s\S]*exit \/b 127/);
+});
+
+test('cmd launcher fails closed on Windows when IMPECCABLE_BIN is missing or an empty directory', { skip: WINDOWS ? false : 'Windows-only cmd.exe check' }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-cmd-envbin-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const scripts = path.join(root, 'scripts');
+  const home = path.join(root, 'home');
+  const siblingDir = path.join(scripts, 'bin', 'windows-x64');
+  fs.mkdirSync(siblingDir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(scripts, 'VERSION'), '0.0.0-test\n');
+  fs.copyFileSync(COMSPEC, path.join(siblingDir, 'impeccable.exe'));
+  const launcher = path.join(scripts, 'impeccable.cmd');
+  fs.copyFileSync(path.join(ROOT, 'skill/scripts/impeccable.cmd'), launcher);
+
+  const missing = path.join(root, 'missing-bin.exe');
+  const emptyDir = path.join(root, 'empty-dir');
+  fs.mkdirSync(emptyDir);
+
+  for (const bad of [missing, emptyDir]) {
+    const env = {
+      PATH: `${process.env.SystemRoot}\\System32;${process.env.SystemRoot}`,
+      HOME: home,
+      USERPROFILE: home,
+      TEMP: root,
+      TMP: root,
+      IMPECCABLE_HOME: path.join(root, 'cache'),
+      IMPECCABLE_BIN: bad,
+      SystemRoot: process.env.SystemRoot,
+      ComSpec: COMSPEC,
+      PROCESSOR_ARCHITECTURE: 'AMD64',
+    };
+    const result = await new Promise((resolve, reject) => {
+      let stdout = '';
+      let stderr = '';
+      const child = spawn(COMSPEC, ['/d', '/s', '/c', `""${launcher}" /c echo fallback-ran"`], {
+        env,
+        cwd: root,
+        windowsVerbatimArguments: true,
+        timeout: 20000,
+      });
+      child.stdout.on('data', chunk => { stdout += chunk; });
+      child.stderr.on('data', chunk => { stderr += chunk; });
+      child.on('error', reject);
+      child.on('close', (status, signal) => resolve({ status, signal, stdout, stderr }));
+    });
+    assert.equal(result.signal, null, `${bad}: ${JSON.stringify(result)}`);
+    assert.equal(result.status, 127, `${bad}: ${JSON.stringify(result)}`);
+    assert.equal(result.stdout.trim(), '', `${bad}: fallback must not run`);
+    assert.match(result.stderr, /IMPECCABLE_BIN.*refusing to fall back/, `${bad}: ${result.stderr}`);
+  }
 });
