@@ -4,6 +4,8 @@ This is a code-level audit, not a design critique. Check what's measurable and v
 
 **Web only.** Native platforms (`ios` / `android` / `adaptive`) route to [audit.native.md](audit.native.md) instead; if the project is native, switch to it now.
 
+One element (a Live pick, or the user names one): read [element-scope.md](element-scope.md) and follow it.
+
 ## Diagnostic Scan
 
 Run comprehensive checks across 5 dimensions and score each from 0 to 4 using the criteria below. When the app cannot run and committed visual-regression goldens or screenshot fixtures exist, inspect them and verify their freshness against current tokens, CSS, components, or assets.

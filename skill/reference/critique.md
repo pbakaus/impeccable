@@ -14,7 +14,7 @@ Resolve one stable target, run two independent assessments, synthesize a design 
 
 ### Setup
 
-1. **Resolve the target** to a concrete file path or URL, preferring a source path over a dev-server URL when both refer to the same surface because paths stay stable while ports drift.
+1. **Resolve the target** to a concrete file path or URL, preferring a source path over a dev-server URL when both refer to the same surface because paths stay stable while ports drift. One element (a Live pick, or the user names one): read [element-scope.md](element-scope.md) now and follow it throughout.
 2. **Confirm the target slugs cleanly**:
    ```bash
    {{scripts_path}}/impeccable critique-storage slug "<resolved-path-or-url>"

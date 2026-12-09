@@ -11,7 +11,7 @@
     "reference/adapt.native.md": 4250,
     "reference/android.md": 5500,
     "reference/animate.md": 8750,
-    "reference/audit.md": 12000,
+    "reference/audit.md": 12250,
     "reference/audit.native.md": 8750,
     "reference/bolder.md": 3750,
     "reference/clarify.md": 5000,
@@ -25,6 +25,7 @@
     "reference/distill.md": 6000,
     "reference/doctor.md": 4100,
     "reference/document.md": 14000,
+    "reference/element-scope.md": 2500,
     "reference/extract.md": 3500,
     "reference/generate.md": 8500,
     "reference/harden.md": 11500,
@@ -67,6 +68,14 @@
         "reference/critique.md"
       ],
       "max": 29250
+    },
+    "critique-element": {
+      "loads": [
+        "SKILL.src.md",
+        "reference/critique.md",
+        "reference/element-scope.md"
+      ],
+      "max": 31250
     },
     "build": {
       "loads": [

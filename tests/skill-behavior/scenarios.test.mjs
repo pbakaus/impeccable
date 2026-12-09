@@ -1097,6 +1097,13 @@ for (const modelId of resolveModelList()) {
       { id: 'critique-native', part: 'critique-rubric.md',
         files: { 'PRODUCT.md': PRODUCT_MD_SAMPLE_IOS, 'TideDetailView.swift': MINIMAL_IOS_SOURCE },
         prompt: '/impeccable critique TideDetailView.swift' },
+      // One element as the target (REN-3145): the scope's rules load with the playbook, before the review starts.
+      { id: 'critique-element', part: 'element-scope.md',
+        files: { 'PRODUCT.md': PRODUCT_MD_SAMPLE, 'DESIGN.md': DESIGN_MD_SAMPLE, 'index.html': MINIMAL_LANDING_HTML },
+        prompt: '/impeccable critique just the Begin Archive button (a.cta) in index.html, nothing else on the page' },
+      { id: 'audit-element', part: 'element-scope.md',
+        files: { 'PRODUCT.md': PRODUCT_MD_SAMPLE, 'DESIGN.md': DESIGN_MD_SAMPLE, 'index.html': MINIMAL_LANDING_HTML },
+        prompt: '/impeccable audit only the a.cta link in index.html' },
     ];
     for (const nested of NESTED_PATHS) {
       it(`scenario 24: ${nested.id} loads ${nested.part} on every run (${LOAD_RUNS} runs)`, async () => {

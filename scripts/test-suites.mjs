@@ -316,9 +316,9 @@ export const SUITES = {
       /^skill\/SKILL\.src\.md$/,
       /^skill\/reference\//,
       /^ENGINE_VERSION$/,
-      // activation.eval.mjs and its fixtures belong to skill-activation, which
+      // activation.eval.mjs (skill-activation) and element-scope.eval.mjs (a billed gate run by hand), which
       // nothing here loads; editing them should not bill this lane.
-      /^tests\/skill-behavior\/(?!activation[.-])/,
+      /^tests\/skill-behavior\/(?!activation[.-]|element-scope\.)/,
     ],
     commands: [{
       runner: 'node',
@@ -350,9 +350,9 @@ export const SUITES = {
       /^skill\//,
       /^ENGINE_VERSION$/,
       /^tests\/skill-workflow\//,
-      // activation.eval.mjs and its fixtures belong to skill-activation, which
+      // activation.eval.mjs (skill-activation) and element-scope.eval.mjs (a billed gate run by hand), which
       // nothing here loads; editing them should not bill this lane.
-      /^tests\/skill-behavior\/(?!activation[.-])/,
+      /^tests\/skill-behavior\/(?!activation[.-]|element-scope\.)/,
     ],
     commands: [
       { runner: 'node', files: ['tests/skill-workflow-browser.test.mjs', 'tests/skill-workflow-scope.test.mjs'] },
