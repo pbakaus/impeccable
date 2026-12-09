@@ -463,6 +463,33 @@ describe('walk page helpers', () => {
     });
   }
 
+  // A changed element whose class Vite's CSS Modules renamed (`_card_a1b2c_12`), in a real Chrome: its selectors are the
+  // browser's to read. Catches one no longer found, a selector widened past its other parts, and a plain match replaced.
+  it('finds a changed element by the class name Vite gave it, only where its own selector finds nothing', async () => {
+    const { helpers } = await import('../extension/walks/page-helpers.js');
+    const { default: puppeteer } = await import('puppeteer');
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      const named = (name) => `:is(.${name},[class^="${name}_"],[class*=" ${name}_"])`;
+      const box = (top, tag, cls) => `<${tag} class="${cls}" style="position:absolute;top:${top}px;height:50px;width:100px;margin:0"></${tag}>`;
+      const CARD = box(100, 'div', '_card_a1b2c_12');
+      for (const [label, body, selector, top] of [
+        ['renamed by Vite', CARD, named('card'), 100],
+        ['after another class', box(100, 'div', 'wide _card_a1b2c_12'), named('card'), 100],
+        ['the tag still counts', CARD + box(300, 'section', '_card_a1b2c_12'), `section${named('card')}`, 300],
+        ['the second class still counts', CARD + box(300, 'div', '_card_a1b2c_12 _open_a1b2c_20'), named('card') + named('open'), 300],
+        ['no element has the other part', CARD, `section${named('card')}`, null],
+        ['a longer name is another class', box(100, 'div', '_card_title_a1b2c_12'), named('card'), null],
+        ['a plain match stays the one found', CARD + box(300, 'div', 'card'), named('card'), 300],
+      ]) {
+        await page.setContent(`<!doctype html><body>${body}</body>`);
+        const marker = `&${selector}`;
+        assert.deepEqual(await page.evaluate(helpers.locateChange, [marker], 5), top === null ? null : { top, bottom: top + 50, markers: [marker] }, label);
+      }
+    } finally { await browser.close(); }
+  });
+
   // What an agent finds on a page carries labels only: never a field's value, a textarea's text, a list's choices, an
   // editable region's text or a password, however the field is wrapped.
   it('lists what an agent can use without any field contents', async () => {
