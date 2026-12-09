@@ -38,7 +38,7 @@ Suggested, if the release PR changes the manifest (126 of 132):
 Check a page before you ship. See what looks vibe coded, what stands out and what's out of line. Copy the list for your agent.
 ```
 
-### Description (3,415 of 16,000)
+### Description (3,419 of 16,000)
 
 ```text
 Impeccable checks the design of the page you have open. Click its icon, pick a check in the side panel, and see what to fix on the page itself. Copy what you find and paste it into your coding agent.
@@ -77,7 +77,7 @@ Signed in with Pro, the extension sends our server:
 
 What your own coding agent reads goes to that agent. If you talk instead of typing, Chrome sends your voice to Google's speech service.
 
-Privacy policy: https://impeccable.style/privacy
+Privacy policy: https://app.impeccable.style/privacy
 Source code: https://github.com/pbakaus/impeccable
 ```
 
@@ -302,7 +302,7 @@ Chrome requires all three. Tick them once the publisher has confirmed.
 ### Privacy policy URL
 
 ```text
-https://impeccable.style/privacy
+https://app.impeccable.style/privacy
 ```
 
 The page must cover this version before it is submitted.
