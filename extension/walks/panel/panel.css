@@ -422,37 +422,12 @@ b { font-weight: 500; }
 .seg button:hover { color: var(--ink); }
 .seg button[aria-pressed="true"] { background: var(--paper-raised); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px oklch(13% 0 0 / .12); }
 
-/* Scan's two lenses, Design and Alignment (REN-2750), and the Alignment lens: the edges that are off, one row each. */
-.seg.lens { grid-template-columns: repeat(3, 1fr); margin-bottom: 4px; }
+/* Align check (`align`) and Focus check (`views`) when they couldn't run. */
 .align { flex: 1 0 auto; display: flex; flex-direction: column; }
 .align-hd { margin: 40px 0 20px; }
-.align[data-state="checking"] .align-hd { color: var(--muted); }
-.align-rows { border-top: 1px solid var(--rule); margin-bottom: 20px; }
-.align-rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 11px 10px; margin: 0 -10px; border-bottom: 1px solid var(--rule); border-radius: 3px; cursor: default; outline: none; }
-.align-rows li:hover, .align-rows li:focus-visible { background: var(--paper-deep); }
-.align-rows li:focus-visible { box-shadow: inset 0 0 0 2px oklch(46% .08 188); }
-.align-name { color: var(--ink); font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.align-sel { grid-column: 1; font-family: var(--mono); font-size: 11px; color: oklch(46% .08 188); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.align-fix { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-family: var(--mono); font-size: 12px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .align-acts { display: flex; margin-top: 12px; }
-/* Check (REN-3110): Alignment's rows with the row's number before them, in page order. */
-.check-sub { margin: -12px 0 16px; font-size: 13px; line-height: 18px; color: var(--muted); }
-.check-rows li { grid-template-columns: 20px minmax(0, 1fr) auto; }
-.check-n { grid-row: 1 / span 2; padding-top: 2px; font-family: var(--mono); font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.check-rows .align-name { grid-column: 2; }
-.check-rows .align-sel { grid-column: 2; }
-.check-rows .align-fix { grid-column: 3; }
-.check-detail { grid-column: 2 / span 2; margin-top: 2px; font-size: 12px; line-height: 17px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-/* The Views lens (REN-2750, pick A): the three views of what is on screen, one to a row and wide; one hovered lies over the page. */
 .views { flex: 1 0 auto; display: flex; flex-direction: column; }
 .views-hd { margin: 40px 0 20px; }
-.views[data-state="drawing"] .views-hd { color: var(--muted); }
-.views-grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
-.views-grid li { border-radius: 8px; outline: none; cursor: default; }
-.views-grid img { display: block; width: 100%; aspect-ratio: 16 / 7; object-fit: cover; object-position: left top; border-radius: 6px; outline: 1px solid var(--rule); }
-.views-grid li:hover img, .views-grid li:focus-visible img { outline: 2px solid var(--ink); outline-offset: 2px; }
-.views-grid b { display: block; margin-top: 7px; font-size: 13px; font-weight: 600; color: var(--ink); }
-.views-grid small { display: block; margin-top: 1px; font-size: 12px; color: var(--muted); }
 /* The quiet button's ink, not its padding, meets the gold button's right edge, as Scan's does (shared/scan.css). */
 .align-acts .btn-quiet { margin-right: -10px; }
 .chips { position: relative; display: flex; flex-wrap: wrap; gap: 6px; }
@@ -580,7 +555,6 @@ b { font-weight: 500; }
 /* A tool's screen: Back and the page, the tool's name in the home's headline voice, then what it found. */
 .out-body { flex: 1 0 auto; display: flex; flex-direction: column; }
 .out-body :is(.views-hd, .align-hd) { margin: 0 0 16px; font-family: var(--font); font-size: 15px; font-weight: 400; line-height: 1.45; color: var(--text); }
-.out-body .views[data-state="drawn"] .views-hd { display: none; }
 
 /* Focus check (variation A, "Already on", build/extension-captures/focus-check): the goal, the two looks as tiles, the one
    on the page in gold with an ink edge, and what to do next. */
