@@ -417,6 +417,7 @@ export const COPY = {
     through: (name) => `${name || 'Your persona'} got through.`,
     friction: (name) => `${name || 'Your persona'} got through, with friction.`,
     partway: (name) => `${name || 'Your persona'} got partway.`,
+    outOfTime: (name) => `${name || 'Your persona'} ran out of time.`,
     stopped: (name) => `You stopped ${name || 'the journey'}.`,
     failed: 'The journey ended.',
     found: (name, n) => `${name || 'Your persona'} found ${issues(n)}`,

@@ -1861,11 +1861,11 @@ function mood(state) {
   return ending === 'through' ? 'delighted' : ending ? 'confused' : 'neutral';
 }
 
-/** A finished walk's outcome, as the web names it: through, friction or partway; null with no verdict. */
+/** A finished walk's outcome, as the web names it: through, friction or partway (out of time, where its time limit ended it); null with no verdict. */
 function verdict() {
   const finished = view.outcome?.finished;
   if (typeof finished !== 'boolean') return null;
-  return !finished ? 'partway' : view.outcome.issues.length ? 'friction' : 'through';
+  return !finished ? (view.outcome.outOfTime ? 'outOfTime' : 'partway') : view.outcome.issues.length ? 'friction' : 'through';
 }
 
 function end() {
