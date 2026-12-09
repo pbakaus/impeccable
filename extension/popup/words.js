@@ -8,6 +8,7 @@ globalThis.IMPECCABLE_WORDS = {
     signedOut: 'Not signed in.',
     signOut: 'Sign out',
     agentSites: 'Sites your agent may always use',
+    agentSitesNone: 'None yet. Your agent asks you the first time it uses a site.',
     remove: 'Remove',
     failed: 'Couldn’t sign in. Try again.',
     serverRefused: 'That isn’t an Impeccable server this build can sign in to.',

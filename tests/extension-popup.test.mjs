@@ -353,6 +353,7 @@ test('the popup is the detector alone, with no account', async () => {
 // The walk side panel (walks/panel/panel.js), run as a module against a stub DOM and a stubbed Chrome.
 const where = (h) => h.app.querySelector('span.where')?.children[0]?.textContent ?? '';
 const { STUBS } = await import('../extension/walks/panel/stub.js');
+await import('../extension/shared/findings-report.js'); // panel.html loads it first
 let panels = 0;
 // `status` left out is a server that says no to sign-in: an answer that decides nothing is asked again on a timer.
 async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' }, check = { ok: false, why: 'unset' }, focusCheck = { ok: false, why: 'unset' }, heat = { ok: false, why: 'unset' }, animates = false } = {}) {
@@ -411,7 +412,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
     chrome: {
       // A persona made is in the list from then on, as the worker's is; one removed is gone from it. The account comes
       // as a copy, as a message does: a test changes it for the next answer only.
-      runtime: { id: 'ext', onMessage: { addListener: (listener) => messaged.push(listener) }, getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return typeof align === 'function' ? align() : align; if (message.action === 'views') return typeof views === 'function' ? views() : views; if (message.action === 'check') return typeof check === 'function' ? check() : check; if (message.action === 'focus') return focusCheck; if (message.action === 'heat-open') return { ok: true }; if (message.action === 'heat') return typeof heat === 'function' ? heat() : heat; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
+      runtime: { id: 'ext', onMessage: { addListener: (listener) => messaged.push(listener) }, getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return typeof align === 'function' ? align() : align; if (message.action === 'views') return typeof views === 'function' ? views() : views; if (message.action === 'check') return typeof check === 'function' ? check() : check; if (message.action === 'focus') return typeof focusCheck === 'function' ? focusCheck() : focusCheck; if (message.action === 'heat-open') return { ok: true }; if (message.action === 'heat') return typeof heat === 'function' ? heat() : heat; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
       storage: { local: area(local), session: { ...area(session), onChanged: { addListener: (listener) => changed.push(listener) } } },
       action: { async openPopup() { opened.push('popup'); } },
       // Focus check's or Heat map's hold on a page: every look sent over it, whether the panel has let go, and what the page says back.
@@ -436,7 +437,8 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   const switchTo = async (id, next = at, status = 'complete') => { front = id; at = next; load = status; for (const listener of activated) listener({ tabId: id }); for (let n = 0; n < 3; n += 1) await tick(); };
   // What Chrome says of the tab in front, as Chromium sends it: a load is { status: 'loading' } as it commits, with the
   // address if it is another, then { status: 'complete' }. A move of the #fragment is sent the same way.
-  const change = async (said) => { at = said.url ?? at; load = said.status ?? load; for (const listener of updated) listener(front, said); for (let n = 0; n < 5; n += 1) await tick(); };
+  // `ago`: how long since, by default as long as a check waits for a page that changed its own address to draw.
+  const change = async (said, ago = 700) => { at = said.url ?? at; load = said.status ?? load; const { now } = Date; if (said.url) Date.now = () => now() - ago; for (const listener of updated) listener(front, said); Date.now = now; for (let n = 0; n < 5; n += 1) await tick(); };
   const navigate = (next) => change({ status: 'loading', url: next });
   const loaded = () => change({ status: 'complete' });
   const reload = async () => { await change({ status: 'loading' }); await loaded(); };
@@ -910,7 +912,7 @@ for (const [label, status, offers] of [
       await h.navigate('https://impeccable.reviews/app/-/account?tab=plan');
       assert.equal(asked(h), shown + 1, 'back from another tab, or the tab gone elsewhere: asked again, once in 2 s');
       await wait(2000);
-      await h.navigate('https://impeccable.reviews/app/-/account');
+      await h.change({ status: 'loading', url: 'https://impeccable.reviews/app/-/account' }, 0);
       assert.equal(asked(h), shown + 2);
       await h.press('get-pro');
       await h.press('another-account');
@@ -998,6 +1000,36 @@ test('the side panel’s cog opens the account in the panel: the email, a way to
   assert.deepEqual([h.body.dataset.screen, h.acts().filter((act) => ['your-personas', 'help', 'sign-out', 'scan', 'history'].includes(act)), h.app.querySelector('b[data-email]')], ['signed-out', ['help'], null]);
   await h.press('help');
   assert.deepEqual([issue(), cog().attributes['aria-expanded']], [['https://github.com/pbakaus/impeccable/issues/new', ['body'], true, false], 'false']);
+});
+
+// What the persona typed in, said at the end: the fields it knows, and never as if that list were whole when it may not
+// be (focus that moved as it typed; Greptile on #1960).
+test('the end says the fields the persona typed in, and that there may be others when it may have missed some', async () => {
+  const { COPY } = await import('../extension/walks/panel/copy.js');
+  assert.equal(COPY.end.leftTyped('Mira', ['Email', '']), 'Mira typed in “Email” and another field. The page may still save that text.');
+  assert.equal(COPY.end.leftTyped('Mira', ['Email'], true), 'Mira typed in “Email” and maybe other fields. The page may still save that text.');
+});
+
+// Paul's try of the guard chain (8 Dec): the sites his agent may always use were only behind a right-click. Signed in
+// with Pro, the cog opens Options, where they're kept; signed out, or without Pro, it offers nothing of the kind.
+test('the side panel’s cog opens the sites your agent may use, signed in with Pro only', async () => {
+  const pro = await sidePanel({ view: STUBS.idle, status: { ...signedIn, pro: true } });
+  await pro.press('settings');
+  await pro.press('agent-sites');
+  assert.deepEqual([pro.opened, pro.acts().includes('agent-sites')], [['options'], false], 'Options opens and the menu closes');
+  const without = await sidePanel({ view: STUBS.idle, status: { ...signedIn, pro: false } });
+  if (without.acts().includes('settings')) await without.press('settings');
+  assert.equal(without.acts().includes('agent-sites'), false, 'no Pro');
+  const out = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false } });
+  await out.press('settings');
+  assert.equal(out.acts().includes('agent-sites'), false, 'signed out');
+});
+
+test('Options shows the sites your agent may always use even before there are any, and says how one is added', async () => {
+  const page = await optionsPage(() => PRODUCTION_STATUS);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual([page.el('agent-sites').hidden, page.el('agent-sites-label').textContent, page.el('agent-sites-none').hidden, page.el('agent-sites-none').textContent],
+    [false, 'Sites your agent may always use', false, 'None yet. Your agent asks you the first time it uses a site.']);
 });
 
 // Before Pro too, in every state of Scan: a page no extension can read has no other way to report it.
@@ -1378,6 +1410,55 @@ test('Heat map goes to the next page, and to another tab in front, and starts on
   assert.deepEqual([h.ports.at(-1).held, h.state()], [true, 'drawn']);
 });
 
+test('a page that changes its own address is checked once it has had time to draw, not as the page before', async (t) => {
+  const signed = { view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }] };
+  const tools = [['check', { ok: true, rows: [], missed: [], url: 'https://tidy.example/' }, ['out-align'], { view: STUBS['signed-out'], status: OUT }],
+    ['align', { ok: true, measurement: { findings: [] } }, ['scan', 'lens-alignment'], signed], ['views', { ok: true, views: [{ kind: 'notan', dataUrl: 'data:,' }] }, ['scan', 'lens-views'], signed]];
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000 });
+  for (const [action, good, presses, options] of tools) {
+    const h = await sidePanel({ ...options, [action]: good });
+    for (const act of presses) await h.press(act);
+    const asks = () => h.sent.filter((m) => m.action === action).length;
+    assert.deepEqual([action, asks()], [action, 1]);
+    const go = async (url) => { await h.change({ status: 'loading', url }, 0); await h.change({ status: 'complete' }, 0); };
+    const pass = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
+    await go('https://tidy.example/two');
+    await pass(500);
+    await go('https://tidy.example/three');
+    await pass(600);
+    assert.deepEqual([action, asks(), h.app.querySelectorAll('[data-state="checking"]').length + h.app.querySelectorAll('[data-state="drawing"]').length], [action, 1, 1], 'still at work');
+    await pass(200);
+    assert.deepEqual([action, asks()], [action, 2]);
+    await pass(2000);
+    assert.deepEqual([action, asks()], [action, 2], 'once');
+  }
+});
+
+for (const found of [true, false]) {
+  test(`a check that failed ${found ? 'on one tab' : 'with no tab to be found'} is tried on the next one that comes to the front`, async () => {
+    const rows = { ok: true, rows: [], missed: [], url: 'https://tidy.example/' };
+    const tools = { focus: ['focusCheck', 'focus', { ok: true, tones: [70, 160] }], heat: ['heat', 'heat-open', { ok: true }], align: ['check', 'check', rows] };
+    for (const [tool, [answers, action, good]] of Object.entries(tools)) {
+      let works = false;
+      const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, [answers]: () => (works ? good : { ok: false, why: 'origin' }) });
+      const { query } = globalThis.chrome.tabs;
+      if (!found) globalThis.chrome.tabs.query = async () => [];
+      const send = globalThis.chrome.runtime.sendMessage; // the panel's own stand-in always opens Heat map
+      if (tool === 'heat') globalThis.chrome.runtime.sendMessage = async (message) => (message.action === 'heat-open' && !works ? (h.sent.push(message), { ok: false }) : send(message));
+      await h.press(`out-${tool}`);
+      for (let n = 0; n < 5; n += 1) await tick();
+      const again = `${tool === 'align' ? 'check' : tool}-again`;
+      const failed = () => h.app.querySelectorAll('[data-state="failed"]').length > 0;
+      assert.deepEqual([tool, failed(), h.acts().includes(again)], [tool, true, true]);
+      works = true;
+      globalThis.chrome.tabs.query = query;
+      await h.switchTo(2, 'https://other.example/');
+      for (let n = 0; n < 5; n += 1) await tick();
+      assert.deepEqual([tool, failed(), h.sent.filter((m) => m.action === action).at(-1)?.tabId], [tool, false, 2]);
+    }
+  });
+}
+
 // Align check's own page, with the cards as a stand-in that keeps what it was given (the real ones: extension-checks.test.mjs).
 const miss = (card, name, say) => ({ kind: card === 'icon' || card === 'corner' ? 'optical' : 'alignment', where: `.${name}`, detail: `${name} is off.`, miss: { card, name: `“${name}”`, say } });
 async function alignCheck(t, check, { removed, ...cards } = {}) {
@@ -1495,6 +1576,17 @@ test('a page moving its own #fragment draws nothing again: the home, or the View
   await h.navigate('https://tidy.example/pricing#faq');
   await h.loaded();
   assert.ok(drawn()[0] === views[0] && drawn()[1] === 1, 'the views stay as they were');
+});
+
+test('an app’s own route in the #fragment is another page: the Views lens draws it', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], url: 'https://tidy.example/#/products', views: { ok: true, views: [{ kind: 'notan', dataUrl: 'data:,' }] } });
+  await h.press('scan');
+  await h.press('lens-views');
+  const drawn = () => h.sent.filter((m) => m.action === 'views').length;
+  const before = drawn();
+  await h.navigate('https://tidy.example/#/checkout');
+  await h.loaded();
+  assert.ok(drawn() > before);
 });
 
 // Catches the page before a reload outliving it: its thumbnails stale, and hovering showing nothing.
@@ -2163,15 +2255,16 @@ for (const [label, status] of [['no account', { ok: true, available: false }], [
 
 // The Options page of a build loaded unpacked, with the worker's answers stubbed: `answer(msg)` answers each message,
 // and every message is kept in order.
-async function optionsPage(answer) {
+async function optionsPage(answer, { sites = [] } = {}) {
   const els = {};
-  const el = (id) => (els[id] ??= { id, hidden: false, textContent: '', value: '', listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; }, replaceChildren() {}, setAttribute() {} });
+  const el = (id) => (els[id] ??= { id, hidden: false, textContent: '', value: '', listeners: {}, children: [], addEventListener(type, fn) { this.listeners[type] = fn; }, replaceChildren(...kids) { this.children = kids; }, append(...kids) { this.children.push(...kids); }, setAttribute() {} });
+  const written = [];
   const sent = [];
   const context = {
     document: { getElementById: el, body: { dataset: {} }, createElement: () => el(Math.random().toString()) },
     chrome: {
       runtime: { lastError: null, sendMessage: (msg, done) => { sent.push(msg); Promise.resolve(answer(msg)).then(done); } },
-      storage: { local: { get: async () => ({}), set: async () => {} }, onChanged: { addListener() {} } },
+      storage: { local: { get: async () => ({ agentSites: sites }), set: async (values) => { written.push(values); } }, onChanged: { addListener() {} } },
     },
     URL,
   };
@@ -2179,9 +2272,21 @@ async function optionsPage(answer) {
   vm.createContext(context);
   for (const file of ['popup/words.js', 'popup/settings.js']) vm.runInContext(readFileSync(path.join(SOURCE, file), 'utf8'), context);
   await new Promise((resolve) => setTimeout(resolve, 0));
-  return { el, sent };
+  return { el, sent, written };
 }
 const PRODUCTION_STATUS = { ok: true, available: true, signedIn: false, server: 'https://api.impeccable.style', unpacked: true };
+
+// Greptile on #1932: Options' Remove wrote the list from its own page, and could undo an Always allow saved meanwhile,
+// or be undone by one. It asks the worker, the list's one writer, and writes nothing itself.
+test('Options removes a site your agent may always use through the worker, never by writing the list itself', async () => {
+  const page = await optionsPage(() => PRODUCTION_STATUS, { sites: ['https://linear.app', 'https://figma.com'] });
+  const rows = page.el('agent-sites-list').children;
+  assert.equal(rows.length, 2);
+  const remove = rows[1].children[1];
+  await remove.listeners.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(page.sent.filter((m) => m.account === 'forget-site'))), [{ account: 'forget-site', origin: 'https://figma.com' }]);
+  assert.equal(page.written.length, 0);
+});
 
 // Paul's report (7 Dec): typing staging into Server and pressing Sign in signed in to production.
 test('Options signs in to the server typed in its field, even when Sign in is pressed before the field commits', async () => {
@@ -2316,6 +2421,19 @@ test('Slop check scans a reloaded page again, and keeps its results as the #frag
   h.to({ status: 'complete' });
   await h.wait(0);
   assert.equal(h.scans(), 2);
+});
+
+test('an app’s own route in the #fragment is another page: Slop check scans it', async (t) => {
+  const h = await slopCheck(t);
+  h.finish();
+  for (const [route, scans] of [['#/products', 2], ['#/checkout', 3], ['#!help', 4]]) {
+    h.to({ status: 'loading', url: `https://example.test/page${route}` });
+    h.to({ status: 'complete' });
+    await h.wait(800);
+    assert.deepEqual([route, h.scans()], [route, scans]);
+    h.say('scan-started');
+    h.say('findings-updated', { findings: FOUND, url: `https://example.test/page${route}`, scanComplete: true });
+  }
 });
 
 test('a scan that failed in Slop check is tried again only when asked', async (t) => {

@@ -132,7 +132,7 @@ impl Presence {
         let procs = snapshot();
         let me = procs.get(&std::process::id())?;
         let parent = harness_process(&procs, me.pid);
-        let repo = impeccable_account::health::repo_key(&cwd.display().to_string(), env);
+        let repo = impeccable_account::repo::repo_key(&cwd.display().to_string(), env);
         let record = json!({
             "v": 1,
             "pid": me.pid,

@@ -54,8 +54,8 @@ let activeTabId = null;
 let windowId = null;
 /** The front tab's address as last heard, to tell a move of its #fragment (a section spy as the page scrolls) from a navigation. */
 let tabUrl = '';
-/** Whether two addresses are the same document: the same but for the #fragment. */
-const samePage = (a, b) => typeof a === 'string' && typeof b === 'string' && a.split('#')[0] === b.split('#')[0];
+/** Whether two addresses are the same page: the same but for a section's #fragment. */
+const samePage = (a, b) => typeof a === 'string' && typeof b === 'string' && ImpeccableReport.pageOf(a) === ImpeccableReport.pageOf(b);
 let currentScan = null;
 let revision = 0;
 /** The findings shown (a scan's partial results too), a scan under way, and why this page can't be scanned. */
@@ -244,10 +244,11 @@ const cardActions = {
   },
   describe: (id) => ruleSays.get(id),
 };
-/** The page scanned has its cards open: a finding pointed at there opens its card here (`page-pointed`, content/content-script.js). */
+/** The page scanned has its cards open, and which findings have no outline there: those removed, and those of a rule turned off since the scan. A finding pointed at there opens its card here (`page-pointed`, content/content-script.js). */
 function tellPage(findings) {
   if (!cards() || activeTabId == null || !findings.length) return;
-  Promise.resolve(chrome.runtime.sendMessage({ action: 'slop-cards', tabId: activeTabId, without: pick(findings, isRemoved).flatMap(({ selector, findings: off }) => off.map(({ type, detail }) => [selector, type, detail])) })).catch(() => {});
+  const off = (item, finding) => settings.disabledRules.includes(finding.type) || isRemoved(item, finding);
+  Promise.resolve(chrome.runtime.sendMessage({ action: 'slop-cards', tabId: activeTabId, without: pick(findings, off).flatMap(({ selector, findings: its }) => its.map(({ type, detail }) => [selector, type, detail])) })).catch(() => {});
 }
 /** Which list the findings are drawn in now: the cards are put away whole, as they let go of the page. */
 let carded = false;
@@ -273,8 +274,8 @@ function updateFindings(all) {
   countDisplay.classList.toggle('has-findings', count > 0);
   countLabel.textContent = count === 1 ? 'issue' : 'issues';
   btnToggle.disabled = count === 0;
-  // Findings about the whole page alone: nothing is outlined, so there is nothing to hide.
-  btnToggle.hidden = count > 0 && findings.every((item) => item.isPageLevel === true);
+  // Findings about the whole page alone, or of rules turned off: nothing is outlined, so there is nothing to hide.
+  btnToggle.hidden = findings.length > 0 && withoutOff(findings).every((item) => item.isPageLevel === true);
   drawFindings(findings);
   showRemoved(cards() ? pick(all, isRemoved) : []);
   tellPage(all);
@@ -600,7 +601,7 @@ document.getElementById('scan-issue')?.setAttribute('href', `https://github.com/
 prefs.hidden = true;
 show();
 showSettings();
-void loadSettings();
+// Findings can be here before the rules turned off and the findings removed are known.
+for (const known of [loadSettings(), removed?.load?.()]) void known?.then(() => { if (cards() && shownFindings.length) updateFindings(shownFindings); });
 void loadRules();
-void removed?.load?.().then(() => { if (cards() && shownFindings.length) updateFindings(shownFindings); });
 loadState();

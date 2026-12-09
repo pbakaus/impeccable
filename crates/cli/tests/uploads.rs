@@ -104,20 +104,20 @@ fn every_path(env: &HashMap<String, String>, root: &Path) -> String {
     said.push_str(&String::from_utf8_lossy(&out.stderr));
     accept_variant(env, root, "ab12cd34");
     run(env, root, &["setup-report"]);
-    // The post-critique scan and the screenshot job are detached.
+    // The screenshot job is detached.
     std::thread::sleep(std::time::Duration::from_secs(4));
     said
 }
 
-// Catches (REN-2530): any upload leaving before the person chose it: the sign-in scan, health counts, DESIGN.md, a
-// critique, its screenshots, a prototype or the setup report; and the off line missing from human output or
+// Catches (REN-2530): any upload leaving before the person chose it: DESIGN.md, a critique, its
+// screenshots, a prototype or the setup report (or scan counts at all); and the off line missing from human output or
 // leaking into --json and --quiet.
 #[test]
 fn nothing_leaves_a_signed_in_machine_until_a_kind_is_turned_on() {
     let (fake, env, root) = signed_in("uploads-none");
     let said = every_path(&env, &root);
     assert_eq!(uploads(&fake), Vec::<String>::new(), "the service saw uploads");
-    assert_eq!(said.matches("Not sent to Impeccable: health is off.").count(), 1, "{said}");
+    assert!(!said.contains("health"), "{said}");
     assert_eq!(said.matches("Not sent to Impeccable: critiques is off.").count(), 1, "{said}");
     // Turning one on needs the person at their terminal: an agent's (no terminal) is refused.
     let out = run(&env, &root, &["uploads", "on", "critiques"]);
@@ -139,29 +139,4 @@ fn one_kind_on_sends_only_that_kind() {
     std::fs::write(root.join("DESIGN.md"), "# Design\nCalmer.\n").unwrap();
     run(&env, &root, &["detect", "."]);
     assert_eq!(uploads(&fake), vec!["/cli/v1/critiques".to_string(), "/cli/v1/design".to_string()]);
-}
-
-// Catches (REN-2534): DO_NOT_TRACK not stopping the sign-in scan, even with its switch on.
-#[test]
-fn do_not_track_stops_the_sign_in_scan_with_its_switch_on() {
-    let fake = Fake::start();
-    {
-        let mut k = fake.knobs.lock().unwrap();
-        k.health = true;
-        k.foundations = true;
-    }
-    let mut env = fake.env("uploads-dnt");
-    let account = impeccable_account::config::Account::from_env(&env).unwrap();
-    impeccable_account::uploads::seed(&account, &impeccable_account::uploads::Kind::ALL);
-    env.insert("DO_NOT_TRACK".into(), "1".into());
-    let root = Path::new(&env["IMPECCABLE_HOME"]).join("repo");
-    std::fs::create_dir_all(&root).unwrap();
-    assert!(Command::new("git").arg("init").arg("-q").arg(&root).status().unwrap().success());
-    std::fs::write(root.join("page.html"), "<h1>Hi</h1>\n").unwrap();
-    let mut child = impeccable(&env, &root, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let mut url = String::new();
-    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
-    browser(url.trim());
-    assert!(child.wait().unwrap().success());
-    assert_eq!(uploads(&fake), Vec::<String>::new());
 }

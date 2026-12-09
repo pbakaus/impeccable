@@ -25,23 +25,18 @@ impeccable-comp-verbs = { workspace = true }
 impeccable-shot = { workspace = true }
 impeccable-agents = { workspace = true }
 impeccable-mcp = { workspace = true }
-impeccable-foundations-scan = { workspace = true }
 impeccable-distill = { workspace = true }
 serde_json = { workspace = true }
-regex = { workspace = true }
 base64 = "0.22"
 sha2 = "0.10"
 semver = "1"
 url = "2"
-ureq = { version = "2", default-features = false, features = ["tls"] }
-# Already in the tree through ureq: the outside foundations read the site's certificate.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-webpki-roots = "0.26"
 libc = "0.2"
 toml_edit = "0.22"
 
 [dev-dependencies]
 impeccable-account = { workspace = true, features = ["test-release-keys"] }
+regex = { workspace = true }
 ring = "0.17.14"
 base64 = "0.22"
 serde_json = { workspace = true }

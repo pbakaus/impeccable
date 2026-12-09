@@ -404,10 +404,13 @@ async function checkTab(tabId, { selector = '', design = true } = {}) {
   if (checkTurns.get(tabId) !== turn) return { ok: false, why: 'replaced', checked, missed };
   if (shown?.gone) return fail({ ok: false, why: 'gone', checked: [], missed: Object.keys(ran) });
   if (!Array.isArray(shown?.rows)) return fail({ ok: false, why: 'page', checked, missed });
-  // A pick the detector can't vouch for (a counted finding outside it may speak for elements inside): design is missed.
-  const vouched = shown.unsure ? { checked: checked.filter((kind) => kind !== 'design'), missed: [...new Set([...missed, 'design'])] } : { checked, missed };
-  if (!vouched.checked.length) return fail({ ok: false, why: 'page', ...vouched });
-  return { ok: true, rows: shown.rows.map(({ n, kind, what, fix, where, detail, box, miss }) => ({ n, kind, what, fix, where, detail, box: box ?? null, ...(miss ? { miss } : {}) })), ...vouched };
+  // A pick the detector can't fully vouch for (a counted finding outside it may speak for elements inside): its own
+  // design rows stand, `elsewhere` says a rule elsewhere may also apply, and design counts as checked only with rows of
+  // its own, so it never reads as fine.
+  const designRows = shown.rows.some((row) => row.kind === 'design');
+  const vouched = shown.unsure && !designRows ? { checked: checked.filter((kind) => kind !== 'design'), missed } : { checked, missed };
+  if (!vouched.checked.length) return fail({ ok: false, why: 'page', ...vouched, ...(shown.unsure ? { elsewhere: true } : {}) });
+  return { ok: true, rows: shown.rows.map(({ n, kind, what, fix, where, detail, box, miss }) => ({ n, kind, what, fix, where, detail, box: box ?? null, ...(miss ? { miss } : {}) })), ...vouched, ...(shown.unsure ? { elsewhere: true } : {}) };
 }
 
 // The Alignment lens's marks on a tab (REN-2750, content/align-overlay.js), asked for by the popup or side panel alone.

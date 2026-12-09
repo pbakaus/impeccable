@@ -4,7 +4,7 @@
 // (the walk protocol, panel control).
 import { unseen, whenPressed, withoutBadge } from './badge.js';
 import { resultLink } from './handoff.js';
-import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, unhold, unnote, walk, writesNow } from './driver.js';
+import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
 import { current, dispatch, onView } from './store.js';
 import { ON_TAB, detachAction, isLive } from './view.js';
 
@@ -88,8 +88,10 @@ async function clear(name) {
     // Over (the socket went, the tab closed, it failed): nothing is coming back to wait for.
     if (!ON_TAB.includes(state)) throw fail('OutingClosed', 'no tab is open');
     if (state === 'paused' || current().ask) { waited = true; await new Promise((go) => { held.push(go); }); continue; }
-    // Not before the server's scripts are back on after a sign-in pause or a take-over (driver.js `seal`). Paused again
-    // meanwhile, or its scripts still off at a sign-in: the op waits, as for any pause.
+    // Not before the walk is guarded again after a hand-back, a write window's change or a debugger that came back
+    // (driver.js `guardReady`), nor before the server's scripts are back on after a sign-in pause or a take-over
+    // (driver.js `seal`). Paused again meanwhile, or its scripts still off at a sign-in: the op waits, as for any pause.
+    await guardReady();
     await fresh();
     if (current().state !== 'walking' || current().ask) continue;
     const signIn = await signInNow();
@@ -165,6 +167,26 @@ for (const [name, run] of Object.entries(ops)) {
       if (req?.open === true && stopped) throw fail('Stopped', 'the person stopped this journey');
       if (req?.open === true && current().state === 'takeover') throw fail('TakenOver', 'the person is using the tab');
       if (req?.open === true && current().state !== 'walking') throw fail('Paused', 'the journey is paused');
+      // A journey the person's agent started opens writes on a deed the server approved, as any journey does: the guard
+      // keeps them to its sites, frames, popups and workers too, and the origin boundary stays up (REN-3192).
+      // Opened only on a guarded tab with nothing being asked (cross-model read): never while the person decides
+      // something, the debugger is off, or the guard is still coming back.
+      if (req?.open === true && current().ask) throw fail('Paused', 'the person is answering a question');
+      if (req?.open === true) {
+        // A close that comes while this waits wins: the open never undoes it (Greptile on #1948).
+        const shut = writesNow();
+        await guardReady();
+        if (writesNow() !== shut) throw fail('Paused', 'the writes were closed meanwhile');
+        if (stopped) throw fail('Stopped', 'the person stopped this journey');
+        if (!walk || walk.lost || current().state !== 'walking') throw fail('Paused', 'the journey is paused');
+        // Looked at again after the wait, and never with a sign-in on the page, or one that can't be read (cross-model
+        // read): a password goes nowhere through an open write window.
+        if (current().ask) throw fail('Paused', 'the person is answering a question');
+        if ((await signInNow()) !== false) throw fail('Paused', 'the page asks for a sign-in');
+        if (!walk || walk.lost || current().state !== 'walking' || current().ask) throw fail('Paused', 'the journey is paused');
+        // Last, right before it opens: nothing waits between this and the open.
+        if (writesNow() !== shut) throw fail('Paused', 'the writes were closed meanwhile');
+      }
       return acting(req);
     }
     let ask = askOf(name, req);
@@ -179,7 +201,7 @@ for (const [name, run] of Object.entries(ops)) {
           checked = true;
           // Looked at as the press will be made, with the badge out of the way: else a submit under it goes unasked.
           const control = await submitIn(name, req, withoutBadge);
-          if (control) [ask, agreed] = [{ kind: 'send', what: `Submit "${control}"` }, false];
+          if (control) [ask, agreed] = [{ kind: 'send', what: control === UNREADABLE ? 'Press something it can’t read' : `Submit "${control}"` }, false];
           continue;
         }
         if (!agreed) {
@@ -324,7 +346,9 @@ hooks.opened.push((tab) => {
   resultBeside = tab.adopted && !plannedWalk ? tab.tabId : null;
   dispatch({ type: 'opened', name: tab.name, site: tab.origin, tab: tab.tabId });
 });
-hooks.closed.push((why) => {
+hooks.closed.push((why, tab) => {
+  // Before the end shows: what the persona left typed, so the end can say it (the tab is the person's from here).
+  if (tab?.leftTyped?.length) dispatch({ type: 'left', fields: tab.leftTyped, more: tab.leftMaybeMore === true });
   dispatch(why === 'stopped' ? { type: 'stop' } : detachAction(why));
   release();
 });

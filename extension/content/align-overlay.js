@@ -302,7 +302,8 @@
    * row per miss. Rows carry words and selectors only, never markup or style. With `scope` (a pick's selector), a
    * detector rule counts only its elements that are the pick or inside it; align and optical were measured inside it.
    * `unsure`: a counted finding outside the pick ("(and 3 more)") may speak for elements inside it that the list doesn't
-   * name, so the detector can't vouch for the pick: its rows are left out and the caller says design wasn't checked.
+   * name. The pick's own design rows still stand; the caller says a rule elsewhere may also apply, and never that the
+   * pick's design is fine.
    * `gone`: the scope names nothing on the page any more, so nothing was checked.
    */
   function rowsOf({ detector = [], align = [], optical = [] }, scope = '') {
@@ -312,7 +313,7 @@
     const unsure = !!pick && detector.some((item) => !inPick(item) && (item.findings ?? []).some((f) => / \(and \d+ more\)$/.test(f.detail ?? '')));
     const rules = new Map();
     for (const item of detector) {
-      if (unsure || !inPick(item)) continue;
+      if (!inPick(item)) continue;
       for (const f of item.findings ?? []) {
         if (!rules.has(f.type)) rules.set(f.type, { name: f.name || f.type, detail: f.detail ?? '', els: [] });
         rules.get(f.type).els.push({ selector: item.selector, detail: f.detail ?? '', box: item.isPageLevel || item.isHidden ? null : boxOf(query(item.selector)[0]) });

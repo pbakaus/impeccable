@@ -14,10 +14,10 @@ pub(super) fn targets(s: &Spec) -> Vec<PathBuf> {
     }
     if s.wake_plugin.is_some() { out.push(render::hooks_file(s)); }
     if !s.mcp_approvals.is_empty() {
-        let path = s.root.join(if s.harness == "cursor" {
-            "cli-config.json"
-        } else {
-            "config.toml"
+        let path = s.root.join(match s.harness.as_str() {
+            "cursor" => "cli-config.json",
+            "antigravity" => "antigravity-cli/settings.json",
+            _ => "config.toml",
         });
         if !out.contains(&path) {
             out.push(path);
@@ -33,7 +33,7 @@ pub(super) fn targets(s: &Spec) -> Vec<PathBuf> {
 }
 /// Planning a dedicated hooks file must not create its missing parent directory.
 pub(super) fn physical_target(s: &Spec, path: &Path) -> Result<PathBuf, (&'static str, String, i32)> {
-    if let Some(parent) = path.parent().filter(|p| render::own_dir(s).as_deref() == Some(*p)) {
+    if let Some(parent) = path.parent().filter(|p| render::own_dirs(s).iter().any(|d| d == p)) {
         if matches!(fs::symlink_metadata(parent), Err(e) if e.kind() == io::ErrorKind::NotFound) {
             return Ok(canonical_target(parent)?.join(path.file_name().unwrap()));
         }
@@ -178,7 +178,18 @@ pub(super) fn resource_matches(
             };
             Ok(body == expected)
         }
-        "json-entries" => Ok(render::render(s, &resource.path, Some(&bytes))? == bytes),
+        "json-entries" => {
+            // Select the format from the logical target so a symlink to a file with another name
+            // (e.g. antigravity-cli/settings.json -> custom.json) still runs its entries/approvals check.
+            let Some(logical) = targets(&journal.spec)
+                .into_iter()
+                .filter(|p| render::json_entries_file(&journal.spec, p))
+                .find(|p| canonical_target(p).is_ok_and(|physical| physical == resource.path))
+            else {
+                return Ok(false);
+            };
+            Ok(render::render(s, &logical, Some(&bytes))? == bytes)
+        }
         "mcp-approval" => {
             let text = String::from_utf8_lossy(&bytes);
             let path = resource.path.display().to_string();

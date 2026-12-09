@@ -360,7 +360,7 @@ function contentScanHarness({ visual = true, fail = false } = {}) {
       __impeccableCreateOverlay: () => overlay,
       addEventListener() {},
     },
-    document: { body: {}, documentElement: {}, addEventListener() {} },
+    Event, document: { body: { classList: { toggle() {} } }, documentElement: {}, addEventListener() {}, dispatchEvent() {} },
     location: { href: 'https://example.test/' }, performance,
     setTimeout() {},
     chrome: { runtime: {
@@ -567,7 +567,7 @@ function restartHarness({ rejectImage = false, replacementWaits = false } = {}) 
       },
       __impeccableCreateOverlay: () => overlay, addEventListener() {},
     },
-    document: { body: {}, documentElement: {}, addEventListener() {} },
+    Event, document: { body: { classList: { toggle() {} } }, documentElement: {}, addEventListener() {}, dispatchEvent() {} },
     location: { href: 'https://example.test/' }, performance, setTimeout() {},
     chrome: { runtime: {
       onMessage: { addListener(fn) { listener = fn; } },
@@ -671,7 +671,7 @@ function lazyCandidatesHarness() {
       constructor(callback) { this.callback = callback; observers.push(this); }
       observe() {} unobserve() {} disconnect() {}
     },
-    document: { body: {}, documentElement: {}, addEventListener() {}, querySelector: selector => elements[selector === '#a' ? 0 : 1] },
+    Event, document: { body: { classList: { toggle() {} } }, documentElement: {}, addEventListener() {}, dispatchEvent() {}, querySelector: selector => elements[selector === '#a' ? 0 : 1] },
     window: {
       addEventListener: (name, fn) => { events[name] = fn; },
       __impeccableCreateOverlay: () => overlay,
@@ -875,6 +875,17 @@ describe('extension instruments', () => {
     assert.deepEqual(answer.rows.map((r) => r.box), [box]);
   });
 
+  // Catches (REN-3145) "Design wasn't checked" on a pick whose own design misses were found, because a counted rule
+  // elsewhere on the page might also apply: the misses stand, design is never called fine, and the answer says so.
+  it('keeps a pick’s design misses when a rule elsewhere may also apply, and never calls its design fine', async () => {
+    const row = { n: 1, kind: 'design', what: 'Low contrast text', fix: '', where: '.card p', detail: '2.4:1', box: null };
+    const withRows = await checkHarness({ shown: { ok: true, unsure: true, rows: [row] } }).context.impeccableLooks.check(7, { selector: '.card' });
+    assert.equal(withRows.ok, true);
+    assert.deepEqual([withRows.rows.map((r) => r.what), withRows.checked.includes('design'), withRows.missed.includes('design'), withRows.elsewhere], [['Low contrast text'], true, false, true]);
+    const without = await checkHarness({ shown: { ok: true, unsure: true, rows: [] } }).context.impeccableLooks.check(7, { selector: '.card' });
+    assert.deepEqual([without.checked.includes('design'), without.missed.includes('design'), without.elsewhere], [false, false, true], 'no design rows: neither fine nor unchecked, and it says why');
+  });
+
   it('lets a navigation during a pick\'s check clear the badge', async () => {
     const h = checkHarness({ scanNever: true });
     const badges = [];
@@ -930,7 +941,7 @@ describe('extension instruments', () => {
         },
         __impeccableCreateOverlay: () => ({}),
       },
-      document: { documentElement: { scrollWidth: 1280, scrollHeight: 3000 }, addEventListener() {} },
+      Event, document: { documentElement: { scrollWidth: 1280, scrollHeight: 3000 }, addEventListener() {}, dispatchEvent() {} },
       location: { href: 'https://example.test/docs?q=1#top' },
       performance, setTimeout() {},
       chrome: { runtime: {

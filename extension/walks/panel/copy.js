@@ -25,6 +25,10 @@ export const COPY = {
     title: 'Your agent wants to start a journey',
     line: ({ persona, site, task }) => [`${persona || 'A persona'}${site ? ` on ${site}` : ''}`, task].filter(Boolean).join(': '),
     start: 'Start',
+    /** On a site not always allowed yet (REN-3189): the press allows it, and journeys there start on their own after. */
+    allowStart: (host) => `Always allow ${host} and start`,
+    /** What that press also does, said on the notice (the floor read): the site joins the list the person's own agent uses too. */
+    allowNote: (host) => `${host} joins the sites your agent may always use. Remove it in Options.`,
     later: 'Not now',
   },
   signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', signingIn: 'Finish in the window Chrome opened.' },
@@ -226,7 +230,7 @@ export const COPY = {
    * The cog's popover: who is signed in, Report an issue, and Sign out. `noAccount` is the cog's name where there is no
    * account (a server not yet offering sign-in), `settings` on Slop check, whose settings it holds.
    */
-  account: { title: 'Account', noAccount: 'Help', settings: 'Settings', signedIn: 'Signed in as', help: 'Report an issue', signOut: 'Sign out' },
+  account: { title: 'Account', noAccount: 'Help', settings: 'Settings', signedIn: 'Signed in as', sites: 'Sites your agent may use', help: 'Report an issue', signOut: 'Sign out' },
   /** Your personas, from the cog: the person's own, each with Remove (asking `ask.title` first), and the six everyone has. */
   yours: {
     title: 'Your personas',
@@ -416,6 +420,13 @@ export const COPY = {
     found: (name, n) => `${name || 'Your persona'} found ${issues(n)}`,
     beforeStop: 'before you stopped the journey',
     saidNo: (name, n) => `You said No at step ${n}, so ${name || 'your persona'} didn’t get it done.`,
+    /** What the persona typed in, said when it ended: it's the person's tab now, and the page may still save that text. */
+    /** `more`: it may have typed in other fields too, so the list is never said as if it were whole. */
+    leftTyped: (name, fields, more = false) => {
+      const named = fields.map((field, i) => (field ? `“${field}”` : i ? 'another field' : 'a field'));
+      const list = more ? `${named.join(', ')} and maybe other fields` : named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0];
+      return `${name || 'Your persona'} typed in ${list}. The page may still save that text.`;
+    },
     home: 'Done',
     see: (name) => `See ${name ? `${name}’s` : 'the'} journey`,
   },
@@ -452,6 +463,7 @@ export const COPY = {
     connection: 'The connection dropped.',
     'switched-off': 'Journeys were switched off, so this one stopped.',
     'left-site': (site) => `The page left ${hostOf(site) || 'the allowed address'}.`,
+    unguarded: 'Chrome wouldn’t let the journey guard this page, so it stopped. Try again.',
     unanswered: (site, name) => `${name || 'Your persona'} waited for your answer and stopped.`,
   },
 
