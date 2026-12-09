@@ -67,14 +67,13 @@ export function readMetadata(json, issuer) {
 
 /** Where the person is sent to sign in and consent. */
 export function authorizeUrl({ endpoint, issuer, redirectUri, state, challenge, scope = SCOPES, reviewer = false }) {
-  const url = new URL(endpoint);
+  // The store's reviewer signs in with the password the listing's test instructions give, not GitHub or Google, on the
+  // server's own page beside its token door. The page exists only while it's switched on, and for this client alone.
+  const url = new URL(reviewer ? new URL('/oauth/reviewer', issuer) : endpoint);
   for (const [key, value] of Object.entries({
     response_type: 'code', client_id: CLIENT_ID, redirect_uri: redirectUri, scope, state,
     code_challenge: challenge, code_challenge_method: 'S256', resource: resourceFor(issuer),
   })) url.searchParams.set(key, value);
-  // The store's reviewer signs in with the password the listing's test instructions give, not GitHub or Google: the
-  // server shows that form only while it's switched on, and for this client alone. It decides everything else.
-  if (reviewer) url.searchParams.set('reviewer', '1');
   return url.href;
 }
 
