@@ -1063,4 +1063,46 @@ describe('Live via Loop: the worker and the pill together', () => {
     assert.ok(!draw.element.css.includes('551177') && !draw.element.css.includes('otp-wrap'), draw.element.css);
     assert.equal(draw.element.name, 'b');
   });
+
+  it('pins and removes with length-prefixed pick hashes under hashV2, and rehashes a preserved pick when format changes', async () => {
+    const refV2 = (h, c) => {
+      const hb = Buffer.from(h, 'utf8'), cb = Buffer.from(c, 'utf8');
+      const hl = Buffer.alloc(8), cl = Buffer.alloc(8);
+      hl.writeBigUInt64BE(BigInt(hb.length)); cl.writeBigUInt64BE(BigInt(cb.length));
+      return createHash('sha256').update(Buffer.concat([hl, hb, cl, cb])).digest('hex');
+    };
+    await direct({ ownerGen: 9, own: false, reason: 'close' });
+    // 1. Legacy ownership: pick #hero in remove mode and confirm reported + removed hashes match legacy html + "\n" + css.
+    await direct({ ownerGen: 95, own: true, until: 60_000 });
+    const s0 = (await direct({ report: true })).state;
+    await direct({ ownerGen: 95, cmd: { kind: 'mode', mode: 'remove' }, selGen: s0.selGen });
+    const hero = await (await page.$('#hero')).boundingBox();
+    await page.mouse.move(hero.x + 10, hero.y + 10);
+    await page.mouse.click(hero.x + 10, hero.y + 10);
+    await tick(50);
+    const legacyState = (await direct({ report: true })).state;
+    assert.equal(legacyState.pick?.name, 'Hero');
+    const legacyRes = await direct({ ownerGen: 95, cmd: { kind: 'remove' }, selGen: legacyState.selGen });
+    assert.equal(legacyRes.outcome, 'done');
+    assert.equal(legacyRes.hash, legacyState.pick.hash);
+    assert.equal(createHash('sha256').update(`${legacyRes.element.html}\n${legacyRes.element.css}`).digest('hex'), legacyState.pick.hash);
+    // 2. Blur pauses (clearing pending removal) and re-owning with hashV2: true rehashes the preserved pick to length-prefixed v2.
+    await direct({ ownerGen: 95, own: false, reason: 'blur' });
+    await direct({ ownerGen: 96, own: true, until: 60_000, hashV2: true });
+    const v2State = (await direct({ report: true })).state;
+    const expectedV2 = refV2(legacyRes.element.html, legacyRes.element.css);
+    assert.equal(v2State.pick?.hash, expectedV2, 'preserved pick is rehashed to v2 on hashV2 ownership');
+    assert.notEqual(v2State.pick?.hash, legacyState.pick.hash);
+    // 3. Remove under hashV2 reports the length-prefixed v2 hash matching its element bytes.
+    const v2Res = await direct({ ownerGen: 96, cmd: { kind: 'remove' }, selGen: v2State.selGen });
+    assert.equal(v2Res.outcome, 'done');
+    assert.equal(v2Res.hash, expectedV2);
+    assert.equal(refV2(v2Res.element.html, v2Res.element.css), v2Res.hash);
+    // 4. Switching back to legacy ownership rehashes the preserved pick back to legacy.
+    await direct({ ownerGen: 96, own: false, reason: 'blur' });
+    await direct({ ownerGen: 97, own: true, until: 60_000 });
+    const backState = (await direct({ report: true })).state;
+    assert.equal(backState.pick?.hash, legacyState.pick.hash, 'preserved pick rehashes back to legacy when hashV2 is absent');
+    await direct({ ownerGen: 97, own: false, reason: 'close' });
+  });
 });
