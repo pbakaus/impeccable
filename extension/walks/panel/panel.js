@@ -453,7 +453,7 @@ function pointMark({ index, pick }) {
   if (!row) { alignCards.reveal(null); alignCards.leave(); } else if (pick) alignCards.choose(row.miss.card, here); else alignCards.reveal(row.miss.card, here, true);
 }
 const alignActions = {
-  remove: { words: COPY.removed, run: (items) => takeOff(items.map(({ index }) => checked.rows[index])), rest: () => app.querySelector('.fl-removed button') },
+  remove: { words: COPY.removed, run: (items, _type, back) => takeOff(items.map(({ index }) => checked.rows[index]), back) },
   onLight: (selector, as, item) => lightMiss(item?.index, selector === null ? null : as),
   onCopy: (type) => copyMisses(kept().filter(({ miss }) => miss.card === type)),
 };
@@ -489,13 +489,12 @@ function alignPage() {
     next.append(el('div', { class: 'fc-idle', role: 'status' }, el('span', { class: 'ac-ok' }, icon('check')), el('b', { text: off.length ? words.left : clean }), el('p', { text: done })));
   }
   const held = alignList.contains?.(document.activeElement) ? document.activeElement : null;
-  alignCards?.render(alignList, rows, [], alignActions);
+  alignCards?.render(alignList, rows, [], alignActions, off, checked.rows);
   // A redraw of the screen takes the list out of it and puts it back.
   if (held) queueMicrotask(() => { if (held.isConnected) held.focus({ preventScroll: true }); });
   const [first, second, marked] = words.question;
   return el('div', { class: 'fc ac', 'data-state': checked.state },
-    el('h2', { class: 'fc-goal' }, first, el('br'), second, el('em', { text: marked })), next, again, n ? alignList : null,
-    off.length ? removed.line(off.length, COPY.removed, async () => { await takeOff(off, true); alignCards.focus(off[0].miss.card); }) : null);
+    el('h2', { class: 'fc-goal' }, first, el('br'), second, el('em', { text: marked })), next, again, n || off.length ? alignList : null);
 }
 
 /** A jump within a page keeps its check; another page does not, nor an app's own route (shared/findings-report.js). */

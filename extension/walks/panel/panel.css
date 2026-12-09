@@ -725,12 +725,12 @@ b { font-weight: 500; }
    together as it is. Rescan has the row when nothing is outlined or found. The columns hold the width, whatever the
    labels say (Show outlines, Copied). */
 .out-slop .scan:is([data-state="found"], [data-state="clean"], [data-state="failed"]) { grid-template-columns: minmax(0, 1fr) repeat(2, minmax(0, 136px)) minmax(0, 1fr); column-gap: 8px; }
-.out-slop .scan[data-state="found"] { grid-template-areas: "count count count count" ". copy copy ." ". toggle go ." "line line line line" "list list list list" "removed removed removed removed" "prefs prefs prefs prefs"; }
-.out-slop .scan[data-state="found"]:has(#btn-toggle[hidden]) { grid-template-areas: "count count count count" ". copy copy ." ". go go ." "line line line line" "list list list list" "removed removed removed removed" "prefs prefs prefs prefs"; }
-.out-slop .scan[data-state="clean"] { grid-template-areas: "clean clean clean clean" ". go go ." "line line line line" "removed removed removed removed" "prefs prefs prefs prefs"; }
+.out-slop .scan[data-state="found"] { grid-template-areas: "count count count count" ". copy copy ." ". toggle go ." "line line line line" "list list list list" "prefs prefs prefs prefs"; }
+.out-slop .scan[data-state="found"]:has(#btn-toggle[hidden]) { grid-template-areas: "count count count count" ". copy copy ." ". go go ." "line line line line" "list list list list" "prefs prefs prefs prefs"; }
+.out-slop .scan[data-state="clean"] { grid-template-areas: "clean clean clean clean" ". go go ." "line line line line" "list list list list" "prefs prefs prefs prefs"; }
 .out-slop .scan[data-state="failed"] { grid-template-areas: "line line line line" ". go go ."; }
 .out-slop .scan[data-state="clean"] #btn-copy-all { display: none; }
-.out-slop .scan:is([data-state="found"], [data-state="clean"]) > .fl-removed { grid-area: removed; display: flex; }
+.out-slop .scan[data-state="clean"] > .findings-list:has(> .fl-away) { display: block; }
 .out-slop .scan-clean { margin: 20px 0 16px; }
 .out-slop .scan[data-state="failed"] .scan-line { margin: 20px 0 16px; }
 .out-slop .scan #btn-copy-all { height: 46px; margin: 0; padding: 0 12px; border-radius: 12px; font-size: 15px; box-shadow: inset 0 1px 0 oklch(100% 0 0 / .4), inset 0 0 0 1px oklch(60% .13 75 / .35), 0 1px 2px oklch(13% 0 0 / .1); transition: background-color .2s var(--ease); }

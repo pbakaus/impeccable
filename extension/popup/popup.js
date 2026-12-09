@@ -195,21 +195,8 @@ async function takeOff(found, back = false) {
   await removed.set('slop', scanned(), found, back);
   updateFindings(shownFindings);
 }
-let removedLine = null;
-/** Under the list, or under Nothing left to fix: how many were taken off, and Put back. */
-function showRemoved(away) {
-  const n = away.reduce((sum, item) => sum + item.findings.length, 0);
-  if (String(n) !== (removedLine?.dataset.n ?? '0')) {
-    removedLine?.remove();
-    removedLine = n ? removed.line(n, removed.words, async () => {
-      const gone = pick(shownFindings, isRemoved); // a rescan may have changed which, at the same number
-      if (!gone.length) return;
-      const [{ isPageLevel, findings: [{ type }] }] = gone;
-      await takeOff(gone.flatMap((item) => item.findings.map((finding) => marksOf({ ...item, detail: finding.detail }, finding.type))), true);
-      cards()?.focus(isPageLevel ? `page:${type}` : type);
-    }) : null;
-    if (removedLine) { removedLine.dataset.n = String(n); findingsList.after(removedLine); }
-  }
+/** With nothing on the list, whether nothing was found or all of it was removed. */
+function sayClean(n) {
   const clean = root.querySelector?.('.scan-clean');
   if (!clean || !removed?.left) return;
   cleanWords ??= clean.textContent;
@@ -219,7 +206,7 @@ function showRemoved(away) {
 let cleanWords;
 const cardActions = {
   get remove() {
-    return removed?.words && { words: removed.words, run: (items, type) => takeOff(items.map((item) => marksOf(item, type))), rest: () => removedLine?.querySelector('button') };
+    return removed?.words && { words: removed.words, run: (items, type, back) => takeOff(items.map((item) => marksOf(item, type)), back) };
   },
   onLight(selector, as) {
     if (activeTabId != null) Promise.resolve(chrome.runtime.sendMessage(selector ? { action: 'highlight', tabId: activeTabId, selector, as } : { action: 'unhighlight', tabId: activeTabId })).catch(() => {});
@@ -255,7 +242,7 @@ let carded = false;
 function drawFindings(findings) {
   if (cards()) {
     carded = true;
-    cards().render(findingsList, findings, settings.disabledRules, cardActions);
+    cards().render(findingsList, findings, settings.disabledRules, cardActions, pick(shownFindings, isRemoved), shownFindings);
     showRulesOff();
     return;
   }
@@ -279,7 +266,7 @@ function updateFindings(all) {
   // Findings about the whole page alone, or of rules turned off: nothing is outlined, so there is nothing to hide.
   btnToggle.hidden = findings.length > 0 && withoutOff(findings).every((item) => item.isPageLevel === true);
   drawFindings(findings);
-  showRemoved(cards() ? pick(all, isRemoved) : []);
+  sayClean(cards() ? pick(all, isRemoved).length : 0);
   tellPage(all);
   show();
 }

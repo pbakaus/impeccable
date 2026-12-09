@@ -1364,7 +1364,7 @@ for (const found of [true, false]) {
 const miss = (card, name, say) => ({ kind: card === 'icon' || card === 'corner' ? 'optical' : 'alignment', where: `.${name}`, detail: `${name} is off.`, miss: { card, name: `“${name}”`, say } });
 async function alignCheck(t, check, { removed, ...cards } = {}) {
   const drawn = {};
-  globalThis.ImpeccableIssueCards = { create: (kind) => ({ render(_, rows, _off, on) { Object.assign(drawn, { groups: kind.group(rows), on }); }, letGo() {}, leave() {}, ...cards }), ...(removed ? { removed } : {}) };
+  globalThis.ImpeccableIssueCards = { create: (kind) => ({ render(_, rows, _off, on, gone) { Object.assign(drawn, { groups: kind.group(rows), gone: kind.group(gone), on }); }, letGo() {}, leave() {}, ...cards }), ...(removed ? { removed } : {}) };
   t.after(() => { delete globalThis.ImpeccableIssueCards; });
   const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, check });
   await h.press('out-align');
@@ -1390,15 +1390,16 @@ test('Align check’s page: how many small things to fix, one message for all, a
   assert.deepEqual(h.sent.slice(-2), [{ action: 'align-focus', tabId: 1, index: 2, as: 'held' }, { action: 'align-blur', tabId: 1 }]);
 });
 
-// Which are removed, as issue-cards.js keeps it, and the line that says so.
-const removing = (off = new Set()) => ({ off, async load() {}, has: (check, _url, { id }) => off.has(`${check} ${id}`), async set(check, _url, found, back) { for (const { id } of found) off[back ? 'delete' : 'add'](`${check} ${id}`); },
-  line(n, words, putBack) { const line = document.createElement('p'); line.className = 'fl-removed'; line.textContent = `${words.count(n)} ${words.back}`; line.putBack = putBack; return line; } });
+// Which are removed, as issue-cards.js keeps it.
+const removing = (off = new Set()) => ({ off, async load() {}, has: (check, _url, { id }) => off.has(`${check} ${id}`), async set(check, _url, found, back) { for (const { id } of found) off[back ? 'delete' : 'add'](`${check} ${id}`); } });
 
 test('a miss removed in Align check leaves the list, the number, what is copied and the page, until it is put back', async (t) => {
   const row = (n, card, name, say) => { const one = miss(card, name, say); return { ...one, n, miss: { ...one.miss, id: name } }; };
-  const h = await alignCheck(t, { ok: true, rows: [row(1, 'side', 'title', '4px too far left'), row(2, 'side', 'note', '3px too far right')], missed: [], url: 'https://tidy.example/' }, { removed: removing(), focus() {} });
+  const h = await alignCheck(t, { ok: true, rows: [row(1, 'side', 'title', '4px too far left'), row(2, 'side', 'note', '3px too far right')], missed: [], url: 'https://tidy.example/' }, { removed: removing() });
   const marks = () => h.sent.filter((m) => m.action === 'align-marks').at(-1).without;
-  const items = () => h.drawn.groups.flatMap(({ rules }) => rules.flatMap((rule) => rule.items));
+  const items = (groups = h.drawn.groups) => groups.flatMap(({ rules }) => rules.flatMap((rule) => rule.items));
+  const gone = () => items(h.drawn.gone).map((item) => item.label);
+  const listed = () => !!h.app.querySelector('.findings-list');
   assert.deepEqual([asked(h)[0], marks()], ['2 small things to fix', []]);
   await h.drawn.on.remove.run([items()[0]]);
   assert.deepEqual([asked(h)[0], items().map((item) => item.label), marks()], ['1 small thing to fix', ['3px too far right: “note”'], [0]]);
@@ -1406,9 +1407,9 @@ test('a miss removed in Align check leaves the list, the number, what is copied 
   await h.press('check-copy');
   assert.equal(copied[0].includes('title'), false);
   await h.drawn.on.remove.run(items());
-  assert.deepEqual([asked(h)[0], marks(), h.app.querySelector('p.fl-removed').textContent], ['Nothing left to fix', [0, 1], '2 removed Put back']);
-  await h.app.querySelector('p.fl-removed').putBack();
-  assert.deepEqual([asked(h)[0], marks(), h.app.querySelector('p.fl-removed')], ['2 small things to fix', [], null]);
+  assert.deepEqual([asked(h)[0], marks(), items(), gone(), listed()], ['Nothing left to fix', [0, 1], [], ['4px too far left: “title”', '3px too far right: “note”'], true], 'the list stands, for Put back');
+  await h.drawn.on.remove.run([h.drawn.gone[0].rules[0].items[1]], 'side', true);
+  assert.deepEqual([asked(h)[0], marks(), items().map((item) => item.label), gone()], ['1 small thing to fix', [0], ['3px too far right: “note”'], ['4px too far left: “title”']]);
 });
 
 test('Align check says everything lines up only for the parts that ran', async (t) => {

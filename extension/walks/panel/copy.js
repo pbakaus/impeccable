@@ -147,7 +147,7 @@ export const COPY = {
     ask: 'Did we get this wrong?',
     one: 'Remove it from the list',
     all: (n) => `Remove all ${n} from the list`,
-    count: (n) => `${n} removed`,
+    list: 'Removed',
     back: 'Put back',
   },
   /** Align check, signed out. Its failures are Check's. `miss` is what is off, in the page's own words (content/align-overlay.js `missOf`). */
