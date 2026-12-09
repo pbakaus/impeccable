@@ -2285,7 +2285,7 @@ async function optionsPage(answer, { sites = [] } = {}) {
 }
 const PRODUCTION_STATUS = { ok: true, available: true, signedIn: false, server: 'https://api.impeccable.style', unpacked: true };
 
-// The store reviewer's way in (Loop answer 01a25878-5d9d-79cb-ad0a-0e1ad3223078): a small link in Options, only while
+// The store reviewer's way in: a small link in Options, only while
 // signed out and the server takes sign-ins, asking for the reviewer's sign-in.
 test('Options offers the store reviewer’s sign-in while signed out, and asks the worker for it', async () => {
   const page = await optionsPage((msg) => (msg.account === 'sign-in' ? { ok: false, why: 'cancelled' } : PRODUCTION_STATUS));

@@ -98,8 +98,8 @@ English
 
 ## Test instructions tab
 
-Draft for Paul (Loop answer 01a25878-5d9d-79cb-ad0a-0e1ad3223078). Fill in the password from the one-time output of
-`bun run reviewer-password` when you paste; it is never written here or anywhere else. Sign-in for reviewers is
+Fill in the password from the one-time output of the reviewer password script when you paste; it is never written
+here or anywhere else. Sign-in for reviewers is
 switched on for 14 days at most and every sign-in alerts us.
 
 ### Test instructions
