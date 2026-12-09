@@ -474,6 +474,25 @@ test('the side panel shows a finished walk on its own tab alone, with one button
   assert.deepEqual([back.body.dataset.screen, back.opened], ['home', []], 'Back in the top row goes home and opens nothing');
 });
 
+// The store reviewer has no app page to open (no app session, by design): a finished journey's issues are listed in the
+// panel instead of a button to a page that asks it to sign in, and History's rows open nothing.
+test('the side panel lists a finished journey’s issues and opens no app page for an account with no app', async () => {
+  const { reduce } = await import('../extension/walks/view.js');
+  const { HISTORY } = await import('../extension/walks/panel/stub.js');
+  const issues = [{ step: 5, page: '/edit.html', what: 'Not saved', said: 'I pressed Save and nothing changed.' }, { step: 8, page: '/', what: 'Gone at once' }];
+  const ended = [{ type: 'opened', name: 'Mira', tab: 7 }, { type: 'finish', outcome: { finished: true, issues }, replayUrl: 'https://impeccable.reviews/app/-/outings/o-1' }].reduce(reduce, STUBS.waiting);
+  const reviewer = { ...signedIn, noApp: true };
+  const h = await sidePanel({ view: ended, status: reviewer, tab: 7 });
+  const list = h.app.querySelectorAll('ol.end-issues');
+  assert.deepEqual([h.body.dataset.screen, h.acts().includes('results'), list.length, list[0]?.children.length], ['end', false, 1, 2]);
+  const mira = [{ name: 'Mira', role: '', slug: 'mira' }];
+  const past = await sidePanel({ view: STUBS.idle, status: reviewer, personas: mira, journeys: { ok: true, journeys: HISTORY } });
+  await past.press('history');
+  for (let n = 0; n < 3; n += 1) await tick();
+  // Rows, but not buttons: nothing to press, so nothing opens.
+  assert.deepEqual([past.app.querySelectorAll('button.hist-row').length, past.app.querySelectorAll('div.hist-row').length, past.opened], [0, HISTORY.length, []]);
+});
+
 // Catches a paused screen that never tells the person to take over when a passkey or phone sign-in was held.
 test('the side panel’s sign-in pause says how else to sign in only once a write was held, and not after Continue', async () => {
   const { reduce } = await import('../extension/walks/view.js');
@@ -2235,6 +2254,20 @@ test('Options offers the store reviewer’s sign-in only during a review window,
   const signedIn = await optionsPage(() => ({ ...REVIEW, signedIn: true, email: 'r@example.com' }));
   const off = await optionsPage(() => ({ ok: true, available: false, reviewer: true }));
   assert.deepEqual([normal.el('btn-reviewer').hidden, signedIn.el('btn-reviewer').hidden, off.el('btn-reviewer').hidden], [true, true, true]);
+});
+
+// Signed in, yet the account didn't load (the server refused it a moment after the sign-in, as when a switch is still
+// reaching every server): Options says so, rather than showing a sign-in with no account.
+test('Options says the account didn’t load when a sign-in finishes but the account is refused', async () => {
+  const REVIEW = { ...PRODUCTION_STATUS, reviewer: true };
+  for (const button of ['btn-account', 'btn-reviewer']) {
+    const page = await optionsPage((msg) => (msg.account === 'sign-in' ? { ...REVIEW, signedIn: true } : REVIEW));
+    await page.el(button).listeners.click();
+    assert.equal(page.el('account-error').textContent, 'Signed in, but your account didn’t load. Try again in a minute.', button);
+  }
+  const fine = await optionsPage((msg) => (msg.account === 'sign-in' ? { ...REVIEW, signedIn: true, email: 'r@example.com' } : REVIEW));
+  await fine.el('btn-reviewer').listeners.click();
+  assert.equal(fine.el('account-error').textContent, '');
 });
 
 // Greptile on #1932: Options' Remove wrote the list from its own page, and could undo an Always allow saved meanwhile,

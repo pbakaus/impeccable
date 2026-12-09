@@ -34,7 +34,7 @@ import { execSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { DETECTOR_WORKER, moduleReferences, stageFirefox, stageStore } from './lib/extension-manifests.js';
+import { DETECTOR_WORKER, moduleReferences, stageFirefox, stageReviewerTest, stageStore } from './lib/extension-manifests.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -160,6 +160,10 @@ const chromeStoreManifest = stageStore(EXT_DIR, chromeStageDir);
 console.log(`Staged ${path.relative(ROOT, chromeStageDir)}/ (Chrome store manifest)`);
 checkReferences(chromeStageDir, chromeStoreManifest, `${path.relative(ROOT, chromeStageDir)}/`);
 packZip(path.join(DIST, 'extension.zip'), chromeStageDir, ['*.DS_Store']);
+// The same store build with the manifest's public key kept, to test unpacked before upload (stageReviewerTest).
+const reviewerTestDir = path.join(DIST, 'extension-reviewer-test');
+stageReviewerTest(EXT_DIR, reviewerTestDir);
+packZip(path.join(DIST, 'extension-reviewer-test.zip'), reviewerTestDir, ['*.DS_Store']);
 
 // --- 3b. Firefox: stage an unpacked build (consumed by `web-ext lint` in CI),
 // then zip it for AMO. ---

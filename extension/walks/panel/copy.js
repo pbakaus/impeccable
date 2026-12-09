@@ -392,6 +392,8 @@ export const COPY = {
       return `${name || 'Your persona'} typed in ${list}. The page may still save that text.`;
     },
     home: 'Done',
+    /** The list of what a persona ran into, shown in the panel where the account has no app page to open (the store reviewer). */
+    issues: (name) => `What ${name || 'your persona'} ran into`,
     see: (name) => `See ${name ? `${name}’s` : 'the'} journey`,
   },
 

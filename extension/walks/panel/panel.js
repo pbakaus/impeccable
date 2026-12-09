@@ -1653,7 +1653,13 @@ function verdict() {
 function end() {
   const state = view.state;
   const n = found();
-  const link = resultsUrl();
+  // An account with no app page to open (the store reviewer, signed in to the extension alone): what it found is listed
+  // here instead of a link to a page that would ask it to sign in.
+  const noApp = account?.noApp === true;
+  const link = noApp ? null : resultsUrl();
+  const listed = noApp && view.outcome?.issues?.length
+    ? el('ol', { class: 'end-issues', 'aria-label': COPY.end.issues(name()) }, view.outcome.issues.map((issue) => el('li', {}, el('b', { text: issue.what }), issue.said ? el('span', { text: ` ${issue.said}` }) : null)))
+    : null;
   const reason = state === 'failed' ? view.failure?.reason ?? 'connection' : null;
   const why = reason ? (typeof COPY.failed[reason] === 'function' ? COPY.failed[reason](view.site, name()) : COPY.failed[reason]) : null;
   // The first deed the person said No to (a walk with no plan): the walk's page says it in these words. `held` is not a No.
@@ -1673,7 +1679,8 @@ function end() {
       el('h2', { class: 'hd', role: 'status', text: head }),
       why ? el('p', { class: 'err', role: 'alert', text: why }) : saidNo ? el('p', { class: 'line task', text: COPY.end.saidNo(name(), saidNo) }) : view.workflow?.goal ? el('q', { class: 'task', text: view.workflow.goal }) : null,
       // What it left typed: the tab is the person's now, and the page may save that text on its own (8 Dec ruling).
-      view.left?.length ? el('p', { class: 'line task', 'data-left': '', text: COPY.end.leftTyped(name(), view.left, view.leftMore === true) }) : null),
+      view.left?.length ? el('p', { class: 'line task', 'data-left': '', text: COPY.end.leftTyped(name(), view.left, view.leftMore === true) }) : null,
+      listed),
     el('span', { class: 'grow' }),
     results,
   ];
@@ -1715,16 +1722,17 @@ function history() {
     none.insertAdjacentHTML?.('afterbegin', NO_JOURNEYS);
     return [...head, none];
   }
+  // With no app page to open (the store reviewer), a row says how the journey went and opens nothing.
+  const noApp = account?.noApp === true;
   const row = (one, i) => el('li', {},
-    el('button', { type: 'button', class: 'hist-row', 'data-act': `journey-${i}`, 'data-outcome': one.outcome,
-      onclick: () => { void chrome.tabs.create({ url: one.url, active: true }).catch(() => undefined); } },
+    el(noApp ? 'div' : 'button', { ...(noApp ? {} : { type: 'button', onclick: () => { void chrome.tabs.create({ url: one.url, active: true }).catch(() => undefined); } }), class: 'hist-row', 'data-act': `journey-${i}`, 'data-outcome': one.outcome },
     face(one.persona, 40),
     el('span', { class: 'hist-t' },
       el('span', { class: 'hist-task', text: one.task }),
       el('span', { class: 'hist-foot' },
         el('span', { class: 'hist-end', text: COPY.history.ended[one.outcome](one.persona.name, one.issues) }),
         el('span', { class: 'hist-when', text: COPY.history.when(one.at) }))),
-    icon('out')));
+    noApp ? null : icon('out')));
   const rows = items.map(row);
   const recent = (_, i) => Date.now() - items[i].at < 86_400_000;
   return [...head, groups([COPY.history.recent, rows.filter(recent)], [COPY.history.earlier, rows.filter((each, i) => !recent(each, i))])];
