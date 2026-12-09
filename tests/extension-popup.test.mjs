@@ -2110,44 +2110,6 @@ test('the store build’s side panel opens the signed-out home once production o
   assert.match(words(h.body), /Before you ship.*Sign in with Pro/s);
 });
 
-// The walks-held store build (REN-3192's fallback): signed in with Pro, the tools are home with the account's cog; signed out,
-// the invite names Live alone.
-test('the walks-held store build makes the tools home when signed in, and invites to Live alone', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-held-'));
-  stages.push(dir);
-  stageStore(SOURCE, path.join(dir, 'extension'), { walks: false });
-  const root = path.join(dir, 'extension');
-  const pro = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: true, pro: true, email: 'dana@example.com' }, root });
-  assert.equal(pro.body.dataset.screen, 'signed-out');
-  assert.deepEqual(pro.acts().filter((act) => /^out-|^sign-in$/.test(act)).sort(), ['out-align', 'out-focus', 'out-heat', 'out-slop'], 'the four checks, no Journeys and no sign-in');
-  assert.ok(pro.app.querySelector('[data-act="settings"]'), 'the account’s cog');
-  assert.equal(pro.app.querySelector('[data-act="back"]'), null, 'nowhere to go back to');
-  // The cog opens the account there too: Sign out and Having problems? (Greptile on #1966).
-  await pro.press('settings');
-  assert.deepEqual(pro.acts().filter((act) => act === 'help' || act === 'sign-out'), ['help', 'sign-out']);
-  // The tools are home, so a newer version's line is said there (Greptile on #1966).
-  const updated = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: true, pro: true, email: 'dana@example.com', update: { version: '1.5.0.2', link: 'https://app.impeccable.style/app/-/account?tab=plan#extension' } }, root });
-  const line = updated.app.querySelector('[data-update]');
-  assert.ok(line, 'the newer version’s line');
-  assert.equal(line.children.find((child) => child?.tagName === 'A')?.attributes.href, 'https://app.impeccable.style/app/-/account?tab=plan#extension');
-  // Signed in without Pro, the invite's button is Get Pro: this build has no Journeys tile to offer it (Greptile on #2016).
-  const noPro = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: true, pro: false, email: 'dana@example.com' }, root });
-  assert.equal(noPro.body.dataset.screen, 'not-pro');
-  assert.deepEqual(noPro.acts().filter((act) => /^get-pro$|^sign-in$|^another-account$/.test(act)), ['get-pro', 'another-account']);
-  await noPro.press('get-pro');
-  assert.deepEqual(noPro.sent.filter((m) => m.account === 'get-pro').length, 1);
-  const out = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, root });
-  assert.match(words(out.body), /Live redesigns what you point at, and it learns your taste/);
-  assert.doesNotMatch(words(out.body), /personas try your app|your agent works/);
-  // Heat map alone takes the whole row: no empty column where Journeys would be (Greptile on #1966).
-  assert.ok(out.app.querySelector('.out-feel').className.includes('solo'));
-  // While production offers no sign-in, no Pro at all: the detector and the cog alone (REN-3177).
-  const off = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: false }, root });
-  assert.equal(off.body.dataset.screen, 'terminal');
-  assert.deepEqual(off.acts(), ['settings']);
-  assert.doesNotMatch(words(off.body), PRO);
-});
-
 test('the Firefox popup shows no sign-in and no Pro', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-firefox-'));
   stages.push(dir);

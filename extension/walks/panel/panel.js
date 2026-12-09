@@ -279,7 +279,7 @@ function accountMenu() {
       signedIn && account.email ? el('p', { class: 'acct-who' }, el('small', { text: COPY.account.signedIn }), el('b', { 'data-email': true, text: account.email }),
         account.planLine ? el('small', { class: 'acct-plan', text: account.planLine }) : null) : null,
       onSlop() ? prefs : null,
-      signedIn && BUILD.walks && screen() !== 'personas' ? button('your-personas', COPY.yours.title, 'sec full', openYours) : null,
+      signedIn && screen() !== 'personas' ? button('your-personas', COPY.yours.title, 'sec full', openYours) : null,
       // The sites the person's own agent may always use, kept in Options: signed in with Pro, in a build that carries the agent.
       signedIn && account.pro === true && BUILD.agent ? button('agent-sites', COPY.account.sites, 'sec full', () => { void Promise.resolve(chrome.runtime.openOptionsPage?.()).catch(() => undefined); closeMenu(); }) : null,
       button('help', COPY.account.help, 'sec full', () => { void chrome.tabs.create({ url: helpUrl(), active: true }).catch(() => undefined); closeMenu(); }),
@@ -1945,20 +1945,12 @@ function signedOut() {
   journeys.insertAdjacentHTML?.('beforeend', PICTURES.journeys);
   journeys.append(el('span', { class: 'out-cta' }, mark('mark'), el('span', { text: noPro ? COPY.notPro.getPro : signedIn ? COPY.out.start : COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'out-ar', text: '→' })));
   // The cursor tags fit their names once the tile is in the panel and its font is in.
-  if (BUILD.walks) {
-    queueMicrotask(() => document.fonts?.ready.then(() => sizeTags(journeys)));
-    playJourneys(() => app.querySelector('.t-journeys'));
-  }
-  // The walks-held store build has no journeys: Pro is Live alone, said under the tools with its own button until they sign in.
-  // Signed in without Pro, the same button is Get Pro: this build has no Journeys tile to offer it.
-  const pro = BUILD.walks || (signedIn && !noPro) ? null : el('button', { class: 'pro', type: 'button', 'data-act': noPro ? 'get-pro' : 'sign-in', disabled: pre.signingIn, onclick: () => { if (noPro) getPro(); else void signIn(pro); } }, mark('mark'), el('span', { text: noPro ? COPY.notPro.getPro : COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'arrow', text: '→' }));
+  queueMicrotask(() => document.fonts?.ready.then(() => sizeTags(journeys)));
+  playJourneys(() => app.querySelector('.t-journeys'));
   return [scanTop(),
-    // Home there signed in too, so the newer version's line is said here (Greptile on #1966).
-    !BUILD.walks && signedIn ? updateLine() : null,
     el('h1', { class: 'hd out-hd', text: COPY.out.headline }),
     group(COPY.out.look), el('div', { class: 'out-look' }, tile('slop', 'wide'), tile('focus', 'half'), tile('align', 'half')),
-    group(COPY.out.feel), el('div', { class: `out-feel${BUILD.walks ? '' : ' solo'}` }, tile('heat', 'tall'), BUILD.walks ? journeys : null),
-    pro ? el('div', { class: 'foot pro-foot' }, el('p', { class: 'pro-line' }, el('b', { text: COPY.signedOut.lead }), el('span', { text: ` ${COPY.signedOut.moreLive}` })), pro) : null,
+    group(COPY.out.feel), el('div', { class: 'out-feel' }, tile('heat', 'tall'), journeys),
     signInFailed && !pre.signingIn ? el('p', { class: 'err out-line', role: 'alert', text: signInWhy === 'copy' ? COPY.signedOut.copy : COPY.signedOut.failed }) : null,
     pre.signingIn ? el('p', { class: 'task out-line', role: 'status', text: COPY.signedOut.signingIn }) : null,
     noPro ? noProFoot() : null];
@@ -2131,8 +2123,6 @@ function screen() {
   if (account.signedIn !== true) return 'signed-out';
   if (account.pro === false) return 'not-pro';
   if (pre.connected) return 'connected';
-  // A build without walks: the tools are home, and Live works on the person's own pages (shared/build.js `walks`).
-  if (!BUILD.walks) return 'signed-out';
   return pre.screen;
 }
 
@@ -2250,7 +2240,7 @@ async function knowAccount(taken = () => true) {
   // Against the line as last drawn, not the answer before: one held back while the person typed is drawn on the next
   // answer that comes while they don't (Greptile on #1961).
   const typing = ['TEXTAREA', 'INPUT'].includes(document.activeElement?.tagName);
-  if (screen() !== before || (!typing && (screen() === 'home' || (toolsHome() && pre.out === 'home' && !BUILD.walks)) && (account?.update?.link ?? null) !== drawnUpdate)) render();
+  if (screen() !== before || (!typing && screen() === 'home' && (account?.update?.link ?? null) !== drawnUpdate)) render();
 }
 
 /** The walk's results page, as the worker kept it: only on the walk's own server (handoff.js `resultLink`). */
