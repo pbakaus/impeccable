@@ -2210,9 +2210,17 @@ test('the walks-held store build makes Scan home when signed in, and invites to 
   assert.equal(pro.body.dataset.screen, 'scan');
   assert.ok(pro.app.querySelector('[data-act="settings"]'), 'the account’s cog');
   assert.equal(pro.app.querySelector('[data-act="back"]'), null, 'nowhere to go back to');
+  // The cog opens the account there too: Sign out and Having problems? (Greptile on #1966).
+  await pro.press('settings');
+  assert.deepEqual(pro.acts().filter((act) => act === 'help' || act === 'sign-out'), ['help', 'sign-out']);
   const out = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, root });
   assert.match(words(out.body), /Live redesigns what you point at, and it learns your taste/);
   assert.doesNotMatch(words(out.body), /personas try your app|your agent works/);
+  // While production offers no sign-in, no Pro at all: the detector and the cog alone (REN-3177).
+  const off = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: false }, root });
+  assert.equal(off.body.dataset.screen, 'terminal');
+  assert.deepEqual(off.acts(), ['settings']);
+  assert.doesNotMatch(words(off.body), PRO);
 });
 
 test('the Firefox popup shows no sign-in and no Pro', async () => {

@@ -349,7 +349,8 @@ function scan() {
   const back = () => { leaveLens(); pre.screen = pre.back ?? 'home'; render(); };
   const lens = pre.lens ?? 'check';
   return [
-    top(hereUrl, { back, none: null }),
+    // The walks-held store build has Scan as its home: nowhere to go back to, and the cog in its place.
+    BUILD.walks ? top(hereUrl, { back, none: null }) : scanTop(),
     el('div', { class: 'seg lens', role: 'group', 'aria-label': COPY.top.scan }, LENSES.map((to) => el('button', {
       type: 'button', 'data-act': `lens-${to}`, 'aria-pressed': lens === to ? 'true' : 'false',
       onclick: () => { if (lens === to) return; leaveLens(); pre.lens = to; render(); if (to === 'alignment') void checkAlign(); if (to === 'views') void drawViews(); },
