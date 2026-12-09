@@ -951,7 +951,7 @@ fn foundations_connect_hint(io: &Io) -> Option<String> {
         .and_then(|a| a.home_url())
         .unwrap_or("https://app.impeccable.style/app");
     Some(format!(
-        "Foundations tracks the product basics every good app needs as a roadmap checked from your code. Push this folder to GitHub and connect the repo at {home}/-/connect to start yours.\n"
+        "Foundations checks your code for the basics every good app needs. To start yours, push this folder to GitHub and connect it at {home}/-/connect.\n"
     ))
 }
 
