@@ -81,9 +81,11 @@ const COMPONENTS = {
     buildCmd: 'bun run build:extension',
     // extension-no-walks.zip: the store build with walks held back, attached so the app's download can match whichever
     // build the store has.
-    artifacts: ['dist/extension.zip', 'dist/extension-no-walks.zip', 'dist/extension-firefox.zip'],
+    // extension-reviewer-test.zip: extension.zip with the manifest's public key, to test the store build unpacked
+    // (the reviewer's sign-in included) before uploading it. Never uploaded.
+    artifacts: ['dist/extension.zip', 'dist/extension-no-walks.zip', 'dist/extension-firefox.zip', 'dist/extension-reviewer-test.zip'],
     postReleaseHint:
-      'Upload `dist/extension.zip` (or `dist/extension-no-walks.zip`, if walks are held back) to the Chrome Web Store dashboard, and `dist/extension-firefox.zip` to addons.mozilla.org (AMO), to publish. The app\'s download fallback takes the same one.',
+      'Before uploading, test the store build with `dist/extension-reviewer-test.zip`: unzip it, Load unpacked, and check chrome://extensions shows ID apffhogljdpdafpcjokfkgbcmhldjmpi (only that ID can sign in). Then upload `dist/extension.zip` (or `dist/extension-no-walks.zip`, if walks are held back), never the reviewer-test zip, to the Chrome Web Store dashboard, and `dist/extension-firefox.zip` to addons.mozilla.org (AMO), to publish. The app\'s download fallback takes the same one.',
     tweetHeader: (v) => `Impeccable browser extension v${v} is out.`,
     tweetCta: null,
   },

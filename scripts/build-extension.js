@@ -160,6 +160,17 @@ const chromeStoreManifest = stageStore(EXT_DIR, chromeStageDir);
 console.log(`Staged ${path.relative(ROOT, chromeStageDir)}/ (Chrome store manifest)`);
 checkReferences(chromeStageDir, chromeStoreManifest, `${path.relative(ROOT, chromeStageDir)}/`);
 packZip(path.join(DIST, 'extension.zip'), chromeStageDir, ['*.DS_Store']);
+// The same store build with the manifest's public key kept, for a person testing it unpacked before upload: the key
+// pins the one unpacked ID the server's sign-in knows (apffhogljdpdafpcjokfkgbcmhldjmpi), where an unpacked copy of
+// extension.zip gets a random one and every sign-in is refused. Never uploaded: the store refuses a key.
+const reviewerTestDir = path.join(DIST, 'extension-reviewer-test');
+fs.rmSync(reviewerTestDir, { recursive: true, force: true });
+fs.cpSync(chromeStageDir, reviewerTestDir, { recursive: true });
+const sourceKey = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf-8')).key;
+if (!sourceKey) throw new Error('extension/manifest.json has no key: the reviewer-test build would get a random ID');
+const testManifestPath = path.join(reviewerTestDir, 'manifest.json');
+fs.writeFileSync(testManifestPath, `${JSON.stringify({ ...JSON.parse(fs.readFileSync(testManifestPath, 'utf-8')), key: sourceKey }, null, 2)}\n`);
+packZip(path.join(DIST, 'extension-reviewer-test.zip'), reviewerTestDir, ['*.DS_Store']);
 // The walks-held store build: sign-in and Live, no walks or their permissions. The fallback submission if the walk
 // guard isn't cleared for the store in time (REN-3192); walks come in a store update after.
 const heldStageDir = path.join(DIST, 'extension-chrome-no-walks');
