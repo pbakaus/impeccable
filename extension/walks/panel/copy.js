@@ -29,7 +29,9 @@ export const COPY = {
     allowNote: (host) => `${host} joins the sites your agent may always use. Remove it in Options.`,
     later: 'Not now',
   },
-  signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', signingIn: 'Finish in the window Chrome opened.' },
+  /** A copy loaded from the app's download, which Chrome doesn't update: a newer one is out. */
+  update: { line: 'A newer Impeccable is out.', get: 'Get it' },
+  signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', moreLive: 'Live redesigns what you point at, and it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', copy: 'This copy of Impeccable can’t sign in. Install Impeccable from the Chrome Web Store.', signingIn: 'Finish in the window Chrome opened.' },
   /** The signed-out home (locked 4 December 2026, build/extension-captures/uiux/COPY-DECISION.md) and its tools' screens. */
   out: {
     headline: 'Before you ship',
@@ -187,9 +189,9 @@ export const COPY = {
   views: { failed: 'Couldn’t draw this page.' },
   /**
    * The cog's popover: who is signed in, Report an issue, and Sign out. `noAccount` is the cog's name where there is no
-   * account (the store build, or a server not yet offering sign-in), `settings` on Slop check, whose settings it holds.
+   * account (a server not yet offering sign-in), `settings` on Slop check, whose settings it holds.
    */
-  account: { title: 'Account', noAccount: 'Help', settings: 'Settings', signedIn: 'Signed in as', help: 'Report an issue', signOut: 'Sign out' },
+  account: { title: 'Account', noAccount: 'Help', settings: 'Settings', signedIn: 'Signed in as', sites: 'Sites your agent may use', help: 'Report an issue', signOut: 'Sign out' },
   /** Your personas, from the cog: the person's own, each with Remove (asking `ask.title` first), and the six everyone has. */
   yours: {
     title: 'Your personas',
@@ -381,6 +383,13 @@ export const COPY = {
     found: (name, n) => `${name || 'Your persona'} found ${issues(n)}`,
     beforeStop: 'before you stopped the journey',
     saidNo: (name, n) => `You said No at step ${n}, so ${name || 'your persona'} didn’t get it done.`,
+    /** What the persona typed in, said when it ended: it's the person's tab now, and the page may still save that text. */
+    /** `more`: it may have typed in other fields too, so the list is never said as if it were whole. */
+    leftTyped: (name, fields, more = false) => {
+      const named = fields.map((field, i) => (field ? `“${field}”` : i ? 'another field' : 'a field'));
+      const list = more ? `${named.join(', ')} and maybe other fields` : named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0];
+      return `${name || 'Your persona'} typed in ${list}. The page may still save that text.`;
+    },
     home: 'Done',
     see: (name) => `See ${name ? `${name}’s` : 'the'} journey`,
   },

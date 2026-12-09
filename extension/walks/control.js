@@ -346,7 +346,9 @@ hooks.opened.push((tab) => {
   resultBeside = tab.adopted && !plannedWalk ? tab.tabId : null;
   dispatch({ type: 'opened', name: tab.name, site: tab.origin, tab: tab.tabId });
 });
-hooks.closed.push((why) => {
+hooks.closed.push((why, tab) => {
+  // Before the end shows: what the persona left typed, so the end can say it (the tab is the person's from here).
+  if (tab?.leftTyped?.length) dispatch({ type: 'left', fields: tab.leftTyped, more: tab.leftMaybeMore === true });
   dispatch(why === 'stopped' ? { type: 'stop' } : detachAction(why));
   release();
 });

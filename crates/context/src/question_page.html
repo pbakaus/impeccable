@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
 <title>@@doc_title@@</title>
 <style>
   /* Paper and ink from impeccable-site, system fonts, an outlined wordmark:
@@ -60,7 +61,7 @@
      lines (picture, its caption, name, words), so names and buttons line up
      whatever each picture's shape. */
   #row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 32px; margin-top: 20px; }
-  .card { display: grid; grid-template-rows: subgrid; grid-row: span 4; min-width: 0; padding-bottom: 40px; }
+  .card { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; grid-row: span 4; min-width: 0; padding-bottom: 40px; }
   .card > .pic { grid-row: 1; align-self: end; }
   .card > .cap { grid-row: 2; }
   .card > .head { grid-row: 3; }
@@ -87,13 +88,13 @@
   .wire-region.accent span { color: var(--ks-patina); }
   .cap { color: var(--ks-text-muted); font-size: .875rem; margin-top: 8px; }
 
-  .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 34px; margin-top: 18px; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; min-height: 34px; margin-top: 18px; }
   .head h2 { font-size: 1.25rem; font-weight: 600; letter-spacing: -0.01em; line-height: 1.3; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .larger { margin-right: -10px; }
+  .larger { flex: none; margin-right: -10px; }
   .card:has(> .pic.pending) .larger, .card:not(:has(> .pic)) .larger { visibility: hidden; }
   /* Both faces of a card's text share one cell, so swapping them moves
      nothing: not this card, not its neighbors, not the row below. */
-  .body { display: grid; min-height: 118px; margin-top: 6px; }
+  .body { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 118px; margin-top: 6px; }
   .face { grid-area: 1 / 1; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 16px; }
   .face.off { visibility: hidden; }
   .face.shown { animation: face .28s var(--ease); }
@@ -130,6 +131,7 @@
   .bigitem iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; pointer-events: none; }
   #bigcap { margin-top: -8px; }
   #bigbar { flex: none; display: flex; align-items: center; gap: 10px; max-width: 100%; }
+  #bigbar .btn { flex: none; }
   #bigname { font-size: 1.25rem; font-weight: 600; letter-spacing: -0.01em; margin-right: auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #bignext, #bigbuild { margin-right: 14px; }
   #bigclose { margin-right: -14px; }

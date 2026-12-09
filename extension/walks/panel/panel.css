@@ -190,6 +190,8 @@ b { font-weight: 500; }
 .mid .face { margin-bottom: 12px; }
 .act { font-size: 17px; font-weight: 500; line-height: 1.35; color: var(--ink); }
 .task { display: block; font-size: 13px; line-height: 1.5; color: var(--muted); text-wrap: balance; }
+/* A link inside a quiet line (the update line): the line's own colour, underlined, a touch heavier. */
+.task a { color: var(--ink, currentColor); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
 .mid .task, .end .task { max-width: 30ch; }
 .screen-planning .act { font-size: 21px; font-weight: 700; letter-spacing: -.015em; }
 .screen-planning .task { font-size: 15px; color: var(--text); }
@@ -464,6 +466,8 @@ b { font-weight: 500; }
 .out-look { flex: none; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 176px 176px; gap: 10px; margin-bottom: 22px; }
 /* The feel is as tall as The look's tiles (176 + 10 + 176), so the two groups weigh the same. */
 .out-feel { flex: none; height: 362px; display: grid; grid-template-columns: minmax(0, 200fr) minmax(198px, 288fr); gap: 10px; }
+/* Heat map alone (the walks-held build has no Journeys): the whole row, not half of it beside an empty column. */
+.out-feel.solo { grid-template-columns: minmax(0, 1fr); }
 .out-line { margin-top: 12px; }
 
 /* Tiles: white with a thin edge at rest, vivid gold on hover; gold inside a picture turns white on hover so it still shows. */
