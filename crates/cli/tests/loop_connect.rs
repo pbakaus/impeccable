@@ -3029,7 +3029,8 @@ exit 0
 
 #[test]
 fn connect_upgrade_never_recreates_deleted_mcp_or_approval_files() {
-    let b = Box::new("cursor-upgrade-deleted-mcp");
+    let mut b = Box::new("cursor-upgrade-deleted-mcp");
+    b.env.remove("IMPECCABLE_CURSOR_BIN");
     script(&b.root.join("bin/cursor-agent"), "#!/bin/sh\nexit 0\n");
     b.install_loop_version("0.2.6");
     assert!(b.run(&["loop", "connect", "--agent", "cursor", "--no-taste"]).status.success());

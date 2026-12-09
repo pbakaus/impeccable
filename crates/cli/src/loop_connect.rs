@@ -2377,7 +2377,7 @@ fn upgrade_folder_hooks(
     let target = Agent {
         description: d,
         harness: d.harness,
-        executable: PathBuf::new(),
+        executable: None,
         mcp_file: if d.mcp_in_home && is_default {
             home.join(d.mcp_file)
         } else {
