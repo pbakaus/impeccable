@@ -7690,3 +7690,7 @@ Foundations is now a feature of GitHub-connected repositories in the app, matchi
 Paul's 9 Dec redirect: nothing starts an agent on the person's computer. The agent that starts a dev server connects itself as Live's designer by keeping a background `impeccable designer --wait` running. The loop switch's sentence now reads: "In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again." `switches-catalog` was re-recorded from the binary and read by hand. Only that sentence moved.
 
 Then, on Paul's decision (Loop answer 01a2593c-b5bc-701e-a214-8b9b657009c6) that Keep works only where the background wait wakes the agent, the sentence names its harnesses: "In Claude Code or Antigravity, when you start a dev server …". `switches-catalog` was re-recorded.
+
+## Recorded 2026-12-09: Cursor renamed to Grok Build (`.grok` to Grok Build TUI)
+
+Per Paul (`intent-20261209T070048Z-80ce3ea0`, Loop answer `01a259a1-5c32-7b0d-b099-79f73ec13238`), customer-facing mentions of Cursor now read Grok Build, and the `.grok` terminal companion reads Grok Build TUI (all `.cursor/` and `.grok/` detection, paths, CLI flags, and internal ids stay unchanged). Re-recorded from the binary and reviewed by hand: `harnesses-catalog` (`cursor.label` → `Grok Build`, `grok.label` → `Grok Build TUI`), `doctor-cursor-gate-json`, `doctor-cursor-gate-fix`, `live-generate-local-verdicts`, and `live-poll-help`. Nothing else moved.

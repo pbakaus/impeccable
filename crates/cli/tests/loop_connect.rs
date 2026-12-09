@@ -1689,7 +1689,7 @@ fn cursor_on_a_loop_too_old_to_wake_it_connects_nothing() {
     fs::create_dir_all(&root).unwrap();
     let out = b.run(&["loop", "connect", "--agent", "cursor", "--no-taste"]);
     assert!(!out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("Cursor: not connected. Update Loop to use it with Cursor: impeccable loop update"), "{}", text(&out));
+    assert!(text(&out).contains("Grok Build: not connected. Update Loop to use it with Grok Build: impeccable loop update"), "{}", text(&out));
     for file in ["mcp.json", "hooks.json", "cli-config.json", "rules/impeccable.mdc"] {
         assert!(!root.join(file).exists(), "{file} was written");
     }
@@ -1709,12 +1709,12 @@ fn cursor_on_a_loop_too_old_to_wake_it_connects_nothing() {
     // Only Cursor was found: no other agent was tried.
     assert!(text(&alone).contains("Claude Code: not found, skipped.") && text(&alone).contains("Codex: not found, skipped."), "{}", text(&alone));
     assert!(!alone.status.success(), "{}", text(&alone));
-    assert!(text(&alone).contains("Cursor: not connected. Update Loop to use it with Cursor"), "{}", text(&alone));
+    assert!(text(&alone).contains("Grok Build: not connected. Update Loop to use it with Grok Build"), "{}", text(&alone));
     assert!(!text(&alone).contains("No coding agent found"), "{}", text(&alone));
     // Among every agent it's said, and the others still connect.
     let all = b.run(&["loop", "connect", "--no-taste"]);
     assert!(all.status.success(), "{}", text(&all));
-    assert!(text(&all).contains("Cursor: not connected. Update Loop to use it with Cursor"), "{}", text(&all));
+    assert!(text(&all).contains("Grok Build: not connected. Update Loop to use it with Grok Build"), "{}", text(&all));
     assert!(!root.join("mcp.json").exists());
 }
 
@@ -1905,7 +1905,7 @@ fn cursor_connects_without_cli_when_cursor_app_or_dot_cursor_exists() {
     absent.install_loop_version("0.2.6");
     let out = absent.run(&["loop", "connect", "--agent", "cursor", "--no-taste"]);
     assert!(!out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("Cursor: not found."), "{}", text(&out));
+    assert!(text(&out).contains("Grok Build: not found."), "{}", text(&out));
 }
 
 #[test]
@@ -2286,7 +2286,7 @@ fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
     let out = b.run(&["loop", "connect", "--no-taste"]);
     assert!(out.status.success(), "{}", text(&out));
     let said = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(said.contains("Claude Code: connected.") && said.contains("Codex: connected.") && said.contains("Antigravity: connected.") && said.contains("Cursor: connected."), "{said}");
+    assert!(said.contains("Claude Code: connected.") && said.contains("Codex: connected.") && said.contains("Antigravity: connected.") && said.contains("Grok Build: connected."), "{said}");
     // The hook files themselves, not the install records: 0.2.6 is the first Loop that wakes Antigravity and Cursor.
     assert!(read(&b.home().join(".gemini/config/hooks.json")).contains("loop-hook"));
     assert!(read(&b.home().join(".cursor/hooks.json")).contains("loop-hook"));

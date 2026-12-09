@@ -259,9 +259,9 @@ fn loop_version(text: &str) -> Option<semver::Version> {
 /// Where an Antigravity installed as an app only keeps the program Loop wakes ended
 /// conversations through, when `agy` isn't on PATH (relative to `/` and to the home folder).
 const ANTIGRAVITY_APP_SERVER: &str = "Applications/Antigravity.app/Contents/Resources/bin/language_server";
-/// Where Cursor installed as an app only lives (relative to `/` and to the home folder),
-/// when `cursor-agent` isn't on PATH.
-const CURSOR_APP_BUNDLE: &str = "Applications/Cursor.app";
+/// Where Grok Build (formerly Cursor) installed as an app only lives (relative to `/` and to the
+/// home folder), when `cursor-agent` isn't on PATH.
+const CURSOR_APP_BUNDLES: &[&str] = &["Applications/Cursor.app", "Applications/Grok Build.app"];
 
 /// The first Loop whose helper reads the person's prompts for Pair (REN-2485): it stamps when the person last
 /// prompted a session, and tells a session the person is pairing with that it may ask in chat. An older helper
@@ -354,7 +354,7 @@ const AGENTS: &[AgentDescription] = &[
         ],
     },
     AgentDescription {
-        harness: "cursor", label: "Cursor", binary: "cursor-agent", bin_env: "IMPECCABLE_CURSOR_BIN",
+        harness: "cursor", label: "Grok Build", binary: "cursor-agent", bin_env: "IMPECCABLE_CURSOR_BIN",
         root: ".cursor", root_env: None, root_env_suffix: None, mcp_file: "mcp.json", mcp_in_home: false, mcp_manual_file: None,
         mcp_format: McpFormat::Json { section: "mcpServers" }, registration: Registration::Journal,
         rule: "rules/impeccable.mdc", rule_override: None, rule_existing_only: false, post_add: &["mcp", "enable", "impeccable"], follow_up: None,
@@ -1491,7 +1491,8 @@ fn test_guard(io: &Io, paths: &[&Path]) {
 const TEST_REAL_HOME: &str = "IMPECCABLE_TEST_REAL_HOME";
 
 fn cursor_app_present(app_roots: &[PathBuf], cursor_root: &Path) -> bool {
-    cursor_root.is_dir() || app_roots.iter().any(|base| base.join(CURSOR_APP_BUNDLE).is_dir())
+    cursor_root.is_dir()
+        || app_roots.iter().any(|base| CURSOR_APP_BUNDLES.iter().any(|bundle| base.join(bundle).is_dir()))
 }
 
 fn agent(io: &Io, home: &Path, harness: &'static str) -> Option<Agent> {
@@ -3061,16 +3062,28 @@ mod account_tests {
         assert!(!cursor_app_present(&app_roots, &dot_cursor), "absent without Cursor.app or ~/.cursor");
 
         // System /Applications/Cursor.app alone.
-        let sys_app = sys_root.join(CURSOR_APP_BUNDLE);
+        let sys_app = sys_root.join(CURSOR_APP_BUNDLES[0]);
         fs::create_dir_all(&sys_app).unwrap();
         assert!(cursor_app_present(&app_roots, &dot_cursor), "detected via system /Applications/Cursor.app");
         fs::remove_dir_all(&sys_app).unwrap();
 
+        // System /Applications/Grok Build.app alone.
+        let sys_grok_app = sys_root.join(CURSOR_APP_BUNDLES[1]);
+        fs::create_dir_all(&sys_grok_app).unwrap();
+        assert!(cursor_app_present(&app_roots, &dot_cursor), "detected via system /Applications/Grok Build.app");
+        fs::remove_dir_all(&sys_grok_app).unwrap();
+
         // User ~/Applications/Cursor.app alone.
-        let home_app = home_root.join(CURSOR_APP_BUNDLE);
+        let home_app = home_root.join(CURSOR_APP_BUNDLES[0]);
         fs::create_dir_all(&home_app).unwrap();
         assert!(cursor_app_present(&app_roots, &dot_cursor), "detected via ~/Applications/Cursor.app");
         fs::remove_dir_all(&home_app).unwrap();
+
+        // User ~/Applications/Grok Build.app alone.
+        let home_grok_app = home_root.join(CURSOR_APP_BUNDLES[1]);
+        fs::create_dir_all(&home_grok_app).unwrap();
+        assert!(cursor_app_present(&app_roots, &dot_cursor), "detected via ~/Applications/Grok Build.app");
+        fs::remove_dir_all(&home_grok_app).unwrap();
 
         // Existing ~/.cursor folder alone.
         fs::create_dir_all(&dot_cursor).unwrap();

@@ -47,9 +47,9 @@ Options:
 
 Harness note:
   Default one-shot mode is the primary contract, including Codex foreground polling.
-  Claude Code may run it as a background task; Cursor uses a background terminal with exit notification.
+  Claude Code may run it as a background task; Grok Build uses a background terminal with exit notification.
   --stream is retained for harnesses with measured, reliable incremental stdout.
-  Do not use --stream on Cursor.";
+  Do not use --stream on Grok Build.";
 
 /// The failure shapes of the JS `fetch` calls, mapped to the messages the CLI
 /// prints.

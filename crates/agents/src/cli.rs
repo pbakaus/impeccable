@@ -79,7 +79,7 @@ pub(super) fn validate(s: &Spec) -> Result<(), String> {
         return Err("Invalid owner id".into());
     }
     if !["claude", "codex", "cursor", "copilot", "opencode", "antigravity"].contains(&s.harness.as_str()) {
-        return Err("Only Claude Code, Codex, Cursor, Copilot, opencode and Antigravity user installations are supported".into());
+        return Err("Only Claude Code, Codex, Grok Build, Copilot, opencode and Antigravity user installations are supported".into());
     }
     if !s.root.is_absolute() {
         return Err("Account root must be an explicit absolute path".into());
@@ -101,7 +101,7 @@ pub(super) fn validate(s: &Spec) -> Result<(), String> {
     }
     for a in &s.mcp_approvals {
         if !["codex", "cursor", "antigravity"].contains(&s.harness.as_str()) {
-            return Err("MCP approvals require Codex, Cursor or Antigravity".into());
+            return Err("MCP approvals require Codex, Grok Build or Antigravity".into());
         }
         if a.server.is_empty()
             || !a
@@ -116,7 +116,7 @@ pub(super) fn validate(s: &Spec) -> Result<(), String> {
         }
     }
     if !s.mcp_entries.is_empty() && !["cursor", "copilot", "opencode", "antigravity"].contains(&s.harness.as_str()) {
-        return Err("Journal-owned MCP entries require Cursor, Copilot, opencode or Antigravity".into());
+        return Err("Journal-owned MCP entries require Grok Build, Copilot, opencode or Antigravity".into());
     }
     if s.harness == "antigravity" && s.mcp_entries.values().any(|e| !e.is_object()) {
         return Err("Antigravity's MCP entries must be the entry itself".into());
