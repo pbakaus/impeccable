@@ -652,35 +652,36 @@ pub(crate) fn connect_text(io: &mut Io, only: Option<&str>) -> (Result<String>, 
             if connected > 0 {
                 if let Ok(home) = home(io) {
                     let account_url = target().account;
-                    if signed_in(io) {
-                        out.push_str("Loop will ask you to sign in once in the browser.\n");
-                    } else if (io.stdin_is_tty || io.env_truthy("IMPECCABLE_NO_BROWSER"))
-                        && impeccable_account::sign_in_offered_for(&target_env(io), &io.cwd)
-                        && crate::loop_signin::socket_ready(&home, account_url)
-                    {
-                        let before = io.env.insert(ACCOUNT_VAR.into(), account_url.into());
-                        let login = impeccable_account::login_for_loop(io);
-                        match before {
-                            Some(v) => { io.env.insert(ACCOUNT_VAR.into(), v); }
-                            None => { io.env.remove(ACCOUNT_VAR); }
-                        }
-                        match login {
-                            impeccable_account::LoginOutcome::SignedIn(_) => {
-                                // Drop stale per-agent "Sign in: run impeccable login." hints now that connect just signed in.
-                                out = out
-                                    .lines()
-                                    .filter(|l| !l.trim_start().starts_with("Sign in: "))
-                                    .map(|l| format!("{l}\n"))
-                                    .collect();
-                                if let Some(line) = crate::loop_signin::message(
-                                    &crate::loop_signin::handoff(io, &home, account_url),
-                                ) {
-                                    out.push_str(&line);
-                                }
+                    if impeccable_account::sign_in_offered_for(&target_env(io), &io.cwd) {
+                        if signed_in(io) {
+                            out.push_str("Loop will ask you to sign in once in the browser.\n");
+                        } else if (io.stdin_is_tty || io.env_truthy("IMPECCABLE_NO_BROWSER"))
+                            && crate::loop_signin::socket_ready(&home, account_url)
+                        {
+                            let before = io.env.insert(ACCOUNT_VAR.into(), account_url.into());
+                            let login = impeccable_account::login_for_loop(io);
+                            match before {
+                                Some(v) => { io.env.insert(ACCOUNT_VAR.into(), v); }
+                                None => { io.env.remove(ACCOUNT_VAR); }
                             }
-                            impeccable_account::LoginOutcome::Already
-                            | impeccable_account::LoginOutcome::Failed => {
-                                out.push_str("Loop will ask you to sign in once in the browser.\n");
+                            match login {
+                                impeccable_account::LoginOutcome::SignedIn(_) => {
+                                    // Drop stale per-agent "Sign in: run impeccable login." hints now that connect just signed in.
+                                    out = out
+                                        .lines()
+                                        .filter(|l| !l.trim_start().starts_with("Sign in: "))
+                                        .map(|l| format!("{l}\n"))
+                                        .collect();
+                                    if let Some(line) = crate::loop_signin::message(
+                                        &crate::loop_signin::handoff(io, &home, account_url),
+                                    ) {
+                                        out.push_str(&line);
+                                    }
+                                }
+                                impeccable_account::LoginOutcome::Already
+                                | impeccable_account::LoginOutcome::Failed => {
+                                    out.push_str("Loop will ask you to sign in once in the browser.\n");
+                                }
                             }
                         }
                     }

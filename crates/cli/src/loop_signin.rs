@@ -96,7 +96,7 @@ fn handoff_at(account: &impeccable_account::config::Account, sock: &Path) -> Out
     use impeccable_account::session::{Session, SessionError};
     use serde_json::{json, Value};
     use std::io::{BufReader, Write};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let Ok(mut session) = Session::load_quietly(account) else {
         return Outcome::NotSignedIn;
@@ -210,17 +210,27 @@ fn handoff_at(account: &impeccable_account::config::Account, sock: &Path) -> Out
         return Outcome::Fallback;
     }
     if login.is_none() {
-        login = session
-            .get_by("/cli/v1/setup", Instant::now() + Duration::from_secs(3))
-            .ok()
-            .and_then(|v| {
-                v.get("person")
-                    .and_then(|p| p.get("login"))
-                    .and_then(Value::as_str)
-                    .and_then(clean_login)
-            });
+        login = lookup_login(&mut session, account, Duration::from_secs(3));
     }
     Outcome::SignedIn(login)
+}
+
+#[cfg(target_os = "macos")]
+fn lookup_login(
+    session: &mut impeccable_account::session::Session,
+    account: &impeccable_account::config::Account,
+    limit: std::time::Duration,
+) -> Option<String> {
+    session.client = impeccable_account::http::Client::with_deadline(account, limit);
+    session
+        .get_by("/cli/v1/setup", std::time::Instant::now() + limit)
+        .ok()
+        .and_then(|v| {
+            v.get("person")
+                .and_then(|p| p.get("login"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(clean_login)
+        })
 }
 
 #[cfg(target_os = "macos")]
@@ -906,5 +916,35 @@ mod tests {
             assert_eq!(refusal["reason"], want_reason);
             let _ = std::fs::remove_dir_all(&root2);
         }
+    }
+
+    #[test]
+    fn login_name_lookup_is_bounded_by_deadline() {
+        use impeccable_account::session::Session;
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let api_url = format!("http://127.0.0.1:{port}");
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut s);
+            // Stall until the client gives up on its bounded deadline.
+            let _ = rx.recv_timeout(Duration::from_secs(5));
+        });
+        let (root, account) = make_signed_in_account("lookup-deadline", &api_url);
+        let mut session = Session::load_quietly(&account).unwrap();
+        let started = Instant::now();
+        let login = lookup_login(&mut session, &account, Duration::from_millis(300));
+        let elapsed = started.elapsed();
+        let _ = tx.send(());
+        server.join().unwrap();
+        assert_eq!(login, None);
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "expected bounded lookup timeout, waited {elapsed:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
