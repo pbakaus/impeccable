@@ -117,6 +117,7 @@ pub fn catalog() -> Value {
             let design = e.skill.map(|(dir, _)| design_hook(dir, shared)).unwrap_or(Value::Null);
             let loop_value = e.loop_row.as_ref().map(|l| {
                 json!({
+                    "label": l.label,
                     "mcp": l.mcp,
                     "wakes": l.wakes_via.map(|via| json!({ "via": via, "since": l.wakes_since })),
                     "questionHook": l.question_hook,
@@ -224,7 +225,7 @@ mod tests {
                 assert!(o.contains_key(key), "{} has no {key}", h["id"]);
             }
             if let Some(l) = h["loop"].as_object() {
-                for key in ["mcp", "wakes", "questionHook", "context", "presence", "approvesTools", "offered"] {
+                for key in ["label", "mcp", "wakes", "questionHook", "context", "presence", "approvesTools", "offered"] {
                     assert!(l.contains_key(key), "{} loop has no {key}", h["id"]);
                 }
             }
@@ -254,5 +255,7 @@ mod tests {
         let copilot = all.iter().find(|h| h["id"] == "copilot").unwrap();
         assert!(copilot["aliases"].as_array().unwrap().iter().any(|a| a == "github"));
         assert_eq!(copilot["loop"]["wakes"]["since"], "0.2.0");
+        let cursor = all.iter().find(|h| h["id"] == "cursor").unwrap();
+        assert_eq!(cursor["loop"]["label"], "Cursor (CLI)");
     }
 }

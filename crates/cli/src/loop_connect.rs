@@ -351,7 +351,7 @@ const AGENTS: &[AgentDescription] = &[
         ],
     },
     AgentDescription {
-        harness: "cursor", label: "Cursor", binary: "cursor-agent", bin_env: "IMPECCABLE_CURSOR_BIN",
+        harness: "cursor", label: "Cursor (CLI)", binary: "cursor-agent", bin_env: "IMPECCABLE_CURSOR_BIN",
         root: ".cursor", root_env: None, root_env_suffix: None, mcp_file: "mcp.json", mcp_in_home: false, mcp_manual_file: None,
         mcp_format: McpFormat::Json { section: "mcpServers" }, registration: Registration::Journal,
         rule: "rules/impeccable.mdc", rule_override: None, rule_existing_only: false, post_add: &["mcp", "enable", "impeccable"], follow_up: None,

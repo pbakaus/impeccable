@@ -1563,12 +1563,8 @@ exit 0
     let mut wrong = Vec::new();
     for h in &harnesses {
         let id = h["id"].as_str().unwrap();
-        // Loop's own names for the harnesses it knows (the catalog's label is the skill's: "Codex CLI").
-        let label = match id {
-            "claude" => "Claude Code", "codex" => "Codex", "cursor" => "Cursor", "copilot" => "GitHub Copilot CLI",
-            "opencode" => "opencode", "antigravity" => "Antigravity",
-            _ => h["label"].as_str().unwrap(),
-        };
+        // Loop's own names for the harnesses it knows (the catalog's top-level label is the skill's).
+        let label = h["loop"]["label"].as_str().unwrap_or_else(|| h["label"].as_str().unwrap());
         let offered = h["loop"]["offered"] == true;
         let root = loop_roots.iter().find(|(r, _)| *r == id).map(|(_, d)| home.join(d));
         let mut traces = Vec::new();

@@ -1687,7 +1687,7 @@ fn cursor_on_a_loop_too_old_to_wake_it_connects_nothing() {
     fs::create_dir_all(&root).unwrap();
     let out = b.run(&["loop", "connect", "--agent", "cursor", "--no-taste"]);
     assert!(!out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("Cursor: not connected. Update Loop to use it with Cursor: impeccable loop update"), "{}", text(&out));
+    assert!(text(&out).contains("Cursor (CLI): not connected. Update Loop to use it with Cursor (CLI): impeccable loop update"), "{}", text(&out));
     for file in ["mcp.json", "hooks.json", "cli-config.json", "rules/impeccable.mdc"] {
         assert!(!root.join(file).exists(), "{file} was written");
     }
@@ -1707,12 +1707,12 @@ fn cursor_on_a_loop_too_old_to_wake_it_connects_nothing() {
     // Only Cursor was found: no other agent was tried.
     assert!(text(&alone).contains("Claude Code: not found, skipped.") && text(&alone).contains("Codex: not found, skipped."), "{}", text(&alone));
     assert!(!alone.status.success(), "{}", text(&alone));
-    assert!(text(&alone).contains("Cursor: not connected. Update Loop to use it with Cursor"), "{}", text(&alone));
+    assert!(text(&alone).contains("Cursor (CLI): not connected. Update Loop to use it with Cursor (CLI)"), "{}", text(&alone));
     assert!(!text(&alone).contains("No coding agent found"), "{}", text(&alone));
     // Among every agent it's said, and the others still connect.
     let all = b.run(&["loop", "connect", "--no-taste"]);
     assert!(all.status.success(), "{}", text(&all));
-    assert!(text(&all).contains("Cursor: not connected. Update Loop to use it with Cursor"), "{}", text(&all));
+    assert!(text(&all).contains("Cursor (CLI): not connected. Update Loop to use it with Cursor (CLI)"), "{}", text(&all));
     assert!(!root.join("mcp.json").exists());
 }
 
@@ -1808,6 +1808,7 @@ fn cursor_connect_roundtrip_merges_and_gates_hooks() {
         let rules = fs::read_to_string(root.join("rules/impeccable.mdc")).unwrap();
         assert!(rules.starts_with("---\nalwaysApply: true\n---\n"));
         assert!(rules.contains(INSTRUCTION));
+        assert!(rules.contains("In the Cursor app, keep a loop.answer wait open after posting; Loop can't wake the app yet."));
         assert!(rules.contains(TASTE_LINE));
         assert_eq!(
             fs::read_to_string(b.home().join("cursor-calls")).unwrap(),
@@ -1822,6 +1823,7 @@ fn cursor_connect_roundtrip_merges_and_gates_hooks() {
             .iter()
             .find(|a| a["agent"] == "cursor")
             .unwrap();
+        assert_eq!(cursor["label"], "Cursor (CLI)");
         assert_eq!(cursor["hooks"], wake);
         assert_eq!(cursor["connected"], true);
         let again = b.run(&args);
@@ -2212,7 +2214,12 @@ fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
     let out = b.run(&["loop", "connect", "--no-taste"]);
     assert!(out.status.success(), "{}", text(&out));
     let said = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(said.contains("Claude Code: connected.") && said.contains("Codex: connected.") && said.contains("Antigravity: connected.") && said.contains("Cursor: connected."), "{said}");
+    assert!(said.contains("Claude Code: connected.") && said.contains("Codex: connected.") && said.contains("Antigravity: connected.") && said.contains("Cursor (CLI): connected."), "{said}");
+    let cursor_wait = "In the Cursor app, keep a loop.answer wait open after posting; Loop can't wake the app yet.";
+    assert!(fs::read_to_string(b.home().join(".cursor/rules/impeccable.mdc")).unwrap().contains(cursor_wait));
+    for other in [".codex/AGENTS.md", ".gemini/GEMINI.md"] {
+        assert!(!fs::read_to_string(b.home().join(other)).unwrap().contains(cursor_wait), "{other} must not get Cursor's wait line");
+    }
     // The hook files themselves, not the install records: 0.2.6 is the first Loop that wakes Antigravity and Cursor.
     assert!(read(&b.home().join(".gemini/config/hooks.json")).contains("loop-hook"));
     assert!(read(&b.home().join(".cursor/hooks.json")).contains("loop-hook"));

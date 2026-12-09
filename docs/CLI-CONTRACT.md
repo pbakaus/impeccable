@@ -2651,8 +2651,12 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   (3600 seconds, explicit `loop_limit: null`). Older bundles get no Cursor hooks;
   status reports `hooks: false` and `hooksRequired: false`.
   The Loop and optional taste lines use `rules/impeccable.mdc`, created with
-  `alwaysApply: true` front matter. A rule file and directory created by connect
-  disappear when empty again; pre-existing files and directories stay.
+  `alwaysApply: true` front matter. Loop names this harness `Cursor (CLI)` in
+  connect, status, disconnect, and catalog output, and appends the Cursor-only
+  wait line (`In the Cursor app, keep a loop.answer wait open after posting;
+  Loop can't wake the app yet.`) under the `loop` switch. A rule file and
+  directory created by connect disappear when empty again; pre-existing files
+  and directories stay.
 - GitHub Copilot CLI resolves `copilot` (override: `IMPECCABLE_COPILOT_BIN`)
   and uses `$COPILOT_HOME`, else `~/.copilot`. Its engine-journaled
   `mcp-config.json` entry is the local server's; existing servers stay intact.
@@ -2747,8 +2751,8 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   harnesses under one id each: the skill's providers (`skill: {dir, default}`, `default`
   when `install` picks that dir with no `--providers`), the design-hook manifest each
   provider gets (`designHook: {file, plugin}`: the file the project install writes, or
-  Hermes's plugin name), what `loop connect` writes (`ruleFile`, and `loop: {mcp, wakes:
-  {via, since}, questionHook, context, presence, approvesTools}`, `mcp` being `cli` when the
+  Hermes's plugin name), what `loop connect` writes (`ruleFile`, and `loop: {label, mcp, wakes:
+  {via, since}, questionHook, context, presence, approvesTools, offered}`, `mcp` being `cli` when the
   harness's own `mcp add` registers the server and `config` when the engine writes its
   config, `wakes.via` `hooks` or `plugin`, `since` the first Loop whose helper wakes it),
   and whether presence recognises it running (`seenRunning`). Each harness also carries

@@ -17,6 +17,9 @@ const OLD_TASTE: (&str, &str) = ("<!-- impeccable:taste -->", "<!-- /impeccable:
 
 /// Ask through Loop rather than in a terminal.
 pub(crate) const LOOP: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. If you start a dev server for a local site the person wants to iterate on, run impeccable designer, or better, have a dedicated sub-agent run it and take their design requests through Loop.";
+/// Extra line added under the `loop` switch for Cursor only: Loop can't wake the Cursor app's
+/// chats yet (only `cursor-agent` CLI), so the app keeps a `loop.answer` wait open.
+pub(crate) const LOOP_CURSOR: &str = "In the Cursor app, keep a loop.answer wait open after posting; Loop can't wake the app yet.";
 /// Matches the MCP server's own instruction text.
 pub(crate) const TASTE: &str = "Before UI work: taste.get with focus web, slides or motion (or impeccable taste --focus <kind>). Record the person's design calls with taste.note (or impeccable taste note).";
 
@@ -41,6 +44,9 @@ type Result<T> = std::result::Result<T, String>;
 /// current line on the next write, so a copy edit never strands an old line. When a
 /// line in CATALOG changes, its previous text goes here.
 const ALIASES: &[(&str, &str)] = &[
+    // Cursor-only companion line under `loop`, recognized so disconnect strips it cleanly and
+    // reconnect never treats it as an unknown line or duplicates it.
+    ("loop", LOOP_CURSOR),
     // Before Live's designer started itself (REN-2916).
     ("loop", "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."),
     ("loop", "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."),
@@ -139,17 +145,30 @@ fn remove(text: &str, start: &str, end: &str) -> Result<Option<String>> {
     Ok(Some(format!("{before}{after}")))
 }
 
+fn is_cursor_rule(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "mdc")
+}
+
 /// `text` with exactly the switches `on` (plus any lines it doesn't know): the block
 /// replaced in place, appended after a blank line, or taken out when nothing is left;
 /// and the old taste block folded in.
+#[cfg(test)]
 pub(crate) fn with_switches(text: &str, on: &[&str]) -> Result<String> {
+    with_switches_for(text, on, false)
+}
+
+fn with_switches_for(text: &str, on: &[&str], cursor: bool) -> Result<String> {
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let others = other_lines(text)?;
-    let mut lines: Vec<String> = CATALOG
-        .iter()
-        .filter(|(id, _, _)| on.contains(id))
-        .map(|(_, _, l)| l.to_string())
-        .collect();
+    let mut lines: Vec<String> = Vec::new();
+    for (id, _, l) in CATALOG {
+        if on.contains(&id) {
+            lines.push(l.to_string());
+            if cursor && id == "loop" {
+                lines.push(LOOP_CURSOR.to_string());
+            }
+        }
+    }
     lines.extend(others);
     let block = format!("{START}{nl}{}{nl}{END}", lines.join(nl));
     // The old taste block becomes the new block where it stands, unless a new block is
@@ -259,7 +278,7 @@ fn write_switches_unlocked(path: &Path, on: &[&str]) -> Result<bool> {
         return Ok(false);
     }
     let before = before.unwrap_or_default();
-    let after = with_switches(&before, on)?;
+    let after = with_switches_for(&before, on, is_cursor_rule(path))?;
     if after == before {
         return Ok(false);
     }
@@ -331,12 +350,12 @@ fn set_unlocked(path: &Path, id: &str, on: bool) -> Result<bool> {
     if on {
         ids.push(id);
     }
-    let base = if before.is_empty() && on && path.extension().is_some_and(|e| e == "mdc") {
+    let base = if before.is_empty() && on && is_cursor_rule(path) {
         MDC_HEADER
     } else {
         &before
     };
-    let after = with_switches(base, &ids)?;
+    let after = with_switches_for(base, &ids, is_cursor_rule(path))?;
     if after == before {
         return Ok(false);
     }
@@ -427,7 +446,7 @@ pub(crate) fn write_cursor(path: &Path, on: &[&str]) -> Result<bool> {
             return Err("a Cursor rule of that name is already there".into());
         }
         let start = before.clone().unwrap_or_else(|| CURSOR_HEAD.to_string());
-        let after = with_switches(&start, on)?;
+        let after = with_switches_for(&start, on, true)?;
         if after.trim_end() == CURSOR_HEAD.trim_end() {
             if before.is_some() {
                 fs::remove_file(path).map_err(|e| e.to_string())?;
@@ -653,5 +672,41 @@ mod tests {
         let all: Vec<&str> = CATALOG.iter().map(|(id, _, _)| *id).collect();
         let block = with_switches("", &all).unwrap();
         assert!(block.len() <= 1600, "{} bytes", block.len());
+    }
+
+    #[test]
+    fn cursor_rule_adds_wait_line_under_loop_only_for_cursor_and_removes_both() {
+        let dir = std::env::temp_dir().join(format!("agent-block-cursor-loop-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Cursor's `.mdc` rule file gets both LOOP and LOOP_CURSOR under `loop`.
+        let mdc = dir.join("impeccable.mdc");
+        assert!(set(&mdc, "loop", true).unwrap());
+        let text = fs::read_to_string(&mdc).unwrap();
+        assert!(text.contains(LOOP), "{text}");
+        assert!(text.contains(LOOP_CURSOR), "{text}");
+        assert_eq!(switches(&text).unwrap(), vec!["loop"]);
+        // Re-applying is idempotent and does not duplicate LOOP_CURSOR.
+        assert!(!set(&mdc, "loop", true).unwrap());
+        assert_eq!(text.matches(LOOP_CURSOR).count(), 1);
+        // Upgrading an older Cursor rule that only had LOOP adds LOOP_CURSOR once.
+        fs::write(&mdc, format!("{MDC_HEADER}\n{START}\n{LOOP}\n{END}\n")).unwrap();
+        assert!(set(&mdc, "loop", true).unwrap());
+        let upgraded = fs::read_to_string(&mdc).unwrap();
+        assert_eq!(upgraded.matches(LOOP).count(), 1);
+        assert_eq!(upgraded.matches(LOOP_CURSOR).count(), 1);
+        // Turning `loop` off removes both LOOP and LOOP_CURSOR cleanly.
+        assert!(set(&mdc, "loop", false).unwrap());
+        assert_eq!(fs::read_to_string(&mdc).unwrap(), MDC_HEADER);
+
+        // Non-Cursor `.md` rule files never receive LOOP_CURSOR.
+        let md = dir.join("AGENTS.md");
+        assert!(set(&md, "loop", true).unwrap());
+        let md_text = fs::read_to_string(&md).unwrap();
+        assert!(md_text.contains(LOOP), "{md_text}");
+        assert!(!md_text.contains(LOOP_CURSOR), "{md_text}");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

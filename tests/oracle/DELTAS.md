@@ -7684,3 +7684,7 @@ Foundations is now a feature of GitHub-connected repositories in the app, matchi
 ## Recorded 2026-12-08: Antigravity pre-allows Impeccable MCP tools
 
 `impeccable loop connect` now writes `"mcp(impeccable/*)"` into `<root>/antigravity-cli/settings.json`'s `permissions.allow` for Antigravity (matching Codex and Cursor), managed through `crates/agents` `mcp_approvals` and removed cleanly on disconnect. `harnesses-catalog` is re-recorded from the binary: Antigravity's `loop.approvesTools` flips from `false` to `true`. Nothing else moved.
+
+## Recorded 2026-12-08: Loop labels Cursor as `Cursor (CLI)` and adds the Cursor-only app wait line
+
+Loop supports Cursor only through `cursor-agent` CLI (the Cursor app's chats can't be woken yet). The Cursor harness label in `loop_connect` changes from `"Cursor"` to `"Cursor (CLI)"`, `harnesses --catalog` exposes `loop.label` on each Loop-capable harness (`"Cursor (CLI)"` for `cursor`), and Cursor's `.mdc` rule file adds `"In the Cursor app, keep a loop.answer wait open after posting; Loop can't wake the app yet."` under the `loop` switch (only for Cursor). `harnesses-catalog` is re-recorded from the binary and reviewed by hand: each Loop-capable harness gains `loop.label` (`"Cursor (CLI)"` for `cursor`), and nothing else moves. `switches-catalog` is unchanged.
