@@ -2300,6 +2300,24 @@ test('the side panel keeps the person’s typing when a newer version is found w
   assert.equal(h.app.querySelector('textarea'), box, 'the same box, still theirs');
 });
 
+// Greptile on #1961: a newer version found while the person typed in the home's task box was kept but never drawn,
+// since later answers saw no change. It's drawn on the next answer that comes while they aren't typing.
+test('the side panel draws a newer version found while the person typed, once they stop', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const status = { ...signedIn, pro: true };
+  const h = await sidePanel({ view: STUBS.idle, status, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
+  const look = async () => { t.mock.timers.tick(2500); await h.focus(); for (let n = 0; n < 5; n += 1) await tick(); };
+  const box = h.app.querySelector('textarea');
+  box.focus();
+  status.update = { version: '1.5.0.2', link: 'https://app.impeccable.style/app/-/account?tab=plan#extension' };
+  await look();
+  assert.equal(h.app.querySelector('[data-update]'), null, 'held back while they type');
+  // They stop typing: focus goes to a button.
+  h.app.querySelector('[data-act="settings"]').focus();
+  await look();
+  assert.ok(h.app.querySelector('[data-update]'), 'drawn once they stop');
+});
+
 test('the side panel shows Scan while sign-in is not known, asks again by itself, and then offers Sign in with Pro', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const status = { ok: true, available: false, undecided: true };
