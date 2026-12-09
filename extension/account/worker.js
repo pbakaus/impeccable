@@ -294,11 +294,12 @@ const ANSWERS = {
   walk,
   status,
   // `connected`: the side panel says "You're connected" once, even when the sign-in started in the popup, which the sign-in window closes.
-  async 'sign-in'() {
+  // `reviewer`: the store reviewer's sign-in, from Options' own link (the server shows its form only while switched on).
+  async 'sign-in'({ reviewer } = {}) {
     // Any channel to Loop was proved for the account before: it goes, and none opens until this one is settled.
     const resume = loop?.accountChanging();
     let done;
-    try { done = await session.signIn(); } finally { resume?.(); }
+    try { done = await session.signIn({ reviewer: reviewer === true }); } finally { resume?.(); }
     if (!done.ok) {
       console.warn(`Impeccable: sign-in didn't finish (${done.why}) for ${chrome.runtime.id}`);
       // A copy with an id of its own (a store package loaded unpacked, which drops the key) is one no server lets in.

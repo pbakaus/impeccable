@@ -28,6 +28,13 @@ describe('account sign-in flow', () => {
     );
   });
 
+  // The store reviewer's sign-in (Loop answer 01a25878-5d9d-79cb-ad0a-0e1ad3223078): the same request, saying reviewer=1
+  // only when asked; the server decides whether to take it.
+  it('asks for the reviewer’s sign-in only when told to', async () => {
+    const asked = (reviewer) => new URL(authorizeUrl({ endpoint: META.authorization_endpoint, issuer: ISSUER, redirectUri: REDIRECT, state: 's1', challenge: 'c', ...(reviewer === undefined ? {} : { reviewer }) })).searchParams;
+    assert.deepEqual([asked(undefined).get('reviewer'), asked(false).get('reviewer'), asked(true).get('reviewer'), asked(true).get('client_id')], [null, null, '1', CLIENT_ID]);
+  });
+
   const back = (query) => `${REDIRECT}?${new URLSearchParams(query)}`;
   const good = { code: 'code-0123456789', state: 's1', iss: ISSUER };
   for (const [label, returned, why] of [

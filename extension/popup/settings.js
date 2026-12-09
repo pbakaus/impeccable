@@ -23,6 +23,9 @@
     $('account-email').hidden = !signedIn || !next?.email;
     $('btn-account').textContent = signedIn ? WORDS.signOut : WORDS.signIn;
     $('btn-account').hidden = !next?.ok || !offered;
+    // The store reviewer's way in: only while signed out and the server takes sign-ins. The server decides the rest.
+    $('btn-reviewer').textContent = WORDS.reviewer;
+    $('btn-reviewer').hidden = signedIn || next?.available !== true;
     $('account-server-row').hidden = typeof next?.server !== 'string';
     if (typeof next?.server === 'string') $('account-server').value = next.server;
   }
@@ -55,6 +58,11 @@
     if (status?.signedIn === true) return;
     if (status?.available !== true) { say(WORDS.signInUnavailable); return; }
     const answer = await ask('sign-in');
+    if (answer?.ok) draw(answer); else say(answer?.why === 'copy' ? WORDS.copy : WORDS.failed);
+  });
+  $('btn-reviewer').addEventListener('click', async () => {
+    say('');
+    const answer = await ask('sign-in', { reviewer: true });
     if (answer?.ok) draw(answer); else say(answer?.why === 'copy' ? WORDS.copy : WORDS.failed);
   });
   $('account-server').addEventListener('change', (event) => { say(''); void changeServer(event.target.value); });

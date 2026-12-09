@@ -2285,6 +2285,18 @@ async function optionsPage(answer, { sites = [] } = {}) {
 }
 const PRODUCTION_STATUS = { ok: true, available: true, signedIn: false, server: 'https://api.impeccable.style', unpacked: true };
 
+// The store reviewer's way in (Loop answer 01a25878-5d9d-79cb-ad0a-0e1ad3223078): a small link in Options, only while
+// signed out and the server takes sign-ins, asking for the reviewer's sign-in.
+test('Options offers the store reviewer’s sign-in while signed out, and asks the worker for it', async () => {
+  const page = await optionsPage((msg) => (msg.account === 'sign-in' ? { ok: false, why: 'cancelled' } : PRODUCTION_STATUS));
+  assert.deepEqual([page.el('btn-reviewer').hidden, page.el('btn-reviewer').textContent], [false, 'Chrome Web Store reviewer? Sign in here']);
+  await page.el('btn-reviewer').listeners.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(page.sent.filter((m) => m.account === 'sign-in'))), [{ account: 'sign-in', reviewer: true }]);
+  const signedIn = await optionsPage(() => ({ ...PRODUCTION_STATUS, signedIn: true, email: 'r@example.com' }));
+  const off = await optionsPage(() => ({ ok: true, available: false }));
+  assert.deepEqual([signedIn.el('btn-reviewer').hidden, off.el('btn-reviewer').hidden], [true, true]);
+});
+
 // Greptile on #1932: Options' Remove wrote the list from its own page, and could undo an Always allow saved meanwhile,
 // or be undone by one. It asks the worker, the list's one writer, and writes nothing itself.
 test('Options removes a site your agent may always use through the worker, never by writing the list itself', async () => {

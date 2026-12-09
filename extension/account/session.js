@@ -588,7 +588,7 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
     },
 
     /** Opens the sign-in window and keeps the grant it ends in. Resolves to whether it did, or why not. */
-    async signIn() {
+    async signIn({ reviewer = false } = {}) {
       const at = issuer();
       const { authorize, scope } = await server(at);
       const verifier = randomText();
@@ -605,7 +605,7 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
         return kept;
       }).then(() => ({ ok: false, why }));
       // A window the person closed, or one that never opened, rejects.
-      const returned = await launch(authorizeUrl({ endpoint: authorize, issuer: at, redirectUri, state, scope, challenge: await challengeFor(verifier) })).catch(() => null);
+      const returned = await launch(authorizeUrl({ endpoint: authorize, issuer: at, redirectUri, state, scope, challenge: await challengeFor(verifier), reviewer })).catch(() => null);
       if (returned === null) return over('cancelled');
       // The server in use changed while the window was open: this sign-in was for another one, and is dropped.
       if (issuer() !== at) return over('server');
