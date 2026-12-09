@@ -1103,6 +1103,27 @@ test('Back leaves a plan still coming, and a plan asked for before it never show
   assert.equal(h.body.dataset.screen, 'plan');
 });
 
+// Catches a plan spent after the person left: the early one failed, and Send's own was still asked for (Greptile, #1970).
+test('Back while the early plan is still coming asks for no other when that one fails', async (t) => {
+  for (const back of [true, false]) {
+    let answer;
+    const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], plan: { ok: false }, hold: { plan: new Promise((done) => { answer = done; }) } });
+    const asked = () => h.sent.filter((m) => m.account === 'plan').map((m) => Boolean(m.early));
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const box = h.app.querySelector('textarea');
+    box.value = 'Find the prices.';
+    for (const listener of box.listeners.input) listener({ target: box });
+    t.mock.timers.tick(1200);
+    t.mock.timers.reset();
+    assert.deepEqual(asked(), [true], 'asked while the person pauses');
+    await h.press('send');
+    if (back) await h.press('back');
+    answer();
+    for (let n = 0; n < 8; n += 1) await tick();
+    assert.deepEqual(asked(), back ? [true] : [true, false]);
+  }
+});
+
 // History, beside the cog: the account worker's `journeys`, the dots while they come. A row opens its journey's page in a new tab; Back goes home.
 test('the side panel’s History opens from the top row, a row opens its journey in a new tab, and Back goes home', async () => {
   const { HISTORY } = await import('../extension/walks/panel/stub.js');

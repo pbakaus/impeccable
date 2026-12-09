@@ -1486,6 +1486,8 @@ async function plan() {
   early = null;
   earlyAsked = 0;
   const first = ready ? await ready : null;
+  // Gone back meanwhile: asking again would spend another of the person's plans.
+  if (pre.screen !== 'planning' || turn !== planTurn) return;
   const answer = first?.ok ? first : await askPlan(person, pre.task, false);
   if (pre.screen !== 'planning' || turn !== planTurn) return;
   // `runAt`: the width this walk will run at, which is Desktop where the server's word on widths was never heard.
