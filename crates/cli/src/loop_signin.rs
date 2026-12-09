@@ -96,7 +96,7 @@ fn handoff_at(account: &impeccable_account::config::Account, sock: &Path) -> Out
     use impeccable_account::session::{Session, SessionError};
     use serde_json::{json, Value};
     use std::io::{BufReader, Write};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     let Ok(mut session) = Session::load_quietly(account) else {
         return Outcome::NotSignedIn;
@@ -106,7 +106,6 @@ fn handoff_at(account: &impeccable_account::config::Account, sock: &Path) -> Out
         return Outcome::Fallback;
     };
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
 
     if stream.write_all(b"{\"type\":\"sign-in-start\"}\n").is_err() || stream.flush().is_err() {
         return Outcome::Fallback;
@@ -116,7 +115,7 @@ fn handoff_at(account: &impeccable_account::config::Account, sock: &Path) -> Out
         Ok(s) => s,
         Err(_) => return Outcome::Fallback,
     });
-    let Some(first_line) = read_bounded_line(&mut reader, 8192) else {
+    let Some(first_line) = read_bounded_line(&mut reader, 8192, Instant::now() + Duration::from_secs(5)) else {
         return Outcome::Fallback;
     };
     let Ok(reply) = serde_json::from_str::<Value>(&first_line) else {
@@ -171,7 +170,7 @@ fn handoff_at(account: &impeccable_account::config::Account, sock: &Path) -> Out
         return Outcome::Fallback;
     }
 
-    let mut login = resp
+    let login = resp
         .get("login")
         .and_then(Value::as_str)
         .and_then(clean_login);
@@ -184,12 +183,28 @@ fn handoff_at(account: &impeccable_account::config::Account, sock: &Path) -> Out
     }
 
     // Don't trust the loopback HTTP status: read the socket to EOF for
-    // `{"signedIn":true}`.
-    let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(15)));
+    // `{"signedIn":true}` within a single overall deadline.
+    let (signed_in, mut login) =
+        read_completion(&mut reader, Instant::now() + Duration::from_secs(15), login);
+    if !signed_in {
+        return Outcome::Fallback;
+    }
+    if login.is_none() {
+        login = lookup_login(&session, account, Duration::from_secs(3));
+    }
+    Outcome::SignedIn(login)
+}
+
+#[cfg(target_os = "macos")]
+fn read_completion(
+    reader: &mut std::io::BufReader<std::os::unix::net::UnixStream>,
+    deadline: std::time::Instant,
+    mut login: Option<String>,
+) -> (bool, Option<String>) {
     let mut signed_in = false;
     let mut total_read: usize = 0;
     while total_read < 16384 {
-        let Some(line) = read_bounded_line(&mut reader, 8192) else {
+        let Some(line) = read_bounded_line(reader, 8192, deadline) else {
             break;
         };
         total_read += line.len() + 1;
@@ -197,40 +212,44 @@ fn handoff_at(account: &impeccable_account::config::Account, sock: &Path) -> Out
         if trimmed.is_empty() {
             continue;
         }
-        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-            if v.get("signedIn") == Some(&Value::Bool(true)) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            if v.get("signedIn") == Some(&serde_json::Value::Bool(true)) {
                 signed_in = true;
             }
             if login.is_none() {
-                login = v.get("login").and_then(Value::as_str).and_then(clean_login);
+                login = v
+                    .get("login")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(clean_login);
             }
         }
     }
-    if !signed_in {
-        return Outcome::Fallback;
-    }
-    if login.is_none() {
-        login = lookup_login(&mut session, account, Duration::from_secs(3));
-    }
-    Outcome::SignedIn(login)
+    (signed_in, login)
 }
 
 #[cfg(target_os = "macos")]
 fn lookup_login(
-    session: &mut impeccable_account::session::Session,
+    session: &impeccable_account::session::Session,
     account: &impeccable_account::config::Account,
     limit: std::time::Duration,
 ) -> Option<String> {
-    session.client = impeccable_account::http::Client::with_deadline(account, limit);
-    session
-        .get_by("/cli/v1/setup", std::time::Instant::now() + limit)
-        .ok()
-        .and_then(|v| {
-            v.get("person")
-                .and_then(|p| p.get("login"))
-                .and_then(serde_json::Value::as_str)
-                .and_then(clean_login)
-        })
+    let token = session.existing_access_token()?.to_string();
+    let account = account.clone();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let url = format!("{}/cli/v1/setup", account.issuer);
+        let login = impeccable_account::http::Client::with_deadline(&account, limit)
+            .get_json(&url, Some(&token))
+            .ok()
+            .and_then(|v| {
+                v.get("person")
+                    .and_then(|p| p.get("login"))
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(clean_login)
+            });
+        let _ = tx.send(login);
+    });
+    rx.recv_timeout(limit).ok().flatten()
 }
 
 #[cfg(target_os = "macos")]
@@ -323,10 +342,16 @@ fn send_refused(stream: &mut std::os::unix::net::UnixStream, reason: &str) {
 fn read_bounded_line(
     reader: &mut std::io::BufReader<std::os::unix::net::UnixStream>,
     max: usize,
+    deadline: std::time::Instant,
 ) -> Option<String> {
     use std::io::BufRead;
     let mut buf = Vec::new();
     loop {
+        let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
+        if remaining.is_zero() {
+            return None;
+        }
+        let _ = reader.get_ref().set_read_timeout(Some(remaining));
         let avail = reader.fill_buf().ok()?;
         if avail.is_empty() {
             return (!buf.is_empty()).then(|| String::from_utf8_lossy(&buf).into_owned());
@@ -934,17 +959,52 @@ mod tests {
             let _ = rx.recv_timeout(Duration::from_secs(5));
         });
         let (root, account) = make_signed_in_account("lookup-deadline", &api_url);
-        let mut session = Session::load_quietly(&account).unwrap();
+        let session = Session::load_quietly(&account).unwrap();
         let started = Instant::now();
-        let login = lookup_login(&mut session, &account, Duration::from_millis(300));
+        let login = lookup_login(&session, &account, Duration::from_millis(300));
         let elapsed = started.elapsed();
         let _ = tx.send(());
         server.join().unwrap();
         assert_eq!(login, None);
         assert!(
-            elapsed < Duration::from_secs(3),
+            elapsed < Duration::from_secs(2),
             "expected bounded lookup timeout, waited {elapsed:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn completion_read_enforces_overall_deadline_against_trickle_peer() {
+        use std::os::unix::net::UnixStream;
+        use std::time::{Duration, Instant};
+
+        let (client, mut server) = UnixStream::pair().unwrap();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let writer = thread::spawn(move || {
+            // Trickle one space every 50ms: resets an inactivity-only timeout,
+            // so only an overall wall-clock deadline stops the read loop.
+            for _ in 0..40 {
+                if stop_rx.try_recv().is_ok() {
+                    break;
+                }
+                if server.write_all(b" ").is_err() || server.flush().is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let mut reader = BufReader::new(client);
+        let started = Instant::now();
+        let (signed_in, login) =
+            read_completion(&mut reader, Instant::now() + Duration::from_millis(250), None);
+        let elapsed = started.elapsed();
+        let _ = stop_tx.send(());
+        writer.join().unwrap();
+        assert!(!signed_in);
+        assert_eq!(login, None);
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "expected overall completion deadline, waited {elapsed:?}"
+        );
     }
 }
