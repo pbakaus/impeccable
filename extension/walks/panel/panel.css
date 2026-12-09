@@ -456,7 +456,7 @@ b { font-weight: 500; }
 /* The panel can be dragged wide and sits tall on big screens: everything under the top row stops at a little past the
    width the tiles were drawn for (498px) and stays centred, and The feel's row keeps one height whatever the panel's.
    The top row spans the panel like Chrome's header above it, so the cog stays under Chrome's pin (".top", 45px in). */
-#app.screen-signed-out > :not(.top) { width: 100%; max-width: 520px; margin-inline: auto; }
+#app:is(.screen-signed-out, .screen-not-pro) > :not(.top) { width: 100%; max-width: 520px; margin-inline: auto; }
 .hd.out-hd { flex: none; font-size: 50px; line-height: 1; margin: 8px 0 18px; text-wrap: initial; }
 /* Everything on the home sits on the centre line: the headline (and Slop check's, Focus check's, and any tool's on a page it can't read),
    each group's name between two rules, and every tile's words. */
@@ -553,8 +553,8 @@ b { font-weight: 500; }
 /* A narrow panel (Chrome's side panel goes down to 360px): a little less room around the column and inside each tile, and
    the lines a half point smaller, so every name, line and Sign in with Pro stays on one line. */
 @media (max-width: 440px) {
-  #app.screen-signed-out { padding-inline: 16px; }
-  #app.screen-signed-out > .top { margin-inline: 12px 13px; } /* the cog still 45px in */
+  #app:is(.screen-signed-out, .screen-not-pro) { padding-inline: 16px; }
+  #app:is(.screen-signed-out, .screen-not-pro) > .top { margin-inline: 12px 13px; } /* the cog still 45px in */
   .out-tile { padding-inline: 12px; }
   .out-tile small { font-size: 12.5px; }
   .out-cta { margin: 0 -12px; padding: 0 12px; }
