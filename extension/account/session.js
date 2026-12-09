@@ -112,7 +112,7 @@ const namedRefusal = (answer) => (answer && answer.status >= 400 && NAMED_REFUSA
 export const OFFER_DEADLINE_MS = 4000;
 const within = (pending) => Promise.race([pending, new Promise((_, no) => { setTimeout(() => no(new Error('the account server is slow')), OFFER_DEADLINE_MS); })]);
 /** What the server says it offers in its metadata, each off unless it says so. */
-const OFFERS_OFF = { signIn: false, live: false };
+const OFFERS_OFF = { signIn: false, live: false, reviewer: false };
 /** A revocation refusal that will never change: the token is as good as ended. */
 const RETIRE_FINAL = ['invalid_token', 'unsupported_token_type'];
 /** The first wait before asking again to end a token, doubled each time, up to the longest. */
@@ -351,7 +351,7 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       const meta = await within(fetch(metadataUrl(at), { headers: { accept: 'application/json' }, credentials: 'omit', redirect: 'error' }));
       if (!meta.ok) return meta.status >= 500 ? null : OFFERS_OFF;
       const json = await within(meta.json());
-      return { signIn: json?.impeccable_sign_in_open === true, live: json?.impeccable_live_offered === true };
+      return { signIn: json?.impeccable_sign_in_open === true, live: json?.impeccable_live_offered === true, reviewer: json?.impeccable_reviewer_sign_in === true };
     } catch {
       return null;
     }
@@ -383,6 +383,12 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
 
     /** Whether the server in use offers Live (`impeccable_live_offered: true` in its metadata). Missing or an error: no. */
     async liveOffered() { return (await offers(issuer()))?.live === true; },
+
+    /**
+     * Whether the server in use has the store reviewer's sign-in open now (`impeccable_reviewer_sign_in: true`), so
+     * the reviewer link shows only during a review window. Missing or an error: no.
+     */
+    async reviewerOffered() { return (await offers(issuer()))?.reviewer === true; },
 
     /** Whether the grant kept for the server in use holds `scope`, as the token server last said. */
     async holds(scope) { return (await grantOf(issuer()))?.scope?.split(' ').includes(scope) === true; },
@@ -588,7 +594,7 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
     },
 
     /** Opens the sign-in window and keeps the grant it ends in. Resolves to whether it did, or why not. */
-    async signIn() {
+    async signIn({ reviewer = false } = {}) {
       const at = issuer();
       const { authorize, scope } = await server(at);
       const verifier = randomText();
@@ -605,7 +611,7 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
         return kept;
       }).then(() => ({ ok: false, why }));
       // A window the person closed, or one that never opened, rejects.
-      const returned = await launch(authorizeUrl({ endpoint: authorize, issuer: at, redirectUri, state, scope, challenge: await challengeFor(verifier) })).catch(() => null);
+      const returned = await launch(authorizeUrl({ endpoint: authorize, issuer: at, redirectUri, state, scope, challenge: await challengeFor(verifier), reviewer })).catch(() => null);
       if (returned === null) return over('cancelled');
       // The server in use changed while the window was open: this sign-in was for another one, and is dropped.
       if (issuer() !== at) return over('server');
