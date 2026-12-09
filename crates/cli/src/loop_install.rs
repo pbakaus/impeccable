@@ -486,6 +486,11 @@ pub(crate) fn last_loop() -> Option<String> {
 /// and nothing is changed. The sign-in already succeeded, so nothing here fails it.
 pub(crate) fn after_login(io: &mut Io) {
     use std::io::IsTerminal;
+    // A sign-in kept in its own Impeccable home never offers to point this machine's agents at
+    // that home's binary; `add_mcp` already told the person why.
+    if crate::install_sign_in::own_home(&io.env) {
+        return;
+    }
     if check_platform(std::env::consts::OS).is_err() {
         return;
     }

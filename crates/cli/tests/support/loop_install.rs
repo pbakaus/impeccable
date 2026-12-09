@@ -551,3 +551,35 @@ fn after_install_never_connects_unasked_when_no_person_is_there() {
     let err = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
     assert!(err.ends_with("Loop is installed. Run impeccable loop connect again once that is sorted.\n"), "{err}");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn after_login_skips_loop_offer_in_own_impeccable_home() {
+    // Catches: a sign-in in a scratch IMPECCABLE_HOME offering to connect this machine's
+    // real agents to Loop using the scratch home's binary.
+    let home = std::env::temp_dir().join(format!("impeccable-loop-own-home-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let macos = home.join("Applications/Impeccable Loop.app/Contents/MacOS");
+    let bin = home.join("bin");
+    fs::create_dir_all(&macos).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::write(macos.join("loop-hook"), "#!/bin/sh\nexit 0\n").unwrap();
+    let claude = bin.join("claude");
+    fs::write(&claude, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let env = std::collections::HashMap::from([
+        ("HOME".to_string(), home.to_string_lossy().into_owned()),
+        ("IMPECCABLE_HOME".to_string(), home.join(".impeccable-scratch").to_string_lossy().into_owned()),
+        ("PATH".to_string(), format!("{}:/usr/bin:/bin", bin.display())),
+        ("IMPECCABLE_ANTIGRAVITY_BIN".to_string(), home.join("no-antigravity").display().to_string()),
+    ]);
+
+    // Isolated IMPECCABLE_HOME: returns before inspecting or offering Loop connect.
+    let (mut io, cap) = Io::captured("", home.clone(), env);
+    after_login(&mut io);
+    assert_eq!(String::from_utf8_lossy(&cap.stderr.borrow()), "");
+    assert!(!home.join(".claude.json").exists());
+    let _ = fs::remove_dir_all(&home);
+}
