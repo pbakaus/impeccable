@@ -398,7 +398,7 @@ async function checkTab(tabId, { selector = '', design = true } = {}) {
   const checked = Object.keys(ran).filter((kind) => ran[kind]);
   const missed = Object.keys(ran).filter((kind) => !ran[kind]);
   if (!checked.length) return fail({ ok: false, why: scan.why || align.why || optical.why || 'page', checked, missed });
-  const found = { detector: scan.ok ? scan.findings : [], align: align.measurement?.findings ?? [], optical: optical.measurement?.findings ?? [] };
+  const found = { detector: ran.design ? scan.findings : [], align: align.measurement?.findings ?? [], optical: optical.measurement?.findings ?? [] };
   if (checkTurns.get(tabId) !== turn) return { ok: false, why: 'replaced', checked, missed };
   const shown = await inLane(tabId, async () => {
     if (checkTurns.get(tabId) !== turn) return null;

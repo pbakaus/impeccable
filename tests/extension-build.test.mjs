@@ -875,11 +875,11 @@ describe('extension instruments', () => {
   });
 
   // Check (REN-3110): a scan that completes at once, then align and optical; `hold` keeps align waiting until released.
-  function checkHarness({ hold = null, scanNever = false, stats = undefined, shown = { ok: true, rows: [] } } = {}) {
+  function checkHarness({ hold = null, scanNever = false, findings = [], stats = undefined, shown = { ok: true, rows: [] } } = {}) {
     const h = scannerHarness({
       existingHost: true,
       deliverScan: (m) => {
-        if (!scanNever) setImmediate(() => h.listeners.message({ action: 'findings', scanId: m.scanId, scanComplete: true, findings: [], ...(stats ? { stats } : {}) }, { tab: { id: 7 }, url: 'https://example.test/' }, () => {}));
+        if (!scanNever) setImmediate(() => h.listeners.message({ action: 'findings', scanId: m.scanId, scanComplete: true, findings, ...(stats ? { stats } : {}) }, { tab: { id: 7 }, url: 'https://example.test/' }, () => {}));
         return { ok: true };
       },
       // A scan that never ends holds the core: a measurement queued behind it never answers either.
@@ -917,14 +917,17 @@ describe('extension instruments', () => {
 
   // Catches (REN-3145, Paul's Loop answer 01a25907) a pick's design check read from a list the core folded ("(and 10
   // more)"): a pick asks for every element of each rule, a page scan doesn't, and a list the core cut short is said as
-  // design not checked, never as fine.
+  // design not checked, never as fine or shown partial.
   it('asks the core for every element on a pick, and never calls a cut-short list whole', async () => {
     const h = checkHarness();
     await h.context.impeccableLooks.check(7, { selector: '.card' });
     await h.context.impeccableLooks.check(7, {});
     assert.deepEqual(h.tabMessages.filter((m) => m.action === 'scan').map((m) => m.config.unfoldRepeats === true), [true, false]);
-    const cut = await checkHarness({ stats: { truncated: true } }).context.impeccableLooks.check(7, { selector: '.card' });
+    const partial = [{ selector: '.card p', findings: [{ type: 'low-contrast', name: 'Low contrast text', detail: '2.4:1' }] }];
+    const cutHarness = checkHarness({ findings: partial, stats: { truncated: true } });
+    const cut = await cutHarness.context.impeccableLooks.check(7, { selector: '.card' });
     assert.deepEqual([cut.checked.includes('design'), cut.missed.includes('design')], [false, true]);
+    assert.deepEqual([...(cutHarness.tabMessages.find((m) => m.action === 'check-show')?.found.detector ?? ['missing'])], [], 'truncated findings never reach the page while design is reported missed');
   });
 
   it('lets a navigation during a pick\'s check clear the badge', async () => {
