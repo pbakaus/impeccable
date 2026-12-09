@@ -172,3 +172,38 @@ fn an_ordinary_post_is_untouched_and_no_loop_means_no_round() {
     assert!(!replies[0].to_string().contains("round"), "{}", replies[0]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Catches (REN-3105, measured on staging): the card posting only after every sketch is shot, about 130 s after the
+// local page shows its first picture; a late shot never reaching its slot; and the agent held in a wait while its
+// looks are still to be shot.
+#[test]
+fn the_card_posts_first_and_a_late_look_lands_when_its_shot_does() {
+    let dir = project("later");
+    let decision = dir.join(".impeccable/mocks/decision");
+    let payload = json!({ "title": "Pick a look", "options": [
+        { "id": "assigned", "label": "Tin label", "picture": ".impeccable/mocks/decision/assigned.png" },
+        { "id": "zine", "label": "Photocopied zine", "picture": "zine/1440x900.png" } ] });
+    std::fs::write(decision.join("payload.json"), payload.to_string()).unwrap();
+    let service = Service::new(true);
+    let replies = talk(&service, &dir, &[post(1, json!({ "round": ".impeccable/mocks/decision/payload.json", "from": "s", "question_key": "look", "wait_seconds": 20 }))]);
+
+    // Posted at once with the late look declared at the cap, and no wait while it is drawing.
+    let calls = service.calls.lock().unwrap().clone();
+    assert_eq!(calls.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["loop.post"]);
+    assert_eq!(calls[0]["arguments"]["attachments"], json!([{ "id": "look-a", "format": "png", "bytes": 1000 }, { "id": "look-b", "format": "webp", "bytes": 1_500_000 }]));
+    let said: Vec<&str> = replies[0]["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect();
+    assert!(said.iter().any(|t| t.contains("still drawing") && t.contains("loop.answer")), "{said:?}");
+    assert_eq!(service.uploads.lock().unwrap().len(), 1, "only the look on disk goes up at once");
+
+    // The shot lands, wider than the card takes; it goes to its own slot as a webp, fitted.
+    std::fs::create_dir_all(decision.join("zine")).unwrap();
+    image::RgbImage::from_pixel(2600, 160, image::Rgb([20, 40, 60])).save(decision.join("zine/1440x900.png")).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while service.uploads.lock().unwrap().len() < 2 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let uploads = service.uploads.lock().unwrap().clone();
+    assert_eq!(uploads.len(), 2, "the late look landed");
+    assert!(uploads[1].0.ends_with("token=look-b") && uploads[1].1 == "image/webp" && uploads[1].2 as u64 <= 1_500_000, "{:?}", uploads[1]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

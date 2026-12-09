@@ -405,7 +405,7 @@ pub fn serve_limited(
                                 let reply = if upload {
                                     uploaded(&request, &key, &tx, upstream.as_ref(), cwd.as_deref())
                                 } else if a_round {
-                                    rounded(&request, &key, &tx, upstream.as_ref(), cwd.as_deref())
+                                    rounded(&request, &key, &tx, &upstream, cwd.as_deref())
                                 } else {
                                     answer(&request, &key, &tx, upstream.as_ref())
                                 };
@@ -736,16 +736,19 @@ fn is_round(request: &Value) -> bool {
 }
 
 /// `loop.post` with `round` (REN-3035): the round's looks read here, posted as one card under the agent's own call
-/// (so its claim, `from` and receipt are the session's), and each picture sent from here. Everything is read before
-/// the post, so a refused picture posts nothing. With `wait_seconds`, the card's answer is read once the pictures
-/// are up, since the service never waits on a card it still owes pictures.
+/// (so its claim, `from` and receipt are the session's), and each picture sent from here. Everything on disk is read
+/// before the post, so a refused picture posts nothing. A look whose shot hasn't landed yet is declared at the cap
+/// and sent by a watcher here the moment it lands (REN-3105: the card arrives first, looks land one by one). With
+/// `wait_seconds`, the card's answer is read once every picture is up; a round still drawing returns at once, so the
+/// agent can shoot.
 fn rounded(
     request: &Value,
     key: &str,
     tx: &std::sync::mpsc::Sender<Msg>,
-    upstream: &dyn Upstream,
+    shared: &Arc<dyn Upstream>,
     cwd: Option<&std::path::Path>,
 ) -> Value {
+    let upstream = shared.as_ref();
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let args = request.pointer("/params/arguments").and_then(Value::as_object).cloned().unwrap_or_default();
     let Some(path) = args.get(round::FIELD).and_then(Value::as_str).map(str::to_string) else {
@@ -778,16 +781,32 @@ fn rounded(
         Ok(p) => p,
         Err(line) => return said(&id, request, &line),
     };
+    let mut later = Vec::new();
     for (at, url) in places {
-        let picture = &looks.looks[at].picture;
-        if upstream.upload(&url, picture.content_type, &picture.bytes).is_err() {
-            return said(&id, request, again);
+        match &looks.looks[at].picture {
+            round::Shot::Ready(picture) => {
+                if upstream.upload(&url, picture.content_type, &picture.bytes).is_err() {
+                    return said(&id, request, again);
+                }
+            }
+            round::Shot::Later { file, named, root } => later.push((file.clone(), named.clone(), root.clone(), url)),
         }
     }
+    let drawing = later.len();
+    if drawing > 0 {
+        let upstream = Arc::clone(shared);
+        std::thread::spawn(move || land_each(later, upstream.as_ref(), std::time::Duration::from_secs(1200)));
+    }
+    let wait = wait.filter(|_| drawing == 0);
     let card = sent["id"].clone();
     // Nobody answers a card Loop isn't open to show: the agent goes to the decision page at once.
     let open = !round::closed(&sent);
     let mut done = round::done(sent, &looks, &path);
+    if drawing > 0 && open {
+        if let Some(content) = done["content"].as_array_mut() {
+            content.push(json!({ "type": "text", "text": round::drawing(drawing) }));
+        }
+    }
     if let (Some(wait), true) = (wait, card.is_string() && open) {
         let mut read = json!({ "id": card, "wait_seconds": wait });
         for (name, value) in [("from", from), ("workspace", workspace)] {
@@ -810,6 +829,28 @@ fn rounded(
         }
     }
     json!({ "jsonrpc": "2.0", "id": id, "result": done })
+}
+
+/// Sends each later look's picture the moment its shot lands, in whatever order they finish: a shot counts as landed
+/// once its file is the same size twice in a row and reads as a whole picture (`shot` writes in place). A failed
+/// send is tried again; a look whose shot never lands within `budget` is left drawing.
+fn land_each(later: Vec<(std::path::PathBuf, String, std::path::PathBuf, String)>, upstream: &dyn Upstream, budget: std::time::Duration) {
+    let until = std::time::Instant::now() + budget;
+    // Per look: the size seen last time, and failed sends; None once it is sent or given up on.
+    let mut open: Vec<Option<(u64, u32)>> = vec![Some((0, 0)); later.len()];
+    while open.iter().any(Option::is_some) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        for ((file, named, root, url), state) in later.iter().zip(open.iter_mut()) {
+            let Some((last, tries)) = *state else { continue };
+            let Ok(size) = std::fs::metadata(file).map(|m| m.len()) else { continue };
+            *state = Some((size, tries));
+            if size == 0 || size != last {
+                continue;
+            }
+            let Ok(picture) = round::landed(file, named, root) else { continue };
+            *state = if upstream.upload(url, picture.content_type, &picture.bytes).is_ok() || tries >= 2 { None } else { Some((size, tries + 1)) };
+        }
+    }
 }
 
 /// A browser tool's call, answered over the relay; None for anything else.

@@ -3117,7 +3117,7 @@ With the plan part, and only with it, `context` prints one more part right after
 it, fixed text:
 
 ```
-LOOP_ROUND: with loop.post among your tools, a direction or layout round whose cards are all HTML sketches goes to Loop, not the decision page. Write the payload and every sketch first, then follow the round field of loop.post in place of serve-question --start. Serve the decision page only when that field says to.
+LOOP_ROUND: with loop.post among your tools, a direction or layout round whose cards are all HTML sketches goes to Loop, not the decision page. Write the payload first and post before any sketch is shot, as the round field of loop.post says, in place of serve-question --start. Serve the decision page only when that field says to.
 ```
 
 The skill's steps name only the decision page, and a walked agent that follows
@@ -3716,10 +3716,12 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   once links are followed is refused before anything is read. A
   list without `loop.post` gains nothing. The property's description is the
   whole instruction for when to send a round here (a direction or layout round
-  whose cards are HTML sketches with no generated comp: shoot each sketch with
-  `impeccable shot`, set the png it writes as the card's `picture`, post once;
-  serve the round on the decision page when the reply names it, and fix any
-  other refusal and post again); the skill carries none of it, so a free or signed-out
+  whose cards are HTML sketches with no generated comp: set each card's
+  `picture` to `<card id>/<W>x<H>.png` in the payload's folder, post once before
+  any sketch is shot, then write and shoot each sketch with `impeccable shot
+  --out <the payload's folder>/<card id>` and wait with `loop.answer` once all
+  are shot; serve the round on the decision page when the reply names it, and
+  fix any other refusal and post again); the skill carries none of it, so a free or signed-out
   session never reads it. `context`'s `LOOP_ROUND` part, printed only beside
   `PLAN:`, points the agent at it. With no `notes` from the agent the card says
   `None of these? Say what you'd like instead and you'll get three more.`
@@ -3739,7 +3741,10 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
     2048 x 1280, 1600 x 1000, 1280 x 800, 1024 x 640, 800 x 500 or 640 x 400
     that does. One that can't be read as a picture or fits in none is refused,
     naming the decision page command. One within both caps is sent byte for
-    byte. Nothing is inferred
+    byte. A picture with no file there yet (its shot still to come, REN-3105)
+    must be named with no way up (no `..`, not absolute); it is declared at the
+    cap (`format` `webp`, `bytes` 1500000, an upper bound the service accepts a
+    smaller picture under) and lands later, below. Nothing is inferred
     from `comp` or `html`. The payload is a regular file of at most 512 KB.
   - `round` with `interaction`, `attachments`, `screenshot` or `options` is
     refused. Any refusal is the tool's error text, naming the field or path, and
@@ -3758,6 +3763,15 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   follows the uploads, and its content is appended (its `structuredContent`
   items too); the deliveries it hands over are receipted once the reply is
   written, as a `loop.answer`'s are. A wait that fails leaves the post's answer.
+  A round with looks still to be shot posts at once: the card shows a drawing
+  slot for each. The process then watches each such picture's path for up to
+  20 minutes and, once its file is the same size on two reads 0.4 s apart,
+  still resolves inside the payload's folder, is a regular file and reads as a
+  whole picture, PUTs it to its own address as a lossless webp within the caps
+  above, in whatever order the shots finish (a failed PUT is tried three times
+  in all). Such a post never waits, whatever `wait_seconds` says, and its reply
+  adds a line telling the agent to shoot each sketch now and wait with
+  `loop.answer` once all are shot.
   A round Loop can't show goes to the decision page, named with its command
   (`<this engine> serve-question --start --ready --payload <the round's path>`, the running engine's own path and the payload path each quoted when needed,
   where `--ready` tells `serve-question --start` not to fingerprint sketches

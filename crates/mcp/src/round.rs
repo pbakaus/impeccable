@@ -23,7 +23,16 @@ pub struct Look {
     pub id: String,
     pub name: String,
     pub sentence: String,
-    pub picture: Picture,
+    pub picture: Shot,
+}
+
+/// A look's picture: read already, or still being shot when the card posts (REN-3105: the card arrives first and
+/// each look lands as its shot does).
+#[derive(Debug)]
+pub enum Shot {
+    Ready(Picture),
+    /// Where the shot will land, inside the payload's folder, and the name the payload gave it.
+    Later { file: std::path::PathBuf, named: String, root: std::path::PathBuf },
 }
 
 #[derive(Debug)]
@@ -44,10 +53,16 @@ pub struct Round {
 /// whose service lists `loop.post` reads it, so no one free or signed out is told of it (REN-3177).
 const WHEN: &str = "A design round's payload file (the serve-question payload), relative to the working folder. \
 Send a direction or layout round here, in place of the decision page, when every card it draws has an HTML sketch and none has a generated comp. \
-First shoot each sketch with the impeccable command you run for this skill (its launcher when impeccable isn't on your PATH): shot <sketch> --viewport <the card's htmlFrame, 1440x900 when it declares none> --out <the payload's folder>/<card id>, and set that card's picture to the png it writes. \
-Then post once with round and wait_seconds: the looks arrive as one card and the pictures upload here, so leave out interaction and attachments. \
+Post as soon as the payload names each card's label, thesis and picture, before any sketch is shot: set each card's picture to <card id>/<W>x<H>.png in the payload's folder, the file its shot will write (W x H is the card's htmlFrame, 1440x900 when it declares none). \
+Post once with round: the card arrives at once with a drawing slot per look, so leave out interaction and attachments. \
+Then write and shoot each sketch with the impeccable command you run for this skill (its launcher when impeccable isn't on your PATH): shot <sketch> --viewport <W>x<H> --out <the payload's folder>/<card id>. Each picture lands on the card the moment its shot does, in any order. Once every sketch is shot, wait with loop.answer. \
 The answer's looks gives each letter's card id. Words with a pick are that card's steer. An answer of kind more, or words alone, asks for three more, steered by any words: re-roll and post again with the same question_key. \
 When the reply names the decision page (Loop is closed, or it can't take the round), serve the round there as usual; fix any other refusal and post again. A round with comps stays on the decision page.";
+
+/// What the agent reads after a post whose looks are still being shot.
+pub fn drawing(n: usize) -> String {
+    format!("The card is up with {n} looks still drawing. Write and shoot each sketch now (shot <sketch> --viewport <W>x<H> --out <the payload's folder>/<card id>): each lands on the card as its shot does. Once every sketch is shot, wait with loop.answer for this card's id.")
+}
 
 /// What the card says under its title when the agent gives no notes: the way to ask for other looks.
 const NOTES: &str = "None of these? Say what you'd like instead and you'll get three more.";
@@ -107,7 +122,7 @@ pub fn read(cwd: &Path, path: &str) -> Result<Round, String> {
 }
 
 /// One look's picture: a plain png or webp that sits inside the payload's folder, within the service's cap.
-fn picture(cwd: &Path, folder: &Path, named: &str, path: &str) -> Result<Picture, String> {
+fn picture(cwd: &Path, folder: &Path, named: &str, path: &str) -> Result<Shot, String> {
     // Named from the working folder, as the payload's other files are, or from the payload's own folder, where
     // agents put a shot's path first (walked): either way it must resolve inside that folder.
     let file = Some(cwd.join(named)).filter(|f| f.exists()).unwrap_or_else(|| folder.join(named));
@@ -118,8 +133,18 @@ fn picture(cwd: &Path, folder: &Path, named: &str, path: &str) -> Result<Picture
         _ => return Err(format!("{named} isn't a png or webp.")),
     };
     let outside = || format!("{named} is outside the payload's folder. A round's pictures sit beside its payload.");
+    if std::fs::symlink_metadata(&file).is_err() {
+        // Not shot yet: the card posts now and this look lands once its shot does. Named with no way up, from the
+        // payload's folder (or from the working folder through it), so it can only land inside that folder.
+        let rel = Path::new(named).strip_prefix(Path::new(path).parent().unwrap_or(Path::new(""))).ok().filter(|r| !r.as_os_str().is_empty()).unwrap_or(Path::new(named));
+        let plain = !rel.is_absolute() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !plain {
+            return Err(outside());
+        }
+        return Ok(Shot::Later { file: folder.join(rel), named: named.to_string(), root: folder.to_path_buf() });
+    }
     let inside = |file: &Path| file.canonicalize().is_ok_and(|real| real.parent().is_some_and(|p| p.starts_with(folder)));
-    if file.exists() && !inside(&file) {
+    if !inside(&file) {
         return Err(outside());
     }
     let bytes = plain_file(&file, named, MAX_SOURCE, "a round's picture is at most 20 MB")?;
@@ -128,11 +153,28 @@ fn picture(cwd: &Path, folder: &Path, named: &str, path: &str) -> Result<Picture
         return Err(outside());
     }
     if bytes.len() as u64 <= MAX_PICTURE && !over_box(&bytes) {
-        return Ok(Picture { bytes, format, content_type });
+        return Ok(Shot::Ready(Picture { bytes, format, content_type }));
     }
     // A generated picture is two or three megabytes (REN-3203), and a Retina shot of a 1440-wide page is 2880 x 1800,
     // past the card's 2560 x 1600: either is sent smaller, whole, never cut.
     let bytes = fitted(&bytes).ok_or_else(|| format!("{named} can't be made small enough for a card (2560 x 1600, 1.5 MB), so {}.", page(path)))?;
+    Ok(Shot::Ready(Picture { bytes, format: "webp", content_type: "image/webp" }))
+}
+
+/// A later look's shot, once it has landed: still a plain file inside the payload's folder, read whole and sent as a
+/// webp within the card's box and cap. Err while it isn't there or can't be read as a whole picture yet (a shot
+/// still being written), or when it can never be sent.
+pub fn landed(file: &Path, named: &str, root: &Path) -> Result<Picture, String> {
+    // The folders on its way may not have existed at post time; now that they do, it must still resolve inside the
+    // payload's folder (a folder swapped for a link out is caught), and be a plain file read through one handle.
+    if !file.canonicalize().is_ok_and(|real| real.starts_with(root)) {
+        return Err(format!("{named} is outside the payload's folder."));
+    }
+    let bytes = plain_file(file, named, MAX_SOURCE, "a round's picture is at most 20 MB")?;
+    if !file.canonicalize().is_ok_and(|real| real.starts_with(root)) {
+        return Err(format!("{named} is outside the payload's folder."));
+    }
+    let bytes = fitted(&bytes).ok_or_else(|| format!("{named} isn't a whole picture yet."))?;
     Ok(Picture { bytes, format: "webp", content_type: "image/webp" })
 }
 
@@ -211,7 +253,11 @@ pub fn interaction(round: &Round) -> Map<String, Value> {
         .map(|(at, l)| json!({ "id": LETTERS[at], "name": l.name, "note": l.sentence, "image": { "id": attachment(at) } }))
         .collect();
     let attachments: Vec<Value> = round.looks.iter().enumerate()
-        .map(|(at, l)| json!({ "id": attachment(at), "format": l.picture.format, "bytes": l.picture.bytes.len() }))
+        .map(|(at, l)| match &l.picture {
+            Shot::Ready(p) => json!({ "id": attachment(at), "format": p.format, "bytes": p.bytes.len() }),
+            // Declared at the cap (an upper bound the service accepts a smaller picture under) and sent as a webp.
+            Shot::Later { .. } => json!({ "id": attachment(at), "format": "webp", "bytes": MAX_PICTURE }),
+        })
         .collect();
     let mut args = Map::new();
     args.insert("interaction".into(), json!({ "kind": "looks", "variants": variants }));
@@ -336,6 +382,56 @@ mod tests {
         dir
     }
 
+    fn ready(shot: &Shot) -> &Picture {
+        match shot {
+            Shot::Ready(p) => p,
+            Shot::Later { named, .. } => panic!("{named} isn't read yet"),
+        }
+    }
+
+    #[test]
+    fn a_look_not_shot_yet_posts_at_the_cap_and_is_fitted_when_it_lands() {
+        // Catches (REN-3105, measured): the card waiting on every shot before posting, about 130 s after the local
+        // page shows its first picture; and a late shot sent as it is, past the card's box.
+        let dir = folder("later");
+        std::fs::write(dir.join("round/a.png"), b"picture").unwrap();
+        let look = |id: &str, picture: &str| json!({ "id": id, "label": id, "picture": picture });
+        payload(&dir, json!({ "options": [look("a", "round/a.png"), look("b", "b/1440x900.png"), look("c", "round/c/1440x900.png")] }));
+        let round = read(&dir, "round/payload.json").unwrap();
+        let root = dir.join("round").canonicalize().unwrap();
+        for (at, named) in [(1, "b/1440x900.png"), (2, "round/c/1440x900.png")] {
+            let Shot::Later { file, named: n, root: r } = &round.looks[at].picture else { panic!("{named} read too early") };
+            assert_eq!((file.strip_prefix(&root).unwrap(), n.as_str(), r), (Path::new(&named.replace("round/", "")), named, &root));
+        }
+        let card = interaction(&round);
+        assert_eq!(card["attachments"][0], json!({ "id": "look-a", "format": "png", "bytes": 7 }));
+        assert_eq!(card["attachments"][1], json!({ "id": "look-b", "format": "webp", "bytes": MAX_PICTURE }));
+        // Its shot lands later: a Retina capture, sent as a webp inside the box.
+        let Shot::Later { file, named, root } = &round.looks[1].picture else { unreachable!() };
+        assert!(landed(file, named, root).is_err(), "nothing there yet");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        image::RgbImage::from_pixel(2880, 1800, image::Rgb([240, 236, 228])).save(file).unwrap();
+        let sent = landed(file, named, root).unwrap();
+        let seen = image::load_from_memory(&sent.bytes).unwrap();
+        assert_eq!((sent.format, seen.width(), seen.height()), ("webp", 2560, 1600));
+        assert!(sent.bytes.len() as u64 <= MAX_PICTURE);
+        // A later picture with a way up is refused before anything posts.
+        payload(&dir, json!({ "options": [look("a", "round/a.png"), look("b", "../b.png")] }));
+        assert!(read(&dir, "round/payload.json").unwrap_err().contains("outside the payload's folder"));
+        #[cfg(unix)]
+        {
+            // A folder made later as a link out never lands.
+            std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+            image::RgbImage::from_pixel(10, 10, image::Rgb([0, 0, 0])).save(dir.join("elsewhere/1440x900.png")).unwrap();
+            payload(&dir, json!({ "options": [look("a", "round/a.png"), look("d", "d/1440x900.png")] }));
+            let round = read(&dir, "round/payload.json").unwrap();
+            std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("round/d")).unwrap();
+            let Shot::Later { file, named, root } = &round.looks[1].picture else { unreachable!() };
+            assert!(landed(file, named, root).unwrap_err().contains("outside"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn payload(dir: &Path, cards: Value) {
         std::fs::write(dir.join("round/payload.json"), cards.to_string()).unwrap();
     }
@@ -352,7 +448,7 @@ mod tests {
             { "id": "zine", "label": " Photocopied\n zine ", "body": "Loud.", "picture": "round/b.webp" } ],
             "canonCard": { "label": "The usual", "picture": "round/c.png" } }));
         let round = read(&dir, "round/payload.json").unwrap();
-        let seen: Vec<(&str, &str, &str, &str)> = round.looks.iter().map(|l| (l.id.as_str(), l.name.as_str(), l.sentence.as_str(), l.picture.format)).collect();
+        let seen: Vec<(&str, &str, &str, &str)> = round.looks.iter().map(|l| (l.id.as_str(), l.name.as_str(), l.sentence.as_str(), ready(&l.picture).format)).collect();
         assert_eq!(seen, [("assigned", "Tin label", "Like the label on a tin.", "png"), ("zine", "Photocopied zine", "Loud.", "webp"), ("canon", "The usual", "The usual", "png")]);
         let card = interaction(&round);
         assert_eq!(card["interaction"]["variants"][1], json!({ "id": "B", "name": "Photocopied zine", "note": "Loud.", "image": { "id": "look-b" } }));
@@ -425,7 +521,6 @@ mod tests {
         assert!(said(json!({ "options": [look(json!("round/a.png"))] })).contains("2 to 4"));
         assert!(said(json!({ "options": [look(json!("round/a.png")), look(Value::Null)] })).contains("needs a picture"));
         assert!(said(json!({ "options": [look(json!("round/a.png")), look(json!("round/a.html"))] })).contains("isn't a png or webp"));
-        assert!(said(json!({ "options": [look(json!("round/a.png")), look(json!("round/none.png"))] })).contains("no file"));
         assert!(said(json!({ "options": [look(json!("round/a.png")), look(json!("round/big.png"))] })).contains("1.5 MB"));
         assert!(read(&dir, "round/none.json").unwrap_err().contains("no file"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -447,12 +542,12 @@ mod tests {
         let look = |picture: &str| json!({ "id": picture, "label": "n", "picture": picture });
         payload(&dir, json!({ "options": [look("round/big.png"), look("round/small.png")] }));
         let round = read(&dir, "round/payload.json").unwrap();
-        let sent = &round.looks[0].picture;
+        let sent = ready(&round.looks[0].picture);
         assert!(sent.bytes.len() as u64 <= MAX_PICTURE && (sent.format, sent.content_type) == ("webp", "image/webp"));
         let seen = image::load_from_memory(&sent.bytes).unwrap();
         assert_eq!((seen.width() * 10 / seen.height(), seen.width() < 1000), (16, true), "{}x{}", seen.width(), seen.height());
         // One that already fits is sent as it is, byte for byte.
-        assert_eq!((round.looks[1].picture.bytes.as_slice(), round.looks[1].picture.format), (b"picture".as_slice(), "png"));
+        assert_eq!((ready(&round.looks[1].picture).bytes.as_slice(), ready(&round.looks[1].picture).format), (b"picture".as_slice(), "png"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -482,7 +577,7 @@ mod tests {
         payload(&dir, json!({ "options": [look("round/retina.png"), look("round/tall.png")] }));
         let round = read(&dir, "round/payload.json").unwrap();
         let size = |i: usize| {
-            let sent = &round.looks[i].picture;
+            let sent = ready(&round.looks[i].picture);
             assert!(sent.bytes.len() as u64 <= MAX_PICTURE && sent.format == "webp");
             let seen = image::load_from_memory(&sent.bytes).unwrap();
             (seen.width(), seen.height())
@@ -507,7 +602,7 @@ mod tests {
 
     #[test]
     fn the_answer_keeps_no_upload_address_and_names_each_letter() {
-        let look = |id: &str| Look { id: id.into(), name: "n".into(), sentence: "s".into(), picture: Picture { bytes: vec![1], format: "png", content_type: "image/png" } };
+        let look = |id: &str| Look { id: id.into(), name: "n".into(), sentence: "s".into(), picture: Shot::Ready(Picture { bytes: vec![1], format: "png", content_type: "image/png" }) };
         let round = Round { title: None, looks: vec![look("assigned"), look("canon")] };
         let sent = json!({ "id": "c1", "state": "open", "attachmentUploads": [{ "id": "look-a", "url": "https://x/a?token=t" }, { "id": "look-b", "url": "https://x/b?token=t" }] });
         assert_eq!(addresses(&sent, &round).unwrap(), [(0, "https://x/a?token=t".to_string()), (1, "https://x/b?token=t".to_string())]);
