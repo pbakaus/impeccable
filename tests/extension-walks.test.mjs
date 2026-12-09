@@ -62,10 +62,11 @@ describe('walk contract with the web app', () => {
 // A journey the person's own agent started, handed over with no page (REN-3189): walked only on sites they always allow.
 describe('agent journey hand-off', () => {
   // Codex's read: the gate must exist in the builds themselves, not only in tests that pass `auto` in.
-  it('lets the person’s agent act in the build loaded unpacked, and not in the store build', async () => {
+  // The store build carries it too, let in only while signed in with Pro (walks/agent.js `admit`, REN-2053).
+  it('lets the person’s agent act in the build loaded unpacked and in the store build', async () => {
     const dev = await import(pathToFileURL(path.join(ROOT, 'extension/shared/build.js')).href);
     const store = await import(pathToFileURL(path.join(STORE(), 'shared/build.js')).href);
-    assert.deepEqual([dev.BUILD.agent, store.BUILD.agent], [true, false]);
+    assert.deepEqual([dev.BUILD.agent, store.BUILD.agent], [true, true]);
   });
 
   const always = ['http://localhost:3000', 'https://shop.example'];

@@ -18,6 +18,8 @@ import { liveState, serveLive } from './live/worker.js';
 import { serveLoop } from './live/loop.js';
 
 const POPUP = chrome.runtime.getURL('popup/');
+/** The ids the server's sign-in knows: the store's, and the one the manifest key pins for a copy loaded unpacked. */
+const OUR_IDS = ['bdkgmiklpdmaojlpflclinlofgjfpabf', 'apffhogljdpdafpcjokfkgbcmhldjmpi'];
 /** A development build (shared/build.js): only such a build may sign in to another server. */
 const UNPACKED = BUILD.devHosts;
 
@@ -297,7 +299,11 @@ const ANSWERS = {
     const resume = loop?.accountChanging();
     let done;
     try { done = await session.signIn(); } finally { resume?.(); }
-    if (!done.ok) return { ok: false, why: done.why };
+    if (!done.ok) {
+      console.warn(`Impeccable: sign-in didn't finish (${done.why}) for ${chrome.runtime.id}`);
+      // A copy with an id of its own (a store package loaded unpacked, which drops the key) is one no server lets in.
+      return { ok: false, why: OUR_IDS.includes(chrome.runtime.id) ? done.why : 'copy' };
+    }
     era += 1;
     const answer = await status().then(checkedIn).then(welcome);
     if (answer.signedIn === true && answer.pro !== false) await Promise.resolve(chrome.storage.session?.set({ connected: true })).catch(() => undefined);
@@ -366,6 +372,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
   // Every answer is for the server chosen, once it is known: a worker Chrome just started reads it first.
-  void chosen.then(() => ANSWERS[message.account](message)).then(respond, () => respond({ ok: false, why: 'failed' }));
+  void chosen.then(() => ANSWERS[message.account](message)).then(respond, (error) => {
+    console.warn(`Impeccable: ${message.account} failed`, error);
+    respond({ ok: false, why: 'failed' });
+  });
   return true;
 });

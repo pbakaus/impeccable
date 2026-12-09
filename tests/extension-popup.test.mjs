@@ -2221,6 +2221,15 @@ test('signed out, the side panel shows the page it is on, the home of tools, and
   assert.ok(h.sent.some((m) => m.account === 'sign-in'));
 });
 
+// Abdul's copy (8 Dec): a failed sign-in in a copy no server lets in says so, not "try again"; any other failure says try again.
+test('a failed sign-in says when it is this copy of the extension, and try again otherwise', async () => {
+  for (const [why, line] of [['copy', /This copy of Impeccable can’t sign in\. Install Impeccable from the Chrome Web Store\./], ['cancelled', /Sign-in didn’t finish\. Try again\./]]) {
+    const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, signIn: { ok: false, why } });
+    await h.press('sign-in');
+    assert.match(words(h.app), line, why);
+  }
+});
+
 // Catches Scan alone for good after a reload: the panel's first status came before a cold server answered, and the
 // panel took "not heard" as "no sign-in" and never asked again.
 test('the side panel shows Scan while sign-in is not known, asks again by itself, and then offers Sign in with Pro', async (t) => {

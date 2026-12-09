@@ -55,7 +55,7 @@
     if (status?.signedIn === true) return;
     if (status?.available !== true) { say(WORDS.signInUnavailable); return; }
     const answer = await ask('sign-in');
-    if (answer?.ok) draw(answer); else say(WORDS.failed);
+    if (answer?.ok) draw(answer); else say(answer?.why === 'copy' ? WORDS.copy : WORDS.failed);
   });
   $('account-server').addEventListener('change', (event) => { say(''); void changeServer(event.target.value); });
   void ask('status').then(draw);
