@@ -41,6 +41,8 @@ type Result<T> = std::result::Result<T, String>;
 /// current line on the next write, so a copy edit never strands an old line. When a
 /// line in CATALOG changes, its previous text goes here.
 const ALIASES: &[(&str, &str)] = &[
+    // Before the agent kept `designer --wait` running beside its dev server (REN-2916, 9 Dec).
+    ("loop", "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. If you start a dev server for a local site the person wants to iterate on, run impeccable designer, or better, have a dedicated sub-agent run it and take their design requests through Loop."),
     // Before Live's designer started itself (REN-2916).
     ("loop", "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."),
     ("loop", "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."),
@@ -615,6 +617,17 @@ mod tests {
         }
         assert_eq!(switch_of(TASTE), Some("taste"));
         assert_eq!(switch_of("A newer switch's line."), None);
+    }
+
+    // Catches (Greptile on #2008) a rule file written with the line before `designer --wait` keeping that stale
+    // sentence: connect rewrites it to the current line, and disconnect takes it out.
+    #[test]
+    fn the_line_before_designer_wait_is_rewritten_and_removed() {
+        let old = format!("{START}\nAsk the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. If you start a dev server for a local site the person wants to iterate on, run impeccable designer, or better, have a dedicated sub-agent run it and take their design requests through Loop.\n{END}\n");
+        assert_eq!(switches(&old).unwrap(), vec!["loop"]);
+        let rewritten = with_switches(&old, &["loop"]).unwrap();
+        assert!(rewritten.contains("designer --wait") && !rewritten.contains("dedicated sub-agent"), "{rewritten}");
+        assert_eq!(with_switches(&old, &[]).unwrap(), "");
     }
 
     #[test]

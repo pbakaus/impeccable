@@ -5,7 +5,7 @@ Interactive live variant mode: select elements in the browser, pick a design act
 Requires a local checkout with an HMR dev server or a static HTML file. Probe a busy default port before starting another server. Production sites are unsupported: inspect them with `{{scripts_path}}/impeccable detect <url>` or the browser extension, and never weaken production CSP or browser security.
 
 <claude>
-When context printed PLAN: pro or PLAN: team, also run `npx impeccable designer --wait` in the background beside the dev server; do what it prints, then run it again.
+When context printed PLAN: pro or PLAN: team, also run `{{scripts_path}}/impeccable designer --wait` in the background beside the dev server; do what it prints, then run it again.
 </claude>
 
 <codex>

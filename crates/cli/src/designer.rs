@@ -1151,8 +1151,9 @@ mod imp {
 
     /// The next request for the agent, checked again as it is handed over: the port's owner may have
     /// changed while it waited.
-    /// `wait`: no deadline (`designer --wait`, a background task): only a request or a stop ends it, never `idle`.
-    fn next_item(shared: &Shared, wait: bool) -> Value {
+    /// `wait`: no deadline (`designer --wait`, a background task): only a request, a stop, or its caller going away
+    /// (`alive` false: the task was cancelled) ends it, never `idle`. A caller gone takes nothing off the queue.
+    fn next_item(shared: &Shared, wait: bool, alive: &dyn Fn() -> bool) -> Value {
         let until = Instant::now() + Duration::from_secs(NEXT_WAIT_SECS);
         loop {
             let (item, binding) = {
@@ -1165,7 +1166,10 @@ mod imp {
                         break (item, st.binding);
                     }
                     if wait {
-                        st = shared.wake.wait(st).unwrap();
+                        if !alive() {
+                            return json!({ "t": "gone" });
+                        }
+                        st = shared.wake.wait_timeout(st, Duration::from_secs(1)).unwrap().0;
                         continue;
                     }
                     let left = until.saturating_duration_since(Instant::now());
@@ -1209,6 +1213,14 @@ mod imp {
     }
 
     /// `next`'s reply to the agent; a request it can't be written to goes back for the agent's next `next`.
+    /// Whether the other end of an agent's connection is still there: a peek that reads end-of-file means it hung up
+    /// (a cancelled `designer --wait`), so its wait lets go of its thread and socket.
+    fn peer_open(fd: std::os::unix::io::RawFd) -> bool {
+        let mut byte = 0u8;
+        let got = unsafe { libc::recv(fd, (&mut byte as *mut u8).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
+        got != 0
+    }
+
     fn hand_over(shared: &Shared, conn: &mut UnixStream, item: Value) {
         if send_line(conn, &item).is_err() {
             requeue(shared, item);
@@ -1304,7 +1316,15 @@ mod imp {
         }
         let reply = match req["op"].as_str().unwrap_or("") {
             "ping" => json!({ "ok": true }),
-            "next" => return hand_over(shared, &mut conn, next_item(shared, req["wait"] == true)),
+            "next" => {
+                use std::os::unix::io::AsRawFd;
+                let fd = conn.as_raw_fd();
+                let item = next_item(shared, req["wait"] == true, &|| peer_open(fd));
+                if item["t"] != "gone" {
+                    hand_over(shared, &mut conn, item);
+                }
+                return;
+            }
             "answer" => answer(shared, &req),
             "applied" => applied(shared, &req),
             "stop" => {
@@ -1345,6 +1365,25 @@ mod imp {
     mod tests {
         use super::*;
 
+        // Catches (Greptile on #2008) a cancelled background `designer --wait` holding its thread and socket until the
+        // next request: once its caller hangs up, the wait lets go within a second and takes nothing off the queue.
+        #[test]
+        fn a_cancelled_wait_lets_go_and_leaves_the_queue_alone() {
+            let (ours, _loops) = UnixStream::pair().unwrap();
+            let shared = Arc::new(Shared { state: Mutex::new(State::default()), wake: Condvar::new(), writer: Mutex::new(Some((1, ours))), tree: PathBuf::from("/") });
+            let (agent, theirs) = UnixStream::pair().unwrap();
+            use std::os::unix::io::AsRawFd;
+            let fd = theirs.as_raw_fd();
+            let waiting = { let shared = shared.clone(); std::thread::spawn(move || { let _keep = theirs; next_item(&shared, true, &|| peer_open(fd)) }) };
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!waiting.is_finished(), "a wait whose caller is there let go");
+            drop(agent);
+            let started = Instant::now();
+            assert_eq!(waiting.join().unwrap(), json!({ "t": "gone" }));
+            assert!(started.elapsed() < Duration::from_secs(3), "a cancelled wait held on");
+            assert!(shared.state.lock().unwrap().queue.is_empty());
+        }
+
         // Catches (REN-2916, Paul's 9 Dec redirect) a background `designer --wait` that ends on its own: it must hold
         // until Live sends something or the designer stops, never answer `idle`, so the harness wakes its agent only
         // for real work; and what it prints says the one thing to do, then to wait again.
@@ -1352,7 +1391,7 @@ mod imp {
         fn a_wait_holds_until_a_stop_and_says_what_to_do_with_a_request() {
             let (ours, _loops) = UnixStream::pair().unwrap();
             let shared = Arc::new(Shared { state: Mutex::new(State::default()), wake: Condvar::new(), writer: Mutex::new(Some((1, ours))), tree: PathBuf::from("/") });
-            let waiting = { let shared = shared.clone(); std::thread::spawn(move || next_item(&shared, true)) };
+            let waiting = { let shared = shared.clone(); std::thread::spawn(move || next_item(&shared, true, &|| true)) };
             std::thread::sleep(Duration::from_millis(200));
             assert!(!waiting.is_finished(), "a wait ended with nothing to do");
             shared.stop();
@@ -1512,10 +1551,10 @@ mod imp {
             // An apply without its version is no request.
             handle_from_loop(&shared, 1, json!({ "t": "apply", "txId": "a2", "origin": origin, "element": element, "source": source }));
 
-            let removal = next_item(&shared, false);
+            let removal = next_item(&shared, false, &|| true);
             assert_eq!((removal["t"].clone(), removal["txId"].clone()), (json!("remove"), json!("r1")), "{removal}");
             assert_eq!((removal["element"]["origin"].clone(), removal["element"]["source"].clone()), (json!(origin), source.clone()));
-            let apply = next_item(&shared, false);
+            let apply = next_item(&shared, false, &|| true);
             assert_eq!((apply["t"].clone(), apply["version"]["html"].clone()), (json!("apply"), json!("<b>Reserve</b>")), "{apply}");
             assert!(shared.state.lock().unwrap().queue.is_empty(), "an apply without its version was queued");
 
