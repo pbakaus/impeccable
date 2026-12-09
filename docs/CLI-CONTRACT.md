@@ -3564,17 +3564,29 @@ and every 30 s). macOS and Linux; on Windows the list is empty for now.
   up to the next option, since `ps` splits a quoted name), `from`
   (the session's own name, once a Needs-you call gives one), `cwd`, `repo`
   (`{key, label}`: the uploads' repository key) and `since` (Unix seconds).
-- **Dead records:** a record whose `pid` is gone, or now has another start time, is a
-  crashed session. The reader removes it, so a killed session is gone at the next read.
-  When `ps` itself fails, nothing is removed and the list is empty.
+- **Dead and orphaned records:** a record whose `pid` is gone or now has another
+  start time, whose `parent` is missing/gone/reused, or whose process was reparented
+  to init/launchd (`ppid <= 1`) is dropped and removed on the next read. When `ps`
+  itself fails, nothing is removed and the list is empty.
+- **Desktop app chats:** open `cursor-<session>.json` (`host: "cursor-app"`) and
+  `antigravity-<session>.json` (`host: "antigravity-app"`) Loop hook records are
+  joined against live desktop-app host processes (`Cursor.app` agent-host/plugin
+  helper and `Antigravity.app` `language_server`) and emitted as `<harness>:<session>`
+  with `name` set to the harness id. Once joined, raw shared desktop MCP rows are
+  suppressed (for `antigravity-app`, only unnamed rows whose parent is
+  `language_server`, never `agy` CLI rows or rows with a clean `from`).
 - **Seen, not connected:** a running `claude`, `codex`, `pi`, `cursor-agent`,
-  `antigravity`, `gemini` or `opencode` process (by program, or the script `node`
-  runs) that no record names as its parent, and whose own parent isn't one.
+  `antigravity`, `agy`, `gemini` or `opencode` process (by program, or the script
+  `node` runs) that no record names as its parent, and whose own parent isn't one.
 - **`--json`** prints one array: `[{key, name, harness, repo, cwd, pid, parent, since, connected}]`.
-  `key` is `<pid>@<start>`. `name` is `from`, else `session`, else
-  `<repo label> · <harness>`, else the harness. Seen agents have `repo`, `cwd` and
+  `key` is `<pid>@<start>` (or `<harness>:<session>` for joined desktop-app chats).
+  `name` is a clean `from`, else a clean `session`, else the harness id (never a
+  synthesized `<repo> · <harness>`, and raw filesystem paths or `<dir> @ <host>`
+  machine window titles are filtered out). Seen agents have `repo`, `cwd` and
   `since` null and `parent` set to themselves.
-- **Text** prints one line per agent: `<name>  (<harness>, connected|seen, not connected)`,
+- **Text** prints one line per agent using product labels (for example `Grok Build`
+  for `cursor`/`cursor-vscode`, `Grok Build TUI` for `grok`, `Antigravity` for
+  `antigravity-client`): `<name>  (<harness>, connected|seen, not connected)`,
   or `No agents running.`
 - Any argument other than `--json` prints `Usage: impeccable agents running [--json]`
   on stderr and exits 2.
