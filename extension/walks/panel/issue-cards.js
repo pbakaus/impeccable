@@ -491,10 +491,12 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
   return { render, leave, letGo, reveal, choose, focus: (key) => cards.get(key)?.toggle.focus({ preventScroll: true }) };
 }, (() => {
   // The findings taken off a check's list, kept in this browser alone, and without the page's address or words: a hash of
-  // the check, the page and the finding, with how far off it was. One now more than 1px from that is another finding.
+  // the check, the page and the finding, with how far off it was. One now more than 1px from that is another finding. A
+  // second hash has the finding by its `place` (content/content-script.js `placeOf`), and either will do: its selector can
+  // change as the page loads.
   const KEY = 'removedFindings';
   const MOST = 2000;
-  let all = new Map();
+  let all = []; // [hash, off, its place's hash]
   /** cyrb53 */
   function hash(text) {
     let a = 0xdeadbeef;
@@ -505,18 +507,21 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
     return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
   }
   const of = (check, url, id) => hash(JSON.stringify([check, ImpeccableReport.pageOf(url), id]));
+  /** A finding as it is kept, and whether a kept one is it. */
+  const entry = (check, url, { id, place, off = 0 }) => [of(check, url, id), off, ...(place ? [of(check, url, place)] : [])];
+  const same = ([id, , place], [key, , at]) => key === id || (!!place && at === place);
   async function load() {
-    try { const saved = (await chrome.storage.local.get(KEY))?.[KEY]; if (Array.isArray(saved)) all = new Map(saved); } catch { /* what is known here */ }
+    try { const saved = (await chrome.storage.local.get(KEY))?.[KEY]; if (Array.isArray(saved)) all = saved; } catch { /* what is known here */ }
   }
   return {
     load,
-    has(check, url, { id, off = 0 }) { const was = all.get(of(check, url, id)); return was !== undefined && Math.abs(was - off) <= 1; },
-    /** Takes `found` (`{ id, off }` each) off the list, or with `back` puts them on it again. */
+    has(check, url, found) { const one = entry(check, url, found); return all.some((was) => same(one, was) && Math.abs(was[1] - one[1]) <= 1); },
+    /** Takes `found` (`{ id, place, off }` each) off the list, or with `back` puts them on it again. */
     async set(check, url, found, back = false) {
       await load();
-      for (const { id, off = 0 } of found) { const key = of(check, url, id); all.delete(key); if (!back) all.set(key, off); }
-      all = new Map([...all].slice(-MOST));
-      try { await chrome.storage.local.set({ [KEY]: [...all] }); } catch { /* until the panel closes */ }
+      for (const one of found.map((each) => entry(check, url, each))) all = [...all.filter((was) => !same(one, was)), ...(back ? [] : [one])];
+      all = all.slice(-MOST);
+      try { await chrome.storage.local.set({ [KEY]: all }); } catch { /* until the panel closes */ }
     },
     /** The line at the end of the list: how many were taken off it, and Put back. */
     line(n, words, putBack) {

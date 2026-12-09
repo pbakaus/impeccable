@@ -184,8 +184,8 @@ const withoutOff = (findings) => (cards() ? pick(findings, (_, { type }) => !set
  */
 const removed = globalThis.ImpeccableIssueCards?.removed;
 const scanned = () => currentScan?.url ?? tabUrl;
-const marksOf = ({ selector, detail, isPageLevel }, type) => {
-  if (isPageLevel !== true) return { id: [type, selector] };
+const marksOf = ({ selector, place, detail, isPageLevel }, type) => {
+  if (isPageLevel !== true) return { id: [type, selector], place: place && [type, place] };
   return { id: [type, '', String(detail ?? '').replace(/ \(and \d+ more\)/, '').replace(/(?<![\w#])\d+(\.\d+)?/g, '0')] }; // an h2 is not a number
 };
 const isRemoved = (item, { type, detail }) => !!cards() && removed?.has('slop', scanned(), marksOf({ ...item, detail }, type)) === true;

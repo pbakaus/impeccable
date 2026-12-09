@@ -651,6 +651,37 @@ test('a removed finding stays removed when the page is measured again, and anoth
   assert.deepEqual([await state(page, whole('Sizes 13px, 15px after h2')), await state(page, whole('Sizes 13px, 15px after h3'))], ['clean', 'found']);
 });
 
+test('a removed finding is known again by its place when the page has given its element another class, in both checks', async () => {
+  const h = await outlined((page) => nested(page).reverse());
+  const note = h.el(0);
+  note.append('Ships on Monday');
+  const place = async () => { await h.say({ action: 'scan', scanId: 'next' }); return h.sent.filter((m) => m.action === 'findings').at(-1).findings[0].place; };
+  const was = await place();
+  note.className = 'is-in';
+  note.before(h.page.document.createElement('div'));
+  assert.equal(await place(), was);
+  note.before(h.page.document.createElement('p'));
+  assert.notEqual(await place(), was);
+  // Slop check: gone by either, and put back by either.
+  const box = await slopBox([said('tiny-text', 'p.reveal', '9px', { place: 'p 0' })]);
+  await box.remove('tiny-text');
+  const drifted = await slopBox([said('tiny-text', 'p.is-in', '9px', { place: 'p 0' }), said('tiny-text', 'p.other', '9px', { place: 'p 1' })], box.stored);
+  assert.deepEqual([drifted.sees().slice(0, 4), drifted.without()], [['found', '1', ['tiny-text'], '1 removedPut back'], [['p.is-in', 'tiny-text', '9px']]]);
+  await drifted.press(drifted.page.document.querySelector('.fl-removed').lastChild);
+  assert.equal((await slopBox([said('tiny-text', 'p.reveal', '9px', { place: 'p 0' })], drifted.stored)).sees()[1], '1');
+  // Align check: the same two, by the same place.
+  const misses = (cls) => {
+    const { page, align, at } = marked();
+    page.context.__impeccablePlaceOf = h.page.context.window.__impeccablePlaceOf;
+    page.add('h2', { class: cls, text: 'Prices' });
+    return plain(align.showCheck({ align: [{ ...at(200, -4), subject: { ...at(200, -4).subject, selector: `h2.${cls}` } }] }, '', true).rows[0].miss);
+  };
+  const { removed } = box.page.context.ImpeccableIssueCards;
+  await removed.set('align', 'https://tidy.example/', [misses('reveal')]);
+  assert.equal(removed.has('align', 'https://tidy.example/', misses('is-in')), true);
+  assert.equal(removed.has('align', 'https://tidy.example/', { ...misses('is-in'), off: 8 }), false, 'more than 1px from what it was');
+});
+
 test('Slop check opens the card of what the page in front says is pointed at, and of no other page', async () => {
   const h = await slopBox([said('low-contrast', 'p.note', '2:1')]);
   const point = async (id) => { h.hear({ action: 'page-pointed', selector: 'p.note', type: 'low-contrast', detail: '2:1' }, { tab: { id } }); await h.page.wait(200); return h.list.querySelector('.issue').classList.contains('open'); };

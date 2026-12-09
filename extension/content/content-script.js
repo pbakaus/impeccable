@@ -112,11 +112,31 @@
   /** Each finding as the panel has it, `[selector, type, detail]`: the core serializes its groups in their order. */
   const named = new WeakMap();
   function nameGroups(groups, serialized) {
-    groups.forEach((g, i) => g.findings.forEach((finding, n) => {
-      const said = serialized?.[i]?.findings?.[n];
-      if (said) named.set(finding, [serialized[i].selector, said.type, said.detail]);
-    }));
+    groups.forEach((g, i) => {
+      const item = serialized?.[i];
+      const el = elementOf(g.el);
+      if (item && el) item.place = placeOf(el);
+      g.findings.forEach((finding, n) => {
+        const said = item?.findings?.[n];
+        if (said) named.set(finding, [item.selector, said.type, said.detail]);
+      });
+    });
   }
+  /**
+   * Where an element is, without its classes, which its selector has and a page may change as it loads: its tag and its turn
+   * among its kind, up to the root, and its own words. By it the panel knows a removed finding again (issue-cards.js
+   * `removed`), Align check's too (content/align-overlay.js `missOf`).
+   */
+  function placeOf(el) {
+    const path = [];
+    for (let at = el; at; at = at.parentElement ?? at.getRootNode().host) {
+      const kin = [...(at.parentNode?.children ?? [])].filter((other) => other.localName === at.localName && !isOwn(other));
+      path.push(`${at.localName} ${kin.indexOf(at)}`);
+    }
+    const words = [...el.childNodes].filter((node) => node.nodeType === 3).map((node) => node.data).join(' ').replace(/\s+/g, ' ').trim();
+    return `${path.join(' ')} ${words.slice(0, 80)}`;
+  }
+  window.__impeccablePlaceOf = placeOf;
 
   function groupsForCapture(cap) {
     const out = [];
