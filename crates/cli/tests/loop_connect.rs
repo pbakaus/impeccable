@@ -2925,7 +2925,8 @@ exit 0
         "upgraded presence hook was not trusted in Codex"
     );
 
-    // When Codex trust fails, --upgrade must surface an error rather than silently succeeding.
+    // When Codex trust fails, --upgrade must surface an error rather than silently succeeding;
+    // retrying once Codex's app-server works must still trust the already-written hooks.
     let b2 = Box::new("codex-upgrade-trust-fail");
     b2.install_loop_version("0.2.0");
     assert!(b2.run(&["loop", "connect", "--agent", "codex"]).status.success());
@@ -2938,6 +2939,17 @@ exit 0
     assert!(
         fv["folders"][0]["error"].as_str().is_some_and(|e| e.contains("/hooks")),
         "{fv}"
+    );
+    // Retry with working app-server: hooks.json is unchanged, yet trust must still run and succeed.
+    fs::copy(b.root.join("bin/codex"), b2.root.join("bin/codex")).unwrap();
+    let retry = b2.run(&["loop", "connect", "--upgrade", "--agent", "codex", "--json"]);
+    assert!(retry.status.success(), "{}", text(&retry));
+    let rv: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
+    assert_eq!(rv["ok"], true, "{rv}");
+    assert_eq!(rv["folders"][0]["added"], serde_json::json!([]), "{rv}");
+    assert!(
+        fs::read_to_string(b2.home().join(".codex/trusted.list")).unwrap().contains("user_prompt_submit"),
+        "retried --upgrade skipped trusting already-written hooks"
     );
 }
 

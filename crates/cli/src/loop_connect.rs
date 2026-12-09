@@ -2439,12 +2439,12 @@ fn upgrade_folder_hooks(
         (Some(a), Some(b)) => a != b,
         _ => before != after,
     };
-    if target.harness == "codex" && changed {
+    if target.harness == "codex" {
         let Some(exe) = resolve(io, "codex") else {
-            return Err("upgraded hooks, but couldn't find codex to trust them; approve them in Codex with /hooks".into());
+            return Err("couldn't find codex to trust its hooks; approve them in Codex with /hooks".into());
         };
         if let Err(e) = codex_trust::trust(&exe, &target.root, &commands(&upgrade_spec)) {
-            return Err(format!("upgraded hooks, but Codex didn't trust them ({e}); approve them in Codex with /hooks"));
+            return Err(format!("Codex didn't trust its hooks ({e}); approve them in Codex with /hooks"));
         }
     }
     Ok(changed)
