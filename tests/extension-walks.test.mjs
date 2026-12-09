@@ -1067,11 +1067,13 @@ describe('walk worker', () => {
     page.seen = {};
     const text = (id, name, parent) => ({ nodeId: id, role: { value: 'StaticText' }, name: { value: name }, childIds: [], parent });
     const top = [
-      { nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2', '4', '6', '7'] },
+      { nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2', '4', '6', '7', '9'] },
       { nodeId: '2', role: { value: 'textbox' }, name: { value: 'Card number' }, description: { value: 'Card 4242' }, value: { value: '4242 4242 4242 4242' }, properties: [{ name: 'focusable', value: { type: 'booleanOrUndefined', value: true } }, { name: 'keyshortcuts', value: { type: 'string', value: '4242' } }, { name: 'valuemax', value: { type: 'number', value: 4242 } }, { name: 'describedby', value: { type: 'idrefList', relatedNodes: [{ backendDOMNodeId: 21, text: '4242' }] } }], backendDOMNodeId: 20, childIds: ['3', '8'] }, text('3', '4242 4242 4242 4242'), { nodeId: '8', role: { value: 'Iframe' }, backendDOMNodeId: 80, childIds: [] },
       { nodeId: '4', role: { value: 'searchbox' }, name: { value: 'Search' }, value: { value: 'milk' }, backendDOMNodeId: 40, childIds: ['5'] }, text('5', 'milk'),
       { nodeId: '6', role: { value: 'Iframe' }, backendDOMNodeId: 60, childIds: [] },
       { nodeId: '7', role: { value: 'Iframe' }, backendDOMNodeId: 70, childIds: [] },
+      // A check box that can't be described counts as secret, unread: it keeps its state, never its name.
+      { nodeId: '9', role: { value: 'checkbox' }, name: { value: 'Email me' }, properties: [{ name: 'checked', value: { type: 'tristate', value: 'true' } }], backendDOMNodeId: 99, childIds: [] },
     ];
     const inner = [{ nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2', '3', '4'] }, { nodeId: '2', role: { value: 'textbox' }, name: { value: 'Code' }, value: { value: '123456' }, backendDOMNodeId: 90, childIds: [] }, { nodeId: '3', role: { value: 'textbox' }, name: { value: 'Password' }, value: { value: 'hunter22' }, backendDOMNodeId: 91, childIds: [] }, { nodeId: '4', role: { value: 'textbox' }, name: { value: 'Password' }, value: { value: 'hunter22' }, backendDOMNodeId: 92, childIds: [] }];
     const elements = { 20: { nodeName: 'INPUT', attributes: ['autocomplete', 'cc-number'] }, 40: { nodeName: 'INPUT', attributes: ['type', 'search'] }, 60: { nodeName: 'IFRAME', frameId: 'own' }, 70: { nodeName: 'IFRAME', frameId: 'away' }, 80: { nodeName: 'IFRAME', frameId: 'inside' }, 90: { nodeName: 'INPUT', attributes: ['autocomplete', 'one-time-code'] }, 91: { nodeName: 'INPUT', attributes: ['type', 'text', 'data-impeccable-secret-field', ''] }, 92: { nodeName: 'INPUT', attributes: ['type', 'text', 'placeholder', 'Password'] } };
@@ -1088,6 +1090,7 @@ describe('walk worker', () => {
       assert.deepEqual([byId.get('2').value, byId.get('2').name, byId.get('2').secret, byId.has('3'), byId.get('4').name.value, byId.get('4').value.value, byId.has('5')], [undefined, undefined, true, false, 'Search', 'milk', true], 'the card field by its role alone, marked as secret: a page may name it by its number (REN-2935); other fields as they are');
       assert.deepEqual([byId.get('2').description, byId.get('2').properties.map((p) => p.name)], [undefined, ['focusable']], 'its description, and any property that carries text or points at other nodes, go; its states stay');
       assert.doesNotMatch(JSON.stringify(value), /4242|hunter22|123456/);
+      assert.deepEqual([byId.get('9').name, byId.get('9').secret, byId.get('9').properties], [undefined, true, [{ name: 'checked', value: { type: 'tristate', value: 'true' } }]], 'a check box counted as secret unread still says it is checked');
       assert.deepEqual(value.frames.map(([el, nodes]) => [el, nodes ? nodes.filter((n) => n.nodeId !== '1').map((n) => n.value ?? 'blank') : null]), [[60, ['blank', 'blank', 'blank']], [70, null]], 'the same site’s frame is read, its code field and its passwords shown as text (marked, or a new field a button swapped in) blank; another site’s is not');
       // A frame inside the card field goes with it, never read (Codex on #2002).
       assert.deepEqual(args.slice(at).filter((_, i) => sent[at + i] === 'Accessibility.getFullAXTree').map((p) => p?.frameId ?? 'top'), ['top', 'own']);
