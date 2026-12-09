@@ -2153,7 +2153,8 @@ export const ops = {
     // Its first tab opens only at the start it was taken on for, and it goes only to the sites it was taken on for: no
     // other port on this machine, nothing the server adds.
     if (held && webOrigin(url) !== granted[0]) throw fail('NotAllowed', 'a journey your agent started opens only where it was started');
-    const site = held ? { origin: granted[0], allowed: [...granted] } : admit(url, agent ? allow : allowedFor(allow), agent);
+    // Held to open's own list as any walk is (`allowedFor`): its start, and of the rest only what that list keeps (Greptile on #1932).
+    const site = held ? { origin: granted[0], allowed: [...new Set([granted[0], ...allowedFor(allow)])] } : admit(url, agent ? allow : allowedFor(allow), agent);
     const me = { stopped: false };
     opening = me;
     // Stopped or let go at any point from here: the walk never starts, and the tab made for it goes.
