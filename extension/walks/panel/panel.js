@@ -2072,10 +2072,9 @@ function getPro() {
   awaitPro();
   void chrome.runtime.sendMessage({ account: 'get-pro' }).catch(() => undefined);
 }
-/** Signed in without Impeccable Pro, by the server's word: the home of tools, its Journeys tile Get Pro, and this foot. */
-const noProFoot = () => el('div', { class: 'foot' }, el('p', { class: 'task', text: COPY.notPro.line }),
-  button('get-pro', COPY.notPro.getPro, 'gold full', getPro),
-  button('another-account', COPY.notPro.other, 'sec full', () => { void signOut(); }));
+/** Signed in without Impeccable Pro, by the server's word: the home of tools, its Journeys tile Get Pro, and one line under it. */
+const noProFoot = () => el('p', { class: 'no-pro' }, COPY.notPro.line, ' ',
+  el('button', { type: 'button', 'data-act': 'another-account', onclick: () => { void signOut(); }, text: COPY.notPro.other }));
 const notPro = () => signedOut();
 
 /** No account here (a server not yet offering sign-in): the detector alone. */

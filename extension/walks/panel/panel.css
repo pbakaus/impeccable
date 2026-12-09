@@ -255,8 +255,10 @@ b { font-weight: 500; }
 .foot { flex: none; display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding-top: 12px; border-top: 1px solid var(--rule); text-align: center; }
 /* Signed out: one line on what Pro adds, its lead in ink, then the Pro button. */
 .pro-foot { gap: 12px; margin-top: 20px; padding-top: 16px; text-align: left; }
-/* Signed in without Pro: the note under the home of tools, apart from the tiles as the signed-out Pro line is. */
-.screen-not-pro .foot { margin-top: 20px; padding-top: 16px; }
+/* Signed in without Pro: one line under the home of tools, its Use another account a link. */
+.no-pro { flex: none; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--rule); font-size: 14px; line-height: 1.5; color: var(--muted); text-align: center; text-wrap: pretty; }
+.no-pro button { all: unset; cursor: pointer; color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+.no-pro button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 2px; }
 .pro-line { font-size: 14px; line-height: 1.5; color: var(--muted); text-wrap: pretty; }
 .pro-line b { color: var(--ink); }
 

@@ -894,7 +894,7 @@ for (const [label, status, offers] of [
   ['a server not offering sign-in', { ok: true, available: false }, []],
   // The server says who has Impeccable Pro: without it, the same home of tools, its Journeys tile Get Pro, then Get Pro or
   // another account, and no personas asked for.
-  ['signed in to an account the server says has no Pro', { ok: true, available: true, signedIn: true, pro: false }, ['out-get-pro', 'get-pro', 'another-account']],
+  ['signed in to an account the server says has no Pro', { ok: true, available: true, signedIn: true, pro: false }, ['out-get-pro', 'another-account']],
 ]) {
   test(`with no walk running, the side panel offers ${offers.join(' and ') || 'only Scan'}: ${label}`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
@@ -923,17 +923,16 @@ for (const [label, status, offers] of [
       await wait(2000);
       await h.change({ status: 'loading', url: 'https://impeccable.reviews/app/-/account' }, 0);
       assert.equal(asked(h), shown + 2);
-      await h.press('get-pro');
       await h.press('another-account');
-      assert.deepEqual([h.sent.filter((m) => m.account === 'get-pro' || m.account === 'sign-out').map((m) => m.account), h.body.dataset.screen], [['get-pro', 'get-pro', 'sign-out'], 'signed-out']);
+      assert.deepEqual([h.sent.filter((m) => m.account === 'get-pro' || m.account === 'sign-out').map((m) => m.account), h.body.dataset.screen], [['get-pro', 'sign-out'], 'signed-out']);
       const out = asked(h);
       await wait(60_000);
       assert.equal(asked(h), out, 'signed out, the account is not asked again');
       // Paid in the checkout's tab, the panel left open: within a moment it has Pro, with no reopening.
       const paying = { ...status };
       const p = await sidePanel({ view: STUBS['signed-out'], status: paying, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
-      await p.press('get-pro');
-      await p.press('get-pro');
+      await p.press('out-get-pro');
+      await p.press('out-get-pro');
       const first = asked(p);
       await wait(5000);
       assert.deepEqual([asked(p) - first, p.body.dataset.screen], [1, 'not-pro'], 'asked again once, however often pressed');
