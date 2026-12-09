@@ -259,6 +259,9 @@ fn loop_version(text: &str) -> Option<semver::Version> {
 /// Where an Antigravity installed as an app only keeps the program Loop wakes ended
 /// conversations through, when `agy` isn't on PATH (relative to `/` and to the home folder).
 const ANTIGRAVITY_APP_SERVER: &str = "Applications/Antigravity.app/Contents/Resources/bin/language_server";
+/// Where Cursor installed as an app only lives (relative to `/` and to the home folder),
+/// when `cursor-agent` isn't on PATH.
+const CURSOR_APP_BUNDLE: &str = "Applications/Cursor.app";
 
 /// The first Loop whose helper reads the person's prompts for Pair (REN-2485): it stamps when the person last
 /// prompted a session, and tells a session the person is pairing with that it may ask in chat. An older helper
@@ -614,8 +617,9 @@ fn label(harness: &str) -> &'static str {
 struct Agent {
     description: &'static AgentDescription,
     harness: &'static str,
-    /// The agent's CLI, validated (absolute, an executable regular file).
-    executable: PathBuf,
+    /// The agent's CLI, validated (absolute, an executable regular file). `None` when the agent
+    /// is installed as an app or config folder without a CLI (such as app-only Cursor).
+    executable: Option<PathBuf>,
     /// The root selected by the agent description and its optional environment override.
     root: PathBuf,
     /// The file that holds the agent's global (user-scope) MCP servers.
@@ -1264,10 +1268,12 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
     // 5. Codex runs the hooks only once they are trusted (REN-2057). Last, so nothing
     // after it can roll the hooks back. When Codex can't do it (an older Codex, or one
     // that won't start), the engine's own step stays: approve them in /hooks.
-    if agent.harness == "codex"
-        && codex_trust::trust(&agent.executable, &agent.root, &commands(&spec)).is_ok()
-    {
-        manual.retain(|m| m != "Approve hooks via /hooks");
+    if agent.harness == "codex" {
+        if let Some(exe) = agent.executable.as_deref() {
+            if codex_trust::trust(exe, &agent.root, &commands(&spec)).is_ok() {
+                manual.retain(|m| m != "Approve hooks via /hooks");
+            }
+        }
     }
     Ok(manual)
 }
@@ -1484,8 +1490,12 @@ fn test_guard(io: &Io, paths: &[&Path]) {
 
 const TEST_REAL_HOME: &str = "IMPECCABLE_TEST_REAL_HOME";
 
+fn cursor_app_present(app_roots: &[PathBuf], cursor_root: &Path) -> bool {
+    cursor_root.is_dir() || app_roots.iter().any(|base| base.join(CURSOR_APP_BUNDLE).is_dir())
+}
+
 fn agent(io: &Io, home: &Path, harness: &'static str) -> Option<Agent> {
-    let executable = resolve(io, harness)?;
+    let d = description(harness)?;
     // A relative folder means what it means to the agent started from here: resolved
     // against this directory, never dropped (that would connect the default account).
     let var = |name: &str| {
@@ -1499,10 +1509,23 @@ fn agent(io: &Io, home: &Path, harness: &'static str) -> Option<Agent> {
                     .collect::<PathBuf>()
             })
     };
-    let d = description(harness)?;
     let custom = d.root_env.and_then(var);
     let root = custom.as_ref().map(|p| d.root_env_suffix.map_or_else(|| p.clone(), |suffix| p.join(suffix)))
         .unwrap_or_else(|| home.join(d.root));
+    let executable = match resolve(io, harness) {
+        Some(exe) => Some(exe),
+        None if harness == "cursor" && io.env(d.bin_env).is_none_or(str::is_empty) => {
+            let mut app_roots = vec![home.to_path_buf()];
+            if !cfg!(test) && io.env(TEST_REAL_HOME).is_none() {
+                app_roots.push(PathBuf::from("/"));
+            }
+            if !cursor_app_present(&app_roots, &root) {
+                return None;
+            }
+            None
+        }
+        None => return None,
+    };
     let mcp_root = if d.mcp_in_home { custom.as_deref().unwrap_or(home) } else { &root };
     test_guard(io, &[&root, &mcp_root.join(d.mcp_file)]);
     Some(Agent {
@@ -1527,7 +1550,7 @@ fn recorded_target(support: &Path, harness: &str, root: &Path) -> Option<Agent> 
     });
     Some(Agent {
         description: d, harness: d.harness,
-        executable: PathBuf::new(),
+        executable: None,
         root: root.to_path_buf(),
         mcp_file,
         env,
@@ -1683,8 +1706,8 @@ fn ours(entry: &Value) -> bool {
 
 /// The agent's CLI with exactly the configuration selection connect saw, run outside
 /// any project so project settings play no part.
-fn cli(agent: &Agent, args: &[&str]) -> Command {
-    let mut cmd = Command::new(&agent.executable);
+fn cli(executable: &Path, agent: &Agent, args: &[&str]) -> Command {
+    let mut cmd = Command::new(executable);
     cmd.args(args).stdin(Stdio::null());
     match &agent.env {
         Some((k, v)) => {
@@ -1703,11 +1726,12 @@ fn cli(agent: &Agent, args: &[&str]) -> Command {
     cmd
 }
 
-/// Run the description's approval command after the MCP entry is in place.
+/// Run the description's approval command after the MCP entry is in place (when a CLI is present).
 fn post_add(agent: &Agent) -> Result<()> {
     let args = agent.description.post_add;
     if args.is_empty() { return Ok(()); }
-    let out = cli(agent, args).output().map_err(|e| e.to_string())?;
+    let Some(exe) = agent.executable.as_deref() else { return Ok(()); };
+    let out = cli(exe, agent, args).output().map_err(|e| e.to_string())?;
     if out.status.success() { Ok(()) } else { Err(format!("{} refused to enable impeccable.", agent.description.label)) }
 }
 
@@ -1715,11 +1739,14 @@ fn post_add(agent: &Agent) -> Result<()> {
 /// The agent's own messages ("Added global MCP server…", "File modified: …") are kept out of
 /// connect's output, which says the outcome itself; a refusal ends with the agent's last line.
 fn run_cli(agent: &Agent, args: &[String]) -> Result<()> {
+    let Some(exe) = agent.executable.as_deref() else {
+        return Err(format!("{} CLI is not installed.", agent.description.label));
+    };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let log_path = std::env::temp_dir().join(format!("impeccable-connect-{}-{nanos}.log", std::process::id()));
     let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
-    let spawned = cli(agent, &args)
+    let spawned = cli(exe, agent, &args)
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log)
         .spawn();
@@ -2326,7 +2353,7 @@ fn lock_at(path: &Path) -> Result<fs::File> {
 /// Through [`agent`], so the test guard covers every caller.
 pub(crate) fn codex(io: &Io) -> Option<(PathBuf, PathBuf)> {
     let home = home(io).ok()?;
-    agent(io, &home, "codex").map(|a| (a.executable, a.root))
+    agent(io, &home, "codex").and_then(|a| Some((a.executable?, a.root)))
 }
 
 /// The stable launcher `write_launcher` keeps (`<impeccable home>/bin/mcp`), which runs the
@@ -2363,9 +2390,11 @@ fn write_record(support: &Path, agent: &Agent, enabled: bool) -> Result<()> {
     let mut record = json!({
         "enabled": enabled,
         "harness": agent.harness,
-        "executable": agent.executable.display().to_string(),
         "configDir": root,
     });
+    if let Some(exe) = &agent.executable {
+        record["executable"] = json!(exe.display().to_string());
+    }
     if agent.description.record == RecordLayout::Global { record.as_object_mut().unwrap().remove("configDir"); }
     if agent.description.record == RecordLayout::Accounts {
         record["accounts"] = json!(accounts);
@@ -3014,6 +3043,38 @@ mod account_tests {
         );
         assert_eq!(msg, "bad");
         assert_eq!(fs::read(&settings).unwrap(), before);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cursor_app_present_detects_home_app_system_app_and_dot_cursor() {
+        let root = std::env::temp_dir().join(format!("connect-cursor-detect-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home_root = root.join("home");
+        let sys_root = root.join("sys");
+        let dot_cursor = home_root.join(".cursor");
+        fs::create_dir_all(&home_root).unwrap();
+        fs::create_dir_all(&sys_root).unwrap();
+
+        let app_roots = vec![home_root.clone(), sys_root.clone()];
+        assert!(!cursor_app_present(&app_roots, &dot_cursor), "absent without Cursor.app or ~/.cursor");
+
+        // System /Applications/Cursor.app alone.
+        let sys_app = sys_root.join(CURSOR_APP_BUNDLE);
+        fs::create_dir_all(&sys_app).unwrap();
+        assert!(cursor_app_present(&app_roots, &dot_cursor), "detected via system /Applications/Cursor.app");
+        fs::remove_dir_all(&sys_app).unwrap();
+
+        // User ~/Applications/Cursor.app alone.
+        let home_app = home_root.join(CURSOR_APP_BUNDLE);
+        fs::create_dir_all(&home_app).unwrap();
+        assert!(cursor_app_present(&app_roots, &dot_cursor), "detected via ~/Applications/Cursor.app");
+        fs::remove_dir_all(&home_app).unwrap();
+
+        // Existing ~/.cursor folder alone.
+        fs::create_dir_all(&dot_cursor).unwrap();
+        assert!(cursor_app_present(&app_roots, &dot_cursor), "detected via existing ~/.cursor");
 
         let _ = fs::remove_dir_all(&root);
     }

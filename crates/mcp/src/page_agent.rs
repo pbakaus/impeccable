@@ -145,9 +145,16 @@ pub fn choose(page: Page) -> Value {
     let mut here: Vec<Value> = Vec::new();
     for (mut agent, at) in page.agents {
         let harness = agent["parent"]["pid"].as_u64().unwrap_or(0) as u32;
-        let started = page
-            .server
-            .is_some_and(|s| harness != 0 && descends(page.procs, s, harness));
+        // Cursor.app's host processes serve many chats, so a dev server descending from one
+        // belongs to the checkout's chat by `cwd` rather than every chat on that host.
+        let shared_cursor_host = page
+            .procs
+            .get(&harness)
+            .is_some_and(|p| presence::is_cursor_app_process(&p.args));
+        let started = !shared_cursor_host
+            && page
+                .server
+                .is_some_and(|s| harness != 0 && descends(page.procs, s, harness));
         // A session that started the server (`bun run --cwd ../app dev`) works on it wherever its own folder is.
         if !started && (page.checkout.is_none() || at != page.checkout) {
             continue;
@@ -176,10 +183,15 @@ pub fn choose(page: Page) -> Value {
 pub fn resolve(url: &str, env: &HashMap<String, String>) -> Option<Value> {
     let port = local_port(url)?;
     let mut procs = HashMap::new();
-    let listed = presence::agents(presence::dir(env).as_deref(), || {
-        procs = presence::snapshot();
-        procs.clone()
-    });
+    let listed = presence::agents_with_loop(
+        presence::dir(env).as_deref(),
+        crate::claims::loop_root(env).as_deref(),
+        env,
+        || {
+            procs = presence::snapshot();
+            procs.clone()
+        },
+    );
     let server = listener(port);
     let unknown: Vec<u32> = server
         .into_iter()
@@ -187,7 +199,8 @@ pub fn resolve(url: &str, env: &HashMap<String, String>) -> Option<Value> {
             listed
                 .iter()
                 .filter(|a| a["cwd"].is_null())
-                .filter_map(|a| a["pid"].as_u64().map(|p| p as u32)),
+                .filter_map(|a| a["pid"].as_u64().map(|p| p as u32))
+                .filter(|pid| !procs.get(pid).is_some_and(|p| presence::is_cursor_app_process(&p.args))),
         )
         .collect();
     let found = cwds(&unknown);
@@ -329,5 +342,47 @@ mod tests {
             ])["agent"],
             "web"
         );
+    }
+
+    #[test]
+    fn matches_cursor_app_chats_by_checkout_even_when_server_descends_from_shared_host() {
+        let procs = presence::parse_ps(
+            "  500     1 Tue Dec  8 10:00:00 2026     /Applications/Cursor.app/Contents/MacOS/Cursor
+  501   500 Tue Dec  8 10:00:01 2026     /Applications/Cursor.app/Contents/Resources/app/resources/helpers/node /Applications/Cursor.app/Contents/Resources/app/extensions/cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs
+  502   501 Tue Dec  8 10:00:02 2026     /bin/zsh -c bun run dev
+  503   502 Tue Dec  8 10:00:03 2026     node vite
+",
+        );
+        let chat = |key: &str, connected: bool| {
+            json!({ "key": key, "harness": "cursor", "parent": { "pid": 501 }, "connected": connected })
+        };
+        // Two Cursor.app chats share pid 501; the dev server descends from pid 501 and serves /w/app.
+        // Only the /w/app chat matches — the /w/other chat is not pulled in via startedServer.
+        let got = choose(Page {
+            port: 5173,
+            server: Some(503),
+            checkout: Some("/w/app".into()),
+            procs: &procs,
+            agents: vec![
+                (chat("cursor:sess-app", true), Some("/w/app".into())),
+                (chat("cursor:sess-other", true), Some("/w/other".into())),
+            ],
+        });
+        assert_eq!(got["agent"], "cursor:sess-app");
+        assert_eq!(got["agents"].as_array().unwrap().len(), 1);
+        assert_eq!(got["agents"][0]["startedServer"], false);
+
+        // Two Cursor.app chats in the same checkout: ambiguous, never guesses.
+        let tied = choose(Page {
+            port: 5173,
+            server: Some(503),
+            checkout: Some("/w/app".into()),
+            procs: &procs,
+            agents: vec![
+                (chat("cursor:sess-1", true), Some("/w/app".into())),
+                (chat("cursor:sess-2", true), Some("/w/app".into())),
+            ],
+        });
+        assert_eq!(tied["agent"], Value::Null);
     }
 }

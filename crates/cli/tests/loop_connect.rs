@@ -44,8 +44,9 @@ impl Box {
         // The connection kept for the harnesses Loop isn't offered in yet (REN-3045) stays under test: these tests
         // see them as before, and the ones about full or nothing take this out.
         env.insert("IMPECCABLE_TEST_LOOP_AS_BEFORE".into(), "cursor,copilot,opencode".into());
-        // This Mac's own Antigravity app stays out of every test that doesn't ask for it.
+        // This Mac's own Antigravity and Cursor apps stay out of every test that doesn't ask for them.
         env.insert("IMPECCABLE_ANTIGRAVITY_BIN".into(), root.join("no-antigravity").display().to_string());
+        env.insert("IMPECCABLE_CURSOR_BIN".into(), root.join("no-cursor").display().to_string());
         // Fakes in the image of the real CLIs: Claude 2.1.x prints text on `get` and takes no
         // --scope there; Codex answers `get --json` with its transport object.
         // Fakes in the image of the real CLIs, writing the same files: Claude keeps user
@@ -1665,7 +1666,8 @@ fn a_symlinked_rule_file_stays_a_link_and_its_target_comes_back_exact() {
 }
 
 fn cursor_box(name: &str) -> Box {
-    let b = Box::new(name);
+    let mut b = Box::new(name);
+    b.env.remove("IMPECCABLE_CURSOR_BIN");
     script(
         &b.root.join("bin/cursor-agent"),
         r#"#!/bin/sh
@@ -1833,6 +1835,77 @@ fn cursor_connect_roundtrip_merges_and_gates_hooks() {
         }
         assert!(!root.join("rules").exists());
     }
+}
+
+#[test]
+fn cursor_connects_without_cli_when_cursor_app_or_dot_cursor_exists() {
+    // App-only Cursor (~/Applications/Cursor.app or ~/.cursor, with no cursor-agent on PATH)
+    // connects MCP, hooks.json, rules, and cursor-install.json with enabled: true and no executable.
+    for (name, create_app, create_dot_cursor) in [
+        ("cursor-app-only-bundle", true, false),
+        ("cursor-app-only-config-dir", false, true),
+    ] {
+        let mut b = Box::new(name);
+        b.env.remove("IMPECCABLE_CURSOR_BIN");
+        b.install_loop_version("0.2.6");
+        if create_app {
+            fs::create_dir_all(b.home().join("Applications/Cursor.app/Contents/MacOS")).unwrap();
+        }
+        let root = b.home().join(".cursor");
+        if create_dot_cursor {
+            fs::create_dir_all(&root).unwrap();
+        }
+        let out = b.run(&["loop", "connect", "--agent", "cursor", "--no-taste", "--json"]);
+        assert!(out.status.success(), "{name}: {}", text(&out));
+        let read_json = |file: &str| -> serde_json::Value {
+            serde_json::from_slice(&fs::read(root.join(file)).unwrap()).unwrap()
+        };
+        assert_eq!(
+            read_json("mcp.json")["mcpServers"]["impeccable"],
+            serde_json::json!({"command": b.launcher(), "args": ["mcp"], "env": {"IMPECCABLE_ACCOUNT_URL": ACCOUNT}})
+        );
+        let hooks = read_json("hooks.json");
+        let h = &hooks["hooks"];
+        assert_eq!(h.as_object().unwrap().len(), 4);
+        for (event, kind, timeout) in [
+            ("sessionStart", "lifecycle", 10),
+            ("afterMCPExecution", "register", 10),
+            ("stop", "lifecycle", 3600),
+            ("beforeSubmitPrompt", "presence", 5),
+        ] {
+            let entry = h[event].as_array().unwrap().iter()
+                .find(|e| e["command"].as_str().unwrap().contains("loop-hook"))
+                .unwrap();
+            assert!(entry["command"].as_str().unwrap().contains(&format!("cursor {kind}")));
+            assert_eq!(entry["timeout"], timeout);
+            if event == "stop" {
+                assert_eq!(entry.get("loop_limit"), Some(&serde_json::Value::Null));
+            }
+        }
+        let record: serde_json::Value = serde_json::from_slice(
+            &fs::read(b.support().join("cursor-install.json")).unwrap(),
+        ).unwrap();
+        assert_eq!(record, serde_json::json!({"enabled": true, "harness": "cursor"}));
+        assert!(record.get("executable").is_none(), "app-only cursor-install.json must omit executable: {record}");
+        assert!(read(&root.join("rules/impeccable.mdc")).contains(INSTRUCTION));
+
+        let status: serde_json::Value = serde_json::from_slice(&b.run(&["loop", "status", "--json"]).stdout).unwrap();
+        let row = status["agents"].as_array().unwrap().iter().find(|a| a["agent"] == "cursor").unwrap();
+        assert_eq!((row["detected"].clone(), row["mcp"].clone(), row["hooks"].clone(), row["connected"].clone()),
+            (true.into(), "registered".into(), true.into(), true.into()), "{row}");
+
+        assert!(b.run(&["loop", "disconnect"]).status.success());
+        assert!(!root.join("hooks.json").exists());
+        assert!(!root.join("mcp.json").exists());
+    }
+
+    // With no cursor-agent on PATH, no Cursor.app, and no ~/.cursor, Cursor is not found.
+    let mut absent = Box::new("cursor-absent");
+    absent.env.remove("IMPECCABLE_CURSOR_BIN");
+    absent.install_loop_version("0.2.6");
+    let out = absent.run(&["loop", "connect", "--agent", "cursor", "--no-taste"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("Cursor: not found."), "{}", text(&out));
 }
 
 #[test]
@@ -2160,6 +2233,7 @@ fn every_agent(name: &str, loop_version: &str) -> Box {
     let mut b = Box::new(name);
     b.env.remove("IMPECCABLE_TEST_LOOP_AS_BEFORE");
     b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
+    b.env.remove("IMPECCABLE_CURSOR_BIN");
     b.install_loop_version(loop_version);
     // Cursor's CLI enables the server connect adds (`mcp enable impeccable`); the others are never run.
     script(&b.root.join("bin/cursor-agent"), "#!/bin/sh\nexit 0\n");
