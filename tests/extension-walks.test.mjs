@@ -3674,19 +3674,55 @@ describe('walk worker', () => {
     await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
     page.seen = {};
     const was = answers['Runtime.evaluate'];
-    const named = ['Email', 'Email', ''];
+    // Each name read: typing reads where it starts and where focus ended up; a key that puts text in or takes it out
+    // (Space, Enter, an emoji of two code units, Backspace) reads one; a key that only moves reads none (Greptile on #1960).
+    const named = ['Email', 'Email', 'Email', 'Email', 'Note', 'Note', '', 'Code'];
     let asked = 0;
     answers['Runtime.evaluate'] = (params) => (/function fieldName/.test(params.expression) ? { result: { value: named[asked++] } } : was(params));
     try {
       await ops.keyboard({ action: 'type', text: 'mira@example.com' });
-      await ops.keyboard({ action: 'press', key: 'x' });
+      await ops.keyboard({ action: 'press', key: 'Space' });
+      await ops.keyboard({ action: 'press', key: 'Enter' });
+      await ops.keyboard({ action: 'press', key: 'ArrowLeft' });
+      await ops.keyboard({ action: 'press', key: '😀' });
+      await ops.keyboard({ action: 'press', key: 'Backspace' });
       await ops.keyboard({ action: 'type', text: 'hello' });
-      assert.equal(asked, 3, 'each field’s name read as typing starts, once an op');
+      assert.equal(asked, 8, 'each field’s name read as typing starts and ends, and for each key that edits');
       const from = sent.length;
       await command('stop');
       await settle(20);
-      assert.deepEqual([current().state, current().left], ['stopped', ['Email', '']]);
+      // Focus moved while "hello" went in (from a field with no name to Code): there may be more, and the end says so.
+      assert.deepEqual([current().state, current().left, current().leftMore], ['stopped', ['Email', 'Note', '', 'Code'], true]);
       assert.equal(sent.slice(from).includes('Runtime.evaluate'), false, 'nothing of the page read after Stop');
+    } finally {
+      answers['Runtime.evaluate'] = was;
+    }
+  });
+
+  // A field the page helper filled (typeInto, through evaluate) is said at the end too, by the name another element gives
+  // it (aria-labelledby) where it has no label of its own (Greptile on #1960). fieldName runs here as the page would run it.
+  it('says at its end a field the page helper filled, by the name another element gives it', async () => {
+    const { ops, current, rearm, dispatch, command } = await walked();
+    await ops.close().catch(() => undefined);
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
+    const { walk: now } = await import('../extension/walks/driver.js');
+    now.named = true;
+    page.seen = {};
+    const was = answers['Runtime.evaluate'];
+    const label = { innerText: 'Delivery date' };
+    const field = { localName: 'input', shadowRoot: null, labels: [], getAttribute: (name) => (name === 'aria-labelledby' ? 'when' : null), ownerDocument: { getElementById: (id) => (id === 'when' ? label : null) } };
+    answers['Runtime.evaluate'] = (params) => {
+      if (/function fieldName/.test(params.expression)) return { result: { value: vm.runInNewContext(params.expression, { document: { activeElement: field, body: {} } }) } };
+      if (/typeInto/.test(params.expression)) return { result: { value: { typed: 'tomorrow' } } };
+      return was(params);
+    };
+    try {
+      await ops.evaluate({ helper: 'typeInto', args: ['When', 'tomorrow', false] });
+      await command('stop');
+      await settle(20);
+      assert.deepEqual([current().state, current().left, current().leftMore], ['stopped', ['Delivery date'], false]);
     } finally {
       answers['Runtime.evaluate'] = was;
     }

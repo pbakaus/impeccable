@@ -421,9 +421,10 @@ export const COPY = {
     beforeStop: 'before you stopped the journey',
     saidNo: (name, n) => `You said No at step ${n}, so ${name || 'your persona'} didn’t get it done.`,
     /** What the persona typed in, said when it ended: it's the person's tab now, and the page may still save that text. */
-    leftTyped: (name, fields) => {
+    /** `more`: it may have typed in other fields too, so the list is never said as if it were whole. */
+    leftTyped: (name, fields, more = false) => {
       const named = fields.map((field, i) => (field ? `“${field}”` : i ? 'another field' : 'a field'));
-      const list = named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0];
+      const list = more ? `${named.join(', ')} and maybe other fields` : named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0];
       return `${name || 'Your persona'} typed in ${list}. The page may still save that text.`;
     },
     home: 'Done',

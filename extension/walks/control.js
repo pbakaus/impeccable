@@ -348,7 +348,7 @@ hooks.opened.push((tab) => {
 });
 hooks.closed.push((why, tab) => {
   // Before the end shows: what the persona left typed, so the end can say it (the tab is the person's from here).
-  if (tab?.leftTyped?.length) dispatch({ type: 'left', fields: tab.leftTyped });
+  if (tab?.leftTyped?.length) dispatch({ type: 'left', fields: tab.leftTyped, more: tab.leftMaybeMore === true });
   dispatch(why === 'stopped' ? { type: 'stop' } : detachAction(why));
   release();
 });
