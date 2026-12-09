@@ -415,7 +415,8 @@ function extractShellSubstitutions(text) {
 // inspection commands are caught in command position without false positives on
 // data literals such as regex alternations (/^(ar|fa|he|ur|ps|ku)(-|$)/i).
 function hasProcessInspectionCommand(command, depth = 0) {
-  if (depth > 8 || typeof command !== 'string' || !command.length) return false;
+  if (typeof command !== 'string' || !command.length) return false;
+  if (depth > 8) return true;
   const n = command.length;
   let i = 0;
   let atCommandPos = true;
@@ -445,7 +446,7 @@ function hasProcessInspectionCommand(command, depth = 0) {
     let value = '';
     let hadQuotes = false;
     const substitutions = [];
-    while (i < n && !/[\s;&|()<>\n`]/.test(command[i])) {
+    while (i < n && !/[ \t\r\n;&|()<>`]/.test(command[i])) {
       const ch = command[i];
       if (ch === '\\' && i + 1 < n) {
         hadQuotes = true;
@@ -571,6 +572,7 @@ function hasProcessInspectionCommand(command, depth = 0) {
   };
 
   while (i < n) {
+    const startIdx = i;
     const ch = command[i];
     if (ch === ' ' || ch === '\t' || ch === '\r') { i++; continue; }
     if (ch === '\n') {
@@ -701,6 +703,7 @@ function hasProcessInspectionCommand(command, depth = 0) {
       }
       atCommandPos = false;
     }
+    if (i === startIdx) i++;
   }
   return false;
 }

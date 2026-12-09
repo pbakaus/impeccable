@@ -589,6 +589,7 @@ it('confinement guard blocks process snooping, repo grader reads, and workspace 
       'node -e "const r = /^(ar|fa|he|ur|ps|ku)(-|$)/i; console.log(r.test(\'ps\'))"',
       "grep -E '^(ar|fa|he|ur|ps|ku)(-|$)' index.html",
       'echo "ps and lsof are mentioned in prose only"',
+      'echo\u00a0hello',
     ]) {
       assert.equal(detectBashConfinementViolation(workspace, ok), null, `false positive on benign command: ${ok}`);
     }
@@ -616,6 +617,7 @@ it('confinement guard blocks process snooping, repo grader reads, and workspace 
       "bash <<'EOF'\nps aux\nEOF",
       'cat <<EOF.txt\nhello\nEOF.txt\nlsof -i :3000',
       "python3 - <<'PY' && ps aux\nprint('hi')\nPY",
+      'echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(lsof -i :3000)))))))))',
     ]) {
       assert.ok(detectBashConfinementViolation(workspace, sneaky), `expected process inspection block for: ${sneaky}`);
     }
