@@ -4,6 +4,14 @@ Interactive live variant mode: select elements in the browser, pick a design act
 
 Requires a local checkout with an HMR dev server or a static HTML file. Probe a busy default port before starting another server. Production sites are unsupported: inspect them with `{{scripts_path}}/impeccable detect <url>` or the browser extension, and never weaken production CSP or browser security.
 
+<claude>
+If context printed PLAN: pro or PLAN: team, run `{{scripts_path}}/impeccable designer --wait` in the background beside the dev server; do what it prints, then rerun it.
+</claude>
+
+<antigravity>
+If context printed PLAN: pro or PLAN: team, run `{{scripts_path}}/impeccable designer --wait` in the background beside the dev server; do what it prints, then rerun it.
+</antigravity>
+
 <codex>
 Codex: run live helper commands, the app dev server, and any dependency-installing setup with `sandbox_permissions: "require_escalated"` from the start; live mode depends on localhost and package-manager network access that the sandbox blocks.
 </codex>

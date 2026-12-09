@@ -16,7 +16,7 @@ pub(crate) const END: &str = "<!-- impeccable end -->";
 const OLD_TASTE: (&str, &str) = ("<!-- impeccable:taste -->", "<!-- /impeccable:taste -->");
 
 /// Ask through Loop rather than in a terminal.
-pub(crate) const LOOP: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. If you start a dev server for a local site the person wants to iterate on, run impeccable designer, or better, have a dedicated sub-agent run it and take their design requests through Loop.";
+pub(crate) const LOOP: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
 /// Matches the MCP server's own instruction text.
 pub(crate) const TASTE: &str = "Before UI work: taste.get with focus web, slides or motion (or impeccable taste --focus <kind>). Record the person's design calls with taste.note (or impeccable taste note).";
 
@@ -41,6 +41,8 @@ type Result<T> = std::result::Result<T, String>;
 /// current line on the next write, so a copy edit never strands an old line. When a
 /// line in CATALOG changes, its previous text goes here.
 const ALIASES: &[(&str, &str)] = &[
+    // Before the agent kept `designer --wait` running beside its dev server (REN-2916, 9 Dec).
+    ("loop", "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. If you start a dev server for a local site the person wants to iterate on, run impeccable designer, or better, have a dedicated sub-agent run it and take their design requests through Loop."),
     // Before Live's designer started itself (REN-2916).
     ("loop", "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."),
     ("loop", "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."),
@@ -615,6 +617,17 @@ mod tests {
         }
         assert_eq!(switch_of(TASTE), Some("taste"));
         assert_eq!(switch_of("A newer switch's line."), None);
+    }
+
+    // Catches (Greptile on #2008) a rule file written with the line before `designer --wait` keeping that stale
+    // sentence: connect rewrites it to the current line, and disconnect takes it out.
+    #[test]
+    fn the_line_before_designer_wait_is_rewritten_and_removed() {
+        let old = format!("{START}\nAsk the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. If you start a dev server for a local site the person wants to iterate on, run impeccable designer, or better, have a dedicated sub-agent run it and take their design requests through Loop.\n{END}\n");
+        assert_eq!(switches(&old).unwrap(), vec!["loop"]);
+        let rewritten = with_switches(&old, &["loop"]).unwrap();
+        assert!(rewritten.contains("designer --wait") && !rewritten.contains("dedicated sub-agent"), "{rewritten}");
+        assert_eq!(with_switches(&old, &[]).unwrap(), "");
     }
 
     #[test]
