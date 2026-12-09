@@ -28,6 +28,15 @@ describe('account sign-in flow', () => {
     );
   });
 
+  // The store reviewer's sign-in: the same request, sent to the server's reviewer page beside its token door only when
+  // asked; the server decides whether to take it.
+  it('asks for the reviewer’s sign-in only when told to', async () => {
+    const asked = (reviewer) => new URL(authorizeUrl({ endpoint: META.authorization_endpoint, issuer: ISSUER, redirectUri: REDIRECT, state: 's1', challenge: 'c', ...(reviewer === undefined ? {} : { reviewer }) }));
+    const door = (url) => `${url.origin}${url.pathname}`;
+    assert.deepEqual([door(asked(undefined)), door(asked(false)), door(asked(true)), asked(true).searchParams.get('client_id'), asked(true).searchParams.get('code_challenge_method')],
+      [META.authorization_endpoint, META.authorization_endpoint, `${ISSUER}/oauth/reviewer`, CLIENT_ID, 'S256']);
+  });
+
   const back = (query) => `${REDIRECT}?${new URLSearchParams(query)}`;
   const good = { code: 'code-0123456789', state: 's1', iss: ISSUER };
   for (const [label, returned, why] of [
