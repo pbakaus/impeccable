@@ -1498,8 +1498,8 @@ function home() {
     el('div', { class: 'box' },
       pre.note ? el('p', { class: 'err', role: 'alert', text: pre.note }) : null,
       // A copy Chrome won't update (loaded from the app's download): one quiet line when a newer one is out.
-      account?.update?.link ? el('p', { class: 'line task', 'data-update': '' }, `${COPY.update.line} `,
-        el('a', { href: account.update.link, onclick: (event) => { event.preventDefault(); void chrome.tabs.create({ url: account.update.link, active: true }).catch(() => undefined); } }, COPY.update.get)) : null,
+      account?.update?.link ? ((link) => el('p', { class: 'line task', 'data-update': '' }, `${COPY.update.line} `,
+        el('a', { href: link, onclick: (event) => { event.preventDefault(); void chrome.tabs.create({ url: link, active: true }).catch(() => undefined); } }, COPY.update.get)))(account.update.link) : null,
       // Screen on the left and Sees on the right, as tabs on the box's top edge.
       el('div', { class: 'tabs' }, widths(), sights()),
       el('div', { class: 'field' }, box,
@@ -2394,10 +2394,12 @@ async function knowAccount(taken = () => true) {
   // Pro come just now (Get Pro paid for) counts as just signed in: no personas were asked for without it.
   const was = account?.signedIn === true && account.pro !== false;
   const before = screen();
+  const updateBefore = account?.update?.link ?? null;
   take(answer);
   if (account?.signedIn === true && account.pro !== false && (!was || pre.personas === null)) void loadPersonas();
-  // Drawn again only when the screen changes: a redraw would take the task box from under the person's typing.
-  if (screen() !== before) render();
+  // Drawn again only when the screen changes, or a newer version's line comes or goes (Greptile on #1961): a redraw
+  // would take the task box from under the person's typing, and either is rare.
+  if (screen() !== before || (account?.update?.link ?? null) !== updateBefore) render();
 }
 
 /** The walk's results page, as the worker kept it: only on the walk's own server (handoff.js `resultLink`). */

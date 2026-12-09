@@ -116,7 +116,8 @@ async function status() {
   if (pro !== null || !signedIn) hadPro = pro;
   // A kept sign-in is said even while the server is out of reach, so it can still be signed out.
   const said = answer.ok && answer.signedIn === undefined && signedIn ? { ...answer, signedIn } : answer;
-  const update = await newerOut().catch(() => null);
+  // Never held up by it: a slow answer is told on the next status, from where it was kept (Greptile on #1961).
+  const update = await Promise.race([newerOut().catch(() => null), new Promise((done) => { setTimeout(() => done(null), NEWER_WAIT_MS); })]);
   return update ? { ...said, update } : said;
 }
 
@@ -126,16 +127,34 @@ async function status() {
  * panel says it in one line.
  */
 const NEWER_EVERY_MS = 6 * 60 * 60 * 1000;
-let newer = { at: -Infinity, value: null };
-async function newerOut() {
-  if (UNPACKED) return null;
-  const self = await Promise.resolve(chrome.management?.getSelf?.()).catch(() => null);
-  if (self?.installType !== 'development') return null;
-  if (Date.now() - newer.at < NEWER_EVERY_MS) return newer.value;
-  newer.at = Date.now();
-  const latest = await fetch(`${issuer}/extension/v1/latest`, { credentials: 'omit' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  newer.value = newerFrom(latest, chrome.runtime.getManifest().version, siteOf(issuer), issuer);
-  return newer.value;
+/** How long a status waits for the check before answering without it. */
+const NEWER_WAIT_MS = 1500;
+/**
+ * Kept in chrome.storage.local, per server, so a worker Chrome stopped and started again doesn't ask again within six
+ * hours; one check at a time, shared by every caller; an answer that didn't come keeps the last one (Greptile on #1961).
+ */
+const NEWER_KEY = 'updateCheck';
+let checking = null;
+function newerOut() {
+  if (UNPACKED) return Promise.resolve(null);
+  checking ??= (async () => {
+    try {
+      const self = await Promise.resolve(chrome.management?.getSelf?.()).catch(() => null);
+      if (self?.installType !== 'development') return null;
+      const at = issuer;
+      const kept = (await chrome.storage.local.get(NEWER_KEY).catch(() => ({})))[NEWER_KEY];
+      const ours = kept?.issuer === at ? kept : null;
+      if (ours && Date.now() - ours.at < NEWER_EVERY_MS) return ours.value ?? null;
+      const latest = await fetch(`${at}/extension/v1/latest`, { credentials: 'omit' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if (latest === null) return ours?.value ?? null;
+      const value = newerFrom(latest, chrome.runtime.getManifest().version, siteOf(at), at);
+      await chrome.storage.local.set({ [NEWER_KEY]: { issuer: at, at: Date.now(), value } }).catch(() => undefined);
+      return value;
+    } finally {
+      checking = null;
+    }
+  })();
+  return checking;
 }
 
 async function account() {
