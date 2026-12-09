@@ -144,6 +144,8 @@ function step(view, action) {
           steps: typeof outcome.steps === 'number' ? outcome.steps : view.steps.length,
           issues: (Array.isArray(outcome.issues) ? outcome.issues : []).slice(0, 50).map((issue) => ({ step: Number(issue.step) || 0, page: text(issue.page, 200), what: text(issue.what, 400), said: text(issue.said, 400) })),
           replayUrl: typeof action.replayUrl === 'string' ? action.replayUrl : null,
+          // The journey's time limit ended it before it got there.
+          ...(outcome.outOfTime === true && outcome.finished !== true ? { outOfTime: true } : {}),
         },
       };
     }
