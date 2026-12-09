@@ -3728,6 +3728,68 @@ describe('walk worker', () => {
     }
   });
 
+  // Space or Enter on a button or a checkbox puts no text in a field: the end never says it typed in one (Greptile on
+  // #1960; a false claim is worse than a miss). fieldName runs here as the page would run it.
+  it('says nothing typed for Space or Enter on a button or a checkbox', async () => {
+    const { ops, current, rearm, dispatch, command } = await walked();
+    await ops.close().catch(() => undefined);
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
+    page.seen = {};
+    const was = answers['Runtime.evaluate'];
+    const control = (localName, type, label) => ({ localName, type, shadowRoot: null, labels: [], isContentEditable: false, getAttribute: (name) => (name === 'aria-label' ? label : name === 'type' ? type : null) });
+    let focused = null;
+    answers['Runtime.evaluate'] = (params) => (/function fieldName/.test(params.expression) ? { result: { value: vm.runInNewContext(params.expression, { document: { activeElement: focused, body: {} } }) } } : was(params));
+    try {
+      focused = control('button', 'submit', 'Submit');
+      await ops.keyboard({ action: 'press', key: 'Enter' });
+      focused = control('input', 'checkbox', 'Remember me');
+      await ops.keyboard({ action: 'press', key: 'Space' });
+      focused = control('textarea', undefined, 'Note');
+      await ops.keyboard({ action: 'press', key: 'Enter' });
+      await command('stop');
+      await settle(20);
+      assert.deepEqual([current().state, current().left], ['stopped', ['Note']]);
+    } finally {
+      answers['Runtime.evaluate'] = was;
+    }
+  });
+
+  // A pause that comes while the page helper fills a field: its name is never read while the person holds the tab
+  // (Greptile on #1960).
+  it('reads no field name once a pause comes while the page helper fills a field', async () => {
+    const { ops, rearm, dispatch, command } = await walked();
+    await ops.close().catch(() => undefined);
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
+    const { walk: now } = await import('../extension/walks/driver.js');
+    now.named = true;
+    page.seen = {};
+    const was = answers['Runtime.evaluate'];
+    let release = null;
+    let names = 0;
+    answers['Runtime.evaluate'] = (params) => {
+      if (/function fieldName/.test(params.expression)) { names += 1; return { result: { value: 'When' } }; }
+      if (/typeInto/.test(params.expression)) return new Promise((resolve) => { release = () => resolve({ result: { value: { typed: 'tomorrow' } } }); });
+      return was(params);
+    };
+    try {
+      const filling = ops.evaluate({ helper: 'typeInto', args: ['When', 'tomorrow', false] });
+      for (let turn = 0; turn < 50 && !release; turn++) await settle(1);
+      assert.ok(release, 'the helper is filling the field');
+      await command('pause');
+      release();
+      await settle(20);
+      assert.equal(names, 0, 'no name read while paused');
+      await command('resume');
+      await Promise.race([filling.catch(() => undefined), settle(200)]);
+    } finally {
+      answers['Runtime.evaluate'] = was;
+    }
+  });
+
   // Ended by Cancel on Chrome's debugging bar, the end says the same; and a pause while a field's name is read lets no key
   // through (Greptile on this PR).
   it('says what the persona typed after Cancel on Chrome’s bar, and types and keeps nothing when paused while a name is read', async () => {

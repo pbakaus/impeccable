@@ -1911,6 +1911,12 @@ function fieldName() {
     break;
   }
   if (!el || el === document.body) return null;
+  // Only a control that takes text: Space or Enter on a button or a checkbox types nothing, and the end never says it
+  // did (Greptile on #1960; a false claim is worse than a miss).
+  const tag = String(el.localName ?? '').toLowerCase();
+  const kind = String(el.getAttribute('type') ?? el.type ?? 'text').toLowerCase();
+  const TEXT = ['', 'text', 'search', 'email', 'url', 'tel', 'password', 'number', 'date', 'datetime-local', 'month', 'week', 'time'];
+  if (!(tag === 'textarea' || el.isContentEditable === true || (tag === 'input' && TEXT.includes(kind)))) return null;
   // A name another element gives it (aria-labelledby) counts as its own label does (Greptile on #1960).
   const byIds = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map((id) => el.ownerDocument?.getElementById(id)?.innerText ?? '').join(' ').trim();
   const label = el.getAttribute('aria-label') || byIds || el.labels?.[0]?.innerText || el.getAttribute('placeholder') || el.getAttribute('name') || '';
@@ -1918,7 +1924,8 @@ function fieldName() {
 }
 async function markTyped(at) {
   const tab = walk;
-  if (!tab) return;
+  // Paused or taken over already: the page is never read while the person holds the tab (Greptile on #1960).
+  if (!tab || fences !== at) return undefined;
   const named = await inLookout(`(${fieldName})()`).catch(() => null);
   // Paused while the name was read: nothing is typed there, so nothing is kept (Greptile on this PR).
   if (fences !== at) return undefined;
