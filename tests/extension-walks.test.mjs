@@ -3748,9 +3748,12 @@ describe('walk worker', () => {
       await ops.keyboard({ action: 'press', key: 'Space' });
       focused = control('textarea', undefined, 'Note');
       await ops.keyboard({ action: 'press', key: 'Enter' });
+      // A type Chrome doesn't know is a text field to it (el.type 'text'), and is named (Greptile on #1960).
+      focused = { ...control('input', 'text', 'Coupon'), getAttribute: (name) => (name === 'aria-label' ? 'Coupon' : name === 'type' ? 'coupon' : null) };
+      await ops.keyboard({ action: 'press', key: 'x' });
       await command('stop');
       await settle(20);
-      assert.deepEqual([current().state, current().left], ['stopped', ['Note']]);
+      assert.deepEqual([current().state, current().left], ['stopped', ['Note', 'Coupon']]);
     } finally {
       answers['Runtime.evaluate'] = was;
     }

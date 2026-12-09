@@ -1914,7 +1914,8 @@ function fieldName() {
   // Only a control that takes text: Space or Enter on a button or a checkbox types nothing, and the end never says it
   // did (Greptile on #1960; a false claim is worse than a miss).
   const tag = String(el.localName ?? '').toLowerCase();
-  const kind = String(el.getAttribute('type') ?? el.type ?? 'text').toLowerCase();
+  // Chrome's own reading of the type first: one it doesn't know is a text field (Greptile on #1960).
+  const kind = String(el.type ?? el.getAttribute('type') ?? 'text').toLowerCase();
   const TEXT = ['', 'text', 'search', 'email', 'url', 'tel', 'password', 'number', 'date', 'datetime-local', 'month', 'week', 'time'];
   if (!(tag === 'textarea' || el.isContentEditable === true || (tag === 'input' && TEXT.includes(kind)))) return null;
   // A name another element gives it (aria-labelledby) counts as its own label does (Greptile on #1960).
