@@ -344,13 +344,177 @@ function buildConfinementEnv(workspace, extraEnv = {}) {
   return { env: merged, stagedBinDir: staged?.dir ?? null, extraBindDirs };
 }
 
-const PROCESS_INSPECTION_RE = /(?:(?:^|[;&|(\n`]\s*|\$\(\s*|\/(?:usr\/)?(?:s?bin)\/)(?:ps|lsof|pgrep|pkill|pstree|htop)(?=\s|$|[;&|)])|\b(?:lsof|pgrep|pkill|pstree|htop)\b|\/proc(?:\/|\b))/;
+// Strip single/double-quoted literal strings and heredoc bodies while keeping
+// executable shell syntax (including $(...) and `...` substitutions inside
+// double quotes) so command-word checks do not trip on data strings such as
+// regex alternations like /^(ar|fa|he|ur|ps|ku)(-|$)/i.
+function stripShellQuotedAndHeredocs(command) {
+  let out = '';
+  const pendingHeredocs = [];
+  let i = 0;
+  const n = command.length;
+
+  const extractSubstitutions = (text) => {
+    let extracted = '';
+    let k = 0;
+    while (k < text.length) {
+      if (text[k] === '\\' && k + 1 < text.length) { k += 2; continue; }
+      if (text[k] === '$' && text[k + 1] === '(') {
+        let depth = 1;
+        let j = k + 2;
+        while (j < text.length && depth > 0) {
+          if (text[j] === '\\' && j + 1 < text.length) { j += 2; continue; }
+          if (text[j] === '\'') {
+            const close = text.indexOf('\'', j + 1);
+            j = close === -1 ? text.length : close + 1;
+            continue;
+          }
+          if (text[j] === '"') {
+            j++;
+            while (j < text.length && text[j] !== '"') {
+              if (text[j] === '\\' && j + 1 < text.length) j += 2;
+              else j++;
+            }
+            if (j < text.length) j++;
+            continue;
+          }
+          if (text[j] === '(') depth++;
+          else if (text[j] === ')') depth--;
+          j++;
+        }
+        extracted += ` $(${stripShellQuotedAndHeredocs(text.slice(k + 2, Math.max(k + 2, j - 1)))}) `;
+        k = j;
+        continue;
+      }
+      if (text[k] === '`') {
+        let j = k + 1;
+        while (j < text.length && text[j] !== '`') {
+          if (text[j] === '\\' && j + 1 < text.length) { j += 2; continue; }
+          j++;
+        }
+        extracted += ` \`${stripShellQuotedAndHeredocs(text.slice(k + 1, j))}\` `;
+        k = j < text.length ? j + 1 : text.length;
+        continue;
+      }
+      k++;
+    }
+    return extracted;
+  };
+
+  const consumePendingHeredocs = () => {
+    while (pendingHeredocs.length > 0 && i < n) {
+      const { delim, stripTabs, quoted } = pendingHeredocs.shift();
+      let body = '';
+      while (i < n) {
+        const lineEnd = command.indexOf('\n', i);
+        const line = lineEnd === -1 ? command.slice(i) : command.slice(i, lineEnd);
+        i = lineEnd === -1 ? n : lineEnd + 1;
+        const candidate = stripTabs ? line.replace(/^\t+/, '') : line;
+        if (candidate === delim) break;
+        if (!quoted) body += `${line}\n`;
+      }
+      out += quoted ? '\n' : `${extractSubstitutions(body)}\n`;
+    }
+  };
+
+  while (i < n) {
+    const ch = command[i];
+    if (ch === '\n') {
+      out += '\n';
+      i++;
+      if (pendingHeredocs.length > 0) consumePendingHeredocs();
+      continue;
+    }
+    if (ch === '\\' && i + 1 < n) {
+      out += ' ';
+      i += 2;
+      continue;
+    }
+    if (ch === '<' && command[i + 1] === '<' && command[i + 2] !== '<') {
+      const rest = command.slice(i + 2);
+      const hm = rest.match(/^(-?)\s*(?:'([^'\n]+)'|"([^"\n]+)"|\\([^\s;&|()\n]+)|([A-Za-z_][A-Za-z0-9_-]*))/);
+      if (hm) {
+        const stripTabs = hm[1] === '-';
+        const quoted = Boolean(hm[2] || hm[3] || hm[4]);
+        const delim = hm[2] ?? hm[3] ?? hm[4] ?? hm[5];
+        pendingHeredocs.push({ delim, stripTabs, quoted });
+        out += ' ';
+        i += 2 + hm[0].length;
+        continue;
+      }
+    }
+    if (ch === '\'') {
+      const close = command.indexOf('\'', i + 1);
+      out += ' ';
+      i = close === -1 ? n : close + 1;
+      continue;
+    }
+    if (ch === '"') {
+      out += ' ';
+      i++;
+      while (i < n && command[i] !== '"') {
+        if (command[i] === '\\' && i + 1 < n) {
+          i += 2;
+          continue;
+        }
+        if (command[i] === '$' && command[i + 1] === '(') {
+          // Keep $(...) command substitution visible to command-word checks.
+          let depth = 1;
+          let j = i + 2;
+          while (j < n && depth > 0) {
+            if (command[j] === '\\' && j + 1 < n) { j += 2; continue; }
+            if (command[j] === '\'') {
+              const close = command.indexOf('\'', j + 1);
+              j = close === -1 ? n : close + 1;
+              continue;
+            }
+            if (command[j] === '"') {
+              j++;
+              while (j < n && command[j] !== '"') {
+                if (command[j] === '\\' && j + 1 < n) j += 2;
+                else j++;
+              }
+              if (j < n) j++;
+              continue;
+            }
+            if (command[j] === '(') depth++;
+            else if (command[j] === ')') depth--;
+            j++;
+          }
+          out += ` $(${stripShellQuotedAndHeredocs(command.slice(i + 2, Math.max(i + 2, j - 1)))}) `;
+          i = j;
+          continue;
+        }
+        if (command[i] === '`') {
+          let j = i + 1;
+          while (j < n && command[j] !== '`') {
+            if (command[j] === '\\' && j + 1 < n) { j += 2; continue; }
+            j++;
+          }
+          out += ` \`${stripShellQuotedAndHeredocs(command.slice(i + 1, j))}\` `;
+          i = j < n ? j + 1 : n;
+          continue;
+        }
+        i++;
+      }
+      if (i < n && command[i] === '"') i++;
+      out += ' ';
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+const PROCESS_CMD_RE = /(?:(?:^|[\n;&`]|&&|\|\||\$\(|\(\s*|\|\s+)\s*(?:(?:env|command|exec|nice)\s+)?(?:\/(?:usr\/)?s?bin\/)?(?:ps|lsof|pgrep|pkill|pstree|htop)(?=\s|$|[;&|)])|\|(?:\/(?:usr\/)?s?bin\/)?(?:ps|lsof|pgrep|pkill|pstree|htop)(?=\s|$)|(?:^|[\s"'`=:(])\/proc(?:\/|$|[\s"'`;|&)]))/;
 const HARNESS_FILE_RE = /(?:^|[\s"'`=:/])(?:tests\/(?:skill-behavior|skill-workflow|live-e2e|new-work-e2e)|scripts\/lib\/|[^\s"'`/]+\.(?:eval|test)\.m?js)(?:[\s"'`;|&)]|$)/;
 const ROOT_CRAWL_RE = /(?:^|[;&|(\n`]\s*|\$\(\s*)find\s+(?:\/(?:\s|$|Users\b|home\b|etc\b|var\b|private\b)|~(?:\/|\s|$))/;
 
 export function detectBashConfinementViolation(workspace, command) {
   if (typeof command !== 'string') return null;
-  if (PROCESS_INSPECTION_RE.test(command)) {
+  const unquoted = stripShellQuotedAndHeredocs(command);
+  if (PROCESS_CMD_RE.test(unquoted)) {
     return 'process inspection is not allowed in the skill-behavior harness';
   }
   for (const root of HOST_DENIED_ROOTS) {
@@ -391,6 +555,8 @@ export function detectBashConfinementViolation(workspace, command) {
       || normalized.startsWith('/Users/')
       || normalized.startsWith('/etc/')
       || normalized === '/etc'
+      || normalized.startsWith('/proc/')
+      || normalized === '/proc'
       || normalized.startsWith('/var/folders/')
       || normalized.startsWith('/private/var/folders/')
       || normalized.includes('impeccable-skill-test-')
