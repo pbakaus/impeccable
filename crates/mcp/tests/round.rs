@@ -98,12 +98,12 @@ fn one_post_sends_three_looks_and_their_pictures() {
     let listed = replies[0]["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "loop.post").unwrap().clone();
     assert!(listed["inputSchema"]["properties"]["round"]["description"].as_str().unwrap().contains("payload"));
 
-    // One post, as a pick of the three looks in the order drawn, under the agent's own fields; then the wait.
+    // One post, as a looks card of the three looks in the order drawn, under the agent's own fields; then the wait.
     let calls = service.calls.lock().unwrap().clone();
     assert_eq!(calls.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["loop.post", "loop.answer"]);
     let sent = &calls[0]["arguments"];
     assert_eq!((sent["title"].as_str(), sent["from"].as_str(), sent["question_key"].as_str(), sent.get("round")), (Some("Pick a look for Cutting Board"), Some("my-session"), Some("look"), None));
-    assert_eq!(sent["interaction"]["kind"], "pick");
+    assert_eq!(sent["interaction"]["kind"], "looks");
     let variants: Vec<(&str, &str)> = sent["interaction"]["variants"].as_array().unwrap().iter().map(|v| (v["id"].as_str().unwrap(), v["name"].as_str().unwrap())).collect();
     assert_eq!(variants, [("A", "Tin label"), ("B", "Photocopied zine"), ("C", "The usual")]);
     assert_eq!(sent["interaction"]["variants"][1]["note"], "Photocopied zine in one sentence.");

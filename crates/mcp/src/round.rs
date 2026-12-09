@@ -2,8 +2,8 @@
 //! payload file (the one `serve-question` takes). This process reads the looks from it, posts them as one card and
 //! uploads each look's picture itself, so no picture bytes or upload addresses pass through the model.
 //!
-//! [`interaction`] is the one place that knows the card's shape. Until the service has a kind for looks it is today's
-//! pick: one variant per look, lettered in the order drawn. Only that function changes when the kind lands.
+//! [`interaction`] is the one place that knows the card's shape: the service's `looks` kind, which carries what a pick
+//! carries, one variant per look, lettered in the order drawn.
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
@@ -13,7 +13,7 @@ pub const FIELD: &str = "round";
 pub const MAX_PICTURE: u64 = 1_500_000;
 /// A payload is a few cards of text: one far past that is not a payload.
 const MAX_PAYLOAD: u64 = 512 * 1024;
-/// What a pick's variants are lettered with, and so the most looks one card holds.
+/// What the card's variants are lettered with, and so the most looks one card holds.
 const LETTERS: [&str; 4] = ["A", "B", "C", "D"];
 
 /// One look as the card shows it.
@@ -204,8 +204,8 @@ fn attachment(at: usize) -> String {
     format!("look-{}", LETTERS[at].to_ascii_lowercase())
 }
 
-/// The card's shape for these looks, as `loop.post` arguments: `interaction` and `attachments`. Today's pick, one
-/// variant per look; the one function to change when the service takes looks as their own kind.
+/// The card's shape for these looks, as `loop.post` arguments: `interaction` and `attachments`. The service's
+/// `looks` kind, one variant per look: Impeccable's own card, answered as a pick is.
 pub fn interaction(round: &Round) -> Map<String, Value> {
     let variants: Vec<Value> = round.looks.iter().enumerate()
         .map(|(at, l)| json!({ "id": LETTERS[at], "name": l.name, "note": l.sentence, "image": { "id": attachment(at) } }))
@@ -214,7 +214,7 @@ pub fn interaction(round: &Round) -> Map<String, Value> {
         .map(|(at, l)| json!({ "id": attachment(at), "format": l.picture.format, "bytes": l.picture.bytes.len() }))
         .collect();
     let mut args = Map::new();
-    args.insert("interaction".into(), json!({ "kind": "pick", "variants": variants }));
+    args.insert("interaction".into(), json!({ "kind": "looks", "variants": variants }));
     args.insert("attachments".into(), json!(attachments));
     args
 }
