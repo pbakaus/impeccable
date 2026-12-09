@@ -1,7 +1,11 @@
-//! What a signed-in CLI sends to the account service, one switch per kind (REN-2530). Every switch is off until the
-//! person turns it on in their own terminal, after reading what that kind sends. Nothing uploads before that: each
-//! upload checks its switch where it builds its request, detached jobs included. A telemetry opt-out (`DO_NOT_TRACK`,
-//! `IMPECCABLE_NO_TELEMETRY`, `telemetry: false`) beats an on switch.
+//! What a signed-in CLI sends to the account service, one switch per kind (REN-2530). Every switch starts off until
+//! the person turns it on in their own terminal, after reading what that kind sends. For signed-in accounts, turning
+//! `critiques` on discloses and enables `screenshots` alongside it (and one pre-launch migration on load enables
+//! `screenshots` once for pre-existing signed-in accounts that already had `critiques` on and no `screenshotsMigrated`
+//! or explicit `"off"` entry). `impeccable uploads off <kind>` records the kind in `"off"` so explicit opt-outs stay
+//! off until turned back on. Nothing uploads before a switch is on: each upload checks its switch where it builds its
+//! request, detached jobs included. A telemetry opt-out (`DO_NOT_TRACK`, `IMPECCABLE_NO_TELEMETRY`, `telemetry: false`)
+//! beats an on switch.
 //!
 //! The switches live per account service (`<account dir>/uploads.json`, 0600), so a yes on staging is no yes on
 //! production. Signing out clears them: the next sign-in, perhaps someone else's, chooses again. `--quiet`, `--json`
@@ -57,6 +61,7 @@ fn path(account: &Account) -> PathBuf {
 
 struct Stored {
     on: Vec<Kind>,
+    off: Vec<Kind>,
     health_migrated: bool,
     screenshots_migrated: bool,
 }
@@ -64,15 +69,19 @@ struct Stored {
 fn read_raw(account: &Account) -> Option<Stored> {
     let bytes = crate::store::read_private(&path(account)).ok()??;
     let v = serde_json::from_slice::<Value>(&bytes).ok()?;
-    let on = v["on"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|x| x.as_str().and_then(Kind::from_id))
-        .collect();
+    let read_kinds = |key: &str| {
+        v[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str().and_then(Kind::from_id))
+            .collect()
+    };
+    let on = read_kinds("on");
+    let off = read_kinds("off");
     let health_migrated = v.get("healthMigrated").and_then(Value::as_bool) == Some(true);
     let screenshots_migrated = v.get("screenshotsMigrated").and_then(Value::as_bool) == Some(true);
-    Some(Stored { on, health_migrated, screenshots_migrated })
+    Some(Stored { on, off, health_migrated, screenshots_migrated })
 }
 
 fn is_signed_in(account: &Account) -> bool {
@@ -107,9 +116,10 @@ fn legacy_health_design_off(home: &Path) -> bool {
 /// Runs two once-only migrations on pre-upgrade `uploads.json` files:
 /// - If a legacy `health.json` recorded `sync: false` or `design: false` (or is unreadable)
 ///   and `healthMigrated` is not yet set, `design` is switched off once so the prior opt-out holds.
-/// - For signed-in accounts only: if `critiques` is on and `screenshotsMigrated` is not yet set,
-///   `screenshots` is switched on once so saved critiques carry their frames; an explicit
-///   `impeccable uploads off screenshots` records `screenshotsMigrated: true` and stays off.
+/// - For signed-in accounts only: if `critiques` is on and neither `screenshotsMigrated` nor an
+///   explicit `"off"` entry for `screenshots` is present, `screenshots` is switched on once so
+///   saved critiques carry their frames; an explicit `impeccable uploads off screenshots` records
+///   both `"off": ["screenshots"]` and `screenshotsMigrated: true` and stays off.
 pub fn on(account: &Account) -> Vec<Kind> {
     let Some(mut stored) = read_raw(account) else {
         return Vec::new();
@@ -119,6 +129,7 @@ pub fn on(account: &Account) -> Vec<Kind> {
         && stored.on.contains(&Kind::Design)
         && legacy_health_design_off(&account.home);
     let need_screenshots_on = !stored.screenshots_migrated
+        && !stored.off.contains(&Kind::Screenshots)
         && signed_in
         && stored.on.contains(&Kind::Critiques)
         && !stored.on.contains(&Kind::Screenshots);
@@ -143,6 +154,7 @@ pub fn on(account: &Account) -> Vec<Kind> {
             && current.on.contains(&Kind::Design)
             && legacy_health_design_off(&account.home);
         let cur_screenshots_on = !current.screenshots_migrated
+            && !current.off.contains(&Kind::Screenshots)
             && cur_signed_in
             && current.on.contains(&Kind::Critiques)
             && !current.on.contains(&Kind::Screenshots);
@@ -155,7 +167,7 @@ pub fn on(account: &Account) -> Vec<Kind> {
             }
             let next = canonical(&current.on);
             let mark_screenshots = current.screenshots_migrated || cur_screenshots_on;
-            let _ = save_with(account, &next, mark_screenshots);
+            let _ = save_with(account, &next, &current.off, mark_screenshots);
             return next;
         }
         return current.on;
@@ -163,10 +175,18 @@ pub fn on(account: &Account) -> Vec<Kind> {
     migrated_kinds
 }
 
-fn save_with(account: &Account, kinds: &[Kind], screenshots_migrated: bool) -> Result<(), String> {
+fn save_with(account: &Account, kinds: &[Kind], off: &[Kind], screenshots_migrated: bool) -> Result<(), String> {
     crate::store::private_dir(&account.dir())?;
     let ids: Vec<&str> = Kind::ALL.into_iter().filter(|k| kinds.contains(k)).map(Kind::id).collect();
+    let off_ids: Vec<&str> = Kind::ALL
+        .into_iter()
+        .filter(|k| off.contains(k) && !kinds.contains(k))
+        .map(Kind::id)
+        .collect();
     let mut doc = json!({ "on": ids, "healthMigrated": true });
+    if !off_ids.is_empty() {
+        doc["off"] = json!(off_ids);
+    }
     if screenshots_migrated {
         doc["screenshotsMigrated"] = json!(true);
     }
@@ -174,7 +194,7 @@ fn save_with(account: &Account, kinds: &[Kind], screenshots_migrated: bool) -> R
 }
 
 fn save(account: &Account, kinds: &[Kind]) -> Result<(), String> {
-    save_with(account, kinds, true)
+    save_with(account, kinds, &[], true)
 }
 
 /// What an older per-feature `on` or `status` adds while `kind`'s own switch is still off: nothing goes until then.
@@ -234,13 +254,15 @@ fn change(account: &Account, edit: impl FnOnce(Vec<Kind>) -> Vec<Kind>, turning_
     };
     let _lock = crate::store::Store::uploads_lock_for(&account.home, wait)?;
     let signed_in = is_signed_in(account);
-    let (now, prev_screenshots_migrated) = match read_raw(account) {
+    let (now, mut off, prev_screenshots_migrated) = match read_raw(account) {
         Some(mut stored) => {
             if !stored.health_migrated && stored.on.contains(&Kind::Design) && legacy_health_design_off(&account.home) {
                 stored.on.retain(|k| *k != Kind::Design);
             }
-            // Apply the once-only screenshots migration unless this change is turning critiques or screenshots off.
+            // Apply the once-only screenshots migration unless this change is turning critiques or screenshots off
+            // or screenshots was already explicitly recorded in `off`.
             if !stored.screenshots_migrated
+                && !stored.off.contains(&Kind::Screenshots)
                 && signed_in
                 && stored.on.contains(&Kind::Critiques)
                 && !stored.on.contains(&Kind::Screenshots)
@@ -249,16 +271,18 @@ fn change(account: &Account, edit: impl FnOnce(Vec<Kind>) -> Vec<Kind>, turning_
             {
                 stored.on.push(Kind::Screenshots);
             }
-            (stored.on, stored.screenshots_migrated)
+            (stored.on, stored.off, stored.screenshots_migrated)
         }
-        None => (Vec::new(), false),
+        None => (Vec::new(), Vec::new(), false),
     };
     let next = edit(now);
+    off.extend(turning_off.iter().copied());
+    off.retain(|k| !next.contains(k));
     let mark_screenshots = prev_screenshots_migrated
         || signed_in
         || turning_off.contains(&Kind::Screenshots)
         || next.contains(&Kind::Screenshots);
-    save_with(account, &next, mark_screenshots)
+    save_with(account, &next, &off, mark_screenshots)
 }
 
 /// The line a signed-in person reads, at most once a day per kind, when `kind` didn't go because its switch is off.
@@ -616,13 +640,26 @@ mod tests {
         let stored: Value = serde_json::from_slice(&std::fs::read(path(&account)).unwrap()).unwrap();
         assert_eq!(stored["screenshotsMigrated"], json!(true));
 
-        // (2) Turning screenshots off on its own leaves critiques on and stays off across reloads and other changes.
+        // (2) Turning screenshots off on its own leaves critiques on, records explicit `"off"`,
+        //     and stays off across reloads and other changes.
         assert_eq!(run_with(&args(&["off", "screenshots"]), &mut io, false, &mut |_, _| unreachable!()), 0);
         assert_eq!(on(&account), vec![Kind::Critiques]);
         assert!(allowed(&io, Kind::Critiques, None) && !allowed(&io, Kind::Screenshots, None));
+        let stored_off: Value = serde_json::from_slice(&std::fs::read(path(&account)).unwrap()).unwrap();
+        assert_eq!(stored_off["off"], json!(["screenshots"]));
+        assert_eq!(stored_off["screenshotsMigrated"], json!(true));
+
         assert_eq!(run_with(&args(&["on", "design"]), &mut io, true, &mut |_, _| true), 0);
         assert_eq!(on(&account), vec![Kind::Design, Kind::Critiques]);
         assert!(!allowed(&io, Kind::Screenshots, None));
+        let stored_after_design: Value = serde_json::from_slice(&std::fs::read(path(&account)).unwrap()).unwrap();
+        assert_eq!(stored_after_design["off"], json!(["screenshots"]));
+
+        // Explicitly turning screenshots back on removes it from `"off"`.
+        assert_eq!(run_with(&args(&["on", "screenshots"]), &mut io, true, &mut |_, _| true), 0);
+        assert_eq!(on(&account), vec![Kind::Design, Kind::Critiques, Kind::Screenshots]);
+        let stored_back_on: Value = serde_json::from_slice(&std::fs::read(path(&account)).unwrap()).unwrap();
+        assert!(stored_back_on.get("off").is_none(), "turning back on must clear explicit off: {stored_back_on}");
     }
 
     #[test]
@@ -638,12 +675,14 @@ mod tests {
         assert_eq!(stored1["on"], json!(["critiques", "screenshots"]));
         assert_eq!(stored1["screenshotsMigrated"], json!(true));
 
-        // (3b) Account that already explicitly turned screenshots off keeps them off.
+        // (3b) Account that already explicitly turned screenshots off keeps them off (via screenshotsMigrated or off).
         let (_dir2, env2) = home();
         let account2 = Account::from_env(&env2).unwrap();
         sign_in(&account2);
         crate::store::private_dir(&account2.dir()).unwrap();
         crate::store::write_private(&path(&account2), br#"{"on":["critiques"],"healthMigrated":true,"screenshotsMigrated":true}"#).unwrap();
+        assert_eq!(on(&account2), vec![Kind::Critiques]);
+        crate::store::write_private(&path(&account2), br#"{"on":["critiques"],"off":["screenshots"],"healthMigrated":true}"#).unwrap();
         assert_eq!(on(&account2), vec![Kind::Critiques]);
 
         // (3c) Pre-upgrade critiques on + legacy health.json design off: both migrations apply together.

@@ -164,8 +164,11 @@ fn screenshots_migrate_with_critiques_for_signed_in_accounts_and_respect_explici
         serde_json::from_slice(&std::fs::read(account.dir().join("uploads.json")).unwrap()).unwrap();
     assert_eq!(stored["screenshotsMigrated"], serde_json::json!(true), "{stored}");
 
-    // Turning screenshots off on its own sticks across reloads and subsequent `critiques off` / `critiques on`.
+    // Turning screenshots off on its own records explicit `"off"` and sticks across reloads and `critiques off` / `on`.
     assert!(run(&env, &root, &["uploads", "off", "screenshots"]).status.success());
+    let stored_off: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(account.dir().join("uploads.json")).unwrap()).unwrap();
+    assert_eq!(stored_off["off"], serde_json::json!(["screenshots"]), "{stored_off}");
     assert!(run(&env, &root, &["critiques", "off"]).status.success());
     assert!(run(&env, &root, &["critiques", "on"]).status.success());
     let after_off = run(&env, &root, &["uploads", "--json"]);
