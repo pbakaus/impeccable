@@ -87,7 +87,7 @@ project's DESIGN.md.
 ### What's new (version notes for 1.5.0)
 
 ```text
-Impeccable moves to Chrome's side panel (the old DevTools panel is retired) with a unified Check list for Slop, Focus, Align, and Heat map checks. Copy all findings in one click for your coding agent. Expanded local detection with open shadow-root support, straggler, unbalanced-heading, and hard-offset-shadow checks, grouped duplicate counts, and more reliable checks across client-side routes and extension reloads.
+Impeccable moves to Chrome's side panel (the old DevTools panel is retired) with Slop, Focus, Align, and Heat map checks. Copy all findings in one click for your coding agent. Expanded local detection with open shadow-root support, straggler, unbalanced-heading, and hard-offset-shadow checks, grouped duplicate counts, and more reliable checks across client-side routes and extension reloads.
 ```
 
 ### Category
