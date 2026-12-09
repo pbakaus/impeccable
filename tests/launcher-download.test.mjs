@@ -886,3 +886,42 @@ for (const form of WINDOWS ? ['absolute'] : ['absolute', 'relative']) {
     assert.equal(result.stdout.trim(), 'impeccable-engine 0.0.0-test');
   });
 }
+
+test('sh launcher fails closed when IMPECCABLE_BIN is set but not runnable (never falls back to sibling or home)', { skip: WINDOWS ? 'POSIX launcher check' : false }, t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-envbin-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const scripts = path.join(root, 'scripts');
+  const home = path.join(root, 'home');
+  const platDir = path.join(scripts, 'bin', `${process.platform === 'darwin' ? 'darwin' : 'linux'}-${process.arch === 'arm64' ? 'arm64' : 'x64'}`);
+  const homeBinDir = path.join(home, '.impeccable', 'bin');
+  fs.mkdirSync(platDir, { recursive: true });
+  fs.mkdirSync(homeBinDir, { recursive: true });
+  fs.writeFileSync(path.join(scripts, 'VERSION'), '0.0.0-test\n');
+  fs.writeFileSync(path.join(platDir, 'impeccable'), '#!/bin/sh\necho fallback-sibling-ran\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(homeBinDir, 'impeccable'), '#!/bin/sh\necho fallback-home-ran\n', { mode: 0o755 });
+  const launcher = path.join(scripts, 'impeccable');
+  fs.copyFileSync(path.join(ROOT, 'skill/scripts/impeccable'), launcher);
+  fs.chmodSync(launcher, 0o755);
+
+  const nonExec = path.join(root, 'not-executable');
+  fs.writeFileSync(nonExec, '#!/bin/sh\necho should-not-run\n', { mode: 0o644 });
+  const missing = path.join(root, 'missing-bin');
+  const dirPath = path.join(root, 'a-dir');
+  fs.mkdirSync(dirPath);
+
+  for (const bad of [missing, nonExec, dirPath]) {
+    const result = spawnSync('/bin/sh', [launcher, 'version'], {
+      encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin', HOME: home, IMPECCABLE_BIN: bad },
+    });
+    assert.equal(result.status, 127, `${bad}: ${JSON.stringify(result)}`);
+    assert.equal(result.stdout, '', `${bad}: fallback must not run`);
+    assert.match(result.stderr, /IMPECCABLE_BIN.*refusing to fall back/, `${bad}: ${result.stderr}`);
+  }
+});
+
+test('cmd launcher fails closed when IMPECCABLE_BIN is set but not runnable', () => {
+  const cmd = fs.readFileSync(path.join(ROOT, 'skill/scripts/impeccable.cmd'), 'utf8');
+  assert.match(cmd, /if not exist "%IMPECCABLE_BIN%" goto bad_env_bin/);
+  assert.match(cmd, /:bad_env_bin[\s\S]*refusing to fall back[\s\S]*exit \/b 127/);
+});
