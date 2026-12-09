@@ -911,19 +911,28 @@ for (const [label, status, offers] of [
   ['signed out', { ok: true, available: true, signedIn: false }, ['sign-in']],
   // Before launch (the server's impeccable_sign_in_open off, missing or unread): no sign-in prompt and no Pro line.
   ['a server not offering sign-in', { ok: true, available: false }, []],
-  // The server says who has Impeccable Pro: without it, Get Pro or another account, and no personas asked for.
-  ['signed in to an account the server says has no Pro', { ok: true, available: true, signedIn: true, pro: false }, ['get-pro', 'another-account']],
+  // The server says who has Impeccable Pro: without it, the same home of tools, its Journeys tile Get Pro, then Get Pro or
+  // another account, and no personas asked for.
+  ['signed in to an account the server says has no Pro', { ok: true, available: true, signedIn: true, pro: false }, ['out-get-pro', 'another-account']],
 ]) {
   test(`with no walk running, the side panel offers ${offers.join(' and ') || 'only Scan'}: ${label}`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     const h = await sidePanel({ view: STUBS['signed-out'], status, signIn: { ...signedIn, ok: true }, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
     // Signed out, the home of tools (locked 4 December 2026): its four tools, Journeys' Sign in with Pro, and no Scan
     // until Slop check is opened.
-    const tools = h.body.dataset.screen === 'signed-out' ? ['out-slop', 'out-focus', 'out-align', 'out-heat'] : [];
+    const tools = ['signed-out', 'not-pro'].includes(h.body.dataset.screen) ? ['out-slop', 'out-focus', 'out-align', 'out-heat'] : [];
     assert.deepEqual(h.acts(), ['settings', ...tools, ...offers]);
     if (!tools.length) assert.equal(h.app.querySelector('section[id="panel-scan"]')?.hidden, false, 'Scan is on the screen');
-    if (offers[0] === 'get-pro') {
+    if (offers[0] === 'out-get-pro') {
       assert.deepEqual([h.body.dataset.screen, h.sent.some((m) => m.account === 'personas')], ['not-pro', false]);
+      // The Journeys tile opens the checkout as Get Pro does, and the home stays.
+      await h.press('out-get-pro');
+      assert.deepEqual([h.sent.filter((m) => m.account === 'get-pro').length, h.body.dataset.screen], [1, 'not-pro']);
+      // Its tools open as signed out: Focus check, then Back to the home.
+      await h.press('out-focus');
+      assert.equal(h.app.querySelector('.out-hd')?.textContent, 'Focus check');
+      await h.press('out-back');
+      assert.ok(h.acts().includes('out-get-pro'), 'back on the home of tools');
       const asked = (panel) => panel.sent.filter((m) => m.account === 'status').length;
       const wait = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
       const shown = asked(h);
@@ -933,7 +942,6 @@ for (const [label, status, offers] of [
       await wait(2000);
       await h.change({ status: 'loading', url: 'https://impeccable.reviews/app/-/account' }, 0);
       assert.equal(asked(h), shown + 2);
-      await h.press('get-pro');
       await h.press('another-account');
       assert.deepEqual([h.sent.filter((m) => m.account === 'get-pro' || m.account === 'sign-out').map((m) => m.account), h.body.dataset.screen], [['get-pro', 'sign-out'], 'signed-out']);
       const out = asked(h);
@@ -942,8 +950,8 @@ for (const [label, status, offers] of [
       // Paid in the checkout's tab, the panel left open: within a moment it has Pro, with no reopening.
       const paying = { ...status };
       const p = await sidePanel({ view: STUBS['signed-out'], status: paying, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
-      await p.press('get-pro');
-      await p.press('get-pro');
+      await p.press('out-get-pro');
+      await p.press('out-get-pro');
       const first = asked(p);
       await wait(5000);
       assert.deepEqual([asked(p) - first, p.body.dataset.screen], [1, 'not-pro'], 'asked again once, however often pressed');
