@@ -412,6 +412,29 @@ describe('account session', () => {
   });
 });
 
+// A copy loaded from the app's download, which Chrome doesn't update: told when a newer one is out, and sent only to a
+// page of our own.
+describe('a newer version for a copy Chrome won’t update', async () => {
+  const { newerFrom } = await import('../extension/account/update.js');
+  const SITE = 'https://impeccable.reviews';
+  const API = 'https://api.impeccable.style';
+  // As the server sends it: both links on the account's app host, the issuer's pair.
+  const APP = 'https://app.impeccable.style';
+  it('says a later version, linking the steps on our own app, else the download, and nowhere else', () => {
+    const latest = { version: '1.5.0.2', url: `${APP}/app/-/extension/download`, page: `${APP}/app/-/account?tab=plan#extension` };
+    assert.deepEqual(newerFrom(latest, '1.5.0.1', SITE, API), { version: '1.5.0.2', link: `${APP}/app/-/account?tab=plan#extension` });
+    assert.deepEqual(newerFrom({ ...latest, page: undefined }, '1.5.0', SITE, API), { version: '1.5.0.2', link: `${APP}/app/-/extension/download` });
+    assert.deepEqual(newerFrom({ ...latest, page: 'https://app.impeccable-staging.style/app/-/account' }, '1.5.0', 'https://impeccable-staging.style', 'https://api.impeccable-staging.style'), { version: '1.5.0.2', link: 'https://app.impeccable-staging.style/app/-/account' }, 'staging’s pair');
+    assert.deepEqual(newerFrom({ ...latest, page: 'http://app.localhost:8794/app/-/account' }, '1.5.0', 'http://localhost:8794', 'http://api.localhost:8794'), { version: '1.5.0.2', link: 'http://app.localhost:8794/app/-/account' }, 'this machine’s pair');
+    assert.equal(newerFrom({ ...latest, page: 'https://app.impeccable-staging.style/x', url: undefined }, '1.0', SITE, API), null, 'never another server’s app');
+    assert.equal(newerFrom(latest, '1.5.0.2', SITE, API), null, 'the same version');
+    assert.equal(newerFrom(latest, '1.10.0', SITE, API), null, 'an older one, by number not text');
+    assert.equal(newerFrom({ ...latest, page: 'https://evil.example/steps', url: 'https://evil.example/x.zip' }, '1.0', SITE, API), null, 'never off our own hosts');
+    assert.equal(newerFrom({ ...latest, version: '2.0 beta' }, '1.0', SITE, API), null, 'a version that isn’t one');
+    assert.equal(newerFrom(null, '1.0', SITE, API), null);
+  });
+});
+
 // The account worker on a stubbed Chrome: who it answers.
 describe('account worker', () => {
   const listeners = [];
