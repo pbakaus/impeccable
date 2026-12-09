@@ -21,7 +21,7 @@ const HANDSHAKE_MS = 10_000;
 const NONCE = /^[A-Za-z0-9_-]{22,64}$/;
 const HASH = /^[0-9a-f]{64}$/;
 const KINDS = new Set(['version', 'steer', 'keep', 'letGo', 'mode', 'engine', 'place', 'remove', 'noteRead', 'transferred']);
-const MODES = ['pick', 'insert', 'remove', 'note'];
+const MODES = ['browse', 'pick', 'insert', 'remove', 'note'];
 const ENGINES = ['designer', 'instant'];
 const PLACES = ['before', 'after', 'inside'];
 /** A note's picture: at most this many bytes, read by Loop in chunks of at most NOTE_CHUNK. */
@@ -104,8 +104,12 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
   let snap = null;
   /** Ownership: { ownerGen, tabId, docId, rev, until }, or null. */
   let owner = null;
-  /** The draw in flight: { drawId, docId, selGen, tabId }. */
+  /** The draw in flight: { drawId, docId, selGen, tabId, done? }. */
   let drawing = null;
+  /** Completed designer draws kept by docId across blur/refocus so Keep still works until superseded or closed. */
+  const completedDraws = new Map();
+  /** Tabs whose ownership paused on blur/lease so a later disconnect or account change still tears them down. */
+  const paused = new Map();
   /** The engine Loop's line chose for the next draw, and the note being taken or held for Loop (its picture's bytes in `data`). */
   let engine = 'designer';
   let note = null;
@@ -137,24 +141,36 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
   /** A message to the pill in exactly one document, under one ownership (its `ownerGen` always at the top). */
   const toPill = (tabId, docId, ownerGen, body) => chrome.tabs.sendMessage(tabId, { liveLoop: { ownerGen, ...body } }, { documentId: docId }).catch(() => undefined);
 
-  function release() {
+  function release(reason = 'close') {
+    const soft = reason === 'blur' || reason === 'lease';
     holding = null;
     keeps.clear();
     note = null;
-    engine = 'designer';
+    if (!soft) engine = 'designer';
     if (!owner) return;
     const { tabId, docId, ownerGen } = owner;
     owner = null;
-    if (drawing && conn) post({ type: 'cancel', drawId: drawing.drawId });
-    drawing = null;
-    void toPill(tabId, docId, ownerGen, { own: false });
+    if (drawing && (!soft || !drawing.done)) {
+      if (conn && !drawing.done) post({ type: 'cancel', drawId: drawing.drawId });
+      drawing = null;
+    }
+    if (soft) paused.set(docId, { tabId, docId, ownerGen });
+    else {
+      paused.delete(docId);
+      completedDraws.delete(docId);
+    }
+    void toPill(tabId, docId, ownerGen, { own: false, reason });
   }
 
   function close(quiet = 0) {
     const was = conn;
-    release();
+    release('close');
+    for (const { tabId, docId, ownerGen } of paused.values()) void toPill(tabId, docId, ownerGen, { own: false, reason: 'close' });
+    paused.clear();
+    completedDraws.clear();
     conn = null;
     drawing = null;
+    engine = 'designer';
     keeps.clear();
     // Loop's word on the designer holds only while its channel does.
     if (why?.designer) say(null);
@@ -232,7 +248,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       // Drawing only while the designer works: once its versions are in, the line shows them, not a draw.
       ...(drawing && drawing.docId === docId && !drawing.done ? { drawing: { drawId: drawing.drawId, engine: 'designer' } } : snap.working ? { drawing: { drawId: snap.working, engine: 'instant' } } : {}),
       // No note is `false`, never null: every Loop to date reads noteOn as a plain Bool, and a null fails its whole state.
-      versions, ...(shownVariantId ? { shownVariantId } : {}), noteOn: note && note.docId === docId ? noteOf(note) : false, engine, designerConnected: true,
+      versions, ...(shownVariantId ? { shownVariantId } : {}), noteOn: note && note.docId === docId ? noteOf(note) : false, engine: snap.engine ?? engine, designerConnected: true,
       capabilities: { instant: true, voice: true, designer: true, notes: true },
     });
   }
@@ -277,21 +293,25 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       // Only for a snapshot this channel sent, of the tab that's focused now.
       if (!Number.isInteger(m.ownerGen) || !focus || !snap || snap.tabId !== focus.tabId || m.rev !== snap.rev) return;
       if (suspended || !chromeFocused) return;
-      // The same ownership again changes nothing; a new one replaces the last, whose draw is cancelled.
+      // The same ownership again changes nothing; a new one replaces the last, whose in-flight draw is cancelled.
       if (owner?.ownerGen === m.ownerGen && owner.docId === snap.docId) return;
-      if (drawing) { post({ type: 'cancel', drawId: drawing.drawId }); drawing = null; }
+      if (drawing && (!drawing.done || drawing.docId !== snap.docId || drawing.selGen !== snap.selGen)) {
+        if (!drawing.done) post({ type: 'cancel', drawId: drawing.drawId });
+        drawing = null;
+      }
       const { tabId, docId } = snap;
       const ownerGen = m.ownerGen;
       const mineOwner = { ownerGen, tabId, docId, until: now() + LEASE_MS };
       owner = mineOwner;
+      paused.delete(docId);
       // The pill counts its reports afresh under each ownership.
       snap.pillRev = 0;
       // Live goes into the tab now, and only into that document.
       const into = await start(tabId, docId).catch(() => null);
       if (conn !== mine || owner !== mineOwner) return;
-      if (into !== docId || !owns(tabId, docId)) { release(); return; }
+      if (into !== docId || !owns(tabId, docId)) { release('close'); return; }
       const took = await toPill(tabId, docId, ownerGen, { own: true, until: LEASE_MS });
-      if (conn === mine && owner === mineOwner && took?.ok !== true) release();
+      if (conn === mine && owner === mineOwner && took?.ok !== true) release('close');
       return;
     }
     if (m.type === 'holding') {
@@ -304,13 +324,13 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     }
     if (m.type === 'showing') {
       // An ownership past its deadline is over, heartbeat or not: never renewed back to life.
-      if (owner && owner.until <= now()) { release(); return; }
+      if (owner && owner.until <= now()) { release('lease'); return; }
       if (owner && m.ownerGen === owner.ownerGen && focus?.tabId === owner.tabId) {
         const mineOwner = owner;
         owner.until = now() + LEASE_MS;
         // A pill that has let go (its own clock ran out, it closed) refuses: then the worker lets go too.
         const renewed = await toPill(owner.tabId, owner.docId, owner.ownerGen, { renew: true, until: LEASE_MS });
-        if (owner === mineOwner && renewed?.ok !== true) release();
+        if (owner === mineOwner && renewed?.ok !== true) release('lease');
       }
       return;
     }
@@ -327,6 +347,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       if (!ok.length) return;
       // The draw is done: the next state says so (no drawing), with the versions the pill reports.
       at.done = true;
+      completedDraws.set(at.docId, at);
       await toPill(at.tabId, at.docId, owner.ownerGen, { versions: { drawId: at.drawId, variants: ok.map(({ id, n: vn, html, css }) => ({ id, n: vn, html, css: css ?? '' })) } });
       sendState();
       return;
@@ -364,8 +385,10 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       if (!owns(tabId, docId) || snap.docId !== docId || m.docId !== docId || m.selGen !== snap.selGen) return 'stale';
       if (m.kind === 'keep' && m.rev !== snap.rev) return 'stale';
       // Keep is for the draw on view now: the pill checks it is still that one.
-      const drawId = drawing?.docId === docId ? drawing.drawId : null;
-      if (m.kind === 'keep' && !drawId && engine !== 'instant') return 'stale';
+      const completed = completedDraws.get(docId);
+      const drawId = drawing?.docId === docId ? drawing.drawId : completed?.selGen === snap.selGen ? completed.drawId : null;
+      const activeEngine = snap.engine ?? engine;
+      if (m.kind === 'keep' && !drawId && activeEngine !== 'instant') return 'stale';
       // The note's picture is the worker's alone: read, or let go once Loop has sent it.
       if (m.kind === 'noteRead') return noteChunk(m);
       if (m.kind === 'transferred') {
@@ -379,14 +402,16 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
         ...(m.kind === 'mode' ? { mode: m.mode } : {}), ...(m.kind === 'engine' ? { engine: m.engine } : {}), ...(m.kind === 'place' ? { place: m.place } : {}) };
       if (m.kind === 'mode') {
         // A new mode drops the pick: the draw and the note go with it.
-        if (drawing) { post({ type: 'cancel', drawId: drawing.drawId }); drawing = null; }
+        if (drawing) { if (!drawing.done) post({ type: 'cancel', drawId: drawing.drawId }); drawing = null; }
+        completedDraws.delete(docId);
         note = null;
       }
+      if (m.kind === 'letGo') completedDraws.delete(docId);
       const answer = await toPill(tabId, docId, ownerGen, { cmd, selGen: m.selGen });
       // Still Loop's, on this channel, under this ownership, for the same document: else nothing it did is claimed.
       if (conn !== mine || owner !== mineOwner || !owns(tabId, docId)) return 'stale';
       const outcome = ['done', 'stale', 'refused'].includes(answer?.outcome) ? answer.outcome : 'refused';
-      if (outcome === 'done' && m.kind === 'engine') { engine = m.engine; sendState(); }
+      if (outcome === 'done' && m.kind === 'engine') { engine = m.engine; if (snap) snap.engine = m.engine; sendState(); }
       // A removal is a Keep transaction of its own (CHANNEL.md): the element as it leaves, and where it is in the source.
       if (outcome === 'done' && m.kind === 'remove') {
         const element = answer.element;
@@ -400,7 +425,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       // Keep goes to the designer once the person's Keep is acknowledged: one transaction, for the draw it was asked for.
       // Instant's version is the designer's to write (op apply): the version itself and the element it replaces, as it
       // was, both capped together as a draw is.
-      if (outcome === 'done' && m.kind === 'keep' && engine === 'instant') {
+      if (outcome === 'done' && m.kind === 'keep' && (snap.engine ?? engine) === 'instant') {
         const { element, original } = answer;
         const txId = uuid();
         const shape = (e) => e && { name: String(e.name ?? '').slice(0, 120), html: String(e.html ?? ''), css: String(e.css ?? '') };
@@ -411,7 +436,9 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
         return outcome;
       }
       if (outcome === 'done' && m.kind === 'keep') {
-        if (drawing?.drawId !== drawId || answer.drawId !== drawId) return 'stale';
+        const nowCompleted = completedDraws.get(docId);
+        const nowDrawId = drawing?.docId === docId ? drawing.drawId : nowCompleted?.selGen === snap.selGen ? nowCompleted.drawId : null;
+        if (nowDrawId !== drawId || answer.drawId !== drawId) return 'stale';
         const txId = uuid();
         keeps.set(txId, { tabId, docId, ownerGen, drawId });
         queueMicrotask(() => { if (conn === mine) post({ type: 'keep', txId, drawId, variantId: cmd.variantId }); });
@@ -434,6 +461,10 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       // A pill's reports only move forward.
       if (!Number.isInteger(s.rev) || (snap?.docId === docId && s.rev <= (snap.pillRev ?? 0))) { reply({ ok: false }); return false; }
       snap = { ...stateOf(s, tabId, docId, sender.tab.title, sender.url), pillRev: s.rev };
+      if (snap.engine) engine = snap.engine;
+      const prevDraw = completedDraws.get(docId);
+      if (prevDraw && prevDraw.selGen !== snap.selGen) completedDraws.delete(docId);
+      if (drawing && drawing.docId === docId && drawing.done && drawing.selGen !== snap.selGen) drawing = null;
       // In note mode, a new pick takes its picture; leaving note mode or the pick lets the note go.
       const forNote = snap.mode === 'note' && snap.pick?.rect;
       if (!forNote) note = null;
@@ -448,7 +479,8 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
         // In insert mode the designer draws a new element at the place, not a restyle of the pick.
         ...(snap.mode === 'insert' && snap.pick?.place ? { insert: { place: snap.pick.place } } : {}) };
       if (bytes(draw) > DRAW_MAX) { reply({ ok: false, why: 'too-big' }); return false; }
-      if (drawing) post({ type: 'cancel', drawId: drawing.drawId });
+      if (drawing && !drawing.done) post({ type: 'cancel', drawId: drawing.drawId });
+      completedDraws.delete(docId);
       drawing = { drawId: draw.drawId, docId, selGen: snap.selGen, tabId };
       post(draw);
       sendState();
@@ -456,12 +488,13 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       return false;
     }
     if (m.cancel) {
-      if (drawing && m.cancel === drawing.drawId) { post({ type: 'cancel', drawId: drawing.drawId }); drawing = null; sendState(); }
+      if (drawing && m.cancel === drawing.drawId) { if (!drawing.done) post({ type: 'cancel', drawId: drawing.drawId }); drawing = null; sendState(); }
+      if (completedDraws.get(docId)?.drawId === m.cancel) completedDraws.delete(docId);
       reply({ ok: true });
       return false;
     }
     // The pill closed (Esc to the end): Loop's ownership ends with it.
-    if (m.closed) { release(); sendState(); reply({ ok: true }); return false; }
+    if (m.closed) { release('close'); sendState(); reply({ ok: true }); return false; }
     reply({ ok: false });
     return false;
   });
@@ -528,7 +561,8 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     return {
       // scheme://host[:port], default port dropped, host lowercase, IPv6 in brackets: as designer.sock names it.
       origin: new URL(url).origin, tabId, docId, selGen: Number.isInteger(s.selGen) ? s.selGen : 0, tabLabel: String(title ?? '').slice(0, 200),
-      mode: MODES.includes(s.mode) ? s.mode : 'pick',
+      mode: MODES.includes(s.mode) ? s.mode : 'browse',
+      ...(ENGINES.includes(s.engine) ? { engine: s.engine } : {}),
       pick: s.pick ? { name: String(s.pick.name ?? '').slice(0, 120), ...(s.pick.source ? { source: String(s.pick.source).slice(0, 300) } : {}), ...(rectOf(s.pick.rect) ? { rect: rectOf(s.pick.rect) } : {}),
         // sha256 hex of the pick as it would leave, html + '\n' + css: Loop pins it at a press (see the keeps below).
         ...(HASH.test(s.pick.hash ?? '') ? { hash: s.pick.hash } : {}),
@@ -571,12 +605,14 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     const next = { windowId: win.id, tabId: tab.id, bounds: { left: win.left, top: win.top, width: win.width, height: win.height } };
     const was = focus;
     focus = next;
-    if (owner && (owner.tabId !== next.tabId || owner.docId !== frame.documentId)) release();
-    if (snap?.tabId !== next.tabId || snap.docId !== frame.documentId) {
+    if (owner && (owner.tabId !== next.tabId || owner.docId !== frame.documentId)) release('blur');
+    if (!was || snap?.tabId !== next.tabId || snap.docId !== frame.documentId) {
       // The page as it is: an open pill's own state (it answers without being owned), else nothing picked yet.
       const s = await toPill(next.tabId, frame.documentId, null, { report: true });
       if (stale() || suspended) return;
       snap = { ...stateOf(s?.state ?? {}, next.tabId, frame.documentId, tab.title, tab.url), pillRev: 0 };
+      if (snap.engine) engine = snap.engine;
+      else if (!s?.state) engine = 'designer';
     }
     connect();
     if (!was || was.tabId !== next.tabId || JSON.stringify(was.bounds) !== JSON.stringify(next.bounds)) sendFocus();
@@ -587,7 +623,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     const was = focus;
     focus = null;
     if (was && conn?.phase === 'welcomed') post({ type: 'blur' });
-    release();
+    release('blur');
   }
 
   // Coalesced: a burst of tab and window events is one check.
@@ -596,11 +632,23 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
   /** Loop's line holds this ownership now: said by Loop within the last lease, in the window it was in. */
   const heldNow = () => Boolean(holding && owner?.ownerGen === holding.ownerGen && holding.until > now() && focus?.windowId === holding.windowId);
   /** Focus moved: nothing is Loop's to command until a check says where it is now. */
-  function lose() {
+  function lose(reason = 'blur') {
     if (focus && conn?.phase === 'welcomed') post({ type: 'blur' });
-    release(); focus = null; snap = null;
+    release(reason); focus = null; snap = null;
     // Another Loop may be installed by the next look: probed again then, once.
     probed = null;
+  }
+  function forgetTab(tabId, { closePaused = false } = {}) {
+    if (drawing && drawing.tabId === tabId) {
+      if (!drawing.done && conn) post({ type: 'cancel', drawId: drawing.drawId });
+      drawing = null;
+    }
+    for (const [docId, entry] of completedDraws) if (entry.tabId === tabId) completedDraws.delete(docId);
+    for (const [docId, entry] of paused) {
+      if (entry.tabId !== tabId) continue;
+      if (closePaused) void toPill(entry.tabId, entry.docId, entry.ownerGen, { own: false, reason: 'close' });
+      paused.delete(docId);
+    }
   }
   chrome.windows.onFocusChanged.addListener((windowId) => {
     chromeFocused = windowId !== chrome.windows.WINDOW_ID_NONE;
@@ -609,22 +657,24 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       if (heldNow()) return;
       // Chrome lost focus otherwise: at once, before any check can run.
       blur();
-    } else if (windowId !== focus?.windowId) lose();
+    } else if (windowId !== focus?.windowId) lose('blur');
     recheck();
   });
   chrome.windows.onBoundsChanged?.addListener(recheck);
-  chrome.tabs.onActivated.addListener(() => { lose(); recheck(); });
+  chrome.tabs.onActivated.addListener(() => { lose('blur'); recheck(); });
+  chrome.tabs.onRemoved?.addListener((tabId) => { forgetTab(tabId); });
   chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+    if (change.url || change.status === 'loading') forgetTab(tabId, { closePaused: true });
     // Another tab: only an active one that moved or loaded can become the person's own app now.
     if (tabId !== focus?.tabId) { if (tab?.active && (change.url || change.status === 'complete')) recheck(); return; }
-    if (change.url || change.status === 'loading') lose();
+    if (change.url || change.status === 'loading') lose('close');
     recheck();
   });
-  // The lease: Loop renews it every second while it shows this snapshot; past 3 s the pill has its bar again. A hold
+  // The lease: Loop renews it every second while it shows this snapshot; past 3 s the pill pauses ownership. A hold
   // Loop stopped saying ends too: then Chrome not having focus is a blur.
   setInterval(() => {
     const held = heldNow();
-    if (owner && owner.until <= now()) release();
+    if (owner && owner.until <= now()) release('lease');
     // A hold that ended (lapsed, or with the ownership) while Chrome had no focus: that was a blur all along.
     if (!heldNow() && (held || holding) && !chromeFocused) { holding = null; blur(); }
     else if (holding && holding.until <= now()) { holding = null; recheck(); }

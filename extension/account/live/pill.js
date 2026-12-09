@@ -176,8 +176,9 @@
 
   let host = null, $ = null, port = null, loop = 0;
   /**
-   * mode: picking (hover outlines, a click picks), asking (the field and the actions), working (the light travels), ready
-   * (the versions), and kept (the line after Keep, while the next pick may start).
+   * mode: browsing (Loop owns the tab, site stays interactive), picking (hover outlines, a click picks), asking (the
+   * field and the actions), working (the light travels), ready (the versions), and kept (the line after Keep, while the
+   * next pick may start).
    */
   const S = { mode: 'off', hover: null, el: null, pick: null, action: null, versions: [], cur: 0, cmp: false,
     cx: 0.5, streaming: false, line: '', snap: null, fresh: 0, draw: 0, notice: null, copied: false };
@@ -276,6 +277,7 @@
     await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
     const url = await new Promise((done) => { snapped = done; send({ snap: true }); setTimeout(() => done(null), 1500); });
     snapped = null;
+    if (!host) return null;
     host.style.removeProperty('visibility');
     $.tag.style.visibility = $.run.style.visibility = '';
     if (!url || S.el !== el) return null;
@@ -361,7 +363,8 @@
     take(el, at);
     // With Loop, the pick itself asks the designer for versions (steer null); Loop's line steers after. A note or a
     // removal only picks: Loop's line takes it from there. Instant draws once the line says what to change.
-    if (LP) { if ((LP.mode === 'pick' || LP.mode === 'insert') && LP.engine === 'designer') loopDraw(null); else draw(); return; }
+    if (loopOwned()) { if ((LP.mode === 'pick' || LP.mode === 'insert') && LP.engine === 'designer') loopDraw(null); else draw(); return; }
+    if (startedByLoop) { draw(); return; }
     $.pa.querySelector('.inp')?.focus({ preventScroll: true });
   }
 
@@ -408,7 +411,7 @@
   // relay to the CLI) once the CLI side exists. Until then it is copied for them to paste. It never goes to our server.
   async function keep() {
     const v = S.versions[S.cur - 1];
-    if (!v || LP) return;
+    if (!v || LP || startedByLoop) return;
     // Nothing more is drawn once one is kept: the server stops paying for the rest.
     send({ stop: true });
     S.draw++; S.streaming = false; S.line = ''; S.cmp = false;
@@ -433,7 +436,7 @@
    * the state and shows its Remove key, whose confirm alone sends the removal to the designer. Nothing leaves from here.
    */
   function offerRemove() {
-    if (!LP || LP.mode !== 'pick' || !S.el || !S.pick || LP.removing) return false;
+    if (!loopOwned() || LP.mode !== 'pick' || !S.el || !S.pick || LP.removing) return false;
     if (S.mode === 'working' || S.mode === 'ready') stop();
     LP.mode = 'remove'; LP.place = null; LP.offered = true;
     S.line = '';
@@ -441,24 +444,33 @@
     return true;
   }
 
-  /** Esc: one step back each time, then Live closes. */
+  /** Esc: one step back each time; in Loop-owned modes returns to browse, standalone closes. */
   function back() {
     // A removal offered by Delete goes back to the pick it was offered for.
     if (LP?.offered && LP.mode === 'remove' && S.el && !LP.removing) { LP.mode = 'pick'; LP.offered = false; draw(); }
     else if (S.mode === 'working' || S.mode === 'ready') discard();
-    else if (S.mode === 'asking') { S.el = null; S.pick = null; S.line = ''; set('picking'); }
-    else close();
+    else if (S.mode === 'asking') {
+      S.el = null; S.pick = null; S.line = '';
+      if (LP) { LP.place = null; LP.removing = false; LP.offered = false; selGen++; }
+      set('picking');
+    } else if (loopOwned()) {
+      if (LP.mode !== 'browse') {
+        LP.mode = 'browse'; LP.place = null; LP.removing = false; LP.offered = false;
+        S.hover = null; S.line = '';
+        set('browsing');
+      }
+    } else close();
   }
 
   /* ------------------------------ page listeners ------------------------------ */
 
-  const picking = () => S.mode === 'picking' || S.mode === 'kept';
+  const picking = () => (!startedByLoop || loopOwned()) && (!LP || LP.mode !== 'browse') && (S.mode === 'picking' || S.mode === 'kept');
   // Only the person's own input acts: an event the page made up (`isTrusted` false) is never Live's.
   function onMove(e) {
     if (!e.isTrusted) return;
     // Where the pointer is, in every mode: words spoken after a let-go take what is under it now (REN-2869).
     S.point = [e.clientX, e.clientY];
-    if (!picking()) return;
+    if (!picking()) { if (S.hover) { S.hover = null; draw(); } return; }
     const el = ours(e) ? null : e.target;
     if (el !== S.hover) { S.hover = pickable(el) ? el : null; draw(); }
   }
@@ -470,8 +482,8 @@
     if (e.type === 'click') pick(e.target, { x: e.clientX, y: e.clientY });
   }
   function onKey(e) {
-    // A notice takes no keys of the page's: only its own buttons, by Tab, as any button.
-    if (!e.isTrusted || S.mode === 'off' || S.mode === 'notice') return;
+    // A notice, browse mode, or paused Loop ownership takes no keys of the page's: clicks and Escape stay the page's.
+    if (!e.isTrusted || S.mode === 'off' || S.mode === 'notice' || S.mode === 'browsing' || (startedByLoop && !loopOwned())) return;
     // The root is closed, so the page's event path stops at the host: what has focus inside it says where the key went.
     // In the page, the path's first node is the field inside any open shadow root of its own (a web component's input).
     const inner = e.target === host ? $.root.activeElement : e.composedPath()[0];
@@ -540,12 +552,13 @@
         <button type="button" class="k quiet" data-a="close" aria-label="Close">${ICON.x}</button></div>`;
     }
     // Only a new mode or new versions refresh the pill: typing and focus stay where they are.
-    const key = `${S.mode}|${S.line}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${S.action}|${Boolean(S.snap)}|${Boolean(LP)}|${S.notice?.line}|${S.copied}`;
+    const loopBar = Boolean(LP) || startedByLoop;
+    const key = `${S.mode}|${S.line}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${S.action}|${Boolean(S.snap)}|${loopBar}|${S.notice?.line}|${S.copied}`;
     if (pa.dataset.key !== key) {
       const focused = $.root.activeElement?.dataset?.v ?? $.root.activeElement?.dataset?.a;
       pa.dataset.key = key;
       pa.innerHTML = h;
-      pa.hidden = !h || Boolean(LP);
+      pa.hidden = !h || (S.mode !== 'notice' && loopBar);
       if (focused) pa.querySelector(`[data-v="${focused}"], [data-a="${focused}"]`)?.focus({ preventScroll: true });
       S.fresh = 0;
     }
@@ -553,7 +566,7 @@
     $.ring.classList.toggle('rm', Boolean(LP?.removing));
     $.cmpL.textContent = `Version ${S.cur}`;
     place();
-    if (LP) report();
+    if (loopOwned()) report();
   }
 
   const px = (n) => `${Math.round(n)}px`;
@@ -566,7 +579,7 @@
   function place() {
     if (!host) return;
     const { ring, run, tag, pa, was, cmpH, cmpO, cmpL } = $;
-    if (S.el && !S.el.isConnected && !document.querySelector('[data-live-variant]')) { S.el = null; set('picking'); }
+    if (S.el && !S.el.isConnected && !document.querySelector('[data-live-variant]')) { S.el = null; S.pick = null; set(LP?.mode === 'browse' ? 'browsing' : 'picking'); }
     const anchor = picking() ? S.hover : shownRoot();
     const pinned = S.mode === 'kept' ? S.el : anchor;
     const r = anchor?.getBoundingClientRect();
@@ -636,10 +649,12 @@
 
   /* ------------------------------- Loop (REN-2916) ------------------------------- */
 
-  // Loop's line stands in for the bar only while Loop owns this tab, and only the worker says so (account/live/loop.js).
-  // Until then, and from the moment its lease lapses here (the pill keeps its own clock), none of this runs: the pill
-  // is exactly the pill.
-  let LP = null; // { ownerGen, until, drawId, ids: the designer's versions' ids, by number, last, rev }
+  // Loop's line stands in for the bar once Loop owns this tab, and only the worker says so (account/live/loop.js).
+  // Across blur or lease lapse, Loop pauses ownership without unhiding the standalone bar or wiping landed versions;
+  // hard close (disconnect, account change, navigation) restores the DOM and unmounts cleanly.
+  let LP = null; // { active, ownerGen, until, drawId, ids: the designer's versions' ids, by number, last, rev, mode, engine, drewWith, place, removing, offered }
+  let startedByLoop = false;
+  const loopOwned = () => Boolean(LP?.active);
   let selGen = 0;
   let leaseTimer = 0;
   const O = () => L.outbound;
@@ -667,7 +682,8 @@
   function stateNow() {
     const r = S.el?.isConnected ? S.el.getBoundingClientRect() : null;
     return {
-      selGen, mode: LP?.mode ?? 'pick',
+      selGen, mode: LP?.mode ?? (S.mode === 'off' || S.mode === 'notice' || S.mode === 'browsing' ? 'browse' : 'pick'),
+      engine: LP?.engine ?? 'designer',
       pick: S.el && S.pick ? { name: inSecret() ? S.el.localName : S.pick.label, ...(S.pick.hash ? { hash: S.pick.hash } : {}), ...(r ? { rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } } : {}),
         ...(LP?.mode === 'insert' && LP.place ? { place: LP.place } : {}) } : null,
       // For the worker's picture of a note: the screen the rect is measured in. Loop never sees it.
@@ -682,6 +698,7 @@
   }
 
   function report() {
+    if (!loopOwned()) return;
     const state = stateNow();
     const key = JSON.stringify(state);
     if (key === LP.last) return;
@@ -696,45 +713,88 @@
   /** Lets go of the designer's draw: Loop is told, and its versions leave the page. */
   function dropDraw() {
     if (!LP) return;
-    if (LP.drawId) chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, cancel: LP.drawId } }).catch(() => undefined);
+    if (LP.drawId && LP.active) chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, cancel: LP.drawId } }).catch(() => undefined);
     LP.drawId = null;
     LP.ids = [];
   }
 
   function own(ownerGen, ms) {
-    // The same ownership again: only its deadline moves.
-    if (LP?.ownerGen === ownerGen) { LP.until = Date.now() + ms; return; }
-    // Instant's own versions aren't Loop's, nor another ownership's designer versions: they go when this one takes the tab.
+    startedByLoop = true;
+    // The same active ownership again: only its deadline moves.
+    if (LP?.active && LP.ownerGen === ownerGen) { LP.until = Date.now() + ms; return; }
+    if (LP) {
+      // Refocus or new ownership on the same document: preserve pick, landed versions, mode and engine; cancel only an in-flight draw.
+      if (S.mode === 'working') {
+        dropDraw();
+        if (port && S.streaming) send({ stop: true });
+        S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false;
+        L.render.restore();
+        S.mode = S.el ? 'asking' : LP.mode === 'browse' ? 'browsing' : 'picking';
+      }
+      LP.active = true;
+      LP.ownerGen = ownerGen;
+      LP.until = Date.now() + ms;
+      LP.last = '';
+      LP.rev = 0;
+      // Any in-flight removal from a prior ownership had its keepAck dropped on release; never leave Remove wedged.
+      LP.removing = false;
+      if (S.el && !S.el.isConnected && !document.querySelector('[data-live-variant]')) {
+        S.el = null; S.pick = null; S.versions = []; S.cur = 0; S.cmp = false;
+        S.mode = LP.mode === 'browse' ? 'browsing' : 'picking';
+      } else if (S.el && S.pick && !S.pick.hash) {
+        pinPick(S.pick);
+      }
+      clearInterval(leaseTimer);
+      leaseTimer = setInterval(() => { if (LP?.active && Date.now() > LP.until) pauseLoop(); }, 500);
+      if (!host) mount();
+      draw();
+      return;
+    }
+    // Instant's own standalone versions aren't Loop's: they go when Loop first takes the tab.
     if (S.mode === 'working' || S.mode === 'ready') {
       stop();
       S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false;
       L.render.restore();
-      set(S.el ? 'asking' : 'picking');
     }
-    LP = { ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0, mode: 'pick', engine: 'designer', place: null, removing: false };
-    // A pick made while Loop didn't own the tab is pinned now, so its state carries the hash a press needs.
-    if (S.el && S.pick) pinPick(S.pick);
+    LP = { active: true, ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0, mode: 'browse', engine: 'designer', drewWith: null, place: null, removing: false, offered: false };
     clearInterval(leaseTimer);
-    leaseTimer = setInterval(() => { if (LP && Date.now() > LP.until) unown(); }, 500);
-    if (S.mode === 'off' || S.mode === 'notice') start();
+    leaseTimer = setInterval(() => { if (LP?.active && Date.now() > LP.until) pauseLoop(); }, 500);
+    if (!host) mount();
+    S.notice = null;
+    // A pick made while Loop didn't own the tab is pinned now, so its state carries the hash a press needs.
+    if (S.el && S.pick) { pinPick(S.pick); LP.mode = 'pick'; set('asking'); return; }
+    set('browsing');
+  }
+
+  /** Blur / tab switch / lease lapse: drop active ownership without unhiding the standalone bar or wiping landed versions. */
+  function pauseLoop() {
+    if (!LP?.active) return;
+    clearInterval(leaseTimer);
+    LP.active = false;
+    LP.ownerGen = null;
+    LP.until = 0;
+    LP.last = '';
+    LP.removing = false;
+    S.hover = null;
+    if (S.streaming) {
+      if (port) send({ stop: true });
+      S.streaming = false;
+    }
+    if (S.mode === 'working') {
+      if (LP.drewWith === 'designer') LP.drawId = null;
+      S.draw++;
+      S.mode = S.el ? 'asking' : LP.mode === 'browse' ? 'browsing' : 'picking';
+    }
     draw();
   }
 
-  function unown() {
-    if (!LP) return;
+  /** Hard teardown (disconnect, account change, navigation): restore the DOM and unmount cleanly, never showing the standalone bar. */
+  function teardownLoop() {
+    if (!LP && !startedByLoop) return;
     clearInterval(leaseTimer);
-    const designer = LP.drawId || LP.ids.length;
     LP = null;
-    if (port && (S.mode === 'working' || S.streaming)) send({ stop: true });
-    // The designer's versions are Loop's alone (Keep sends them to the designer): they go with Loop, and the bar
-    // comes back where the person can ask again.
-    if (designer || S.mode === 'working' || S.mode === 'ready') {
-      S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false;
-      L.render.restore();
-      set(S.el ? 'asking' : 'picking');
-      return;
-    }
-    draw();
+    startedByLoop = false;
+    close();
   }
 
   /** A draw by the person's own designer, for the picked element, with Loop's steer: what leaves is serialized first. */
@@ -750,9 +810,9 @@
     const at = S.draw;
     const gen = LP.ownerGen;
     chrome.runtime.sendMessage({ liveLoop: { ownerGen: gen, draw: { element, steer } } }).then((r) => {
-      if (!LP || LP.ownerGen !== gen || S.draw !== at) return;
+      if (!LP?.active || LP.ownerGen !== gen || S.draw !== at) return;
       if (r?.ok) { LP.drawId = r.drawId; draw(); } else fail('failed');
-    }, () => { if (LP && S.draw === at) fail('failed'); });
+    }, () => { if (LP?.active && S.draw === at) fail('failed'); });
     return 'done';
   }
 
@@ -777,7 +837,7 @@
     LP.removing = false;
     // A removal Delete offered ends back in picking, as it started.
     if (LP.offered) { LP.mode = 'pick'; LP.offered = false; }
-    if (outcome !== 'refused') { S.el.style.setProperty('display', 'none', 'important'); S.el = null; S.pick = null; set('picking'); return; }
+    if (outcome !== 'refused') { S.el.style.setProperty('display', 'none', 'important'); S.el = null; S.pick = null; set(LP.mode === 'browse' ? 'browsing' : 'picking'); return; }
     draw();
   }
 
@@ -789,8 +849,8 @@
       if (S.mode === 'working' || S.mode === 'ready') stop();
       selGen++;
       LP.mode = cmd.mode; LP.place = null; LP.removing = false; LP.offered = false;
-      S.el = null; S.pick = null; S.line = '';
-      set('picking');
+      S.el = null; S.pick = null; S.hover = null; S.line = '';
+      set(cmd.mode === 'browse' ? 'browsing' : 'picking');
       return { outcome: 'done' };
     }
     if (cmd.kind === 'engine') { LP.engine = cmd.engine; draw(); return { outcome: 'done' }; }
@@ -828,7 +888,7 @@
       if (port) send({ stop: true });
       S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = '';
       L.render.restore();
-      set('picking');
+      set(LP.mode === 'browse' ? 'browsing' : 'picking');
       return { outcome: 'done' };
     }
     const original = cmd.variantId === 'original' || cmd.variantId === '';
@@ -877,9 +937,17 @@
     if ('notice' in m) { notice(m.notice); reply({ ok: true }); return false; }
     if (m.own === true) { own(m.ownerGen, m.until); reply({ ok: true }); return false; }
     // Past its own clock, the lease is over whatever arrives: nothing runs, and it isn't renewed back to life.
-    if (LP && Date.now() > LP.until) unown();
-    if (m.own === false) { if (LP?.ownerGen === m.ownerGen) unown(); reply({ ok: true }); return false; }
-    if (!LP || m.ownerGen !== LP.ownerGen) { reply({ ok: false, outcome: 'refused' }); return false; }
+    if (LP?.active && Date.now() > LP.until) pauseLoop();
+    if (m.own === false) {
+      if (m.reason === 'close') {
+        if (LP?.ownerGen === m.ownerGen || (!LP?.active && startedByLoop)) teardownLoop();
+      } else if (LP?.active && LP.ownerGen === m.ownerGen) {
+        pauseLoop();
+      }
+      reply({ ok: true });
+      return false;
+    }
+    if (!LP?.active || m.ownerGen !== LP.ownerGen) { reply({ ok: false, outcome: 'refused' }); return false; }
     if (m.renew) { LP.until = Date.now() + m.until; reply({ ok: true }); return false; }
     if (m.cmd) reply(loopCmd(m.cmd, m.selGen));
     else if (m.versions) { loopVersions(m.versions); reply({}); }
@@ -942,10 +1010,11 @@
     if (LP) {
       // Loop's ownership ends with the pill: the worker hears it, and the designer's draw is cancelled.
       dropDraw();
-      chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, closed: true } }).catch(() => undefined);
+      if (LP.active) chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, closed: true } }).catch(() => undefined);
       clearInterval(leaseTimer);
       LP = null;
     }
+    startedByLoop = false;
     if (S.streaming) send({ stop: true });
     L.render.restore();
     cancelAnimationFrame(loop);
@@ -955,6 +1024,7 @@
     removeEventListener('keydown', onKey, true);
     host?.remove();
     host = null;
+    $ = null;
     port?.disconnect();
     port = null;
     Object.assign(S, { mode: 'off', hover: null, el: null, pick: null, versions: [], cur: 0, cmp: false, streaming: false, line: '', snap: null, draw: S.draw + 1, notice: null, copied: false });
