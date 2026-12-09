@@ -6,6 +6,7 @@
 // and how making or removing a persona went. A walk the person starts on their tab goes to the walks (walks/link.js)
 // as the server's block and the tab's id alone. The welcome page (welcome.js) may ask one thing: to open the side panel.
 import { BUILD } from '../shared/build.js';
+import { addSite, removeSite } from '../walks/agent.js';
 import { adopt, agentJourneyToken, endAgentJourney, opensPanel, startAgentJourney } from '../walks/link.js';
 import { planned } from '../walks/control.js';
 import { current, ready } from '../walks/store.js';
@@ -56,7 +57,7 @@ const alwaysSites = async () => {
 };
 const auto = BUILD.agent ? {
   sites: alwaysSites,
-  allow: async (origin) => { await chrome.storage.local.set({ [SITES]: [...new Set([...(await alwaysSites()), origin])] }); },
+  allow: (origin) => addSite(origin),
   /**
    * `still()`: the check-in's word that this sign-in and server are still the ones it started under. A journey handed
    * over but not walked here (a walk under way, a block it may not take, signed out or switched meanwhile) answers
@@ -312,6 +313,12 @@ const ANSWERS = {
       } finally { resume?.(); }
     } finally { finished(); }
     return status();
+  },
+  /** Options' Remove on a site the person's agent may always use: through the list's one writer (walks/agent.js `removeSite`). */
+  async 'forget-site'({ origin }) {
+    if (typeof origin !== 'string') return { ok: false };
+    await removeSite(origin);
+    return { ok: true };
   },
   async server({ server }) {
     if (!issuerAllowed(server, UNPACKED)) return { ok: false, why: 'server' };

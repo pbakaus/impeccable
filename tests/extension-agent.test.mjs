@@ -408,6 +408,32 @@ describe('agent session', () => {
     assert.equal(url, 'https://figma.com/file/x');
   });
 
+  // Greptile on #1932: an Always allow read the whole list, then wrote it back with its site, so a Remove saved in
+  // between came back. Every change goes through one writer, each reading the list as the one before it left it.
+  it('keeps a Remove made while an Always allow is being saved, and the Always allow too', async () => {
+    await loaded;
+    const { addSite, removeSite } = await import('../extension/walks/agent.js');
+    await chrome.storage.local.set({ agentSites: ['https://linear.app', 'https://figma.com'] });
+    const { get } = chrome.storage.local;
+    let release = null;
+    let held = true;
+    chrome.storage.local.get = async (key) => {
+      if (held) { held = false; await new Promise((resolve) => { release = resolve; }); }
+      return get.call(chrome.storage.local, key);
+    };
+    try {
+      const adding = addSite('https://notion.so');
+      const removing = removeSite('https://figma.com');
+      await until(() => release, 'the Always allow reading the list');
+      release();
+      await Promise.all([adding, removing]);
+      assert.deepEqual((await get.call(chrome.storage.local, 'agentSites')).agentSites, ['https://linear.app', 'https://notion.so']);
+    } finally {
+      chrome.storage.local.get = get;
+      await chrome.storage.local.set({ agentSites: ['https://linear.app', 'https://figma.com'] });
+    }
+  });
+
   it('ends a session using a site the person takes out of Always allow', async () => {
     const { driver } = await loaded;
     assert.ok(driver.walk?.agent);

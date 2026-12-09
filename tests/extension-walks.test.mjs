@@ -2533,6 +2533,32 @@ describe('walk worker', () => {
     await ending;
   });
 
+  // Greptile on #1932: a journey the person's agent started took every site its hand-off granted, whatever open's own
+  // list said, so one held to A could write to B. Held to open's list, as any walk is (driver.js `allowedFor`).
+  it('holds a journey the person’s agent started to the sites open names, of those it was granted', async () => {
+    const { ops, rearm, dispatch } = await walked();
+    const driver = await import('../extension/walks/driver.js');
+    page.seen = {};
+    const reopen = async (allow) => {
+      await ops.close();
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira', ...(allow ? { allow } : {}) });
+      return [driver.walk.allowed, driver.walk.writable];
+    };
+    try {
+      driver.grant([SITE, 'https://other.example'], { agentJourney: true });
+      assert.deepEqual(await reopen([SITE]), [[SITE], [SITE]], 'open names its start alone');
+      assert.deepEqual(await reopen(undefined), [[SITE, 'https://other.example'], [SITE, 'https://other.example']], 'open names none: what it was granted');
+    } finally {
+      driver.grant([]);
+      await ops.close().catch(() => undefined);
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira', signInPage: true }).catch(() => undefined);
+    }
+  });
+
   it('keeps a journey the person’s agent started to its sites: no free writes, no other local port, no film', async () => {
     const { ops, rearm, dispatch } = await walked();
     const driver = await import('../extension/walks/driver.js');
