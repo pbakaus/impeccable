@@ -1,7 +1,7 @@
 // The walk's driver: the one tab a walk has, and every op the socket may ask of it (the walk protocol). It
 // decides nothing: the session engine on the other end does the thinking. worker.js holds the socket and answers;
 // guard.js says where the tab may be and what it may start.
-import { ASK_AFTER_INPUT_MS, FRAME_TARGETS, MAX_OTHER_SITES, MAX_SITE_QUESTIONS, admit, isConsentPage, arm, askable, held, onSite, onlyThisTab, popupWatch, reads, refuseDownload, siteOrigins, stillHome, webOrigin } from './guard.js';
+import { ASK_AFTER_INPUT_MS, FRAME_TARGETS, MAX_OTHER_SITES, MAX_SITE_QUESTIONS, admit, isConsentPage, isOwnPage, arm, askable, held, onSite, onlyThisTab, popupWatch, reads, refuseDownload, siteOrigins, stillHome, webOrigin } from './guard.js';
 import { COPY } from './panel/copy.js';
 import { helpers, newDocument, noSecrets, pageWorld } from './page-helpers.js';
 import { asksForPassword, isSignInPage, lookInPage, signingIn } from './signin.js';
@@ -142,6 +142,8 @@ export async function guardReady() {
     // refused, never let through (cross-model read); the walk's own op tries again once the tab is back.
     if (tab.attaching) { await tab.attaching; continue; }
     if (tab.lost) throw fail('Paused', 'the journey lost its tab for a moment; try again');
+    // A frame being guarded: its hold and its host's rules first.
+    if (tab.arming?.size) { await Promise.allSettled([...tab.arming]); continue; }
     return;
   }
 }
@@ -198,13 +200,23 @@ const writesOf = (tab) => ({ held: tab.heldWrites ?? 0, refused: tab.refusedWrit
 
 /** The origins the hand-off allowed beyond this machine (guard.js `admit`). */
 let granted = [];
-export function grant(origins) { granted = Array.isArray(origins) ? origins : []; }
+/**
+ * `strict`: a journey the person's own agent started with no press (REN-3189). It goes only to the sites the person
+ * always allows that it was taken on for (`granted`, its start first), never to this machine's other ports, writes only
+ * there (a deed the server approved opens them, as on any journey), and is never filmed, so its pill and Stop stay in view.
+ */
+let strict = false;
+export function grant(origins, { agentJourney = false } = {}) {
+  // Exact origins, never our own app's (cross-model read): every path a walk opens by takes its sites from here.
+  granted = (Array.isArray(origins) ? origins : []).filter((origin) => typeof origin === 'string' && webOrigin(origin) === origin && !isOwnPage(`${origin}/`));
+  strict = agentJourney === true;
+}
 
 /**
  * The origins one `open` may walk: what the hand-off granted, less whatever the op's own list leaves out. The server
  * names the walk's one origin on `open`; it can hold a walk to fewer origins than its hand-off allowed, never to one more.
  */
-const allowedFor = (allow) => (Array.isArray(allow) ? granted.filter((origin) => allow.includes(origin)) : granted);
+const allowedFor = (allow) => (Array.isArray(allow) ? granted.filter((origin) => allow.includes(origin)) : granted).filter((origin) => !isOwnPage(`${origin}/`));
 
 /** The window a walk opens in: the one its hand-off came from, so the tab appears beside the page that started it. */
 let home = null;
@@ -252,6 +264,9 @@ async function mayGo(url) {
   if (said === 'no') { for (const one of siteOrigins(origin)) tab.refused.add(one); return false; }
   tab.sites += 1;
   tab.allowed.push(...siteOrigins(origin));
+  // The network rules hold what the new site starts (its workers, its tabs) before its page loads (cross-model read).
+  await heldMayChange();
+  if (walk !== tab) return false;
   // The move goes on from the Yes: a redirect it makes to yet another site may still be asked about.
   tab.lastInputAt = Date.now();
   return true;
@@ -338,9 +353,18 @@ async function unhook(tab) {
  * walk's sites, and held as the walk's are), a sign-in page it goes to pauses the walk, and frames inside it come the
  * same way. One the guard can't be put on is left waiting: it never runs.
  */
-async function frameAttached({ sessionId, targetInfo, waitingForDebugger }) {
+function frameAttached(params) {
   const tab = walk;
-  if (!tab || typeof sessionId !== 'string' || targetInfo?.type !== 'iframe') return;
+  if (!tab) return Promise.resolve();
+  // Until the guard is on it, nothing the walk does goes ahead (`guardReady`): a frame already running on an adopted or
+  // re-armed tab has no hold before then (cross-model read).
+  const arming = armFrame(tab, params);
+  (tab.arming ??= new Set()).add(arming);
+  void arming.finally(() => tab.arming.delete(arming));
+  return arming;
+}
+async function armFrame(tab, { sessionId, targetInfo, waitingForDebugger }) {
+  if (typeof sessionId !== 'string' || targetInfo?.type !== 'iframe') return;
   const to = sendTo(tab.tabId, sessionId);
   // Known from its first moment, before any await: frames it already holds, which its own auto-attach hands over as it
   // is turned on, are heard and guarded too (cross-model floor read on #1950). Its top frame is the target itself.
@@ -388,9 +412,17 @@ function frameEvent(sessionId, method, params) {
       const allowed = signIn.length ? [...tab.allowed, ...signIn] : tab.allowed;
       const writable = [...tab.writable, ...signIn, ...(tab.free && !lookOnly() ? [webOrigin(url)] : [])];
       const holds = holding(tab, Date.now());
+      const atSignIn = driver.by === 'sign-in';
       // A frame inside it, before its page loads: its host joins the network rules first, as on the page.
       const ready = params.resourceType === 'Document' ? frameLoads(tab, url) : Promise.resolve();
-      void ready.then(() => (walk !== tab || tab.ending ? undefined : held(sendTo(tab.tabId, sessionId), params, null, allowed, writable, (refused) => say({ event: 'blocked', what: 'frame', url: refused }), holds, tab.agent)));
+      void ready.then(() => (walk !== tab || tab.ending ? undefined : held(sendTo(tab.tabId, sessionId), params, null, allowed, writable, (refused) => say({ event: 'blocked', what: 'frame', url: refused }), holds, tab.agent).then((became) => {
+        // Counted as the page's are, and a write held at a sign-in tells the panel so (cross-model read).
+        if (became === 'refused' && !reads(params)) tab.refusedWrites = (tab.refusedWrites ?? 0) + 1;
+        if (became === 'held') {
+          tab.heldWrites = (tab.heldWrites ?? 0) + 1;
+          if (atSignIn) for (const hook of hooks.withheld) hook();
+        }
+      })));
       break;
     }
     case 'Page.frameNavigated': {
@@ -410,6 +442,10 @@ function frameEvent(sessionId, method, params) {
 /** The walk lets go of the tab, whoever ended it. The debugger is already off, or never coming back. */
 async function letGo(tab, why) {
   hush = false;
+  // However it ended (Cancel on Chrome's debugging bar too: Greptile on this PR), what the persona left typed is said,
+  // unless the tab itself went.
+  if (why === 'target_closed') tab.leftTyped = [];
+  else if (!tab.leftTyped) rememberTyped(tab);
   if (tab.grouped) await chrome.tabs.ungroup(tab.tabId).catch(() => undefined);
   for (const hook of hooks.closed) { try { await hook(why, tab); } catch { /* a listener's failure is its own */ } }
 }
@@ -418,6 +454,7 @@ async function letGo(tab, why) {
 export async function endWalk(told, why, { tidy = false } = {}) {
   const tab = walk;
   if (!tab) return;
+  rememberTyped(tab);
   tab.ending = true;
   if (tidy) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
   if (walk !== tab) return;
@@ -536,6 +573,8 @@ async function roll({ format = 'jpeg', quality = 50, maxWidth, maxHeight }) {
   const tab = walk;
   if (!tab) throw fail('OutingClosed', 'no tab is open');
   if (hush) throw fail('Paused', 'no film starts while the journey is paused');
+  // Filming veils the pill (badge.js): a journey nobody pressed Start on keeps its Stop in view instead.
+  if (tab.strict) throw fail('NotSupported', 'a journey your agent started is not filmed, so its Stop stays in view');
   const film = { on: true, id: (filmed += 1), done: null, last: '', sentAt: 0 };
   tab.film = film;
   film.done = (async () => {
@@ -899,7 +938,7 @@ function boxFrames(covered) {
     for (const el of Array.from(root.querySelectorAll('*'))) {
       const own = shadow(el);
       if (own) visit(own);
-      if (el.localName !== 'iframe' && el.localName !== 'frame') continue;
+      if (!['iframe', 'frame', 'object', 'embed'].includes(el.localName)) continue;
       let place = -1;
       for (let at = 0; at < window.length; at++) if (window[at] === el.contentWindow) place = at;
       if (covered.includes(place)) continue;
@@ -978,7 +1017,7 @@ function blankFields(on, forMs) {
     for (const el of root.querySelectorAll('*')) {
       const own = shadow(el);
       if (own) visit(own, on, Made);
-      if (el.localName !== 'iframe' && el.localName !== 'frame') continue;
+      if (!['iframe', 'frame', 'object', 'embed'].includes(el.localName)) continue;
       // A frame of this one's site, as a frame Chrome gives no script of its own (`about:blank`) is: from here.
       let inner = null;
       try { inner = el.contentDocument ?? null; } catch { inner = null; }
@@ -1079,20 +1118,31 @@ async function inLookout(expression) {
  * approve, save, delete, send, pay, add, buy, order, book or follow (a plain link's go somewhere), it is a switch or a
  * toggle, Enter is in a text box, or it sends a form that does more than search. Runs in the walk's own world. Its name, or null.
  */
-function submitsAt(at, enter) {
+function submitsAt(at, enter, start) {
   const control = 'a, button, [role="button"], [role="link"], [role="tab"], [role="slider"], [role="switch"], [role="checkbox"], [role="radio"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="treeitem"], input:not([type="hidden"]), select, textarea, summary, label, [onclick], [tabindex]:not([tabindex="-1"])';
   const norm = (s) => s.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
   const changes = /\b(?:approve|reject|decline|deny|submit|save|delete|remove|send|pay|confirm|publish|archive|revoke|withdraw|transfer)\b|\bcancel [a-z]/;
   const shops = /\b(?:add|buy|order|checkout|book|post|like|follow|subscribe)\b/;
-  let el = at ? document.elementFromPoint(at.x, at.y) : document.activeElement;
+  // What can't be read here is asked about, never taken for harmless (cross-model read): a frame under the pointer, or
+  // focus in another site's frame. A click starts from the very node Chrome hit (`start`, closed shadow roots included:
+  // submitIn), never what the page's elementFromPoint stops at. Tags by name in either case (an XHTML page's are lower).
+  const UNREAD = '\u0000unread';
+  const tag = (e) => String(e?.localName ?? e?.tagName ?? '').toLowerCase();
+  // Up through the composed tree: past a shadow root (open, closed or Chrome's own, as a button's) to its host, so a
+  // press on an icon inside a component inside a form's button is that button's (cross-model read).
+  const up = (e) => e?.parentElement ?? e?.getRootNode?.()?.host ?? null;
+  const formOf = (e) => { if (e?.form) return e.form; for (let f = e; f; f = up(f)) if (tag(f) === 'form') return f; return null; };
+  let el = start ? (start.nodeType === 1 ? start : up(start)) : (at ? document.elementFromPoint(at.x, at.y) : document.activeElement);
+  for (; at && !start && el?.shadowRoot;) { const inner = el.shadowRoot.elementFromPoint(at.x, at.y); if (!inner || inner === el) break; el = inner; }
+  if (at && el && ['iframe', 'frame', 'embed', 'object'].includes(tag(el))) return UNREAD;
   // A key goes to the control focus is on, through shadow roots and same-site frames, as signin.js `lookInPage` follows
   // it; in another site's frame it can't be named, as a button with none can't: the server asks about that one.
   for (; !at;) {
     if (el?.shadowRoot?.activeElement) { el = el.shadowRoot.activeElement; continue; }
-    if (el && (el.tagName === 'IFRAME' || el.tagName === 'FRAME')) {
+    if (el && ['iframe', 'frame', 'object', 'embed'].includes(tag(el))) {
       let inner = null;
       try { inner = el.contentDocument; } catch { /* another origin's */ }
-      if (!inner) return null;
+      if (!inner) return UNREAD;
       el = inner.activeElement;
       continue;
     }
@@ -1108,15 +1158,22 @@ function submitsAt(at, enter) {
     if (el.getAttribute('role') === 'switch' || el.getAttribute('aria-pressed') !== null) return said[0] ?? 'the switch';
     const editable = el.getAttribute('contenteditable');
     if (enter && (tag === 'textarea' || (editable !== null && editable !== 'false'))) return said[0] ?? 'the text box';
-    const form = el.closest('form');
+    const form = formOf(el);
     if (form) {
       const method = (el.getAttribute('formmethod') ?? form.getAttribute('method') ?? '').toLowerCase();
       const reads = method === 'get' || method === 'dialog' || (!method && (form.getAttribute('role') === 'search' || !!form.querySelector('input[type="search"]')));
       const sends = tag === 'button' ? type === '' || type === 'submit' : tag === 'input' && (type === 'submit' || type === 'image' || (enter && !/^(?:button|reset|checkbox|radio|file|range|color)$/.test(type)));
       if (!reads && sends) return said[0] ?? 'the form’s submit button';
     }
-    if (el.closest(control) === el) break;
-    el = el.parentElement;
+    if (el.closest(control) === el) {
+      // A control inside a component that is itself a switch (role="switch" on its host, a button in its shadow root)
+      // presses the switch (cross-model read): asked about as one.
+      for (let host = up(el); host; host = up(host)) {
+        if (host.getAttribute?.('role') === 'switch' || host.getAttribute?.('aria-pressed') != null) return norm(host.getAttribute('aria-label') ?? '') || 'the switch';
+      }
+      break;
+    }
+    el = up(el);
   }
   return null;
 }
@@ -1133,9 +1190,30 @@ export async function submitIn(name, req, around = (look) => look()) {
   const keys = name === 'keyboard' && ((req.action === 'press' && ['Enter', ' ', 'Space'].includes(req.key)) || (req.action === 'type' && /[\r\n]/.test(String(req.text ?? ''))));
   if (!clicks && !keys) return null;
   const at = clicks ? (req.action === 'click' ? { x: Number(req.x), y: Number(req.y) } : { x: tab.mouse.x, y: tab.mouse.y }) : null;
-  const found = await around(() => inLookout(`(${submitsAt})(${JSON.stringify(at)}, ${keys && req.key !== ' ' && req.key !== 'Space'})`));
-  return typeof found?.value === 'string' && found.value ? found.value : null;
+  const enter = keys && req.key !== ' ' && req.key !== 'Space';
+  // A click: from the node Chrome hits, inside closed shadow roots too (cross-model read), read in the walk's own world.
+  // One it can't reach from there (in a frame) is asked about.
+  const found = await around(() => (clicks ? clickedControl(tab, at) : inLookout(`(${submitsAt})(null, ${enter})`))).catch(() => null);
+  // Unreadable, or a control it can't read into: asked about, as the person can see what it is.
+  if (!found || found.value === '\u0000unread') return UNREADABLE;
+  return typeof found.value === 'string' && found.value ? found.value : null;
 }
+
+/** `submitsAt` on the node Chrome hits at `at`, as the walk's own world sees it. */
+async function clickedControl(tab, at) {
+  const hit = await nodeAt(at.x, at.y);
+  await inLookout('0');
+  const { object } = await cmd('DOM.resolveNode', { backendNodeId: hit.backendNodeId, executionContextId: tab.lookout.context });
+  try {
+    const { result, exceptionDetails } = await cmd('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: `function () { return (${submitsAt})({ x: 0, y: 0 }, false, this); }`, returnByValue: true });
+    return exceptionDetails ? null : { value: result?.value };
+  } finally {
+    await cmd('Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
+  }
+}
+
+/** What `submitIn` names a press it can't read: control.js asks about it plainly. */
+export const UNREADABLE = Symbol('unreadable');
 
 /*
  * A native list (a `<select>` showing one option) opens a menu of Chrome's own, drawn outside the page: no picture the
@@ -1144,6 +1222,124 @@ export async function submitIn(name, req, around = (look) => look()) {
  * gives it focus, and an arrow key, Home or End on a focused one steps its choice the way Chrome does on Windows,
  * with the `input` and `change` a person's choice fires. Space and Enter, which only open the menu, do nothing there.
  */
+/** The elements that hold a frame, by name in either case (an XHTML document names them in lower case: cross-model read). */
+const FRAME_HOLDERS = ['IFRAME', 'FRAME', 'EMBED', 'OBJECT'];
+const holdsFrame = (node) => FRAME_HOLDERS.includes(String(node?.nodeName ?? '').toUpperCase());
+
+/**
+ * Where the viewport is in the document, in CSS pixels: Chrome's hit test (DOM.getNodeForLocation) takes document
+ * coordinates, where a mouse event takes viewport ones (measured on Chrome for Testing 158, a page scrolled 1000px).
+ */
+async function pageOffset() {
+  const metrics = await cmd('Page.getLayoutMetrics');
+  return { x: Number(metrics?.cssVisualViewport?.pageX) || 0, y: Number(metrics?.cssVisualViewport?.pageY) || 0 };
+}
+/** Chrome's hit test at viewport point (x, y). */
+async function nodeAt(x, y) {
+  await cmd('DOM.getDocument', { depth: 0 });
+  const offset = await pageOffset();
+  return cmd('DOM.getNodeForLocation', { x: Math.round(x + offset.x), y: Math.round(y + offset.y), includeUserAgentShadowDOM: true });
+}
+
+/**
+ * Where a frame is now, by its frame id: one of this process by Chrome's frame tree, one in a process of its own by its
+ * own target's frame tree (its security origin: a sandboxed frame's is opaque, whatever its address), never by the
+ * address its element was opened on (a frame can move since). `'null'` for one that can't be named now.
+ */
+async function framesNow() {
+  const origins = new Map();
+  const note = (tree) => { origins.set(tree.frame.id, tree.frame.securityOrigin || webOrigin(tree.frame.url) || 'null'); for (const child of tree.childFrames ?? []) note(child); };
+  note((await cmd('Page.getFrameTree')).frameTree);
+  // A frame's own tree lists only the frames of its process (measured on Chrome for Testing 158): each in a process of
+  // its own is read on its own target.
+  for (const sessionId of walk?.frameTargets?.keys() ?? []) {
+    try { note((await sendTo(walk.tabId, sessionId)('Page.getFrameTree')).frameTree); } catch { /* unread: 'null' */ }
+  }
+  return (frameId) => (frameId && origins.has(frameId) ? origins.get(frameId) : 'null');
+}
+/** The guarded target of a frame in a process of its own, by its frame id (its target id), else null. */
+const sessionOfFrame = (frameId) => {
+  for (const [sessionId, own] of walk?.frameTargets ?? []) if (own.targetId === frameId) return sessionId;
+  return null;
+};
+
+/**
+ * What is at (x, y) of the walked page, as Chrome itself hit-tests it (REN-3192): through closed shadow roots and CSS
+ * transforms, down into frames of this process, and on into frames in processes of their own on their own targets, so
+ * a frame on another site inside one on the walk's sites is seen (cross-model read). `off`: `null` when it is the page or
+ * a frame on the walk's own sites, else the origin of the frame on another site it is in or over (`'null'` when that
+ * can't be named now: refused). `node`: what Chrome hit at each level, so a press can be checked against it again just
+ * before it is made.
+ */
+async function frameAt(x, y) {
+  const originOf = await framesNow();
+  const path = [];
+  const off = await hitIn(cmd, await nodeAt(x, y), x, y, originOf, path);
+  return { off, node: path.join('/') };
+}
+/** How deep frames in processes of their own are followed: one deeper is refused. */
+const FRAME_DEPTH = 4;
+/** `frameAt` at one level: `at` is what `to`'s document hit at its viewport point (x, y). */
+async function hitIn(to, at, x, y, originOf, path) {
+  path.push(at.backendNodeId);
+  const here = originOf(at.frameId);
+  if (!walk.allowed.includes(here)) return here;
+  const { node } = await to('DOM.describeNode', { backendNodeId: at.backendNodeId });
+  if (!holdsFrame(node)) return null;
+  const inner = originOf(node.frameId);
+  if (!walk.allowed.includes(inner)) return inner;
+  // A frame of this process: Chrome's hit test already went into it, so this is its border or nothing drawn.
+  const session = sessionOfFrame(node.frameId);
+  if (!session) return null;
+  if (path.length > FRAME_DEPTH) return 'null';
+  // Measured on Chrome for Testing 158: a frame element's box is in its own document's viewport, and a frame's hit test
+  // takes its document's coordinates. Only a frame drawn upright and unscaled is followed in; any other is refused.
+  const q = (await to('DOM.getBoxModel', { backendNodeId: at.backendNodeId })).model.content;
+  const sub = sendTo(walk.tabId, session);
+  const metrics = await sub('Page.getLayoutMetrics');
+  const [w, h] = [Number(metrics?.cssLayoutViewport?.clientWidth), Number(metrics?.cssLayoutViewport?.clientHeight)];
+  const upright = q[1] === q[3] && q[5] === q[7] && q[0] === q[6] && q[2] === q[4];
+  // A scrollbar takes some of the frame's box from its layout viewport: up to that much apart, no more.
+  const unscaled = Math.abs(q[2] - q[0] - w) <= SCROLLBAR_PX && Math.abs(q[5] - q[1] - h) <= SCROLLBAR_PX;
+  if (!upright || !unscaled) return 'null';
+  const [ix, iy] = [x - q[0], y - q[1]];
+  await sub('DOM.getDocument', { depth: 0 });
+  const [sx, sy] = [Number(metrics?.cssVisualViewport?.pageX) || 0, Number(metrics?.cssVisualViewport?.pageY) || 0];
+  const hit = await sub('DOM.getNodeForLocation', { x: Math.round(ix + sx), y: Math.round(iy + sy), includeUserAgentShadowDOM: true });
+  return hitIn(sub, hit, ix, iy, originOf, path);
+}
+/** The widest scrollbar a frame's layout viewport leaves out of its box, in CSS pixels. */
+const SCROLLBAR_PX = 20;
+
+/**
+ * Whether a key would go somewhere the walk can't see: the deepest element focus is on (through open shadow roots) holds
+ * a closed shadow root, whose inside no page script can read (a card field, a frame), or is a frame not on the walk's
+ * own sites now. Read through Chrome's own DOM, which sees closed roots. Unknown is hidden.
+ */
+async function focusHidden() {
+  const tab = walk;
+  let objectId = null;
+  try {
+    await inLookout('0');
+    // Through open shadow roots and same-origin frames, as far as a page script can see (cross-model read).
+    const deepest = `(() => { let el = document.activeElement; for (;;) {
+      if (el && el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
+      const tag = String(el?.localName ?? '').toLowerCase();
+      if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement) { el = inner.activeElement; continue; } }
+      return el; } })()`;
+    ({ result: { objectId } } = await cmd('Runtime.evaluate', { expression: deepest, contextId: tab.lookout.context, returnByValue: false }));
+    if (!objectId) return false;
+    const { node } = await cmd('DOM.describeNode', { objectId, depth: 1, pierce: true });
+    if ((node.shadowRoots ?? []).some((root) => root.shadowRootType === 'closed')) return true;
+    if (holdsFrame(node)) return !walk.allowed.includes((await framesNow())(node.frameId));
+    return false;
+  } catch {
+    return true;
+  } finally {
+    if (objectId) await cmd('Runtime.releaseObject', { objectId }).catch(() => undefined);
+  }
+}
+
 function focusListAt(x, y) {
   const list = document.elementFromPoint(x, y)?.closest('select');
   if (!list || list.multiple || list.size > 1 || list.disabled) return false;
@@ -1259,7 +1455,8 @@ function escaped(url) {
   void endWalk({ event: 'stopped', by: 'guard', url: String(url).slice(0, 500) }, 'left-site');
 }
 
-chrome.debugger.onEvent.addListener((source, method, params) => {
+// A build without walks has no debugger to hear (shared/build.js `walks`).
+chrome.debugger?.onEvent.addListener((source, method, params) => {
   if (!walk || source.tabId !== walk.tabId) return;
   // A frame's own target: answered as a frame's (`frameEvent`).
   if (source.sessionId) { frameEvent(source.sessionId, method, params); return; }
@@ -1386,7 +1583,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   }
 });
 
-chrome.debugger.onDetach.addListener((source, reason) => {
+chrome.debugger?.onDetach.addListener((source, reason) => {
   if (!walk || source.tabId !== walk.tabId) return;
   // Chrome says `target_closed` of a tab that is still open, too: another extension put a frame of its own in the page
   // (a password manager's "Save login?" after a sign-in), and no extension's debugger may stay on a page that has one.
@@ -1474,6 +1671,11 @@ export async function regain(tab = walk) {
  * against its site afresh, as the guard was off meanwhile.
  */
 async function rearm(tab) {
+  // Which frame is the top one before anything is held: a request the hold judges meanwhile is never taken for a
+  // frame's (cross-model read: the tab may have been replaced while the debugger was off).
+  const { frameTree: first } = await cmd('Page.getFrameTree');
+  tab.mainFrame = first.frame.id;
+  tab.loader = first.frame.loaderId;
   await arm(cmd);
   await cmd('Page.enable');
   await watchNetwork();
@@ -1628,6 +1830,11 @@ const FRAMES_MAX = 5;
 /** Fields checked for a secret one: past it, every field's value and the text inside it are left out. */
 const FIELDS_CHECKED = 200;
 const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
+/**
+ * The states a secret field keeps: Chrome's own booleans and tokens, none the page's text. A field counted as one
+ * unread (past the fields checked, or not described) still says whether it is checked, pressed, open or chosen.
+ */
+const SECRET_STATES = new Set(['focusable', 'focused', 'disabled', 'required', 'invalid', 'editable', 'readonly', 'hidden', 'multiline', 'checked', 'pressed', 'expanded', 'selected']);
 const isFrameNode = (n) => (n.role?.value === 'Iframe' || n.role?.value === 'IframePresentational') && Number.isInteger(n.backendDOMNodeId);
 
 /** A field that may hold a password, payment card or one-time code, by its element's own attributes: the broad rule the picture cover keeps (`coverSecrets`). */
@@ -1635,10 +1842,16 @@ function secretField(node) {
   const attrs = node?.attributes ?? [];
   const attr = (name) => { for (let i = 0; i + 1 < attrs.length; i += 2) if (String(attrs[i]).toLowerCase() === name) return String(attrs[i + 1]).toLowerCase(); return ''; };
   const tokens = attr('autocomplete').split(/\s+/);
-  return (node?.nodeName === 'INPUT' && attr('type') === 'password') || attrs.some((name, i) => i % 2 === 0 && ['data-impeccable-secret-field', 'data-impeccable-secret-maybe'].includes(String(name).toLowerCase())) || tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-')) || (node?.nodeName === 'INPUT' && !/^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/.test(attr('type')) && ['name', 'id', 'placeholder', 'aria-label'].some((name) => /passw|pwd/.test(attr(name))));
+  const input = String(node?.nodeName ?? '').toUpperCase() === 'INPUT';
+  return (input && attr('type') === 'password') || attrs.some((name, i) => i % 2 === 0 && ['data-impeccable-secret-field', 'data-impeccable-secret-maybe'].includes(String(name).toLowerCase())) || tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-')) || (input && !/^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/.test(attr('type')) && ['name', 'id', 'placeholder', 'aria-label'].some((name) => /passw|pwd/.test(attr(name))));
 }
 
-/** A tree without what a secret field holds: its value and the text inside it go, its name stays. One that can't be described counts as one. */
+/**
+ * A tree without what a secret field holds: it keeps its role and its states alone. Its name and description go too, as
+ * a page may set either from the secret (an aria-label holding a one-time code, REN-2935), and so does the text inside
+ * it. Each is marked `secret`, so a reader can say its name was left out rather than that it has none. One that can't
+ * be described, or past the fields checked, counts as one: so each is said as one that may hold a secret.
+ */
 async function withoutSecrets(nodes) {
   // An editable region by its focusable root only: what is inside a rich-text editor is editable too, and no field.
   const editable = (n) => n.properties?.some((p) => p.name === 'editable') && n.properties?.some((p) => p.name === 'focusable' && p.value?.value === true);
@@ -1653,12 +1866,15 @@ async function withoutSecrets(nodes) {
   const drop = new Set();
   const under = (id) => { for (const c of byId.get(id)?.childIds ?? []) if (!drop.has(c)) { drop.add(c); under(c); } };
   for (const id of secret) under(id);
-  return nodes.filter((n) => !drop.has(n.nodeId)).map((n) => (secret.has(n.nodeId) ? { ...n, value: undefined, childIds: [] } : n));
+  // Only states named here stay, by name: any other property may carry the page's text, a number (a bound) or other
+  // nodes and their text (Codex on #2002).
+  const roleOnly = ({ name: _name, description: _description, value: _value, properties, ...n }) => ({ ...n, properties: properties?.filter((p) => SECRET_STATES.has(p.name) && !p.value?.relatedNodes && typeof p.value?.value !== 'number'), childIds: [], secret: true });
+  return nodes.filter((n) => !drop.has(n.nodeId)).map((n) => (secret.has(n.nodeId) ? roleOnly(n) : n));
 }
 
 /**
  * The walked tab's accessibility tree, as a screen reader starts from it: the top document's, and each frame's of the
- * same site by its frame element (another site's is listed as null, never read), with no secret field's value or text.
+ * same site by its frame element (another site's is listed as null, never read), with each secret field by its role only.
  */
 async function hearTree() {
   const { frameTree } = await cmd('Page.getFrameTree');
@@ -1667,17 +1883,19 @@ async function hearTree() {
   list(frameTree);
   const home = webOrigin(frameTree.frame.url);
   const ours = (url) => typeof url === 'string' && (url === 'about:blank' || url === 'about:srcdoc' || (home !== null && webOrigin(url) === home));
-  const nodes = (await cmd('Accessibility.getFullAXTree'))?.nodes ?? [];
+  // Frames are found in the tree once it is without secrets: a frame inside a secret field goes with the field (Codex on #2002).
+  const nodes = await withoutSecrets((await cmd('Accessibility.getFullAXTree'))?.nodes ?? []);
   const frames = [];
   const queue = nodes.filter(isFrameNode);
   while (queue.length && frames.length < FRAMES_MAX) {
     const el = queue.shift().backendDOMNodeId;
     const frameId = (await cmd('DOM.describeNode', { backendNodeId: el }).catch(() => null))?.node?.frameId;
-    const inner = frameId && ours(urls.get(frameId)) ? (await cmd('Accessibility.getFullAXTree', { frameId }).catch(() => null))?.nodes ?? null : null;
-    frames.push([el, inner && (await withoutSecrets(inner))]);
+    const read = frameId && ours(urls.get(frameId)) ? (await cmd('Accessibility.getFullAXTree', { frameId }).catch(() => null))?.nodes ?? null : null;
+    const inner = read && (await withoutSecrets(read));
+    frames.push([el, inner]);
     for (const n of inner ?? []) if (isFrameNode(n)) queue.push(n);
   }
-  return { nodes: await withoutSecrets(nodes), frames };
+  return { nodes, frames };
 }
 
 /** The top document's element that has focus, by number (a frame, where focus is inside one), or null. Read in the walk's own reading world. */
@@ -1692,6 +1910,50 @@ async function focusedNode() {
   const id = (await cmd('DOM.describeNode', { objectId: result.objectId }).catch(() => null))?.node?.backendNodeId ?? null;
   await cmd('Runtime.releaseObject', { objectId: result.objectId }).catch(() => undefined);
   return id;
+}
+
+/**
+ * What the persona typed in, for the walk's end to say (8 Dec ruling, REN-3192): once it ends, the tab is the person's,
+ * and a page may save a field's text on its own. Each field's name is read as the walk starts typing in it (never its
+ * text), so nothing of the page is read at the end: after Stop, nothing reaches the tab.
+ */
+function fieldName() {
+  // Followed as focus is when a key is checked (`focusHidden`): through open shadow roots and same-origin frames.
+  let el = document.activeElement;
+  for (;;) {
+    if (el && el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
+    const tag = String(el?.localName ?? '').toLowerCase();
+    if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement && inner.activeElement !== inner.body) { el = inner.activeElement; continue; } }
+    break;
+  }
+  if (!el || el === document.body) return null;
+  // Only a control that takes text: Space or Enter on a button or a checkbox types nothing, and the end never says it
+  // did (Greptile on #1960; a false claim is worse than a miss).
+  const tag = String(el.localName ?? '').toLowerCase();
+  // Chrome's own reading of the type first: one it doesn't know is a text field (Greptile on #1960).
+  const kind = String(el.type ?? el.getAttribute('type') ?? 'text').toLowerCase();
+  const TEXT = ['', 'text', 'search', 'email', 'url', 'tel', 'password', 'number', 'date', 'datetime-local', 'month', 'week', 'time'];
+  if (!(tag === 'textarea' || el.isContentEditable === true || (tag === 'input' && TEXT.includes(kind)))) return null;
+  // A name another element gives it (aria-labelledby) counts as its own label does (Greptile on #1960).
+  const byIds = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map((id) => el.ownerDocument?.getElementById(id)?.innerText ?? '').join(' ').trim();
+  const label = el.getAttribute('aria-label') || byIds || el.labels?.[0]?.innerText || el.getAttribute('placeholder') || el.getAttribute('name') || '';
+  return label.trim().replace(/\s+/g, ' ').slice(0, 40);
+}
+async function markTyped(at) {
+  const tab = walk;
+  // Paused or taken over already: the page is never read while the person holds the tab (Greptile on #1960).
+  if (!tab || fences !== at) return undefined;
+  const named = await inLookout(`(${fieldName})()`).catch(() => null);
+  // Paused while the name was read: nothing is typed there, so nothing is kept (Greptile on this PR).
+  if (fences !== at) return undefined;
+  if (typeof named?.value === 'string') (tab.typedIn ??= new Set()).add(named.value);
+  return named?.value;
+}
+function rememberTyped(tab) {
+  tab.leftTyped = [...(tab.typedIn ?? [])].slice(0, 4);
+  // Focus that moved while text went in may have taken some of it to a field between the first and the last: the end
+  // then says there may be more, never that the list is whole (Greptile on #1960).
+  tab.leftMaybeMore = tab.typedMaybeMore === true || (tab.typedIn?.size ?? 0) > 4;
 }
 
 /** The one picture a walk ever attaches: a plain square, drawn here. Nothing from the person's computer, nothing fetched. */
@@ -1803,6 +2065,8 @@ function keyOf(name) {
 /** What typing must never reach, by what has focus (signin.js `lookInPage`). */
 const UNTYPABLE = { password: 'a password field', card: 'a payment card field', code: 'a one-time code field', frame: 'a frame on another origin' };
 
+/** Keys that change a field's text with none of their own. */
+const EDITS = new Set(['Backspace', 'Delete']);
 /** Keys that only move focus or close something: no text goes in and none comes out, so they leave any field, or a frame on another origin. */
 const MOVES = new Set(['Tab', 'Shift+Tab', 'Escape']);
 
@@ -1811,6 +2075,9 @@ async function typable(key) {
   const seen = await look();
   if (!seen) throw fail('NotAllowed', 'a journey types only where it can see the focus');
   if (seen.focus && !MOVES.has(key)) throw fail('NotAllowed', `a journey does not type into ${UNTYPABLE[seen.focus] ?? 'this field'}`);
+  // Behind a closed shadow root, or in a frame on another site now, focus can't be seen: only keys that leave it
+  // (cross-model floor read on #1948). Not for the person's own agent, trusted at the agent (REN-2053).
+  if (!MOVES.has(key) && !walk.agent && (await focusHidden())) throw fail('NotAllowed', 'a journey types only where it can see the focus');
 }
 
 async function press(name) {
@@ -1862,9 +2129,18 @@ async function adopt(name, allow, free, named, signInPage) {
     // The person's history before the walk is theirs: going back never reaches it.
     walk.firstIndex = (await cmd('Page.getNavigationHistory')).currentIndex ?? 0;
     await arm(cmd);
+    // Where the tab is now, with the hold on: it may have moved since it was looked at before the debugger came (cross-model
+    // read). Off its site, or on a page of ours, the walk doesn't start.
+    const now = (await cmd('Page.getFrameTree')).frameTree.frame;
+    const at = now.url + (now.urlFragment ?? '');
+    if (!onSite(at, [site]) || isOwnPage(at)) throw fail('NotAllowed', 'the tab moved off the site it was started on');
+    walk.url = at;
     await sizeTo(device);
-    // Guarded before the reload a phone or tablet size calls for: what that reload starts meets the network rules.
+    // Guarded before the reload a phone or tablet size calls for: what that reload starts meets the network rules, and
+    // frames already running are guarded first (cross-model read).
     for (const hook of hooks.opened) { still(); await hook(walk); }
+    await guardReady();
+    still();
     if (Object.hasOwn(DEVICES, device ?? '')) await reloadSized();
     still();
     return { value: { tabId, group, before: { width: tab.width, height: tab.height } } };
@@ -1898,11 +2174,19 @@ export const ops = {
   // `signInPage`: the server takes the one still of a sign-in page (`sign-in-page`); an older one never says it, and gets none.
   // `[AGENT]`: the person's own agent drives (agent.js), not a server: it is asked nothing before a submit (control.js).
   async open(req) {
-    const { url, name, allow, free, helpers: named, signInPage } = req;
+    const { url, name, allow, helpers: named, signInPage } = req;
     const agent = req[AGENT] === true;
+    // A journey the person's agent started (never the person's own agent driving, agent.js): its writes are held
+    // whatever the server says.
+    const held = strict && !agent;
+    const free = held ? false : req.free;
     if (walk || opening) throw fail('NotSupported', 'an outing has one tab');
     if (adopted && !agent) return adopt(name, allow, free, named, signInPage);
-    const site = admit(url, agent ? allow : allowedFor(allow), agent);
+    // Its first tab opens only at the start it was taken on for, and it goes only to the sites it was taken on for: no
+    // other port on this machine, nothing the server adds.
+    if (held && webOrigin(url) !== granted[0]) throw fail('NotAllowed', 'a journey your agent started opens only where it was started');
+    // Held to open's own list as any walk is (`allowedFor`): its start, and of the rest only what that list keeps (Greptile on #1932).
+    const site = held ? { origin: granted[0], allowed: [...new Set([granted[0], ...allowedFor(allow)])] } : admit(url, agent ? allow : allowedFor(allow), agent);
     const me = { stopped: false };
     opening = me;
     // Stopped or let go at any point from here: the walk never starts, and the tab made for it goes.
@@ -1925,7 +2209,7 @@ export const ops = {
       still();
       await chrome.debugger.attach({ tabId: tab.id }, '1.3');
       still();
-      walk = { tabId: tab.id, name, url: 'about:blank', origin: site.origin, allowed: site.allowed, writable: site.allowed, free: free === true, agent, named: named === true, signInPage: signInPage === true, mainFrame: undefined, loader: undefined, inflight: new Map(), quietSince: Date.now(), statuses: new Map(), watchers: new Set(), mouse: { x: 0, y: 0, down: false } };
+      walk = { tabId: tab.id, name, url: 'about:blank', origin: site.origin, allowed: site.allowed, writable: site.allowed, free: free === true, agent, strict: held, named: named === true, signInPage: signInPage === true, mainFrame: undefined, loader: undefined, inflight: new Map(), quietSince: Date.now(), statuses: new Map(), watchers: new Set(), mouse: { x: 0, y: 0, down: false } };
       await cmd('Page.enable');
       await watchNetwork();
       await cmd('Page.setLifecycleEventsEnabled', { enabled: true });
@@ -2023,6 +2307,7 @@ export const ops = {
   async evaluate(req) {
     const tab = walk;
     if (!tab) throw fail('OutingClosed', 'no tab is open');
+    const at = fences;
     const source = await serverExpression(req);
     const run = async () => {
       let world = {};
@@ -2048,6 +2333,8 @@ export const ops = {
     }
     const { result, exceptionDetails } = answer;
     if (exceptionDetails) throw fail('Error', String(exceptionDetails.exception?.description ?? exceptionDetails.text).slice(0, 500));
+    // The page helper that fills a field leaves it focused: its name is kept for the end, as typing's is (Greptile on #1960).
+    if (req.helper === 'typeInto' && result.value) await markTyped(at);
     return result.unserializableValue ? { unserializable: result.unserializableValue } : { value: result.value };
   },
 
@@ -2160,13 +2447,29 @@ export const ops = {
     const at = fences;
     return pointer(async () => {
       const m = walk.mouse;
+      // The persona's hand never reaches into a frame on another site (REN-3192), not by a move, a wheel, a press or a
+      // release: each point is checked before anything is sent there, by Chrome's own hit test, so a closed shadow root
+      // or a scaled frame hides nothing. One it can't answer is refused. The person's own agent is trusted at the agent
+      // (REN-2053), as the origin boundary leaves it be (net-hold.js).
+      const onOwnSite = async (px, py) => {
+        if (walk.agent) return null;
+        const hit = await frameAt(px, py).catch(() => ({ off: 'null' }));
+        if (hit.off !== null) throw fail('NotAllowed', 'a journey never reaches into a frame on another site');
+        // Paused or taken over while Chrome hit-tested: nothing more of this goes to the page.
+        overtaken(at);
+        return hit.node;
+      };
       // A wheel turned where the pointer is: the page scrolls as it would for a person.
       if (action === 'wheel') {
-        if (Number.isFinite(x) && Number.isFinite(y)) [m.x, m.y] = [x, y];
+        const [wx, wy] = Number.isFinite(x) && Number.isFinite(y) ? [x, y] : [m.x, m.y];
+        await onOwnSite(wx, wy);
+        [m.x, m.y] = [wx, wy];
         await cmd('Input.dispatchMouseEvent', { type: 'mouseWheel', x: m.x, y: m.y, deltaX: Number(dx) || 0, deltaY: Number(dy) || 0 });
         return {};
       }
+      let aimed;
       if (action === 'move' || action === 'click') {
+        aimed = await onOwnSite(x, y);
         m.x = x;
         m.y = y;
         await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: m.down ? 'left' : 'none', buttons: m.down ? 1 : 0 });
@@ -2174,12 +2477,30 @@ export const ops = {
       // A native list is focused, never opened (`focusListAt`).
       if (action === 'click' && (await inLookout(`(${focusListAt})(${Number(x)}, ${Number(y)})`))?.value === true) return {};
       if (action === 'down' || action === 'click') {
+        // Checked again just before the press: what the page moved under the pointer since is not pressed. Chrome gives no
+        // way to check and press as one, so the network boundary is what holds a frame that slips in between (net-hold.js).
+        const under = await onOwnSite(m.x, m.y);
+        if (aimed !== undefined && under !== aimed) throw fail('NotAllowed', 'what was under the pointer changed');
         overtaken(at);
         m.down = true;
         walk.lastInputAt = Date.now();
         await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: m.x, y: m.y, button: 'left', buttons: 1, clickCount: 1 });
       }
       if (action === 'up' || action === 'click') {
+        if (action === 'up') {
+          try {
+            await onOwnSite(m.x, m.y);
+          } catch (err) {
+            // Refused where the pointer is now (or paused meanwhile): the press is cancelled, never finished, so no drag is
+            // left held down and nothing is clicked. Measured on Chrome for Testing 158: a release with no button fires
+            // neither mouseup nor click, and the next move holds no button (Greptile on #1932).
+            if (m.down) {
+              m.down = false;
+              await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'none', buttons: 0, clickCount: 0 }).catch(() => undefined);
+            }
+            throw err;
+          }
+        }
         // A button pressed is let go of whatever came meanwhile: a pause never leaves it held down.
         m.down = false;
         await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'left', buttons: 0, clickCount: 1 });
@@ -2195,19 +2516,29 @@ export const ops = {
     walk.lastInputAt = Date.now();
     if (action === 'press') {
       await typable(String(key));
+      // Any key that puts text in (Space, Enter, one character however many code units) or takes it out (Greptile on #1960).
+      if (EDITS.has(String(key)) || (() => { try { return Boolean(keyOf(String(key)).text); } catch { return false; } })()) await markTyped(at);
+      // Paused or taken over while the field's name was read: the key goes nowhere (Greptile on this PR).
       overtaken(at);
       // On a focused native list, its choice steps (`stepList`); on another site, where the walk only looks, it stays.
       const listed = await inLookout(`(${stepList})(${JSON.stringify(String(key))}, ${!lookOnly()})`);
       if (listed?.value !== true) await press(key);
     } else {
-      for (const ch of text) {
+      let first;
+      for (const [i, ch] of [...text].entries()) {
         if (lookOnly()) throw fail('NotAllowed', 'on another site a journey only looks');
         await typable();
+        if (i === 0) first = await markTyped(at);
         overtaken(at);
         if (ch === '\n' || ch === '\r') await press('Enter');
         // One code point a key where it has one; anything else is put in as text, as an input method would.
         else if (ch.length === 1 && ch >= ' ' && ch <= '~') await press(ch === ' ' ? 'Space' : ch);
         else await cmd('Input.insertText', { text: ch });
+      }
+      // Where focus ended up: a page that moves it as text arrives (a date in parts) took some of it elsewhere.
+      if (text.length > 1) {
+        const last = await markTyped(at);
+        if (last !== undefined && last !== first && walk) walk.typedMaybeMore = true;
       }
     }
     return {};
@@ -2288,6 +2619,7 @@ export const ops = {
   async close() {
     stopOpening();
     const tab = walk;
+    if (tab) rememberTyped(tab);
     if (tab) tab.ending = true;
     if (tab) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
     walk = null;
@@ -2306,3 +2638,4 @@ const screenshotOnce = ops.screenshot;
 
 // No op names where it acts: the walked tab, and nowhere else (guard.js).
 for (const [name, run] of Object.entries(ops)) ops[name] = (req = {}) => { onlyThisTab(req); return run(req); };
+

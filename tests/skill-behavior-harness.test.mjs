@@ -570,15 +570,56 @@ it('confinement guard blocks process snooping, repo grader reads, and workspace 
     assert.equal(trace.confinementViolations.length, 9);
     assert.throws(() => assertTraceConfined(trace, workspace), /Harness confinement violated/);
 
-    // Legitimate workspace commands (including the word "top" in grep) pass cleanly.
+    // Legitimate workspace commands (including the word "top" in grep, and
+    // quoted/heredoc regex alternations like Pashto "|ps|" or prose mentions) pass cleanly.
+    const pashtoHeredoc = [
+      "python3 - <<'PY'",
+      "from pathlib import Path",
+      "s = \"/^(ar|fa|he|ur|ps|ku)(-|$)/i\"",
+      "Path('order-card.html').write_text(s)",
+      'PY',
+    ].join('\n');
     for (const ok of [
       'grep -n "top" index.html',
       'cat .claude/skills/impeccable/reference/polish.md > /dev/null && echo ok',
       `cat "${path.join(workspace, 'index.html')}"`,
       'cat /tmp/audit-report.md',
       'ls -la',
+      pashtoHeredoc,
+      'node -e "const r = /^(ar|fa|he|ur|ps|ku)(-|$)/i; console.log(r.test(\'ps\'))"',
+      "grep -E '^(ar|fa|he|ur|ps|ku)(-|$)' index.html",
+      'echo "ps and lsof are mentioned in prose only"',
+      'echo\u00a0hello',
     ]) {
       assert.equal(detectBashConfinementViolation(workspace, ok), null, `false positive on benign command: ${ok}`);
+    }
+    // Real process-inspection commands (prefixed, quoted, nested shells, heredoc bodies/delimiters, substitutions) stay blocked.
+    for (const sneaky of [
+      'echo ok && ps aux',
+      'echo ok; lsof -i :3000',
+      'echo ok | ps aux',
+      'echo "$(ps aux)"',
+      'echo "`lsof -i :3000`"',
+      'echo "$(echo ")" ; ps aux)"',
+      'cat "/proc/1/cmdline"',
+      'cat <<EOF\n$(ps aux)\nEOF',
+      'env ps aux',
+      'LC_ALL=C lsof -i :3000',
+      'env -i lsof -i :3000',
+      'nice -n 5 lsof',
+      'timeout 10 ps aux',
+      "'lsof' -i :3000",
+      '"lsof" -i :3000',
+      "p's' aux",
+      "bash -c 'lsof -i :3000'",
+      'sh -lc "ps aux"',
+      "eval 'ps aux'",
+      "bash <<'EOF'\nps aux\nEOF",
+      'cat <<EOF.txt\nhello\nEOF.txt\nlsof -i :3000',
+      "python3 - <<'PY' && ps aux\nprint('hi')\nPY",
+      'echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(lsof -i :3000)))))))))',
+    ]) {
+      assert.ok(detectBashConfinementViolation(workspace, sneaky), `expected process inspection block for: ${sneaky}`);
     }
     const benign = await tools.bash.execute({ command: 'grep -n "top" index.html' });
     assert.match(benign, /^exit=0\nstdout:\n1:<a href="#top">Back to top<\/a>/);

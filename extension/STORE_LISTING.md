@@ -1,119 +1,361 @@
-# Chrome Web Store Listing
+# Chrome Web Store listing
 
-Copy for the Developer Dashboard. Every field below maps to one dashboard
-field; paste them as they are. Keep this file in step with the manifest
-(`extension/manifest.json`) and the rule registry (the count comes from
-`extension/detector/antipatterns.json` after `bun run build:extension`).
+Text for the Developer Dashboard, version 1.5.0, one section per field. Paste what is inside each block.
+Keep it in step with `extension/manifest.json` and the code named beside each permission.
+The release pull request sets the manifest to 1.5.0.
 
-> Draft: the lines about journeys (permissions, remote code, data usage) are not
-> final. The repository owner reviews store copy before any of it is pasted.
+> Draft: the repository owner reviews this text before any of it is pasted.
 
-This listing describes the store build (`dist/extension.zip`, staged by
-`bun run build:extension`). The unpacked development build (the `extension/`
-folder as committed) does more, and none of it ships to the store: it signs in
-to an Impeccable account (`identity`, `alarms`, `notifications`), starts
-journeys on the person's own tab from the side panel, checks in with the server
-every 30 seconds while signed in with Impeccable Pro, sends the side panel's
-current page address (query included), task and persona text to the server, offers talk to type through
-Chrome's speech recognition, and takes journeys from staging and this machine.
+It describes the store build (`dist/extension.zip`, from `bun run build:extension`) **with sign-in open in
+production** (`impeccable_sign_in_open`). With sign-in closed, the side panel shows only Scan this page, and this
+text must not be used.
 
-## Name
+Limits: [75 for the name](https://developer.chrome.com/docs/extensions/reference/manifest/name) and [132 for the short description](https://developer.chrome.com/docs/extensions/reference/manifest/description) are in Chrome's written docs. 16,000 for the description and 1,000 for the privacy fields are the counters in Google's screenshots of the [listing](https://developer.chrome.com/docs/webstore/cws-dashboard-listing) and [privacy](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy) tabs. Check the counter when you paste.
+
+## Store listing tab
+
+### Name (10 of 75)
+
+From the package. You can't type it in the dashboard.
+
+```text
 Impeccable
+```
 
-## Short description (132 chars max)
-The bar for what you ship with AI agents. Find the slop, friction and clutter on any page, and see what to fix.
+### Short description (126 of 132)
 
-## Detailed description
+From the package (`description` in `manifest.json`). You can't type it in the dashboard.
 
-Impeccable is the bar for what you ship when you build with AI agents. This extension checks any page in your browser against 62 rules for slop, friction and clutter. Open the Impeccable panel in DevTools on any page and overlays highlight each issue, from AI-generated design tells to accessibility and quality problems.
+```text
+Check a page before you ship. See what looks vibe coded, what stands out and what's out of line. Copy the list for your agent.
+```
 
-WHAT IT DETECTS
+### Description (3,619 of 16,000)
 
-AI slop (design tells that scream "AI made this"):
-- Cream and beige "AI default" backgrounds
-- Purple/violet AI color palettes
-- Gradient text on headings
-- Side-tab and rounded-border accent stripes
-- Nested cards, monotonous spacing, icon-tile stacks, edge-flush cards
-- Bounce and elastic easing, hover image zoom, marquees, pulsing dots, blinking cursors
-- Dark mode with glowing accents, radial halos and spotlight glows
-- Overused fonts, flat type hierarchy, italic-serif heroes
-- Oversized H1s, extreme negative letter-spacing
-- Uppercase eyebrow chips, kickers above headings, numbered section markers
-- Em-dash overuse, marketing buzzwords, aphoristic cadence, "theater" phrases
-- Thin borders with wide drop shadows, repeating-stripe and grid backgrounds
-- Shape-assembled illustrations, organic clip paths, buried raster images
+```text
+Impeccable checks the design of the page you have open. Click its icon, pick a check in the side panel, and see what to fix on the page itself. Copy what you find and paste it into your coding agent.
 
-Quality issues (general design and accessibility):
-- Low contrast text (WCAG AA), gray text on colored backgrounds, occluded text
-- Cramped padding, tight line height, uneven heading rhythm
-- Skipped heading levels
-- Line length too long, text running to the viewport edge, columns overflowing the first viewport
-- Tiny body text, undersized UI text, justified text, all-caps body copy, wide letter-spacing
-- Layout-property animations, clipped overflow containers, text overflow
-- Broken images, script errors, content hidden at rest, repeated container text
-- Drift from a project's own design system (fonts, colors, radii, type sizes)
+THIS UPDATE ASKS FOR NEW PERMISSIONS
+If you already use Impeccable, Chrome turns it off after this update until you accept the new permissions. They are for Impeccable Pro:
+- The page debugger, tab groups and downloads are for journeys and your own coding agent: to click, type and take screenshots in one tab, name its tab group, and cancel any download it starts.
+- Notifications tell you when your coding agent wants to start a journey or use a site.
+- Cooperating native applications means Impeccable's own programs on your computer, the Loop app and the command line tool.
+The free checks don't use any of these. Impeccable also moved to Chrome's side panel, so its DevTools panel is gone.
 
-HOW IT WORKS
+FREE CHECKS, NO ACCOUNT NEEDED
+- Slop check finds what makes a page look vibe coded, like gradient text, nested cards and overused fonts. It also finds low contrast and tiny text. Findings are listed in the panel and outlined on the page.
+- Focus check blurs the page or takes away its color, so you can see if your main message and main button still stand out.
+- Align check finds edges, icons and corners that are slightly off.
+- Heat map colors the page by what stands out. It is worked out from how the page looks. Nobody's eyes are tracked.
 
-1. Install the extension
-2. Open DevTools on any page (Cmd+Opt+I / F12) and click the "Impeccable" panel tab
-3. The page is scanned and overlays highlight every finding
-4. The panel lists the findings, grouped as AI tells and quality issues
-5. Click any finding to jump to the element in the Elements panel
+JOURNEYS, WITH IMPECCABLE PRO
+Pick a persona and write a task. Approve the plan, then watch the persona try it in the tab you have open and see where it runs into trouble. It uses the site as you, signed in if you are. It pauses at a sign-in page so you can sign in yourself, and you can press Stop at any time.
 
-FEATURES
+ALSO WITH PRO
+- Your own coding agent can use a site in your browser through the Impeccable command line tool, once you allow that site.
+- Live tries new designs for a part you pick in an app running on your own computer. It needs the Impeccable Loop app.
 
-- Scans when you open the panel; opt in to scanning the moment DevTools opens
-- Grouped findings: AI tells vs. quality issues
-- Click-to-inspect: jump from a finding to the element
-- Toggle overlays on/off from the DevTools panel or the side panel
-- Per-rule settings: disable detections you don't care about
-- Re-scans on navigation, including SPA route changes
-- Works on any website, including pages with a strict Content Security Policy
-- Scans run 100% locally, no data sent anywhere
+WHAT LEAVES YOUR BROWSER
+The checks run in your browser. They don't send us the page, pictures of it or what they find. Until you sign in or start a journey, the extension only asks our server if sign-in is open.
 
-JOURNEYS
+Signed in with Pro, the extension sends our server:
+- The site you have open, while the journeys screen is showing, to list the personas for that site.
+- Your task, the persona and the page's full address, to write the plan. Our AI provider gets the task, the persona's name and role, and the site's name. This can happen while you are still writing the task.
+- During a journey, screenshots, video, text and addresses of the pages it visits, and your browser and extension versions. We use the pages to run the journey and show you the replay, and send them to our AI provider. Password, card and one-time code fields that the page marks as such are covered in screenshots. Keep journeys off private sites, like banking or health.
+- What you write and pick when you create a persona. We send it to our AI provider to make the persona.
+- Every 30 seconds, a question: does your agent want to start a journey? It carries no page data. On a site you always allow, that journey starts by itself.
+- In Live, the HTML and CSS of the part you pick, its page address and what you ask for. We send all but the address to our AI provider to make the designs.
 
-Journeys are part of Impeccable Pro, started from the Impeccable web app. The person picks a persona and what it should do; the extension opens one new tab in a tab group of its own and lets Impeccable's server drive that tab, step by step, while the person watches. A side panel shows each step, and the person can pause, take over or stop at any time. A journey acts only on the one tab it opened, and only on the site the person chose.
+What your own coding agent reads goes to that agent. If you talk instead of typing, Chrome sends your voice to Google's speech service.
 
-The same 62 rules power the free Impeccable skill and CLI, built from one open-source rule engine.
+Privacy policy: https://app.impeccable.style/privacy
+Source code: https://github.com/pbakaus/impeccable
+```
 
-Open source at https://github.com/pbakaus/impeccable
+No rule count: the registry has 62 rules, but some can't fire in the extension, such as the four that need a
+project's DESIGN.md.
 
-## What's new (version notes for 1.4.0)
+### What's new (version notes for 1.5.0)
 
-The detector now runs as WebAssembly in an extension offscreen document. The page is snapshotted and the rules evaluate that snapshot, so a site's Content Security Policy no longer decides whether the detector runs. Same rules as the Impeccable CLI, built from the same source. New "offscreen" permission for exactly that; nothing about what the extension can see has changed.
+```text
+Impeccable moves to Chrome's side panel (the old DevTools panel is retired) with Slop, Focus, Align, and Heat map checks. Copy all findings in one click for your coding agent. Expanded local detection with open shadow-root support, straggler, unbalanced-heading, and hard-offset-shadow checks, grouped duplicate counts, and more reliable checks across client-side routes and extension reloads.
+```
 
-## Category
+### Category
+
+```text
 Developer Tools
+```
 
-## Language
+### Language
+
+```text
 English
+```
 
-## Privacy policy URL
-https://impeccable.style/privacy
+## Test instructions tab
 
-## Single purpose description
-Check and test your site's design: find design problems on any page, and, with Impeccable Pro, watch personas try your site.
+Username: `reviewer`. Password: from the one-time output of the reviewer password script. It is never written here or
+anywhere else. Sign-in for reviewers is switched on for 14 days at most and every sign-in alerts us.
 
-## Permission justifications (Privacy practices tab)
+### Additional instructions (449 of 500)
 
-- **activeTab**: Scans the page the user is looking at when they open the panel or press Scan in the popup; nothing runs on tabs the user has not asked about.
-- **scripting**: Injects the content script that takes the page snapshot and draws the finding overlays on the current tab.
-- **storage**: Saves the user's own settings (disabled rules, overlay visibility, the auto-scan preference) in Chrome sync storage. No page data is stored.
-- **webNavigation**: Re-scans after in-page navigation in single-page apps, where no full page load happens.
-- **offscreen**: Runs the WebAssembly rule engine over the page snapshot in an offscreen document, because page Content Security Policies block WebAssembly in the content-script and page worlds. The document is created for a scan and closed afterward.
-- **Host permission (all sites)**: The user can scan any site they visit; the scan runs only on the active tab when the user asks for it. Journey content scripts run only on the Impeccable web app's journey and sign-in pages.
-- **debugger**: Drives the one tab a journey opens: clicks, typing, screenshots and page reads that the server asks for, and holding that tab to the site the person chose. It attaches only to that tab, only after the person starts a journey from the Impeccable web app, and detaches when the journey ends or the person stops it.
-- **tabs**: Opens the journey's tab, closes tabs its page tries to open, and reads that tab's address so it can be stopped the moment it leaves the chosen site.
-- **tabGroups**: Puts the journey's tab in a named group of its own so the person can tell it apart from their own tabs.
-- **sidePanel**: Shows the journey as it happens, with Pause, Take over and Stop.
-- **downloads**: Cancels and removes any download the journey's tab starts; a journey never saves files.
-- **declarativeNetRequestWithHostAccess**: While a journey runs and has not been allowed to change anything, blocks requests that would change something (form posts and other writes) that the journey's own page cannot be held from: a tab it opens, a frame from another site inside it, and its site's background workers. The rules are removed as soon as writes are allowed, the person takes over, or the journey ends.
+```text
+1. Open www.w3.org/WAI/demos/bad/before/home.html (W3C's demo site) and click the Impeccable icon.
+2. No login: try Slop check, Focus check, Align check, Heat map. In Focus check and Heat map, click a headline.
+3. Right-click the icon, choose Options, then "Chrome Web Store reviewer? Sign in here". Use the login above.
+4. Return to the W3C tab. Click Got it, Let's go. Pick a persona, type "Find a concert ticket", click Start, then Start journey.
+```
 
-## Remote code
-The extension's own code, including the rule engine (WebAssembly), ships inside the package. A journey runs only the extension's own page helpers (`walks/page-helpers.js`, generated, readable source): the server names one and gives its data, to read and act on the journey's tab, never typing into or reading a field the page marks as a password, card or one-time code (by its `type` or `autocomplete`), and taking screenshots with those fields blacked out (checked as drawn before each screenshot, which is not taken otherwise). A field that may hold a password (one named for a password, or a text field a "show password" button put in its place) is blacked out and never read too. A card or code field the page does not mark is not known as one. A journey marks each password field it sees on the journey's tab (`data-impeccable-secret-field`), each field that may hold one (`data-impeccable-secret-maybe`), and the forms round them (`data-impeccable-secret-form`, `data-impeccable-secret-form-name`), so one the person shows as text stays covered in screenshots; the marks stay with that page. Cookie banners are declined with DuckDuckGo's autoconsent rules (MPL-2.0), bundled in `walks/consent-rules.js`. Until every server names helpers, an older server may still send short page scripts that run in the journey's tab only, and such a journey pauses while a password field or a field that may hold one is filled (for the latter, until the person presses Continue); nothing from the network runs in the extension itself.
+Journeys can't run on our own sites, so the steps use W3C's demo page. Live needs the Impeccable Loop app, so a
+reviewer can't try it.
 
-## Data usage
-Scans run locally; no page content, findings, or identifiers leave the browser. During a journey the person started, what the server asks for of the journey's tab (screenshots, page content and its address) is sent to Impeccable's server to run the journey and show its results to that person; nothing from any other tab is read or sent. When a journey pauses itself at a sign-in page, it takes one screenshot of that page with every field drawn blank and sends it with the page's title, if the server asks for it. Nothing else of the journey's tab is taken or sent while it is paused. Outside a journey the extension sends nothing to any server. Certify: not being sold to third parties, not used for purposes unrelated to the single purpose, not used for creditworthiness or lending.
+### What's free and what needs Pro
+
+For the description and any reviewer question:
+
+```text
+Free, no account: Slop check, Focus check, Align check and Heat map, on any page, run in your browser.
+Impeccable Pro: journeys (a persona tries a task on your site in one tab, with Stop), your own coding agent using sites you allow in this browser, and Live (redesigns of a part of your own app, with the Impeccable Loop app).
+```
+
+## Privacy tab
+
+### Single purpose (349 of 1,000)
+
+```text
+Impeccable helps people who build websites find and fix design problems on the pages they open in Chrome. The checks find problems in how a page looks. Journeys find problems in how it works for people, by having a persona try a task on it. Live tries a fix on the person's own app, and the person's coding agent can open the site to check its work.
+```
+
+### Permission reasons
+
+#### scripting (315 of 1,000)
+
+```text
+Adds the extension's own packaged scripts to the page the person is checking, to read its layout and styles and to draw the results on it. In a journey, it covers password, card and one-time code fields before a screenshot. In Live, it adds the tools for picking and previewing a part of the person's own local app.
+```
+
+Code: `background/service-worker.js` (`ensureContentScriptInjected`, `heatOf`, `focusOn`), `walks/driver.js` (`coverSecrets`), `account/live/worker.js` (`inject`)
+
+#### storage (308 of 1,000)
+
+```text
+Saves the person's choices: rules turned off and display settings (in Chrome sync), findings they removed from a list (as short codes), sites they always allow their coding agent to use, the app they picked for a site, and the screen size for journeys. It also keeps a journey's progress until Chrome closes.
+```
+
+Code: `popup/popup.js`, `walks/panel/issue-cards.js` (`removed`), `walks/agent.js` (`agentSites`), `walks/panel/panel.js` (`appForSite`, `walkWidth`), `walks/store.js`
+
+#### webNavigation (349 of 1,000)
+
+```text
+Clears old results when a page loads, so findings from the last page are never shown on a new one. In a journey, it lists the frames in the page so that password, card and one-time code fields in each can be covered before a screenshot. In Live, it checks that the tab still shows the same local page. It is not used to keep a list of visited pages.
+```
+
+Code: `background/service-worker.js` (`onCompleted`), `walks/driver.js` (`getAllFrames`), `account/live/worker.js` (`getFrame`, `onCommitted`)
+
+#### offscreen (218 of 1,000)
+
+```text
+Runs the packaged WebAssembly that does the checks, in a hidden extension page. Many sites' security rules block WebAssembly in the page itself. The hidden page works on the page snapshot or picture inside the browser.
+```
+
+Code: `background/service-worker.js` (`ensureOffscreenDocument`)
+
+#### debugger (583 of 1,000)
+
+```text
+Needed for journeys and for the person's own coding agent, both part of Impeccable Pro. It clicks, types, scrolls, reads the page and takes screenshots in one tab, and stops that tab from leaving the sites it is allowed on. It attaches only when the person starts a journey, when their agent uses a site they allowed, or when their agent starts a journey on a site they chose to always allow. It is on that one tab only, with a label and a Stop button on the page, and it detaches when the journey or the agent's session ends or the person presses Stop. The free checks never use it.
+```
+
+Code: `walks/driver.js` (`open`, `adopt`, `send`), `walks/guard.js`, `walks/agent.js`, `walks/badge.js`
+
+#### tabs (370 of 1,000)
+
+```text
+Reads the address of the tab in front, to know which page a check's results belong to and whether the page can be checked. In a journey, it reads the journey tab's address and title, and the address of any tab that page opens, so the extra tab can be closed. Signed in with Pro, the address of the tab in front is used to list that site's personas and to plan a journey.
+```
+
+Code: `popup/popup.js`, `walks/panel/panel.js` (`look`), `walks/driver.js` (`addressOf`), `account/worker.js` (`asked`). Probably not needed: Chrome says all-sites access already gives these fields.
+
+#### tabGroups (170 of 1,000)
+
+```text
+Names and colors the tab group a journey or the person's coding agent works in, so they can tell that tab from their others. It changes only the group the extension made.
+```
+
+Code: `walks/driver.js` (`tabGroups.update`, `tabGroups.get`)
+
+#### sidePanel (158 of 1,000)
+
+```text
+The side panel is the extension's main screen. It opens when the person clicks the icon and holds the checks, sign-in and journeys, including the Stop button.
+```
+
+Code: `walks/toolbar.js`, `walks/link.js`, `walks/agent.js`, `account/worker.js`
+
+#### downloads (203 of 1,000)
+
+```text
+Cancels and removes a file that a journey's tab, or the tab the person's coding agent is using, starts to download. It finds that one download by its address. The person's other downloads are left alone.
+```
+
+Code: `walks/guard.js` (`refuseDownload`)
+
+#### identity (212 of 1,000)
+
+```text
+Opens Chrome's sign-in window when the person presses Sign in with Pro, and brings the answer back to the extension. It signs in to an Impeccable account. It does not read the person's Google account from Chrome.
+```
+
+Code: `account/worker.js` (`launchWebAuthFlow`, `getRedirectURL`)
+
+#### alarms (391 of 1,000)
+
+```text
+Used only while the person is signed in with Impeccable Pro. Every 30 seconds it asks our server if the person's coding agent wants to start a journey. On a site the person chose to always allow, that journey then starts by itself. On any other site, they are asked first. Every minute it checks that they still have Pro and tries to reach the Impeccable command line tool on their computer.
+```
+
+Code: `account/waiting.js` (`PERIOD`), `walks/agent.js` (`HOST_ALARM`)
+
+#### notifications (370 of 1,000)
+
+```text
+Tells the person that their coding agent wants to start a journey, or that it wants to use a site. For a journey they can press Start, or Always allow that site and start, or Not now. Always allow also lets their agent use that site from then on, and they can remove it in Options. A request to use a site is answered in the side panel. There are no other notifications.
+```
+
+Code: `account/waiting.js`, `walks/agent.js` (`notice`)
+
+#### declarativeNetRequestWithHostAccess (525 of 1,000)
+
+```text
+Keeps a journey from changing things it shouldn't. While a journey may not change anything, it blocks requests that could, such as form posts. When changes are allowed, it still blocks them to any site other than the ones the journey may change. It covers requests the debugger can't hold: from frames of other sites, from tabs the journey opens, and from background workers. The person's own sign-in is let through. The rules are removed when the person takes over or the journey ends, and never outlast the browser session.
+```
+
+Code: `walks/net-hold.js`
+
+#### nativeMessaging (301 of 1,000)
+
+```text
+Talks to two Impeccable programs on the person's own computer, and only while they are signed in with Impeccable Pro. The Impeccable Loop app works with Live on the person's own local app. The Impeccable command line tool lets their coding agent use a site in this browser, after they allow that site.
+```
+
+Code: `account/live/loop.js` (`hostFor`), `walks/agent.js` (`connect`, `admit`)
+
+#### Host permission, all sites (602 of 1,000)
+
+```text
+People check whatever site they are building or looking at, so the extension can't know the sites in advance. It reads a page only when the person opens a check on it, starts a journey on it, lets their coding agent use it, or uses Live on their own local app. While a check is open in the side panel, it also runs on the next page the person brings to the front. A few small packaged scripts load by themselves: on Impeccable's own journey, sign-in and welcome pages, to say the extension is installed and start journeys, and on localhost pages, to keep clicks on a Live preview from reaching the app.
+```
+
+Code: `host_permissions` and `content_scripts` in `manifest.json`, cut to production hosts and localhost by
+`storeManifest` in `scripts/lib/extension-manifests.js`.
+
+### Remote code: Yes, I am using remote code (751 of 1,000)
+
+```text
+All of the extension's own code and its WebAssembly are in the package. Nothing from the network runs in the extension's own pages or worker. Two Impeccable Pro features use code from our server. 1) Journeys: our server tells the extension what to do in the journey's tab through the Debugger API. It normally names a script that is in the package. An older version of our server can send a short script instead, which runs only in that tab, through the Debugger API. 2) Live: our server sends new HTML and CSS for the part of the page the person picked. The extension removes scripts and new files to load and turns links off, then shows it as a preview on the person's own local app. The designs are made on request, so they can't be in the package.
+```
+
+Why Yes: the dashboard counts any JS, Wasm or CSS that is not in the package. `serverExpression` in `walks/driver.js` runs a server's script when that server named no helpers, and `account/live/render.js` shows CSS from our server. Chrome [allows remote logic through the Debugger API](https://developer.chrome.com/docs/webstore/program-policies/mv3-requirements).
+
+### Data usage
+
+"Tick" is what the code shows. The publisher decides the open boxes and confirms the whole list before it is submitted.
+
+| Box | Answer | Why |
+|---|---|---|
+| Personally identifiable information | Tick | The account's email address and name. A persona's description can also hold personal details. |
+| Health information | Not decided | Create a persona asks "Who are you" and offers a disability (low vision, blind, colour-blind). Both go to our server. A journey can also visit a page with health details. |
+| Financial and payment information | Not decided | Not asked for. A journey can visit a page that shows it. Card fields are covered only when the page marks them. |
+| Authentication information | Tick | Impeccable sign-in tokens and a journey's one-time ticket. Passwords for other sites are not collected on purpose, and marked password fields are covered. |
+| Personal communications | Not decided | Not asked for. A journey can visit a page that shows messages. |
+| Location | Not decided | The extension never asks for it. Google's example includes IP address, which our server receives with every request. |
+| Web history | Tick | The site in front while the journeys screen shows, the full address used for a plan, and the addresses a journey visits. |
+| User activity | Not decided | A journey records the persona's clicks, typing and scrolling, and tells our server when the person pauses, continues, answers or stops. The person's own clicks and keys on pages are not logged. |
+| Website content | Tick | A journey's screenshots, video and page text, and the HTML and CSS of the part picked in Live. |
+
+### Certifications
+
+Chrome requires all three. Tick them once the publisher has confirmed.
+
+| Statement | What we know |
+|---|---|
+| I do not sell user data to third parties | Nothing in the extension does. The publisher confirms for the company. |
+| I do not use or transfer user data for purposes that are unrelated to my item's single purpose | The extension sends data only for the features above. The publisher confirms what the server and the AI provider do with it. |
+| I do not use or transfer user data to determine creditworthiness or for lending purposes | Nothing in the extension does. The publisher confirms for the company. |
+
+### Privacy policy URL
+
+```text
+https://app.impeccable.style/privacy
+```
+
+The page must cover this version before it is submitted.
+
+## The walks-held build (`dist/extension-no-walks.zip`)
+
+The fallback submission, if journeys aren't cleared for the store in time: the same checks and sign-in, with Live,
+but no journeys and no agent in this browser. Its manifest has no `debugger`, `tabGroups`, `downloads`,
+`declarativeNetRequestWithHostAccess`, `alarms` or `notifications`, and the dashboard refuses a reason for a
+permission the package doesn't ask for. Paste the blocks above, with these changes.
+
+### Description
+
+Leave out THIS UPDATE ASKS FOR NEW PERMISSIONS and JOURNEYS, WITH IMPECCABLE PRO. Use these in place of ALSO WITH PRO
+and WHAT LEAVES YOUR BROWSER:
+
+```text
+WITH IMPECCABLE PRO
+Live tries new designs for a part you pick in an app running on your own computer. It needs the Impeccable Loop app.
+
+WHAT LEAVES YOUR BROWSER
+The checks run in your browser. They don't send us the page, pictures of it or what they find. Until you sign in, the extension only asks our server if sign-in is open. In Live, signed in with Pro, it sends our server the HTML and CSS of the part you pick, its page address and what you ask for. We send all but the address to our AI provider to make the designs.
+```
+
+### Single purpose
+
+```text
+Impeccable helps people who build websites find and fix design problems on the pages they open in Chrome. The checks find problems in how a page looks, and Live tries a fix on the person's own app.
+```
+
+### Permission reasons
+
+Paste storage, webNavigation, offscreen, identity and the host permission as above. Leave out debugger,
+tabGroups, downloads, alarms, notifications and declarativeNetRequestWithHostAccess. Use these for the rest:
+
+#### scripting
+
+```text
+Adds the extension's own packaged scripts to the page the person is checking, to read its layout and styles and to draw the results on it. In Live, it adds the tools for picking and previewing a part of the person's own local app.
+```
+
+#### tabs
+
+```text
+Reads the address of the tab in front, to know which page a check's results belong to and whether the page can be checked, and so Live knows the page it's on.
+```
+
+#### sidePanel
+
+```text
+The side panel is the extension's main screen. It opens when the person clicks the icon and holds the checks and sign-in.
+```
+
+#### nativeMessaging
+
+```text
+Talks to the Impeccable Loop app on the person's own computer, and nothing else, so Live can work on the person's own local app. Only while they are signed in with Impeccable Pro.
+```
+
+### Remote code
+
+Yes, for Live alone:
+
+```text
+All of the extension's own code and its WebAssembly are in the package. Nothing from the network runs in the extension's own pages or worker. Live, part of Impeccable Pro, uses code from our server: new HTML and CSS for the part of the page the person picked. The extension removes scripts and new files to load and turns links off, then shows it as a preview on the person's own local app. The designs are made on request, so they can't be in the package.
+```
+
+### Data usage
+
+As above, but Web history and Website content cover only Live's page address and the HTML and CSS of the part
+picked, and there are no journey screenshots, video or page text.

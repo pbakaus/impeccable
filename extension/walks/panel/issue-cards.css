@@ -5,24 +5,29 @@
 @property --ring { syntax: "<number>"; inherits: false; initial-value: .12; }
 @property --s1 { syntax: "<number>"; inherits: false; initial-value: .05; }
 @property --s2 { syntax: "<number>"; inherits: false; initial-value: 0; }
-.issue { --t: .3s; --out: cubic-bezier(.25, .8, .25, 1); --ring: .12; --s1: .05; --s2: 0; position: relative; border-radius: 16px; background: var(--paper-raised);
+.issue { --t: .3s; --out: cubic-bezier(.25, .8, .25, 1); --ring: .18; --s1: .05; --s2: .07; position: relative; border-radius: 16px; background: var(--paper-raised);
   box-shadow: 0 0 0 1px oklch(13% 0 0 / var(--ring)), 0 1px 2px oklch(13% 0 0 / var(--s1)), 0 10px 24px -8px oklch(13% 0 0 / var(--s2));
   transition: --ring .2s var(--out), --s1 .2s var(--out), --s2 .2s var(--out), background-color .2s var(--out); }
 .issue.open { --s2: .1; }
-.issue:not(.off):hover, .issue.menu-on { --ring: .2; --s1: .06; --s2: .16; }
-.issue:has(> .srow > .tog:active) { --ring: .2; --s1: .02; --s2: .04; background: var(--paper); transition-duration: .06s; }
+.issue:not(.off):hover, .issue.menu-on { --ring: .26; --s1: .06; --s2: .16; }
+.issue:has(> .srow > .tog:active) { --ring: .26; --s1: .02; --s2: .04; background: var(--paper); transition-duration: .06s; }
 .issue:has(> .srow > .tog:focus-visible) { outline: 2px solid var(--gold-deep); outline-offset: 3px; }
-.issue.off { --ring: .08; --s1: 0; background: var(--paper); }
+.issue.off { --ring: .08; --s1: 0; --s2: 0; background: var(--paper); }
 .issue:has(.ib:is(:hover, :focus-visible)) { z-index: 4; }
 .issue.menu-on { z-index: 5; }
 .issue [hidden] { display: none; }
 
 /* The row: all of it opens the card, under the two buttons. */
-.issue .srow { position: relative; display: flex; align-items: center; min-height: 50px; padding: 0 10px 0 18px; }
+.issue .srow { position: relative; display: flex; align-items: center; min-height: 60px; padding: 0 10px 0 12px; }
+/* Its number on the list, counted through every group, so the list is seen as things to go through. Not read out. */
+:is(.out-slop, .out-align) .findings-list { counter-reset: issue; }
+.fl-group:not(.fl-away) .issue { counter-increment: issue; }
+.fl-group:not(.fl-away) .issue > .srow::before { content: counter(issue) / ""; position: relative; flex: none; width: 36px; height: 36px; margin-right: 14px; display: grid; place-items: center; border-radius: 10px; background: var(--gold); color: var(--on-gold); font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; pointer-events: none; }
+.fl-group:not(.fl-away) .issue.off > .srow::before { visibility: hidden; }
 .issue .tog { position: absolute; inset: 0; width: 100%; border-radius: 16px; outline: 0; }
 .issue .srow > :not(.tog) { position: relative; }
 .issue .srow > :is(.fl-name, .fl-n, .chev) { pointer-events: none; }
-.issue .srow .fl-name { padding: 13px 10px 13px 0; line-height: 20px; color: var(--ink); text-wrap: balance; }
+.issue .srow .fl-name { padding: 13px 10px 13px 0; font-weight: 600; line-height: 20px; color: var(--ink); text-wrap: balance; }
 .issue .srow .fl-n { margin-right: 8px; }
 .issue .ib { width: 34px; height: 34px; flex: none; display: grid; place-items: center; border-radius: 10px; color: var(--muted); transition: background-color .16s var(--out), color .16s var(--out); }
 .issue .ib[hidden] { display: none; }
@@ -88,7 +93,7 @@
 .issue.off .srow > .gone { opacity: 1; visibility: visible; }
 .issue.off .srow > :not(.gone) { visibility: hidden; }
 
-.issue .menu { position: absolute; z-index: 7; right: 10px; top: 46px; width: 256px; padding: 5px; border-radius: 14px; background: var(--paper-raised); box-shadow: 0 0 0 1px oklch(13% 0 0 / .12), 0 12px 32px -4px oklch(13% 0 0 / .2); transform-origin: calc(100% - 40px) 0; animation: issue-pop .14s var(--ease); }
+.issue .menu { position: absolute; z-index: 7; right: 10px; top: 52px; width: 256px; padding: 5px; border-radius: 14px; background: var(--paper-raised); box-shadow: 0 0 0 1px oklch(13% 0 0 / .12), 0 12px 32px -4px oklch(13% 0 0 / .2); transform-origin: calc(100% - 40px) 0; animation: issue-pop .14s var(--ease); }
 .issue .menu.up { top: auto; bottom: calc(100% - 4px); transform-origin: calc(100% - 40px) 100%; }
 @keyframes issue-pop { from { opacity: 0; transform: scale(.97); } }
 .issue .menu > :is(button, a) { width: 100%; min-height: 38px; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; font-size: 13.5px; font-weight: 500; line-height: 18px; color: var(--ink); text-decoration: none; }
@@ -105,13 +110,14 @@
 .issue .wrong p { padding: 7px 10px 3px; font-size: 12.5px; line-height: 17px; color: var(--muted); }
 .issue .wrong button { width: 100%; min-height: 38px; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; font-size: 13.5px; font-weight: 500; line-height: 18px; color: var(--ink); }
 .issue .wrong button:hover { background: var(--paper-deep); }
-.fl-removed { display: flex; align-items: center; justify-content: center; gap: 4px; margin-top: 16px; font-size: 13.5px; line-height: 18px; color: var(--muted); }
-.fl-removed button { min-height: 34px; padding: 0 8px; border-radius: 9px; font-size: 13.5px; font-weight: 500; color: var(--ink); text-decoration: underline; text-decoration-color: var(--mute-deep); text-underline-offset: 3px; }
-.fl-removed button:hover { background: var(--paper-deep); }
+/* Those taken off the list, at its end: off's row, as tall as its words. */
+.fl-away .issue .srow { min-height: 50px; padding: 0; }
+.fl-away .srow > .gone { position: static; flex: 1; padding-block: 6px; }
+.fl-away .gone span { min-width: 0; overflow-wrap: anywhere; }
 
 @media (max-width: 440px) {
   .issue .nums { grid-template-columns: repeat(6, 1fr); }
-  .issue .srow { padding-left: 16px; padding-right: 8px; }
+  .issue .srow { padding-right: 8px; }
   .issue .bd { padding-inline: 16px; }
   .issue .srow > .gone { padding-left: 16px; }
 }

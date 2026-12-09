@@ -23,6 +23,7 @@ import { isConsentPage, isOwnPage, webOrigin } from './guard.js';
 import { current, dispatch, onView } from './store.js';
 import { isLive } from './view.js';
 import { COPY } from './panel/copy.js';
+import { BUILD } from '../shared/build.js';
 
 export const HOST = 'style.impeccable.browser';
 /** Sites the person always allows their agent on, kept in this browser alone. */
@@ -60,6 +61,11 @@ let panelBefore = null;
 let idle = null;
 /** The refs of the last tree the agent read: its number for a control, to what that control is called. */
 let refs = new Map();
+/**
+ * Whether the person's account lets an agent in: signed in with Impeccable Pro, as the account worker says (`admit`).
+ * Off until it does. A build loaded unpacked (`devHosts`) needs no account for it.
+ */
+let admitted = BUILD.devHosts;
 
 /** An app's consent or install page: what the agent reads instead, there or when a click led there. */
 const CONSENT_LINE = 'That page grants an app access. Only the person can, in their own tab: ask them.';
@@ -80,6 +86,20 @@ async function alwaysSites() {
 }
 
 /**
+ * The one writer of the sites the person always allows: each change in turn, reading the list as the one before it
+ * left it, so an Always allow and a Remove never undo each other (Greptile on #1932). Every change goes through here:
+ * the agent's own Always allow, a journey's (account/worker.js), and Options' Remove, which asks the worker.
+ */
+let sitesEdits = Promise.resolve();
+function editSites(change) {
+  const done = sitesEdits.then(async () => { await chrome.storage.local.set({ [SITES_KEY]: change(await alwaysSites()) }); });
+  sitesEdits = done.catch(() => undefined);
+  return done;
+}
+export const addSite = (origin) => editSites((now) => [...new Set([...now, origin])]);
+export const removeSite = (origin) => editSites((now) => now.filter((kept) => kept !== origin));
+
+/**
  * Whether the agent may use `origin`: allowed for this session, always allowed, or the person says so now. By exact
  * scheme, host and port: one site's Allow covers none of its neighbours.
  */
@@ -90,7 +110,7 @@ async function mayUse(origin) {
   const stopNotice = notice(host);
   const said = await askSite(host).finally(stopNotice);
   if (said === 'once' || said === 'always') askNext = false;
-  if (said === 'always') await chrome.storage.local.set({ [SITES_KEY]: [...new Set([...(await alwaysSites()), origin])] });
+  if (said === 'always') await addSite(origin);
   if (said !== 'once' && said !== 'always') return false;
   return allow(origin);
 }
@@ -129,7 +149,7 @@ async function treeText() {
       const ref = CONTROLS.has(role) && Number.isInteger(node.backendDOMNodeId) ? node.backendDOMNodeId : null;
       if (ref !== null) refs.set(ref, name || role);
       const val = node.value?.value;
-      const line = `${'  '.repeat(depth)}${role}${name ? ` "${name}"` : ''}${val !== undefined && val !== '' ? ` = "${String(val).slice(0, 80)}"` : ''}${ref !== null ? ` [${ref}]` : ''}`;
+      const line = `${'  '.repeat(depth)}${role}${name ? ` "${name}"` : ''}${node.secret ? ' (may hold a password, card or code: not read)' : ''}${val !== undefined && val !== '' ? ` = "${String(val).slice(0, 80)}"` : ''}${ref !== null ? ` [${ref}]` : ''}`;
       size += line.length + 1;
       if (size > TREE_CHARS) { cut = true; return; }
       lines.push(line);
@@ -401,6 +421,8 @@ function over() {
 
 /** One call, answered with what the agent reads. A pause (a sign-in, the person's own) answers at once. */
 async function call(frame) {
+  // One queued before the account let go: the connection it came by is closed.
+  if (!admitted) return refused('This browser isn’t open to agents.');
   // One session a connection: the relay says when its agent goes. A name it sends only labels the panel.
   session ??= { name: agentName(frame.agent), allowed: [], n: 0, since: Date.now(), started: false, stopped: false };
   if (session.stopped) return refused('The person stopped your browser session.');
@@ -474,9 +496,14 @@ onView((view) => {
 
 /** The agent left: its walk ends, and the next connection starts afresh (a Stop's ask stays, `askNext`). */
 async function gone() {
+  // Before the session is forgotten: a tab still opening for it never finishes opening.
+  if (session?.opening) stopOpening();
   session = null;
   await end().catch(() => undefined);
 }
+
+/** Answers on the line the call came by: one closed since (`admit`) throws, and nobody is there to hear it. */
+const post = (to, message) => { try { to?.postMessage(message); } catch { /* closed */ } };
 
 /** One call at a time, in the order they came. */
 let queue = Promise.resolve();
@@ -486,23 +513,23 @@ function heard(frame) {
   if (typeof frame?.id !== 'number' || typeof frame.tool !== 'string') return;
   const from = port;
   // Ending always ends, at once: not behind a call a pause holds.
-  if (frame.tool === 'browser_end') { void end().catch(() => undefined).then(() => from?.postMessage({ id: frame.id, result: text('Ended. The tab is the person’s again.') })); return; }
+  if (frame.tool === 'browser_end') { void end().catch(() => undefined).then(() => post(from, { id: frame.id, result: text('Ended. The tab is the person’s again.') })); return; }
   // Paused or taken over: answered at once, never queued to run after Continue.
   const { state } = current();
-  if (walk?.agent && (state === 'paused' || state === 'takeover')) { from?.postMessage({ id: frame.id, result: pausedLine() }); return; }
+  if (walk?.agent && (state === 'paused' || state === 'takeover')) { post(from, { id: frame.id, result: pausedLine() }); return; }
   queue = queue.then(async () => {
     const { replied, run } = answer(frame);
-    void replied.then((result) => from?.postMessage({ id: frame.id, result }));
+    void replied.then((result) => post(from, { id: frame.id, result }));
     await run;
   }).catch(() => undefined);
 }
 
 /**
- * Connects to the CLI's host while Chrome can start it: a store build without `nativeMessaging` never does, and one
- * without the CLI installed is told so at once and tries again a minute later.
+ * Connects to the CLI's host while Chrome can start it and the account lets an agent in (`admitted`). One without the
+ * CLI installed is told so at once and tries again a minute later.
  */
 export function connect() {
-  if (port || typeof chrome.runtime.connectNative !== 'function') return;
+  if (port || !admitted || !BUILD.agent || typeof chrome.runtime.connectNative !== 'function') return;
   let p;
   try { p = chrome.runtime.connectNative(HOST); } catch { return; }
   port = p;
@@ -515,9 +542,35 @@ export function connect() {
   });
 }
 
-if (typeof chrome.runtime.connectNative === 'function') {
-  chrome.alarms?.create('agent-host', { periodInMinutes: 1 });
-  chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === 'agent-host') connect(); });
+/** The minute's alarm: the host is tried again, and the account worker asks whether an agent is still let in. */
+export const HOST_ALARM = 'agent-host';
+const keepTrying = () => { void Promise.resolve(chrome.alarms?.create(HOST_ALARM, { periodInMinutes: 1 })).catch(() => undefined); };
+
+/**
+ * The account worker's word on whether an agent may use this browser (REN-2053's Pro check): true signed in with Pro,
+ * false not, null not known (the server out of reach), which changes nothing. On false the session under way ends, the
+ * line to the CLI closes, and nothing wakes the worker for it until the next true.
+ */
+export function admit(on) {
+  if (BUILD.devHosts || !BUILD.agent || on === null || typeof chrome.runtime.connectNative !== 'function') return;
+  const was = admitted;
+  admitted = on;
+  if (on) {
+    if (!was) keepTrying();
+    connect();
+    return;
+  }
+  void Promise.resolve(chrome.alarms?.clear(HOST_ALARM)).catch(() => undefined);
+  const p = port;
+  port = null;
+  // Chrome tells the side that disconnects nothing: the session is ended here.
+  p?.disconnect();
+  if (was) void gone();
+}
+
+if (BUILD.agent && typeof chrome.runtime.connectNative === 'function') {
+  if (admitted) keepTrying();
+  chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === HOST_ALARM) connect(); });
   chrome.runtime.onStartup.addListener(connect);
   connect();
 }

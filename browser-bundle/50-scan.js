@@ -76,6 +76,7 @@ if (IS_BROWSER && !__impeccable) {
       designSystem: config.designSystem == null ? null : config.designSystem,
       lineLengthMax: config.lineLengthMax == null ? null : config.lineLengthMax,
       skipScan: config.skipScan === true,
+      unfoldRepeats: config.unfoldRepeats === true,
     });
   }
 

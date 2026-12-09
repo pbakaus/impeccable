@@ -21,11 +21,13 @@ use impeccable_common::Io;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "Usage: impeccable designer [next | answer <drawId> <file> | applied <txId> | stop]
+const USAGE: &str = "Usage: impeccable designer [--wait | next | answer <drawId> <file> | applied <txId> | stop]
 
 Lets Impeccable Loop ask your coding agent for versions of what you pick in your page (Live).
 
   impeccable designer              start, for this repository, while your agent runs
+  impeccable designer --wait       start if needed, then wait for the next request with no time limit;
+                                   for a background task beside the dev server
   impeccable designer next         wait for the next request; prints one JSON object
   impeccable designer answer <drawId> <file>
                                    send three versions: a JSON array of {\"html\",\"css\"}
@@ -55,6 +57,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     let rest = args.get(1..).unwrap_or(&[]);
     match args.first().map(String::as_str) {
         None => imp::start(io),
+        Some("--wait") if rest.is_empty() => imp::wait(io),
         Some("serve") => imp::serve(rest, io),
         Some("next") => imp::client(io, json!({ "op": "next" })),
         Some("answer") => match rest {
@@ -477,6 +480,9 @@ mod imp {
     pub fn start(io: &mut Io) -> i32 {
         unsupported(io)
     }
+    pub fn wait(io: &mut Io) -> i32 {
+        unsupported(io)
+    }
     pub fn serve(_: &[String], io: &mut Io) -> i32 {
         unsupported(io)
     }
@@ -635,6 +641,51 @@ mod imp {
     }
 
     pub fn start(io: &mut Io) -> i32 {
+        start_with(io, false)
+    }
+
+    /// `designer --wait`: the designer started if it isn't running (saying nothing), then the next request with no
+    /// deadline, as one JSON line with `do`, the one thing to do with it. Run as a background task beside the dev
+    /// server, it ends when Live sends something, so the harness wakes its agent (REN-2916, Paul's 9 Dec redirect).
+    pub fn wait(io: &mut Io) -> i32 {
+        let dir = match worktree(io).and_then(|t| session_dir(io, &t)) {
+            Ok(d) => d,
+            Err(e) => {
+                io.err(&format!("{e}\n"));
+                return 1;
+            }
+        };
+        if ask(&dir, &json!({ "op": "ping" })).is_none() && start_with(io, true) != 0 {
+            return 1;
+        }
+        let Some(mut reply) = ask(&dir, &json!({ "op": "next", "wait": true })) else {
+            io.err("The designer stopped before Live sent anything.\n");
+            return 1;
+        };
+        if let Some(e) = reply["error"].as_str() {
+            io.err(&format!("{e}\n"));
+            return 1;
+        }
+        if let Some(what) = to_do(&reply) {
+            reply["do"] = json!(what);
+        }
+        io.out(&format!("{}\n", serde_json::to_string(&reply).unwrap_or_default()));
+        0
+    }
+
+    /// What the agent does with a request `--wait` printed, then waits again; nothing for a stop.
+    fn to_do(item: &Value) -> Option<String> {
+        let me = me();
+        let again = format!("then run {me} designer --wait again in the background.");
+        Some(match item["t"].as_str()? {
+            "draw" => format!("Write three versions of element (html and css, every selector starting with .v-root) as a JSON array of {{\"html\",\"css\"}} in a file, run {me} designer answer {} <file>, {again}", item["drawId"].as_str().unwrap_or("")),
+            "keep" | "apply" => format!("Put version into the source at element.source, run {me} designer applied {}, {again}", item["txId"].as_str().unwrap_or("")),
+            "remove" => format!("Delete element from the source at element.source, run {me} designer applied {}, {again}", item["txId"].as_str().unwrap_or("")),
+            _ => return None,
+        })
+    }
+
+    fn start_with(io: &mut Io, quiet: bool) -> i32 {
         let prepared = worktree(io).and_then(|t| session_dir(io, &t).map(|d| (t, d)));
         let (tree, dir) = match prepared {
             Ok(p) => p,
@@ -652,7 +703,9 @@ mod imp {
         use std::os::unix::io::AsRawFd;
         unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
         if ask(&dir, &json!({ "op": "ping" })).is_some_and(|r| r["ok"] == true) {
-            io.out(&format!("Already designing for {repo}. Run {} designer next to take Loop's next request.\n", me()));
+            if !quiet {
+                io.out(&format!("Already designing for {repo}. Run {} designer next to take Loop's next request.\n", me()));
+            }
             return 0;
         }
         let (agent_pid, agent_name) = agent();
@@ -698,6 +751,9 @@ mod imp {
                 return 1;
             }
             if let Ok(state) = std::fs::read_to_string(dir.join("ready")) {
+                if quiet {
+                    return 0;
+                }
                 let me = me();
                 io.out(&format!(
                     "Designing for {repo} as long as this {agent_name} session runs.{}\n\
@@ -1095,7 +1151,9 @@ mod imp {
 
     /// The next request for the agent, checked again as it is handed over: the port's owner may have
     /// changed while it waited.
-    fn next_item(shared: &Shared) -> Value {
+    /// `wait`: no deadline (`designer --wait`, a background task): only a request, a stop, or its caller going away
+    /// (`alive` false: the task was cancelled) ends it, never `idle`. A caller gone takes nothing off the queue.
+    fn next_item(shared: &Shared, wait: bool, alive: &dyn Fn() -> bool) -> Value {
         let until = Instant::now() + Duration::from_secs(NEXT_WAIT_SECS);
         loop {
             let (item, binding) = {
@@ -1106,6 +1164,13 @@ mod imp {
                     }
                     if let Some(item) = st.queue.pop_front() {
                         break (item, st.binding);
+                    }
+                    if wait {
+                        if !alive() {
+                            return json!({ "t": "gone" });
+                        }
+                        st = shared.wake.wait_timeout(st, Duration::from_secs(1)).unwrap().0;
+                        continue;
                     }
                     let left = until.saturating_duration_since(Instant::now());
                     if left.is_zero() {
@@ -1148,6 +1213,14 @@ mod imp {
     }
 
     /// `next`'s reply to the agent; a request it can't be written to goes back for the agent's next `next`.
+    /// Whether the other end of an agent's connection is still there: a peek that reads end-of-file means it hung up
+    /// (a cancelled `designer --wait`), so its wait lets go of its thread and socket.
+    fn peer_open(fd: std::os::unix::io::RawFd) -> bool {
+        let mut byte = 0u8;
+        let got = unsafe { libc::recv(fd, (&mut byte as *mut u8).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
+        got != 0
+    }
+
     fn hand_over(shared: &Shared, conn: &mut UnixStream, item: Value) {
         if send_line(conn, &item).is_err() {
             requeue(shared, item);
@@ -1243,7 +1316,15 @@ mod imp {
         }
         let reply = match req["op"].as_str().unwrap_or("") {
             "ping" => json!({ "ok": true }),
-            "next" => return hand_over(shared, &mut conn, next_item(shared)),
+            "next" => {
+                use std::os::unix::io::AsRawFd;
+                let fd = conn.as_raw_fd();
+                let item = next_item(shared, req["wait"] == true, &|| peer_open(fd));
+                if item["t"] != "gone" {
+                    hand_over(shared, &mut conn, item);
+                }
+                return;
+            }
             "answer" => answer(shared, &req),
             "applied" => applied(shared, &req),
             "stop" => {
@@ -1283,6 +1364,43 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        // Catches (Greptile on #2008) a cancelled background `designer --wait` holding its thread and socket until the
+        // next request: once its caller hangs up, the wait lets go within a second and takes nothing off the queue.
+        #[test]
+        fn a_cancelled_wait_lets_go_and_leaves_the_queue_alone() {
+            let (ours, _loops) = UnixStream::pair().unwrap();
+            let shared = Arc::new(Shared { state: Mutex::new(State::default()), wake: Condvar::new(), writer: Mutex::new(Some((1, ours))), tree: PathBuf::from("/") });
+            let (agent, theirs) = UnixStream::pair().unwrap();
+            use std::os::unix::io::AsRawFd;
+            let fd = theirs.as_raw_fd();
+            let waiting = { let shared = shared.clone(); std::thread::spawn(move || { let _keep = theirs; next_item(&shared, true, &|| peer_open(fd)) }) };
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!waiting.is_finished(), "a wait whose caller is there let go");
+            drop(agent);
+            let started = Instant::now();
+            assert_eq!(waiting.join().unwrap(), json!({ "t": "gone" }));
+            assert!(started.elapsed() < Duration::from_secs(3), "a cancelled wait held on");
+            assert!(shared.state.lock().unwrap().queue.is_empty());
+        }
+
+        // Catches (REN-2916, Paul's 9 Dec redirect) a background `designer --wait` that ends on its own: it must hold
+        // until Live sends something or the designer stops, never answer `idle`, so the harness wakes its agent only
+        // for real work; and what it prints says the one thing to do, then to wait again.
+        #[test]
+        fn a_wait_holds_until_a_stop_and_says_what_to_do_with_a_request() {
+            let (ours, _loops) = UnixStream::pair().unwrap();
+            let shared = Arc::new(Shared { state: Mutex::new(State::default()), wake: Condvar::new(), writer: Mutex::new(Some((1, ours))), tree: PathBuf::from("/") });
+            let waiting = { let shared = shared.clone(); std::thread::spawn(move || next_item(&shared, true, &|| true)) };
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!waiting.is_finished(), "a wait ended with nothing to do");
+            shared.stop();
+            assert_eq!(waiting.join().unwrap(), json!({ "t": "stopped" }));
+            let keep = to_do(&json!({ "t": "keep", "txId": "k1" })).unwrap();
+            assert!(keep.contains("designer applied k1") && keep.ends_with("designer --wait again in the background."), "{keep}");
+            assert!(to_do(&json!({ "t": "draw", "drawId": "d1" })).unwrap().contains("designer answer d1 <file>"));
+            assert_eq!(to_do(&json!({ "t": "stopped" })), None);
+        }
 
         // Catches (review on #1881) a valid keep refused as unknown-version: the versions reached Loop while the
         // draw still read Answering, so a keep that came straight back found nothing proposed to apply.
@@ -1433,10 +1551,10 @@ mod imp {
             // An apply without its version is no request.
             handle_from_loop(&shared, 1, json!({ "t": "apply", "txId": "a2", "origin": origin, "element": element, "source": source }));
 
-            let removal = next_item(&shared);
+            let removal = next_item(&shared, false, &|| true);
             assert_eq!((removal["t"].clone(), removal["txId"].clone()), (json!("remove"), json!("r1")), "{removal}");
             assert_eq!((removal["element"]["origin"].clone(), removal["element"]["source"].clone()), (json!(origin), source.clone()));
-            let apply = next_item(&shared);
+            let apply = next_item(&shared, false, &|| true);
             assert_eq!((apply["t"].clone(), apply["version"]["html"].clone()), (json!("apply"), json!("<b>Reserve</b>")), "{apply}");
             assert!(shared.state.lock().unwrap().queue.is_empty(), "an apply without its version was queued");
 

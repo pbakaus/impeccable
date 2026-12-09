@@ -2612,7 +2612,7 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
     for when one passes its lifecycle walk.
 - `impeccable loop connect` gives each detected agent (Claude Code, Codex, Cursor, GitHub Copilot CLI, opencode, Antigravity) the
   `impeccable` MCP server, Loop's hooks and, in the Impeccable block of its rule file
-  (see **The Impeccable block** below), the loop switch's line: "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. If you start a dev server for a local site the person wants to iterate on, run impeccable designer, or better, have a dedicated sub-agent run it and take their design requests through Loop." An installation an older CLI made, whose engine-managed
+  (see **The Impeccable block** below), the loop switch's line: "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again." An installation an older CLI made, whose engine-managed
   block (`<!-- impeccable:impeccable-loop start -->`) carried that line, loses that
   block through the engine on the next connect, and the line moves into the
   Impeccable block. Disconnect takes the line out with the hooks. For Codex it also sets
@@ -3134,6 +3134,17 @@ price and nothing to buy. Skill text about a paid feature keys on it.
 
 It is a hint for skill text only: nothing paid unlocks from it, and the service
 decides every Pro call.
+
+With the plan part, and only with it, `context` prints one more part right after
+it, fixed text:
+
+```
+LOOP_ROUND: with loop.post among your tools, a direction or layout round whose cards are all HTML sketches goes to Loop, not the decision page. Write the payload and every sketch first, then follow the round field of loop.post in place of serve-question --start. Serve the decision page only when that field says to.
+```
+
+The skill's steps name only the decision page, and a walked agent that follows
+them never reads the `round` field's description on its own; this line sends it
+there. How to post stays in that description (`mcp`, below).
 
 The kept plan is `<account dir>/plan`, one line `<free|pro|team> <unix seconds
 it lapses>`, mode 0600, replaced atomically. It holds no token, account id or
@@ -3725,21 +3736,38 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   folder, of a round's payload file, the JSON `serve-question` takes. An
   absolute path, one with `..`, or one that resolves outside the working folder
   once links are followed is refused before anything is read. A
-  list without `loop.post` gains nothing. A `loop.post` carrying `round` is read
-  here before anything is sent:
+  list without `loop.post` gains nothing. The property's description is the
+  whole instruction for when to send a round here (a direction or layout round
+  whose cards are HTML sketches with no generated comp: shoot each sketch with
+  `impeccable shot`, set the png it writes as the card's `picture`, post once;
+  serve the round on the decision page when the reply names it, and fix any
+  other refusal and post again); the skill carries none of it, so a free or signed-out
+  session never reads it. `context`'s `LOOP_ROUND` part, printed only beside
+  `PLAN:`, points the agent at it. With no `notes` from the agent the card says
+  `None of these? Say what you'd like instead and you'll get three more.`
+  A `loop.post` carrying `round` is read here before anything is sent:
   - The looks are the payload's `options` whose `verdict` is not `declined`, in
     order, then `canonCard` under the id `canon`: 2 to 4 of them. Each gives its
     `id`, its `label` (the name, one line, 80 characters) and its `thesis`, else
     `body` (the sentence, 300 characters; the name when there is none).
   - Each look names its `picture`: a png or webp, a regular file (never a
-    symlink) of 1 byte to 1.5 MB, whose resolved path sits inside the payload
-    file's own folder. Nothing is inferred from `comp` or `html`. The payload is
-    a regular file of at most 512 KB.
+    symlink) of 1 byte to 20 MB, whose resolved path sits inside the payload
+    file's own folder (a subfolder counts). It is named from the working folder
+    or, when no file is there, from the payload's folder. One over the card's
+    1.5 MB (a generated picture is 2 to 3 MB, REN-3203) or wider than 2560 or
+    taller than 1600 (a Retina shot of a 1440-wide page is 2880 x 1800) is sent
+    smaller and whole, as a lossless webp: at its own size when that fits both,
+    else scaled down, aspect kept, into the first box of 2560 x 1600,
+    2048 x 1280, 1600 x 1000, 1280 x 800, 1024 x 640, 800 x 500 or 640 x 400
+    that does. One that can't be read as a picture or fits in none is refused,
+    naming the decision page command. One within both caps is sent byte for
+    byte. Nothing is inferred
+    from `comp` or `html`. The payload is a regular file of at most 512 KB.
   - `round` with `interaction`, `attachments`, `screenshot` or `options` is
     refused. Any refusal is the tool's error text, naming the field or path, and
     nothing reaches the service.
-  The process then makes the agent's own call with `round` replaced by today's
-  pick: `interaction` `{kind: "pick", variants}` with one variant per look
+  The process then makes the agent's own call with `round` replaced by the
+  service's looks card: `interaction` `{kind: "looks", variants}` with one variant per look
   (`id` `A` to `D` in order, `name`, `note`, `image`) and `attachments`
   (`look-a` to `look-d`, with format and byte length); `title` defaults to the
   payload's. Every other argument (`from`, `question_key`, `workspace`,
@@ -3751,8 +3779,21 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   one `loop.answer` for that card (`id`, `wait_seconds`, `from`, `workspace`)
   follows the uploads, and its content is appended (its `structuredContent`
   items too); the deliveries it hands over are receipted once the reply is
-  written, as a `loop.answer`'s are. A wait that fails leaves the post's answer. When a picture's upload fails, the tool's error says the
-  card is posted but not shown, and to post again with the same `question_key`.
+  written, as a `loop.answer`'s are. A wait that fails leaves the post's answer.
+  A round Loop can't show goes to the decision page, named with its command
+  (`<this engine> serve-question --start --ready --payload <the round's path>`, the running engine's own path and the payload path each quoted when needed,
+  where `--ready` tells `serve-question --start` not to fingerprint sketches
+  or comps already on disk as stale from an earlier round), in three cases.
+  The service's answer says `loop.connected` false: its `loop.next` is
+  replaced by that line and "Then withdraw this card.", and no `loop.answer`
+  follows. The service refuses the post for a reason no second post fixes (its
+  `structuredContent` has `kind` `plan` or `limit`, or `reason`
+  `personal-space`, `storage-full`, or `pictures-soon`): its own error text is
+  kept and a second text part adds the line. Any other refusal (no workspace
+  named, a `question_key` another session holds) is passed on as it came. A
+  picture's upload fails: the tool's error says the card is posted but not
+  shown, to post again with the same `question_key`, and the line for when that
+  fails too.
   The call has the upload's time allowance. The picture bytes and upload
   addresses never pass through the agent.
 - **Scopes.** `impeccable login` asks for the MCP scopes (Needs you read and

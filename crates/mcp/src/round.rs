@@ -2,8 +2,8 @@
 //! payload file (the one `serve-question` takes). This process reads the looks from it, posts them as one card and
 //! uploads each look's picture itself, so no picture bytes or upload addresses pass through the model.
 //!
-//! [`interaction`] is the one place that knows the card's shape. Until the service has a kind for looks it is today's
-//! pick: one variant per look, lettered in the order drawn. Only that function changes when the kind lands.
+//! [`interaction`] is the one place that knows the card's shape: the service's `looks` kind, which carries what a pick
+//! carries, one variant per look, lettered in the order drawn.
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
@@ -13,7 +13,7 @@ pub const FIELD: &str = "round";
 pub const MAX_PICTURE: u64 = 1_500_000;
 /// A payload is a few cards of text: one far past that is not a payload.
 const MAX_PAYLOAD: u64 = 512 * 1024;
-/// What a pick's variants are lettered with, and so the most looks one card holds.
+/// What the card's variants are lettered with, and so the most looks one card holds.
 const LETTERS: [&str; 4] = ["A", "B", "C", "D"];
 
 /// One look as the card shows it.
@@ -40,12 +40,21 @@ pub struct Round {
     pub looks: Vec<Look>,
 }
 
+/// What the `round` property tells the agent. It is the whole instruction for sending a round to Loop: only a session
+/// whose service lists `loop.post` reads it, so no one free or signed out is told of it (REN-3177).
+const WHEN: &str = "A design round's payload file (the serve-question payload), relative to the working folder. \
+Send a direction or layout round here, in place of the decision page, when every card it draws has an HTML sketch and none has a generated comp. \
+First shoot each sketch with the impeccable command you run for this skill (its launcher when impeccable isn't on your PATH): shot <sketch> --viewport <the card's htmlFrame, 1440x900 when it declares none> --out <the payload's folder>/<card id>, and set that card's picture to the png it writes. \
+Then post once with round and wait_seconds: the looks arrive as one card and the pictures upload here, so leave out interaction and attachments. \
+The answer's looks gives each letter's card id. Words with a pick are that card's steer. An answer of kind more, or words alone, asks for three more, steered by any words: re-roll and post again with the same question_key. \
+When the reply names the decision page (Loop is closed, or it can't take the round), serve the round there as usual; fix any other refusal and post again. A round with comps stays on the decision page.";
+
+/// What the card says under its title when the agent gives no notes: the way to ask for other looks.
+const NOTES: &str = "None of these? Say what you'd like instead and you'll get three more.";
+
 /// The `round` property `loop.post` gains in the agent's list.
 pub fn property() -> Value {
-    json!({
-        "type": "string",
-        "description": "A design round's payload file (the serve-question payload; each card names its picture, a png or webp in that file's folder). Posts the looks as one card and uploads the pictures here. Leave out interaction and attachments."
-    })
+    json!({ "type": "string", "description": WHEN })
 }
 
 /// Read the round the agent named: its payload, and every look's picture. Everything is read before anything is sent,
@@ -90,7 +99,7 @@ pub fn read(cwd: &Path, path: &str) -> Result<Round, String> {
         let Some(named) = card["picture"].as_str().filter(|p| !p.trim().is_empty()) else {
             return Err(format!("{path}: look {id} needs a picture, a png or webp in the payload's folder."));
         };
-        let picture = picture(cwd, &folder, named)?;
+        let picture = picture(cwd, &folder, named, path)?;
         looks.push(Look { id, sentence: if sentence.is_empty() { name.clone() } else { sentence }, name, picture });
     }
     let title = payload["title"].as_str().map(|t| cut(t, 120)).filter(|t| !t.is_empty());
@@ -98,8 +107,10 @@ pub fn read(cwd: &Path, path: &str) -> Result<Round, String> {
 }
 
 /// One look's picture: a plain png or webp that sits inside the payload's folder, within the service's cap.
-fn picture(cwd: &Path, folder: &Path, named: &str) -> Result<Picture, String> {
-    let file = cwd.join(named);
+fn picture(cwd: &Path, folder: &Path, named: &str, path: &str) -> Result<Picture, String> {
+    // Named from the working folder, as the payload's other files are, or from the payload's own folder, where
+    // agents put a shot's path first (walked): either way it must resolve inside that folder.
+    let file = Some(cwd.join(named)).filter(|f| f.exists()).unwrap_or_else(|| folder.join(named));
     let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     let (format, content_type) = match ext.as_str() {
         "png" => ("png", "image/png"),
@@ -111,12 +122,55 @@ fn picture(cwd: &Path, folder: &Path, named: &str) -> Result<Picture, String> {
     if file.exists() && !inside(&file) {
         return Err(outside());
     }
-    let bytes = plain_file(&file, named, MAX_PICTURE, "a card picture is at most 1.5 MB")?;
+    let bytes = plain_file(&file, named, MAX_SOURCE, "a round's picture is at most 20 MB")?;
     // Looked at again once read: a folder on the way swapped for a link out, between the check and the read, is caught.
     if !inside(&file) {
         return Err(outside());
     }
-    Ok(Picture { bytes, format, content_type })
+    if bytes.len() as u64 <= MAX_PICTURE && !over_box(&bytes) {
+        return Ok(Picture { bytes, format, content_type });
+    }
+    // A generated picture is two or three megabytes (REN-3203), and a Retina shot of a 1440-wide page is 2880 x 1800,
+    // past the card's 2560 x 1600: either is sent smaller, whole, never cut.
+    let bytes = fitted(&bytes).ok_or_else(|| format!("{named} can't be made small enough for a card (2560 x 1600, 1.5 MB), so {}.", page(path)))?;
+    Ok(Picture { bytes, format: "webp", content_type: "image/webp" })
+}
+
+/// The largest picture read to be made smaller. A card's own cap is [`MAX_PICTURE`].
+const MAX_SOURCE: u64 = 20_000_000;
+/// The boxes a picture is fitted into, largest first: the card's own 2560 x 1600 (the service refuses anything wider
+/// or taller), then smaller ones of the same shape for a picture still over 1.5 MB.
+const BOXES: [(u32, u32); 7] = [(2560, 1600), (2048, 1280), (1600, 1000), (1280, 800), (1024, 640), (800, 500), (640, 400)];
+
+/// Whether a picture is wider or taller than the card takes, read from its header alone. One whose header can't be
+/// read is left to the service to judge.
+fn over_box(bytes: &[u8]) -> bool {
+    let size = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
+    size.is_some_and(|(w, h)| w > BOXES[0].0 || h > BOXES[0].1)
+}
+
+/// `bytes` as a lossless webp within the card's caps: at its own size when that fits the card's box and 1.5 MB, else
+/// scaled down whole, aspect kept, into the first box that does. None when it can't be read as a picture or nothing fits.
+fn fitted(bytes: &[u8]) -> Option<Vec<u8>> {
+    // The reader's own limits refuse a file that would decode to more memory than a picture needs.
+    let picture = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.decode().ok()?;
+    let (w, h) = (picture.width(), picture.height());
+    let encoded = |p: &image::DynamicImage| {
+        let mut out = Vec::new();
+        let encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut out);
+        let done = if p.color().has_alpha() {
+            let pixels = p.to_rgba8();
+            encoder.encode(&pixels, p.width(), p.height(), image::ExtendedColorType::Rgba8)
+        } else {
+            let pixels = p.to_rgb8();
+            encoder.encode(&pixels, p.width(), p.height(), image::ExtendedColorType::Rgb8)
+        };
+        done.ok().map(|()| out).filter(|o| o.len() as u64 <= MAX_PICTURE)
+    };
+    let own = (w <= BOXES[0].0 && h <= BOXES[0].1).then(|| encoded(&picture)).flatten();
+    own.or_else(|| {
+        BOXES.iter().filter(|(bw, bh)| w > *bw || h > *bh).find_map(|(bw, bh)| encoded(&picture.resize(*bw, *bh, image::imageops::FilterType::Lanczos3)))
+    })
 }
 
 /// A regular file's bytes (never a symlink, which could point anywhere), read through one handle checked to be the
@@ -150,8 +204,8 @@ fn attachment(at: usize) -> String {
     format!("look-{}", LETTERS[at].to_ascii_lowercase())
 }
 
-/// The card's shape for these looks, as `loop.post` arguments: `interaction` and `attachments`. Today's pick, one
-/// variant per look; the one function to change when the service takes looks as their own kind.
+/// The card's shape for these looks, as `loop.post` arguments: `interaction` and `attachments`. The service's
+/// `looks` kind, one variant per look: Impeccable's own card, answered as a pick is.
 pub fn interaction(round: &Round) -> Map<String, Value> {
     let variants: Vec<Value> = round.looks.iter().enumerate()
         .map(|(at, l)| json!({ "id": LETTERS[at], "name": l.name, "note": l.sentence, "image": { "id": attachment(at) } }))
@@ -160,7 +214,7 @@ pub fn interaction(round: &Round) -> Map<String, Value> {
         .map(|(at, l)| json!({ "id": attachment(at), "format": l.picture.format, "bytes": l.picture.bytes.len() }))
         .collect();
     let mut args = Map::new();
-    args.insert("interaction".into(), json!({ "kind": "pick", "variants": variants }));
+    args.insert("interaction".into(), json!({ "kind": "looks", "variants": variants }));
     args.insert("attachments".into(), json!(attachments));
     args
 }
@@ -175,6 +229,7 @@ pub fn arguments(mut args: Map<String, Value>, round: &Round) -> Result<Map<Stri
         args.insert("title".into(), json!(title));
     }
     args.remove("kind");
+    args.entry("notes").or_insert_with(|| json!(NOTES));
     args.extend(interaction(round));
     Ok(args)
 }
@@ -194,12 +249,75 @@ pub fn addresses(sent: &Value, round: &Round) -> Result<Vec<(usize, String)>, St
         .collect()
 }
 
+/// Where a round goes when Loop can't take it: the local decision page, with the same payload (`--ready` tells
+/// `serve-question` the sketches/pictures already on disk belong to this round, not an earlier one).
+pub fn page(path: &str) -> String {
+    format!("show this round on the decision page instead: {} serve-question --start --ready --payload {}", own_command(), quoted(path))
+}
+
+/// This engine as a command the agent can paste: the running binary itself, so a skill-only install with no
+/// `impeccable` on its PATH gets one that works, at the same version.
+fn own_command() -> String {
+    std::env::current_exe().ok().map(|p| command_for(&p.to_string_lossy(), cfg!(windows))).unwrap_or_else(|| "impeccable".into())
+}
+
+/// The engine's path as a command. On Windows its backslashes become forward slashes, which every shell there runs,
+/// so an ordinary path needs no quotes; one with a space is PowerShell's call form (`& '...'`), since a quoted path
+/// alone is a string there, not a command.
+fn command_for(path: &str, windows: bool) -> String {
+    let path = if windows { path.replace('\\', "/") } else { path.to_string() };
+    let word = quoted_for(&path, windows);
+    if windows && word.starts_with('\'') { format!("& {word}") } else { word }
+}
+
+/// `s` as one shell word: left as it is when plain, else quoted (a path with a space stays one argument).
+fn quoted(s: &str) -> String {
+    quoted_for(s, cfg!(windows))
+}
+
+fn quoted_for(s: &str, windows: bool) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+:@=".contains(c)) {
+        s.to_string()
+    } else if windows {
+        // PowerShell's literal quotes: an apostrophe inside is doubled.
+        format!("'{}'", s.replace('\'', "''"))
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// Whether the service's answer to the post says the person's Loop is closed.
+pub fn closed(sent: &Value) -> bool {
+    sent.pointer("/loop/connected") == Some(&Value::Bool(false))
+}
+
+/// The service refused the post. A refusal no second post can fix (a full space, pictures a personal space can't keep
+/// yet, a plan without Loop, a limit reached) gets its own line and then where the round goes instead, so the person
+/// still has pictures to choose from and not a list of words. Any other refusal (no workspace named, a question_key
+/// another session holds) is the agent's to fix and post again, and is passed on as it came.
+pub fn refused(mut reply: Value, path: &str) -> Value {
+    let kind = reply.pointer("/result/structuredContent/kind").and_then(Value::as_str);
+    let reason = reply.pointer("/result/structuredContent/reason").and_then(Value::as_str);
+    if !(matches!(kind, Some("plan" | "limit")) || matches!(reason, Some("personal-space" | "storage-full" | "pictures-soon"))) {
+        return reply;
+    }
+    if let Some(content) = reply.pointer_mut("/result/content").and_then(Value::as_array_mut) {
+        content.push(json!({ "type": "text", "text": format!("Loop can't take this round here: {}.", page(path)) }));
+    }
+    reply
+}
+
 /// What the agent reads once the card is up: the service's own answer without the upload addresses, and which letter
 /// is which look, so a pick of `B` names a card id.
-pub fn done(mut sent: Value, round: &Round) -> Value {
+pub fn done(mut sent: Value, round: &Round, path: &str) -> Value {
+    let shut = closed(&sent);
     if let Some(o) = sent.as_object_mut() {
         for key in ["attachmentUploads", "thumbnailUpload", "upload"] {
             o.remove(key);
+        }
+        // The service's own next step for a closed Loop is to ask in the reply. A round has a better place to go.
+        if shut {
+            o["loop"]["next"] = json!(format!("Loop is closed, so this card won't reach them: {}. Then withdraw this card.", page(path)));
         }
         let looks: Map<String, Value> = round.looks.iter().enumerate().map(|(at, l)| (LETTERS[at].to_string(), json!(l.id))).collect();
         o.insert("looks".into(), Value::Object(looks));
@@ -314,12 +432,77 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_over_the_cap_is_sent_smaller_and_whole() {
+        // Catches (REN-3203): a generated picture of two or three megabytes refusing the round, or sent cut or stretched.
+        let dir = folder("fits");
+        // Noise compresses to nothing, as a generated picture's grain does not: over the cap at its own size.
+        let mut seed = 7u32;
+        let noise = image::RgbImage::from_fn(1000, 625, |_, _| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            image::Rgb([(seed >> 24) as u8, (seed >> 16) as u8, (seed >> 8) as u8])
+        });
+        noise.save(dir.join("round/big.png")).unwrap();
+        assert!(std::fs::metadata(dir.join("round/big.png")).unwrap().len() > MAX_PICTURE);
+        std::fs::write(dir.join("round/small.png"), b"picture").unwrap();
+        let look = |picture: &str| json!({ "id": picture, "label": "n", "picture": picture });
+        payload(&dir, json!({ "options": [look("round/big.png"), look("round/small.png")] }));
+        let round = read(&dir, "round/payload.json").unwrap();
+        let sent = &round.looks[0].picture;
+        assert!(sent.bytes.len() as u64 <= MAX_PICTURE && (sent.format, sent.content_type) == ("webp", "image/webp"));
+        let seen = image::load_from_memory(&sent.bytes).unwrap();
+        assert_eq!((seen.width() * 10 / seen.height(), seen.width() < 1000), (16, true), "{}x{}", seen.width(), seen.height());
+        // One that already fits is sent as it is, byte for byte.
+        assert_eq!((round.looks[1].picture.bytes.as_slice(), round.looks[1].picture.format), (b"picture".as_slice(), "png"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_decision_page_command_runs_as_pasted() {
+        // Catches: a fallback that names `impeccable` (not on a skill-only install's PATH), or splits a payload path
+        // with a space into two arguments.
+        let said = page("design rounds/payload.json");
+        assert!(said.contains(&own_command()) && said.ends_with("--payload 'design rounds/payload.json'"), "{said}");
+        assert!(page("r/payload.json").ends_with("--payload r/payload.json"));
+        // On Windows: forward slashes and no quotes for an ordinary path, PowerShell's call form for one with a space.
+        assert_eq!(command_for(r"C:\Users\ada\.impeccable\bin\impeccable.exe", true), "C:/Users/ada/.impeccable/bin/impeccable.exe");
+        assert_eq!(command_for(r"C:\Users\Ada Lovelace\impeccable.exe", true), "& 'C:/Users/Ada Lovelace/impeccable.exe'");
+        assert_eq!(command_for("/Users/ada/my bin/impeccable", false), "'/Users/ada/my bin/impeccable'");
+    }
+
+    #[test]
+    fn a_retina_shot_is_fitted_to_the_cards_box() {
+        // Catches: a 2880 x 1800 capture (a 1440-wide page at 2x) under 1.5 MB sent as it is, which the card refuses
+        // with a 400 for being wider than 2560 or taller than 1600.
+        let dir = folder("retina");
+        image::RgbImage::from_pixel(2880, 1800, image::Rgb([240, 236, 228])).save(dir.join("round/retina.png")).unwrap();
+        assert!(std::fs::metadata(dir.join("round/retina.png")).unwrap().len() <= MAX_PICTURE);
+        // A tall full-page shot is fitted by its height.
+        image::RgbImage::from_pixel(1440, 4000, image::Rgb([20, 20, 20])).save(dir.join("round/tall.png")).unwrap();
+        let look = |picture: &str| json!({ "id": picture, "label": "n", "picture": picture });
+        payload(&dir, json!({ "options": [look("round/retina.png"), look("round/tall.png")] }));
+        let round = read(&dir, "round/payload.json").unwrap();
+        let size = |i: usize| {
+            let sent = &round.looks[i].picture;
+            assert!(sent.bytes.len() as u64 <= MAX_PICTURE && sent.format == "webp");
+            let seen = image::load_from_memory(&sent.bytes).unwrap();
+            (seen.width(), seen.height())
+        };
+        assert_eq!(size(0), (2560, 1600));
+        assert_eq!(size(1), (576, 1600));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_agents_own_card_fields_are_refused_and_the_rest_kept() {
         let round = Round { title: Some("Pick a look".into()), looks: vec![] };
         let args = |v: Value| v.as_object().unwrap().clone();
         assert!(arguments(args(json!({ "round": "p.json", "interaction": {} })), &round).is_err());
         let kept = arguments(args(json!({ "round": "p.json", "from": "me", "question_key": "k", "wait_seconds": 20 })), &round).unwrap();
         assert_eq!((kept["title"].as_str(), kept["from"].as_str(), kept.contains_key("round")), (Some("Pick a look"), Some("me"), false));
+        // Catches a card that gives no way to ask for other looks, and the agent's own notes overwritten.
+        assert_eq!(kept["notes"], NOTES);
+        let own = arguments(args(json!({ "round": "p.json", "notes": "Mine." })), &round).unwrap();
+        assert_eq!(own["notes"], "Mine.");
     }
 
     #[test]
@@ -329,8 +512,51 @@ mod tests {
         let sent = json!({ "id": "c1", "state": "open", "attachmentUploads": [{ "id": "look-a", "url": "https://x/a?token=t" }, { "id": "look-b", "url": "https://x/b?token=t" }] });
         assert_eq!(addresses(&sent, &round).unwrap(), [(0, "https://x/a?token=t".to_string()), (1, "https://x/b?token=t".to_string())]);
         assert!(addresses(&json!({ "attachmentUploads": [{ "id": "look-a", "url": "u" }] }), &round).is_err());
-        let text = done(sent, &round)["content"][0]["text"].as_str().unwrap().to_string();
+        let text = done(sent, &round, "r/payload.json")["content"][0]["text"].as_str().unwrap().to_string();
         assert!(!text.contains("token") && !text.contains("attachmentUploads"), "{text}");
         assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["looks"], json!({ "A": "assigned", "B": "canon" }));
+    }
+
+    #[test]
+    fn a_round_loop_cannot_show_is_sent_to_the_decision_page() {
+        // Catches (walked): a closed Loop or a refused post leaving the person a list of words, or nothing, to choose from.
+        let round = Round { title: None, looks: vec![] };
+        let shut = json!({ "id": "c1", "loop": { "connected": false, "next": "ask the question itself in your reply now" } });
+        assert!(closed(&shut) && !closed(&json!({ "loop": { "connected": true } })) && !closed(&json!({})));
+        let text = done(shut, &round, "r/payload.json")["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(text.contains("serve-question --start --ready --payload r/payload.json") && !text.contains("in your reply"), "{text}");
+        let refusal = |text: &str, detail: Value| json!({ "result": { "isError": true, "content": [{ "type": "text", "text": text }], "structuredContent": detail } });
+        let personal = "Pictures are not kept in a personal space yet. Post without them.";
+        for detail in [
+            json!({ "kind": "invalid", "reason": "personal-space" }),
+            json!({ "kind": "forbidden", "reason": "storage-full" }),
+            json!({ "kind": "unsupported", "reason": "pictures-soon" }),
+            json!({ "kind": "plan" }),
+            json!({ "kind": "limit" }),
+        ] {
+            let said = refused(refusal(personal, detail), "r/payload.json");
+            assert_eq!(said["result"]["content"][0]["text"], personal);
+            assert!(said["result"]["content"][1]["text"].as_str().unwrap().contains("serve-question --start --ready --payload r/payload.json"));
+        }
+        // Catches (walked): a refusal the agent fixes by posting again (no workspace named, a question_key another
+        // session holds) sending the round to the page instead.
+        for detail in [json!({ "kind": "invalid" }), json!({ "kind": "invalid", "reason": "workspace" }), json!({ "kind": "forbidden" }), json!({ "kind": "conflict" }), Value::Null] {
+            let fixable = refusal("Name the workspace this folder's repository belongs to.", detail);
+            assert_eq!(refused(fixable.clone(), "r/payload.json"), fixable);
+        }
+    }
+
+    #[test]
+    fn a_picture_may_be_named_from_the_payloads_own_folder() {
+        // Catches (walked): an agent naming the shot beside its payload and being told there is no such file.
+        let dir = folder("beside");
+        std::fs::create_dir_all(dir.join("round/a")).unwrap();
+        for name in ["a/1440x900.png", "b.png"] {
+            std::fs::write(dir.join("round").join(name), b"picture").unwrap();
+        }
+        let look = |picture: &str| json!({ "id": picture, "label": "n", "picture": picture });
+        payload(&dir, json!({ "options": [look("a/1440x900.png"), look("round/b.png")] }));
+        assert_eq!(read(&dir, "round/payload.json").unwrap().looks.len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

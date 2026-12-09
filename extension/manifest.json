@@ -1,11 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Impeccable",
-  "description": "The bar for what you ship when you build with AI agents. Find the slop, friction and clutter on any page.",
-  "version": "1.4.0",
+  "description": "Check a page before you ship. See what looks vibe coded, what stands out and what's out of line. Copy the list for your agent.",
+  "version": "1.5.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlywjgQRMvPJaVHqmEuIb4L8lDL3t/eT5ZUMc1m7m4SywhZryC3MwAJuAj5oSsETXj0OEpYs0vkn63zK3fHCacMF/jh5DtMqbohu0q3gprfglG11BDpX/DKvLMhwMnlIApUln71u5VJVBPKS5j+vhmAxcqy7G4Ml47P7m5l7c0QKyT+m/9lbFzwh69Y4sUQBIsbRxzJkg6PbH8q/DXxL9GdXr0CkcdaWVQ+LRWp3RNHrfTSGmlvOaLrP9Qm8h4WIeM9R58gLizyh2FmIlDQBO8hDOD89XRixcgu38u7LBuMHPDXex44Psa7Lxim8UoKW8E52/qZx1b3+dTsDKSIwpCQIDAQAB",
   "permissions": [
-    "activeTab",
     "scripting",
     "storage",
     "webNavigation",

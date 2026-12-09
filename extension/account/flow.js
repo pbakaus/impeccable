@@ -1,12 +1,15 @@
 // Signing this extension in to an Impeccable account: OAuth 2.1, authorization code with PKCE (S256), as one more
 // public app of the account server. Pure: it builds what is sent and checks what comes back, and touches nothing of
 // Chrome or the network, so it runs anywhere. session.js does the sending; worker.js answers the popup.
+import { BUILD } from '../shared/build.js';
 
 /** This extension's name at the account server. */
 export const CLIENT_ID = 'impeccable-extension';
 /** What it asks for: who is signed in, and their personas; and to start walks, create personas and draw Live's variants, where the server offers each. */
 export const SCOPES = 'account:read personas:read';
 const OFFERED = ['outings:start', 'personas:create', 'live:generate'];
+/** What only walks use: a build without them (BUILD.walks false) never asks for these. */
+const WALKS_ONLY = ['outings:start', 'personas:create'];
 /** The account server every build signs in to unless told otherwise. */
 export const PRODUCTION = 'https://api.impeccable.style';
 /** The other servers a build loaded unpacked may sign in to: staging, and this machine's stand-in on any port. */
@@ -52,7 +55,7 @@ export function dialogOrigin(issuer) {
  * doors on the issuer's own origin and its sign-in dialog there or on the paired app host is taken:
  * `{ authorize, token, revoke }`, or null.
  */
-export function readMetadata(json, issuer) {
+export function readMetadata(json, issuer, { walks = BUILD.walks } = {}) {
   if (json?.issuer !== issuer) return null;
   const doors = { authorize: json.authorization_endpoint, token: json.token_endpoint, revoke: json.revocation_endpoint ?? `${issuer}/oauth/revoke` };
   if (!Object.values(doors).every((url) => typeof url === 'string')) return null;
@@ -61,13 +64,15 @@ export function readMetadata(json, issuer) {
   if (![home, dialogOrigin(issuer)].includes(originOf(doors.authorize))) return null;
   // A scope the server does not list would fail the sign-in: each is asked for only once it is there.
   const listed = Array.isArray(json.scopes_supported) ? json.scopes_supported : [];
-  const scope = [SCOPES, ...OFFERED.filter((each) => listed.includes(each))].join(' ');
+  const scope = [SCOPES, ...OFFERED.filter((each) => listed.includes(each) && (walks || !WALKS_ONLY.includes(each)))].join(' ');
   return { ...doors, scope };
 }
 
 /** Where the person is sent to sign in and consent. */
-export function authorizeUrl({ endpoint, issuer, redirectUri, state, challenge, scope = SCOPES }) {
-  const url = new URL(endpoint);
+export function authorizeUrl({ endpoint, issuer, redirectUri, state, challenge, scope = SCOPES, reviewer = false }) {
+  // The store's reviewer signs in with the password the listing's test instructions give, not GitHub or Google, on the
+  // server's own page beside its token door. The page exists only while it's switched on, and for this client alone.
+  const url = new URL(reviewer ? new URL('/oauth/reviewer', issuer) : endpoint);
   for (const [key, value] of Object.entries({
     response_type: 'code', client_id: CLIENT_ID, redirect_uri: redirectUri, scope, state,
     code_challenge: challenge, code_challenge_method: 'S256', resource: resourceFor(issuer),

@@ -7,7 +7,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
-import { stageFirefox, stageStore } from '../scripts/lib/extension-manifests.js';
+import { stageFirefox, stageReviewerTest, stageStore } from '../scripts/lib/extension-manifests.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -195,18 +195,68 @@ describe('extension packaging', () => {
   });
 });
 
+describe('The reviewer-test build', () => {
+  // The store build loaded unpacked gets a random ID, which sign-in refuses. The reviewer-test build is the same store
+  // build with the source's public key, so it loads as the one unpacked ID sign-in knows; the store build keeps none.
+  it('keeps the public key in the reviewer-test build and none in the store build, which are otherwise the same', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-reviewer-test-'));
+    try {
+      const source = path.join(ROOT, 'extension');
+      const { key } = JSON.parse(readFileSync(path.join(source, 'manifest.json'), 'utf8'));
+      const store = stageStore(source, path.join(dir, 'store'));
+      const test = stageReviewerTest(source, path.join(dir, 'test'));
+      const written = (name) => JSON.parse(readFileSync(path.join(dir, name, 'manifest.json'), 'utf8'));
+      assert.ok(key, 'the source manifest has the key');
+      assert.equal('key' in written('store'), false, 'the store build has no key');
+      assert.equal(written('test').key, key, 'the reviewer-test build has the source key');
+      const { key: _key, ...rest } = test;
+      assert.deepEqual(rest, store);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('Live in the builds', () => {
-  it('leaves Live out of the store and Firefox builds', () => {
+  // REN-2932: the store build carries the account and Live, held to production; Firefox stays the detector alone.
+  it('puts the account and Live in the store build, held to production, and leaves them out of Firefox', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-live-builds-'));
     try {
       const source = path.join(ROOT, 'extension');
-      stageStore(source, path.join(dir, 'store'));
+      const store = stageStore(source, path.join(dir, 'store'));
       stageFirefox(source, path.join(dir, 'firefox'));
-      for (const build of ['store', 'firefox']) {
-        for (const file of ['worker', 'pill', 'capture', 'render', 'fence']) assert.equal(existsSync(path.join(dir, build, `account/live/${file}.js`)), false, `${build} ships ${file}.js`);
+      for (const file of ['worker', 'pill', 'capture', 'render', 'fence']) {
+        assert.equal(existsSync(path.join(dir, 'store', `account/live/${file}.js`)), true, `store ships ${file}.js`);
+        assert.equal(existsSync(path.join(dir, 'firefox', `account/live/${file}.js`)), false, `firefox ships ${file}.js`);
       }
-      assert.doesNotMatch(readFileSync(path.join(dir, 'store/background/chrome-worker.js'), 'utf8'), /^import .*account/m);
-      assert.match(readFileSync(path.join(dir, 'store/shared/build.js'), 'utf8'), /account: false/);
+      assert.match(readFileSync(path.join(dir, 'store/background/chrome-worker.js'), 'utf8'), /^import '\.\.\/account\/worker\.js';/m);
+      assert.match(readFileSync(path.join(dir, 'store/shared/build.js'), 'utf8'), /account: true, devHosts: false, agent: true/, 'production alone, the agent’s line included');
+      for (const permission of ['identity', 'alarms', 'notifications', 'nativeMessaging']) assert.ok(store.permissions.includes(permission), permission);
+      assert.equal('key' in store, false, 'the store gives the id');
+      // Content scripts on production hosts only; Live's fence on loopback alone, where Live runs.
+      const fence = store.content_scripts.find((entry) => entry.js.includes('account/live/fence.js'));
+      assert.ok(fence?.matches.includes('http://localhost/*'));
+      for (const entry of store.content_scripts.filter((e) => e !== fence)) {
+        for (const match of entry.matches) assert.match(match, /^https:\/\/(impeccable\.reviews|app\.impeccable\.style)\//, `${entry.js}: ${match}`);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // The fallback if the walk guard isn't cleared for the store in time (REN-3192): sign-in and Live, no walks, and none
+  // of their permissions, so the store reviews only what it carries: no check-ins for an agent's journeys either.
+  it('stages a store build without walks: none of their permissions or content scripts, sign-in and Live kept', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-held-'));
+    try {
+      const held = stageStore(path.join(ROOT, 'extension'), path.join(dir, 'held'), { walks: false });
+      for (const permission of ['debugger', 'tabGroups', 'downloads', 'declarativeNetRequestWithHostAccess', 'alarms', 'notifications']) assert.equal(held.permissions.includes(permission), false, permission);
+      for (const permission of ['tabs', 'sidePanel', 'identity', 'nativeMessaging', 'scripting']) assert.ok(held.permissions.includes(permission), permission);
+      assert.deepEqual((held.content_scripts ?? []).flatMap((entry) => entry.js).filter((file) => file.startsWith('walks/')), [], 'no walk content scripts');
+      assert.match(readFileSync(path.join(dir, 'held/shared/build.js'), 'utf8'), /account: true, devHosts: false, agent: false, walks: false/);
+      // The worker loads walks' modules (the account imports them): none may touch the debugger as it loads.
+      const driver = readFileSync(path.join(dir, 'held/walks/driver.js'), 'utf8');
+      assert.equal(/^chrome\.debugger\./m.test(driver), false, 'no module-level debugger listener without a guard');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -642,7 +692,7 @@ for (const byTab of [false, true]) it(`canceling a parked lazy session releases 
 
 function lazyCandidatesHarness() {
   const messages = [];
-  const elements = [{ name: 'a' }, { name: 'b' }];
+  const elements = ['a', 'b'].map(name => ({ name, localName: 'p', childNodes: [], getRootNode: () => ({}) }));
   const sessions = new Map();
   const observers = [];
   const events = {};

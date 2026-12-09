@@ -47,7 +47,7 @@
 // of ours is removed when this worker starts, looked at again with each request the tab asks for, and often while any
 // is up, so none outlives its walk.
 import { boundaryHeld, endWalk, fail, frameHosts, hooks, note, signingInFrom, walk, writesHeld, writesHeldElsewhere } from './driver.js';
-import { STAGING_APP, STAGING_READ_ONLY, STAGING_REFUSED } from './guard.js';
+import { STAGING_APP, STAGING_READ_ONLY, STAGING_REFUSED, isOwnPage } from './guard.js';
 
 /**
  * A RE2 filter for one of the guard's path patterns on the staging app: what the Fetch hold doesn't see (a frame in a
@@ -145,7 +145,8 @@ function wanted() {
     { id: FRAMES_OUT, priority: 1, action: block, condition: { tabIds: [walk.tabId], ...(signingIn ? { excludedInitiatorDomains: hostsOf([signingIn]) } : {}), requestMethods: WRITES, ...NOT_TOP } },
     { id: ELSEWHERE_OUT, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, ...theirs], initiatorDomains: starters, requestMethods: WRITES, ...EVERY_KIND } },
     { id: POPUP_POSTS, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, -1, ...theirs], requestMethods: WRITES, ...EVERY_KIND } },
-    ...exactOrigins(walk.writable).slice(0, WRITABLE_MAX).map((origin, n) => ({ id: WRITABLE_FIRST + n, priority: 2, action: { type: 'allow' }, condition: { urlFilter: `|${origin}/`, requestMethods: WRITES, ...EVERY_KIND } })),
+    // Never a write rule for our own app, whatever a walk was given (cross-model read).
+    ...exactOrigins(walk.writable).filter((origin) => !isOwnPage(`${origin}/`, walk.agent)).slice(0, WRITABLE_MAX).map((origin, n) => ({ id: WRITABLE_FIRST + n, priority: 2, action: { type: 'allow' }, condition: { urlFilter: `|${origin}/`, requestMethods: WRITES, ...EVERY_KIND } })),
   ] : [];
   // The write hold, above WRITABLE: the walked tab's follows the Fetch hold (lifted for the moments after the person's
   // own press at a sign-in); beyond it (a tab the walk or a page opened, a worker), it never lifts for that. A tab that
@@ -215,7 +216,10 @@ export function sync() {
   return chain;
 }
 
-hooks.opened.push(async (tab) => {
+hooks.opened.push(async (tab, again) => {
+  // The debugger back on the same walk: whose tabs are whose is as it was, kept by Chrome's tab events meanwhile, never
+  // asked afresh, which would take a tab the walk opened for the person's (cross-model read).
+  if (again) { await sync(); return; }
   // Asked twice. Still unknown, the person's tabs are not left out: ELSEWHERE is all that holds a form the walk posts
   // into a new tab, and the site's workers, and a rule cannot leave out tabs it is not told of without letting those
   // through too. Their tabs on the walk's site then cannot write either while the walk's writes are held.
