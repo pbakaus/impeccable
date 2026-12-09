@@ -179,14 +179,14 @@ const withoutOff = (findings) => (cards() ? pick(findings, (_, { type }) => !set
 /**
  * The findings taken off the cards' list (issue-cards.js `removed`, its words from walks/panel/panel.js), kept for the page:
  * left out of the count, the list, what is copied, the toolbar's number and the page's outlines, whole-page ones too. A
- * finding is the same one while its rule, its place and its words are, and its px within 1.
+ * finding is the same one while its rule and its place are, whatever it measures now; the whole page's while its words are,
+ * whatever their numbers.
  */
 const removed = globalThis.ImpeccableIssueCards?.removed;
 const scanned = () => currentScan?.url ?? tabUrl;
-const marksOf = (place, type) => {
-  let off = 0;
-  const detail = String(place.detail ?? '').replace(/ \(and \d+ more\)/, '').replace(/(\d+(?:\.\d+)?)px/g, (_, px) => { off += Number(px); return 'px'; });
-  return { id: [type, place.isPageLevel === true ? '' : place.selector, detail], off };
+const marksOf = ({ selector, detail, isPageLevel }, type) => {
+  if (isPageLevel !== true) return { id: [type, selector] };
+  return { id: [type, '', String(detail ?? '').replace(/ \(and \d+ more\)/, '').replace(/(?<![\w#])\d+(\.\d+)?/g, '0')] }; // an h2 is not a number
 };
 const isRemoved = (item, { type, detail }) => !!cards() && removed?.has('slop', scanned(), marksOf({ ...item, detail }, type)) === true;
 const pick = (findings, which) => findings.map((item) => ({ ...item, findings: item.findings.filter((finding) => which(item, finding)) })).filter((item) => item.findings.length);

@@ -641,9 +641,14 @@ test('a rule turned off on a card takes its outlines off the page at once, with 
   assert.deepEqual([only.without(), only.page.document.getElementById('btn-toggle').hidden, only.sees().slice(0, 3)], [[['p.note', 'low-contrast', '2:1']], true, ['found', '0', ['low-contrast']]]);
 });
 
-test('a removed finding comes back once it is more than 1px from what it was, or says something else', async () => {
-  const { stored } = await slopBox([said('cramped-padding', 'a', '4px of padding')]).then(async (h) => { await h.remove('cramped-padding'); return h; });
-  for (const [detail, state] of [['4.6px of padding', 'clean'], ['2px of padding', 'found'], ['4px of margin', 'found']]) assert.deepEqual([detail, (await slopBox([said('cramped-padding', 'a', detail)], { ...stored })).sees()[0]], [detail, state]);
+test('a removed finding stays removed when the page is measured again, and another rule or place is another finding', async () => {
+  const removedOnce = async (item) => { const h = await slopBox([item]); await h.remove(h.list.querySelector('.issue').dataset.card); return h.stored; };
+  const state = async (stored, item) => (await slopBox([item], { ...stored })).sees()[0];
+  const contrast = await removedOnce(said('low-contrast', 'a', '4.0:1 (#fff on #7c6cf0)'));
+  assert.deepEqual([await state(contrast, said('low-contrast', 'a', '4.4:1 (#fff on #6f5fe8)')), await state(contrast, said('low-contrast', 'b', '4.0:1 (#fff on #7c6cf0)')), await state(contrast, said('tiny-text', 'a', '9px text'))], ['clean', 'found', 'found']);
+  const whole = (detail) => said('flat-type', 'body', detail, { isPageLevel: true });
+  const page = await removedOnce(whole('Sizes 14px, 15.5px after h2 (and 3 more)'));
+  assert.deepEqual([await state(page, whole('Sizes 13px, 15px after h2')), await state(page, whole('Sizes 13px, 15px after h3'))], ['clean', 'found']);
 });
 
 test('Slop check opens the card of what the page in front says is pointed at, and of no other page', async () => {
