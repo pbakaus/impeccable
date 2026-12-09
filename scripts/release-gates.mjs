@@ -14,7 +14,7 @@
  * Gates:
  *   versions     every version field names --version: the skill and
  *                marketplace manifests, package.json and its platform pins,
- *                ENGINE_VERSION and the Cargo workspace (one version, REN-2842)
+ *                ENGINE_VERSION, skill/scripts/VERSION and the Cargo workspace (one version, REN-2842)
  *   lock         Cargo.lock matches the workspace manifests
  *   pro-keyring  scripts/cli-pro-release-keys.json holds only usable keys
  *   changelog    an entry for the version exists (skill and CLI labels)
@@ -56,7 +56,7 @@ export function workspaceVersion(root) {
 }
 
 // Engine fields: in two-version mode they name --engine-version instead.
-const ENGINE_FIELD = (where) => where === 'ENGINE_VERSION' || where.startsWith('Cargo.toml') || where.includes('optionalDependencies');
+const ENGINE_FIELD = (where) => where === 'ENGINE_VERSION' || where === 'skill/scripts/VERSION' || where.startsWith('Cargo.toml') || where.includes('optionalDependencies');
 
 /**
  * Every version field names `version`. Two-version mode (`engineVersion` set,
@@ -74,6 +74,9 @@ export function versionsGate(root, version, { engineVersion } = {}) {
     if (name.startsWith('@impeccable/cli-')) add(`package.json optionalDependencies ${name}`, String(range).replace(/^[^\d]*/, ''));
   }
   try { add('ENGINE_VERSION', readFileSync(path.join(root, 'ENGINE_VERSION'), 'utf8').trim()); } catch { add('ENGINE_VERSION'); }
+  if (existsSync(path.join(root, 'skill/scripts/VERSION'))) {
+    try { add('skill/scripts/VERSION', readFileSync(path.join(root, 'skill/scripts/VERSION'), 'utf8').trim() || '(empty)'); } catch { add('skill/scripts/VERSION'); }
+  }
   if (existsSync(path.join(root, 'Cargo.toml'))) add('Cargo.toml [workspace.package]', workspaceVersion(root));
   const want = (where) => (engineVersion && ENGINE_FIELD(where) ? engineVersion : version);
   const wrong = found.filter(([where, v]) => v !== want(where));

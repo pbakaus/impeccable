@@ -321,14 +321,44 @@
     return HOLDS_NONE.test(el.localName) || textOnly ? 'after' : 'inside';
   }
 
-  function pick(el, at) {
+  /** Makes `el` the selection, drawing nothing yet. */
+  function take(el, at) {
     if (S.mode === 'working' || S.mode === 'ready') stop();
     selGen++;
-    if (LP) { LP.removing = false; LP.place = LP.mode === 'insert' ? placeOf(el, at) : null; }
+    if (LP) { LP.removing = false; if (LP.offered) { LP.mode = 'pick'; LP.offered = false; } LP.place = LP.mode === 'insert' ? placeOf(el, at) : null; }
     S.el = el;
     S.pick = L.capture.capture(el);
     S.hover = null; S.line = ''; S.snap = null;
+    if (LP) pinPick(S.pick);
     set('asking');
+  }
+
+  /**
+   * With Loop: the pick as it would leave (a removal's element, an apply's original), serialized once, and its hash
+   * (outbound.hash) for Loop's state. Loop pins the hash at a press and takes a keep only whose element hashes to it.
+   */
+  function pinPick(at) {
+    const out = O().element(at.html, at.css, { secret: inSecret(), hidden: secretNames() });
+    at.out = { html: out.html, css: out.css };
+    at.hash = O().hash(at.out);
+  }
+
+  /**
+   * At a press: the pick serialized again with the page's secret fields as they are now. The same bytes Loop pinned go
+   * as they are; changed ones (a field marked secret since) are pinned anew and reported, and the press sends nothing,
+   * so the next press is for bytes Loop holds.
+   */
+  function pinnedNow() {
+    const at = S.pick;
+    const was = at.hash;
+    pinPick(at);
+    if (at.hash === was) return at.out;
+    draw();
+    return null;
+  }
+
+  function pick(el, at) {
+    take(el, at);
     // With Loop, the pick itself asks the designer for versions (steer null); Loop's line steers after. A note or a
     // removal only picks: Loop's line takes it from there. Instant draws once the line says what to change.
     if (LP) { if ((LP.mode === 'pick' || LP.mode === 'insert') && LP.engine === 'designer') loopDraw(null); else draw(); return; }
@@ -398,9 +428,24 @@
     set('asking');
   }
 
+  /**
+   * Delete on a pick (REN-3145): offers its removal. The pill takes remove mode with the pick kept; Loop's line follows
+   * the state and shows its Remove key, whose confirm alone sends the removal to the designer. Nothing leaves from here.
+   */
+  function offerRemove() {
+    if (!LP || LP.mode !== 'pick' || !S.el || !S.pick || LP.removing) return false;
+    if (S.mode === 'working' || S.mode === 'ready') stop();
+    LP.mode = 'remove'; LP.place = null; LP.offered = true;
+    S.line = '';
+    set('asking');
+    return true;
+  }
+
   /** Esc: one step back each time, then Live closes. */
   function back() {
-    if (S.mode === 'working' || S.mode === 'ready') discard();
+    // A removal offered by Delete goes back to the pick it was offered for.
+    if (LP?.offered && LP.mode === 'remove' && S.el && !LP.removing) { LP.mode = 'pick'; LP.offered = false; draw(); }
+    else if (S.mode === 'working' || S.mode === 'ready') discard();
     else if (S.mode === 'asking') { S.el = null; S.pick = null; S.line = ''; set('picking'); }
     else close();
   }
@@ -410,7 +455,10 @@
   const picking = () => S.mode === 'picking' || S.mode === 'kept';
   // Only the person's own input acts: an event the page made up (`isTrusted` false) is never Live's.
   function onMove(e) {
-    if (!e.isTrusted || !picking()) return;
+    if (!e.isTrusted) return;
+    // Where the pointer is, in every mode: words spoken after a let-go take what is under it now (REN-2869).
+    S.point = [e.clientX, e.clientY];
+    if (!picking()) return;
     const el = ours(e) ? null : e.target;
     if (el !== S.hover) { S.hover = pickable(el) ? el : null; draw(); }
   }
@@ -425,10 +473,14 @@
     // A notice takes no keys of the page's: only its own buttons, by Tab, as any button.
     if (!e.isTrusted || S.mode === 'off' || S.mode === 'notice') return;
     // The root is closed, so the page's event path stops at the host: what has focus inside it says where the key went.
-    const inner = e.target === host ? $.root.activeElement : e.target;
-    const field = inner instanceof Element && inner.matches('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
+    // In the page, the path's first node is the field inside any open shadow root of its own (a web component's input).
+    const inner = e.target === host ? $.root.activeElement : e.composedPath()[0];
+    // A focused custom element whose root is closed may hold a field we can't see: its keys are its own.
+    const sealed = inner !== host && inner instanceof Element && inner.localName.includes('-') && !inner.shadowRoot && inner.getRootNode().activeElement === inner;
+    const field = sealed || (inner instanceof Element && (inner.matches('input, textarea, select') || inner.isContentEditable));
     let handled = true;
     if (e.key === 'Escape') back();
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && !field && !e.metaKey && !e.ctrlKey && !e.altKey) handled = offerRemove();
     else if (S.mode === 'ready' && !field) {
       if (e.key === 'ArrowRight') flip(1);
       else if (e.key === 'ArrowLeft') flip(-1);
@@ -616,15 +668,16 @@
     const r = S.el?.isConnected ? S.el.getBoundingClientRect() : null;
     return {
       selGen, mode: LP?.mode ?? 'pick',
-      pick: S.el && S.pick ? { name: inSecret() ? S.el.localName : S.pick.label, ...(r ? { rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } } : {}),
+      pick: S.el && S.pick ? { name: inSecret() ? S.el.localName : S.pick.label, ...(S.pick.hash ? { hash: S.pick.hash } : {}), ...(r ? { rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } } : {}),
         ...(LP?.mode === 'insert' && LP.place ? { place: LP.place } : {}) } : null,
       // For the worker's picture of a note: the screen the rect is measured in. Loop never sees it.
       viewport: { w: innerWidth, h: innerHeight },
       // `dropped`: how many of a version's style rules didn't make it onto the page; Loop's line says some didn't apply.
       versions: LP ? ids().map((vid, i) => ({ id: vid, n: i + 1, ...(S.versions[i]?.dropped ? { dropped: S.versions[i].dropped } : {}) })) : [],
       shownVariantId: LP && S.cur ? ids()[S.cur - 1] ?? null : null,
-      // Instant draws here, in the pill: Loop's line shows it working as it shows the designer's.
-      ...(LP?.drewWith === 'instant' && S.mode === 'working' ? { working: `instant-${S.draw}` } : {}),
+      // Instant draws here, in the pill: Loop's line shows it working as it shows the designer's, until the last version
+      // lands, with each landed one in `versions` meanwhile (REN-2868).
+      ...(LP?.drewWith === 'instant' && S.streaming ? { working: `instant-${S.draw}` } : {}),
     };
   }
 
@@ -659,6 +712,8 @@
       set(S.el ? 'asking' : 'picking');
     }
     LP = { ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0, mode: 'pick', engine: 'designer', place: null, removing: false };
+    // A pick made while Loop didn't own the tab is pinned now, so its state carries the hash a press needs.
+    if (S.el && S.pick) pinPick(S.pick);
     clearInterval(leaseTimer);
     leaseTimer = setInterval(() => { if (LP && Date.now() > LP.until) unown(); }, 500);
     if (S.mode === 'off' || S.mode === 'notice') start();
@@ -720,6 +775,8 @@
     // Only for the pick it was sent for: an answer that comes after another pick changes nothing.
     if (!LP?.removing || LP.removing !== atGen || atGen !== selGen || !S.el) return;
     LP.removing = false;
+    // A removal Delete offered ends back in picking, as it started.
+    if (LP.offered) { LP.mode = 'pick'; LP.offered = false; }
     if (outcome !== 'refused') { S.el.style.setProperty('display', 'none', 'important'); S.el = null; S.pick = null; set('picking'); return; }
     draw();
   }
@@ -731,7 +788,7 @@
       // A new mode starts from nothing picked (selGen moves on), and no draw carries over.
       if (S.mode === 'working' || S.mode === 'ready') stop();
       selGen++;
-      LP.mode = cmd.mode; LP.place = null; LP.removing = false;
+      LP.mode = cmd.mode; LP.place = null; LP.removing = false; LP.offered = false;
       S.el = null; S.pick = null; S.line = '';
       set('picking');
       return { outcome: 'done' };
@@ -745,12 +802,19 @@
       return { outcome: 'done' };
     }
     if (cmd.kind === 'remove') {
-      if (LP.mode !== 'remove' || !S.el || !S.pick || LP.removing) return { outcome: 'stale' };
-      // What leaves is serialized first, as a draw's is; the element shows dashed until the destination answers.
-      const out = O().element(S.pick.html, S.pick.css, { secret: inSecret(), hidden: secretNames() });
+      // What leaves is the pick as pinned, checked again against the page's secret fields now (pinnedNow).
+      if (LP.mode !== 'remove' || !S.el || !S.pick?.hash || LP.removing) return { outcome: 'stale' };
+      const out = pinnedNow();
+      if (!out) return { outcome: 'stale' };
       LP.removing = selGen;
       draw();
-      return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
+      return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css }, hash: S.pick.hash };
+    }
+    // Point and speak (REN-2869): words with nothing picked take the element under the pointer as they arrive (the page
+    // may have scrolled since the pointer last moved), as a click would, and draw once, with the words.
+    if (cmd.kind === 'steer' && !S.el && S.point && LP.mode === 'pick' && String(cmd.text ?? '').trim()) {
+      const under = document.elementFromPoint(...S.point);
+      if (pickable(under)) take(under);
     }
     if (cmd.kind === 'steer' && LP.engine === 'instant') {
       if (!S.el || !S.pick || !String(cmd.text ?? '').trim()) return { outcome: 'stale' };
@@ -778,14 +842,18 @@
     }
     if (cmd.kind === 'keep' && LP.drewWith === 'instant') {
       // Instant's version goes to the designer to write: the version itself, serialized as a draw's element is.
-      if (!at || S.mode !== 'ready') return { outcome: 'stale' };
+      if (!at || S.mode !== 'ready' || !S.pick?.hash) return { outcome: 'stale' };
+      // The element as it was, as pinned and checked again (pinnedNow): what the agent finds in the source and replaces.
+      const was = pinnedNow();
+      if (!was) return { outcome: 'stale' };
       S.cur = at; showCurrent();
       const v = S.versions[at - 1];
       const kept = L.sanitize.source({ html: v.html, css: v.css }, S.pick.html, S.pick.urls);
       const out = O().element(kept.html, kept.css ?? '', { secret: inSecret(), hidden: secretNames() });
+      const name = inSecret() ? S.el.localName : S.pick.label;
       S.line = 'Sent to your agent';
       draw();
-      return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
+      return { outcome: 'done', element: { name, html: out.html, css: out.css }, original: { name, html: was.html, css: was.css }, hash: S.pick.hash };
     }
     if (cmd.kind === 'keep') {
       // Only the draw the worker approved: a newer draw since is another Keep.
@@ -882,6 +950,7 @@
     L.render.restore();
     cancelAnimationFrame(loop);
     removeEventListener('pointermove', onMove, true);
+    S.point = null;
     for (const type of PRESSES) removeEventListener(type, onPress, true);
     removeEventListener('keydown', onKey, true);
     host?.remove();

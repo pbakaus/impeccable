@@ -14,7 +14,7 @@
 #   SMOKE_BIN        optional: run this engine binary instead of npx (a candidate build)
 #   SMOKE_EXPECT_PRO 1 (default) when the signed-in account has Pro and Pro rules must load
 #   SMOKE_LOOP       1 (default on macOS): also loop install, connect and disconnect
-#   SMOKE_FORGET     1 only for a dedicated test account: delete its health, critique and setup history
+#   SMOKE_FORGET     1 only for a dedicated test account: delete its critique and setup history
 #   PRISTINE_DIR     staging only: pristine checkout whose `bun run staging-admin cli-login` works
 #                    (signs in as Platform's seeded staging person; production needs a person)
 #
@@ -85,7 +85,7 @@ info "engine $(imp --version 2>/dev/null | head -1)"
 # 0. The service is up and offers what the CLI asks for.
 meta=$(curl -sf "$ISSUER/.well-known/oauth-authorization-server") || { fail "preflight: OAuth metadata"; finish; }
 scopes=" $(printf '%s' "$meta" | jq -r '.scopes_supported|join(" ")') "
-for s in rules:read health:write setup:write foundations:write design:write critiques:write; do
+for s in rules:read setup:write design:write critiques:write; do
   case "$scopes" in *" $s "*) pass "preflight: service offers $s" ;; *) info "service does not offer $s (its step is skipped)" ;; esac
 done
 offers() { case "$scopes" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
@@ -95,7 +95,7 @@ offers() { case "$scopes" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 imp_home="${IMPECCABLE_HOME:-$HOME/.impeccable}"
 acct_dir="$imp_home/account/$(printf '%s' "$ISSUER" | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; } | cut -c1-16)"
 mkdir -p "$acct_dir" && chmod 700 "$imp_home" "$imp_home/account" "$acct_dir"
-(umask 077; printf '{"on":["scan","health","design","critiques","screenshots","prototypes","setup"]}' > "$acct_dir/uploads.json")
+(umask 077; printf '{"on":["design","critiques","screenshots","prototypes","setup"]}' > "$acct_dir/uploads.json")
 
 # 1. Sign in. Production: a person opens the printed link and approves. Staging: the seeded person.
 imp login --no-browser > "$H/login.out" 2> "$H/login.err" &
@@ -135,7 +135,7 @@ printf '%s\n' '<!doctype html><html><body style="font-family:Inter">' \
 printf '%s\n' '# Design' '' 'Smoke-test design system: one accent, one typeface.' > "$H/repo/DESIGN.md"
 git -C "$H/repo" add -A && git -C "$H/repo" -c user.name=smoke -c user.email=smoke@invalid commit -qm smoke
 
-# 4. A full detect: findings, Pro rules when expected, design health and DESIGN.md's first upload.
+# 4. A full detect: findings, Pro rules when expected, and DESIGN.md's first upload.
 (cd "$H/repo" && imp detect . > "$H/detect.out" 2> "$H/detect.err"); rc=$?
 check "detect: runs (exit 0 or 2)" '[ $rc = 0 ] || [ $rc = 2 ]'
 cat "$H/detect.out" "$H/detect.err" > "$H/detect.all"
@@ -197,7 +197,6 @@ fi
 if [ "${SMOKE_FORGET:-0}" = 1 ]; then
   if offers critiques:write; then imp critiques forget > /dev/null 2>&1; rc=$?; check "cleanup: critique history deleted" '[ $rc = 0 ]'; fi
   if offers setup:write; then imp setup forget > /dev/null 2>&1; rc=$?; check "cleanup: setup reports deleted" '[ $rc = 0 ]'; fi
-  if offers health:write; then (cd "$H/repo" && imp health forget > /dev/null 2>&1); rc=$?; check "cleanup: design health deleted" '[ $rc = 0 ]'; fi
 else
   info "uploads from this run stay on the account (throwaway repo; SMOKE_FORGET=1 deletes the account's whole history)"
 fi

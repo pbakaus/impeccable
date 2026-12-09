@@ -7656,3 +7656,31 @@ Paul: directions are skipped only when both hold, and by default he goes wide. T
 ## Recorded 2026-12-07: the DESIGN.md map carries components and type sizes (REN-3109)
 
 From pristine-design-system's REN-3109 design-system study (verdict on REN-3109, comment 4cf54b7d). With the map, agents reused a bespoke system's components no more often than without context, and never called `design-lookup`. The map now carries a capped `Components (N):` line and `Type sizes:`, and keeps `## Rules` bullets. The map cap goes from 2,400 to 2,800 bytes (about 100 tokens). The line cap stays at 280 bytes; the Components line keeps to its own 360-byte budget. `design-lookup` indexes components written in DESIGN.md, and the `Lookup:` line says when to run it. In the study this was cheaper per session overall. No committed golden changed except `context-compacted-design`, which is an accepted delta and keeps its frozen golden.
+
+## Recorded 2026-12-08: Loop is offered in Cursor again (REN-2916)
+
+So Live works for Cursor users. Cursor's `stop` hook holds while Loop waits, and Loop's helper wakes the open conversation with Cursor's `followup_message`. `harnesses-catalog` is re-recorded: Cursor's `loop.offered` turns `true` and `wakes.since` is `0.2.6` (it was `0.2.0`), the Loop its lifecycle walk passes on. Nothing else moved.
+
+## Recorded 2026-12-08: Foundations names what doesn't apply (REN-3206)
+
+New cases `foundations-library` and `foundations-library-json`: a Rust CLI repository. Its web-app, interface, migrations and deploy items used to show as `· … (not checked)` rows that could never apply. They now print as one line per reason (`Not applicable here (no web app): …`), and `--json` carries them as `notApplicable: [{id, why}]`, never also in `items`. No existing golden changed.
+
+## Recorded 2026-12-08: trim `context` boot directives, move `IMAGE_TOOLS` to image writes, and gate by `--command` (REN-2929)
+
+Follow-up to `cli/context-lean` trimming the remaining high-cost boot prose and eliminating per-boot `which`/`where` subprocess spawns: `probe_image_tools` now scans `PATH` in-process and prints `IMAGE_TOOLS` on `generate-image` and `embed-prompt` writes instead of on every `context` boot (`skill/reference/visualize.md` updated to match); `BUILD_PATH_DEFAULT`'s boot essay moves into `RESOLVED_CONTEXT.buildPath` (and `RESOLVED_CONTEXT` omits null/default optional keys); `IMAGE_GEN_AVAILABLE`, `AUTONOMY_DIRECTIVE_CHECK`, and `SUBAGENT_AUTHORIZATION` are tightened into full sentences (keeping `'Visualizing a direction before building it measurably strengthens the result.'` verbatim in both boot and `concept-seed`'s `PRESENTATION` block) and gated by `--command`; `NO_PRODUCT_MD`, `SEEDED_WORLD`, `MANUAL_DETECTOR_REQUIRED`, `INCUMBENT_WORLD_UNDOCUMENTED`, `WORLD_DISCOVERY_REQUIRED`, and `CONTEXT_STALE`'s trailer are tightened into compact full sentences. Re-recorded from the binary and verified by script + hand inspection: 94 existing goldens (85 `context-*`, 5 `embed-*`, 4 `genimg-*`) with zero changes to exit codes, stderr, or files (saving 82,473 bytes / -30.0% across the 85 `context-*` goldens on top of `cli/context-lean`; accepted-delta cases left untouched), plus 6 new goldens (`context-openai-key-with-build-path`, `context-openai-key-no-product`, `context-command-polish`, `context-command-critique`, `context-command-overdrive`, `seed-presentation-openai-key`).
+
+## Recorded 2026-12-08: design health leaves the CLI (REN-3177)
+
+Paul (Loop card 01a253ec): design health is removed from the CLI. The `health` verb, its `health.json` setting, scan counts sent to `/cli/v1/health/scans`, the scan a sign-in made of its repository and the refresh after a saved critique are gone. DESIGN.md sync stays, switched only by the `design` upload kind, and its renewal verb is renamed `health-design-refresh` → `design-refresh`. The four `health-design-{on,off,invalid,missing}` cases and goldens are deleted with the verb. `health-design-refresh-signed-out` and `-invalid` become `design-refresh-signed-out` and `-invalid`; their goldens are byte-identical (empty output, exit 0 and 1), moved, and replayed from the binary. New case, recorded from the binary and read by hand: `health-removed` (`health on` → `Unknown command: "health"` and the help pointer on stderr, exit 1). No other golden moved (`cli`, `setup`, `status`, `critiques`, `detect-fixture`, `detect-config` and `detect-scope` replayed from the binary, 0 failing).
+
+## Recorded 2026-12-08: the Foundations results upload leaves the CLI (REN-3177)
+
+Paul (Loop card 01a25422): Foundations uploads go too. A full `detect` and `impeccable foundations` no longer send `POST /cli/v1/foundations`; the `foundations` upload kind, `nextToFix` in `detect --json` and the `Next to fix:` line go with it. `impeccable foundations` prints exactly as before. No golden moved: the corpus has no signed-in scan and no `foundations` case (`design-refresh`, `health`, `cli`, `setup`, `status`, `critiques`, `detect-fixture`, `detect-config` and `detect-scope` replayed from the binary, 0 failing).
+
+## Recorded 2026-12-08: the `foundations` verb leaves the CLI
+
+Foundations is now a feature of GitHub-connected repositories in the app, matching the skill removal (#1979). The `foundations` CLI verb and `crates/cli/src/foundations*` are removed while `crates/foundations-scan` stays in the workspace for host-side scans. The `foundations-library` and `foundations-library-json` cases and goldens are deleted with the verb. `cli-help` is re-recorded from the binary without the `foundations [path]` row; new case `foundations-removed` (`impeccable foundations` -> `Unknown command: "foundations"` and the help pointer on stderr, exit 1) is recorded from the binary and read by hand. No other golden moved.
+
+## Recorded 2026-12-08: Antigravity pre-allows Impeccable MCP tools
+
+`impeccable loop connect` now writes `"mcp(impeccable/*)"` into `<root>/antigravity-cli/settings.json`'s `permissions.allow` for Antigravity (matching Codex and Cursor), managed through `crates/agents` `mcp_approvals` and removed cleanly on disconnect. `harnesses-catalog` is re-recorded from the binary: Antigravity's `loop.approvesTools` flips from `false` to `true`. Nothing else moved.

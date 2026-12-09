@@ -1,5 +1,5 @@
 /* The side panel, in the popup's language: impeccable.style colours, 10px corners, Live Mode type (Albert Sans for
-   controls, Alumni Sans for big words, JetBrains Mono for labels; system stand-ins where they are not installed). */
+   controls, Alumni Sans for big words, JetBrains Mono for labels). */
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; }
 body { background: var(--paper-raised); color: var(--text); font-family: var(--font); font-size: 16px; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
@@ -8,7 +8,7 @@ q { quotes: "“" "”"; }
 b { font-weight: 500; }
 .grow { flex: 1; }
 
-#app { min-height: 100%; display: flex; flex-direction: column; padding: 16px 20px 20px; }
+#app { min-height: 100%; display: flex; flex-direction: column; padding: 16px 20px; }
 
 /* ---------- faces: one cell of a face sheet, cropped as the web app crops it ---------- */
 .face { --face-cx: .5; --face-cy: .4; --face-zoom: 1.82; position: relative; display: inline-grid; place-items: center; flex: 0 0 auto; border-radius: 50%; overflow: hidden;
@@ -56,21 +56,33 @@ b { font-weight: 500; }
 .pro { width: 100%; height: 44px; display: grid; grid-template-columns: 18px 1fr 15px; align-items: center; gap: 12px; padding: 0 18px; border-radius: 10px; background: var(--lacquer); border: 1px solid var(--lacquer-edge); color: var(--inst-text); font-size: 14px; font-weight: 500; text-align: center; }
 .pro .mark, .pro .arrow { color: var(--gold); }
 
+/* ---------- opening: the mark alone, its two halves sliding a little along their cut and back (panel.js `wait`) ---------- */
+.opening { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; animation: opening .35s cubic-bezier(.333, 1, .667, 1) .45s backwards; }
+.opening .mark { width: 48px; height: 48px; overflow: visible; }
+.opening path { --by: 1; animation: part 1.1s cubic-bezier(.37, 0, .63, 1) .7s infinite alternate; }
+.opening path + path { --by: -1; }
+@keyframes opening { from { opacity: 0; } }
+@keyframes part { to { transform: translate(calc(var(--by) * -.582px), calc(var(--by) * 1.383px)); } }
+/* Still, but held back as long. */
+@media (prefers-reduced-motion: reduce) { .opening { animation: opening 1ms .45s backwards !important; } }
+
 /* ---------- screens ---------- */
 /*
- * The first row continues Chrome's own side-panel header above it, on one rhythm: centred 20px below the panel's
- * top edge as the header is centred 20px above it, its words starting under the header's icon (8px in), and its icon
- * buttons ghost like the header's pin and close, 32px apart, the last one's ink ending 8px from the edge as close's
- * does. What follows the row stays where it was (`margin-bottom`).
+ * The first row lines up with Chrome's own side-panel header above it: 16px down like the panel's foot is 16px up,
+ * its words (or a ghost icon's ink) starting where the header's name starts (28px in), and its last icon centred
+ * under the header's pin, 45px from the edge (Abdul, in Chrome, 4 December; 38.75px from a 2x capture sat 6px right of
+ * it). Its icon buttons ghost like the header's pin and close, 32px apart.
  */
-.top { position: relative; flex: none; display: flex; align-items: center; gap: 8px; min-height: 32px; margin: -12px -20px 12px -12px; }
+.top { position: relative; flex: none; display: flex; align-items: center; gap: 8px; min-height: 32px; margin: 0 9px 12px 8px; }
 .top > .icon-only { background: transparent; }
 .top > .icon-only:hover, .top > .icon-only[aria-expanded="true"] { background: var(--paper-deep); }
 .top > .icon-only:first-child, .top > .icon-only + .icon-only { margin-left: -8px; }
-/* Words or a filled button ending the row stop where close's ink does, 8px in, not flush with the edge. */
-.top > :last-child:not(.icon-only):not(.grow):not(.acct) { margin-right: 8px; }
+/* Words or a filled button ending the row stop where the pin's ink does, not on the icon column. */
+.top > :last-child:not(.icon-only):not(.grow):not(.acct) { margin-right: 12px; }
 .where { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .where b { color: var(--ink); }
+/* Make a persona's own button leaves the site no room in a narrow panel. */
+@media (max-width: 440px) { .top:has(> [data-act="from-app"]) > .where { display: none; } }
 /* The persona's part of the home and of Make a persona: centred between the top bar and the box, from the top with a scroll when there is no room. */
 .middle { flex: 1 0 auto; display: flex; flex-direction: column; justify-content: center; padding: 24px 0 8px; }
 .hero { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
@@ -298,6 +310,10 @@ b { font-weight: 500; }
 .acct-scrim { position: fixed; inset: 0; z-index: 4; }
 /* 8px in from the panel's edge, as the row's ink ends, so its edge and its whole shadow show. */
 .acct { position: absolute; top: calc(100% + 6px); right: 8px; z-index: 5; width: 240px; max-width: 100%; gap: 10px; padding: 12px; }
+/* Slop check's: the detector's two settings above Report an issue. */
+.acct.has-prefs { width: 304px; }
+.acct .pref { min-height: 36px; padding: 0 2px 0 4px; }
+.acct .pref + .btn { margin-top: 2px; }
 .acct-who { display: flex; flex-direction: column; gap: 2px; padding: 0 2px; font-size: 12px; line-height: 1.4; color: var(--muted); }
 .acct-who b { font-size: 14px; color: var(--ink); overflow-wrap: anywhere; }
 
@@ -423,3 +439,307 @@ b { font-weight: 500; }
 .traits { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 14px; margin-top: 6px; font-size: 13px; color: var(--muted); }
 .traits span { display: inline-flex; align-items: center; gap: 5px; }
 .traits .ic { width: 15px; height: 15px; color: var(--ink); }
+
+/* ---------- signed out: the home of tools, "Before you ship", and each tool's screen (locked 4 December 2026,
+   build/extension-captures/styles/panel-mock.html and slop-screen.html; the home centred on 5 December, Paul's call) ---------- */
+.screen-signed-out { --vivid: oklch(87% .2 85);
+  --edge: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05), 0 2px 3px oklch(13% 0 0 / .04), 0 6px 12px oklch(13% 0 0 / .05); }
+/* The panel can be dragged wide and sits tall on big screens: everything under the top row stops at a little past the
+   width the tiles were drawn for (498px) and stays centred, and The feel's row keeps one height whatever the panel's.
+   The top row spans the panel like Chrome's header above it, so the cog stays under Chrome's pin (".top", 45px in). */
+#app.screen-signed-out > :not(.top) { width: 100%; max-width: 520px; margin-inline: auto; }
+.hd.out-hd { flex: none; font-size: 50px; line-height: 1; margin: 8px 0 18px; text-wrap: initial; }
+/* Everything on the home sits on the centre line: the headline (and Slop check's, Focus check's, and any tool's on a page it can't read),
+   each group's name between two rules, and every tile's words. */
+.out-hd, .out-line { text-align: center; }
+.out-hd:has(+ .out-body:not(.out-slop, .out-focus, .out-align, .out-heat)):not(:has(+ .out-body .scan)) { text-align: left; }
+.out-grp { flex: none; display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
+.out-grp h2 { font-family: var(--mono); font-weight: 400; font-size: 11px; line-height: 1.4; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+.out-grp::before { content: ""; }
+.out-grp::before, .out-grp i { flex: 1; height: 1px; background: var(--rule); }
+/* Each look tile is its picture over its name, so the rows are even and Slop check's picture fits above its name. */
+.out-look { flex: none; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 176px 176px; gap: 10px; margin-bottom: 22px; }
+/* The feel is as tall as The look's tiles (176 + 10 + 176), so the two groups weigh the same. */
+.out-feel { flex: none; height: 362px; display: grid; grid-template-columns: minmax(0, 200fr) minmax(198px, 288fr); gap: 10px; }
+.out-line { margin-top: 12px; }
+
+/* Tiles: white with a thin edge at rest, vivid gold on hover; gold inside a picture turns white on hover so it still shows. */
+.out-tile { position: relative; display: flex; padding: 16px 18px; overflow: hidden; border-radius: 16px; background: var(--paper-raised); box-shadow: var(--edge); color: var(--ink); text-align: center;
+  transition: background-color .2s var(--ease), box-shadow .2s var(--ease); }
+.out-tile:is(:hover, :focus-visible) { background: var(--vivid); color: var(--on-gold); box-shadow: 0 1px 1px oklch(13% 0 0 / .06), 0 6px 16px oklch(60% .15 80 / .25); }
+.out-tile:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.out-tile b { display: block; font-size: 18px; font-weight: 700; letter-spacing: -.01em; line-height: 1.15; }
+.out-tile small { display: block; margin-top: 3px; font-size: 13.5px; color: var(--muted); transition: color .2s var(--ease); }
+.out-tile:is(:hover, :focus-visible) small { color: oklch(30% .03 85); }
+.out-tile .pic { overflow: visible; }
+.out-tile .pic * { transform-box: fill-box; transform-origin: center; }
+.out-tile .gold { fill: var(--gold); }
+.out-tile .acc { fill: var(--gold); transition: fill .2s var(--ease); }
+.out-tile:is(:hover, :focus-visible) .acc { fill: #fff; }
+.out-nm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.out-tile.wide { grid-column: 1 / -1; }
+.out-tile:is(.wide, .half) { flex-direction: column; justify-content: flex-end; }
+.t-slop .pic { position: absolute; left: 50%; top: 12px; width: auto; height: 100px; aspect-ratio: 160 / 96; transform: translateX(-50%); }
+.out-tile.half .pic { position: absolute; left: 50%; top: 12px; width: min(170px, calc(100% - 16px)); height: auto; aspect-ratio: 170 / 100; transform: translateX(-50%); }
+.out-tile.tall { flex-direction: column; justify-content: flex-start; }
+.t-heat .pic { position: absolute; left: 50%; top: 74px; height: calc(100% - 90px); width: auto; max-width: calc(100% - 24px); aspect-ratio: 150 / 230; transform: translateX(-50%); }
+
+/* Slop check: the lens finds the pill and shows it bigger; the dot pings twice. */
+.t-slop .lens { transition: transform .7s var(--ease); }
+.t-slop:is(:hover, :focus-visible) .lens { transform: translate(-100px, -43.5px); }
+.t-slop :is(.mag, .halo) { opacity: 0; transition: opacity .15s; }
+.t-slop:is(:hover, :focus-visible) :is(.mag, .halo) { opacity: 1; transition: opacity .25s .45s; }
+.t-slop .ping { opacity: 0; }
+.t-slop:is(:hover, :focus-visible) .ping { animation: out-ping .9s .7s ease-out 2 both; }
+/* Focus check: the viewfinder corners snap onto the gold button. */
+.t-focus :is(.b1, .b2, .b3, .b4) { transition: transform .7s var(--ease); }
+.t-focus:is(:hover, :focus-visible) .b1 { transform: translate(2px, 40px); }
+.t-focus:is(:hover, :focus-visible) .b2 { transform: translate(-72px, 40px); }
+.t-focus:is(:hover, :focus-visible) .b3 { transform: translate(2px, -15px); }
+.t-focus:is(:hover, :focus-visible) .b4 { transform: translate(-72px, -15px); }
+/* Align check: the block slides into line and the gold gap closes. */
+.t-align .off { transition: transform .6s .1s var(--ease); }
+.t-align:is(:hover, :focus-visible) .off { transform: translateX(-8px); }
+.t-align .gap { transform-origin: left center; transition: transform .6s .1s var(--ease); }
+.t-align:is(:hover, :focus-visible) .gap { transform: scaleX(0); }
+/* Heat map: the dots swell outward from the hottest spot. */
+.t-heat .ht { transition: transform .5s var(--ease); transition-delay: calc(var(--d) * 4ms); }
+.t-heat:is(:hover, :focus-visible) .ht { transform: scale(1.3); }
+
+/* Journeys: a light tile like the rest over a dark foot, the panel's own Sign in with Pro; the dark foot is what says Pro.
+   Its picture plays by itself (tiles.js `playJourneys`). */
+.t-journeys { flex-direction: column; padding-bottom: 0; }
+.out-head { display: flex; align-items: center; justify-content: center; gap: 8px; }
+/* The PRO chip centres on the capitals of "Journeys": its text box is trimmed to the capitals and the baseline, and the
+   right padding gives back the space the letter spacing leaves after the "O". */
+.out-chip { position: relative; top: -.3px; padding: 5.5px calc(7px - .06em) 5.5px 7px; border-radius: 6px; background: var(--lacquer); color: var(--gold);
+  font-size: 10.5px; font-weight: 700; line-height: 1; letter-spacing: .06em; text-box: trim-both cap alphabetic; }
+.t-journeys .pic { flex: 1; min-height: 0; width: 100%; margin: 12px 0; }
+.t-journeys .w { fill: #fff; }
+/* Sign in with Pro: its mark, words and arrow centred together. */
+.out-cta { display: flex; align-items: center; justify-content: center; gap: 10px; flex: none; height: 52px; margin: 0 -18px; padding: 0 18px;
+  background: var(--lacquer); color: var(--inst-text); font-size: 14px; font-weight: 500; }
+.out-cta .mark { color: var(--gold); }
+.out-cta .dots i { background: var(--gold); }
+.out-ar { color: var(--gold); transition: transform .2s var(--ease); }
+.t-journeys:is(:hover, :focus-visible) .out-ar { transform: translateX(4px); }
+.t-journeys .mv { transition: transform .7s var(--ease); }
+.t-journeys .tg { width: var(--w0); height: 14px; rx: 3.5px; transition: width .3s var(--ease), height .3s var(--ease), rx .3s var(--ease); }
+.t-journeys .nm { transition: opacity .15s .15s; }
+.t-journeys .say { opacity: 0; transition: opacity .15s; }
+.t-journeys.run .mv { transform: translate(var(--dx), var(--dy)); }
+.t-journeys.run .m2 { transition-delay: .12s; }
+.t-journeys.run .m3 { transition-delay: .24s; }
+.t-journeys.run .sp { width: var(--w1); height: 25px; rx: 12.5px; transition-delay: .75s; }
+.t-journeys.run .sp ~ .nm { opacity: 0; transition: opacity .12s .7s; }
+.t-journeys.run .say { opacity: 1; transition: opacity .2s .95s; }
+.t-journeys.run .m1 .arw { animation: out-click .3s .72s both; }
+.t-journeys.run .jbtn { animation: out-press .3s .78s both; }
+@keyframes out-ping { 0% { opacity: .9; transform: scale(1); } 100% { opacity: 0; transform: scale(2.8); } }
+@keyframes out-click { 50% { transform: scale(.82); } }
+@keyframes out-press { 50% { transform: scale(.94); } }
+@media (prefers-reduced-motion: reduce) { .out-tile .pic * { animation: none !important; transition: none !important; } }
+/* A narrow panel (Chrome's side panel goes down to 360px): a little less room around the column and inside each tile, and
+   the lines a half point smaller, so every name, line and Sign in with Pro stays on one line. */
+@media (max-width: 440px) {
+  #app.screen-signed-out { padding-inline: 16px; }
+  #app.screen-signed-out > .top { margin-inline: 12px 13px; } /* the cog still 45px in */
+  .out-tile { padding-inline: 12px; }
+  .out-tile small { font-size: 12.5px; }
+  .out-cta { margin: 0 -12px; padding: 0 12px; }
+}
+
+/* A tool's screen: Back and the page, the tool's name in the home's headline voice, then what it found. */
+.out-body { flex: 1 0 auto; display: flex; flex-direction: column; }
+.out-body :is(.views-hd, .align-hd) { margin: 0 0 16px; font-family: var(--font); font-size: 15px; font-weight: 400; line-height: 1.45; color: var(--text); }
+.out-body .views[data-state="drawn"] .views-hd { display: none; }
+
+/* Focus check (variation A, "Already on", build/extension-captures/focus-check): the goal, the two looks as tiles, the one
+   on the page in gold with an ink edge, and what to do next. */
+.fc { display: flex; flex-direction: column; align-items: center; }
+.fc > div { width: 100%; }
+.fc-one { display: grid; }
+.fc-one > * { grid-area: 1 / 1; visibility: hidden; }
+.fc-one > .on { visibility: visible; }
+.fc.moves .fc-one > .on { animation: fc-in .26s var(--ease); }
+@keyframes fc-in { from { opacity: .35; transform: translateY(5px); } }
+.fc-goal { width: 100%; max-width: 15em; margin: -9px auto 0; font-size: 27px; font-weight: 700; line-height: 40px; letter-spacing: -.02em; color: var(--ink); text-align: center; text-wrap: balance; }
+/* The lines are apart enough for air over the mark, and the question is as far from the heading as its mark is from the tiles.
+   What to look for, marked as with a highlighter: nearly square ends, so it isn't taken for a button. */
+.fc-goal em { margin: 0 -.04em; padding: 0 .16em .04em; border-radius: 3px; background: linear-gradient(var(--vivid), var(--vivid)) 0 0 / 100% 100% no-repeat; color: var(--on-gold); font-style: normal; white-space: nowrap; }
+.fc.moves .fc-one > .fc-goal.on { animation: none; }
+.fc.turned .on em { animation: fc-mark .45s .05s var(--ease) both; }
+@keyframes fc-mark { from { background-size: 0 100%; } }
+.fc-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 23px; }
+.fc .out-tile { height: 196px; padding: 16px 10px; }
+.fc .out-tile b { font-size: 16px; text-wrap: balance; }
+.fc .out-tile[aria-pressed="true"] { background: var(--vivid); color: var(--on-gold); box-shadow: inset 0 0 0 2px var(--ink); }
+.fc .out-tile[aria-pressed="true"] small { color: oklch(30% .03 85); }
+.fc-squint :is(.c1, .c2, .c3, .c4) { transition: transform .6s var(--ease); }
+.fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c1 { transform: translate(2px, 40px); }
+.fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c2 { transform: translate(-72px, 40px); }
+.fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c3 { transform: translate(2px, -15px); }
+.fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c4 { transform: translate(-72px, -15px); }
+/* Why the look matters: its picture (tiles.js `PAIRS`), at rest on the finished frame, then the fact, who says it, and ours. */
+/* Both looks' text takes the same lines at every width, so the space around it is the same too. */
+.fc-why { margin-top: 32px; }
+.fc-why + .fc-next { margin-top: 28px; }
+.fc-why > div { min-width: 0; display: flex; gap: 20px; align-items: center; justify-content: center; }
+.fc-pict { flex: none; width: 164px; }
+.fc-pict svg { display: block; width: 100%; overflow: visible; }
+.fc-lab { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 5px; font-size: 12px; line-height: 16px; text-align: center; color: var(--muted); }
+.fc-lab b { font-weight: 600; color: var(--ink); }
+.fc-say { flex: 1; min-width: 0; font-size: 14px; line-height: 20px; color: var(--text); text-wrap: pretty; }
+.fc-say strong { display: block; font-size: 16px; font-weight: 700; line-height: 21px; letter-spacing: -.01em; color: var(--ink); text-wrap: balance; }
+.fc-by { display: block; margin: 1px 0 4px; font-size: 12.5px; line-height: 18px; color: var(--muted); }
+.fc-by a { color: inherit; text-decoration: underline; text-decoration-color: oklch(13% 0 0 / .35); text-underline-offset: 3px; }
+.fc-by a:hover { color: var(--ink); text-decoration-color: currentColor; }
+.fc-by a:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 3px; }
+.fc-blur { filter: blur(1.1px); }
+.fc-gray { filter: grayscale(1); }
+.fc.moves:not(.turned) .fc-why > .on { animation: none; }
+.fc.turned .on .fc-blur { animation: fc-blur .9s .25s var(--ease) both; }
+.fc.turned .on .fc-gray { animation: fc-gray .9s .25s var(--ease) both; }
+@keyframes fc-blur { from { filter: blur(0); } }
+@keyframes fc-gray { from { filter: grayscale(0); } }
+/* The box: what to click on the page, then what was clicked, on one row however long its text, and Copy. */
+.fc-next { display: flex; flex-direction: column; min-height: 146px; padding: 16px 18px; border-radius: 16px; background: var(--paper-deep); font-size: 15px; line-height: 22px; color: var(--text); text-wrap: pretty; transition: background-color .2s var(--ease), box-shadow .2s var(--ease); }
+.fc-next.has { background: var(--paper-raised); box-shadow: var(--edge); }
+.fc-next.in > * { animation: fc-in .26s var(--ease); }
+.fc-next b { font-size: 16px; font-weight: 600; color: var(--ink); }
+.fc-idle { margin: auto; display: flex; flex-direction: column; align-items: center; text-align: center; text-wrap: balance; }
+.fc-idle b { margin: 8px 0 3px; }
+.fc-idle p { max-width: 340px; }
+.fc-idle svg { width: 34px; height: 34px; overflow: visible; }
+.fc-idle .cur { animation: fc-tap 2.4s var(--ease) infinite; }
+@keyframes fc-tap { 0%, 55%, 100% { transform: none; } 25% { transform: translate(-3px, -3px); } 35% { transform: translate(-3px, -3px) scale(.9); } }
+.fc-who { display: flex; align-items: baseline; }
+.fc-who b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-who small { flex: none; margin-right: 8px; padding: 1px 6px; border-radius: 5px; background: var(--paper-deep); font-size: 12px; line-height: 16px; color: var(--muted); }
+.fc-x { flex: none; align-self: center; width: 32px; height: 32px; margin: -5px -8px -5px auto; display: grid; place-items: center; border-radius: 8px; color: var(--muted); }
+.fc-x:hover { background: var(--paper-deep); color: var(--ink); }
+.fc-msg { margin: 8px 0 14px; }
+.fc-next .btn-gold { width: 100%; height: 44px; margin-top: auto; border-radius: 12px; font-size: 15px; }
+.fc-next .btn-gold:hover { background: var(--vivid); }
+.fc > .btn { width: 280px; max-width: 100%; height: 40px; margin-top: 20px; border-radius: 12px; background: var(--paper-raised); box-shadow: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05); color: var(--ink); font-size: 13.5px; transition: background-color .2s var(--ease); }
+.fc > .btn:hover { background: var(--paper-deep); }
+@media (max-width: 530px) { .fc .out-tile { height: 178px; } .fc .out-tile b { font-size: 15px; } .fc-goal { margin-top: -8px; font-size: 23.5px; line-height: 35px; } .fc-next { min-height: 164px; } }
+@media (max-width: 530px) {
+  .fc-why, .fc-why + .fc-next { margin-top: 24px; }
+  .fc-why > div { gap: 12px; }
+  .fc-pict { width: 134px; }
+  .fc-lab { gap: 8px; font-size: 11.5px; }
+  .fc-say { max-width: 270px; font-size: 13.5px; line-height: 18px; }
+  .fc-say strong { font-size: 15px; line-height: 19px; }
+  .fc-say p { max-width: 176px; }
+  .fc-by { font-size: 12px; line-height: 17px; letter-spacing: -.01em; }
+}
+@media (max-width: 389px) { .fc-say strong { max-width: 152px; } }
+@media (max-width: 359px) { .fc-why > div { gap: 10px; } .fc-pict { width: 126px; } }
+/* Heat map: Focus check's page, with a bar of the page's colors (content/heat-overlay.js `STOPS`) in the tiles' place. */
+.hm-key { margin-top: 23px; }
+.hm-bar { position: relative; height: 26px; border-radius: 13px; background: linear-gradient(90deg, #dfe3e6, rgb(20 122 152) 25%, rgb(238 190 44) 50%, rgb(236 96 34) 75%, rgb(246 32 56)); }
+.hm-key.off .hm-bar { filter: grayscale(1); opacity: .45; }
+:is(.hm-ring, .hm-pin) { position: absolute; top: 50%; width: 34px; height: 34px; margin: -17px 0 0 -17px; border: 4px solid #fff; border-radius: 50%; opacity: 0; }
+.hm-ring { box-shadow: 0 0 0 1.6px var(--ink), inset 0 0 0 1.6px var(--ink); transition: left .22s var(--ease), opacity .15s; }
+.hm-pin { box-shadow: 0 0 0 1.6px var(--ink), 0 2px 5px oklch(13% 0 0 / .3); transition: left .5s var(--ease); }
+:is(.hm-ring, .hm-pin).on { opacity: 1; }
+:is(.hm-ring, .hm-pin).set { transition: opacity .15s; }
+.hm-ends { display: grid; grid-template-columns: 1fr auto 1fr; align-items: baseline; margin-top: 11px; font-size: 13px; line-height: 18px; color: var(--muted); }
+.hm-ends b { font-weight: 600; text-align: right; color: var(--ink); }
+.hm-how { position: relative; font-size: 12.5px; line-height: 18px; color: var(--muted); text-decoration: underline; text-decoration-color: oklch(13% 0 0 / .35); text-underline-offset: 3px; }
+.hm-how::after { content: ""; position: absolute; inset: -9px -6px; }
+.hm-how:hover { color: var(--ink); text-decoration-color: currentColor; }
+.hm-how:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 3px; }
+.hm-how svg { display: inline-block; width: 9px; height: 9px; margin-left: 4px; overflow: visible; }
+.hm .fc-by { margin-bottom: 0; }
+.hm :is(.fc-why, .fc-why + .fc-next) { margin-top: 30px; }
+.hm-none { display: flex; flex-direction: column; align-items: center; max-width: 400px; margin: 26px auto 0; text-align: center; font-size: 15px; line-height: 22px; color: var(--text); text-wrap: balance; }
+.hm-none svg { width: 190px; height: auto; }
+.hm-none h2 { margin: 20px 0 4px; font-size: 21px; font-weight: 700; line-height: 28px; letter-spacing: -.015em; color: var(--ink); text-wrap: balance; }
+.hm-none .btn { margin-top: 20px; min-width: 140px; }
+@media (max-width: 530px) { .hm-key { margin-top: 18px; } .hm-ends { margin-top: 9px; } .hm :is(.fc-why, .fc-why + .fc-next) { margin-top: 22px; } }
+@media (prefers-reduced-motion: reduce) { .hm-ring, .hm-pin { transition: none; } }
+/* Align check: Focus check's question and box, then Slop check's cards in two groups. */
+.ac .fc-goal { max-width: none; }
+.ac .fc-next { margin-top: 23px; }
+.ac .fc-next.has { min-height: 0; }
+.ac-how { margin: 2px 0 12px; }
+.ac-how.bad { color: var(--vermilion); }
+.ac-ok { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; background: var(--ink); color: #fff; }
+.fc-idle .ac-ok svg { width: 18px; height: 18px; stroke-width: 2.6; }
+.ac > .btn { flex: none; }
+.ac .findings-list { margin-top: 28px; padding-top: 0; border-top: 0; }
+.ac .fl-group + .fl-group { margin-top: 24px; }
+.ac .fl-h { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-family: var(--font); font-size: 14.5px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--ink); }
+.ac .fl-h::after { content: ""; flex: 1; height: 1px; margin-left: 4px; background: var(--rule); }
+.ac .fl-h em { font-style: normal; font-weight: 400; color: var(--muted); }
+.ac .fl-none { display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 8px 18px; border-radius: 16px; background: var(--paper-deep); font-size: 14.5px; color: var(--text); }
+.ac .fl-none .ic { width: 16px; height: 16px; stroke-width: 2.6; color: var(--ink); }
+.ac .fl-name { font-size: 14.5px; }
+.out-align .align[data-state="failed"] { text-align: center; }
+.out-align .align-acts { justify-content: center; }
+.out-align .align-acts .grow { display: none; }
+@media (prefers-reduced-motion: reduce) { .fc.moves .fc-one > .on, .fc-next.in > *, .fc-idle .cur { animation: none; } .fc-next { transition: none; } }
+
+/* Slop check: the detector, restyled to the home. The count in the headline's voice, Copy for your agent the only gold,
+   the quiet row, and the findings grouped like the home's groups, each rule a card (issue-cards.css). */
+/* Every state: the tool's name above says what this is, so the detector's own headline goes. */
+.out-slop .scan .scan-hd { display: none !important; }
+.out-slop .scan:is([data-state="loading"], [data-state="too-big"]) .scan-line { margin-top: 0; }
+/* A page it can't read, the same for every tool: the block starts under the tool's name, its own headline small and bold below that one. */
+.out-body .scan[data-state="blocked"] { grid-template-rows: 28px; }
+.out-body .scan-open { margin-top: 26px; font-family: var(--font); font-weight: 700; font-size: 18px; line-height: 1.15; letter-spacing: -.01em; }
+.out-body .scan[data-state="blocked"] .scan-line { margin-top: 5px; font-size: 13.5px; }
+/* A check at work: a page being read (panel.js `read`). On Slop check it is over the detector, which is there but not seen: its button keeps the focus. */
+.out-body { position: relative; }
+.out-slop .scan:is([data-state="scanning"], [data-asking]) { opacity: 0; pointer-events: none; }
+.out-slop .scan[data-state="scanning"] .rule-chips { display: none; }
+.reading { position: absolute; inset: 0 0 auto; height: min(560px, 100vh - 140px); overflow: clip; display: grid; grid-template-rows: 1fr auto auto 1.5fr; justify-items: center; color: var(--ink); opacity: 0; pointer-events: none; }
+.reading:not(.on) { height: 0; }
+/* Smaller in a short panel: the picture and its word fit, and what moves is clipped to their box, so the panel never
+   gets taller, or a scrollbar, while it scans. */
+.reading .page { grid-row: 2; position: relative; width: min(250px, 78%, (100vh - 200px) * .75); aspect-ratio: 180 / 240; margin-bottom: 30px; }
+.reading svg { display: block; width: 100%; }
+/* The scan's core can hold up this page's own thread (panel.js `read`), so what moves is layers, by transform and opacity
+   alone. The window goes down the page as the page in it goes up by as much, so the ink stays put on the pale one. Where
+   they are here is the still version: the line 134.4 down the drawing's 240, the window 90 tall above it. */
+.reading :is(.ink, .ink svg, .line) { will-change: transform; }
+.reading .ink { position: absolute; inset: 0 0 auto; height: 37.5%; overflow: hidden; -webkit-mask-image: linear-gradient(transparent, #000 75%); mask-image: linear-gradient(transparent, #000 75%); transform: translateY(49.333%); }
+.reading .ink svg { transform: translateY(-18.5%); }
+.reading .line { position: absolute; inset: 0; transform: translateY(56%); }
+.reading .line::before { content: ""; position: absolute; left: -7.222%; top: -.4167%; width: 114.444%; height: .8333%; border-radius: 2px; background: var(--gold); }
+.reading p { grid-row: 3; font-size: 18px; font-weight: 700; line-height: 1.15; letter-spacing: -.01em; }
+/* Centred under the title: the number, then its word. */
+.out-slop .count { flex-direction: column; align-items: center; margin: 30px 0 28px; gap: 10px; }
+.out-slop .scan:is([data-state="clean"], [data-state="failed"], [data-state="loading"], [data-state="too-big"]) :is(.scan-clean, .scan-line) { text-align: center; }
+/* Its settings are in the cog: what stays under the list is the rules turned off, when there are any. */
+.out-slop .scan #btn-settings, .out-slop .scan .scan-prefs > .pref { display: none !important; }
+.out-slop .scan:is([data-state="found"], [data-state="clean"]) .scan-prefs:has(> .rules-off:not([hidden])) { display: block; }
+.out-slop .scan .scan-prefs:not(:has(> .rules-off:not([hidden]))) { display: none; }
+.out-slop .count-number { font-size: 72px; line-height: .8; }
+.out-slop .count-label { font-family: var(--font); font-size: 15px; letter-spacing: 0; text-transform: none; color: var(--muted); }
+/* The buttons, one centred group of a set width: Copy all issues (left out when nothing is found), and under it Hide outlines and Rescan, as wide
+   together as it is. Rescan has the row when nothing is outlined or found. The columns hold the width, whatever the
+   labels say (Show outlines, Copied). */
+.out-slop .scan:is([data-state="found"], [data-state="clean"], [data-state="failed"]) { grid-template-columns: minmax(0, 1fr) repeat(2, minmax(0, 136px)) minmax(0, 1fr); column-gap: 8px; }
+.out-slop .scan[data-state="found"] { grid-template-areas: "count count count count" ". copy copy ." ". toggle go ." "line line line line" "list list list list" "removed removed removed removed" "prefs prefs prefs prefs"; }
+.out-slop .scan[data-state="found"]:has(#btn-toggle[hidden]) { grid-template-areas: "count count count count" ". copy copy ." ". go go ." "line line line line" "list list list list" "removed removed removed removed" "prefs prefs prefs prefs"; }
+.out-slop .scan[data-state="clean"] { grid-template-areas: "clean clean clean clean" ". go go ." "line line line line" "removed removed removed removed" "prefs prefs prefs prefs"; }
+.out-slop .scan[data-state="failed"] { grid-template-areas: "line line line line" ". go go ."; }
+.out-slop .scan[data-state="clean"] #btn-copy-all { display: none; }
+.out-slop .scan:is([data-state="found"], [data-state="clean"]) > .fl-removed { grid-area: removed; display: flex; }
+.out-slop .scan-clean { margin: 20px 0 16px; }
+.out-slop .scan[data-state="failed"] .scan-line { margin: 20px 0 16px; }
+.out-slop .scan #btn-copy-all { height: 46px; margin: 0; padding: 0 12px; border-radius: 12px; font-size: 15px; box-shadow: inset 0 1px 0 oklch(100% 0 0 / .4), inset 0 0 0 1px oklch(60% .13 75 / .35), 0 1px 2px oklch(13% 0 0 / .1); transition: background-color .2s var(--ease); }
+.out-slop .scan #btn-copy-all:not(:disabled):hover { background: var(--vivid); }
+.out-slop .scan #btn-copy-all:disabled { box-shadow: none; }
+.out-slop .scan #btn-copy-all .ic { width: 17px; height: 17px; }
+.out-slop .scan:is([data-state="found"], [data-state="clean"], [data-state="failed"]) #btn-scan, .out-slop .scan #btn-toggle { width: 100%; height: 40px; margin: 8px 0 0; padding: 0 8px; justify-self: stretch; border-radius: 12px; background: var(--paper-raised); box-shadow: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05); color: var(--ink); font-size: 13.5px; transition: background-color .2s var(--ease); }
+.out-slop .scan:is([data-state="found"], [data-state="clean"], [data-state="failed"]) #btn-scan:hover, .out-slop .scan #btn-toggle:not(:disabled):hover { background: var(--paper-deep); }
+.out-slop .scan:is([data-state="clean"], [data-state="failed"]) #btn-scan { margin: 0; }
+.out-slop .findings-list { margin-top: 32px; padding-top: 0; border-top: 0; }
+.out-slop .fl-group + .fl-group { margin-top: 20px; }
+.out-slop .findings-list .fl-h { display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
+.out-slop .findings-list .fl-h::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
+.out-slop .fl-name { font-size: 14.5px; }

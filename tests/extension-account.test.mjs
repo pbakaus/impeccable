@@ -166,25 +166,27 @@ const fakeIndexedDB = (records, disk = {}) => {
 
 describe('account session', () => {
   // Sign-in is offered only when the door takes sign-ins (a 401 with no token) and the server says it is offering it:
-  // before launch, a missing field or any error reads as off, so nothing published invites anyone to sign in.
+  // before launch, a missing field or any other answer reads as off, so nothing published invites anyone to sign in.
+  // No answer is not known (null), never yes: the caller asks again.
   for (const [label, answer, offered, available] of [
     ['a 401 and the offer on', 401, true, true],
     ['a 401 with the offer off', 401, false, false],
     ['a 401 and no word on the offer', 401, 'missing', false],
     ['a 401 and only the CLIs\' install pitch on', 401, 'retired', false],
     ['a 404 with the offer on', 404, true, false],
-    ['no answer', null, true, false],
+    ['a 503 with the offer on', 503, true, null],
+    ['no answer', null, true, null],
   ]) {
-    it(`takes ${label} as sign-in ${available ? 'on offer' : 'off'}`, async () => {
+    it(`takes ${label} as sign-in ${available ? 'on offer' : available === false ? 'off' : 'not known'}`, async () => {
       const { session, sent } = harness({ me: answer ?? 404, offered });
       if (answer === null) sent.push = () => { throw new TypeError('offline'); };
       assert.equal(await session.available(), available);
     });
   }
 
-  // A server that never says whether it offers sign-in reads as no once the deadline passes, so the panel leaves
-  // loading for Scan rather than waiting on it.
-  it('takes metadata that never answers as sign-in off, at the deadline', async (t) => {
+  // A server that never says whether it offers sign-in reads as not known once the deadline passes, so the panel leaves
+  // loading for Scan rather than waiting on it, and asks again.
+  it('takes metadata that never answers as sign-in not known, at the deadline', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const { session } = harness({ stalls: true });
     let answer;
@@ -192,7 +194,7 @@ describe('account session', () => {
     for (let i = 0; i < 5; i += 1) await Promise.resolve();
     t.mock.timers.tick(OFFER_DEADLINE_MS);
     await asked;
-    assert.equal(answer, false);
+    assert.equal(answer, null);
   });
 
   // Catches a write said saved before its transaction committed: a rotated refresh token, or a sign-out, lost to an abort.
@@ -463,7 +465,21 @@ describe('account worker', () => {
       const answer = await ask({ account: 'status' }, sender);
       assert.equal(answer.ok, true);
       assert.equal(answer.available, false);
+      assert.equal(answer.undecided, undefined, 'a 404 is the server saying no');
     }
+  });
+
+  // Catches a cold server read as sign-in off for good: after a reload the first status came before the server
+  // answered, and the panel kept Scan alone, with no Sign in with Pro.
+  it('tells the panel sign-in is not known yet when the server is not heard, and on offer once it answers', async () => {
+    await loaded;
+    globalThis.fetch = async () => { throw new TypeError('network'); };
+    const cold = await ask({ account: 'status' }, fromPanel);
+    assert.deepEqual([cold.ok, cold.available, cold.undecided], [true, false, true]);
+    const meta = `${ISSUER}/.well-known/oauth-authorization-server`;
+    globalThis.fetch = async (url) => (String(url).endsWith('/me?probe=1') ? json(401, {}) : String(url) === meta ? json(200, META) : json(404, {}));
+    const warm = await ask({ account: 'status' }, fromPanel);
+    assert.deepEqual([warm.available, warm.undecided], [true, undefined], 'the failed read was not kept');
   });
 
   const fromPopup = { id: 'ext', url: 'chrome-extension://ext/popup/popup.html' };

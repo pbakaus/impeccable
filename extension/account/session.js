@@ -332,27 +332,28 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
 
   /**
    * What `at` offers by its metadata, in one read with a deadline (its body included): `signIn`
-   * (`impeccable_sign_in_open`) and `live` (`impeccable_live_offered`). Missing, an error or no answer: off.
+   * (`impeccable_sign_in_open`) and `live` (`impeccable_live_offered`), each off unless it says so. Null when the
+   * server was not heard: no answer in time, or its own trouble (a 5xx).
    * `impeccable_sign_in_offered` is the released CLIs' install pitch, false for good (REN-3177): never read here.
    */
   let offering = null;
   function offers(at) {
-    // One read for `available()` and `liveOffered()`: a status asks both within moments.
+    // One read for `available()` and `liveOffered()`: a status asks both within moments. One not heard is not kept.
     if (offering?.at === at && (offering.until === undefined || offering.until > now())) return offering.read;
     const read = readOffers(at);
     const one = { at, read };
     offering = one;
-    void read.then(() => { one.until = now() + OFFERS_SHARED_MS; });
+    void read.then((heard) => { if (heard) one.until = now() + OFFERS_SHARED_MS; else if (offering === one) offering = null; });
     return read;
   }
   async function readOffers(at) {
     try {
       const meta = await within(fetch(metadataUrl(at), { headers: { accept: 'application/json' }, credentials: 'omit', redirect: 'error' }));
-      if (!meta.ok) return OFFERS_OFF;
+      if (!meta.ok) return meta.status >= 500 ? null : OFFERS_OFF;
       const json = await within(meta.json());
       return { signIn: json?.impeccable_sign_in_open === true, live: json?.impeccable_live_offered === true };
     } catch {
-      return OFFERS_OFF;
+      return null;
     }
   }
 
@@ -360,26 +361,28 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
     /**
      * Whether sign-in may be offered here: the server takes extension sign-ins (its door asked with no token answers
      * 401) and says sign-in is open (`impeccable_sign_in_open: true` in its metadata).
-     * Before launch nothing published may invite anyone to sign in, so a missing field, a 404, any other answer or no
-     * answer: no. `?probe=1` tells the server's logs this 401 from a real one; a `HEAD` would do it too, but the door
-     * answers that 404.
+     * Before launch nothing published may invite anyone to sign in, so a missing field, a 404 or any other answer: no.
+     * Null when the server was not heard (no answer in time, or a 5xx): not known yet, so the caller asks again rather
+     * than taking it as no for good, as a cold server or a worker just started may be slow. `?probe=1` tells the
+     * server's logs this 401 from a real one; a `HEAD` would do it too, but the door answers that 404.
      */
     async available() {
       try {
         const at = issuer();
         const read = { headers: { accept: 'application/json' }, credentials: 'omit', redirect: 'error' };
         // The door first: anything but a 401 is no at once. Each read has a deadline, its body included, so a slow
-        // server reads as no rather than holding the panel (and its Scan) on loading.
+        // server reads as not known rather than holding the panel (and its Scan) on loading.
         const door = await within(fetch(`${resourceFor(at)}/me?probe=1`, read));
+        if (door.status >= 500) return null;
         if (door.status !== 401) return false;
-        return (await offers(at)).signIn;
+        return (await offers(at))?.signIn ?? null;
       } catch {
-        return false;
+        return null;
       }
     },
 
     /** Whether the server in use offers Live (`impeccable_live_offered: true` in its metadata). Missing or an error: no. */
-    async liveOffered() { return (await offers(issuer())).live; },
+    async liveOffered() { return (await offers(issuer()))?.live === true; },
 
     /** Whether the grant kept for the server in use holds `scope`, as the token server last said. */
     async holds(scope) { return (await grantOf(issuer()))?.scope?.split(' ').includes(scope) === true; },

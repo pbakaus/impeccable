@@ -8,6 +8,7 @@
  * platform packages.
  */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -154,6 +155,31 @@ describe('transient release download failures', () => {
       assert.ok(flakyOnce.size > 0, 'the server answered 503 first');
     } finally {
       flakyOnce = null;
+    }
+  });
+});
+
+describe('CLI entrypoint guard', () => {
+  it('runs main() when invoked via a relative path inside a directory with spaces', () => {
+    // Catches the old `import.meta.url === file://${process.argv[1]}` bug, which
+    // silently exited 0 without running on Windows paths or paths with spaces.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable check release '));
+    try {
+      const scriptsDir = path.join(root, 'scripts');
+      fs.mkdirSync(scriptsDir, { recursive: true });
+      for (const file of ['check-engine-release.mjs', 'fetch-engine.mjs']) {
+        fs.copyFileSync(path.resolve('scripts', file), path.join(scriptsDir, file));
+      }
+      // No ENGINE_VERSION in this scratch root, so main() fails locally without
+      // touching the network; if the entrypoint guard fails, Node exits 0 silently.
+      const res = spawnSync(process.execPath, ['scripts/check-engine-release.mjs'], {
+        cwd: root,
+        encoding: 'utf8',
+      });
+      assert.notEqual(res.status, 0, 'entrypoint must invoke main() instead of exiting 0 silently');
+      assert.match(res.stderr, /check-engine-release:/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });

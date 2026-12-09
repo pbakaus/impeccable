@@ -586,10 +586,11 @@ fn loop_name(name: &str) -> String {
 }
 
 /// The `clientInfo.name`s of the harnesses Loop works in end to end (REN-3045, Paul's full or nothing): Claude Code,
-/// Codex and Antigravity, the CLI's `FULL_LIFECYCLE`. Exact names, so a client that only shares a word with them
+/// Codex, Antigravity and Cursor (the app is `cursor-vscode`, `cursor-agent` names itself `Cursor`), the CLI's
+/// `FULL_LIFECYCLE`. Exact names, so a client that only shares a word with them
 /// (Claude's chat app, `claude-ai`) is not taken for one; the walk in crates/cli/tests/account.rs ties the two lists
 /// together. Antigravity also names itself `agy` and `Google Antigravity` (`wants_underscores`).
-pub const LOOP_CLIENTS: &[&str] = &["claude-code", "codex-mcp-client", "antigravity-client"];
+pub const LOOP_CLIENTS: &[&str] = &["claude-code", "codex-mcp-client", "antigravity-client", "cursor-vscode", "Cursor"];
 
 /// Whether Loop works end to end in this client. Every other client, one that gives no name included, keeps
 /// Impeccable's other tools and gets none of Loop's.
@@ -955,7 +956,7 @@ struct Service {
     unopened: Mutex<Option<std::sync::mpsc::Receiver<bool>>>,
     /// This session's claim on its inbox, once started: its instance goes with every call while held.
     inbox: std::sync::OnceLock<Arc<claims::Claims>>,
-    /// This folder's `Impeccable-Project` key (`health::repo_key`), cached once resolved.
+    /// This folder's `Impeccable-Project` key (`repo::repo_key`), cached once resolved.
     project: std::sync::OnceLock<String>,
 }
 
@@ -972,7 +973,7 @@ impl Service {
             return Some(key.as_str());
         }
         let cwd = self.cwd.as_deref()?;
-        let (key, _) = impeccable_account::health::repo_key(&cwd.display().to_string(), &self.env)?;
+        let (key, _) = impeccable_account::repo::repo_key(&cwd.display().to_string(), &self.env)?;
         let _ = self.project.set(key);
         self.project.get().map(String::as_str)
     }
