@@ -2005,7 +2005,9 @@ async function signOut() {
   account = answer?.ok === true && answer.available === true ? answer : { ...account, signedIn: false };
   // From any screen with the cog: the next person to sign in starts at the home.
   if (screen() === 'end') ended = true;
-  if (['signed-out', 'make', 'history', 'personas'].includes(pre.screen)) pre.screen = 'home';
+  // A plan, or one still being made (`plan` drops its answer once the screen has gone), goes with the account.
+  if (['signed-out', 'make', 'history', 'personas', 'planning', 'plan'].includes(pre.screen)) pre.screen = 'home';
+  pre.plan = null;
   pre.personas = undefined;
   pre.apps = undefined;
   pre.menu = false;

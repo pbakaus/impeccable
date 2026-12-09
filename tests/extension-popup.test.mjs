@@ -1052,7 +1052,6 @@ test('the side panel’s Your personas removes only their own, after Are you sur
   assert.deepEqual([h.body.dataset.screen, h.acts().filter((act) => act.startsWith('pick-')).map((act) => h.app.querySelector(`[data-act="${act}"]`).attributes['aria-label'])], ['home', ['Rosa', 'Maya']]);
 });
 
-// History, beside the cog: the account worker's `journeys`, the dots while they come. A row opens its journey's page in a new tab; Back goes home.
 test('Back leaves a plan still coming, and a plan asked for before it never shows in place of the next', async () => {
   const answers = [];
   const hold = {};
@@ -1074,6 +1073,7 @@ test('Back leaves a plan still coming, and a plan asked for before it never show
   assert.equal(h.body.dataset.screen, 'plan');
 });
 
+// History, beside the cog: the account worker's `journeys`, the dots while they come. A row opens its journey's page in a new tab; Back goes home.
 test('the side panel’s History opens from the top row, a row opens its journey in a new tab, and Back goes home', async () => {
   const { HISTORY } = await import('../extension/walks/panel/stub.js');
   let answer;
@@ -1104,6 +1104,30 @@ test('the side panel’s History opens from the top row, a row opens its journey
   const going = await sidePanel({ view: STUBS.idle, status: signedIn, personas: mira, journeys: { ok: true, journeys: [{ ...HISTORY[0], outcome: 'running', issues: 0 }] } });
   await going.press('history');
   assert.deepEqual(going.app.querySelectorAll('button.hist-row').map((row) => row.attributes['data-outcome']), ['running']);
+});
+
+// Catches the plan outliving the account: it came back to the next sign-in, with no persona to draw it (Greptile, #1970).
+test('signing out while a plan is being made drops it: the next sign-in starts at the home', async () => {
+  for (const when of ['before', 'during']) {
+    let answer;
+    const h = await sidePanel({ view: STUBS.idle, status: signedIn, signIn: { ...signedIn, ok: true }, personas: [{ name: 'Mira', role: '', slug: 'mira' }], plan: { ok: true, plan: { id: 'p-1', risky: false, steps: [{ text: 'Look', risky: false }] } }, hold: { plan: new Promise((done) => { answer = done; }) } });
+    h.app.querySelector('textarea').value = 'Find the prices.';
+    await h.press('send');
+    assert.equal(h.body.dataset.screen, 'planning');
+    await h.press('settings');
+    const { sendMessage } = globalThis.chrome.runtime;
+    // The plan's answer can also come while the server is being told to sign out.
+    if (when === 'during') globalThis.chrome.runtime.sendMessage = async (message) => { if (message.account === 'sign-out') { answer(); for (let n = 0; n < 5; n += 1) await tick(); } return sendMessage(message); };
+    await h.press('sign-out');
+    for (let n = 0; n < 8; n += 1) await tick();
+    globalThis.chrome.runtime.sendMessage = sendMessage;
+    if (when === 'before') answer();
+    for (let n = 0; n < 5; n += 1) await tick();
+    assert.equal(h.body.dataset.screen, 'signed-out', when);
+    await h.press('sign-in');
+    for (let n = 0; n < 8; n += 1) await tick();
+    assert.ok(['connected', 'home'].includes(h.body.dataset.screen), `${when}: ${h.body.dataset.screen}`);
+  }
 });
 
 // Align check, opened from the home of tools: it checks the tab in front at once.
