@@ -261,8 +261,8 @@ describe('agent session', () => {
     assert.match(tree, /heading "Active issues"/);
     assert.match(tree, /button "New issue" \[40\]/);
     assert.doesNotMatch(tree, /hunter22|918273|4242/);
-    assert.match(tree, /textbox \(a password, card or code field: not read\) \[60\]/, 'the code box by its role only');
-    assert.match(tree, /textbox \(a password, card or code field: not read\) \[80\]/, 'the card field by its role only');
+    assert.match(tree, /textbox \(may hold a password, card or code: not read\) \[60\]/, 'the code box by its role only');
+    assert.match(tree, /textbox \(may hold a password, card or code: not read\) \[80\]/, 'the card field by its role only');
     assert.deepEqual([tabs.created, current().state, current().agent], [1, 'walking', true]);
     assert.deepEqual((await chrome.storage.local.get('agentSites')).agentSites, ['https://linear.app']);
   });

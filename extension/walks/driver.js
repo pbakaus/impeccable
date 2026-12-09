@@ -1830,6 +1830,8 @@ const FRAMES_MAX = 5;
 /** Fields checked for a secret one: past it, every field's value and the text inside it are left out. */
 const FIELDS_CHECKED = 200;
 const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
+/** The states a secret field keeps: Chrome's own booleans and tokens, none the page's text. */
+const SECRET_STATES = new Set(['focusable', 'focused', 'disabled', 'required', 'invalid', 'editable', 'readonly', 'hidden', 'multiline']);
 const isFrameNode = (n) => (n.role?.value === 'Iframe' || n.role?.value === 'IframePresentational') && Number.isInteger(n.backendDOMNodeId);
 
 /** A field that may hold a password, payment card or one-time code, by its element's own attributes: the broad rule the picture cover keeps (`coverSecrets`). */
@@ -1845,7 +1847,7 @@ function secretField(node) {
  * A tree without what a secret field holds: it keeps its role and its states alone. Its name and description go too, as
  * a page may set either from the secret (an aria-label holding a one-time code, REN-2935), and so does the text inside
  * it. Each is marked `secret`, so a reader can say its name was left out rather than that it has none. One that can't
- * be described counts as one.
+ * be described, or past the fields checked, counts as one: so each is said as one that may hold a secret.
  */
 async function withoutSecrets(nodes) {
   // An editable region by its focusable root only: what is inside a rich-text editor is editable too, and no field.
@@ -1861,10 +1863,9 @@ async function withoutSecrets(nodes) {
   const drop = new Set();
   const under = (id) => { for (const c of byId.get(id)?.childIds ?? []) if (!drop.has(c)) { drop.add(c); under(c); } };
   for (const id of secret) under(id);
-  // Only states (focused, required, invalid…) stay: a property that carries text or names other nodes, whose text it
-  // brings along, goes.
-  const STATE = new Set(['boolean', 'booleanOrUndefined', 'tristate', 'token', 'integer', 'number']);
-  const roleOnly = ({ name: _name, description: _description, value: _value, properties, ...n }) => ({ ...n, properties: properties?.filter((p) => STATE.has(p.value?.type) && !p.value?.relatedNodes), childIds: [], secret: true });
+  // Only states named here stay, by name: any other property may carry the page's text, a number (a bound) or other
+  // nodes and their text (Codex on #2002).
+  const roleOnly = ({ name: _name, description: _description, value: _value, properties, ...n }) => ({ ...n, properties: properties?.filter((p) => SECRET_STATES.has(p.name) && !p.value?.relatedNodes && typeof p.value?.value !== 'number'), childIds: [], secret: true });
   return nodes.filter((n) => !drop.has(n.nodeId)).map((n) => (secret.has(n.nodeId) ? roleOnly(n) : n));
 }
 
@@ -1879,17 +1880,19 @@ async function hearTree() {
   list(frameTree);
   const home = webOrigin(frameTree.frame.url);
   const ours = (url) => typeof url === 'string' && (url === 'about:blank' || url === 'about:srcdoc' || (home !== null && webOrigin(url) === home));
-  const nodes = (await cmd('Accessibility.getFullAXTree'))?.nodes ?? [];
+  // Frames are found in the tree once it is without secrets: a frame inside a secret field goes with the field (Codex on #2002).
+  const nodes = await withoutSecrets((await cmd('Accessibility.getFullAXTree'))?.nodes ?? []);
   const frames = [];
   const queue = nodes.filter(isFrameNode);
   while (queue.length && frames.length < FRAMES_MAX) {
     const el = queue.shift().backendDOMNodeId;
     const frameId = (await cmd('DOM.describeNode', { backendNodeId: el }).catch(() => null))?.node?.frameId;
-    const inner = frameId && ours(urls.get(frameId)) ? (await cmd('Accessibility.getFullAXTree', { frameId }).catch(() => null))?.nodes ?? null : null;
-    frames.push([el, inner && (await withoutSecrets(inner))]);
+    const read = frameId && ours(urls.get(frameId)) ? (await cmd('Accessibility.getFullAXTree', { frameId }).catch(() => null))?.nodes ?? null : null;
+    const inner = read && (await withoutSecrets(read));
+    frames.push([el, inner]);
     for (const n of inner ?? []) if (isFrameNode(n)) queue.push(n);
   }
-  return { nodes: await withoutSecrets(nodes), frames };
+  return { nodes, frames };
 }
 
 /** The top document's element that has focus, by number (a frame, where focus is inside one), or null. Read in the walk's own reading world. */
