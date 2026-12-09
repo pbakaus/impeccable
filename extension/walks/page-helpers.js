@@ -1033,17 +1033,67 @@ function locateChange(markers, perMarker, reveal = false, inView = false, observ
       try {
         if (m.charAt(0) === "~") {
           const want = m.slice(1);
-          let el = doc.body;
-          if (!el || norm(el.textContent || "").indexOf(want) < 0)
+          if (!want || !doc.body || norm(doc.body.textContent || "").indexOf(want) < 0)
             continue;
-          for (;; ) {
+          const isNonText = (n) => {
+            const t = n.tagName ? String(n.tagName).toUpperCase() : "";
+            return t === "SCRIPT" || t === "STYLE" || t === "NOSCRIPT" || t === "TEMPLATE";
+          };
+          const stack = [{ el: doc.body, leaf: false }];
+          let visibleHits = 0;
+          let visited = 0;
+          while (stack.length > 0 && visibleHits < perMarker && visited < 2000) {
+            const item = stack.pop();
+            const el = item.el;
+            visited++;
+            if (isNonText(el))
+              continue;
+            if (item.leaf) {
+              const before = hits.length;
+              push(el, m);
+              if (hits.length > before)
+                visibleHits++;
+              continue;
+            }
             const kids = Array.prototype.slice.call(el.children);
-            const next = kids.find((k) => norm(k.textContent || "").indexOf(want) >= 0);
-            if (!next)
-              break;
-            el = next;
+            const matching = [];
+            for (let k = 0;k < kids.length; k++) {
+              const kid = kids[k];
+              if (!isNonText(kid) && norm(kid.textContent || "").indexOf(want) >= 0)
+                matching.push(kid);
+            }
+            if (matching.length === 0) {
+              if (kids.some((k) => isNonText(k) && norm(k.textContent || "").indexOf(want) >= 0)) {
+                if (!el.childNodes)
+                  continue;
+                let direct = "";
+                for (let k = 0;k < el.childNodes.length; k++) {
+                  const cn = el.childNodes[k];
+                  if (cn.nodeType === 3 || cn.nodeType === 1 && !isNonText(cn))
+                    direct += " " + (cn.textContent || "");
+                }
+                if (norm(direct).indexOf(want) < 0)
+                  continue;
+              }
+              const before = hits.length;
+              push(el, m);
+              if (hits.length > before)
+                visibleHits++;
+            } else {
+              if (el.childNodes) {
+                let own = "";
+                for (let k = 0;k < el.childNodes.length; k++) {
+                  const cn = el.childNodes[k];
+                  if (cn.nodeType === 3 || cn.nodeType === 1 && !isNonText(cn) && matching.indexOf(cn) < 0)
+                    own += " " + (cn.textContent || "");
+                }
+                if (norm(own).indexOf(want) >= 0)
+                  stack.push({ el, leaf: true });
+              }
+              for (let k = matching.length - 1;k >= 0; k--)
+                stack.push({ el: matching[k], leaf: false });
+            }
           }
-          push(el, m);
           continue;
         }
         const selector = m.charAt(0) === "&" ? m.slice(1) : m.charAt(0) === "=" ? m.slice(1).split(" ").map(function(c) {
@@ -2284,4 +2334,4 @@ export const atAPoint = Object.freeze(["clickByText","confirmingControl","fieldR
 export const noSecrets = Object.freeze({"typeInto":3,"fieldReads":1});
 
 /** This file's and consent-rules.js's hash (sha-256 of the two, this line left out): the hello says it. */
-export const HASH = 'baeae705fc644259';
+export const HASH = '86a0da21124177af';
