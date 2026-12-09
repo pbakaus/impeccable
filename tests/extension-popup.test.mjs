@@ -474,6 +474,25 @@ test('the side panel shows a finished walk on its own tab alone, with one button
   assert.deepEqual([back.body.dataset.screen, back.opened], ['home', []], 'Back in the top row goes home and opens nothing');
 });
 
+// The store reviewer has no app page to open (no app session, by design): a finished journey's issues are listed in the
+// panel instead of a button to a page that asks it to sign in, and History's rows open nothing.
+test('the side panel lists a finished journey’s issues and opens no app page for an account with no app', async () => {
+  const { reduce } = await import('../extension/walks/view.js');
+  const { HISTORY } = await import('../extension/walks/panel/stub.js');
+  const issues = [{ step: 5, page: '/edit.html', what: 'Not saved', said: 'I pressed Save and nothing changed.' }, { step: 8, page: '/', what: 'Gone at once' }];
+  const ended = [{ type: 'opened', name: 'Mira', tab: 7 }, { type: 'finish', outcome: { finished: true, issues }, replayUrl: 'https://impeccable.reviews/app/-/outings/o-1' }].reduce(reduce, STUBS.waiting);
+  const reviewer = { ...signedIn, noApp: true };
+  const h = await sidePanel({ view: ended, status: reviewer, tab: 7 });
+  const list = h.app.querySelectorAll('ol.end-issues');
+  assert.deepEqual([h.body.dataset.screen, h.acts().includes('results'), list.length, list[0]?.children.length], ['end', false, 1, 2]);
+  const mira = [{ name: 'Mira', role: '', slug: 'mira' }];
+  const past = await sidePanel({ view: STUBS.idle, status: reviewer, personas: mira, journeys: { ok: true, journeys: HISTORY } });
+  await past.press('history');
+  for (let n = 0; n < 3; n += 1) await tick();
+  // Rows, but not buttons: nothing to press, so nothing opens.
+  assert.deepEqual([past.app.querySelectorAll('button.hist-row').length, past.app.querySelectorAll('div.hist-row').length, past.opened], [0, HISTORY.length, []]);
+});
+
 // Catches a paused screen that never tells the person to take over when a passkey or phone sign-in was held.
 test('the side panel’s sign-in pause says how else to sign in only once a write was held, and not after Continue', async () => {
   const { reduce } = await import('../extension/walks/view.js');
