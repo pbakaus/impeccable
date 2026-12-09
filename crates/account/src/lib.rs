@@ -64,6 +64,17 @@ pub fn login(
     open: &mut dyn FnMut(&str),
     timeout: Duration,
 ) -> Result<LoggedIn, String> {
+    login_with_loop(env, open, timeout, false)
+}
+
+/// [`login`], optionally passing `loop=1` on the authorization URL so the
+/// browser consent page asks whether connecting also signs in Loop on this Mac.
+pub fn login_with_loop(
+    env: &HashMap<String, String>,
+    open: &mut dyn FnMut(&str),
+    timeout: Duration,
+    loop_opt_in: bool,
+) -> Result<LoggedIn, String> {
     let account = Account::from_env(env)?;
     let backend = store::chosen_backend(env)?;
     let client = http::Client::new(&account);
@@ -77,7 +88,7 @@ pub fn login(
         store.recorded_state().map(|s| s.generation).unwrap_or(0)
     };
     let meta = oauth::metadata(&client, &account)?;
-    let pending = oauth::start(&account, &meta, &login_command(env))?;
+    let pending = oauth::start_with_loop(&account, &meta, &login_command(env), loop_opt_in)?;
     open(&pending.url);
     // The browser waits on `callback` until the sign-in is saved; dropped on any
     // early return, it tells the browser the sign-in didn't finish.
@@ -246,7 +257,14 @@ fn plain_for_the_run(args: &[String], io: &mut Io) {
 /// The sign-in `install` offers at its end. Only a fresh sign-in reaches here (the
 /// offer is made only when none is stored), and it prints what `login` prints.
 pub fn login_after_install(io: &mut Io) -> LoginOutcome {
-    sign_in(io, false, Skip::AnyUsable)
+    sign_in_with_loop(io, false, Skip::AnyUsable, false)
+}
+
+/// The sign-in `loop connect` runs when the CLI is not signed in yet and Loop
+/// is running: adds `loop=1` to the authorization URL so the browser consent
+/// page asks the person to opt in to signing in Loop on this Mac too.
+pub fn login_for_loop(io: &mut Io) -> LoginOutcome {
+    sign_in_with_loop(io, false, Skip::AnyUsable, true)
 }
 
 /// Whether a sign-in is stored here, read offline and silently: `install` asks this
@@ -271,6 +289,10 @@ enum Skip {
 }
 
 fn sign_in(io: &mut Io, no_browser: bool, skip: Skip) -> LoginOutcome {
+    sign_in_with_loop(io, no_browser, skip, false)
+}
+
+fn sign_in_with_loop(io: &mut Io, no_browser: bool, skip: Skip, loop_opt_in: bool) -> LoginOutcome {
     if skip != Skip::Never && already_signed_in(io, skip == Skip::UnlessStale) {
         return LoginOutcome::Already;
     }
@@ -309,7 +331,7 @@ fn sign_in(io: &mut Io, no_browser: bool, skip: Skip) -> LoginOutcome {
         let _ = io.stdout.flush();
         let _ = io.stderr.flush();
     };
-    let result = login(&env, &mut open, timeout);
+    let result = login_with_loop(&env, &mut open, timeout, loop_opt_in);
     if let Some(steps) = &steps {
         // The waiting line turns into the outcome in place.
         let finish = |io: &mut Io, waiting: Option<impeccable_common::steps::Progress>, title: &str, ok: bool| match (waiting, ok) {

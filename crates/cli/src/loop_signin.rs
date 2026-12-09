@@ -1,0 +1,727 @@
+//! Single sign-in handoff from `impeccable loop connect` to a running Loop app.
+//!
+//! When the CLI is already signed in and Loop is running on this Mac, connect
+//! asks Loop over its per-channel local socket (`signin.sock`, mode 0600, same
+//! uid) to start its normal OAuth flow without opening a browser, exchanges the
+//! authorization URL's query via `POST /cli/v1/loop/sign-in` using the CLI's
+//! own bearer token, completes Loop's loopback callback with a plain GET that
+//! never follows redirects off loopback, and reads the socket to EOF for
+//! `{"signedIn":true}`.
+//!
+//! Never prints or logs the redirect URL (it carries a one-use code), and never
+//! fails `loop connect`: on any refusal or when Loop is not running, Loop falls
+//! back to its browser sign-in.
+
+use impeccable_common::Io;
+use std::path::Path;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// CLI has no stored session for the target account: nothing attempted.
+    NotSignedIn,
+    /// Loop replied `{"refused":"signed-in"}`: already signed in.
+    AlreadySignedIn,
+    /// Loop confirmed `{"signedIn":true}` on the socket before EOF.
+    SignedIn(Option<String>),
+    /// Loop wasn't running, refused (`busy`), server refused (4xx), or
+    /// handoff didn't complete: Loop falls back to browser sign-in.
+    Fallback,
+}
+
+/// The one user-facing line `loop connect` appends for `outcome`, if any.
+pub(crate) fn message(outcome: &Outcome) -> Option<String> {
+    match outcome {
+        Outcome::SignedIn(Some(login)) => Some(format!("Loop is signed in as {login}.\n")),
+        Outcome::SignedIn(None) => Some("Loop is signed in.\n".to_string()),
+        Outcome::Fallback => Some("Loop will ask you to sign in once in the browser.\n".to_string()),
+        Outcome::AlreadySignedIn | Outcome::NotSignedIn => None,
+    }
+}
+
+/// The per-channel folder name under `~/Library/Application Support/Impeccable Loop/`.
+#[cfg(target_os = "macos")]
+pub(crate) fn channel_for(issuer: &str) -> &'static str {
+    if issuer == impeccable_account::config::DEFAULT_ACCOUNT_URL {
+        "prod"
+    } else if issuer == "https://api.impeccable-staging.style" {
+        "staging"
+    } else {
+        "dev"
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn socket_ready(_home: &Path, _issuer: &str) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn handoff(_io: &Io, _home: &Path, _account_url: &str) -> Outcome {
+    Outcome::NotSignedIn
+}
+
+/// Whether Loop's per-channel `signin.sock` exists with verified ownership and
+/// 0700/0600 permissions, without opening a connection yet.
+#[cfg(target_os = "macos")]
+pub(crate) fn socket_ready(home: &Path, issuer: &str) -> bool {
+    let sock = home
+        .join("Library/Application Support/Impeccable Loop")
+        .join(channel_for(issuer))
+        .join("signin.sock");
+    verify_socket_paths(&sock)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn handoff(io: &Io, home: &Path, account_url: &str) -> Outcome {
+    let mut env = io.env.clone();
+    env.insert("IMPECCABLE_ACCOUNT_URL".into(), account_url.to_string());
+    let Ok(account) = impeccable_account::config::Account::from_env(&env) else {
+        return Outcome::NotSignedIn;
+    };
+    handoff_for_account(&account, home)
+}
+
+#[cfg(target_os = "macos")]
+fn handoff_for_account(account: &impeccable_account::config::Account, home: &Path) -> Outcome {
+    let sock = home
+        .join("Library/Application Support/Impeccable Loop")
+        .join(channel_for(&account.issuer))
+        .join("signin.sock");
+    handoff_at(account, &sock)
+}
+
+#[cfg(target_os = "macos")]
+fn handoff_at(account: &impeccable_account::config::Account, sock: &Path) -> Outcome {
+    use impeccable_account::http::ApiError;
+    use impeccable_account::session::{Session, SessionError};
+    use serde_json::{json, Value};
+    use std::io::{BufReader, Write};
+    use std::time::{Duration, Instant};
+
+    let Ok(mut session) = Session::load_quietly(account) else {
+        return Outcome::NotSignedIn;
+    };
+
+    let Some(mut stream) = connect_verified_socket(sock) else {
+        return Outcome::Fallback;
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+
+    if stream.write_all(b"{\"type\":\"sign-in-start\"}\n").is_err() || stream.flush().is_err() {
+        return Outcome::Fallback;
+    }
+
+    let mut reader = BufReader::new(match stream.try_clone() {
+        Ok(s) => s,
+        Err(_) => return Outcome::Fallback,
+    });
+    let Some(first_line) = read_bounded_line(&mut reader, 8192) else {
+        return Outcome::Fallback;
+    };
+    let Ok(reply) = serde_json::from_str::<Value>(&first_line) else {
+        return Outcome::Fallback;
+    };
+    if let Some(refused) = reply.get("refused").and_then(Value::as_str) {
+        return if refused == "signed-in" {
+            Outcome::AlreadySignedIn
+        } else {
+            Outcome::Fallback
+        };
+    }
+    let Some(authorize) = reply.get("authorize").and_then(Value::as_str) else {
+        return Outcome::Fallback;
+    };
+    let Some(query) = extract_authorize_query(authorize, account.is_loopback()) else {
+        send_refused(&mut stream, "invalid_authorize");
+        return Outcome::Fallback;
+    };
+
+    // Keep `stream` open through POST and the loopback GET: closing early tells
+    // Loop we gave up and opens the browser.
+    let endpoint = format!("{}/cli/v1/loop/sign-in", account.issuer);
+    let post = session.call(|client, token| {
+        client.post_json(&endpoint, token, json!({ "query": query }))
+    });
+    let resp = match post {
+        Ok(v) => v,
+        Err(SessionError::Api(ApiError::Status { status, code }))
+            if (400..500).contains(&status) =>
+        {
+            send_refused(&mut stream, code.as_deref().unwrap_or("refused"));
+            return Outcome::Fallback;
+        }
+        Err(SessionError::Expired) => {
+            send_refused(&mut stream, "session_expired");
+            return Outcome::Fallback;
+        }
+        Err(_) => {
+            send_refused(&mut stream, "server_error");
+            return Outcome::Fallback;
+        }
+    };
+
+    let Some(redirect) = resp.get("redirect").and_then(Value::as_str) else {
+        send_refused(&mut stream, "invalid_redirect");
+        return Outcome::Fallback;
+    };
+    if !impeccable_account::http::is_loopback_http_redirect(redirect) {
+        send_refused(&mut stream, "invalid_redirect");
+        return Outcome::Fallback;
+    }
+
+    let mut login = resp
+        .get("login")
+        .and_then(Value::as_str)
+        .and_then(clean_login);
+
+    if let Err(reason) =
+        impeccable_account::http::get_loopback_no_redirect(redirect, Duration::from_secs(30))
+    {
+        send_refused(&mut stream, reason);
+        return Outcome::Fallback;
+    }
+
+    // Don't trust the loopback HTTP status: read the socket to EOF for
+    // `{"signedIn":true}`.
+    let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(15)));
+    let mut signed_in = false;
+    let mut total_read: usize = 0;
+    while total_read < 16384 {
+        let Some(line) = read_bounded_line(&mut reader, 8192) else {
+            break;
+        };
+        total_read += line.len() + 1;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            if v.get("signedIn") == Some(&Value::Bool(true)) {
+                signed_in = true;
+            }
+            if login.is_none() {
+                login = v.get("login").and_then(Value::as_str).and_then(clean_login);
+            }
+        }
+    }
+    if !signed_in {
+        return Outcome::Fallback;
+    }
+    if login.is_none() {
+        login = session
+            .get_by("/cli/v1/setup", Instant::now() + Duration::from_secs(3))
+            .ok()
+            .and_then(|v| {
+                v.get("person")
+                    .and_then(|p| p.get("login"))
+                    .and_then(Value::as_str)
+                    .and_then(clean_login)
+            });
+    }
+    Outcome::SignedIn(login)
+}
+
+#[cfg(target_os = "macos")]
+fn my_uid() -> u32 {
+    unsafe { libc::getuid() as u32 }
+}
+
+#[cfg(target_os = "macos")]
+fn verify_socket_paths(sock: &Path) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    let me = my_uid();
+    let Some(dir) = sock.parent() else {
+        return false;
+    };
+    let Ok(dir_meta) = std::fs::symlink_metadata(dir) else {
+        return false;
+    };
+    if dir_meta.file_type().is_symlink()
+        || !dir_meta.is_dir()
+        || dir_meta.uid() != me
+        || (dir_meta.mode() & 0o077) != 0
+    {
+        return false;
+    }
+    let Ok(sock_meta) = std::fs::symlink_metadata(sock) else {
+        return false;
+    };
+    !sock_meta.file_type().is_symlink()
+        && sock_meta.file_type().is_socket()
+        && sock_meta.uid() == me
+        && (sock_meta.mode() & 0o077) == 0
+}
+
+/// Connect to `sock` only if its parent channel folder is a non-symlink 0700
+/// dir owned by us, `sock` itself is a non-symlink 0600 socket owned by us,
+/// and the connected peer runs as our uid.
+#[cfg(target_os = "macos")]
+fn connect_verified_socket(sock: &Path) -> Option<std::os::unix::net::UnixStream> {
+    use std::os::unix::io::AsRawFd;
+    use std::os::unix::net::UnixStream;
+
+    if !verify_socket_paths(sock) {
+        return None;
+    }
+    let me = my_uid();
+    let stream = UnixStream::connect(sock).ok()?;
+    let (mut uid, mut gid) = (0 as libc::uid_t, 0 as libc::gid_t);
+    let ok = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0;
+    if !ok || uid as u32 != me {
+        return None;
+    }
+    Some(stream)
+}
+
+#[cfg(target_os = "macos")]
+fn send_refused(stream: &mut std::os::unix::net::UnixStream, reason: &str) {
+    use std::io::Write;
+    let safe_reason: String = reason
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(64)
+        .collect();
+    let reason = if safe_reason.is_empty() {
+        "refused"
+    } else {
+        safe_reason.as_str()
+    };
+    let line = format!("{}\n", serde_json::json!({ "type": "sign-in-refused", "reason": reason }));
+    let _ = stream.write_all(line.as_bytes());
+    let _ = stream.flush();
+}
+
+#[cfg(target_os = "macos")]
+fn read_bounded_line(
+    reader: &mut std::io::BufReader<std::os::unix::net::UnixStream>,
+    max: usize,
+) -> Option<String> {
+    use std::io::BufRead;
+    let mut buf = Vec::new();
+    loop {
+        let avail = reader.fill_buf().ok()?;
+        if avail.is_empty() {
+            return (!buf.is_empty()).then(|| String::from_utf8_lossy(&buf).into_owned());
+        }
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            if buf.len() + pos > max {
+                return None;
+            }
+            buf.extend_from_slice(&avail[..pos]);
+            reader.consume(pos + 1);
+            return Some(String::from_utf8_lossy(&buf).into_owned());
+        }
+        let n = avail.len();
+        if buf.len() + n > max {
+            return None;
+        }
+        buf.extend_from_slice(avail);
+        reader.consume(n);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn extract_authorize_query(raw: &str, allow_http_loopback: bool) -> Option<String> {
+    let parsed = url::Url::parse(raw).ok()?;
+    let is_loopback_host = match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => false,
+    };
+    let scheme_ok = parsed.scheme() == "https"
+        || (allow_http_loopback && parsed.scheme() == "http" && is_loopback_host);
+    if !scheme_ok {
+        return None;
+    }
+    let query = parsed.query()?;
+    (!query.is_empty()).then(|| query.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn clean_login(raw: &str) -> Option<String> {
+    let s: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect();
+    (!s.is_empty()).then_some(s)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use impeccable_account::config::Account;
+    use impeccable_account::store::{Backend, Secret, State, Store};
+    use std::collections::HashMap;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    fn make_signed_in_account(name: &str, issuer: &str) -> (std::path::PathBuf, Account) {
+        let root = std::path::PathBuf::from(format!("/tmp/imp-si-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let env = HashMap::from([
+            ("HOME".into(), root.display().to_string()),
+            ("IMPECCABLE_HOME".into(), root.join(".impeccable").display().to_string()),
+            ("IMPECCABLE_ACCOUNT_URL".into(), issuer.to_string()),
+            ("IMPECCABLE_CREDENTIAL_STORE".into(), "file".into()),
+        ]);
+        let account = Account::from_env(&env).unwrap();
+        let store = Store::new(&account);
+        let lock = store.lock().unwrap();
+        let state = State {
+            taste: false,
+            schema: 1,
+            scopes: vec!["needs-you:write".into()],
+            issuer: issuer.to_string(),
+            generation: 1,
+            signed_in: true,
+            backend: Backend::File,
+            token_endpoint: format!("{issuer}/oauth/token"),
+            revocation_endpoint: None,
+            login: 1,
+            signed_out_at: 0,
+        };
+        let secret = Secret {
+            generation: 1,
+            refresh_token: "rt_test".into(),
+            access_token: "at_test_bearer_token".into(),
+            access_expires_at: impeccable_account::session::now() + 3600,
+        };
+        store.save(&lock, &state, &secret).unwrap();
+        (root, account)
+    }
+
+    fn bind_signin_sock(root: &Path, channel: &str) -> (std::path::PathBuf, UnixListener) {
+        let dir = root
+            .join("Library/Application Support/Impeccable Loop")
+            .join(channel);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let sock = dir.join("signin.sock");
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).unwrap();
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600)).unwrap();
+        (sock, listener)
+    }
+
+    fn read_http_request(stream: &mut std::net::TcpStream) -> (String, String, String) {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_len = 0usize;
+        loop {
+            let n = stream.read(&mut tmp).unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if header_end.is_none() {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = Some(pos + 4);
+                    let head = String::from_utf8_lossy(&buf[..pos]);
+                    for line in head.lines() {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(end) = header_end {
+                if buf.len() >= end + content_len {
+                    break;
+                }
+            }
+        }
+        let end = header_end.unwrap_or(buf.len());
+        let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+        let first = head.lines().next().unwrap_or("").to_string();
+        let body = String::from_utf8_lossy(&buf[end..]).into_owned();
+        (first, head, body)
+    }
+
+    #[test]
+    fn channel_mapping_matches_loop_contract() {
+        assert_eq!(channel_for("https://api.impeccable.style"), "prod");
+        assert_eq!(channel_for("https://api.impeccable-staging.style"), "staging");
+        assert_eq!(channel_for("http://127.0.0.1:8787"), "dev");
+    }
+
+    #[test]
+    fn authorize_query_validation_rejects_http_for_non_loopback() {
+        assert_eq!(
+            extract_authorize_query("https://impeccable.style/app/oauth/authorize?client_id=impeccable-mac&state=abc", false).as_deref(),
+            Some("client_id=impeccable-mac&state=abc")
+        );
+        assert!(extract_authorize_query("http://impeccable.style/app/oauth/authorize?x=1", false).is_none());
+        assert!(extract_authorize_query("http://localhost:8788/app/oauth/authorize?x=1", false).is_none());
+        assert!(extract_authorize_query("javascript://localhost/x?a=1", true).is_none());
+        assert!(extract_authorize_query("http://127.0.0.1:8788/app/oauth/authorize?x=1", true).is_some());
+        assert!(extract_authorize_query("https://impeccable.style/app/oauth/authorize", false).is_none());
+    }
+
+    #[test]
+    fn handoff_succeeds_keeps_socket_open_does_not_follow_302_and_resolves_login() {
+        // Fake loopback callback listener (Loop's OAuth listener): returns 302 to an off-loopback URL
+        // that must NOT be followed, and signals the socket thread to emit {"signedIn":true}.
+        let cb_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let cb_port = cb_listener.local_addr().unwrap().port();
+        let cb_seen_path = Arc::new(Mutex::new(String::new()));
+        let (tx_done, rx_done) = std::sync::mpsc::channel::<()>();
+        let cb_seen_clone = cb_seen_path.clone();
+        let cb_thread = thread::spawn(move || {
+            let (mut s, _) = cb_listener.accept().unwrap();
+            let (first, _, _) = read_http_request(&mut s);
+            *cb_seen_clone.lock().unwrap() = first;
+            let resp = "HTTP/1.1 302 Found\r\nLocation: https://invalid.example/app/-/setup?signed-in=loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            s.write_all(resp.as_bytes()).unwrap();
+            let _ = tx_done.send(());
+        });
+
+        // Fake account API server: handles POST /cli/v1/loop/sign-in and GET /cli/v1/setup.
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_port = api_listener.local_addr().unwrap().port();
+        let api_url = format!("http://127.0.0.1:{api_port}");
+        let posted = Arc::new(Mutex::new((String::new(), String::new())));
+        let posted_clone = posted.clone();
+        let api_thread = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let (first, head, body) = read_http_request(&mut s);
+                if first.starts_with("POST /cli/v1/loop/sign-in ") {
+                    *posted_clone.lock().unwrap() = (head, body);
+                    let payload = serde_json::json!({
+                        "redirect": format!("http://127.0.0.1:{cb_port}/callback?code=SECRET_ONE_USE_CODE&state=st1")
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                    s.write_all(resp.as_bytes()).unwrap();
+                } else if first.starts_with("GET /cli/v1/setup ") {
+                    let payload = r#"{"person":{"name":"Ada","login":"ada"}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                    s.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+        });
+
+        let (root, account) = make_signed_in_account("ok", &api_url);
+        let (_sock, sock_listener) = bind_signin_sock(&root, "dev");
+        let auth_url = format!("http://127.0.0.1:{api_port}/app/oauth/authorize?client_id=impeccable-mac&state=st1&code_challenge=ch1");
+        let sock_thread = thread::spawn(move || {
+            let (mut s, _) = sock_listener.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(req["type"], "sign-in-start");
+            let reply = format!("{}\n", serde_json::json!({ "authorize": auth_url }));
+            s.write_all(reply.as_bytes()).unwrap();
+            s.flush().unwrap();
+            // Wait until the loopback callback completes while the socket stays open.
+            rx_done.recv().unwrap();
+            s.write_all(b"{\"signedIn\":true}\n").unwrap();
+            s.flush().unwrap();
+        });
+
+        let outcome = handoff_for_account(&account, &root);
+        sock_thread.join().unwrap();
+        cb_thread.join().unwrap();
+        api_thread.join().unwrap();
+
+        assert_eq!(outcome, Outcome::SignedIn(Some("ada".into())));
+        let msg = message(&outcome).unwrap();
+        assert_eq!(msg, "Loop is signed in as ada.\n");
+        assert!(!msg.contains("SECRET_ONE_USE_CODE"));
+
+        let (head, body) = posted.lock().unwrap().clone();
+        assert!(head.to_ascii_lowercase().contains("authorization: bearer at_test_bearer_token"), "{head}");
+        let body_json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body_json["query"], "client_id=impeccable-mac&state=st1&code_challenge=ch1");
+        assert!(cb_seen_path.lock().unwrap().starts_with("GET /callback?code=SECRET_ONE_USE_CODE&state=st1 "), "{:?}", cb_seen_path.lock().unwrap());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn handoff_sends_sign_in_refused_on_server_4xx_and_falls_back() {
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_port = api_listener.local_addr().unwrap().port();
+        let api_url = format!("http://127.0.0.1:{api_port}");
+        let api_thread = thread::spawn(move || {
+            let (mut s, _) = api_listener.accept().unwrap();
+            let _ = read_http_request(&mut s);
+            let payload = r#"{"error":"handoff_window"}"#;
+            let resp = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            s.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let (root, account) = make_signed_in_account("refused", &api_url);
+        let (_sock, sock_listener) = bind_signin_sock(&root, "dev");
+        let auth_url = format!("http://127.0.0.1:{api_port}/app/oauth/authorize?client_id=impeccable-mac&state=s2");
+        let received_refusal = Arc::new(Mutex::new(String::new()));
+        let recv_clone = received_refusal.clone();
+        let sock_thread = thread::spawn(move || {
+            let (mut s, _) = sock_listener.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            let reply = format!("{}\n", serde_json::json!({ "authorize": auth_url }));
+            s.write_all(reply.as_bytes()).unwrap();
+            s.flush().unwrap();
+            let mut second = String::new();
+            r.read_line(&mut second).unwrap();
+            *recv_clone.lock().unwrap() = second;
+        });
+
+        let outcome = handoff_for_account(&account, &root);
+        sock_thread.join().unwrap();
+        api_thread.join().unwrap();
+
+        assert_eq!(outcome, Outcome::Fallback);
+        assert_eq!(
+            message(&outcome).as_deref(),
+            Some("Loop will ask you to sign in once in the browser.\n")
+        );
+        let refusal: serde_json::Value = serde_json::from_str(&received_refusal.lock().unwrap()).unwrap();
+        assert_eq!(refusal["type"], "sign-in-refused");
+        assert_eq!(refusal["reason"], "handoff_window");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn handoff_handles_already_signed_in_200_failure_and_bad_permissions() {
+        // 1. Loop replies {"refused":"signed-in"} -> AlreadySignedIn (no browser message).
+        let (root, account) = make_signed_in_account("already", "http://127.0.0.1:9");
+        let (_sock, listener) = bind_signin_sock(&root, "dev");
+        let t = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = r.read_line(&mut line);
+            s.write_all(b"{\"refused\":\"signed-in\"}\n").unwrap();
+        });
+        assert_eq!(handoff_for_account(&account, &root), Outcome::AlreadySignedIn);
+        assert_eq!(message(&Outcome::AlreadySignedIn), None);
+        t.join().unwrap();
+
+        // 2. Socket with loose permissions (0644) is refused without connecting.
+        let (sock, _listener) = bind_signin_sock(&root, "dev");
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(handoff_for_account(&account, &root), Outcome::Fallback);
+
+        // 3. Loopback returns 200 text/plain (failure) and socket closes without {"signedIn":true}:
+        // must NOT trust the 200 status and must return Fallback.
+        let cb_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let cb_port = cb_listener.local_addr().unwrap().port();
+        let cb_t = thread::spawn(move || {
+            let (mut s, _) = cb_listener.accept().unwrap();
+            let _ = read_http_request(&mut s);
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail").unwrap();
+        });
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_port = api_listener.local_addr().unwrap().port();
+        let api_url = format!("http://127.0.0.1:{api_port}");
+        let api_t = thread::spawn(move || {
+            let (mut s, _) = api_listener.accept().unwrap();
+            let _ = read_http_request(&mut s);
+            let payload = serde_json::json!({
+                "redirect": format!("http://127.0.0.1:{cb_port}/cb?code=c1")
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            s.write_all(resp.as_bytes()).unwrap();
+        });
+        let (root2, account2) = make_signed_in_account("200fail", &api_url);
+        let (_sock2, listener2) = bind_signin_sock(&root2, "dev");
+        let auth_url = format!("http://127.0.0.1:{api_port}/oauth/authorize?client_id=impeccable-mac&state=s3");
+        let sock_t = thread::spawn(move || {
+            let (mut s, _) = listener2.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = r.read_line(&mut line);
+            let reply = format!("{}\n", serde_json::json!({ "authorize": auth_url }));
+            s.write_all(reply.as_bytes()).unwrap();
+            s.flush().unwrap();
+            // Close without {"signedIn":true}.
+            thread::sleep(std::time::Duration::from_millis(100));
+        });
+        assert_eq!(handoff_for_account(&account2, &root2), Outcome::Fallback);
+        sock_t.join().unwrap();
+        cb_t.join().unwrap();
+        api_t.join().unwrap();
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&root2);
+    }
+
+    #[test]
+    fn handoff_refuses_non_loopback_redirect_without_dialing() {
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_port = api_listener.local_addr().unwrap().port();
+        let api_url = format!("http://127.0.0.1:{api_port}");
+        let api_t = thread::spawn(move || {
+            let (mut s, _) = api_listener.accept().unwrap();
+            let _ = read_http_request(&mut s);
+            let payload = r#"{"redirect":"https://evil.example/steal?code=SECRET"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            s.write_all(resp.as_bytes()).unwrap();
+        });
+        let (root, account) = make_signed_in_account("nonloop", &api_url);
+        let (_sock, listener) = bind_signin_sock(&root, "dev");
+        let auth_url = format!("http://127.0.0.1:{api_port}/oauth/authorize?client_id=impeccable-mac&state=s4");
+        let got_refusal = Arc::new(Mutex::new(String::new()));
+        let got_clone = got_refusal.clone();
+        let sock_t = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = r.read_line(&mut line);
+            let reply = format!("{}\n", serde_json::json!({ "authorize": auth_url }));
+            s.write_all(reply.as_bytes()).unwrap();
+            s.flush().unwrap();
+            let mut second = String::new();
+            let _ = r.read_line(&mut second);
+            *got_clone.lock().unwrap() = second;
+        });
+
+        let outcome = handoff_for_account(&account, &root);
+        sock_t.join().unwrap();
+        api_t.join().unwrap();
+
+        assert_eq!(outcome, Outcome::Fallback);
+        let refusal: serde_json::Value = serde_json::from_str(&got_refusal.lock().unwrap()).unwrap();
+        assert_eq!(refusal["type"], "sign-in-refused");
+        assert_eq!(refusal["reason"], "invalid_redirect");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

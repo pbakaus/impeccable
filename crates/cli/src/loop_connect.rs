@@ -633,15 +633,59 @@ pub(crate) fn connect(io: &Io) -> Result<String> {
 /// `loop connect [--agent claude|codex|antigravity]`: the full text report, sign-in and follow-up
 /// steps included, for every agent or just the one named.
 pub(crate) fn connect_only(io: &Io, only: Option<&str>) -> Result<String> {
-    connect_text(io, only).0
+    match connect_agents(io, only) {
+        Err(e) => Err(e),
+        Ok((out, connected, failed, _)) => connect_report(out, only, connected, failed),
+    }
 }
 
 /// [`connect_only`], plus the agents this run connected: when one agent fails, the
 /// others are still connected and the result is an error naming the failure.
-pub(crate) fn connect_text(io: &Io, only: Option<&str>) -> (Result<String>, Vec<String>) {
+/// When agents connected, also handles Loop's single sign-in handoff: if not
+/// signed in yet and Loop is running interactively, signs in with `loop=1` and
+/// hands off at once; if already signed in, skips the handoff (existing grants
+/// have no `loop=1` opt-in) and tells the person Loop will ask in the browser.
+pub(crate) fn connect_text(io: &mut Io, only: Option<&str>) -> (Result<String>, Vec<String>) {
     match connect_agents(io, only) {
         Err(e) => (Err(e), Vec::new()),
-        Ok((out, connected, failed, rows)) => {
+        Ok((mut out, connected, failed, rows)) => {
+            if connected > 0 {
+                if let Ok(home) = home(io) {
+                    let account_url = target().account;
+                    if signed_in(io) {
+                        out.push_str("Loop will ask you to sign in once in the browser.\n");
+                    } else if (io.stdin_is_tty || io.env_truthy("IMPECCABLE_NO_BROWSER"))
+                        && impeccable_account::sign_in_offered_for(&target_env(io), &io.cwd)
+                        && crate::loop_signin::socket_ready(&home, account_url)
+                    {
+                        let before = io.env.insert(ACCOUNT_VAR.into(), account_url.into());
+                        let login = impeccable_account::login_for_loop(io);
+                        match before {
+                            Some(v) => { io.env.insert(ACCOUNT_VAR.into(), v); }
+                            None => { io.env.remove(ACCOUNT_VAR); }
+                        }
+                        match login {
+                            impeccable_account::LoginOutcome::SignedIn(_) => {
+                                // Drop stale per-agent "Sign in: run impeccable login." hints now that connect just signed in.
+                                out = out
+                                    .lines()
+                                    .filter(|l| !l.trim_start().starts_with("Sign in: "))
+                                    .map(|l| format!("{l}\n"))
+                                    .collect();
+                                if let Some(line) = crate::loop_signin::message(
+                                    &crate::loop_signin::handoff(io, &home, account_url),
+                                ) {
+                                    out.push_str(&line);
+                                }
+                            }
+                            impeccable_account::LoginOutcome::Already
+                            | impeccable_account::LoginOutcome::Failed => {
+                                out.push_str("Loop will ask you to sign in once in the browser.\n");
+                            }
+                        }
+                    }
+                }
+            }
             let agents = rows
                 .iter()
                 .filter(|r| r["result"] == "connected")
