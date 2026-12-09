@@ -1053,6 +1053,27 @@ test('the side panel’s Your personas removes only their own, after Are you sur
 });
 
 // History, beside the cog: the account worker's `journeys`, the dots while they come. A row opens its journey's page in a new tab; Back goes home.
+test('Back leaves a plan still coming, and a plan asked for before it never shows in place of the next', async () => {
+  const answers = [];
+  const hold = {};
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], plan: { ok: true, plan: { id: 'p-1', risky: false, steps: [{ text: 'Open it', risky: false }] } }, hold });
+  const settle = async () => { for (let n = 0; n < 5; n += 1) await tick(); };
+  for (const task of ['Add a to-do.', 'Delete a to-do.']) {
+    hold.plan = new Promise((done) => { answers.push(done); });
+    const box = h.app.querySelector('textarea');
+    box.value = task;
+    await h.press('send');
+    assert.equal(h.body.dataset.screen, 'planning');
+    if (answers.length === 1) { await h.press('back'); assert.equal(h.body.dataset.screen, 'home'); }
+  }
+  answers[0]();
+  await settle();
+  assert.equal(h.body.dataset.screen, 'planning', 'the first task’s plan is not the second’s');
+  answers[1]();
+  await settle();
+  assert.equal(h.body.dataset.screen, 'plan');
+});
+
 test('the side panel’s History opens from the top row, a row opens its journey in a new tab, and Back goes home', async () => {
   const { HISTORY } = await import('../extension/walks/panel/stub.js');
   let answer;
@@ -1068,11 +1089,12 @@ test('the side panel’s History opens from the top row, a row opens its journey
   assert.deepEqual(h.opened, [{ url: HISTORY[1].url, active: true }]);
   await h.press('back');
   assert.equal(h.body.dataset.screen, 'home');
-  // None: the empty line. None read is not none: Try again, which asks again, or Sign in again when the sign-in is gone.
+  // None: the way to start one. None read is not none: Try again, which asks again, or Sign in again when the sign-in is gone.
   for (const [journeys, offer] of [[{ ok: true, journeys: [] }, null], [{ ok: false, why: 'journeys' }, 'retry'], [{ ok: false, why: 'signed-out' }, 'sign-in']]) {
     const empty = await sidePanel({ view: STUBS.idle, status: signedIn, personas: mira, journeys });
     await empty.press('history');
-    assert.deepEqual([empty.app.querySelectorAll('span.dots').length, empty.app.querySelectorAll('button.hist-row').length, empty.app.querySelectorAll('p.task').length, ['retry', 'sign-in'].filter((act) => empty.acts().includes(act))], [0, 0, offer ? 0 : 1, offer ? [offer] : []]);
+    assert.deepEqual([empty.app.querySelectorAll('span.dots').length, empty.app.querySelectorAll('button.hist-row').length, ['start-one', 'retry', 'sign-in'].filter((act) => empty.acts().includes(act))], [0, 0, [offer ?? 'start-one']]);
+    if (!offer) { await empty.press('start-one'); assert.equal(empty.body.dataset.screen, 'home'); }
     if (offer !== 'retry') continue;
     await empty.press('retry');
     for (let n = 0; n < 3; n += 1) await tick();

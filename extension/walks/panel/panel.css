@@ -8,6 +8,9 @@ q { quotes: "“" "”"; }
 b { font-weight: 500; }
 .grow { flex: 1; }
 
+/* The checks' and Journeys' shared look: the bright gold of a highlight or a choice, a white card's edge, and an outlined button's. */
+#app { --vivid: oklch(87% .2 85); --line: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05);
+  --edge: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05), 0 2px 3px oklch(13% 0 0 / .04), 0 6px 12px oklch(13% 0 0 / .05); }
 #app { min-height: 100%; display: flex; flex-direction: column; padding: 16px 20px; }
 
 /* ---------- faces: one cell of a face sheet, cropped as the web app crops it ---------- */
@@ -18,8 +21,8 @@ b { font-weight: 500; }
   transition: background-position .4s var(--ease); }
 .face-letter { font-family: var(--wordmark); font-weight: 300; font-size: 2.6em; color: var(--muted); }
 .cast .face-letter { font-size: 1.5rem; }
-.plan-head .face-letter { font-size: 1.6rem; }
-.hero .face, .walk-head .face, .mid .face, .end .face { box-shadow: 0 0 0 4px var(--paper-raised), 0 0 0 6px var(--gold); }
+.plan-head .face-letter { font-size: 2.6rem; }
+.hero .face, .plan-head .face, .walk-head .face, .mid .face, .end .face { box-shadow: 0 0 0 4px var(--paper-raised), 0 0 0 6px var(--gold); }
 .agent-face { position: relative; display: inline-block; flex: 0 0 auto; }
 .robot { position: absolute; right: -8%; bottom: -8%; display: block; overflow: hidden; border-radius: 50%; border: 1px solid var(--rule); box-shadow: 0 0 0 2px var(--paper-raised); }
 .robot svg { display: block; width: 100%; height: 100%; }
@@ -38,8 +41,11 @@ b { font-weight: 500; }
 .hd { font-family: var(--wordmark); font-weight: 200; font-size: 2.5rem; line-height: 1.02; color: var(--ink); text-wrap: balance; }
 .btn-sec { background: var(--paper-deep); }
 .btn-sec:hover { background: var(--gray); }
+/* Journeys' second buttons are white with a thin edge, as under the checks. */
+:is(.pair, .acct, .top, .yours-row) > .btn-sec:not(.icon-only) { background: var(--paper-raised); box-shadow: var(--line); }
+:is(.pair, .acct, .top, .yours-row) > .btn-sec:not(.icon-only):hover { background: var(--paper-deep); }
 .pair { flex: none; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.pair .btn { width: 100%; }
+.pair .btn { width: 100%; height: 44px; border-radius: 12px; font-size: 15px; }
 /* Not now, under an agent's site question: a quiet text button, the panel's ink. */
 .btn-ghost { height: 32px; align-self: center; background: none; color: var(--muted); }
 .btn-ghost:hover { color: var(--ink); }
@@ -122,10 +128,10 @@ b { font-weight: 500; }
 /*
  * Words past the box's edge fade out over 18px there (panel.js \`fade\`); the scrollbar's 6px strip stays unmasked.
  */
-.text[data-fade~="top"], .text[data-fade~="bottom"], .hist[data-fade~="top"], .hist[data-fade~="bottom"] { mask-size: calc(100% - 6px) 100%, 6px 100%; mask-position: 0 0, 100% 0; mask-repeat: no-repeat; }
-.text[data-fade="bottom"], .hist[data-fade="bottom"] { mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent), linear-gradient(#000, #000); }
-.text[data-fade="top"], .hist[data-fade="top"] { mask-image: linear-gradient(to bottom, transparent, #000 18px), linear-gradient(#000, #000); }
-.text[data-fade="top bottom"], .hist[data-fade="top bottom"] { mask-image: linear-gradient(to bottom, transparent, #000 18px, #000 calc(100% - 18px), transparent), linear-gradient(#000, #000); }
+.text[data-fade~="top"], .text[data-fade~="bottom"], .groups[data-fade~="top"], .groups[data-fade~="bottom"] { mask-size: calc(100% - 6px) 100%, 6px 100%; mask-position: 0 0, 100% 0; mask-repeat: no-repeat; }
+.text[data-fade="bottom"], .groups[data-fade="bottom"] { mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent), linear-gradient(#000, #000); }
+.text[data-fade="top"], .groups[data-fade="top"] { mask-image: linear-gradient(to bottom, transparent, #000 18px), linear-gradient(#000, #000); }
+.text[data-fade="top bottom"], .groups[data-fade="top bottom"] { mask-image: linear-gradient(to bottom, transparent, #000 18px, #000 calc(100% - 18px), transparent), linear-gradient(#000, #000); }
 .row { display: flex; align-items: center; gap: 8px; }
 .row .btn { padding: 0 22px; }
 .widths { flex: none; display: inline-flex; gap: 2px; padding: 2px; border-radius: 10px; background: var(--gray); }
@@ -185,25 +191,33 @@ b { font-weight: 500; }
 .act { font-size: 17px; font-weight: 500; line-height: 1.35; color: var(--ink); }
 .task { display: block; font-size: 13px; line-height: 1.5; color: var(--muted); text-wrap: balance; }
 .mid .task, .end .task { max-width: 30ch; }
-.plan-head { flex: none; display: flex; align-items: center; gap: 14px; margin-top: 24px; }
-.plan-head .face { box-shadow: 0 0 0 3px var(--paper-raised), 0 0 0 5px var(--gold); }
-.plan-head + .task { margin-top: 16px; }
-.plan { flex: none; display: flex; flex-direction: column; gap: 4px; margin-top: 20px; }
-.plan li { min-height: 44px; display: flex; align-items: center; gap: 12px; padding: 8px 14px 8px 12px; border-radius: 12px; background: var(--paper-deep); font-size: 15px; font-weight: 500; line-height: 1.35; color: var(--ink); }
+.screen-planning .act { font-size: 21px; font-weight: 700; letter-spacing: -.015em; }
+.screen-planning .task { font-size: 15px; color: var(--text); }
+/* Under the top row, these stop at the checks' width and stay centred in a wide panel. */
+#app:is(.screen-plan, .screen-walking, .screen-make, .screen-history, .screen-personas) > :not(.top, .scrim) { width: 100%; max-width: 520px; margin-inline: auto; }
+.plan-head { flex: none; display: flex; flex-direction: column; align-items: center; gap: 14px; margin-top: 16px; text-align: center; }
+.plan-head .hd { font-size: 50px; line-height: 1; }
+.screen-plan > .task { text-align: center; font-size: 15px; line-height: 22px; color: var(--text); }
+.screen-plan > .task.at { justify-content: center; font-size: 13.5px; color: var(--muted); }
+.plan-head + .task { margin-top: 10px; }
+/* The steps, numbered, in one white card. */
+.plan { flex: none; display: flex; flex-direction: column; margin-top: 24px; border-radius: 16px; background: var(--paper-raised); box-shadow: var(--edge); counter-reset: step; }
+.plan li { min-height: 54px; display: flex; align-items: center; gap: 14px; padding: 12px 18px; counter-increment: step; font-size: 15px; font-weight: 500; line-height: 1.35; color: var(--ink); }
+.plan li + li { border-top: 1px solid var(--rule); }
 .plan li i, .confirm i { width: 20px; height: 20px; flex: none; display: grid; place-items: center; font-style: normal; }
-.plan li i::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--gold-deep); }
+.plan li i::before { content: counter(step); font-family: var(--mono); font-size: 12px; color: var(--muted); }
 .plan li.risky i, .confirm i { border-radius: 50%; background: var(--vermilion); color: var(--paper-raised); font-family: var(--mono); font-size: 12px; line-height: 1; }
 .plan li.risky i::before { content: none; }
-.confirm { flex: none; display: flex; align-items: center; gap: 10px; margin: 16px 0 12px; padding-left: 12px; font-size: 15px; font-weight: 500; color: var(--ink); }
+.confirm { flex: none; display: flex; align-items: center; justify-content: center; gap: 10px; margin: 16px 0 12px; font-size: 15px; font-weight: 500; color: var(--ink); }
 .screen-plan .err { margin: 12px 0 0; }
-.walk-head { flex: none; display: flex; flex-direction: column; align-items: center; gap: 16px; margin-top: 24px; text-align: center; }
-.walk-head .hd { font-size: 2.25rem; }
-.ask, .held { flex: none; display: flex; flex-direction: column; gap: 12px; margin-top: 20px; padding: 14px; border-radius: 12px; background: var(--gold-wash); border: 1px solid var(--gold-rich); }
-/* A secondary button on the yellow card is a shade of that yellow: two hues of near-equal lightness blend (the decider's
-   taste, 18 Nov), so the card's grey would read as part of it. */
-.ask .btn-sec, .held .btn-sec { background: var(--gold-pale); color: var(--on-gold); }
-.ask .btn-sec:hover, .held .btn-sec:hover { background: color-mix(in oklch, var(--gold-pale), var(--gold-rich)); }
-.ask-what, .status { font-size: 14px; line-height: 1.45; color: var(--ink); }
+.walk-head { flex: none; display: flex; flex-direction: column; align-items: center; gap: 16px; margin-top: 16px; text-align: center; }
+.walk-head .hd { font-size: 42px; }
+.ask, .held { flex: none; display: flex; flex-direction: column; gap: 16px; margin-top: 20px; padding: 18px; border-radius: 16px; background: var(--paper-raised); box-shadow: var(--edge); text-align: center; text-wrap: balance; }
+.ask-what { font-size: 17px; font-weight: 600; line-height: 24px; color: var(--ink); overflow-wrap: anywhere; }
+.status { font-size: 14px; line-height: 1.45; color: var(--ink); }
+.held .status:first-child { font-size: 15px; font-weight: 500; line-height: 22px; }
+.held .btn { height: 44px; border-radius: 12px; font-size: 15px; }
+.ask .btn-ghost { margin: -6px 0 -8px; }
 .sofar { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; margin-top: 24px; }
 /* A walk fills the panel exactly: the header and Stop stay put, and only the steps scroll. */
 #app.screen-walking { height: 100%; min-height: 0; }
@@ -287,13 +301,13 @@ b { font-weight: 500; }
 .scrim { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 20px; background: oklch(13% 0 0 / .32); }
 .modal { width: 100%; max-height: 100%; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding: 16px; border-radius: 16px; background: var(--paper-raised); box-shadow: 0 8px 32px oklch(13% 0 0 / .18); }
 .modal-head { display: flex; align-items: center; gap: 8px; }
-.modal-head h2 { flex: 1; font-size: 15px; font-weight: 600; color: var(--ink); }
+.modal-head h2 { flex: 1; font-size: 17px; font-weight: 600; color: var(--ink); }
 .modal-mid { display: flex; justify-content: center; padding: 8px 0; text-align: center; }
 .modal .cast { margin: 0 auto; }
 .cast-one { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 3px 0; }
 .drop { display: flex; flex-direction: column; gap: 6px; }
-.pick-app { height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 12px 0 14px; border-radius: 10px; background: var(--paper-deep); font-size: 14px; color: var(--ink); }
-.pick-app:hover { background: var(--gray); }
+.pick-app { height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 12px 0 14px; border-radius: 12px; background: var(--paper-raised); box-shadow: var(--line); font-size: 14px; color: var(--ink); }
+.pick-app:hover { background: var(--paper-deep); }
 .pick-app .ph { color: var(--muted); }
 .pick-app[aria-expanded="true"] .ic { transform: rotate(180deg); }
 .apps, .acct { display: flex; flex-direction: column; padding: 4px; border-radius: 12px; background: var(--paper-raised); border: 1px solid var(--rule); box-shadow: 0 1px 1px oklch(13% 0 0 / .04), 0 2px 6px oklch(13% 0 0 / .06); }
@@ -309,7 +323,7 @@ b { font-weight: 500; }
 /* ---------- the cog's account popover: the app picker's card, under the cog, its right edge on the cog's ---------- */
 .acct-scrim { position: fixed; inset: 0; z-index: 4; }
 /* 8px in from the panel's edge, as the row's ink ends, so its edge and its whole shadow show. */
-.acct { position: absolute; top: calc(100% + 6px); right: 8px; z-index: 5; width: 240px; max-width: 100%; gap: 10px; padding: 12px; }
+.acct { position: absolute; top: calc(100% + 6px); right: 8px; z-index: 5; width: 240px; max-width: 100%; gap: 10px; padding: 12px; border-radius: 16px; }
 /* Slop check's: the detector's two settings above Report an issue. */
 .acct.has-prefs { width: 304px; }
 .acct .pref { min-height: 36px; padding: 0 2px 0 4px; }
@@ -320,15 +334,21 @@ b { font-weight: 500; }
 /* ---------- history: the walking list's rows, each a button to its journey's page ---------- */
 /* As a walk does, the screen fills the panel and only the list scrolls, fading at an edge with more past it (panel.js `fade`). */
 #app.screen-history, #app.screen-personas { height: 100%; min-height: 0; }
-.hist-hd { flex: none; margin-top: 20px; font-size: 2.25rem; }
-.hist { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; margin-top: 16px; }
-.hist-row { width: 100%; display: flex; gap: 12px; align-items: flex-start; padding: 12px 10px 12px 8px; border: 1px solid transparent; border-top-color: var(--rule); border-radius: 0; text-align: left; }
-.hist li:first-child .hist-row, .hist li:hover + li .hist-row, .hist li:focus-within + li .hist-row { border-top-color: transparent; }
-.hist-row:hover, .hist-row:focus-visible { border-color: transparent; border-radius: 12px; background: var(--paper-deep); }
+.hist-hd { flex: none; margin-top: 8px; font-size: 50px; line-height: 1; text-align: center; }
+/* Each group's rows in one white card, under its name; all of it scrolls as one. */
+.groups { flex: 0 1 auto; min-height: 0; overflow-y: auto; padding: 18px 2px 14px; }
+.hist { overflow: hidden; border-radius: 16px; background: var(--paper-raised); box-shadow: 0 0 0 1px oklch(13% 0 0 / .12), 0 1px 2px oklch(13% 0 0 / .05), 0 6px 12px oklch(13% 0 0 / .04); }
+.hist + .out-grp { margin-top: 24px; }
+.hist-row { width: 100%; display: flex; gap: 12px; align-items: flex-start; padding: 13px 16px; text-align: left; }
+.hist li + li { border-top: 1px solid var(--rule); }
+.hist-row:hover, .hist-row:focus-visible { background: var(--paper-deep); }
 .hist-row:focus-visible { outline-offset: -2px; }
+.hist li:first-child .hist-row { border-radius: 16px 16px 0 0; }
+.hist li:last-child .hist-row { border-radius: 0 0 16px 16px; }
+.hist li:only-child .hist-row { border-radius: 16px; }
 .hist .face-letter { font-size: 1.4rem; }
 .hist-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.hist-task { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: 14px; font-weight: 500; line-height: 1.4; color: var(--ink); }
+.hist-task { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: 14.5px; font-weight: 600; line-height: 1.4; color: var(--ink); }
 /* The bottom line: how it ended on the left, when on the right; in a very narrow panel when drops under it, still on the right. */
 .hist-foot { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
 .hist-end { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; line-height: 1.4; color: var(--text); }
@@ -339,14 +359,20 @@ b { font-weight: 500; }
 .hist-when { flex: none; margin-left: auto; font-size: 12px; line-height: 1.4; color: var(--muted); white-space: nowrap; }
 .hist-row > .ic { margin-top: 2px; color: var(--mute-deep); }
 .hist-row:hover > .ic { color: var(--ink); }
-/* Your personas: History's list and words, each row the face, name and role, then Remove (or Default) on the right. Asking, the row keeps its height without the face. */
-.yours-row { display: flex; gap: 12px; align-items: center; min-height: 65px; padding: 12px 8px; border-top: 1px solid var(--rule); }
-.yours-row:first-child { border-top-color: transparent; }
+/* Your personas: History's list and words, each row the face, name and role, then Remove on their own. Asking, the row keeps its height without the face. */
+.yours-row { display: flex; gap: 12px; align-items: center; min-height: 67px; padding: 13px 16px; }
 .yours-row > .hist-t { flex: 1 1 auto; min-width: 0; }
 .yours-row .where { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.yours-end { flex: none; width: 72px; display: flex; justify-content: flex-end; }
-.yours-end > .btn.sm { padding-right: 0; }
-.yours-end > .hist-when { margin-left: 0; }
+.yours-end { flex: none; }
+.yours-end > .btn { background: var(--paper-raised); box-shadow: var(--line); }
+.yours-end > .btn:hover { background: var(--paper-deep); }
+/* None yet: the checks' empty page, with the way to start one. */
+.mid.none { gap: 0; justify-content: flex-start; padding-top: 72px; }
+.none svg { width: 190px; overflow: visible; fill: none; stroke: var(--ink); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.none .cur { fill: var(--gold); }
+.none h3 { margin: 22px 0 4px; font-size: 21px; line-height: 28px; letter-spacing: -.015em; color: var(--ink); }
+.none p { font-size: 15px; color: var(--text); }
+.none .btn { min-width: 200px; height: 44px; margin-top: 20px; border-radius: 12px; font-size: 15px; }
 
 /* ---------- just signed in: a gold check, then the panel goes on ---------- */
 .done-mark { width: 72px; height: 72px; display: inline-grid; place-items: center; border-radius: 50%; background: var(--gold); color: var(--on-gold); box-shadow: 0 0 0 4px var(--paper-raised), 0 0 0 6px var(--gold-pale); margin-bottom: 4px; }
@@ -386,9 +412,9 @@ b { font-weight: 500; }
 @keyframes box-in { from { opacity: 0; } }
 
 /* ---------- Make a persona: its device and disability above the box, every choice in sight ---------- */
-.traits-pick { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; }
-.pick-h { font-size: 12px; font-weight: 600; color: var(--muted); }
-.pick-h:not(:first-child) { margin-top: 10px; }
+.traits-pick { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+.pick-h { font-family: var(--mono); font-size: 11px; line-height: 1.4; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+.pick-h:not(:first-child) { margin-top: 14px; }
 .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 3px; border-radius: 12px; background: var(--paper-deep); }
 .seg button { height: 34px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 9px; font-size: 13px; color: var(--muted); }
 .seg button:hover { color: var(--ink); }
@@ -431,10 +457,12 @@ b { font-weight: 500; }
 /* A chip's meaning: its title on hover; under the chips while it has keyboard focus. */
 .need-line { display: none; }
 .chips button:focus-visible .need-line { display: block; position: absolute; left: 0; top: calc(100% + 4px); z-index: 1; padding: 3px 8px; border-radius: 6px; background: var(--ink); color: var(--paper-raised); font-size: 12px; font-weight: 400; white-space: nowrap; pointer-events: none; }
-.chips button { height: 32px; display: inline-flex; align-items: center; gap: 6px; padding: 0 12px 0 10px; border-radius: 16px; background: var(--paper-deep); font-size: 13px; color: var(--text); }
-.chips button:hover { background: var(--gray); }
+.chips button { height: 36px; display: inline-flex; align-items: center; gap: 6px; padding: 0 14px 0 12px; border-radius: 12px; background: var(--paper-raised); box-shadow: var(--line); font-size: 13.5px; color: var(--ink); }
+.traits-pick .seg { gap: 8px; padding: 0; background: none; }
+.traits-pick .seg button { height: 40px; border-radius: 12px; background: var(--paper-raised); box-shadow: var(--line); font-size: 13.5px; color: var(--ink); }
+.traits-pick button:hover { background: var(--paper-deep); }
 .traits-pick:has(:disabled) { opacity: .7; }
-.chips button[aria-pressed="true"] { background: var(--gold-wash); color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1.5px var(--gold-rich); }
+.traits-pick :is(.seg, .chips) button[aria-pressed="true"] { background: var(--vivid); color: var(--on-gold); font-weight: 600; box-shadow: inset 0 0 0 1.6px var(--ink); }
 /* Under the persona made: its device and disability, small. */
 .traits { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 14px; margin-top: 6px; font-size: 13px; color: var(--muted); }
 .traits span { display: inline-flex; align-items: center; gap: 5px; }
@@ -442,8 +470,6 @@ b { font-weight: 500; }
 
 /* ---------- signed out: the home of tools, "Before you ship", and each tool's screen (locked 4 December 2026,
    build/extension-captures/styles/panel-mock.html and slop-screen.html; the home centred on 5 December, Paul's call) ---------- */
-.screen-signed-out { --vivid: oklch(87% .2 85);
-  --edge: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05), 0 2px 3px oklch(13% 0 0 / .04), 0 6px 12px oklch(13% 0 0 / .05); }
 /* The panel can be dragged wide and sits tall on big screens: everything under the top row stops at a little past the
    width the tiles were drawn for (498px) and stays centred, and The feel's row keeps one height whatever the panel's.
    The top row spans the panel like Chrome's header above it, so the cog stays under Chrome's pin (".top", 45px in). */

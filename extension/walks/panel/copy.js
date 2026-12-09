@@ -234,6 +234,8 @@ export const COPY = {
     title: 'Your personas',
     remove: 'Remove',
     removeOne: (name) => `Remove ${name}`,
+    /** The two groups: their own, and the six everyone has. */
+    mine: 'Made by you',
     default: 'Default',
     unremoved: (name) => `Couldn’t remove ${name}. Try again.`,
   },
@@ -426,7 +428,10 @@ export const COPY = {
   history: {
     open: 'History',
     title: 'Your journeys',
-    none: 'No journeys yet. Yours will show up here.',
+    none: 'No journeys yet',
+    noneHow: 'Yours will show up here.',
+    recent: 'Last 24 hours',
+    earlier: 'Earlier',
     failed: 'Couldn’t load your journeys.',
     /** How a journey ended, as its end screen says it. */
     ended: {

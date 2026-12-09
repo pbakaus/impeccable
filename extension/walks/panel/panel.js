@@ -7,7 +7,7 @@
 //   panel.html                      the live panel
 //   panel.html?stub=<name>          a stand-in state (stub.js), for looking at each one
 import { COPY } from './copy.js';
-import { PICTURES, READING, playJourneys, sizeTags, journeysRunning, POINT, PAIRS, ALIGN_BOX, ALIGN_PAIRS, HEAT_PAIR, HEAT_NONE, OUT } from './tiles.js';
+import { PICTURES, READING, playJourneys, sizeTags, journeysRunning, POINT, PAIRS, ALIGN_BOX, ALIGN_PAIRS, HEAT_PAIR, HEAT_NONE, OUT, NO_JOURNEYS } from './tiles.js';
 import { resultLink } from '../handoff.js';
 import { emptyView, isLive, reduce } from '../view.js';
 import { BUILD } from '../../shared/build.js';
@@ -1675,8 +1675,11 @@ function askEarly() {
 }
 
 /** Send: the person's task becomes the persona's short plan, the one already asked for when it is still the one wanted. */
+/** Counts the plans asked for: Back while one comes, then Start again, and only the newest answer is drawn. */
+let planTurn = 0;
 async function plan() {
   const person = picked();
+  const turn = ++planTurn;
   pre.screen = 'planning';
   pre.note = '';
   render();
@@ -1686,7 +1689,7 @@ async function plan() {
   earlyAsked = 0;
   const first = ready ? await ready : null;
   const answer = first?.ok ? first : await askPlan(person, pre.task, false);
-  if (pre.screen !== 'planning') return;
+  if (pre.screen !== 'planning' || turn !== planTurn) return;
   // `runAt`: the width this walk will run at, which is Desktop where the server's word on widths was never heard.
   if (answer?.ok) { pre.plan = answer.plan; pre.runAt = WIDTHS.includes(answer.width) ? answer.width : pre.width; pre.screen = 'plan'; } else { pre.note = WHY[answer?.why] ?? COPY.why.failed; pre.screen = 'home'; }
   render();
@@ -1709,7 +1712,7 @@ async function go(start) {
 
 function planning() {
   const person = picked();
-  return [top(), el('div', { class: 'mid' }, face(person, 112, 'curious', 'is-thinking'), el('p', { class: 'act', text: COPY.plan.reading(person.name) }), el('q', { class: 'task', text: pre.task }), el('span', { class: 'dots' }, el('i'), el('i'), el('i')))];
+  return [top(hereUrl, { back: () => goHome() }), el('div', { class: 'mid' }, face(person, 112, 'curious', 'is-thinking'), el('p', { class: 'act', text: COPY.plan.reading(person.name) }), el('q', { class: 'task', text: pre.task }), el('span', { class: 'dots' }, el('i'), el('i'), el('i')))];
 }
 
 function planned() {
@@ -1717,7 +1720,7 @@ function planned() {
   const start = el('button', { class: 'btn btn-gold', type: 'button', 'data-act': 'start', text: COPY.plan.start, onclick: () => { void go(start); } });
   return [
     top(),
-    el('div', { class: 'plan-head' }, face(person, 56, 'confident'), el('h2', { class: 'hd', text: COPY.plan.title(person.name) })),
+    el('div', { class: 'plan-head' }, face(person, 84, 'confident'), el('h2', { class: 'hd', text: COPY.plan.title(person.name) })),
     el('q', { class: 'task', text: pre.task }),
     COPY.plan.at[pre.width] ? el('p', { class: 'task at', 'data-width': pre.runAt ?? pre.width }, icon(pre.runAt ?? pre.width), pre.runAt === 'desktop' ? COPY.plan.atDesktop : COPY.plan.at[pre.width]) : null,
     pre.sees !== 'normal' ? el('p', { class: 'task at', 'data-sees': pre.sees }, icon(SIGHTS[pre.sees]), COPY.home.sees[pre.sees]) : null,
@@ -1895,6 +1898,9 @@ function loadHistory() {
   return historyLoad;
 }
 
+/** A list in named groups (Your journeys, Your personas): each group's rows in one card, under its name. */
+const groups = (...each) => el('div', { class: 'groups scrolls' }, each.filter(([, rows]) => rows.length).map(([name, rows]) => [group(name), el('ul', { class: 'hist', 'aria-label': name }, rows)]).flat());
+
 /** History: every journey as a row (who, the task, how it ended, and when); a row opens its page in a new tab. */
 function history() {
   const items = historyItems();
@@ -1902,8 +1908,12 @@ function history() {
   if (items === undefined) return [...head, el('div', { class: 'mid' }, dots())];
   // Not read is not none: said as the home says personas that didn't load, and asked again.
   if (items === null) return [...head, el('div', { class: 'mid' }, el('p', { class: 'act', text: COPY.history.failed }), unloaded(pre.historyWhy, () => { void loadHistory(); render(); }))];
-  if (!items.length) return [...head, el('div', { class: 'mid' }, el('p', { class: 'task', text: COPY.history.none }))];
-  return [...head, el('ul', { class: 'hist scrolls', 'aria-label': COPY.history.title }, items.map((one, i) => el('li', {},
+  if (!items.length) {
+    const none = el('div', { class: 'mid none' }, el('h3', { text: COPY.history.none }), el('p', { text: COPY.history.noneHow }), button('start-one', COPY.out.start, 'gold', () => goHome()));
+    none.insertAdjacentHTML?.('afterbegin', NO_JOURNEYS);
+    return [...head, none];
+  }
+  const row = (one, i) => el('li', {},
     el('button', { type: 'button', class: 'hist-row', 'data-act': `journey-${i}`, 'data-outcome': one.outcome,
       onclick: () => { void chrome.tabs.create({ url: one.url, active: true }).catch(() => undefined); } },
     face(one.persona, 40),
@@ -1912,7 +1922,10 @@ function history() {
       el('span', { class: 'hist-foot' },
         el('span', { class: 'hist-end', text: COPY.history.ended[one.outcome](one.persona.name, one.issues) }),
         el('span', { class: 'hist-when', text: COPY.history.when(one.at) }))),
-    icon('out')))))];
+    icon('out')));
+  const rows = items.map(row);
+  const recent = (_, i) => Date.now() - items[i].at < 86_400_000;
+  return [...head, groups([COPY.history.recent, rows.filter(recent)], [COPY.history.earlier, rows.filter((each, i) => !recent(each, i))])];
 }
 
 /* ------------------------------ your personas ------------------------------ */
@@ -1983,21 +1996,20 @@ async function removeMine(person) {
   app.querySelector(next ? `[data-act="remove-${next.slug}"]` : '[data-act="back"]')?.focus();
 }
 
-/** A row: the face, name and role, then Remove (their own) or Default; asking, only the question with No and Yes. */
+/** A row: the face, name and role, then Remove on their own; asking, only the question with No and Yes. */
 function yourRow(person) {
   const sure = pre.sure === person.slug;
   const end = sure
     ? [el('button', { class: 'btn btn-sec sm', type: 'button', 'data-act': 'sure-no', disabled: pre.removing, text: COPY.ask.no, onclick: () => keep(person.slug) }),
       el('button', { class: 'btn btn-gold sm', type: 'button', 'data-act': 'sure-yes', disabled: pre.removing, text: COPY.ask.yes, onclick: () => { void removeMine(person); } })]
     : person.mine ? [el('button', { class: 'btn sm', type: 'button', 'data-act': `remove-${person.slug}`, 'aria-label': COPY.yours.removeOne(person.name), text: COPY.yours.remove, onclick: () => ask(person.slug) })]
-      : [el('span', { class: 'hist-when', text: COPY.yours.default })];
+      : null;
   return el('li', { class: 'yours-row', 'data-slug': person.slug, 'data-state': sure ? 'sure' : person.mine ? 'mine' : 'default',
     onkeydown: sure ? (event) => { if (event.key === 'Escape') { event.stopPropagation?.(); keep(person.slug); } } : undefined },
   sure ? null : face(person, 40),
   sure ? el('span', { class: 'hist-t' }, el('span', { class: 'hist-task', role: 'alert', text: COPY.ask.title }))
     : el('span', { class: 'hist-t' }, el('span', { class: 'hist-task', text: person.name }), person.role ? el('span', { class: 'where', title: person.role, text: person.role }) : null),
-  // One fixed column on the right: Remove and Default line up row to row, whatever the role's length.
-  sure ? end : el('span', { class: 'yours-end' }, end));
+  sure ? end : end && el('span', { class: 'yours-end' }, end));
 }
 
 function yours() {
@@ -2007,7 +2019,7 @@ function yours() {
   // Every account has the six at least: none is a list that didn't load.
   if (!list?.length) return [...head, el('div', { class: 'mid' }, el('p', { class: 'act', text: COPY.home.failed }), unloaded(pre.yoursWhy, () => { void loadYours(); render(); }))];
   return [...head, pre.yoursNote ? el('p', { class: 'err below', role: 'alert', text: pre.yoursNote }) : null,
-    el('ul', { class: 'hist scrolls', 'aria-label': COPY.yours.title }, list.map(yourRow))];
+    groups([COPY.yours.mine, list.filter((each) => each.mine).map(yourRow)], [COPY.yours.default, list.filter((each) => !each.mine).map(yourRow)])];
 }
 
 /* ------------------------------ signed out, and no account ------------------------------ */
@@ -2316,7 +2328,7 @@ function render() {
   // Away from Scan (a walk starting, signing out), the Alignment marks leave the page with it.
   if (shown !== 'scan' && !(shown === 'signed-out' && outLens()) && (checked || aligned || viewed || focus || heat)) leaveLens();
   // The account popover belongs to the screens that have the cog: another screen closes it.
-  if (!['home', 'signed-out', 'not-pro', 'terminal', 'scan', 'make', 'history', 'personas', 'end'].includes(shown)) pre.menu = false;
+  if (!['home', 'planning', 'signed-out', 'not-pro', 'terminal', 'scan', 'make', 'history', 'personas', 'end'].includes(shown)) pre.menu = false;
   // The moment's time runs from when it is first drawn; a stand-in holds it.
   // Back to no Pro (a Scan walk over) within Get Pro's ten minutes: asked again, as before.
   if (shown === 'not-pro' && !proTimer && Date.now() < proUntil) proAgain();
@@ -2359,7 +2371,7 @@ function render() {
   const now = kept && app.querySelector('.sofar');
   if (now) now.scrollTop = kept.top + (now.scrollHeight - kept.height);
   if (steps >= 0) ease(drawn[steps], was);
-  for (const box of [...app.querySelectorAll('textarea.text'), ...app.querySelectorAll('ul.hist')]) { fade(box); box.addEventListener('scroll', () => fade(box)); box.addEventListener('input', () => fade(box)); }
+  for (const box of [...app.querySelectorAll('textarea.text'), ...app.querySelectorAll('.groups')]) { fade(box); box.addEventListener('scroll', () => fade(box)); box.addEventListener('input', () => fade(box)); }
   if (focused) app.querySelector(`[data-act="${focused}"]`)?.focus();
   if (caret) app.querySelector('[data-act="task"]')?.setSelectionRange?.(...caret);
 }
