@@ -520,6 +520,13 @@ describe('Live via Loop: the extension’s end', () => {
     assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 4, own: false, reason: 'close' }], 'navigation triggers hard close');
     await tick(80);
     assert.equal(w.lastState().engine, 'designer', 'navigation resets engine to designer');
+    // A paused background tab whose URL changes (e.g. history.pushState) is hard-closed so its preview never orphans.
+    await w.say({ type: 'own', ownerGen: 5, rev: w.lastState().rev });
+    w.win.focused = false;
+    await w.focusTo(-1);
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 5, own: false, reason: 'blur' }]);
+    for (const f of w.heard.updated) f(7, { url: 'http://localhost:5173/pushed' }, { id: 7, active: false, url: 'http://localhost:5173/pushed' });
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 5, own: false, reason: 'close' }], 'paused tab gets hard close on pushState/URL update');
   });
 });
 
@@ -853,14 +860,27 @@ describe('Live via Loop: the worker and the pill together', () => {
     await tick(50);
     const staleAck = w.toLoop.filter((m) => m.type === 'ack' && m.cmdId === 'c-remove-stale').at(-1);
     assert.deepEqual([staleAck?.outcome, keeps()], ['stale', before], 'nothing leaves on bytes Loop didn’t pin');
-    // Loop's Remove key is the confirm: the removal goes to the designer, and once sent the page is back to picking.
+    // Blur while a removal is pending clears the in-flight state so refocusing can retry Remove instead of getting stale.
     const pressedAt = w.lastState().selGen;
     const pinned = w.lastState().pick.hash;
     assert.notEqual(pinned, before_secret, 'pinned again with the secret field’s bytes');
-    await cmd('remove', { cmdId: 'c-remove-press' });
+    await cmd('remove', { cmdId: 'c-remove-blur' });
+    await tick(50);
+    assert.equal(await page.evaluate(() => ImpeccableLive.pill.root().querySelector('.ring').classList.contains('rm')), true);
+    w.win.focused = false;
+    await w.focusTo(-1);
+    await tick(50);
+    assert.equal(await page.evaluate(() => ImpeccableLive.pill.root().querySelector('.ring').classList.contains('rm')), false, 'blur clears pending removal ring');
+    w.win.focused = true;
+    await w.focusTo(1);
+    await tick(50);
+    await w.say({ type: 'own', ownerGen: 91, rev: w.lastState().rev });
+    await tick(50);
+    const beforeRetry = keeps();
+    await w.say({ type: 'cmd', cmdId: 'c-remove-press', ownerGen: 91, docId: 'doc-7', selGen: w.lastState().selGen, rev: w.lastState().rev, kind: 'remove' });
     await tick(50);
     const keep = w.toLoop.filter((m) => m.type === 'keep').at(-1);
-    assert.deepEqual([keeps(), keep.op], [before + 1, 'remove']);
+    assert.deepEqual([keeps(), keep.op], [beforeRetry + 1, 'remove']);
     // It names the press it answers, so Loop ties it to that press and no later one, and the bytes it pinned.
     assert.deepEqual([keep.cmdId, keep.docId, keep.selGen, keep.hash], ['c-remove-press', 'doc-7', pressedAt, pinned]);
     assert.equal(createHash('sha256').update(`${keep.element.html}\n${keep.element.css}`).digest('hex'), pinned, 'the element hashes as Loop computes it');

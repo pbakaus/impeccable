@@ -638,13 +638,17 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     // Another Loop may be installed by the next look: probed again then, once.
     probed = null;
   }
-  function forgetTab(tabId) {
+  function forgetTab(tabId, { closePaused = false } = {}) {
     if (drawing && drawing.tabId === tabId) {
       if (!drawing.done && conn) post({ type: 'cancel', drawId: drawing.drawId });
       drawing = null;
     }
     for (const [docId, entry] of completedDraws) if (entry.tabId === tabId) completedDraws.delete(docId);
-    for (const [docId, entry] of paused) if (entry.tabId === tabId) paused.delete(docId);
+    for (const [docId, entry] of paused) {
+      if (entry.tabId !== tabId) continue;
+      if (closePaused) void toPill(entry.tabId, entry.docId, entry.ownerGen, { own: false, reason: 'close' });
+      paused.delete(docId);
+    }
   }
   chrome.windows.onFocusChanged.addListener((windowId) => {
     chromeFocused = windowId !== chrome.windows.WINDOW_ID_NONE;
@@ -660,7 +664,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
   chrome.tabs.onActivated.addListener(() => { lose('blur'); recheck(); });
   chrome.tabs.onRemoved?.addListener((tabId) => { forgetTab(tabId); });
   chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
-    if (change.url || change.status === 'loading') forgetTab(tabId);
+    if (change.url || change.status === 'loading') forgetTab(tabId, { closePaused: true });
     // Another tab: only an active one that moved or loaded can become the person's own app now.
     if (tabId !== focus?.tabId) { if (tab?.active && (change.url || change.status === 'complete')) recheck(); return; }
     if (change.url || change.status === 'loading') lose('close');

@@ -736,6 +736,8 @@
       LP.until = Date.now() + ms;
       LP.last = '';
       LP.rev = 0;
+      // Any in-flight removal from a prior ownership had its keepAck dropped on release; never leave Remove wedged.
+      LP.removing = false;
       if (S.el && !S.el.isConnected && !document.querySelector('[data-live-variant]')) {
         S.el = null; S.pick = null; S.versions = []; S.cur = 0; S.cmp = false;
         S.mode = LP.mode === 'browse' ? 'browsing' : 'picking';
@@ -772,6 +774,7 @@
     LP.ownerGen = null;
     LP.until = 0;
     LP.last = '';
+    LP.removing = false;
     S.hover = null;
     if (S.streaming) {
       if (port) send({ stop: true });
