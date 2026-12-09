@@ -2454,7 +2454,10 @@ fn sign_in_offered(home: &Path, offered: bool) {
 
 #[test]
 fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
-    let b = Box::new("sign-in-closed");
+    let mut b = Box::new("sign-in-closed");
+    // Keep best-effort switch sync offline so synthetic credentials never hit
+    // the live account service or get signed out with 400 invalid_grant.
+    b.env.insert("HTTPS_PROXY".into(), "http://127.0.0.1:9".into());
     b.install_loop();
     sign_in_offered(&b.home().join(".impeccable"), false);
     let out = b.run(&["loop", "connect"]);
@@ -2483,7 +2486,7 @@ fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
         generation: 1,
         signed_in: true,
         backend: impeccable_account::store::Backend::File,
-        token_endpoint: format!("{}/oauth/token", account.issuer),
+        token_endpoint: "http://127.0.0.1:9/oauth/token".into(),
         revocation_endpoint: None,
         login: 1,
         signed_out_at: 0,
