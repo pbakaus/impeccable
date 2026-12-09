@@ -363,7 +363,8 @@
         const el = elementOf(out.el);
         const group = out.groups.find(g => g.el === out.el);
         if (el && group) {
-          groupMap.set(el, group.findings);
+          // All of them, as the panel is sent them all again: an element's name may have changed since the scan.
+          for (const g of out.groups) { const its = elementOf(g.el); if (its) groupMap.set(its, g.findings); }
           nameGroups(out.groups, out.serialized);
           draw(el, group.findings);
           if (out.serialized) postFindings(out.serialized, true);

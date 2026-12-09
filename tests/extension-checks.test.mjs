@@ -339,10 +339,29 @@ async function outlined(found) {
   page.run(read('content/content-script.js'));
   const say = async (message) => { hear(message, {}, () => {}); await page.wait(50); };
   await say({ action: 'scan', scanId: 'one' });
-  return { page, say, sent, el: (i) => nodes[i][0], shown: () => overlays.filter((each) => each.style.visibility !== 'hidden').map((each) => [each._targetEl.id, each._labelEl.lastChild.textContent, each.hovers]),
+  /** The page scrolls to the first element, whose contrast waited for that: every finding is sent again, `names` its elements' selectors now. */
+  const scroll = async (names) => {
+    Object.assign(page.context.window.__impeccableSnapshot, { queryAll: () => [nodes[0][0]], idOf: (el) => nodes.findIndex(([node]) => node === el) + 1 });
+    page.context.IntersectionObserver = class { constructor(seen) { this.seen = seen; } observe(target) { this.seen([{ isIntersecting: true, target }]); } unobserve() {} disconnect() {} };
+    Object.assign(answers, { 'scan-start': { ...answers['scan-start'], stage: 'visual', added: [1, 2], lazy: [{ selector: '#card' }] }, 'prepare-rule-core': { ok: true },
+      'analyze-candidate': { el: 1, groups: plain(groups), serialized: serialized.map((item, i) => ({ ...item, selector: names[i] })) } });
+    await say({ action: 'scan', scanId: 'two' });
+    await page.wait(50);
+  };
+  return { page, say, sent, scroll, el: (i) => nodes[i][0], shown: () => overlays.filter((each) => each.style.visibility !== 'hidden').map((each) => [each._targetEl.id, each._labelEl.lastChild.textContent, each.hovers]),
     point: (target, x = 500, y = 500) => { const n = sent.length; page.fire(target, 'pointermove', { clientX: x, clientY: y }); return plain(sent.slice(n).filter((m) => m.action === 'page-pointed')).map(({ selector, type }) => (type ? [selector, type] : null)); } };
 }
 const nested = (page) => { const card = page.add('div', { id: 'card' }); return [[card, ['nested-cards', 'a']], [page.add('p', { id: 'note', in: card }), ['low-contrast', '2:1'], ['tiny-text', '9px']]]; };
+
+test('a finding removed after its element’s name changed and the page scrolled loses its outline', async () => {
+  const h = await outlined(nested);
+  await h.say({ action: 'slop-cards', without: [] });
+  await h.scroll(['#card', 'p.is-in']);
+  assert.equal(h.sent.filter((m) => m.action === 'findings').at(-1).findings[1].selector, 'p.is-in');
+  assert.equal(h.shown().length, 2);
+  await h.say({ action: 'slop-cards', without: [['p.is-in', 'low-contrast', '2:1, from a widget'], ['p.is-in', 'tiny-text', '9px, from a widget']] });
+  assert.deepEqual(h.shown().map(([id]) => id), ['card']);
+});
 
 test('a scan’s outlines show on a page where another copy of the extension had put its own away, and a copy cut off by an update takes its own along', async () => {
   const page = smallPage();
