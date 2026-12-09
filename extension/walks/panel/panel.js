@@ -1497,6 +1497,9 @@ function home() {
       cast()),
     el('div', { class: 'box' },
       pre.note ? el('p', { class: 'err', role: 'alert', text: pre.note }) : null,
+      // A copy Chrome won't update (loaded from the app's download): one quiet line when a newer one is out.
+      (drawnUpdate = account?.update?.link ?? null) ? ((link) => el('p', { class: 'line task', 'data-update': '' }, `${COPY.update.line} `,
+        el('a', { href: link, onclick: (event) => { event.preventDefault(); void chrome.tabs.create({ url: link, active: true }).catch(() => undefined); } }, COPY.update.get)))(account.update.link) : null,
       // Screen on the left and Sees on the right, as tabs on the box's top edge.
       el('div', { class: 'tabs' }, widths(), sights()),
       el('div', { class: 'field' }, box,
@@ -2385,6 +2388,8 @@ function take(answer) {
 }
 
 /** `taken`: whether to take this answer; every answer, but for Get Pro's rechecks. */
+/** The newer version's link the home last drew (null for none): a line held back while the person typed is drawn later. */
+let drawnUpdate = null;
 async function knowAccount(taken = () => true) {
   const answer = await chrome.runtime.sendMessage({ account: 'status' }).catch(() => null);
   if (!taken(answer)) return;
@@ -2393,8 +2398,12 @@ async function knowAccount(taken = () => true) {
   const before = screen();
   take(answer);
   if (account?.signedIn === true && account.pro !== false && (!was || pre.personas === null)) void loadPersonas();
-  // Drawn again only when the screen changes: a redraw would take the task box from under the person's typing.
-  if (screen() !== before) render();
+  // Drawn again only when the screen changes, or a newer version's line comes or goes while nobody is typing (Greptile on
+  // #1961): a redraw would take the task box, or Make a persona's description, from under the person's typing.
+  // Against the line as last drawn, not the answer before: one held back while the person typed is drawn on the next
+  // answer that comes while they don't (Greptile on #1961).
+  const typing = ['TEXTAREA', 'INPUT'].includes(document.activeElement?.tagName);
+  if (screen() !== before || (!typing && screen() === 'home' && (account?.update?.link ?? null) !== drawnUpdate)) render();
 }
 
 /** The walk's results page, as the worker kept it: only on the walk's own server (handoff.js `resultLink`). */
@@ -2416,7 +2425,7 @@ async function start() {
     if (PRE[stub]?.levels) { voice = { stop() { voice = null; pre.levels = null; render(); }, drop() {}, retype() {} }; voiceAt = PRE[stub].screen ?? 'home'; }
     view = STUBS[stub] ?? STUBS.idle;
     Object.assign(pre, { history: HISTORY }, PRE[stub] ?? PRE.home);
-    account = { signedIn: stub !== 'signed-out' && stub !== 'signing-in', pro: stub !== 'not-pro', email: 'dana@example.com' };
+    account = { signedIn: stub !== 'signed-out' && stub !== 'signing-in', pro: stub !== 'not-pro', email: 'dana@example.com', ...(stub === 'home-update' ? { update: { version: '1.5.0.2', link: 'https://impeccable.reviews/app/-/settings/plan' } } : {}) };
     if (pre.personas?.length) choose(pre.pick);
     walker = picked();
     walkUrl = 'https://impeccable.reviews/app/tidy/outings/o-7f3a';

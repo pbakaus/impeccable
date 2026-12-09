@@ -2232,6 +2232,60 @@ test('a failed sign-in says when it is this copy of the extension, and try again
 
 // Catches Scan alone for good after a reload: the panel's first status came before a cold server answered, and the
 // panel took "not heard" as "no sign-in" and never asked again.
+// Greptile on #1961: a newer version found on a later look, or gone again, changed nothing on the home screen, and a
+// line left behind opened nothing. The line comes and goes with the worker's word, and opens the link it was drawn with.
+test('the side panel shows a newer version when a later look finds one, takes it away when it goes, and opens its own link', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const status = { ...signedIn, pro: true };
+  const h = await sidePanel({ view: STUBS.idle, status, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
+  const look = async () => { t.mock.timers.tick(2500); await h.focus(); for (let n = 0; n < 5; n += 1) await tick(); };
+  const line = () => h.app.querySelector('[data-update]');
+  assert.equal(line(), null);
+  status.update = { version: '1.5.0.2', link: 'https://app.impeccable.style/app/-/account?tab=plan#extension' };
+  await look();
+  assert.ok(line(), 'shown once a look finds it');
+  const link = line().children.find((child) => child?.tagName === 'A');
+  delete status.update;
+  await look();
+  assert.equal(line(), null, 'gone once the worker no longer says it');
+  for (const click of link.listeners.click) click({ preventDefault() {} });
+  assert.equal(h.opened.at(-1).url, 'https://app.impeccable.style/app/-/account?tab=plan#extension', 'a line drawn before opens its own link');
+});
+
+// Greptile on #1961: a newer version found while the person writes in Make a persona redrew the screen and took the
+// description box from under them. Nothing is redrawn for it while a text field has focus.
+test('the side panel keeps the person’s typing when a newer version is found while they write', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const status = { ...signedIn, pro: true };
+  const h = await sidePanel({ view: STUBS.idle, status, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
+  await h.press('make-persona');
+  const box = h.app.querySelector('textarea');
+  box.focus();
+  status.update = { version: '1.5.0.2', link: 'https://app.impeccable.style/app/-/account?tab=plan#extension' };
+  t.mock.timers.tick(2500);
+  await h.focus();
+  for (let n = 0; n < 5; n += 1) await tick();
+  assert.equal(h.app.querySelector('textarea'), box, 'the same box, still theirs');
+});
+
+// Greptile on #1961: a newer version found while the person typed in the home's task box was kept but never drawn,
+// since later answers saw no change. It's drawn on the next answer that comes while they aren't typing.
+test('the side panel draws a newer version found while the person typed, once they stop', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const status = { ...signedIn, pro: true };
+  const h = await sidePanel({ view: STUBS.idle, status, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
+  const look = async () => { t.mock.timers.tick(2500); await h.focus(); for (let n = 0; n < 5; n += 1) await tick(); };
+  const box = h.app.querySelector('textarea');
+  box.focus();
+  status.update = { version: '1.5.0.2', link: 'https://app.impeccable.style/app/-/account?tab=plan#extension' };
+  await look();
+  assert.equal(h.app.querySelector('[data-update]'), null, 'held back while they type');
+  // They stop typing: focus goes to a button.
+  h.app.querySelector('[data-act="settings"]').focus();
+  await look();
+  assert.ok(h.app.querySelector('[data-update]'), 'drawn once they stop');
+});
+
 test('the side panel shows Scan while sign-in is not known, asks again by itself, and then offers Sign in with Pro', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const status = { ok: true, available: false, undecided: true };
