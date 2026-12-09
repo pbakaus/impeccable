@@ -5,8 +5,8 @@
 //! - `login`, `loop connect`, and `switches-refresh` install one `SessionStart` hook entry in
 //!   every Claude Code config folder we touch (`$CLAUDE_CONFIG_DIR`, `~/.claude`, and sibling
 //!   `~/.claude*` folders that hold `settings.json` or an Impeccable block in `CLAUDE.md`).
-//! - Once the user-level hook is wired, `switches-refresh` and `loop connect` strip any legacy
-//!   Impeccable block out of `CLAUDE.md` without touching the person's own notes.
+//! - Once the user-level hook is wired, `login`, `switches-refresh`, and `loop connect` strip any
+//!   legacy Impeccable block out of `CLAUDE.md` without touching the person's own notes.
 //! - On `logout`, the hook stays wherever Loop is still connected (so Loop never falls back to
 //!   writing `CLAUDE.md`) and is removed everywhere else.
 use impeccable_common::Io;
@@ -18,7 +18,14 @@ const MARK: &str = "IMPECCABLE_HOOK_HARNESS=claude";
 pub(crate) const TIMEOUT: u64 = 5;
 
 pub(crate) fn command(launcher: &Path) -> String {
-    let q = launcher.display().to_string().replace('\'', r"'\''");
+    command_for(&launcher.display().to_string(), cfg!(windows))
+}
+
+fn command_for(launcher: &str, windows: bool) -> String {
+    // Claude Code runs hooks through Git Bash on Windows (#1462), where forward slashes and
+    // POSIX single quotes keep spaces, apostrophes, and `$` literal across both platforms.
+    let path = if windows { launcher.replace('\\', "/") } else { launcher.to_string() };
+    let q = path.replace('\'', r"'\''");
     format!("{MARK} '{q}' hook")
 }
 
@@ -95,14 +102,14 @@ pub(crate) fn set(root: &Path, command: Option<&str>) -> Result<bool, String> {
     if v == before {
         return Ok(false);
     }
-    if command.is_none() && v.as_object().is_some_and(|m| m.is_empty()) {
+    let is_symlink = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
+    if command.is_none() && !is_symlink && v.as_object().is_some_and(|m| m.is_empty()) {
         let _ = std::fs::remove_file(&path);
         return Ok(true);
     }
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    let tmp = root.join(format!(".settings.json.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_string_pretty(&v).unwrap() + "\n").map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_string_pretty(&v).unwrap() + "\n";
+    impeccable_common::fsx::write_atomic(&path, bytes.as_bytes()).map_err(|e| e.to_string())?;
     Ok(true)
 }
 
@@ -164,9 +171,6 @@ pub(crate) fn config_dirs(io: &Io) -> Vec<PathBuf> {
 /// Install our standalone `SessionStart` hook into `<root>/settings.json`. Returns true when
 /// wired afterward (already present or freshly installed).
 pub(crate) fn install_for(io: &Io, root: &Path) -> bool {
-    if !cfg!(unix) {
-        return false;
-    }
     if crate::loop_connect::write_launcher(io).is_err() {
         return wired(root);
     }
@@ -177,16 +181,26 @@ pub(crate) fn install_for(io: &Io, root: &Path) -> bool {
     wired(root)
 }
 
-/// Install our standalone `SessionStart` hook into every Claude Code config folder we touch.
+/// Install our standalone `SessionStart` hook into every Claude Code config folder we touch,
+/// then strip any legacy Impeccable block from its `CLAUDE.md` once the hook is wired.
+/// Holds connect's shared locks in the same order as `loop connect` so login never races a
+/// concurrent connect or disconnect on `settings.json`.
 pub(crate) fn install_all(io: &Io) {
+    let Ok(_connect) = crate::loop_connect::connect_guard(io) else { return };
+    let Ok(_mcp) = crate::loop_connect::mcp_guard(io) else { return };
     for root in config_dirs(io) {
         install_for(io, &root);
+        if crate::switch_sync::claude_user_hook_wired(io, &root) {
+            let _ = crate::agent_block::write_switches(&root.join("CLAUDE.md"), &[]);
+        }
     }
 }
 
 /// Remove our standalone `SessionStart` hook from every Claude Code config folder that does not
 /// still have Loop connected (so Loop never falls back to writing `CLAUDE.md`).
 pub(crate) fn remove_unused(io: &Io) {
+    let Ok(_connect) = crate::loop_connect::connect_guard(io) else { return };
+    let Ok(_mcp) = crate::loop_connect::mcp_guard(io) else { return };
     for root in config_dirs(io) {
         if !crate::loop_connect::loop_enabled_for(io, "claude", &root) {
             let _ = set(&root, None);
@@ -277,6 +291,7 @@ mod tests {
         .unwrap();
         let env = [
             ("HOME".to_string(), home.display().to_string()),
+            ("USERPROFILE".to_string(), home.display().to_string()),
             ("CLAUDE_CONFIG_DIR".to_string(), custom_dir.display().to_string()),
         ]
         .into();
@@ -287,6 +302,134 @@ mod tests {
         assert!(found.contains(&sibling_settings), "{found:?}");
         assert!(found.contains(&sibling_block), "{found:?}");
         assert!(!found.contains(&sibling_empty), "{found:?}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn command_formats_unix_and_windows_paths_for_first_quoted() {
+        let unix = command_for("/Users/O'Brien/.impeccable/bin/mcp", false);
+        assert_eq!(unix, "IMPECCABLE_HOOK_HARNESS=claude '/Users/O'\\''Brien/.impeccable/bin/mcp' hook");
+        assert_eq!(crate::switch_sync::first_quoted(&unix).as_deref(), Some("/Users/O'Brien/.impeccable/bin/mcp"));
+
+        let win = command_for(r"C:\Users\O'Brien\.impeccable\bin\0.1.35\impeccable.exe", true);
+        assert_eq!(win, "IMPECCABLE_HOOK_HARNESS=claude 'C:/Users/O'\\''Brien/.impeccable/bin/0.1.35/impeccable.exe' hook");
+        assert_eq!(
+            crate::switch_sync::first_quoted(&win).as_deref(),
+            Some("C:/Users/O'Brien/.impeccable/bin/0.1.35/impeccable.exe")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_settings_stays_linked_and_keeps_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("claude-session-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dotfiles = root.join("dotfiles");
+        let claude = root.join(".claude");
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        std::fs::create_dir_all(&claude).unwrap();
+        let target = dotfiles.join("settings.json");
+        let link = claude.join("settings.json");
+        std::fs::write(&target, "{}\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let launcher = root.join("mcp");
+        std::fs::write(&launcher, "#!/bin/sh\n").unwrap();
+        let cmd = command(&launcher);
+        assert!(set(&claude, Some(&cmd)).unwrap());
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(std::fs::read_to_string(&target).unwrap().contains(MARK));
+
+        // Removing the only entry keeps the dotfiles symlink intact instead of unlinking it.
+        assert!(set(&claude, None).unwrap());
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(read(&target).unwrap(), serde_json::json!({}));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn install_all_wires_hook_and_strips_legacy_claude_md_block() {
+        let home = std::env::temp_dir().join(format!("claude-session-install-all-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let claude = home.join(".claude");
+        let broken = home.join(".claude-broken");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::create_dir_all(&broken).unwrap();
+        let legacy = format!(
+            "# mine\n\n{}\n{}\n{}\n",
+            crate::agent_block::START,
+            crate::agent_block::TASTE,
+            crate::agent_block::END
+        );
+        std::fs::write(claude.join("CLAUDE.md"), &legacy).unwrap();
+        std::fs::write(broken.join("CLAUDE.md"), &legacy).unwrap();
+        std::fs::write(broken.join("settings.json"), "{ invalid json").unwrap();
+
+        let env = [
+            ("HOME".to_string(), home.display().to_string()),
+            ("USERPROFILE".to_string(), home.display().to_string()),
+            ("IMPECCABLE_HOME".to_string(), home.join(".impeccable").display().to_string()),
+        ]
+        .into();
+        let (io, _) = Io::captured("", home.clone(), env);
+        install_all(&io);
+
+        assert!(wired(&claude), "standalone hook wired");
+        assert_eq!(std::fs::read_to_string(claude.join("CLAUDE.md")).unwrap(), "# mine\n");
+        // An unparseable settings.json cannot be wired, so its CLAUDE.md block stays untouched.
+        assert!(!wired(&broken));
+        assert_eq!(std::fs::read_to_string(broken.join("CLAUDE.md")).unwrap(), legacy);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_all_waits_for_connect_lock_and_preserves_loop_hooks() {
+        use std::os::fd::AsRawFd;
+        let home = std::env::temp_dir().join(format!("claude-session-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let claude = home.join(".claude");
+        let support = home.join("Library/Application Support/Impeccable Reviews/Loop");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::create_dir_all(&support).unwrap();
+        let lock_path = support.join(".connect.lock");
+        let lock_file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&lock_path).unwrap();
+        // SAFETY: exclusive flock on a descriptor this test owns.
+        assert_eq!(unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+
+        let settings = claude.join("settings.json");
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            std::fs::write(
+                &settings,
+                serde_json::json!({
+                    "hooks": {
+                        "Stop": [{"hooks": [{"type": "command", "command": "loop-hook claude lifecycle"}]}]
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            drop(lock_file);
+        });
+
+        let env = [
+            ("HOME".to_string(), home.display().to_string()),
+            ("USERPROFILE".to_string(), home.display().to_string()),
+            ("IMPECCABLE_HOME".to_string(), home.join(".impeccable").display().to_string()),
+        ]
+        .into();
+        let (io, _) = Io::captured("", home.clone(), env);
+        install_all(&io);
+        writer.join().unwrap();
+
+        let v = read(&claude.join("settings.json")).unwrap();
+        assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "loop-hook claude lifecycle");
+        assert!(wired(&claude));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -840,17 +840,17 @@ fn cursor_gets_personal_switches_in_an_untracked_rule_git_ignores_and_never_in_a
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":4,"team":null,"me":["taste"]}"#);
     refresh();
     assert_eq!(std::fs::read_to_string(&rule).unwrap(), "---\nalwaysApply: false\n---\nMine.\n");
-    // ...and that refusal holds nothing else back: CLAUDE.md follows the page.
-    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    // ...and that refusal holds nothing else back: Codex's AGENTS.md still follows the page.
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
     refresh();
-    let claude = home.join(".claude/CLAUDE.md");
-    let c = std::fs::read_to_string(&claude).unwrap();
-    std::fs::write(&claude, c.replace("<!-- impeccable end -->", "Keep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls.\n<!-- impeccable end -->")).unwrap();
+    let codex = home.join(".codex/AGENTS.md");
+    let c = std::fs::read_to_string(&codex).unwrap();
+    std::fs::write(&codex, c.replace("<!-- impeccable end -->", "Keep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls.\n<!-- impeccable end -->")).unwrap();
     let before = fake.hits("/cli/v1/agents/me");
     refresh();
     assert_eq!(fake.hits("/cli/v1/agents/me"), before, "file edits never go back");
-    assert_eq!(std::fs::read_to_string(&claude).unwrap(), c);
-    std::fs::remove_dir_all(home.join(".claude")).unwrap();
+    assert_eq!(std::fs::read_to_string(&codex).unwrap(), c);
+    std::fs::remove_dir_all(home.join(".codex")).unwrap();
     std::fs::remove_file(&rule).unwrap();
     std::fs::write(project.join(".gitignore"), "!*.mdc\n").unwrap();
     refresh();

@@ -2257,7 +2257,7 @@ fn spec(io: &Io, agent: &Agent, helper: &Path) -> Spec {
                 timeout: Some(h.timeout), run_async: h.background.then_some(true), async_rewake: h.background.then_some(true),
             }
         }).collect();
-    if harness == "claude" && cfg!(unix) {
+    if harness == "claude" {
         if let Some(launcher) = launcher_path(io) {
             spec.hooks.push(Hook {
                 event: "SessionStart".into(),
@@ -2340,6 +2340,10 @@ fn lock(support: &Path) -> Result<fs::File> {
 /// One change to the agents' MCP servers at a time, with or without Loop: kept under
 /// the engine's own folder (IMPECCABLE_HOME, else ~/.impeccable) so `--mcp-only` makes
 /// no Loop folder on a machine without Loop.
+pub(crate) fn mcp_guard(io: &Io) -> Result<fs::File> {
+    mcp_lock(io)
+}
+
 fn mcp_lock(io: &Io) -> Result<fs::File> {
     let dir = impeccable_account::config::impeccable_home(&io.env)
         .ok_or("HOME is not set to an absolute path.")?;
@@ -2387,10 +2391,19 @@ pub(crate) fn codex(io: &Io) -> Option<(PathBuf, PathBuf)> {
     agent(io, &home, "codex").and_then(|a| Some((a.executable?, a.root)))
 }
 
-/// The stable launcher `write_launcher` keeps (`<impeccable home>/bin/mcp`), which runs the
-/// newest verified engine with whatever arguments it is given.
+/// The stable launcher `write_launcher` keeps (`<impeccable home>/bin/mcp` on Unix), or the
+/// installed engine binary on Windows (`<impeccable home>/bin/<version>/impeccable.exe` when
+/// present, else the running binary).
 pub(crate) fn launcher_path(io: &Io) -> Option<PathBuf> {
-    impeccable_account::config::impeccable_home(&io.env).map(|h| h.join("bin").join("mcp"))
+    let home = impeccable_account::config::impeccable_home(&io.env)?;
+    if cfg!(unix) {
+        return Some(home.join("bin").join("mcp"));
+    }
+    let cached = home.join("bin").join(env!("CARGO_PKG_VERSION")).join("impeccable.exe");
+    if cached.is_file() {
+        return Some(cached);
+    }
+    std::env::current_exe().ok()
 }
 
 fn read_json(path: &Path) -> Option<Value> {
