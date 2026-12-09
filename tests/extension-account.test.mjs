@@ -415,11 +415,22 @@ describe('account session', () => {
 // A copy loaded from the app's download, which Chrome doesn't update: told when a newer one is out, and sent only to a
 // page of our own.
 describe('a newer version for a copy Chrome won’t update', async () => {
-  const { newerFrom } = await import('../extension/account/update.js');
+  const { keptNewer, newerFrom } = await import('../extension/account/update.js');
   const SITE = 'https://impeccable.reviews';
   const API = 'https://api.impeccable.style';
   // As the server sends it: both links on the account's app host, the issuer's pair.
   const APP = 'https://app.impeccable.style';
+  // Greptile on #1961: a kept answer is weighed again for the version installed now, so a copy updated in place is told
+  // nothing about the version it already is; another server's answer, or a stale one, is nothing to go on.
+  it('weighs a kept answer against the version installed now', () => {
+    const kept = { issuer: API, at: 1000, latest: { version: '1.5.0.2', url: `${APP}/app/-/extension/download` } };
+    const at = { issuer: API, now: 2000, every: 6 * 3600_000, site: SITE };
+    assert.deepEqual(keptNewer(kept, { ...at, version: '1.5.0.1' }), { version: '1.5.0.2', link: `${APP}/app/-/extension/download` });
+    assert.equal(keptNewer(kept, { ...at, version: '1.5.0.2' }), null, 'updated in place since: nothing to tell');
+    assert.equal(keptNewer(kept, { ...at, version: '1.5.0.1', issuer: 'https://api.impeccable-staging.style' }), undefined, 'another server’s');
+    assert.equal(keptNewer(kept, { ...at, version: '1.5.0.1', now: 1000 + 6 * 3600_000 }), undefined, 'older than six hours');
+  });
+
   it('says a later version, linking the steps on our own app, else the download, and nowhere else', () => {
     const latest = { version: '1.5.0.2', url: `${APP}/app/-/extension/download`, page: `${APP}/app/-/account?tab=plan#extension` };
     assert.deepEqual(newerFrom(latest, '1.5.0.1', SITE, API), { version: '1.5.0.2', link: `${APP}/app/-/account?tab=plan#extension` });

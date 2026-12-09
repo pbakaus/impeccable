@@ -2405,9 +2405,10 @@ async function knowAccount(taken = () => true) {
   const updateBefore = account?.update?.link ?? null;
   take(answer);
   if (account?.signedIn === true && account.pro !== false && (!was || pre.personas === null)) void loadPersonas();
-  // Drawn again only when the screen changes, or a newer version's line comes or goes (Greptile on #1961): a redraw
-  // would take the task box from under the person's typing, and either is rare.
-  if (screen() !== before || (account?.update?.link ?? null) !== updateBefore) render();
+  // Drawn again only when the screen changes, or a newer version's line comes or goes while nobody is typing (Greptile on
+  // #1961): a redraw would take the task box, or Make a persona's description, from under the person's typing.
+  const typing = ['TEXTAREA', 'INPUT'].includes(document.activeElement?.tagName);
+  if (screen() !== before || (!typing && (account?.update?.link ?? null) !== updateBefore)) render();
 }
 
 /** The walk's results page, as the worker kept it: only on the walk's own server (handoff.js `resultLink`). */

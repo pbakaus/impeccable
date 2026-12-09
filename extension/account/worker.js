@@ -5,7 +5,7 @@
 // server takes sign-ins, whether this browser is signed in, the email, the personas' names, how a walk's start went,
 // and how making or removing a persona went. A walk the person starts on their tab goes to the walks (walks/link.js)
 // as the server's block and the tab's id alone. The welcome page (welcome.js) may ask one thing: to open the side panel.
-import { newerFrom } from './update.js';
+import { keptNewer, newerFrom } from './update.js';
 import { BUILD } from '../shared/build.js';
 import { HOST_ALARM, addSite, admit, removeSite } from '../walks/agent.js';
 import { adopt, agentJourneyToken, endAgentJourney, opensPanel, startAgentJourney } from '../walks/link.js';
@@ -144,12 +144,15 @@ function newerOut() {
       const at = issuer;
       const kept = (await chrome.storage.local.get(NEWER_KEY).catch(() => ({})))[NEWER_KEY];
       const ours = kept?.issuer === at ? kept : null;
-      if (ours && Date.now() - ours.at < NEWER_EVERY_MS) return ours.value ?? null;
+      // The server's answer is kept, and weighed against the version installed now at every read: a copy updated in place
+      // since then is told nothing about the version it already is (Greptile on #1961).
+      const said = (latest) => newerFrom(latest, chrome.runtime.getManifest().version, siteOf(at), at);
+      const fresh = keptNewer(ours, { issuer: at, now: Date.now(), every: NEWER_EVERY_MS, version: chrome.runtime.getManifest().version, site: siteOf(at) });
+      if (fresh !== undefined) return fresh;
       const latest = await fetch(`${at}/extension/v1/latest`, { credentials: 'omit' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-      if (latest === null) return ours?.value ?? null;
-      const value = newerFrom(latest, chrome.runtime.getManifest().version, siteOf(at), at);
-      await chrome.storage.local.set({ [NEWER_KEY]: { issuer: at, at: Date.now(), value } }).catch(() => undefined);
-      return value;
+      if (latest === null) return ours ? said(ours.latest) : null;
+      await chrome.storage.local.set({ [NEWER_KEY]: { issuer: at, at: Date.now(), latest } }).catch(() => undefined);
+      return said(latest);
     } finally {
       checking = null;
     }

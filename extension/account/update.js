@@ -28,3 +28,13 @@ export function newerFrom(latest, version, site, issuer) {
   const link = ours(latest?.page) ?? ours(latest?.url);
   return typeof latest?.version === 'string' && /^\d+(\.\d+){0,3}$/.test(latest.version) && link && later(latest.version, version) ? { version: latest.version, link } : null;
 }
+
+/**
+ * What a kept answer of `issuer`'s (`{ issuer, at, latest }`) says now, for the version installed now: the notice or
+ * null, weighed afresh so a copy updated in place since is told nothing about the version it already is (Greptile on
+ * #1961). `undefined` when there's nothing to go on: another server's answer, or one older than `every`.
+ */
+export function keptNewer(kept, { issuer, now, every, version, site }) {
+  if (kept?.issuer !== issuer || !(now - kept.at < every)) return undefined;
+  return newerFrom(kept.latest, version, site, issuer);
+}
