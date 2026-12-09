@@ -675,14 +675,14 @@ b { font-weight: 500; }
 .ac-ok { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; background: var(--ink); color: #fff; }
 .fc-idle .ac-ok svg { width: 18px; height: 18px; stroke-width: 2.6; }
 .ac > .btn { flex: none; }
-.ac .findings-list { margin-top: 28px; padding-top: 0; border-top: 0; }
+.ac .findings-list { margin-top: 24px; padding-top: 0; border-top: 0; }
 .ac .fl-group + .fl-group { margin-top: 24px; }
 .ac .fl-h { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-family: var(--font); font-size: 14.5px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--ink); }
 .ac .fl-h::after { content: ""; flex: 1; height: 1px; margin-left: 4px; background: var(--rule); }
 .ac .fl-h em { font-style: normal; font-weight: 400; color: var(--muted); }
 .ac .fl-none { display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 8px 18px; border-radius: 16px; background: var(--paper-deep); font-size: 14.5px; color: var(--text); }
 .ac .fl-none .ic { width: 16px; height: 16px; stroke-width: 2.6; color: var(--ink); }
-.ac .fl-name { font-size: 14.5px; }
+.ac .fl-name { font-size: 15.5px; }
 .out-align .align[data-state="failed"] { text-align: center; }
 .out-align .align-acts { justify-content: center; }
 .out-align .align-acts .grow { display: none; }
@@ -717,7 +717,7 @@ b { font-weight: 500; }
 .reading .line::before { content: ""; position: absolute; left: -7.222%; top: -.4167%; width: 114.444%; height: .8333%; border-radius: 2px; background: var(--gold); }
 .reading p { grid-row: 3; font-size: 18px; font-weight: 700; line-height: 1.15; letter-spacing: -.01em; }
 /* Centred under the title: the number, then its word. */
-.out-slop .count { flex-direction: column; align-items: center; margin: 30px 0 28px; gap: 10px; }
+.out-slop .count { flex-direction: column; align-items: center; margin: 18px 0 20px; gap: 10px; }
 .out-slop .scan:is([data-state="clean"], [data-state="failed"], [data-state="loading"], [data-state="too-big"]) :is(.scan-clean, .scan-line) { text-align: center; }
 /* Its settings are in the cog: what stays under the list is the rules turned off, when there are any. */
 .out-slop .scan #btn-settings, .out-slop .scan .scan-prefs > .pref { display: none !important; }
@@ -744,8 +744,8 @@ b { font-weight: 500; }
 .out-slop .scan:is([data-state="found"], [data-state="clean"], [data-state="failed"]) #btn-scan, .out-slop .scan #btn-toggle { width: 100%; height: 40px; margin: 8px 0 0; padding: 0 8px; justify-self: stretch; border-radius: 12px; background: var(--paper-raised); box-shadow: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05); color: var(--ink); font-size: 13.5px; transition: background-color .2s var(--ease); }
 .out-slop .scan:is([data-state="found"], [data-state="clean"], [data-state="failed"]) #btn-scan:hover, .out-slop .scan #btn-toggle:not(:disabled):hover { background: var(--paper-deep); }
 .out-slop .scan:is([data-state="clean"], [data-state="failed"]) #btn-scan { margin: 0; }
-.out-slop .findings-list { margin-top: 32px; padding-top: 0; border-top: 0; }
+.out-slop .findings-list { margin-top: 24px; padding-top: 0; border-top: 0; }
 .out-slop .fl-group + .fl-group { margin-top: 20px; }
 .out-slop .findings-list .fl-h { display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
 .out-slop .findings-list .fl-h::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
-.out-slop .fl-name { font-size: 14.5px; }
+.out-slop .fl-name { font-size: 15.5px; }
