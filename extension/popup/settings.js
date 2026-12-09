@@ -31,6 +31,13 @@
     if (typeof next?.server === 'string') $('account-server').value = next.server;
   }
   const say = (text) => { $('account-error').textContent = text; };
+  // A sign-in's answer. Signed in, yet the account didn't load: the server took the sign-in but refused the account a
+  // moment later (a switch still reaching every server, say), so it says so rather than showing an empty sign-in.
+  const signedInAs = (answer) => {
+    if (!answer?.ok) { say(answer?.why === 'copy' ? WORDS.copy : WORDS.failed); return; }
+    draw(answer);
+    if (answer.signedIn === true && !answer.email) say(WORDS.unread);
+  };
 
   // The Server field takes a new address on Return or when it loses focus. Sign in waits for that change, so it signs
   // in to the address shown, never the one before it. A refused address says so and the field shows the server again.
@@ -59,7 +66,7 @@
     if (status?.signedIn === true) return;
     if (status?.available !== true) { say(WORDS.signInUnavailable); return; }
     const answer = await ask('sign-in');
-    if (answer?.ok) draw(answer); else say(answer?.why === 'copy' ? WORDS.copy : WORDS.failed);
+    signedInAs(answer);
   });
   $('btn-reviewer').addEventListener('click', async () => {
     say('');
@@ -68,7 +75,7 @@
     if (status?.signedIn === true) return;
     if (status?.available !== true || status?.reviewer !== true) { say(WORDS.signInUnavailable); return; }
     const answer = await ask('sign-in', { reviewer: true });
-    if (answer?.ok) draw(answer); else say(answer?.why === 'copy' ? WORDS.copy : WORDS.failed);
+    signedInAs(answer);
   });
   $('account-server').addEventListener('change', (event) => { say(''); void changeServer(event.target.value); });
   void ask('status').then(draw);
