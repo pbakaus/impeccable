@@ -16,7 +16,7 @@ pub(crate) const END: &str = "<!-- impeccable end -->";
 const OLD_TASTE: (&str, &str) = ("<!-- impeccable:taste -->", "<!-- /impeccable:taste -->");
 
 /// Ask through Loop rather than in a terminal.
-pub(crate) const LOOP: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. If you start a dev server for a local site the person wants to iterate on, run impeccable designer, or better, have a dedicated sub-agent run it and take their design requests through Loop.";
+pub(crate) const LOOP: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. When you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
 /// Matches the MCP server's own instruction text.
 pub(crate) const TASTE: &str = "Before UI work: taste.get with focus web, slides or motion (or impeccable taste --focus <kind>). Record the person's design calls with taste.note (or impeccable taste note).";
 

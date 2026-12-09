@@ -7684,3 +7684,7 @@ Foundations is now a feature of GitHub-connected repositories in the app, matchi
 ## Recorded 2026-12-08: Antigravity pre-allows Impeccable MCP tools
 
 `impeccable loop connect` now writes `"mcp(impeccable/*)"` into `<root>/antigravity-cli/settings.json`'s `permissions.allow` for Antigravity (matching Codex and Cursor), managed through `crates/agents` `mcp_approvals` and removed cleanly on disconnect. `harnesses-catalog` is re-recorded from the binary: Antigravity's `loop.approvesTools` flips from `false` to `true`. Nothing else moved.
+
+## Recorded 2026-12-09: Loop's line tells the agent to keep `designer --wait` running beside its dev server (REN-2916)
+
+Paul's 9 Dec redirect: nothing starts an agent on the person's computer. The agent that starts a dev server connects itself as Live's designer by keeping a background `impeccable designer --wait` running. The loop switch's sentence now reads: "When you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again." `switches-catalog` was re-recorded from the binary and read by hand. Only that sentence moved.
