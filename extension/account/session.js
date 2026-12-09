@@ -332,27 +332,28 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
 
   /**
    * What `at` offers by its metadata, in one read with a deadline (its body included): `signIn`
-   * (`impeccable_sign_in_open`) and `live` (`impeccable_live_offered`). Missing, an error or no answer: off.
+   * (`impeccable_sign_in_open`) and `live` (`impeccable_live_offered`), each off unless it says so. Null when the
+   * server was not heard: no answer in time, or its own trouble (a 5xx).
    * `impeccable_sign_in_offered` is the released CLIs' install pitch, false for good (REN-3177): never read here.
    */
   let offering = null;
   function offers(at) {
-    // One read for `available()` and `liveOffered()`: a status asks both within moments.
+    // One read for `available()` and `liveOffered()`: a status asks both within moments. One not heard is not kept.
     if (offering?.at === at && (offering.until === undefined || offering.until > now())) return offering.read;
     const read = readOffers(at);
     const one = { at, read };
     offering = one;
-    void read.then(() => { one.until = now() + OFFERS_SHARED_MS; });
+    void read.then((heard) => { if (heard) one.until = now() + OFFERS_SHARED_MS; else if (offering === one) offering = null; });
     return read;
   }
   async function readOffers(at) {
     try {
       const meta = await within(fetch(metadataUrl(at), { headers: { accept: 'application/json' }, credentials: 'omit', redirect: 'error' }));
-      if (!meta.ok) return OFFERS_OFF;
+      if (!meta.ok) return meta.status >= 500 ? null : OFFERS_OFF;
       const json = await within(meta.json());
       return { signIn: json?.impeccable_sign_in_open === true, live: json?.impeccable_live_offered === true };
     } catch {
-      return OFFERS_OFF;
+      return null;
     }
   }
 
@@ -360,26 +361,28 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
     /**
      * Whether sign-in may be offered here: the server takes extension sign-ins (its door asked with no token answers
      * 401) and says sign-in is open (`impeccable_sign_in_open: true` in its metadata).
-     * Before launch nothing published may invite anyone to sign in, so a missing field, a 404, any other answer or no
-     * answer: no. `?probe=1` tells the server's logs this 401 from a real one; a `HEAD` would do it too, but the door
-     * answers that 404.
+     * Before launch nothing published may invite anyone to sign in, so a missing field, a 404 or any other answer: no.
+     * Null when the server was not heard (no answer in time, or a 5xx): not known yet, so the caller asks again rather
+     * than taking it as no for good, as a cold server or a worker just started may be slow. `?probe=1` tells the
+     * server's logs this 401 from a real one; a `HEAD` would do it too, but the door answers that 404.
      */
     async available() {
       try {
         const at = issuer();
         const read = { headers: { accept: 'application/json' }, credentials: 'omit', redirect: 'error' };
         // The door first: anything but a 401 is no at once. Each read has a deadline, its body included, so a slow
-        // server reads as no rather than holding the panel (and its Scan) on loading.
+        // server reads as not known rather than holding the panel (and its Scan) on loading.
         const door = await within(fetch(`${resourceFor(at)}/me?probe=1`, read));
+        if (door.status >= 500) return null;
         if (door.status !== 401) return false;
-        return (await offers(at)).signIn;
+        return (await offers(at))?.signIn ?? null;
       } catch {
-        return false;
+        return null;
       }
     },
 
     /** Whether the server in use offers Live (`impeccable_live_offered: true` in its metadata). Missing or an error: no. */
-    async liveOffered() { return (await offers(issuer())).live; },
+    async liveOffered() { return (await offers(issuer()))?.live === true; },
 
     /** Whether the grant kept for the server in use holds `scope`, as the token server last said. */
     async holds(scope) { return (await grantOf(issuer()))?.scope?.split(' ').includes(scope) === true; },
@@ -472,20 +475,45 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
 
     /**
      * The check-in: the server hears Chrome is open, and answers the journeys an agent asked for that wait
-     * for the person's Start, `[{ id, page, persona, site, task }]` (at most 3), or null.
+     * for the person's Start, `[{ id, page, persona, site, task, url? }]` (at most 3), or null. `url`: where the walk
+     * starts, when the server says. `auto`: this build can start a journey on its own on a site the person always
+     * allows (REN-3189), which the server tells the agent.
      */
-    async waiting() {
-      const list = await read(issuer(), '/waiting');
+    async waiting({ auto = false } = {}) {
+      const list = await read(issuer(), auto ? '/waiting?auto=1' : '/waiting');
       // Short enough for one line of a notice.
       const text = (value, max) => (typeof value !== 'string' ? '' : value.length > max ? `${value.slice(0, max - 1)}…` : value);
       return rowsOf(list, 'journeys', (j) => typeof j?.id === 'string' && WAITING_ID.test(j.id) && typeof j.page === 'string' && j.page.length <= 2048, 'waiting')?.slice(0, 3)
-        .map((j) => ({ id: j.id, page: j.page, persona: text(j.persona, 40), site: text(j.site, 60), task: text(j.task, 120) })) ?? null;
+        .map((j) => ({ id: j.id, page: j.page, persona: text(j.persona, 40), site: text(j.site, 60), task: text(j.task, 120), ...(typeof j.url === 'string' && j.url.length <= 2048 ? { url: j.url } : {}) })) ?? null;
     },
 
-    /** Tells the server the person said Not now to a waiting journey. A 404 is one already gone. `{ ok }`. */
-    async decline(id) {
+    /**
+     * Starts a journey an agent asked for, with no page and no press (REN-3189): the server hands over the same block
+     * its page would. `{ ok: true, handoff, sees? }`, or `{ ok: false, why }`: `gone` (no such journey for this person,
+     * or no longer waiting), `not-pro`, `no-write`, `address`, `failed`.
+     */
+    async startWaiting(id) {
+      if (!WAITING_ID.test(id)) return { ok: false, why: 'gone' };
+      const answer = await call(issuer(), `/waiting/${id}/start`, undefined, 'POST').catch(() => null);
+      const handoff = answer?.status === 200 ? answer.json?.block : null;
+      if (handoff && typeof handoff === 'object') return { ok: true, handoff, ...(typeof answer.json.sees === 'string' ? { sees: answer.json.sees } : {}) };
+      if (answer?.status === 404 || answer?.status === 409) return { ok: false, why: 'gone' };
+      if (answer?.status === 403) return { ok: false, why: answer.json?.error === 'no-write' ? 'no-write' : 'not-pro' };
+      if (answer?.status === 422) return { ok: false, why: 'address' };
+      return { ok: false, why: 'failed' };
+    },
+
+    /** Tells the server this browser is asking the person to allow `host` for a waiting journey, for the agent to hear. `{ ok }`. */
+    async askWaiting(id, host) {
+      if (!WAITING_ID.test(id) || typeof host !== 'string' || !host || host.length > 255) return { ok: false };
+      const answer = await call(issuer(), `/waiting/${id}/ask`, { host }, 'POST').catch(() => null);
+      return { ok: answer?.status === 204 };
+    },
+
+    /** Tells server `at` (the one in use, unless said) the person said Not now to a waiting journey. A 404 is one already gone. `{ ok }`. */
+    async decline(id, at = issuer()) {
       if (!WAITING_ID.test(id)) return { ok: false };
-      const answer = await call(issuer(), `/waiting/${id}/decline`, undefined, 'POST').catch(() => null);
+      const answer = await call(at, `/waiting/${id}/decline`, undefined, 'POST').catch(() => null);
       return { ok: answer?.status === 204 || answer?.status === 404 };
     },
 

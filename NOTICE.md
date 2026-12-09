@@ -12,7 +12,7 @@ The `skill/reference/ios.md` and `skill/reference/android.md` platform reference
 
 ## Fonts in the browser extension
 
-The browser extension ships two fonts under `extension/fonts/`, each with its licence text beside it.
+The browser extension ships three fonts under `extension/fonts/`, each with its licence text beside it.
 
 **Albert Sans** (`albertsans.ttf`)
 **Original work:** https://github.com/usted/Albert-Sans
@@ -23,6 +23,11 @@ The browser extension ships two fonts under `extension/fonts/`, each with its li
 **Original work:** https://github.com/googlefonts/alumni
 **Original license:** SIL Open Font License 1.1 (`alumnisans-OFL.txt`)
 **Copyright:** 2015 The Alumni Sans Project Authors
+
+**JetBrains Mono** (`jetbrainsmono.ttf`)
+**Original work:** https://github.com/JetBrains/JetBrainsMono
+**Original license:** SIL Open Font License 1.1 (`jetbrainsmono-OFL.txt`)
+**Copyright:** 2020 The JetBrains Mono Project Authors
 
 ## Consent rules in the browser extension
 

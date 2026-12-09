@@ -17,10 +17,9 @@ fn every_offered_scope_combination_survives_refresh() {
             k.foundations = mask & 4 != 0;
             k.design = mask & 8 != 0;
             k.critiques = mask & 16 != 0;
+            // Health and Foundations are offered, but the CLI no longer asks for them (REN-3177).
             for (offered, scope) in [
-                (k.health, "health:write"),
                 (k.setup, "setup:write"),
-                (k.foundations, "foundations:write"),
                 (k.design, "design:write"),
                 (k.critiques, "critiques:write"),
             ] {
@@ -35,9 +34,7 @@ fn every_offered_scope_combination_survives_refresh() {
         assert_eq!(fake.record.lock().unwrap().scopes, [expected.join(" ")]);
         let account = Account::from_env(&env).unwrap();
         let mut session = Session::load(&account).unwrap();
-        assert_eq!(session.state.foundations, mask & 4 != 0);
         session.refresh().unwrap();
-        assert_eq!(session.state.foundations, mask & 4 != 0);
         // Enabling a route after consent must not grant it to an old token.
         {
             let mut k = fake.knobs.lock().unwrap();
@@ -49,21 +46,12 @@ fn every_offered_scope_combination_survives_refresh() {
         }
         let token = session.access_token().unwrap();
         for (bit, path, body) in [
-            (1, "/cli/v1/health/forget", json!({})),
             (2, "/cli/v1/setup/forget", json!({})),
             (16, "/cli/v1/critiques/forget", json!({})),
             (8, "/cli/v1/design", json!({
                 "version": 1, "uploadId": "0".repeat(36), "repoKey": "0".repeat(64),
                 "changedAt": "2026-11-10T00:00:00.000Z", "text": "Design", "sidecar": null,
             })),
-            (
-                4,
-                "/cli/v1/foundations",
-                json!({
-                    "version": 1, "scanId": "0".repeat(36), "repoKey": "0".repeat(64),
-                    "scannedAt": "2026-11-10T00:00:00Z", "productType": null, "items": {},
-                }),
-            ),
         ] {
             let result = session
                 .client
@@ -93,10 +81,9 @@ fn omitted_scope_keeps_login_grants_and_refresh_features() {
             k.foundations = mask & 4 != 0;
             k.design = mask & 8 != 0;
             k.critiques = mask & 16 != 0;
+            // Health and Foundations are offered, but the CLI no longer asks for them (REN-3177).
             for (offered, scope) in [
-                (k.health, "health:write"),
                 (k.setup, "setup:write"),
-                (k.foundations, "foundations:write"),
                 (k.design, "design:write"),
                 (k.critiques, "critiques:write"),
             ] {
@@ -111,7 +98,6 @@ fn omitted_scope_keeps_login_grants_and_refresh_features() {
         let account = Account::from_env(&env).unwrap();
         let mut session = Session::load(&account).unwrap();
         assert_eq!(session.state.scopes, expected);
-        assert_eq!(session.state.foundations, mask & 4 != 0);
         let grant: serde_json::Value =
             serde_json::from_slice(&std::fs::read(account.dir().join("setup-grant.json")).unwrap())
                 .unwrap();
@@ -127,7 +113,6 @@ fn omitted_scope_keeps_login_grants_and_refresh_features() {
         }
         session.refresh().unwrap();
         assert_eq!(session.state.scopes, expected);
-        assert_eq!(session.state.foundations, mask & 4 != 0);
     }
 }
 

@@ -237,7 +237,6 @@ impl Session {
                 }
                 let generation = state.generation + 1;
                 let next_state = State {
-                    foundations: tokens.foundations,
                     taste: tokens.taste,
                     scopes: tokens.scopes.unwrap_or_else(|| state.scopes.clone()),
                     generation,
@@ -432,7 +431,6 @@ mod upload_refresh_tests {
         let store = Store::new(&account);
         let state = State {
             schema: 1,
-            foundations: false,
             taste: false,
             scopes: vec![],
             issuer: account.issuer.clone(),
@@ -576,7 +574,6 @@ mod review_regressions {
         };
         let state = State {
             schema: 1,
-            foundations: false,
             taste: false,
             scopes: vec![],
             issuer: account.issuer.clone(),

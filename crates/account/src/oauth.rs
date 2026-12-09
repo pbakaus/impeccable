@@ -24,12 +24,7 @@ pub struct Metadata {
     pub authorization_endpoint: String,
     pub token_endpoint: String,
     pub revocation_endpoint: Option<String>,
-    /// The service lists `health:write` in `scopes_supported`, which it does
-    /// only while design health is switched on there. Asking for a scope it
-    /// doesn't list fails the sign-in with `invalid_scope`.
-    pub health: bool,
     pub setup: bool,
-    pub foundations: bool,
     pub taste: bool,
     pub design: bool,
     pub critiques: bool,
@@ -83,25 +78,15 @@ pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> 
     let authorization_endpoint = s("authorization_endpoint").filter(|e| browser_safe(e, account));
     let token_endpoint = s("token_endpoint").filter(|e| on_origin(e, &account.issuer));
     let revocation_endpoint = s("revocation_endpoint").filter(|e| on_origin(e, &account.issuer));
-    let health = doc
-        .get("scopes_supported")
-        .and_then(|v| v.as_array())
-        .is_some_and(|a| a.iter().any(|s| s == HEALTH_SCOPE));
-    let foundations = doc
-        .get("scopes_supported")
-        .and_then(|v| v.as_array())
-        .is_some_and(|a| a.iter().any(|s| s == FOUNDATIONS_SCOPE));
     match (authorization_endpoint, token_endpoint) {
         (Some(authorization_endpoint), Some(token_endpoint)) => Ok(Metadata {
             authorization_endpoint,
             token_endpoint,
             revocation_endpoint,
-            health,
             setup: doc
                 .get("scopes_supported")
                 .and_then(|v| v.as_array())
                 .is_some_and(|a| a.iter().any(|s| s == "setup:write")),
-            foundations,
             taste: doc.get("scopes_supported").and_then(|v| v.as_array())
                 .is_some_and(|a| a.iter().any(|s| s == TASTE_READ_SCOPE)),
             design: doc
@@ -137,15 +122,10 @@ pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> 
 /// Uploading saved critique reports (`crate::critiques`).
 pub const CRITIQUES_SCOPE: &str = "critiques:write";
 
-/// Uploading design health results (`crate::health`).
-pub const HEALTH_SCOPE: &str = "health:write";
 pub const DESIGN_SCOPE: &str = "design:write";
 
 /// Reading standing design preferences.
 pub const TASTE_READ_SCOPE: &str = "taste:read";
-
-/// Uploading foundations evidence, separately consented from detector counts.
-pub const FOUNDATIONS_SCOPE: &str = "foundations:write";
 
 /// Reading a catalog world's seed (`crate::world`).
 pub const WORLDS_SCOPE: &str = "worlds:read";
@@ -157,9 +137,7 @@ pub const JOURNEYS_SCOPE: &str = "journeys:start";
 pub(crate) fn scopes(meta: &Metadata) -> String {
     let mut scopes = SCOPES.to_string();
     for (offered, scope) in [
-        (meta.health, HEALTH_SCOPE),
         (meta.setup, "setup:write"),
-        (meta.foundations, FOUNDATIONS_SCOPE),
         (meta.design, DESIGN_SCOPE),
         (meta.critiques, CRITIQUES_SCOPE),
         (meta.taste, TASTE_READ_SCOPE),
@@ -489,7 +467,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 pub struct Tokens {
     pub setup: bool,
-    pub foundations: bool,
     pub taste: bool,
     pub scopes: Option<Vec<String>>,
     pub access_token: String,
@@ -530,7 +507,6 @@ fn tokens(v: serde_json::Value, fallback: &[String]) -> Result<Tokens, ApiError>
             };
             Ok(Tokens {
                 setup: scopes.iter().any(|s| s == "setup:write"),
-                foundations: scopes.iter().any(|s| s == FOUNDATIONS_SCOPE),
                 taste: scopes.iter().any(|s| s == TASTE_READ_SCOPE),
                 scopes: Some(scopes),
                 access_token,
@@ -660,9 +636,7 @@ mod scope_tests {
             authorization_endpoint: String::new(),
             token_endpoint: String::new(),
             revocation_endpoint: None,
-            health: false,
             setup: false,
-            foundations: false,
             design: false,
             critiques: false,
             taste,
@@ -680,14 +654,13 @@ mod scope_tests {
 
     #[test]
     fn feature_scopes_compose_only_when_advertised() {
+        // Design health and Foundations uploads left the CLI (REN-3177): their scopes are never asked for.
         for mask in 0..256 {
             let meta = Metadata {
                 authorization_endpoint: String::new(),
                 token_endpoint: String::new(),
                 revocation_endpoint: None,
-                health: mask & 1 != 0,
                 setup: mask & 2 != 0,
-                foundations: mask & 4 != 0,
                 design: mask & 8 != 0,
                 critiques: mask & 16 != 0,
                 taste: mask & 32 != 0,
@@ -698,10 +671,9 @@ mod scope_tests {
             let requested = scopes(&meta);
             let requested: Vec<_> = requested.split_whitespace().collect();
             assert_eq!(&requested[..2], &["account:read", "rules:read"]);
+            assert!(!requested.contains(&"health:write") && !requested.contains(&"foundations:write"));
             for (bit, scope) in [
-                (1, HEALTH_SCOPE),
                 (2, "setup:write"),
-                (4, FOUNDATIONS_SCOPE),
                 (8, DESIGN_SCOPE),
                 (16, CRITIQUES_SCOPE),
                 (32, TASTE_READ_SCOPE),
@@ -719,7 +691,6 @@ mod scope_tests {
             )
             .unwrap();
             assert_eq!(granted.setup, meta.setup);
-            assert_eq!(granted.foundations, meta.foundations);
             assert_eq!(granted.taste, meta.taste);
             assert_eq!(
                 granted
@@ -740,9 +711,7 @@ mod omitted_scope_regressions {
     #[test]
     fn omitted_scope_preserves_requested_or_held_features() {
         for scope in [
-            HEALTH_SCOPE,
             "setup:write",
-            FOUNDATIONS_SCOPE,
             DESIGN_SCOPE,
             CRITIQUES_SCOPE,
             TASTE_READ_SCOPE,
@@ -751,11 +720,10 @@ mod omitted_scope_regressions {
             let grant = tokens(serde_json::json!({"access_token":"test-access", "refresh_token":"test-refresh", "expires_in":900, "token_type":"Bearer"}), &fallback).unwrap();
             assert_eq!(grant.scopes.as_ref(), Some(&fallback), "{scope}");
             assert_eq!(grant.setup, scope == "setup:write");
-            assert_eq!(grant.foundations, scope == FOUNDATIONS_SCOPE);
             assert_eq!(grant.taste, scope == TASTE_READ_SCOPE);
             let narrowed = tokens(serde_json::json!({"access_token":"test-access", "refresh_token":"test-refresh", "expires_in":900, "token_type":"Bearer", "scope":""}), &fallback).unwrap();
             assert_eq!(narrowed.scopes, Some(vec![]));
-            assert!(!narrowed.setup && !narrowed.foundations && !narrowed.taste);
+            assert!(!narrowed.setup && !narrowed.taste);
         }
     }
 }

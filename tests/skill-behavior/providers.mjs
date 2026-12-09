@@ -109,7 +109,12 @@ export function getProviderOptions(modelId) {
   }
   if (provider === 'openai') {
     const effort = process.env.IMPECCABLE_SKILL_BEHAVIOR_EFFORT || 'high';
-    return { openai: { reasoningEffort: effort } };
+    return { openai: { reasoningEffort: effort, promptCacheKey: 'impeccable-skill-behavior' } };
+  }
+  if (provider === 'anthropic') {
+    // Automatic top-level prompt caching reuses the growing conversation
+    // prefix across every step of a multi-step tool turn.
+    return { anthropic: { cacheControl: { type: 'ephemeral' } } };
   }
   return undefined;
 }

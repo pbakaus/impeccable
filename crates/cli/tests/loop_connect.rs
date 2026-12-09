@@ -852,7 +852,8 @@ fn a_relative_config_folder_connects_that_account_not_the_default() {
 fn sessions_learn_loop_will_wake_them_only_from_a_loop_that_can_say_so() {
     // Catches: agents polling for answers because nothing told them Loop wakes them, and,
     // the other way, a context hook pointed at Loop 0.1.0, whose helper lacks it.
-    for (version, wanted) in [("0.1.0", false), ("0.1.1", true), ("0.1.2", true)] {
+    // Codex needs 0.1.4 to be connected at all (its Stop hold); below that only Claude Code gets the hook.
+    for (version, wanted) in [("0.1.0", false), ("0.1.1", true), ("0.1.2", true), ("0.1.4", true)] {
         let b = Box::new(&format!("context-{version}"));
         b.install_loop_version(version);
         let out = b.run(&["loop", "connect"]);
@@ -872,7 +873,7 @@ fn sessions_learn_loop_will_wake_them_only_from_a_loop_that_can_say_so() {
         let codex = fs::read_to_string(b.home().join(".codex/hooks.json")).unwrap_or_default();
         assert_eq!(
             codex.contains(" codex context"),
-            wanted,
+            wanted && version == "0.1.4",
             "{version}: {codex}"
         );
         // Disconnect takes it away again.
@@ -921,8 +922,11 @@ fn codex_waits_for_an_answer_at_the_end_of_a_turn_only_with_a_loop_that_can_hold
         b.install_loop_version(version);
         let out = b.run(&["loop", "connect"]);
         assert!(out.status.success(), "{}", text(&out));
-        let codex: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(b.home().join(".codex/hooks.json")).unwrap()).unwrap();
+        // Below 0.1.4 Codex gets nothing at all (no hook file): Loop can't wake it there.
+        let codex: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(b.home().join(".codex/hooks.json")).unwrap_or_else(|_| "{}".into()),
+        )
+        .unwrap();
         let stop = codex["hooks"]["Stop"].as_array().cloned().unwrap_or_default();
         let held: Vec<&serde_json::Value> = stop
             .iter()
@@ -951,8 +955,9 @@ fn loop_commands(b: &Box) -> Vec<String> {
     [".claude/settings.json", ".codex/hooks.json"]
         .iter()
         .flat_map(|f| {
+            // An agent a too-old Loop can't wake gets nothing written, so it may have no hook file.
             let v: serde_json::Value =
-                serde_json::from_str(&fs::read_to_string(b.home().join(f)).unwrap()).unwrap();
+                serde_json::from_str(&fs::read_to_string(b.home().join(f)).unwrap_or_else(|_| "{\"hooks\":{}}".into())).unwrap();
             v["hooks"]
                 .as_object()
                 .unwrap()
@@ -981,7 +986,7 @@ fn hooks_never_run_a_loop_macos_blocks_and_status_says_so() {
     // quiet for a Loop the person approved (the flag stays, with 0x40 set); and status
     // not saying Loop is blocked.
     let b = Box::new("blocked");
-    b.install_loop_version("0.1.3");
+    b.install_loop_version("0.1.4");
     let helper = b
         .home()
         .join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
@@ -1039,7 +1044,8 @@ fn connect_over_an_older_loops_hooks_replaces_them() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|a| a["detected"] != true || a["hooks"] == true),
+            // Codex needs 0.1.4, so on 0.1.3 it's waiting on an update, with nothing written.
+            .all(|a| a["detected"] != true || !a["update"].is_null() || a["hooks"] == true),
         "{v}"
     );
     assert!(b.run(&["loop", "disconnect"]).status.success());
@@ -1223,7 +1229,7 @@ fn json_stays_one_object_when_codex_talks_and_one_agent_keeps_its_next_steps() {
     // Catches: `codex mcp add` printing into the JSON Loop reads, or into connect's own lines on
     // stderr (Paul's walk, REN-3139), and `--agent` in text mode dropping the sign-in and follow-up lines.
     let b = Box::new("json-clean");
-    b.install_loop_version("0.1.1");
+    b.install_loop_version("0.1.4");
     script(
         &b.root.join("bin/codex"),
         r#"#!/bin/sh
@@ -1253,7 +1259,7 @@ fn codex_gets_the_loop_line_in_the_override_file_it_reads() {
     // Catches: Codex reads AGENTS.override.md instead of AGENTS.md, so a line written to
     // AGENTS.md never reached it while connect and status both said all was well.
     let b = Box::new("codex-override");
-    b.install_loop_version("0.1.1");
+    b.install_loop_version("0.1.4");
     fs::create_dir_all(b.home().join(".codex")).unwrap();
     let over = b.home().join(".codex/AGENTS.override.md");
     fs::write(&over, "Local rules.\n").unwrap();
@@ -1867,7 +1873,8 @@ fn cursor_preserves_preexisting_server_and_rules_and_removes_created_configs() {
 #[test]
 fn copilot_connect_roundtrip_merges_and_gates_hooks() {
     const FOLLOW_UP: &str = "In each repo, answer \"Yes, and don't ask again\" for Impeccable's tools once; then Copilot wakes by itself.";
-    for (name, version, wake) in [("copilot-new", "0.2.0", true), ("copilot-old", "0.1.4", false)] {
+    // An older Loop writes nothing for an agent it can't wake (cursor_on_a_loop_too_old_to_wake_it_connects_nothing).
+    for (name, version, wake) in [("copilot-new", "0.2.0", true)] {
         let mut b = Box::new(name);
         script(&b.root.join("bin/copilot"), "#!/bin/sh\nexit 99\n"); // Connect never runs it.
         b.install_loop_version(version);
@@ -2003,8 +2010,6 @@ fn opencode_connect_journals_the_plugin_and_preserves_config_and_rule_fallback()
         ("opencode-quoted'\"", "0.2.0", false, false, false),
         ("opencode-existing", "0.2.0", true, false, true),
         ("opencode-jsonc", "0.2.0", false, true, true),
-        ("opencode-old", "0.1.4", true, false, false),
-        ("opencode-old-jsonc", "0.1.4", false, true, false),
     ] {
         let mut b = Box::new(name);
         script(&b.root.join("bin/opencode"), "#!/bin/sh\nexit 99\n");
@@ -2254,20 +2259,24 @@ fn claude_codes_loop_line_stays_out_of_the_claude_md_opencode_falls_back_to() {
     assert!(read(&b.home().join(".claude/CLAUDE.md")).contains(INSTRUCTION));
 }
 
+// Catches (Paul, 4 Dec: "Pull Loop from them until they can be woken"; impeccable-lead after #1952): Codex on a Loop
+// too old to wake it (its Stop hold came in 0.1.4) given its MCP entry, record and Loop line, so it posts cards whose
+// answers never reach it. Nothing is written; connect names the update, which with --agent is its error.
 #[test]
-fn an_old_loop_is_asked_to_update_for_codex() {
-    // Catches (REN-3045): a supported harness connected to a Loop too old to wake it, with nothing saying so. Codex
-    // waits for the answer through its Stop hold, which Loop 0.1.4 brought.
+fn an_old_loop_connects_nothing_for_codex_and_says_to_update() {
     let b = Box::new("old-loop-codex");
     b.install_loop_version("0.1.3");
     let out = b.run(&["loop", "connect", "--agent", "codex", "--no-taste"]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("Update Loop to use it with Codex: impeccable loop update"), "{}", text(&out));
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("Codex: not connected. Update Loop to use it with Codex: impeccable loop update"), "{}", text(&out));
+    assert!(!b.home().join(".codex/hooks.json").exists());
+    assert!(!read(&b.home().join(".codex/config.toml")).contains("mcp_servers.impeccable"));
+    assert!(!read(&b.home().join(".codex/AGENTS.md")).contains(INSTRUCTION));
     assert!(text(&b.run(&["loop", "status"])).contains("Update Loop to use it with Codex: impeccable loop update"));
     let current = Box::new("new-loop-codex");
     current.install_loop_version("0.2.4");
     let out = current.run(&["loop", "connect", "--agent", "codex", "--no-taste"]);
-    assert!(!text(&out).contains("Update Loop"), "{}", text(&out));
+    assert!(out.status.success() && !text(&out).contains("Update Loop"), "{}", text(&out));
 }
 
 #[test]
@@ -2325,6 +2334,10 @@ fn antigravity_connects_through_the_local_server_and_a_named_hook() {
             read_json(&root.join("config/mcp_config.json"))["mcpServers"]["impeccable"],
             serde_json::json!({"command": b.launcher(), "args": ["mcp"], "env": {"IMPECCABLE_ACCOUNT_URL": ACCOUNT}, "disabled": false})
         );
+        assert_eq!(
+            read_json(&root.join("antigravity-cli/settings.json"))["permissions"]["allow"],
+            serde_json::json!(["mcp(impeccable/*)"])
+        );
         let hooks = read_json(&root.join("config/hooks.json"));
         assert_eq!(hooks["impeccable"], detector["impeccable"], "the detector's own named hook stays");
         let helper = b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
@@ -2355,23 +2368,55 @@ fn antigravity_connects_through_the_local_server_and_a_named_hook() {
         assert!(b.run(&["loop", "disconnect"]).status.success());
         assert_eq!(read_json(&root.join("config/hooks.json")), detector);
         assert!(!root.join("config/mcp_config.json").exists(), "the file connect created goes with it");
+        assert!(!root.join("antigravity-cli/settings.json").exists(), "the settings file connect created goes with it");
+        assert!(!root.join("antigravity-cli").exists(), "the directory connect created goes with it");
         assert!(!read(&root.join("GEMINI.md")).contains(INSTRUCTION));
     }
 }
 
 #[test]
-fn an_older_loop_gives_antigravity_its_server_but_no_hooks() {
-    // Catches: hooks naming an agent an older Loop's helper doesn't know.
+fn antigravity_connect_preserves_existing_settings_and_removes_only_its_approval() {
+    let mut b = Box::new("agy-settings-preserve");
+    b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
+    b.install_loop_version("0.2.6");
+    script(&b.root.join("bin/agy"), "#!/bin/sh\nexit 99\n");
+    let root = b.home().join(".gemini");
+    let settings = root.join("antigravity-cli/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(
+        &settings,
+        serde_json::json!({"gcp": {"project": "demo"}, "permissions": {"allow": ["command(git status)"]}}).to_string(),
+    )
+    .unwrap();
+    let out = b.run(&["loop", "connect", "--agent", "antigravity", "--no-taste"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let after: serde_json::Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(after["gcp"], serde_json::json!({"project": "demo"}));
+    assert_eq!(
+        after["permissions"]["allow"],
+        serde_json::json!(["command(git status)", "mcp(impeccable/*)"])
+    );
+    let disc = b.run(&["loop", "disconnect"]);
+    assert!(disc.status.success(), "{}", text(&disc));
+    let final_doc: serde_json::Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(final_doc["gcp"], serde_json::json!({"project": "demo"}));
+    assert_eq!(final_doc["permissions"]["allow"], serde_json::json!(["command(git status)"]));
+}
+
+#[test]
+fn an_older_loop_connects_nothing_for_antigravity() {
+    // Catches: hooks naming an agent an older Loop's helper doesn't know, and (Paul's full or nothing) its server or
+    // line written anyway, so agy posts cards whose answers never reach it.
     let mut b = Box::new("agy-old-loop");
     b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
     // The last Loop before the helper knew Antigravity.
     b.install_loop_version("0.2.5");
     script(&b.root.join("bin/agy"), "#!/bin/sh\nexit 99\n");
     let out = b.run(&["loop", "connect", "--agent", "antigravity", "--no-taste"]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(b.home().join(".gemini/config/mcp_config.json").exists());
-    let hooks = fs::read_to_string(b.home().join(".gemini/config/hooks.json")).unwrap_or_default();
-    assert!(!hooks.contains("loop-hook"), "{hooks}");
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("Antigravity: not connected. Update Loop to use it with Antigravity"), "{}", text(&out));
+    assert!(!b.home().join(".gemini/config/mcp_config.json").exists());
+    assert!(!b.home().join(".gemini/config/hooks.json").exists());
 }
 
 #[test]
@@ -2422,4 +2467,200 @@ fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
     let out = b.run(&["loop", "status", "--json"]);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["signedIn"], false, "{v}");
+}
+
+#[test]
+fn connect_upgrades_every_claude_config_folder_that_already_has_loop_hooks() {
+    let mut b = Box::new("claude-multi-upgrade");
+    b.install_loop_version("0.2.0");
+    // 1. A secondary custom folder previously connected on Loop 0.2.0 (before the presence hook).
+    let work = b.root.join("claude-work");
+    fs::create_dir_all(&work).unwrap();
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), work.display().to_string());
+    let out = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let work_before = fs::read_to_string(work.join("settings.json")).unwrap();
+    assert!(work_before.contains("loop-hook") && !work_before.contains("presence"), "{work_before}");
+    b.env.remove("CLAUDE_CONFIG_DIR");
+
+    // 2. A sibling ~/.claude-b folder with hand-written Loop hooks (no journal, no presence hook),
+    //    plus a user hook and its own MCP server that must stay untouched.
+    let helper = b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
+    let sibling = b.home().join(".claude-b");
+    fs::create_dir_all(&sibling).unwrap();
+    let plain = |kind: &str| format!("'{}' 'claude' '{kind}'", helper.display());
+    let hand_written = serde_json::json!({"hooks": {
+        "PostToolUse": [{"hooks": [{"type": "command", "command": plain("register")}]}],
+        "Stop": [
+            {"hooks": [{"type": "command", "command": plain("lifecycle")}]},
+            {"hooks": [{"type": "command", "command": "echo mine"}]}
+        ]
+    }});
+    fs::write(sibling.join("settings.json"), serde_json::to_string_pretty(&hand_written).unwrap()).unwrap();
+    let custom_mcp = r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://custom.example/mcp"}}}"#;
+    fs::write(sibling.join(".claude.json"), custom_mcp).unwrap();
+
+    // 3. Sibling folders without Loop hooks must never be wired silently.
+    let untouched = b.home().join(".claude-other");
+    fs::create_dir_all(&untouched).unwrap();
+    let only_user = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo other"}]}]}}"#;
+    fs::write(untouched.join("settings.json"), only_user).unwrap();
+    let empty_sibling = b.home().join(".claude-empty");
+    fs::create_dir_all(&empty_sibling).unwrap();
+
+    // Upgrade Loop to 0.2.6 (which includes UserPromptSubmit presence) and run a plain connect.
+    b.install_loop_version("0.2.6");
+    let out = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(out.status.success(), "{}", text(&out));
+
+    // Primary ~/.claude, journaled work folder, and hand-written ~/.claude-b all gain presence.
+    for dir in [b.home().join(".claude"), work.clone(), sibling.clone()] {
+        let raw = fs::read_to_string(dir.join("settings.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let cmds = |ev: &str| -> Vec<String> {
+            v["hooks"][ev]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
+                .filter_map(|h| h["command"].as_str().map(String::from))
+                .collect()
+        };
+        assert_eq!(cmds("UserPromptSubmit").iter().filter(|c| c.contains("presence")).count(), 1, "{}: {raw}", dir.display());
+        assert_eq!(cmds("PostToolUse").iter().filter(|c| c.contains("register")).count(), 1, "{}: {raw}", dir.display());
+        assert_eq!(cmds("Stop").iter().filter(|c| c.contains("lifecycle")).count(), 1, "{}: {raw}", dir.display());
+        assert_eq!(cmds("SessionStart").iter().filter(|c| c.contains("context")).count(), 1, "{}: {raw}", dir.display());
+    }
+    // Hand-written user hook and custom MCP server in ~/.claude-b are preserved.
+    assert!(fs::read_to_string(sibling.join("settings.json")).unwrap().contains("echo mine"));
+    assert_eq!(fs::read_to_string(sibling.join(".claude.json")).unwrap(), custom_mcp);
+
+    // Untouched sibling folders stay completely untouched.
+    assert_eq!(fs::read_to_string(untouched.join("settings.json")).unwrap(), only_user);
+    assert!(!empty_sibling.join("settings.json").exists());
+
+    // claude-install.json keeps primary as configDir and lists all upgraded accounts.
+    let rec: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(b.support().join("claude-install.json")).unwrap()).unwrap();
+    assert_eq!(rec["configDir"], b.home().join(".claude").display().to_string());
+    let accounts: Vec<&str> = rec["accounts"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    for dir in [b.home().join(".claude"), work.clone(), sibling.clone()] {
+        let s = dir.display().to_string();
+        assert!(accounts.contains(&s.as_str()), "missing {s} in {accounts:?}");
+    }
+    assert!(!accounts.contains(&untouched.display().to_string().as_str()));
+
+    // A second connect is idempotent and does not repeat upgrade notices.
+    let second = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(second.status.success(), "{}", text(&second));
+    assert!(!text(&second).contains("Upgraded Loop hooks"), "{}", text(&second));
+
+    // Disconnect cleans up hooks from every upgraded folder too.
+    let disc = b.run(&["loop", "disconnect"]);
+    assert!(disc.status.success(), "{}", text(&disc));
+    for dir in [b.home().join(".claude"), work, sibling] {
+        let raw = fs::read_to_string(dir.join("settings.json")).unwrap_or_default();
+        assert!(!raw.contains("loop-hook"), "{}: {raw}", dir.display());
+    }
+}
+
+#[test]
+fn connect_with_custom_claude_config_dir_also_upgrades_default_claude_folder() {
+    let mut b = Box::new("claude-custom-upgrades-default");
+    b.install_loop_version("0.2.0");
+    // Connect default ~/.claude on 0.2.0 (no presence hook).
+    assert!(b.run(&["loop", "connect", "--agent", "claude"]).status.success());
+    assert!(!fs::read_to_string(b.home().join(".claude/settings.json")).unwrap().contains("presence"));
+
+    // Upgrade Loop to 0.2.6 and connect a custom CLAUDE_CONFIG_DIR.
+    b.install_loop_version("0.2.6");
+    let custom = b.home().join(".claude-b");
+    fs::create_dir_all(&custom).unwrap();
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), custom.display().to_string());
+    let out = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(out.status.success(), "{}", text(&out));
+
+    // Both custom and default ~/.claude now carry the presence hook.
+    assert!(fs::read_to_string(custom.join("settings.json")).unwrap().contains("presence"));
+    assert!(fs::read_to_string(b.home().join(".claude/settings.json")).unwrap().contains("presence"));
+    let rec: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(b.support().join("claude-install.json")).unwrap()).unwrap();
+    assert_eq!(rec["configDir"], custom.display().to_string());
+}
+
+#[test]
+fn secondary_claude_folder_with_current_spec_hooks_disconnects_cleanly() {
+    let b = Box::new("claude-secondary-current-hooks");
+    b.install_loop_version("0.2.6");
+    // Grab the exact guarded settings.json connect writes for 0.2.6, then start fresh.
+    assert!(b.run(&["loop", "connect", "--agent", "claude"]).status.success());
+    let exact_current = fs::read_to_string(b.home().join(".claude/settings.json")).unwrap();
+    assert!(exact_current.contains("loop-hook"), "{exact_current}");
+    assert!(b.run(&["loop", "disconnect"]).status.success());
+
+    // Place those exact current commands in an unjournaled secondary folder alongside a user hook.
+    let sibling = b.home().join(".claude-b");
+    fs::create_dir_all(&sibling).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(&exact_current).unwrap();
+    doc["hooks"]["Stop"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"hooks": [{"type": "command", "command": "echo keep-me"}]}));
+    fs::write(sibling.join("settings.json"), serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+
+    let conn = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(conn.status.success(), "{}", text(&conn));
+
+    // Disconnect must remove every Loop hook from the secondary folder, not leave spec-matching ones behind.
+    let disc = b.run(&["loop", "disconnect"]);
+    assert!(disc.status.success(), "{}", text(&disc));
+    let after = fs::read_to_string(sibling.join("settings.json")).unwrap();
+    assert!(!after.contains("loop-hook"), "hooks survived disconnect: {after}");
+    assert!(after.contains("echo keep-me"), "user hook lost: {after}");
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_secondary_claude_upgrade_still_reports_primary_connected() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let b = Box::new("claude-secondary-upgrade-fail");
+    b.install_loop_version("0.2.6");
+    let helper = b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
+    let sibling = b.home().join(".claude-b");
+    fs::create_dir_all(&sibling).unwrap();
+    let hand_written = serde_json::json!({"hooks": {
+        "Stop": [{"hooks": [{"type": "command", "command": format!("'{}' 'claude' 'lifecycle'", helper.display())}]}]
+    }});
+    let settings = sibling.join("settings.json");
+    fs::write(&settings, serde_json::to_string_pretty(&hand_written).unwrap()).unwrap();
+    // Readable so discovery sees Loop hooks, unwritable so the secondary upgrade fails.
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o400)).unwrap();
+    fs::set_permissions(&sibling, fs::Permissions::from_mode(0o500)).unwrap();
+
+    let out = b.run(&["loop", "connect", "--agent", "claude"]);
+    let txt = text(&out);
+    let json_out = b.run(&["loop", "connect", "--agent", "claude", "--json"]);
+    let status_out = b.run(&["loop", "status", "--json"]);
+
+    // Restore permissions before asserting so cleanup always succeeds.
+    let _ = fs::set_permissions(&sibling, fs::Permissions::from_mode(0o700));
+    let _ = fs::set_permissions(&settings, fs::Permissions::from_mode(0o600));
+
+    assert!(!out.status.success(), "expected non-zero on partial upgrade failure: {txt}");
+    assert!(txt.contains("Claude Code: connected."), "primary should be reported connected: {txt}");
+    assert!(!txt.contains("Claude Code: not connected"), "primary should not be reported not connected: {txt}");
+    assert!(txt.contains("Couldn't upgrade Loop hooks in"), "{txt}");
+
+    assert!(!json_out.status.success(), "{}", text(&json_out));
+    let v: serde_json::Value = serde_json::from_slice(&json_out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", text(&json_out)));
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["agents"][0]["agent"], "claude", "{v}");
+    assert_eq!(v["agents"][0]["result"], "connected", "{v}");
+    assert!(v["agents"][0]["error"].as_str().is_some_and(|e| e.contains(".claude-b")), "{v}");
+
+    let status: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
+    let claude = status["agents"].as_array().unwrap().iter().find(|a| a["agent"] == "claude").unwrap();
+    assert_eq!(claude["connected"], true, "{claude}");
 }

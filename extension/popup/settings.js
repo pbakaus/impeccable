@@ -55,7 +55,7 @@
     if (status?.signedIn === true) return;
     if (status?.available !== true) { say(WORDS.signInUnavailable); return; }
     const answer = await ask('sign-in');
-    if (answer?.ok) draw(answer); else say(WORDS.failed);
+    if (answer?.ok) draw(answer); else say(answer?.why === 'copy' ? WORDS.copy : WORDS.failed);
   });
   $('account-server').addEventListener('change', (event) => { say(''); void changeServer(event.target.value); });
   void ask('status').then(draw);
@@ -64,8 +64,10 @@
   const SITES = 'agentSites';
   async function drawSites() {
     const sites = (await chrome.storage.local.get(SITES))[SITES] ?? [];
-    $('agent-sites').hidden = sites.length === 0;
+    // Shown empty too: the person can see where the list will be before their agent asks for a site.
     $('agent-sites-label').textContent = WORDS.agentSites;
+    $('agent-sites-none').textContent = WORDS.agentSitesNone;
+    $('agent-sites-none').hidden = sites.length > 0;
     $('agent-sites-list').replaceChildren(...sites.map((origin) => {
       const row = document.createElement('li');
       const host = document.createElement('span');
@@ -74,10 +76,8 @@
       remove.type = 'button';
       remove.textContent = WORDS.remove;
       remove.setAttribute('aria-label', `${WORDS.remove} ${host.textContent}`);
-      remove.addEventListener('click', async () => {
-        const now = (await chrome.storage.local.get(SITES))[SITES] ?? [];
-        await chrome.storage.local.set({ [SITES]: now.filter((kept) => kept !== origin) });
-      });
+      // Through the worker, the list's one writer: written here, it could undo an Always allow saved meanwhile, or be undone.
+      remove.addEventListener('click', () => { void ask('forget-site', { origin }); });
       row.append(host, remove);
       return row;
     }));
