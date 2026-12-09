@@ -255,6 +255,8 @@ b { font-weight: 500; }
 .foot { flex: none; display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding-top: 12px; border-top: 1px solid var(--rule); text-align: center; }
 /* Signed out: one line on what Pro adds, its lead in ink, then the Pro button. */
 .pro-foot { gap: 12px; margin-top: 20px; padding-top: 16px; text-align: left; }
+/* Signed in without Pro: the note under the home of tools, apart from the tiles as the signed-out Pro line is. */
+.screen-not-pro .foot { margin-top: 20px; padding-top: 16px; }
 .pro-line { font-size: 14px; line-height: 1.5; color: var(--muted); text-wrap: pretty; }
 .pro-line b { color: var(--ink); }
 
