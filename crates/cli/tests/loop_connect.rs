@@ -2854,3 +2854,122 @@ fn isolated_impeccable_home_leaves_real_harnesses_support_and_agents_journal_unt
     assert!(disc.status.success(), "isolated disconnect failed: {}", text(&disc));
     assert_real_untouched();
 }
+
+#[test]
+fn isolated_impeccable_home_upgrades_other_recorded_scratch_claude_profiles_only() {
+    // Under a custom IMPECCABLE_HOME, reconnecting one scratch Claude profile still upgrades
+    // other scratch Claude profiles recorded in the same isolated home, while leaving real
+    // ~/.claude and ~/.claude-* folders in HOME untouched.
+    let mut b = Box::new("isolated-scratch-claude-upgrade");
+    b.install_loop_version("0.2.6");
+    let home = b.home();
+    let helper = home.join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
+
+    // Populate a real ~/.claude-other with a legacy Loop hook that must stay untouched.
+    let real_sibling = home.join(".claude-other/settings.json");
+    fs::create_dir_all(real_sibling.parent().unwrap()).unwrap();
+    let legacy_hook = serde_json::to_string_pretty(&serde_json::json!({
+        "hooks": {
+            "Stop": [{"hooks": [{"type": "command", "command": format!("'{}' 'claude' 'lifecycle'", helper.display())}]}]
+        }
+    })).unwrap();
+    fs::write(&real_sibling, &legacy_hook).unwrap();
+
+    let scratch_home = b.root.join("scratch-impeccable");
+    let scratch_a = b.root.join("scratch-claude-a");
+    let scratch_b = b.root.join("scratch-claude-b");
+    fs::create_dir_all(&scratch_home).unwrap();
+    fs::create_dir_all(&scratch_a).unwrap();
+    fs::create_dir_all(&scratch_b).unwrap();
+    sign_in_offered(&scratch_home, true);
+    b.env.insert("IMPECCABLE_HOME".into(), scratch_home.display().to_string());
+
+    // Connect both scratch Claude profiles under the same isolated IMPECCABLE_HOME.
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), scratch_a.display().to_string());
+    let conn_a = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(conn_a.status.success(), "{}", text(&conn_a));
+
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), scratch_b.display().to_string());
+    let conn_b = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(conn_b.status.success(), "{}", text(&conn_b));
+
+    // Simulate an older Loop hook in scratch_b, then reconnect scratch_a: scratch_b must be upgraded.
+    fs::write(scratch_b.join("settings.json"), &legacy_hook).unwrap();
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), scratch_a.display().to_string());
+    let reconn = b.run(&["loop", "connect", "--agent", "claude"]);
+    let reconn_txt = text(&reconn);
+    assert!(reconn.status.success(), "{reconn_txt}");
+    assert!(
+        reconn_txt.contains("Upgraded Loop hooks in"),
+        "expected recorded scratch_b to be upgraded: {reconn_txt}"
+    );
+    let b_after = fs::read_to_string(scratch_b.join("settings.json")).unwrap();
+    assert!(
+        b_after.contains("UserPromptSubmit") || b_after.contains("SessionStart"),
+        "scratch_b hooks were not upgraded: {b_after}"
+    );
+    assert_eq!(
+        fs::read_to_string(&real_sibling).unwrap(),
+        legacy_hook,
+        "real ~/.claude-other must remain untouched"
+    );
+}
+
+#[test]
+fn isolated_disconnect_surfaces_legacy_redirected_journals_without_touching_them() {
+    // Before IMPECCABLE_HOME isolation, journals for redirected profiles were stored in
+    // ~/.impeccable/agents. Running `loop disconnect` with a custom IMPECCABLE_HOME must not
+    // silently say only "Nothing to disconnect." nor mutate ~/.impeccable/agents: it reports
+    // the legacy redirected profile and how to recover it while ignoring real default-home entries.
+    let mut b = Box::new("isolated-legacy-journal-hint");
+    b.install_loop_version("0.2.6");
+    let home = b.home();
+
+    // Connect default ~/.claude (writes real default-home journal to ~/.impeccable/agents).
+    let def_conn = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(def_conn.status.success(), "{}", text(&def_conn));
+
+    // Also simulate a pre-upgrade redirected scratch profile whose journal was written into ~/.impeccable/agents.
+    let old_scratch_claude = b.root.join("old-scratch-claude");
+    fs::create_dir_all(&old_scratch_claude).unwrap();
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), old_scratch_claude.display().to_string());
+    let old_conn = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(old_conn.status.success(), "{}", text(&old_conn));
+
+    let legacy_agents_dir = home.join(".impeccable/agents");
+    let legacy_files_before: Vec<_> = fs::read_dir(&legacy_agents_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(!legacy_files_before.is_empty());
+
+    // Now run `loop disconnect` under a custom IMPECCABLE_HOME whose own agents/ dir is empty.
+    let scratch_home = b.root.join("scratch-impeccable");
+    fs::create_dir_all(&scratch_home).unwrap();
+    sign_in_offered(&scratch_home, true);
+    b.env.insert("IMPECCABLE_HOME".into(), scratch_home.display().to_string());
+
+    let disc = b.run(&["loop", "disconnect"]);
+    let disc_txt = text(&disc);
+    assert!(disc.status.success(), "{disc_txt}");
+    assert!(disc_txt.contains("Nothing to disconnect."), "{disc_txt}");
+    assert!(
+        disc_txt.contains("Earlier connections for redirected profiles were recorded in"),
+        "expected legacy recovery hint: {disc_txt}"
+    );
+    assert!(
+        disc_txt.contains(&old_scratch_claude.display().to_string()),
+        "expected legacy redirected profile path in hint: {disc_txt}"
+    );
+    assert!(
+        !disc_txt.contains(&home.join(".claude").display().to_string()),
+        "default ~/.claude must not be listed as a redirected scratch profile: {disc_txt}"
+    );
+
+    // Real ~/.impeccable/agents must stay completely untouched.
+    let legacy_files_after: Vec<_> = fs::read_dir(&legacy_agents_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(legacy_files_before, legacy_files_after);
+}

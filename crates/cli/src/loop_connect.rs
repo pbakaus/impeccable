@@ -11,7 +11,7 @@
 //! Disconnect stops Loop waking, then removes journaled resources. Claude and Codex
 //! MCP servers stay; journal-owned entries created here are undone with the wake resources.
 //! The local server works under the CLI's own sign-in, so no agent signs in on its own.
-use impeccable_agents::{installed_specs, recover_spec, run_spec, Hook, McpApproval, Spec};
+use impeccable_agents::{installed_specs, installed_specs_in, recover_spec, run_spec, Hook, McpApproval, Spec};
 use crate::agent_block;
 use crate::codex_trust;
 use impeccable_common::Io;
@@ -1415,14 +1415,61 @@ pub(crate) fn disconnect(io: &Io) -> Result<String> {
     cleanup_rule_paths(&support, new_files)?;
     if out.is_empty() {
         out.push_str("Nothing to disconnect.\n");
+        if let Some(hint) = legacy_isolated_journal_hint(io, &home) {
+            out.push_str(&hint);
+        }
     }
     if failed {
         return Err(out.trim_end().to_string());
     }
-    if out != "Nothing to disconnect.\n" {
+    if !out.starts_with("Nothing to disconnect.\n") {
         tell_how_we_build(io, false);
     }
     Ok(out)
+}
+
+/// Read-only upgrade hint when an isolated `IMPECCABLE_HOME` finds no journals in its own
+/// `<IMPECCABLE_HOME>/agents` folder: earlier CLI versions wrote journals for redirected
+/// profiles into `~/.impeccable/agents`, so surface any redirected Loop journals there
+/// without mutating `~/.impeccable/agents` or real default-home installations.
+fn legacy_isolated_journal_hint(io: &Io, home: &Path) -> Option<String> {
+    if !crate::install_sign_in::own_home(&io.env) {
+        return None;
+    }
+    if io.env("IMPECCABLE_AGENTS_HOME").is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
+    let legacy_dir = home.join(".impeccable/agents");
+    let found = installed_specs_in(&legacy_dir, OWNER).ok()?;
+    let default_roots: Vec<PathBuf> = AGENTS
+        .iter()
+        .map(|d| {
+            let p = home.join(d.root);
+            fs::canonicalize(&p).unwrap_or(p)
+        })
+        .collect();
+    let mut legacy_redirected: Vec<String> = found
+        .committed
+        .iter()
+        .chain(&found.pending)
+        .filter(|s| {
+            let canon = fs::canonicalize(&s.root).unwrap_or_else(|_| s.root.clone());
+            !default_roots.contains(&canon)
+        })
+        .map(|s| format!("{} ({})", label(&s.harness), s.root.display()))
+        .collect();
+    legacy_redirected.sort();
+    legacy_redirected.dedup();
+    if legacy_redirected.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Earlier connections for redirected profiles were recorded in {}: {}.\nTo remove them without affecting default-home connections, undo each profile with IMPECCABLE_AGENTS_HOME={} impeccable agents undo, or run IMPECCABLE_AGENTS_HOME={} impeccable loop disconnect to remove every journal stored there.\n",
+        tilde(home, &legacy_dir),
+        legacy_redirected.join(", "),
+        legacy_dir.display(),
+        legacy_dir.display(),
+    ))
 }
 
 /// The Loop step on the person's own How we build follows a connect or disconnect here, so the page,
@@ -2007,10 +2054,7 @@ fn other_claude_hook_folders(
     helper: &Path,
     support: &Path,
 ) -> Vec<PathBuf> {
-    // Isolated IMPECCABLE_HOME: never scan real ~/.claude or ~/.claude-* siblings in HOME.
-    if crate::install_sign_in::own_home(&io.env) {
-        return Vec::new();
-    }
+    let isolated = crate::install_sign_in::own_home(&io.env);
     let mut candidates = Vec::new();
     if let Ok(found) = installed_specs(OWNER) {
         for s in found.committed {
@@ -2029,20 +2073,25 @@ fn other_claude_hook_folders(
             }
         }
     }
-    candidates.push(home.join(primary.description.root));
-    if let Ok(entries) = fs::read_dir(home) {
-        let mut siblings: Vec<PathBuf> = entries
-            .flatten()
-            .filter_map(|e| {
-                let path = e.path();
-                let name = e.file_name();
-                let name = name.to_str()?;
-                (name == ".claude" || (name.starts_with(".claude") && path.is_dir())).then_some(path)
-            })
-            .collect();
-        siblings.sort();
-        candidates.extend(siblings);
+    // Under an isolated IMPECCABLE_HOME, keep recorded scratch profiles from isolated journals
+    // and support records as candidates, and skip only the real HOME ~/.claude* scan.
+    if !isolated {
+        candidates.push(home.join(primary.description.root));
+        if let Ok(entries) = fs::read_dir(home) {
+            let mut siblings: Vec<PathBuf> = entries
+                .flatten()
+                .filter_map(|e| {
+                    let path = e.path();
+                    let name = e.file_name();
+                    let name = name.to_str()?;
+                    (name == ".claude" || (name.starts_with(".claude") && path.is_dir())).then_some(path)
+                })
+                .collect();
+            siblings.sort();
+            candidates.extend(siblings);
+        }
     }
+    let home_canon = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
     let primary_canon = fs::canonicalize(&primary.root).unwrap_or_else(|_| primary.root.clone());
     let mut seen = vec![primary_canon];
     let mut out = Vec::new();
@@ -2051,6 +2100,15 @@ fn other_claude_hook_folders(
             continue;
         }
         let canon = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        if isolated
+            && canon.parent() == Some(home_canon.as_path())
+            && canon
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == ".claude" || n.starts_with(".claude"))
+        {
+            continue;
+        }
         if seen.contains(&canon) {
             continue;
         }
