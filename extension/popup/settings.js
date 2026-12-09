@@ -62,6 +62,10 @@
   });
   $('btn-reviewer').addEventListener('click', async () => {
     say('');
+    // As Sign in does: a Server change still on its way lands first, so the sign-in opens the server it will answer to.
+    if (!$('account-server-row').hidden && !(await changeServer($('account-server').value))) return;
+    if (status?.signedIn === true) return;
+    if (status?.available !== true) { say(WORDS.signInUnavailable); return; }
     const answer = await ask('sign-in', { reviewer: true });
     if (answer?.ok) draw(answer); else say(answer?.why === 'copy' ? WORDS.copy : WORDS.failed);
   });
