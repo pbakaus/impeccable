@@ -96,6 +96,36 @@ Developer Tools
 English
 ```
 
+## Test instructions tab
+
+Fill in the password from the one-time output of the reviewer password script when you paste; it is never written
+here or anywhere else. Sign-in for reviewers is
+switched on for 14 days at most and every sign-in alerts us.
+
+### Test instructions
+
+```text
+Most of Impeccable needs no account. To try it, open any website, click the Impeccable icon to open the side panel, and pick a check: Slop check, Focus check, Align check or Heat map. Each one runs in your browser and marks what it finds on the page.
+
+Journeys and Live need Impeccable Pro. We made a reviewer account so you don't need a GitHub or Google account:
+1. Right-click the Impeccable icon and choose Options.
+2. Click "Chrome Web Store reviewer? Sign in here".
+3. In the window that opens, sign in with username reviewer and password: <PASSWORD>
+4. Open https://impeccable.style/lumina, our example page, then open the side panel.
+5. Pick a persona, type a task such as "Find the pricing and start a trial", and press Start. Approve the plan. A label and a Stop button appear on the page while the persona works in that tab, and the side panel shows each step.
+
+Live needs the Impeccable Loop app on your computer, so it can't be tried in a review copy.
+```
+
+### What's free and what needs Pro
+
+For the description and any reviewer question:
+
+```text
+Free, no account: Slop check, Focus check, Align check and Heat map, on any page, run in your browser.
+Impeccable Pro: journeys (a persona tries a task on your site in one tab, with Stop), your own coding agent using sites you allow in this browser, and Live (redesigns of a part of your own app, with the Impeccable Loop app).
+```
+
 ## Privacy tab
 
 ### Single purpose (349 of 1,000)

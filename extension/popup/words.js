@@ -3,6 +3,7 @@
 globalThis.IMPECCABLE_WORDS = {
   popup: {
     signIn: 'Sign in with Pro',
+    reviewer: 'Chrome Web Store reviewer? Sign in here',
     signInUnavailable: 'Sign-in isn’t available yet.',
     signedIn: 'Signed in as',
     signedOut: 'Not signed in.',

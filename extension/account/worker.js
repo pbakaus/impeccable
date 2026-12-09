@@ -167,7 +167,7 @@ async function account() {
   // `undecided`: the server was not heard in time, so sign-in is not known to be off, and the panel asks again.
   const offered = await session.available();
   if (offered !== true) return { ok: true, available: false, ...(offered === null ? { undecided: true } : {}), ...server };
-  if (!(await session.signedIn())) return { ok: true, available: true, signedIn: false, ...server };
+  if (!(await session.signedIn())) return { ok: true, available: true, signedIn: false, ...((await session.reviewerOffered()) ? { reviewer: true } : {}), ...server };
   const me = await session.me();
   return me ? { ok: true, available: true, signedIn: true, email: me.email, pro: me.pro, ...(me.planLine ? { planLine: me.planLine } : {}), ...server } : { ok: true, available: true, signedIn: await session.signedIn(), ...server };
 }
@@ -337,11 +337,12 @@ const ANSWERS = {
   walk,
   status,
   // `connected`: the side panel says "You're connected" once, even when the sign-in started in the popup, which the sign-in window closes.
-  async 'sign-in'() {
+  // `reviewer`: the store reviewer's sign-in, from Options' own link (the server shows its form only while switched on).
+  async 'sign-in'({ reviewer } = {}) {
     // Any channel to Loop was proved for the account before: it goes, and none opens until this one is settled.
     const resume = loop?.accountChanging();
     let done;
-    try { done = await session.signIn(); } finally { resume?.(); }
+    try { done = await session.signIn({ reviewer: reviewer === true }); } finally { resume?.(); }
     if (!done.ok) {
       console.warn(`Impeccable: sign-in didn't finish (${done.why}) for ${chrome.runtime.id}`);
       // A copy with an id of its own (a store package loaded unpacked, which drops the key) is one no server lets in.

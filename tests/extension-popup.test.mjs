@@ -876,13 +876,13 @@ for (const [label, marks, named] of [['said No at step 2', { 2: 'no', 3: 'no' },
 }
 
 // Catches (REN-2331): the delighted face on a walk whose persona didn't get through.
-for (const [label, outcome, mood] of [['got through', { finished: true, issues: [] }, 'delighted'], ['with friction', { finished: true, issues: [{ n: 1 }] }, 'confused'], ['got partway', { finished: false, issues: [] }, 'confused']]) {
+for (const [label, outcome, mood, heading] of [['got through', { finished: true, issues: [] }, 'delighted', / got through\.$/], ['with friction', { finished: true, issues: [{ n: 1 }] }, 'confused', / got through, with friction\.$/], ['got partway', { finished: false, issues: [] }, 'confused', / got partway\.$/], ['ran out of time', { finished: false, issues: [], outOfTime: true }, 'confused', / ran out of time\.$/]]) {
   test(`the side panel's ending shows ${mood} when the persona ${label}`, async () => {
     const { reduce } = await import('../extension/walks/view.js');
     const ended = [{ type: 'opened', name: 'Mira', tab: 7 }, { type: 'finish', outcome }].reduce(reduce, STUBS.waiting);
     const h = await sidePanel({ view: ended, status: signedIn, tab: 7 });
     assert.equal(h.app.querySelector('div.end')?.querySelector('span.face')?.attributes['data-mood'], mood);
-    assert.match(h.app.querySelector('div.end')?.querySelector('[role="status"]')?.textContent ?? '', { delighted: / got through\.$/, confused: outcome.finished ? / got through, with friction\.$/ : / got partway\.$/ }[mood]);
+    assert.match(h.app.querySelector('div.end')?.querySelector('[role="status"]')?.textContent ?? '', heading);
   });
 }
 
@@ -2233,6 +2233,20 @@ async function optionsPage(answer, { sites = [] } = {}) {
   return { el, sent, written };
 }
 const PRODUCTION_STATUS = { ok: true, available: true, signedIn: false, server: 'https://api.impeccable.style', unpacked: true };
+
+// The store reviewer's way in: a small link in Options, only while signed out and the server says its reviewer sign-in
+// is open, asking for the reviewer's sign-in. Outside a review window, signed-out people see nothing new.
+test('Options offers the store reviewer’s sign-in only during a review window, and asks the worker for it', async () => {
+  const REVIEW = { ...PRODUCTION_STATUS, reviewer: true };
+  const page = await optionsPage((msg) => (msg.account === 'sign-in' ? { ok: false, why: 'cancelled' } : REVIEW));
+  assert.deepEqual([page.el('btn-reviewer').hidden, page.el('btn-reviewer').textContent], [false, 'Chrome Web Store reviewer? Sign in here']);
+  await page.el('btn-reviewer').listeners.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(page.sent.filter((m) => m.account === 'sign-in'))), [{ account: 'sign-in', reviewer: true }]);
+  const normal = await optionsPage(() => PRODUCTION_STATUS);
+  const signedIn = await optionsPage(() => ({ ...REVIEW, signedIn: true, email: 'r@example.com' }));
+  const off = await optionsPage(() => ({ ok: true, available: false, reviewer: true }));
+  assert.deepEqual([normal.el('btn-reviewer').hidden, signedIn.el('btn-reviewer').hidden, off.el('btn-reviewer').hidden], [true, true, true]);
+});
 
 // Greptile on #1932: Options' Remove wrote the list from its own page, and could undo an Always allow saved meanwhile,
 // or be undone by one. It asks the worker, the list's one writer, and writes nothing itself.
