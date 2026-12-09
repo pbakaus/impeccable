@@ -1394,6 +1394,8 @@ fn gemini_md_gets_the_loop_line_once_antigravity_is_connected() {
     let mut env = fake.env("switch-antigravity");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
     let home = std::path::PathBuf::from(&env["HOME"]);
+    // Use the default ~/.impeccable home (Fake::env sets IMPECCABLE_HOME = HOME).
+    env.insert("IMPECCABLE_HOME".into(), home.join(".impeccable").display().to_string());
     let project = home.join("site");
     std::fs::create_dir_all(&project).unwrap();
     let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&project).output().unwrap().status.success());
@@ -1454,6 +1456,8 @@ fn every_catalog_harness_walks_loop_full_or_nothing() {
     let mut env = fake.env("walk-full-or-nothing");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
     let home = std::path::PathBuf::from(&env["HOME"]);
+    // Use the default ~/.impeccable home (Fake::env sets IMPECCABLE_HOME = HOME).
+    env.insert("IMPECCABLE_HOME".into(), home.join(".impeccable").display().to_string());
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let executable = |p: &std::path::Path, body: &str| {

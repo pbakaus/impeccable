@@ -496,7 +496,7 @@ fn kept_for_tests(harness: &str) -> bool {
 /// existing installs come clean on the next refresh. Returns one line per harness it changed.
 pub(crate) fn drop_unoffered(io: &Io) -> Vec<String> {
     let Some(home) = io.home() else { return Vec::new() };
-    let support = SUPPORT.iter().fold(home.join(SUPPORT_PARENT), |d, part| d.join(part));
+    let support = support_path(io, &home);
     let Ok(found) = installed_specs(OWNER) else { return Vec::new() };
     let mut said = Vec::new();
     for spec in found.committed.iter().filter(|s| !offered(&s.harness)) {
@@ -704,7 +704,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
     }
     let sign_in = sign_in(io);
     // Checked before any agent's configuration changes.
-    let support = support_dir(&home)?;
+    let support = support_dir(io, &home)?;
     let _lock = lock(&support)?;
     // Taken second, as --mcp-only takes it alone, so the two never add at once.
     let _mcp_lock = mcp_lock(io)?;
@@ -825,9 +825,7 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
     let loop_installed = helper.is_file();
     let version = bundle_version(&helper);
     let loop_version = version.as_deref().and_then(loop_version);
-    let support = SUPPORT
-        .iter()
-        .fold(home.join(SUPPORT_PARENT), |d, part| d.join(part));
+    let support = support_path(io, &home);
     let installed = installed_specs(OWNER).map(|f| f.committed).unwrap_or_default();
     let mut agents = Vec::new();
     for d in AGENTS {
@@ -902,7 +900,7 @@ fn record_enabled(support: &Path, d: &AgentDescription, root: &Path) -> bool {
 /// no agent CLI runs. The Loop line goes wherever that agent's one source is (`switch_sync::source`).
 pub(crate) fn loop_enabled_for(io: &Io, harness: &str, root: &Path) -> bool {
     let Ok(home) = home(io) else { return false };
-    let support = SUPPORT.iter().fold(home.join(SUPPORT_PARENT), |d, part| d.join(part));
+    let support = support_path(io, &home);
     AGENTS.iter().find(|d| d.harness == harness).is_some_and(|d| record_enabled(&support, d, root))
 }
 
@@ -1291,7 +1289,7 @@ pub(crate) fn disconnect(io: &Io) -> Result<String> {
     // the account only decides whether a recorded entry still matches.
     let _ = init_target(io);
     let home = home(io)?;
-    let support = support_dir(&home)?;
+    let support = support_dir(io, &home)?;
     let _lock = lock(&support)?;
     let mut out = String::new();
     let mut failed = false;
@@ -1512,6 +1510,20 @@ fn agent(io: &Io, home: &Path, harness: &'static str) -> Option<Agent> {
     let custom = d.root_env.and_then(var);
     let root = custom.as_ref().map(|p| d.root_env_suffix.map_or_else(|| p.clone(), |suffix| p.join(suffix)))
         .unwrap_or_else(|| home.join(d.root));
+    // Isolated IMPECCABLE_HOME: never touch unredirected or default-HOME agent config dirs
+    // (~/.cursor, ~/.gemini, ~/.claude, ~/.codex, etc.). Only harnesses explicitly redirected away from HOME are seen.
+    if crate::install_sign_in::own_home(&io.env) {
+        let default_root = home.join(d.root);
+        let same_as_default = custom.is_none()
+            || root == default_root
+            || fs::canonicalize(&root)
+                .ok()
+                .zip(fs::canonicalize(&default_root).ok())
+                .is_some_and(|(a, b)| a == b);
+        if same_as_default {
+            return None;
+        }
+    }
     let executable = match resolve(io, harness) {
         Some(exe) => Some(exe),
         None if harness == "cursor" && io.env(d.bin_env).is_none_or(str::is_empty) => {
@@ -1995,6 +2007,10 @@ fn other_claude_hook_folders(
     helper: &Path,
     support: &Path,
 ) -> Vec<PathBuf> {
+    // Isolated IMPECCABLE_HOME: never scan real ~/.claude or ~/.claude-* siblings in HOME.
+    if crate::install_sign_in::own_home(&io.env) {
+        return Vec::new();
+    }
     let mut candidates = Vec::new();
     if let Ok(found) = installed_specs(OWNER) {
         for s in found.committed {
@@ -2244,13 +2260,33 @@ fn spec(agent: &Agent, helper: &Path) -> Spec {
     spec
 }
 
+/// Loop's support folder path without creating it: under `<IMPECCABLE_HOME>/loop-support` when
+/// `IMPECCABLE_HOME` is isolated (`own_home`), so isolated runs never read or mutate
+/// real Loop.app records or trip on real Codex config-dir conflicts.
+fn support_path(io: &Io, home: &Path) -> PathBuf {
+    if crate::install_sign_in::own_home(&io.env) {
+        if let Some(own) = io.env("IMPECCABLE_HOME").filter(|v| !v.is_empty()) {
+            return io.cwd.join(own).join("loop-support");
+        }
+    }
+    SUPPORT.iter().fold(home.join(SUPPORT_PARENT), |d, part| d.join(part))
+}
+
 /// Loop's support folder, made safe before anything else is written: each folder is the
 /// person's own and never a symlink, and the folders are 0700.
-fn support_dir(home: &Path) -> Result<PathBuf> {
-    let parent = home.join(SUPPORT_PARENT);
+fn support_dir(io: &Io, home: &Path) -> Result<PathBuf> {
+    let (parent, parts): (PathBuf, &[&str]) = if crate::install_sign_in::own_home(&io.env) {
+        if let Some(own) = io.env("IMPECCABLE_HOME").filter(|v| !v.is_empty()) {
+            (io.cwd.join(own), &["loop-support"])
+        } else {
+            (home.join(SUPPORT_PARENT), &SUPPORT)
+        }
+    } else {
+        (home.join(SUPPORT_PARENT), &SUPPORT)
+    };
     fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
     let mut dir = parent;
-    for part in SUPPORT {
+    for part in parts {
         dir.push(part);
         match fs::symlink_metadata(&dir) {
             Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
@@ -2294,8 +2330,7 @@ fn support_dir(home: &Path) -> Result<PathBuf> {
 /// so the refresh's read of who is connected and its writes happen between connects.
 pub(crate) fn connect_guard(io: &Io) -> Result<Option<fs::File>> {
     let Some(home) = io.home() else { return Ok(None) };
-    let mut dir = home.join(SUPPORT_PARENT);
-    for part in SUPPORT { dir.push(part); }
+    let dir = support_path(io, &home);
     if !dir.is_dir() { return Ok(None); }
     lock(&dir).map(Some)
 }
@@ -2593,7 +2628,7 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
     use std::io::IsTerminal;
     let (mut out, mut rows) = (String::new(), Vec::new());
     let Ok(home) = home(io) else { return (out, rows) };
-    let Ok(support) = support_dir(&home) else { return (out, rows) };
+    let Ok(support) = support_dir(io, &home) else { return (out, rows) };
     let targets = taste_targets(io, &home, agents);
     if targets.is_empty() {
         return (out, rows);

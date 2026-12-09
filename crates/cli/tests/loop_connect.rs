@@ -2738,3 +2738,119 @@ fn failed_secondary_claude_upgrade_still_reports_primary_connected() {
     let claude = status["agents"].as_array().unwrap().iter().find(|a| a["agent"] == "claude").unwrap();
     assert_eq!(claude["connected"], true, "{claude}");
 }
+
+#[test]
+fn isolated_impeccable_home_leaves_real_harnesses_support_and_agents_journal_untouched() {
+    // With IMPECCABLE_HOME pointed at a scratch folder and CLAUDE_CONFIG_DIR + CODEX_HOME
+    // redirected, loop connect / connect --mcp-only / disconnect must never touch real ~/.cursor,
+    // ~/.gemini, ~/.claude, ~/.claude-*, ~/.codex, ~/.impeccable/agents, or real Loop support records,
+    // and Codex must not conflict with a real codex-install.json pointing at ~/.codex.
+    let mut b = Box::new("ren-3295-isolated-home");
+    b.install_loop_version("0.2.6");
+    let home = b.home();
+
+    // Populate "real" HOME configs for every harness, a sibling ~/.claude-other with a Loop hook,
+    // a real ~/.impeccable/agents folder, and a real Loop codex-install.json pointing at <HOME>/.codex.
+    let real_cursor_mcp = home.join(".cursor/mcp.json");
+    let real_gemini_mcp = home.join(".gemini/antigravity/mcp_config.json");
+    let real_claude_settings = home.join(".claude/settings.json");
+    let real_claude_sibling = home.join(".claude-other/settings.json");
+    let real_codex_cfg = home.join(".codex/config.toml");
+    let real_agents_dir = home.join(".impeccable/agents");
+    let real_support = home.join("Library/Application Support/Impeccable Reviews/Loop");
+    let real_codex_record = real_support.join("codex-install.json");
+    let helper = home.join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
+
+    fs::create_dir_all(real_cursor_mcp.parent().unwrap()).unwrap();
+    fs::create_dir_all(real_gemini_mcp.parent().unwrap()).unwrap();
+    fs::create_dir_all(real_claude_sibling.parent().unwrap()).unwrap();
+    fs::create_dir_all(&real_agents_dir).unwrap();
+    fs::create_dir_all(&real_support).unwrap();
+
+    // Pretend Cursor and Antigravity binaries exist on PATH / env so they would be detected if not guarded.
+    let fake_cursor = b.root.join("bin/cursor");
+    let fake_agy = b.root.join("bin/antigravity");
+    script(&fake_cursor, "#!/bin/sh\nexit 0\n");
+    script(&fake_agy, "#!/bin/sh\nexit 0\n");
+    b.env.insert("IMPECCABLE_CURSOR_BIN".into(), fake_cursor.display().to_string());
+    b.env.insert("IMPECCABLE_ANTIGRAVITY_BIN".into(), fake_agy.display().to_string());
+
+    let cursor_before = "{\"mcpServers\":{\"existing\":{}}}\n";
+    let gemini_before = "{\"mcpServers\":{\"existing\":{}}}\n";
+    let claude_before = "{\"hooks\":{}}\n";
+    let sibling_before = serde_json::to_string_pretty(&serde_json::json!({
+        "hooks": {
+            "Stop": [{"hooks": [{"type": "command", "command": format!("'{}' 'claude' 'lifecycle'", helper.display())}]}]
+        }
+    })).unwrap();
+    let codex_before = "# existing real codex config\n";
+    let codex_record_before = serde_json::to_string_pretty(&serde_json::json!({
+        "enabled": true,
+        "configDir": home.join(".codex").display().to_string(),
+    })).unwrap();
+
+    fs::write(&real_cursor_mcp, cursor_before).unwrap();
+    fs::write(&real_gemini_mcp, gemini_before).unwrap();
+    fs::write(&real_claude_settings, claude_before).unwrap();
+    fs::write(&real_claude_sibling, &sibling_before).unwrap();
+    fs::write(&real_codex_cfg, codex_before).unwrap();
+    fs::write(&real_codex_record, &codex_record_before).unwrap();
+
+    // Redirect IMPECCABLE_HOME, CLAUDE_CONFIG_DIR, and CODEX_HOME into scratch directories.
+    let scratch_home = b.root.join("scratch-impeccable");
+    let scratch_claude = b.root.join("scratch-claude");
+    let scratch_codex = b.root.join("scratch-codex");
+    fs::create_dir_all(&scratch_home).unwrap();
+    fs::create_dir_all(&scratch_claude).unwrap();
+    fs::create_dir_all(&scratch_codex).unwrap();
+    sign_in_offered(&scratch_home, true);
+
+    b.env.insert("IMPECCABLE_HOME".into(), scratch_home.display().to_string());
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), scratch_claude.display().to_string());
+    b.env.insert("CODEX_HOME".into(), scratch_codex.display().to_string());
+
+    // 1. `loop connect` connects redirected Claude & Codex, skips unredirected Cursor & Antigravity,
+    //    and does NOT conflict with real codex-install.json.
+    let conn = b.run(&["loop", "connect"]);
+    let conn_txt = text(&conn);
+    assert!(conn.status.success(), "isolated loop connect failed: {conn_txt}");
+    assert!(conn_txt.contains("Claude Code: connected."), "{conn_txt}");
+    assert!(conn_txt.contains("Codex: connected."), "{conn_txt}");
+    assert!(!conn_txt.contains("Cursor: connected."), "must not connect unredirected Cursor: {conn_txt}");
+    assert!(!conn_txt.contains("Antigravity: connected."), "must not connect unredirected Antigravity: {conn_txt}");
+    assert!(!conn_txt.contains("already connected"), "must not trip on real codex-install.json: {conn_txt}");
+
+    // Redirected scratch dirs received the MCP + hooks, and scratch home received journals & support records.
+    assert!(scratch_claude.join(".claude.json").exists(), "scratch claude MCP missing");
+    assert!(scratch_claude.join("settings.json").exists(), "scratch claude hooks missing");
+    assert!(scratch_codex.join("config.toml").exists(), "scratch codex MCP missing");
+    assert!(scratch_home.join("loop-support/codex-install.json").exists(), "isolated support dir missing codex record");
+    assert!(
+        fs::read_dir(scratch_home.join("agents")).unwrap().next().is_some(),
+        "isolated agents journal should be written under IMPECCABLE_HOME/agents"
+    );
+
+    // 2. `loop connect --mcp-only` also leaves real HOME harness files untouched.
+    let mcp_only = b.run(&["loop", "connect", "--mcp-only"]);
+    assert!(mcp_only.status.success(), "isolated --mcp-only failed: {}", text(&mcp_only));
+
+    // Assert every real HOME file and ~/.impeccable/agents remained untouched.
+    let assert_real_untouched = || {
+        assert_eq!(fs::read_to_string(&real_cursor_mcp).unwrap(), cursor_before, "real ~/.cursor/mcp.json modified");
+        assert!(!home.join(".cursor/hooks.json").exists(), "real ~/.cursor/hooks.json created");
+        assert!(!home.join(".cursor/rules/impeccable.mdc").exists(), "real ~/.cursor/rules/impeccable.mdc created");
+        assert_eq!(fs::read_to_string(&real_gemini_mcp).unwrap(), gemini_before, "real ~/.gemini MCP modified");
+        assert_eq!(fs::read_to_string(&real_claude_settings).unwrap(), claude_before, "real ~/.claude/settings.json modified");
+        assert!(!home.join(".claude.json").exists(), "real ~/.claude.json created");
+        assert_eq!(fs::read_to_string(&real_claude_sibling).unwrap(), sibling_before, "real ~/.claude-other modified");
+        assert_eq!(fs::read_to_string(&real_codex_cfg).unwrap(), codex_before, "real ~/.codex/config.toml modified");
+        assert_eq!(fs::read_to_string(&real_codex_record).unwrap(), codex_record_before, "real codex-install.json modified");
+        assert!(fs::read_dir(&real_agents_dir).unwrap().next().is_none(), "real ~/.impeccable/agents written to");
+    };
+    assert_real_untouched();
+
+    // 3. `loop disconnect` cleans up only the isolated scratch installations.
+    let disc = b.run(&["loop", "disconnect"]);
+    assert!(disc.status.success(), "isolated disconnect failed: {}", text(&disc));
+    assert_real_untouched();
+}
