@@ -339,10 +339,29 @@ async function outlined(found) {
   page.run(read('content/content-script.js'));
   const say = async (message) => { hear(message, {}, () => {}); await page.wait(50); };
   await say({ action: 'scan', scanId: 'one' });
-  return { page, say, sent, el: (i) => nodes[i][0], shown: () => overlays.filter((each) => each.style.visibility !== 'hidden').map((each) => [each._targetEl.id, each._labelEl.lastChild.textContent, each.hovers]),
+  /** The page scrolls to the first element, whose contrast waited for that: every finding is sent again, `names` its elements' selectors now. */
+  const scroll = async (names) => {
+    Object.assign(page.context.window.__impeccableSnapshot, { queryAll: () => [nodes[0][0]], idOf: (el) => nodes.findIndex(([node]) => node === el) + 1 });
+    page.context.IntersectionObserver = class { constructor(seen) { this.seen = seen; } observe(target) { this.seen([{ isIntersecting: true, target }]); } unobserve() {} disconnect() {} };
+    Object.assign(answers, { 'scan-start': { ...answers['scan-start'], stage: 'visual', added: [1, 2], lazy: [{ selector: '#card' }] }, 'prepare-rule-core': { ok: true },
+      'analyze-candidate': { el: 1, groups: plain(groups), serialized: serialized.map((item, i) => ({ ...item, selector: names[i] })) } });
+    await say({ action: 'scan', scanId: 'two' });
+    await page.wait(50);
+  };
+  return { page, say, sent, scroll, el: (i) => nodes[i][0], shown: () => overlays.filter((each) => each.style.visibility !== 'hidden').map((each) => [each._targetEl.id, each._labelEl.lastChild.textContent, each.hovers]),
     point: (target, x = 500, y = 500) => { const n = sent.length; page.fire(target, 'pointermove', { clientX: x, clientY: y }); return plain(sent.slice(n).filter((m) => m.action === 'page-pointed')).map(({ selector, type }) => (type ? [selector, type] : null)); } };
 }
 const nested = (page) => { const card = page.add('div', { id: 'card' }); return [[card, ['nested-cards', 'a']], [page.add('p', { id: 'note', in: card }), ['low-contrast', '2:1'], ['tiny-text', '9px']]]; };
+
+test('a finding removed after its element’s name changed and the page scrolled loses its outline', async () => {
+  const h = await outlined(nested);
+  await h.say({ action: 'slop-cards', without: [] });
+  await h.scroll(['#card', 'p.is-in']);
+  assert.equal(h.sent.filter((m) => m.action === 'findings').at(-1).findings[1].selector, 'p.is-in');
+  assert.equal(h.shown().length, 2);
+  await h.say({ action: 'slop-cards', without: [['p.is-in', 'low-contrast', '2:1, from a widget'], ['p.is-in', 'tiny-text', '9px, from a widget']] });
+  assert.deepEqual(h.shown().map(([id]) => id), ['card']);
+});
 
 test('a scan’s outlines show on a page where another copy of the extension had put its own away, and a copy cut off by an update takes its own along', async () => {
   const page = smallPage();
@@ -545,15 +564,16 @@ async function slopBox(found, stored = {}) {
     chrome: { storage: { local: area, sync: area }, tabs: { query: async () => [tab], onUpdated: { addListener() {} } },
       runtime: { getURL: (file) => file, onMessage: { addListener(callback) { hear = callback; } }, sendMessage(message, reply) { sent.push(message); if (message.action === 'get-state') reply({ findings: found, url: tab.url, scanComplete: true }); } } } });
   for (const file of ['shared/findings-report.js', 'shared/findings-list.js', 'walks/panel/issue-words.js', 'walks/panel/issue-cards.js']) page.run(read(file));
-  page.context.ImpeccableIssueCards.removed.words = { ask: 'Wrong?', one: 'Remove it', all: (n) => `Remove all ${n}`, count: (n) => `${n} removed`, back: 'Put back' };
+  page.context.ImpeccableIssueCards.removed.words = { ask: 'Wrong?', one: 'Remove it', all: (n) => `Remove all ${n}`, list: 'Removed', back: 'Put back' };
   page.context.ImpeccableIssueCards.removed.left = 'Nothing left to fix';
   page.run(read('popup/popup.js'));
   await page.wait(0);
   const list = page.document.getElementById('findings-list');
   const press = async (target) => { page.fire(target, 'click'); await page.wait(0); };
   return { page, stored, copied, hear, list, press,
-    sees: () => [root.dataset.state, page.document.getElementById('count-number').textContent, list.querySelectorAll('.issue').map((li) => li.dataset.card), root.querySelector('.fl-removed')?.textContent ?? null, clean.textContent],
+    sees: () => [root.dataset.state, page.document.getElementById('count-number').textContent, list.querySelectorAll('[data-card]').map((li) => li.dataset.card), list.querySelectorAll('.fl-away .gone span').map((each) => each.textContent), clean.textContent],
     without: () => plain(sent.filter((m) => m.action === 'slop-cards').at(-1).without),
+    back: (i = 0) => press(list.querySelectorAll('[data-back]')[i]),
     async remove(key) { const card = list.querySelector(`[data-card="${key}"]`); await press(card.querySelector('[data-a=menu]')); await press(card.querySelectorAll('[data-a=remove]').at(-1)); } };
 }
 const said = (type, selector, detail, more) => ({ selector, findings: [{ type, name: type, category: 'quality', detail }], ...more });
@@ -562,20 +582,45 @@ test('a finding removed in Slop check, the whole page’s too, leaves the count,
   const found = [said('skipped-heading', 'body', 'h2 then h4', { isPageLevel: true }), said('low-contrast', 'p.note', '2:1'), said('tiny-text', 'small', '9px text')];
   const h = await slopBox(found);
   const NONE = 'Nothing found on this page.';
-  assert.deepEqual([h.sees(), h.without()], [['found', '3', ['page:skipped-heading', 'low-contrast', 'tiny-text'], null, NONE], []]);
+  assert.deepEqual([h.sees(), h.without()], [['found', '3', ['page:skipped-heading', 'low-contrast', 'tiny-text'], [], NONE], []]);
   await h.remove('page:skipped-heading');
   await h.remove('low-contrast');
-  assert.deepEqual([h.sees().slice(0, 4), h.without()], [['found', '1', ['tiny-text'], '2 removedPut back'], [['body', 'skipped-heading', 'h2 then h4'], ['p.note', 'low-contrast', '2:1']]]);
+  assert.deepEqual([h.sees().slice(0, 4), h.without()], [['found', '1', ['tiny-text'], ['skipped-heading', 'low-contrast']], [['body', 'skipped-heading', 'h2 then h4'], ['p.note', 'low-contrast', '2:1']]]);
   await h.press(h.page.document.getElementById('btn-copy-all'));
   assert.match(h.copied[0], /Total findings: 1\n/);
   assert.doesNotMatch(JSON.stringify(h.stored), /tidy|note|h4/, 'neither the address nor the page’s words are kept');
   await h.remove('tiny-text');
-  assert.deepEqual(h.sees(), ['clean', '0', [], '3 removedPut back', 'Nothing left to fix']);
+  assert.deepEqual(h.sees(), ['clean', '0', [], ['skipped-heading', 'low-contrast', 'tiny-text'], 'Nothing left to fix']);
   assert.equal(h.page.document.activeElement.textContent, 'Put back');
   const back = (await slopBox(found, h.stored));
-  assert.deepEqual(back.sees()[3], '3 removedPut back', 'remembered the next time');
-  await back.press(back.page.document.querySelector('.fl-removed').lastChild);
-  assert.deepEqual([back.sees(), back.without()], [['found', '3', ['page:skipped-heading', 'low-contrast', 'tiny-text'], null, NONE], []]);
+  assert.deepEqual(back.sees()[3], ['skipped-heading', 'low-contrast', 'tiny-text'], 'remembered the next time');
+  await back.back(1);
+  assert.deepEqual([back.sees().slice(0, 4), back.without().length], [['found', '1', ['low-contrast'], ['skipped-heading', 'tiny-text']], 2], 'each on its own');
+  await back.back();
+  await back.back();
+  assert.deepEqual([back.sees(), back.without()], [['found', '3', ['page:skipped-heading', 'low-contrast', 'tiny-text'], [], NONE], []]);
+});
+
+test('a place removed is under Removed at the end of the list by its rule and its name, which the others keep; Put back there is its own', async () => {
+  const h = await slopBox([said('low-contrast', 'p.note', '2:1'), said('low-contrast', 'div > p.note', '2:1'), said('low-contrast', 'a > p.note', '2:1'), said('tiny-text', 'small', '9px text')]);
+  const card = () => h.list.querySelector('[data-card="low-contrast"]');
+  const focused = () => { const at = h.page.document.activeElement; return at.getAttribute('aria-label') ?? at.textContent; };
+  const removeOne = async () => { await h.press(card().querySelector('[data-a=menu]')); await h.press(card().querySelector('[data-a=remove]')); };
+  const names = () => card().querySelectorAll('[data-a=num]').map((each) => each.getAttribute('aria-label'));
+  await h.press(card().querySelector('[data-a=open]'));
+  await removeOne();
+  assert.deepEqual([h.sees()[1], names(), h.sees()[3], focused()], ['3', ['1, Note 2', '2, Note 3'], ['low-contrast: Note 1'], '1, Note 2']);
+  assert.equal(h.list.children.at(-1).querySelector('.fl-h').textContent, 'Removed');
+  await h.remove('tiny-text');
+  await removeOne();
+  assert.deepEqual([h.sees()[3], h.without().length], [['low-contrast: Note 1', 'low-contrast: Note 2', 'tiny-text'], 3]);
+  await h.back(1);
+  assert.deepEqual([h.sees()[3], names(), focused()], [['low-contrast: Note 1', 'tiny-text'], ['1, Note 2', '2, Note 3'], 'Put back: tiny-text'], 'the focus goes to the next one');
+  await h.remove('low-contrast');
+  assert.deepEqual([h.sees()[0], h.sees()[3], focused()], ['clean', ['low-contrast', 'tiny-text'], 'Put back: low-contrast'], 'a rule with none left is one row');
+  await h.back(1);
+  await h.back();
+  assert.deepEqual([h.sees()[1], h.sees()[3], focused()], ['4', [], 'low-contrast, 3 places'], 'with none left there, to its card');
 });
 
 test('what is removed on one of an app’s own routes stays on the others, and a section of the page is the same page', async () => {
@@ -587,6 +632,24 @@ test('what is removed on one of an app’s own routes stays on the others, and a
     assert.deepEqual(['#/products', '#/checkout', '#!products', '', 'prices#faq'].map((at) => [at, removed.has(check, `https://tidy.example/${at}`, miss)]),
       [['#/products', true], ['#/checkout', false], ['#!products', false], ['', false], ['prices#faq', true]]);
   }
+});
+
+test('Slop check’s Copy all issues goes when every finding is turned off or removed, and comes back with one', async () => {
+  const h = await slopBox([said('low-contrast', 'p.note', '2:1'), said('tiny-text', 'small', '9px text')]);
+  const copy = h.page.document.getElementById('btn-copy-all');
+  const card = (key) => h.list.querySelector(`[data-card="${key}"]`);
+  const turnOff = async (key) => { await h.press(card(key).querySelector('[data-a=menu]')); await h.press(card(key).querySelector('[data-a=off]')); };
+  const seen = [];
+  const see = () => seen.push([h.sees()[1], copy.hidden]);
+  await turnOff('low-contrast'); see();
+  await turnOff('tiny-text'); see();
+  await h.press(card('tiny-text').querySelector('[data-a=undo]')); see();
+  await h.remove('tiny-text'); see(); // one off, the other removed
+  await h.press(card('low-contrast').querySelector('[data-a=undo]')); see();
+  await h.remove('low-contrast'); see();
+  await h.back(); await h.back(); see();
+  assert.deepEqual(seen, [['1', false], ['0', true], ['1', false], ['0', true], ['1', false], ['0', true], ['2', false]]);
+  assert.match(read('shared/scan.css'), /#btn-copy-all\)\[hidden\] \{ display: none; \}/);
 });
 
 test('a rule turned off on a card takes its outlines off the page at once, with nothing left to hide, until Undo', async () => {
@@ -604,9 +667,45 @@ test('a rule turned off on a card takes its outlines off the page at once, with 
   assert.deepEqual([only.without(), only.page.document.getElementById('btn-toggle').hidden, only.sees().slice(0, 3)], [[['p.note', 'low-contrast', '2:1']], true, ['found', '0', ['low-contrast']]]);
 });
 
-test('a removed finding comes back once it is more than 1px from what it was, or says something else', async () => {
-  const { stored } = await slopBox([said('cramped-padding', 'a', '4px of padding')]).then(async (h) => { await h.remove('cramped-padding'); return h; });
-  for (const [detail, state] of [['4.6px of padding', 'clean'], ['2px of padding', 'found'], ['4px of margin', 'found']]) assert.deepEqual([detail, (await slopBox([said('cramped-padding', 'a', detail)], { ...stored })).sees()[0]], [detail, state]);
+test('a removed finding stays removed when the page is measured again, and another rule or place is another finding', async () => {
+  const removedOnce = async (item) => { const h = await slopBox([item]); await h.remove(h.list.querySelector('.issue').dataset.card); return h.stored; };
+  const state = async (stored, item) => (await slopBox([item], { ...stored })).sees()[0];
+  const contrast = await removedOnce(said('low-contrast', 'a', '4.0:1 (#fff on #7c6cf0)'));
+  assert.deepEqual([await state(contrast, said('low-contrast', 'a', '4.4:1 (#fff on #6f5fe8)')), await state(contrast, said('low-contrast', 'b', '4.0:1 (#fff on #7c6cf0)')), await state(contrast, said('tiny-text', 'a', '9px text'))], ['clean', 'found', 'found']);
+  const whole = (detail) => said('flat-type', 'body', detail, { isPageLevel: true });
+  const page = await removedOnce(whole('Sizes 14px, 15.5px after h2 (and 3 more)'));
+  assert.deepEqual([await state(page, whole('Sizes 13px, 15px after h2')), await state(page, whole('Sizes 13px, 15px after h3'))], ['clean', 'found']);
+});
+
+test('a removed finding is known again by its place when the page has given its element another class, in both checks', async () => {
+  const h = await outlined((page) => nested(page).reverse());
+  const note = h.el(0);
+  note.append('Ships on Monday');
+  const place = async () => { await h.say({ action: 'scan', scanId: 'next' }); return h.sent.filter((m) => m.action === 'findings').at(-1).findings[0].place; };
+  const was = await place();
+  note.className = 'is-in';
+  note.before(h.page.document.createElement('div'));
+  assert.equal(await place(), was);
+  note.before(h.page.document.createElement('p'));
+  assert.notEqual(await place(), was);
+  // Slop check: gone by either, and put back by either.
+  const box = await slopBox([said('tiny-text', 'p.reveal', '9px', { place: 'p 0' })]);
+  await box.remove('tiny-text');
+  const drifted = await slopBox([said('tiny-text', 'p.is-in', '9px', { place: 'p 0' }), said('tiny-text', 'p.other', '9px', { place: 'p 1' })], box.stored);
+  assert.deepEqual([drifted.sees().slice(0, 4), drifted.without()], [['found', '1', ['tiny-text'], ['tiny-text: Is in']], [['p.is-in', 'tiny-text', '9px']]]);
+  await drifted.back();
+  assert.equal((await slopBox([said('tiny-text', 'p.reveal', '9px', { place: 'p 0' })], drifted.stored)).sees()[1], '1');
+  // Align check: the same two, by the same place.
+  const misses = (cls) => {
+    const { page, align, at } = marked();
+    page.context.__impeccablePlaceOf = h.page.context.window.__impeccablePlaceOf;
+    page.add('h2', { class: cls, text: 'Prices' });
+    return plain(align.showCheck({ align: [{ ...at(200, -4), subject: { ...at(200, -4).subject, selector: `h2.${cls}` } }] }, '', true).rows[0].miss);
+  };
+  const { removed } = box.page.context.ImpeccableIssueCards;
+  await removed.set('align', 'https://tidy.example/', [misses('reveal')]);
+  assert.equal(removed.has('align', 'https://tidy.example/', misses('is-in')), true);
+  assert.equal(removed.has('align', 'https://tidy.example/', { ...misses('is-in'), off: 8 }), false, 'more than 1px from what it was');
 });
 
 test('Slop check opens the card of what the page in front says is pointed at, and of no other page', async () => {

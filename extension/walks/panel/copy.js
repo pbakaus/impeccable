@@ -5,8 +5,6 @@
 
 const issues = (n) => (n === 1 ? '1 issue' : `${n} issues`);
 const hostOf = (url) => { try { return new URL(url).host; } catch { return ''; } };
-/** A short list in a sentence: 'design', 'design and optical', 'design, alignment and optical'. */
-const and = (items) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
 
 /** An element's words, short, for an agent. */
 const cut = (text) => (text.length > 60 ? `${text.slice(0, 59).trimEnd()}…` : text);
@@ -45,6 +43,8 @@ export const COPY = {
     heat: ['Heat map', 'Where eyes go'],
     journeys: ['Journeys', 'How your users find their way'],
     pro: 'PRO',
+    /** The Journeys tile's foot, signed in. */
+    start: 'Start a journey',
     /** Under the picture of a page being read, while a check works (panel.js `read`). Focus check opens at once and has none. */
     scanning: { slop: 'Scanning', align: 'Checking edges, icons and corners', heat: 'Finding what stands out' },
     /** The findings' first group: the shared list says "AI tells", and the panel never says AI. A stand-in until picked. */
@@ -135,40 +135,21 @@ export const COPY = {
       'Keep the wording and the rest of the design as they are.', 'To check, make the heat map again: this should be one of the strongest spots.',
     ].join('\n'),
   },
-  top: { walking: 'On', noSite: 'Open a web page to start a journey.', scan: 'Scan', back: 'Back' },
-  /** Scan's lenses: Check (REN-3110: the detector, alignment and optical as one list), Alignment alone, and Views. */
-  lens: { check: 'Check', alignment: 'Alignment', views: 'Views' },
+  top: { walking: 'On', noSite: 'Open a web page to start a journey.', back: 'Back' },
+  /** Align check, when it couldn't run. */
   check: {
-    checking: 'Checking design, alignment and optical…',
-    found: (n) => (n === 1 ? '1 thing to fix on this page.' : `${n} things to fix on this page.`),
-    clean: 'Nothing to fix on this page.',
     /** Couldn't check at all: why, when it's one a person can act on. */
     failed: (why) => (/chrome:|chrome-extension:|webstore|Cannot access|cannot be scripted/i.test(why ?? '') ? 'Chrome doesn’t let extensions check this page.'
       : why === 'timeout' ? 'This page took too long to check. Check again once it has loaded.'
         : /too big/i.test(why ?? '') ? 'This page is too big to check. Try a smaller page.' : 'Couldn’t check this page.'),
-    /** Some of it couldn't run: said first, never a bare count. */
-    missed: (kinds) => `Couldn’t check ${and(kinds)} on this page.`,
-    checked: (kinds) => `Checked ${and(kinds)}.`,
-    kinds: { design: 'Design', alignment: 'Alignment', optical: 'Optical' },
-    copy: 'Copy for your agent',
-    copied: 'Copied',
-    uncopied: 'Couldn’t copy',
     again: 'Check again',
-    /** A row as a screen reader says it: what, by how much, where; never the arrow glyphs. */
-    spoken: (r) => [r.what, r.fix ? r.fix.replace(/\s*[←→↑↓]$/, '').replace('px', ' pixels') + ({ '←': ' left', '→': ' right', '↑': ' up', '↓': ' down' }[r.fix.slice(-1)] ?? '') : '', r.where].filter(Boolean).join(', '),
-    /** What the agent gets: the page, each row in page order, and what wasn't checked. */
-    forAgent: (url, rows, missed) => [
-      `Check on ${url}:`,
-      ...rows.map((r) => `${r.n}. ${r.what}${r.fix ? ` (${r.fix})` : ''}${r.where ? ` at ${r.where}` : ''}${r.detail && r.detail !== r.what ? `\n   ${r.detail}` : ''}`),
-      ...(missed.length ? [`Not checked: ${and(missed)}.`] : []),
-    ].join('\n'),
   },
   /** A finding taken off a check's list, from its card's menu (issue-cards.js). */
   removed: {
     ask: 'Did we get this wrong?',
     one: 'Remove it from the list',
     all: (n) => `Remove all ${n} from the list`,
-    count: (n) => `${n} removed`,
+    list: 'Removed',
     back: 'Put back',
   },
   /** Align check, signed out. Its failures are Check's. `miss` is what is off, in the page's own words (content/align-overlay.js `missOf`). */
@@ -204,30 +185,8 @@ export const COPY = {
     forAgent: (url, rows) => [`Page: ${url}`, '', 'Small fixes to make things line up:', ...rows.map(({ miss, detail }, i) => `${i + 1}. ${miss.name} (${miss.say}). ${detail.replace('optical text centre', 'visual text center')}`), '',
       'Keep the wording and the rest of the design as they are.'].join('\n'),
   },
-  /** The Views lens: what is on screen, three ways. Hover one to see it on the page. */
-  views: {
-    drawing: 'Drawing what’s on screen…',
-    drawn: 'See the page three ways.',
-    failed: 'Couldn’t draw this page.',
-    again: 'Look again',
-    kinds: {
-      squint: ['Squint', 'What stands out first'],
-      notan: ['Notan', 'Light and dark masses'],
-      weight: ['Weight', 'Where the eye lands'],
-    },
-  },
-  align: {
-    checking: 'Checking how edges line up…',
-    off: (n) => (n === 1 ? '1 edge is off by a few pixels.' : `${n} edges are off by a few pixels.`),
-    clean: 'Every edge lines up.',
-    failed: 'Couldn’t check this page.',
-    copy: 'Copy for your agent',
-    copied: 'Copied',
-    again: 'Check again',
-    arrow: { left: '←', right: '→', up: '↑', down: '↓' },
-    /** What the agent gets: the page, then each fix, one per line. */
-    forAgent: (url, findings) => [`Alignment on ${url}:`, ...findings.map((f) => `- ${f.summary}`)].join('\n'),
-  },
+  /** Focus check, when it couldn't open. */
+  views: { failed: 'Couldn’t draw this page.' },
   /**
    * The cog's popover: who is signed in, Report an issue, and Sign out. `noAccount` is the cog's name where there is no
    * account (a server not yet offering sign-in), `settings` on Slop check, whose settings it holds.
@@ -238,6 +197,8 @@ export const COPY = {
     title: 'Your personas',
     remove: 'Remove',
     removeOne: (name) => `Remove ${name}`,
+    /** The two groups: their own, and the six everyone has. */
+    mine: 'Made by you',
     default: 'Default',
     unremoved: (name) => `Couldn’t remove ${name}. Try again.`,
   },
@@ -438,7 +399,10 @@ export const COPY = {
   history: {
     open: 'History',
     title: 'Your journeys',
-    none: 'No journeys yet. Yours will show up here.',
+    none: 'No journeys yet',
+    noneHow: 'Yours will show up here.',
+    recent: 'Last 24 hours',
+    earlier: 'Earlier',
     failed: 'Couldn’t load your journeys.',
     /** How a journey ended, as its end screen says it. */
     ended: {
@@ -489,7 +453,7 @@ export const COPY = {
       title: 'Before you start',
       points: [
         ['cursor', 'It acts in your browser, signed in as you.', 'What it clicks and types counts as you.'],
-        ['camera', 'It records the pages it visits.', 'Screenshots, video and steps go to Impeccable and its AI provider, and are kept for the replay. Keep it off private sites, like banking or health.', ['Privacy policy', 'https://impeccable.style/privacy']],
+        ['camera', 'It records the pages it visits.', 'Screenshots, video and steps go to Impeccable and its AI provider, and are kept for the replay. Keep it off private sites, like banking or health.', ['Privacy policy', 'https://app.impeccable.style/privacy']],
         ['warn', 'Pages can hide instructions.', 'Text you can’t see can try to steer it somewhere you didn’t ask.'],
         ['shield', 'You approve the plan first.', 'Steps that can’t be undone are marked !. Anything risky that isn’t on the plan is skipped.'],
       ],

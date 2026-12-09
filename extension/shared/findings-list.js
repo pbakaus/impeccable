@@ -15,7 +15,7 @@ globalThis.ImpeccableFindingsList = (() => {
       for (const finding of item.findings) {
         const rules = categories.get(item.isPageLevel === true ? 'page' : presentationCategory(finding));
         if (!rules.has(finding.type)) rules.set(finding.type, { type: finding.type, name: finding.name, items: [] });
-        rules.get(finding.type).items.push({ selector: item.selector, detail: finding.detail, isPageLevel: item.isPageLevel === true, isHidden: item.isHidden === true });
+        rules.get(finding.type).items.push({ selector: item.selector, place: item.place, detail: finding.detail, isPageLevel: item.isPageLevel === true, isHidden: item.isHidden === true });
       }
     }
     const labels = { page: 'Whole page', ...CATEGORY_LABELS };

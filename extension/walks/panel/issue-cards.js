@@ -57,9 +57,12 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
     const near = parts.slice(0, -1).reverse().find((part) => /^(section|nav|header|footer)$/.test(part.tag));
     return capital(noun) + (near ? ` in ${near.tag}${near.nth ? ` ${near.nth}` : ''}` : '');
   }
-  /** Each place's name, numbered where several share one. */
-  function namesOf(items) {
+  /** Each place's name, numbered where several share one: among all that were found, so it stays as others are removed. */
+  let found = new Map();
+  function namesOf(items, key) {
     if (kind) return items.map((item) => item.label);
+    const called = found.get(key);
+    if (called) return items.map(({ selector }) => called.get(selector));
     const plain = items.map((item) => nameOf(item.selector));
     const seen = new Map();
     return plain.map((name, i) => {
@@ -132,7 +135,8 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
 
   /** The card's places as the scan now has them. Whole-page findings have none to point at: they are said in words, unless the drawings already say it all. */
   function fill(c, rule) {
-    const drawn = JSON.stringify(rule.items);
+    const names = c.page ? [] : namesOf(rule.items, c.key);
+    const drawn = JSON.stringify([rule.items, names]);
     const before = c.rule.items;
     c.rule = rule;
     if (c.say) { const text = wordsOf(rule.type).say ?? on.describe?.(rule.type) ?? ''; c.say.textContent = text; c.say.hidden = !text; }
@@ -155,7 +159,7 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
     c.count.hidden = items.length < 2;
     c.show.hidden = firstOf(c) < 0;
     for (const label of c.li.querySelectorAll('.copy-words')) label.textContent = copyWords(c);
-    c.names = c.page ? [] : namesOf(items);
+    c.names = names;
     c.nums = null;
     c.name = null;
     const head = items.length > 1 || kind ? el('p', { class: 'whr' }, el('b', {}, kind?.where ?? places(c))) : null;
@@ -204,13 +208,17 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
    * Draws `findings` into `container`. `turnedOff`: the rules off now; one still among the findings stands as off.
    * `onLight(selector, 'peek' | 'held', item)` on the page (null: nothing), `onCopy(rule, wholePage)` answering whether it did,
    * `onRule(rule, isOff)`, `describe(rule)`: its own description.
-   * `remove`, when findings can be taken off the list: `{ words, run(items, type), rest() }`, `run` drawing the list again without them and `rest` answering where the focus goes once none is left.
+   * `remove`, when findings can be taken off the list: `{ words, run(items, type, back) }`, drawing the list again without
+   * them, or with `back` with them. `gone`: those taken off it, of `all` that were found.
    */
-  function render(container, findings, turnedOff, handlers) {
+  function render(container, findings, turnedOff, handlers, gone = [], all = findings) {
     on = handlers;
     off = new Set(turnedOff);
     if (container !== list) { list = container; listen(); }
-    const now = (kind?.group ?? globalThis.ImpeccableFindingsList.group)(findings);
+    const grouped = kind?.group ?? globalThis.ImpeccableFindingsList.group;
+    const now = grouped(findings);
+    found = new Map();
+    if (!kind) for (const [key, { items }] of rulesOf(grouped(all))) found.set(key, new Map(namesOf(items).map((name, i) => [items[i].selector, name])));
     // Another check's first card starts open.
     if (kind && !cards.size && now.length) { open.clear(); open.add(now.find(({ rules }) => rules.length)?.rules[0].type); }
     const keep = new Set();
@@ -226,7 +234,7 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
       section.querySelector('.fl-none')?.remove();
       if (none) section.append(el('p', { class: 'fl-none' }, icon('tick'), none));
       place(holder, rules.map((rule) => {
-        const key = group === 'page' ? `page:${rule.type}` : rule.type;
+        const key = keyOf(group, rule);
         keep.add(key);
         const c = cards.get(key) ?? make(key, group === 'page', rule);
         fill(c, rule);
@@ -243,9 +251,42 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
       tall?.unobserve(c.fold.firstChild);
       cards.delete(key);
     }
-    place(container, sections);
+    const taken = showGone(rulesOf(grouped(gone)), keep);
+    place(container, taken ? [...sections, taken] : sections);
     sync();
   }
+  const keyOf = (group, rule) => (group === 'page' ? `page:${rule.type}` : rule.type);
+  const rulesOf = (its) => its.flatMap(({ key, rules }) => rules.map((rule) => [keyOf(key, rule), rule]));
+
+  /** Those taken off the list, at its end, each with Put back: a rule by its name once none of it is left (`keep`) or it is about the whole page, else each of its places. */
+  const away = { rows: [], drawn: '', section: null };
+  function showGone(rules, keep) {
+    away.rows = rules.flatMap(([key, { type, name, items }]) => {
+      if (!keep.has(key) || key.startsWith('page:')) return [{ key, type, items, say: name }];
+      return namesOf(items, key).map((place, i) => ({ key, type, items: [items[i]], say: `${name}: ${place}` }));
+    });
+    if (!away.rows.length) { away.drawn = ''; away.section = null; return null; }
+    const count = rules.reduce((sum, [, { items }]) => sum + items.length, 0);
+    const drawn = JSON.stringify([count, away.rows.map(({ say }) => say)]);
+    if (drawn === away.drawn) return away.section; // drawn again as results arrive: one with the focus keeps it
+    away.drawn = drawn;
+    const { words } = on.remove;
+    away.section = el('section', { class: 'fl-group fl-away' }, el('h3', { class: 'fl-h' }, words.list, ...(kind ? [' ', el('em', {}, String(count))] : [])),
+      el('ul', { class: 'fl-rules' }, ...away.rows.map(({ say }, i) => el('li', { class: 'issue off' }, el('div', { class: 'srow' },
+        el('div', { class: 'gone' }, el('span', {}, say), el('button', { class: 'q', type: 'button', 'data-back': i, 'aria-label': `${words.back}: ${say}` }, words.back)))))));
+    return away.section;
+  }
+  const land = (to) => { to?.focus({ preventScroll: true }); to?.scrollIntoView?.({ block: 'nearest', behavior: 'instant' }); };
+  /** The focus goes to the next one's Put back, or the last one's, or, with none left, to the card it is back in. */
+  async function putBack(i) {
+    const { key, type, items } = away.rows[i];
+    shut();
+    await on.remove.run(items, type, true);
+    const left = [...(away.section?.querySelectorAll('[data-back]') ?? [])];
+    land(left[Math.min(i, left.length - 1)] ?? toggleOf(cards.get(key)));
+  }
+  /** What a card's row has to press: Undo while its rule is off. */
+  const toggleOf = (c) => (c && off.has(c.rule.type) ? c.undo : c?.toggle);
 
   /* Pointing at a card brings the page to it after a rest, so crossing the list moves nothing. From one card to the next
      the outline waits the same moment, without going out between. */
@@ -369,18 +410,16 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
     return el('div', { class: 'wrong', role: 'group', 'aria-labelledby': 'issue-wrong' }, el('p', { id: 'issue-wrong' }, words.ask),
       i >= 0 ? button(words.one, i) : null, n > 1 ? button(words.all(n), 'all') : null);
   }
-  /** The focus goes to the place after the one removed, or to the next card, or, past the last, the one before. */
+  /** The focus goes to the place after the one removed, or to the next card, or, past the last, the one before; with none left, to the first Put back. */
   async function remove(c, which) {
-    const all = [...list.querySelectorAll('.issue')];
+    const all = [...list.querySelectorAll('[data-card]')];
     const at = all.indexOf(c.li);
     const items = which === 'all' ? c.rule.items : [c.rule.items[which]];
     shut();
     letGo();
     await on.remove.run(items, c.rule.type);
     const next = c.li.isConnected ? c : cards.get([...all.slice(at), ...all.slice(0, at).reverse()].find((li) => li.isConnected)?.dataset.card);
-    const to = next === c && c.nums ? c.nums[Math.min(which, c.nums.length - 1)] : next ? next.toggle : on.remove.rest();
-    to?.focus({ preventScroll: true });
-    to?.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
+    land(next === c && c.nums ? c.nums[Math.min(which, c.nums.length - 1)] : next ? toggleOf(next) : list.querySelector('[data-back]'));
   }
   function openMenu(c, byKey) {
     const box = el('div', { class: 'menu', role: 'group', 'aria-label': `More for ${c.rule.name}` },
@@ -438,6 +477,8 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
   }
 
   function press(event) {
+    const back = event.target.closest('[data-back]');
+    if (back) { void putBack(Number(back.dataset.back)); return; }
     const button = event.target.closest('[data-a]');
     const c = cardOf(event);
     if (!button || !c) return;
@@ -488,13 +529,15 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
     window.addEventListener('blur', () => shut());
   }
 
-  return { render, leave, letGo, reveal, choose, focus: (key) => cards.get(key)?.toggle.focus({ preventScroll: true }) };
+  return { render, leave, letGo, reveal, choose };
 }, (() => {
   // The findings taken off a check's list, kept in this browser alone, and without the page's address or words: a hash of
-  // the check, the page and the finding, with how far off it was. One now more than 1px from that is another finding.
+  // the check, the page and the finding, with how far off it was. One now more than 1px from that is another finding. A
+  // second hash has the finding by its `place` (content/content-script.js `placeOf`), and either will do: its selector can
+  // change as the page loads.
   const KEY = 'removedFindings';
   const MOST = 2000;
-  let all = new Map();
+  let all = []; // [hash, off, its place's hash]
   /** cyrb53 */
   function hash(text) {
     let a = 0xdeadbeef;
@@ -505,32 +548,21 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
     return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
   }
   const of = (check, url, id) => hash(JSON.stringify([check, ImpeccableReport.pageOf(url), id]));
+  /** A finding as it is kept, and whether a kept one is it. */
+  const entry = (check, url, { id, place, off = 0 }) => [of(check, url, id), off, ...(place ? [of(check, url, place)] : [])];
+  const same = ([id, , place], [key, , at]) => key === id || (!!place && at === place);
   async function load() {
-    try { const saved = (await chrome.storage.local.get(KEY))?.[KEY]; if (Array.isArray(saved)) all = new Map(saved); } catch { /* what is known here */ }
+    try { const saved = (await chrome.storage.local.get(KEY))?.[KEY]; if (Array.isArray(saved)) all = saved; } catch { /* what is known here */ }
   }
   return {
     load,
-    has(check, url, { id, off = 0 }) { const was = all.get(of(check, url, id)); return was !== undefined && Math.abs(was - off) <= 1; },
-    /** Takes `found` (`{ id, off }` each) off the list, or with `back` puts them on it again. */
+    has(check, url, found) { const one = entry(check, url, found); return all.some((was) => same(one, was) && Math.abs(was[1] - one[1]) <= 1); },
+    /** Takes `found` (`{ id, place, off }` each) off the list, or with `back` puts them on it again. */
     async set(check, url, found, back = false) {
       await load();
-      for (const { id, off = 0 } of found) { const key = of(check, url, id); all.delete(key); if (!back) all.set(key, off); }
-      all = new Map([...all].slice(-MOST));
-      try { await chrome.storage.local.set({ [KEY]: [...all] }); } catch { /* until the panel closes */ }
-    },
-    /** The line at the end of the list: how many were taken off it, and Put back. */
-    line(n, words, putBack) {
-      const line = document.createElement('p');
-      const count = document.createElement('span');
-      const back = document.createElement('button');
-      line.className = 'fl-removed';
-      count.setAttribute('role', 'status');
-      count.textContent = words.count(n);
-      back.setAttribute('type', 'button');
-      back.textContent = words.back;
-      back.addEventListener('click', putBack);
-      line.append(count, back);
-      return line;
+      for (const one of found.map((each) => entry(check, url, each))) all = [...all.filter((was) => !same(one, was)), ...(back ? [] : [one])];
+      all = all.slice(-MOST);
+      try { await chrome.storage.local.set({ [KEY]: all }); } catch { /* until the panel closes */ }
     },
   };
 })());

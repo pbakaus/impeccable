@@ -1082,6 +1082,48 @@ test('the side panel’s Your personas removes only their own, after Are you sur
   assert.deepEqual([h.body.dataset.screen, h.acts().filter((act) => act.startsWith('pick-')).map((act) => h.app.querySelector(`[data-act="${act}"]`).attributes['aria-label'])], ['home', ['Rosa', 'Maya']]);
 });
 
+test('Back leaves a plan still coming, and a plan asked for before it never shows in place of the next', async () => {
+  const answers = [];
+  const hold = {};
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], plan: { ok: true, plan: { id: 'p-1', risky: false, steps: [{ text: 'Open it', risky: false }] } }, hold });
+  const settle = async () => { for (let n = 0; n < 5; n += 1) await tick(); };
+  for (const task of ['Add a to-do.', 'Delete a to-do.']) {
+    hold.plan = new Promise((done) => { answers.push(done); });
+    const box = h.app.querySelector('textarea');
+    box.value = task;
+    await h.press('send');
+    assert.equal(h.body.dataset.screen, 'planning');
+    if (answers.length === 1) { await h.press('back'); assert.equal(h.body.dataset.screen, 'home'); }
+  }
+  answers[0]();
+  await settle();
+  assert.equal(h.body.dataset.screen, 'planning', 'the first task’s plan is not the second’s');
+  answers[1]();
+  await settle();
+  assert.equal(h.body.dataset.screen, 'plan');
+});
+
+// Catches a plan spent after the person left: the early one failed, and Send's own was still asked for (Greptile, #1970).
+test('Back while the early plan is still coming asks for no other when that one fails', async (t) => {
+  for (const back of [true, false]) {
+    let answer;
+    const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], plan: { ok: false }, hold: { plan: new Promise((done) => { answer = done; }) } });
+    const asked = () => h.sent.filter((m) => m.account === 'plan').map((m) => Boolean(m.early));
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const box = h.app.querySelector('textarea');
+    box.value = 'Find the prices.';
+    for (const listener of box.listeners.input) listener({ target: box });
+    t.mock.timers.tick(1200);
+    t.mock.timers.reset();
+    assert.deepEqual(asked(), [true], 'asked while the person pauses');
+    await h.press('send');
+    if (back) await h.press('back');
+    answer();
+    for (let n = 0; n < 8; n += 1) await tick();
+    assert.deepEqual(asked(), back ? [true] : [true, false]);
+  }
+});
+
 // History, beside the cog: the account worker's `journeys`, the dots while they come. A row opens its journey's page in a new tab; Back goes home.
 test('the side panel’s History opens from the top row, a row opens its journey in a new tab, and Back goes home', async () => {
   const { HISTORY } = await import('../extension/walks/panel/stub.js');
@@ -1098,11 +1140,12 @@ test('the side panel’s History opens from the top row, a row opens its journey
   assert.deepEqual(h.opened, [{ url: HISTORY[1].url, active: true }]);
   await h.press('back');
   assert.equal(h.body.dataset.screen, 'home');
-  // None: the empty line. None read is not none: Try again, which asks again, or Sign in again when the sign-in is gone.
+  // None: the way to start one. None read is not none: Try again, which asks again, or Sign in again when the sign-in is gone.
   for (const [journeys, offer] of [[{ ok: true, journeys: [] }, null], [{ ok: false, why: 'journeys' }, 'retry'], [{ ok: false, why: 'signed-out' }, 'sign-in']]) {
     const empty = await sidePanel({ view: STUBS.idle, status: signedIn, personas: mira, journeys });
     await empty.press('history');
-    assert.deepEqual([empty.app.querySelectorAll('span.dots').length, empty.app.querySelectorAll('button.hist-row').length, empty.app.querySelectorAll('p.task').length, ['retry', 'sign-in'].filter((act) => empty.acts().includes(act))], [0, 0, offer ? 0 : 1, offer ? [offer] : []]);
+    assert.deepEqual([empty.app.querySelectorAll('span.dots').length, empty.app.querySelectorAll('button.hist-row').length, ['start-one', 'retry', 'sign-in'].filter((act) => empty.acts().includes(act))], [0, 0, [offer ?? 'start-one']]);
+    if (!offer) { await empty.press('start-one'); assert.equal(empty.body.dataset.screen, 'home'); }
     if (offer !== 'retry') continue;
     await empty.press('retry');
     for (let n = 0; n < 3; n += 1) await tick();
@@ -1114,170 +1157,111 @@ test('the side panel’s History opens from the top row, a row opens its journey
   assert.deepEqual(going.app.querySelectorAll('button.hist-row').map((row) => row.attributes['data-outcome']), ['running']);
 });
 
-// Check (REN-3110, Paul's pick A): Scan opens it and it checks the front tab at once, as Scan scanned before (28 Nov:
-// Paul pressed Scan and nothing was scanned). One list in page order from the detector, alignment and optical; a row
-// hovered spotlights its element on the page; Copy gives the agent the same list.
-const CHECKED = { ok: true, checked: ['design', 'alignment', 'optical'], missed: [], rows: [
-  { n: 1, kind: 'optical', what: 'Logo mark sits above the name', fix: '2px ↓', where: '.brand svg' },
-  { n: 2, kind: 'design', what: 'Label above a heading', fix: '', where: '.eyebrow and 3 more' },
-] };
-test('Scan opens Check: the front tab checked at once, one list in page order, a row spotlit on hover, Copy for the agent', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], check: CHECKED });
-  assert.deepEqual(h.sent.filter((m) => m.action === 'check'), [], 'nothing is checked before the press');
-  await h.press('scan');
-  for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
-  assert.deepEqual([h.body.dataset.screen, h.sent.filter((m) => m.action === 'check')], ['scan', [{ action: 'check', tabId: 1 }]]);
-  assert.deepEqual(h.app.querySelectorAll('button[aria-pressed]').map((b) => [b.attributes['data-act'], b.attributes['aria-pressed']]), [['lens-check', 'true'], ['lens-alignment', 'false'], ['lens-views', 'false']]);
-  assert.equal(h.app.querySelector('.align-hd').textContent, '2 things to fix on this page.');
-  assert.equal(h.app.querySelector('.check-sub').textContent, 'Checked design, alignment and optical.');
-  const rows = h.app.querySelectorAll('li[data-row]');
-  assert.deepEqual(rows.map((row) => row.children.map((kid) => kid.textContent)), [
-    ['1', 'Logo mark sits above the name', '2px ↓', 'Optical · .brand svg'],
-    ['2', 'Label above a heading', '', 'Design · .eyebrow and 3 more'],
-  ]);
-  for (const listener of rows[1].listeners.mouseenter) listener({});
-  t.mock.timers.tick(120);
-  assert.deepEqual(h.sent.filter((m) => m.action === 'align-focus').map(({ tabId, index }) => ({ tabId, index })), [{ tabId: 1, index: 1 }]);
-  assert.deepEqual(h.acts().filter((act) => act.startsWith('check')), ['check-copy', 'check-again']);
+// Catches the plan outliving the account: it came back to the next sign-in, with no persona to draw it (Greptile, #1970).
+test('signing out while a plan is being made drops it: the next sign-in starts at the home', async () => {
+  for (const when of ['before', 'during']) {
+    let answer;
+    const h = await sidePanel({ view: STUBS.idle, status: signedIn, signIn: { ...signedIn, ok: true }, personas: [{ name: 'Mira', role: '', slug: 'mira' }], plan: { ok: true, plan: { id: 'p-1', risky: false, steps: [{ text: 'Look', risky: false }] } }, hold: { plan: new Promise((done) => { answer = done; }) } });
+    h.app.querySelector('textarea').value = 'Find the prices.';
+    await h.press('send');
+    assert.equal(h.body.dataset.screen, 'planning');
+    await h.press('settings');
+    const { sendMessage } = globalThis.chrome.runtime;
+    // The plan's answer can also come while the server is being told to sign out.
+    if (when === 'during') globalThis.chrome.runtime.sendMessage = async (message) => { if (message.account === 'sign-out') { answer(); for (let n = 0; n < 5; n += 1) await tick(); } return sendMessage(message); };
+    await h.press('sign-out');
+    for (let n = 0; n < 8; n += 1) await tick();
+    globalThis.chrome.runtime.sendMessage = sendMessage;
+    if (when === 'before') answer();
+    for (let n = 0; n < 5; n += 1) await tick();
+    assert.equal(h.body.dataset.screen, 'signed-out', when);
+    await h.press('sign-in');
+    for (let n = 0; n < 8; n += 1) await tick();
+    assert.ok(['connected', 'home'].includes(h.body.dataset.screen), `${when}: ${h.body.dataset.screen}`);
+  }
 });
 
-// Catches Check checking the tab just left: pressed while a tab switch is still being looked up (Greptile, #1709).
-test('Check checks the tab in front at the press, even before the panel has caught up with a switch', async () => {
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], check: CHECKED });
+// Align check, opened from the home of tools: it checks the tab in front at once.
+const OUT = { ok: true, available: true, signedIn: false };
+const CHECKED = { ok: true, rows: [], missed: [], url: 'https://tidy.example/' };
+const FAILED = { ok: false, why: 'page' };
+const settled = async () => { for (let n = 0; n < 5; n += 1) await tick(); };
+const checks = (h) => h.sent.filter((m) => m.action === 'check').map((m) => m.tabId);
+const openAlign = async (check, options = {}) => {
+  const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, check, ...options });
+  await h.press('out-align');
+  await settled();
+  h.state = () => h.app.querySelector('div.out-align').children[0].dataset.state;
+  return h;
+};
+
+// Catches it checking the tab just left: pressed while a tab switch is still being looked up (Greptile, #1709).
+test('Align check checks the tab in front at the press, even before the panel has caught up with a switch', async () => {
+  const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, check: CHECKED });
+  assert.deepEqual(checks(h), [], 'nothing is checked before the press');
   h.moveFront(2, 'https://other.example/');
-  await h.press('scan');
-  for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
-  assert.deepEqual(h.sent.filter((m) => m.action === 'check'), [{ action: 'check', tabId: 2 }]);
+  await h.press('out-align');
+  await settled();
+  assert.deepEqual(h.sent.filter((m) => m.action === 'check'), [{ action: 'check', tabId: 2, design: false }]);
 });
 
-// Whole or nothing: what couldn't run is said first, never a bare count; a page that couldn't be checked offers no Copy.
-test('Check says what it couldn’t check, and offers no Copy for a page it couldn’t check at all', async () => {
-  const partial = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], check: { ...CHECKED, checked: ['design', 'alignment'], missed: ['optical'] } });
-  await partial.press('scan');
-  for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
-  assert.deepEqual([partial.app.querySelector('.align-hd').textContent, partial.app.querySelector('.check-sub').textContent], ['Couldn’t check optical on this page.', 'Checked design and alignment.']);
-  const failed = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], check: { ok: false, why: 'page' } });
-  await failed.press('scan');
-  for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
-  assert.equal(failed.app.querySelector('.align-hd').textContent, 'Couldn’t check this page.');
-  assert.deepEqual(failed.acts().filter((act) => act.startsWith('check')), ['check-again']);
+test('Align check says why it couldn’t check a page, and offers no Copy there', async () => {
+  for (const [why, said] of [['page', 'Couldn’t check this page.'], ['timeout', 'This page took too long to check. Check again once it has loaded.']]) {
+    const h = await openAlign({ ok: false, why });
+    assert.deepEqual([h.app.querySelector('.align-hd').textContent, h.acts().filter((act) => act.startsWith('check'))], [said, ['check-again']]);
+  }
 });
 
-// A reload at the same address destroys the page's spots: the old list would point at nothing.
-test('Check runs again when the page loads again at the same address', async () => {
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], check: CHECKED });
-  await h.press('scan');
-  await h.reload();
-  for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
-  assert.deepEqual(h.sent.filter((m) => m.action === 'check').length, 2);
-});
-
-// Catches Check keeping a part it couldn't finish because the page was still arriving under it.
-test('Check runs once more when the page loads while it is checked and cuts a part short', async () => {
+// Catches it keeping a part it couldn't finish because the page was still arriving under it.
+test('Align check runs once more when the page loads while it is checked and cuts a part short', async () => {
   const answers = [];
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], check: () => new Promise((done) => answers.push(done)) });
-  await h.press('scan');
+  const h = await openAlign(() => new Promise((done) => answers.push(done)));
   await h.reload();
-  answers[0]({ ...CHECKED, checked: ['alignment', 'optical'], missed: ['design'] });
-  for (let n = 0; n < 5; n += 1) await tick();
-  assert.deepEqual([answers.length, h.app.querySelector('.check').dataset.state], [2, 'checking']);
-  answers[1]({ ...CHECKED, checked: ['alignment', 'optical'], missed: ['design'] });
-  for (let n = 0; n < 5; n += 1) await tick();
-  assert.deepEqual([answers.length, h.app.querySelector('.align-hd').textContent], [2, 'Couldn’t check design on this page.'], 'once per load, then it says so');
+  answers[0]({ ...CHECKED, missed: ['optical'] });
+  await settled();
+  assert.deepEqual([answers.length, h.state()], [2, 'checking']);
+  answers[1]({ ...CHECKED, missed: ['optical'] });
+  await settled();
+  assert.deepEqual([answers.length, h.state()], [2, 'clean'], 'once per load, then what did run');
 });
 
-test('Scan on a page no extension can read shows Open a web page under each lens, and checks nothing', async () => {
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], url: 'chrome://extensions/', check: CHECKED });
-  h.scanBox.dataset.state = 'blocked';
-  await h.press('scan');
-  for (const lens of ['lens-alignment', 'lens-views', 'lens-check']) {
-    assert.equal(h.app.querySelectorAll('section[id="panel-scan"]').length, 1);
-    await h.press(lens);
-  }
-  assert.deepEqual([h.app.querySelectorAll('section[id="panel-scan"]').length, h.sent.filter((m) => ['check', 'align', 'views'].includes(m.action))], [1, []]);
-});
-
-test('Check runs again on each visit, and going back takes its spotlight off the page', async () => {
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], check: CHECKED });
-  for (let visit = 0; visit < 2; visit += 1) {
-    await h.press('scan');
-    for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
-    assert.equal(h.app.querySelectorAll('li[data-row]').length, 2, `visit ${visit + 1} shows the list`);
-    await h.press('back');
-    assert.deepEqual([h.body.dataset.screen, h.sent.at(-1).action], ['home', 'align-clear']);
-  }
-  assert.equal(h.sent.filter((m) => m.action === 'check').length, 2);
-});
-
-// The Alignment lens (REN-2750, Paul's pick A with D on hover): checked on opening, the off edges listed and shown on
-// the page, a row's miss focused on hover, and the marks gone when the lens is left.
-test('Scan’s Alignment lens checks the front tab, lists the edges that are off, focuses one on hover, and clears on Check', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const miss = (label, px) => ({ check: 'align.left', summary: `Move ${label} ${px}px left.`, subject: { label, selector: `p.${label}` }, fix: { selector: `p.${label}`, px, direction: 'left' } });
-  const measurement = { findings: [miss('lead', 3), miss('title', 2)] };
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], align: { ok: true, measurement } });
-  await h.press('scan');
-  assert.deepEqual(h.sent.filter((m) => m.action === 'align'), [], 'Check first: Alignment alone runs only once picked');
-  const from = h.sent.length;
-  await h.press('lens-alignment');
-  // Leaving Check takes its spotlight off first.
-  const aligns = () => h.sent.slice(from).filter((m) => String(m.action).startsWith('align')).map(({ action, tabId, index }) => ({ action, tabId, index })).filter((m, i) => !(i === 0 && m.action === 'align-clear'));
-  assert.deepEqual(aligns(), [{ action: 'align', tabId: 1, index: undefined }, { action: 'align-show', tabId: 1, index: undefined }]);
-  assert.equal(h.app.querySelector('.align-hd').textContent, '2 edges are off by a few pixels.');
-  const rows = h.app.querySelectorAll('li');
-  assert.deepEqual(rows.map((row) => row.children.map((kid) => kid.textContent)), [['lead', 'p.lead', '3px ←'], ['title', 'p.title', '2px ←']]);
-  for (const listener of rows[1].listeners.mouseenter) listener({});
-  t.mock.timers.tick(120);
-  for (const listener of rows[1].listeners.mouseleave) listener({});
-  await h.press('lens-check');
-  assert.deepEqual(aligns().slice(2), [{ action: 'align-focus', tabId: 1, index: 1 }, { action: 'align-blur', tabId: 1, index: undefined }, { action: 'align-clear', tabId: 1, index: undefined }]);
-  assert.ok(h.app.querySelector('.check'), 'Check shows its list again');
-});
-
-// Catches the old page's fixes outliving it: another page in the same tab, a failed check, or the panel closing.
-test('Scan’s Alignment lens checks again on another page, clears old marks first, and clears them when the panel closes', async () => {
-  const measurement = { findings: [{ check: 'align.left', summary: 'Move p.lead 3px left.', subject: { label: 'lead', selector: 'p.lead' }, fix: { selector: 'p.lead', px: 3, direction: 'left' } }] };
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], align: { ok: true, measurement } });
-  await h.press('scan');
-  const from = h.sent.length;
-  await h.press('lens-alignment');
-  const aligns = () => h.sent.slice(from).filter((m) => String(m.action).startsWith('align')).map((m) => m.action).filter((a, i) => !(i === 0 && a === 'align-clear'));
-  assert.deepEqual(aligns(), ['align', 'align-show']);
-  await h.navigate('https://tidy.example/pricing');
-  for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
-  assert.deepEqual(aligns(), ['align', 'align-show', 'align-clear', 'align', 'align-show'], 'another page: the old marks go, then a check of its own');
+test('Align check runs again on each visit, and its marks leave the page with it: going back, or the panel closing', async () => {
+  const h = await openAlign(CHECKED);
+  await h.press('out-back');
+  assert.deepEqual([h.sent.at(-1).action, h.app.querySelectorAll('div.out-align').length], ['align-clear', 0]);
+  await h.press('out-align');
+  await settled();
+  assert.equal(checks(h).length, 2);
   h.close();
-  assert.equal(aligns().at(-1), 'align-clear', 'closing the panel takes the marks off the page');
+  assert.equal(h.sent.at(-1).action, 'align-clear');
 });
 
-// The Views lens (REN-2750, Paul's pick A): the three views of what is on screen, one laid over the page on hover, and
-// nothing left on the page once the lens is left.
-test('Scan’s Views lens draws the three views of the front tab, lays one over the page on hover, and clears on Check', async () => {
-  const drawn = ['squint', 'notan', 'weight'].map((kind) => ({ kind, dataUrl: `data:image/webp;base64,${kind}` }));
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: true, views: drawn } });
-  await h.press('scan');
-  const asks = () => h.sent.filter((m) => String(m.action).startsWith('views')).map(({ action, tabId, dataUrl }) => ({ action, tabId, dataUrl }));
-  assert.deepEqual(asks(), [], 'Check first: nothing is drawn before Views is picked');
-  await h.press('lens-views');
-  assert.equal(h.app.querySelector('.views-hd').textContent, 'See the page three ways.');
-  const tiles = h.app.querySelectorAll('li');
-  assert.deepEqual(tiles.map((tile) => [tile.children[1].textContent, tile.children[2].textContent]),
-    [['Squint', 'What stands out first'], ['Notan', 'Light and dark masses'], ['Weight', 'Where the eye lands']]);
-  for (const listener of tiles[1].listeners.mouseenter) listener({});
-  for (const listener of tiles[1].listeners.mouseleave) listener({});
-  await h.press('lens-check');
-  assert.deepEqual(asks(), [
-    { action: 'views', tabId: 1, dataUrl: undefined },
-    { action: 'views-show', tabId: 1, dataUrl: 'data:image/webp;base64,notan' },
-    { action: 'views-hide', tabId: 1, dataUrl: undefined },
-    { action: 'views-clear', tabId: 1, dataUrl: undefined },
-  ]);
-  assert.ok(h.app.querySelector('.check'), 'Check shows its list again');
+// A check tries as a new address commits, when the page may not answer yet. Catches that failure staying on the screen.
+test('Align check that fails on a page still loading shows as at work and tries once more when it has loaded', async () => {
+  const answers = [CHECKED, FAILED, CHECKED];
+  const h = await openAlign(() => answers.shift());
+  await h.switchTo(2, 'https://other.example/', 'loading');
+  await settled();
+  assert.deepEqual([h.state(), checks(h)], ['checking', [1, 2]]);
+  await h.loaded();
+  await settled();
+  assert.deepEqual([h.state(), checks(h)], ['clean', [1, 2, 2]]);
 });
 
-// Focus check: the look is on from the start, and a switch is one message to the page already held. A second capture or a
-// second hold would take the look off and put it back, which reads as the page jumping.
+test('Align check tries once a load, a reload too, not as the page moves its #fragment, and not once left', async () => {
+  const h = await openAlign(FAILED);
+  for (const section of ['one', 'two']) { await h.navigate(`https://tidy.example/#${section}`); await h.loaded(); }
+  await settled();
+  assert.deepEqual([h.state(), checks(h).length], ['failed', 1]);
+  await h.reload();
+  await settled();
+  assert.deepEqual([h.state(), checks(h).length], ['failed', 2]);
+  await h.press('out-back');
+  await h.reload();
+  await settled();
+  assert.equal(checks(h).length, 2);
+});
+
 test('Focus check holds one look on the page: Squint, Notan, the page as it is, and nothing once it is left', async () => {
   const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, focusCheck: { ok: true, tones: [70, 160] } });
   await h.press('out-focus');
@@ -1296,7 +1280,6 @@ test('Focus check holds one look on the page: Squint, Notan, the page as it is, 
   assert.deepEqual([h.ports[0].held, h.ports.length, h.acts().includes('out-focus')], [false, 1, true]);
 });
 
-const OUT = { ok: true, available: true, signedIn: false };
 /** What the box under a check says: what to click, or what was and what comes next, with its button. */
 const asked = (h) => [...h.app.querySelector('.fc-next').nodes()].filter((node) => ['B', 'P', 'BUTTON', 'SMALL'].includes(node.tagName) && node.textContent).map((node) => node.textContent);
 const clipboard = (fails = false) => { const copied = []; navigator.clipboard = { async writeText(text) { if (fails) throw new Error('no'); copied.push(text); } }; return copied; };
@@ -1411,27 +1394,20 @@ test('Heat map goes to the next page, and to another tab in front, and starts on
 });
 
 test('a page that changes its own address is checked once it has had time to draw, not as the page before', async (t) => {
-  const signed = { view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }] };
-  const tools = [['check', { ok: true, rows: [], missed: [], url: 'https://tidy.example/' }, ['out-align'], { view: STUBS['signed-out'], status: OUT }],
-    ['align', { ok: true, measurement: { findings: [] } }, ['scan', 'lens-alignment'], signed], ['views', { ok: true, views: [{ kind: 'notan', dataUrl: 'data:,' }] }, ['scan', 'lens-views'], signed]];
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000 });
-  for (const [action, good, presses, options] of tools) {
-    const h = await sidePanel({ ...options, [action]: good });
-    for (const act of presses) await h.press(act);
-    const asks = () => h.sent.filter((m) => m.action === action).length;
-    assert.deepEqual([action, asks()], [action, 1]);
-    const go = async (url) => { await h.change({ status: 'loading', url }, 0); await h.change({ status: 'complete' }, 0); };
-    const pass = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
-    await go('https://tidy.example/two');
-    await pass(500);
-    await go('https://tidy.example/three');
-    await pass(600);
-    assert.deepEqual([action, asks(), h.app.querySelectorAll('[data-state="checking"]').length + h.app.querySelectorAll('[data-state="drawing"]').length], [action, 1, 1], 'still at work');
-    await pass(200);
-    assert.deepEqual([action, asks()], [action, 2]);
-    await pass(2000);
-    assert.deepEqual([action, asks()], [action, 2], 'once');
-  }
+  const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, check: CHECKED });
+  await h.press('out-align');
+  const go = async (url) => { await h.change({ status: 'loading', url }, 0); await h.change({ status: 'complete' }, 0); };
+  const pass = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
+  await go('https://tidy.example/two');
+  await pass(500);
+  await go('https://tidy.example/three');
+  await pass(600);
+  assert.deepEqual([checks(h).length, h.app.querySelectorAll('[data-state="checking"]').length], [1, 1], 'still at work');
+  await pass(200);
+  assert.equal(checks(h).length, 2);
+  await pass(2000);
+  assert.equal(checks(h).length, 2, 'once');
 });
 
 for (const found of [true, false]) {
@@ -1463,7 +1439,7 @@ for (const found of [true, false]) {
 const miss = (card, name, say) => ({ kind: card === 'icon' || card === 'corner' ? 'optical' : 'alignment', where: `.${name}`, detail: `${name} is off.`, miss: { card, name: `“${name}”`, say } });
 async function alignCheck(t, check, { removed, ...cards } = {}) {
   const drawn = {};
-  globalThis.ImpeccableIssueCards = { create: (kind) => ({ render(_, rows, _off, on) { Object.assign(drawn, { groups: kind.group(rows), on }); }, letGo() {}, leave() {}, ...cards }), ...(removed ? { removed } : {}) };
+  globalThis.ImpeccableIssueCards = { create: (kind) => ({ render(_, rows, _off, on, gone) { Object.assign(drawn, { groups: kind.group(rows), gone: kind.group(gone), on }); }, letGo() {}, leave() {}, ...cards }), ...(removed ? { removed } : {}) };
   t.after(() => { delete globalThis.ImpeccableIssueCards; });
   const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, check });
   await h.press('out-align');
@@ -1489,15 +1465,16 @@ test('Align check’s page: how many small things to fix, one message for all, a
   assert.deepEqual(h.sent.slice(-2), [{ action: 'align-focus', tabId: 1, index: 2, as: 'held' }, { action: 'align-blur', tabId: 1 }]);
 });
 
-// Which are removed, as issue-cards.js keeps it, and the line that says so.
-const removing = (off = new Set()) => ({ off, async load() {}, has: (check, _url, { id }) => off.has(`${check} ${id}`), async set(check, _url, found, back) { for (const { id } of found) off[back ? 'delete' : 'add'](`${check} ${id}`); },
-  line(n, words, putBack) { const line = document.createElement('p'); line.className = 'fl-removed'; line.textContent = `${words.count(n)} ${words.back}`; line.putBack = putBack; return line; } });
+// Which are removed, as issue-cards.js keeps it.
+const removing = (off = new Set()) => ({ off, async load() {}, has: (check, _url, { id }) => off.has(`${check} ${id}`), async set(check, _url, found, back) { for (const { id } of found) off[back ? 'delete' : 'add'](`${check} ${id}`); } });
 
 test('a miss removed in Align check leaves the list, the number, what is copied and the page, until it is put back', async (t) => {
   const row = (n, card, name, say) => { const one = miss(card, name, say); return { ...one, n, miss: { ...one.miss, id: name } }; };
-  const h = await alignCheck(t, { ok: true, rows: [row(1, 'side', 'title', '4px too far left'), row(2, 'side', 'note', '3px too far right')], missed: [], url: 'https://tidy.example/' }, { removed: removing(), focus() {} });
+  const h = await alignCheck(t, { ok: true, rows: [row(1, 'side', 'title', '4px too far left'), row(2, 'side', 'note', '3px too far right')], missed: [], url: 'https://tidy.example/' }, { removed: removing() });
   const marks = () => h.sent.filter((m) => m.action === 'align-marks').at(-1).without;
-  const items = () => h.drawn.groups.flatMap(({ rules }) => rules.flatMap((rule) => rule.items));
+  const items = (groups = h.drawn.groups) => groups.flatMap(({ rules }) => rules.flatMap((rule) => rule.items));
+  const gone = () => items(h.drawn.gone).map((item) => item.label);
+  const listed = () => !!h.app.querySelector('.findings-list');
   assert.deepEqual([asked(h)[0], marks()], ['2 small things to fix', []]);
   await h.drawn.on.remove.run([items()[0]]);
   assert.deepEqual([asked(h)[0], items().map((item) => item.label), marks()], ['1 small thing to fix', ['3px too far right: “note”'], [0]]);
@@ -1505,9 +1482,9 @@ test('a miss removed in Align check leaves the list, the number, what is copied 
   await h.press('check-copy');
   assert.equal(copied[0].includes('title'), false);
   await h.drawn.on.remove.run(items());
-  assert.deepEqual([asked(h)[0], marks(), h.app.querySelector('p.fl-removed').textContent], ['Nothing left to fix', [0, 1], '2 removed Put back']);
-  await h.app.querySelector('p.fl-removed').putBack();
-  assert.deepEqual([asked(h)[0], marks(), h.app.querySelector('p.fl-removed')], ['2 small things to fix', [], null]);
+  assert.deepEqual([asked(h)[0], marks(), items(), gone(), listed()], ['Nothing left to fix', [0, 1], [], ['4px too far left: “title”', '3px too far right: “note”'], true], 'the list stands, for Put back');
+  await h.drawn.on.remove.run([h.drawn.gone[0].rules[0].items[1]], 'side', true);
+  assert.deepEqual([asked(h)[0], marks(), items().map((item) => item.label), gone()], ['1 small thing to fix', [0], ['3px too far right: “note”'], ['4px too far left: “title”']]);
 });
 
 test('Align check says everything lines up only for the parts that ran', async (t) => {
@@ -1558,138 +1535,45 @@ test('on a page no extension can read, each check shows the detector’s Open a 
 });
 
 // Catches the panel flickering as a page that marks its section in the address scrolls: the home drawn again at each
-// section, and the Views lens with it. Chromium sends that move with a status (its own test, internalAnchorNavigated).
-test('a page moving its own #fragment draws nothing again: the home, or the Views lens', async () => {
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: true, views: [{ kind: 'notan', dataUrl: 'data:,' }] } });
-  const drawn = () => [h.app.children[0], h.sent.filter((m) => m.action === 'views').length];
-  const scroll = async (section) => { await h.navigate(`https://tidy.example/#${section}`); await h.loaded(); };
-  const home = drawn();
-  await scroll('one');
+// section. Chromium sends that move with a status (its own test, internalAnchorNavigated).
+test('a page moving its own #fragment draws nothing again on the home', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
+  const home = h.app.children[0];
+  await h.navigate('https://tidy.example/#one');
+  await h.loaded();
   await h.change({ url: 'https://tidy.example/#two' });
-  assert.ok(drawn()[0] === home[0], 'the home stays as it was');
+  assert.ok(h.app.children[0] === home, 'the home stays as it was');
   await h.navigate('https://tidy.example/pricing');
-  assert.ok(drawn()[0] !== home[0], 'another page is drawn');
-  await h.loaded();
-  await h.press('scan');
-  await h.press('lens-views');
-  const views = drawn();
-  await h.navigate('https://tidy.example/pricing#faq');
-  await h.loaded();
-  assert.ok(drawn()[0] === views[0] && drawn()[1] === 1, 'the views stay as they were');
+  assert.ok(h.app.children[0] !== home, 'another page is drawn');
 });
 
-test('an app’s own route in the #fragment is another page: the Views lens draws it', async () => {
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], url: 'https://tidy.example/#/products', views: { ok: true, views: [{ kind: 'notan', dataUrl: 'data:,' }] } });
-  await h.press('scan');
-  await h.press('lens-views');
-  const drawn = () => h.sent.filter((m) => m.action === 'views').length;
-  const before = drawn();
-  await h.navigate('https://tidy.example/#/checkout');
-  await h.loaded();
-  assert.ok(drawn() > before);
+test('an app’s own route in the #fragment is another page: Align check checks it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000 });
+  const h = await openAlign(CHECKED, { url: 'https://tidy.example/#/products' });
+  await h.change({ status: 'loading', url: 'https://tidy.example/#/checkout' }, 0);
+  await h.change({ status: 'complete' }, 0);
+  t.mock.timers.tick(1000);
+  await settled();
+  assert.equal(checks(h).length, 2);
 });
 
-// Catches the page before a reload outliving it: its thumbnails stale, and hovering showing nothing.
-test('Scan’s Views lens draws again when the page loads again at the same address', async () => {
-  const drawn = [{ kind: 'notan', dataUrl: 'data:image/webp;base64,notan' }];
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: true, views: drawn } });
-  await h.press('scan');
-  await h.press('lens-views');
-  await h.reload();
-  for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
-  assert.deepEqual(h.sent.filter((m) => m.action === 'views').length, 2);
-});
-
-// A lens tries as a new address commits, when the page may not answer yet. Catches that failure staying on the screen
-// until the person pressed the again button. `answers`: what the page says to each try, the last one from then on.
-for (const [lens, ask, good, said] of [
-  ['alignment', 'align', { ok: true, measurement: { findings: [] } }, { failed: 'Couldn’t check this page.', good: 'Every edge lines up.' }],
-  ['views', 'views', { ok: true, views: [{ kind: 'notan', dataUrl: 'data:,' }] }, { failed: 'Couldn’t draw this page.', good: 'See the page three ways.' }],
-]) {
-  const bad = { ok: false, why: 'page' };
-  const open = async (...answers) => {
-    const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], [ask]: () => (answers.length > 1 ? answers.shift() : answers[0]) });
-    await h.press('scan');
-    await h.press(`lens-${lens}`);
-    h.now = () => [h.app.querySelector('.scan-hd').textContent, h.sent.filter((m) => m.action === ask).length];
-    return h;
-  };
-
-  test(`Scan’s ${lens} lens that fails on a page just arrived tries once more when it has loaded`, async () => {
-    const h = await open(good, bad, good);
-    await h.navigate('https://tidy.example/pricing');
-    assert.deepEqual(h.now(), [said.failed, 2]);
-    await h.loaded();
-    assert.deepEqual(h.now(), [said.good, 3]);
-  });
-
-  test(`Scan’s ${lens} lens tries once more when its try fails after the page has loaded, and on a tab it found loading`, async () => {
-    let fail;
-    const h = await open(good, new Promise((done) => { fail = () => done(bad); }), good, bad, good);
-    await h.navigate('https://tidy.example/pricing');
-    await h.loaded();
-    assert.equal(h.now()[1], 2, 'the first try is still out');
-    fail();
-    for (let n = 0; n < 5; n += 1) await tick();
-    assert.deepEqual(h.now(), [said.good, 3]);
-    await h.switchTo(2, 'https://other.example/', 'loading');
-    for (let n = 0; n < 5; n += 1) await tick();
-    assert.deepEqual(h.now(), [said.failed, 4]);
-    await h.loaded();
-    assert.deepEqual(h.now(), [said.good, 5]);
-  });
-
-  test(`Scan’s ${lens} lens that keeps failing tries once a load, not as the page moves its #fragment, and not once left`, async () => {
-    const h = await open(good, bad);
-    await h.navigate('https://tidy.example/pricing');
-    await h.loaded();
-    assert.deepEqual(h.now(), [said.failed, 3]);
-    for (const section of ['one', 'two', 'three']) { await h.navigate(`https://tidy.example/pricing#${section}`); await h.loaded(); }
-    assert.deepEqual(h.now(), [said.failed, 3]);
-    await h.reload();
-    assert.deepEqual(h.now(), [said.failed, 4]);
-    await h.press('lens-check');
-    await h.reload();
-    assert.equal(h.sent.filter((m) => m.action === ask).length, 4);
-  });
-}
-
-test('Scan’s Views lens says so when the page could not be drawn', async () => {
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: false, why: 'capture' } });
-  await h.press('scan');
-  await h.press('lens-views');
-  assert.equal(h.app.querySelector('.views-hd').textContent, 'Couldn’t draw this page.');
-  assert.deepEqual(h.acts().filter((act) => act.startsWith('views')), ['views-again']);
-});
-
-test('Scan’s Alignment lens says so when every edge lines up, and when the page could not be checked', async () => {
-  for (const [align, said] of [[{ ok: true, measurement: { findings: [] } }, 'Every edge lines up.'], [{ ok: false, why: 'origin' }, 'Couldn’t check this page.']]) {
-    const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], align });
-    await h.press('scan');
-    await h.press('lens-alignment');
-    assert.equal(h.app.querySelector('.align-hd').textContent, said);
-    assert.deepEqual(h.acts().filter((act) => act.startsWith('align')), ['align-again'], 'no copy for an agent with nothing to fix');
-  }
-});
-
-// Catches the Scan screen keeping the site it opened on after the tab moves on, or showing none for a new tab.
+// Catches a tool's screen keeping the site it opened on after the tab moves on, or showing none for a new tab.
 for (const [label, move] of [
   ['navigating the same tab', (h) => h.navigate('https://other.example/a')],
   ['a new tab once its address commits', async (h) => { await h.switchTo(2, ''); assert.equal(where(h), '', 'nothing before it commits'); await h.navigate('https://other.example/a'); }],
 ]) {
-  test(`Scan names the active tab’s site after ${label}`, async () => {
-    const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
-    await h.press('scan');
+  test(`Align check names the active tab’s site after ${label}`, async () => {
+    const h = await openAlign(CHECKED);
     assert.equal(where(h), 'tidy.example');
     await move(h);
-    assert.deepEqual([h.body.dataset.screen, where(h)], ['scan', 'other.example']);
+    assert.equal(where(h), 'other.example');
   });
 }
 
 test('the side panel’s first run shows once: Before you start, then the tab group, then the home, and the next panel opens home', async () => {
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, firstRunSeen: false, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
   const seen = [h.body.dataset.screen];
-  assert.deepEqual(h.app.querySelectorAll('a').map((a) => [a.attributes.href, a.attributes.target]), [['https://impeccable.style/privacy', '_blank']], 'the privacy policy opens in a new tab');
+  assert.deepEqual(h.app.querySelectorAll('a').map((a) => [a.attributes.href, a.attributes.target]), [['https://app.impeccable.style/privacy', '_blank']], 'the privacy policy opens in a new tab');
   await h.press('got-it');
   seen.push(h.body.dataset.screen);
   await h.press('start-walking');
@@ -2199,23 +2083,23 @@ test('the store build’s side panel opens the signed-out home once production o
   assert.match(words(h.body), /Before you ship.*Sign in with Pro/s);
 });
 
-// The walks-held store build (REN-3192's fallback): signed in with Pro, Scan is home with the account's cog; signed out,
+// The walks-held store build (REN-3192's fallback): signed in with Pro, the tools are home with the account's cog; signed out,
 // the invite names Live alone.
-test('the walks-held store build makes Scan home when signed in, and invites to Live alone', async () => {
+test('the walks-held store build makes the tools home when signed in, and invites to Live alone', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-held-'));
   stages.push(dir);
   stageStore(SOURCE, path.join(dir, 'extension'), { walks: false });
   const root = path.join(dir, 'extension');
   const pro = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: true, pro: true, email: 'dana@example.com' }, root });
-  assert.equal(pro.body.dataset.screen, 'scan');
+  assert.equal(pro.body.dataset.screen, 'signed-out');
+  assert.deepEqual(pro.acts().filter((act) => /^out-|^sign-in$/.test(act)).sort(), ['out-align', 'out-focus', 'out-heat', 'out-slop'], 'the four checks, no Journeys and no sign-in');
   assert.ok(pro.app.querySelector('[data-act="settings"]'), 'the account’s cog');
   assert.equal(pro.app.querySelector('[data-act="back"]'), null, 'nowhere to go back to');
   // The cog opens the account there too: Sign out and Having problems? (Greptile on #1966).
   await pro.press('settings');
   assert.deepEqual(pro.acts().filter((act) => act === 'help' || act === 'sign-out'), ['help', 'sign-out']);
-  // Scan is home, so a newer version's line is said there (Greptile on #1966).
+  // The tools are home, so a newer version's line is said there (Greptile on #1966).
   const updated = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: true, pro: true, email: 'dana@example.com', update: { version: '1.5.0.2', link: 'https://app.impeccable.style/app/-/account?tab=plan#extension' } }, root });
-  assert.equal(updated.body.dataset.screen, 'scan');
   const line = updated.app.querySelector('[data-update]');
   assert.ok(line, 'the newer version’s line');
   assert.equal(line.children.find((child) => child?.tagName === 'A')?.attributes.href, 'https://app.impeccable.style/app/-/account?tab=plan#extension');

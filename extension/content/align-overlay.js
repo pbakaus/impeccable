@@ -344,8 +344,11 @@
   function missOf(f) {
     const kind = String(f.check ?? '').split('.')[1];
     const px = Math.round((f.fix?.px ?? Math.abs(f.measure?.value ?? 0)) * 10) / 10;
-    // `id` and `off`: which finding it is, and by how much, to know one removed from the list when it is found again.
-    const as = (name, way) => ({ id: JSON.stringify([f.check, f.subject?.selector, name, way]), off: kind === 'nested-radius' ? f.subject.at - px : px });
+    // `id`, `place` and `off`: which finding it is, by its selector or by where it is, and by how much, to know one removed
+    // from the list when it is found again.
+    const subject = query(f.subject?.selector)[0];
+    const at = subject && globalThis.__impeccablePlaceOf?.(subject);
+    const as = (name, way) => ({ id: JSON.stringify([f.check, f.subject?.selector, name, way]), ...(at ? { place: JSON.stringify([f.check, at, name, way]) } : {}), off: kind === 'nested-radius' ? f.subject.at - px : px });
     const about = kind === 'icon-text' && f.anchor ? f.anchor : f.subject;
     const node = query(about?.selector)[0];
     // A corner's label is its radius; any other's is its words, or its bare tag when it has none.
