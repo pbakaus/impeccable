@@ -986,6 +986,10 @@ for (const [label, status, offers] of [
     // Signed in from the popup, which the sign-in window closed: the panel opened next says it too, once.
     const next = await sidePanel({ view: STUBS.idle, status: signedIn, connected: true, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
     assert.deepEqual([moment(next), next.session.connected], [['connected', signedIn.email, []], undefined]);
+    // A comped plan's line ("Pro, on us") stays in the account menu, not on "You're connected".
+    const comped = await sidePanel({ view: STUBS.idle, status: { ...signedIn, planLine: 'Pro, on us' }, connected: true, personas: [] });
+    assert.equal(comped.body.dataset.screen, 'connected');
+    assert.doesNotMatch(words(comped.body), /on us/);
   });
 }
 

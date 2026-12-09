@@ -1880,8 +1880,7 @@ function connect() {
 const connected = () => [el('div', { class: 'mid connected', role: 'status' },
   el('span', { class: 'done-mark' }, icon('check')),
   el('h2', { class: 'hd', text: COPY.connected.line }),
-  account?.email ? el('p', { class: 'task' }, `${COPY.connected.who} `, el('b', { 'data-email': true, text: account.email })) : null,
-  account?.planLine ? el('p', { class: 'task plan', text: account.planLine }) : null)];
+  account?.email ? el('p', { class: 'task' }, `${COPY.connected.who} `, el('b', { 'data-email': true, text: account.email })) : null)];
 
 /**
  * Signed out: the home of tools, "Before you ship" (locked 4 December 2026, build/extension-captures/styles/panel-mock.html),
