@@ -179,6 +179,8 @@ async function take(text, sender, sees) {
  * `tabId`: there is no page of ours to reload for a fresh ticket, so a spent one ends the walk.
  */
 export async function adopt(text, tabId, device, sees) {
+  // A build without walks takes none (shared/build.js `walks`).
+  if (!BUILD.walks) return { ok: false, why: 'off' };
   await ready;
   const { accountServer } = await chrome.storage.local.get('accountServer').catch(() => ({}));
   const read = readStartedHandoff(text, accountServer);
@@ -295,6 +297,7 @@ export const opensPanel = (test) => { panelPages.push(test); };
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (typeof message?.handoff === 'string') {
+    if (!BUILD.walks) { respond({ ok: false, why: 'off' }); return false; }
     void take(message.handoff, sender, message.sees).then(respond, () => respond({ ok: false, why: 'malformed' }));
     return true;
   }

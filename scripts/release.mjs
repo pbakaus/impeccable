@@ -79,9 +79,11 @@ const COMPONENTS = {
     // binary, so it is exempt from the engine release-order guard.
     engineGated: false,
     buildCmd: 'bun run build:extension',
-    artifacts: ['dist/extension.zip', 'dist/extension-firefox.zip'],
+    // extension-no-walks.zip: the store build with walks held back, attached so the app's download can match whichever
+    // build the store has.
+    artifacts: ['dist/extension.zip', 'dist/extension-no-walks.zip', 'dist/extension-firefox.zip'],
     postReleaseHint:
-      'Upload `dist/extension.zip` to the Chrome Web Store dashboard, and `dist/extension-firefox.zip` to addons.mozilla.org (AMO), to publish.',
+      'Upload `dist/extension.zip` (or `dist/extension-no-walks.zip`, if walks are held back) to the Chrome Web Store dashboard, and `dist/extension-firefox.zip` to addons.mozilla.org (AMO), to publish. The app\'s download fallback takes the same one.',
     tweetHeader: (v) => `Impeccable browser extension v${v} is out.`,
     tweetCta: null,
   },

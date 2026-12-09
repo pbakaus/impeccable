@@ -222,6 +222,24 @@ describe('Live in the builds', () => {
     }
   });
 
+  // The fallback if the walk guard isn't cleared for the store in time (REN-3192): sign-in and Live, no walks, and none
+  // of their permissions, so the store reviews only what it carries: no check-ins for an agent's journeys either.
+  it('stages a store build without walks: none of their permissions or content scripts, sign-in and Live kept', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-held-'));
+    try {
+      const held = stageStore(path.join(ROOT, 'extension'), path.join(dir, 'held'), { walks: false });
+      for (const permission of ['debugger', 'tabGroups', 'downloads', 'declarativeNetRequestWithHostAccess', 'alarms', 'notifications']) assert.equal(held.permissions.includes(permission), false, permission);
+      for (const permission of ['tabs', 'sidePanel', 'identity', 'nativeMessaging', 'scripting']) assert.ok(held.permissions.includes(permission), permission);
+      assert.deepEqual((held.content_scripts ?? []).flatMap((entry) => entry.js).filter((file) => file.startsWith('walks/')), [], 'no walk content scripts');
+      assert.match(readFileSync(path.join(dir, 'held/shared/build.js'), 'utf8'), /account: true, devHosts: false, agent: false, walks: false/);
+      // The worker loads walks' modules (the account imports them): none may touch the debugger as it loads.
+      const driver = readFileSync(path.join(dir, 'held/walks/driver.js'), 'utf8');
+      assert.equal(/^chrome\.debugger\./m.test(driver), false, 'no module-level debugger listener without a guard');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // REN-2931: the fence is the page's first window listener only if Chrome loads it at document_start, in the top frame,
   // on every loopback host Live runs on (the fence test in extension-live loads it by hand, so it can't see this).
   it('loads the preview fence first on loopback apps, top frame only', () => {
