@@ -22,23 +22,15 @@ From the package. You can't type it in the dashboard.
 Impeccable
 ```
 
-### Short description
+### Short description (126 of 132)
 
 From the package (`description` in `manifest.json`). You can't type it in the dashboard.
-
-In the package now (105 of 132):
-
-```text
-The bar for what you ship when you build with AI agents. Find the slop, friction and clutter on any page.
-```
-
-Suggested, if the release PR changes the manifest (126 of 132):
 
 ```text
 Check a page before you ship. See what looks vibe coded, what stands out and what's out of line. Copy the list for your agent.
 ```
 
-### Description (3,419 of 16,000)
+### Description (3,619 of 16,000)
 
 ```text
 Impeccable checks the design of the page you have open. Click its icon, pick a check in the side panel, and see what to fix on the page itself. Copy what you find and paste it into your coding agent.
@@ -62,18 +54,17 @@ Pick a persona and write a task. Approve the plan, then watch the persona try it
 ALSO WITH PRO
 - Your own coding agent can use a site in your browser through the Impeccable command line tool, once you allow that site.
 - Live tries new designs for a part you pick in an app running on your own computer. It needs the Impeccable Loop app.
-- Once you're signed in, the design checks are under Scan.
 
 WHAT LEAVES YOUR BROWSER
 The checks run in your browser. They don't send us the page, pictures of it or what they find. Until you sign in or start a journey, the extension only asks our server if sign-in is open.
 
 Signed in with Pro, the extension sends our server:
 - The site you have open, while the journeys screen is showing, to list the personas for that site.
-- Your task, the persona and the page's full address, to write the plan. This can happen while you are still writing the task.
+- Your task, the persona and the page's full address, to write the plan. Our AI provider gets the task, the persona's name and role, and the site's name. This can happen while you are still writing the task.
 - During a journey, screenshots, video, text and addresses of the pages it visits, and your browser and extension versions. We use the pages to run the journey and show you the replay, and send them to our AI provider. Password, card and one-time code fields that the page marks as such are covered in screenshots. Keep journeys off private sites, like banking or health.
-- What you write and pick when you create a persona.
-- Every 30 seconds, a question: does your agent want to start a journey? It carries no page data.
-- In Live, the HTML and CSS of the part you pick, its page address and what you ask for.
+- What you write and pick when you create a persona. We send it to our AI provider to make the persona.
+- Every 30 seconds, a question: does your agent want to start a journey? It carries no page data. On a site you always allow, that journey starts by itself.
+- In Live, the HTML and CSS of the part you pick, its page address and what you ask for. We send all but the address to our AI provider to make the designs.
 
 What your own coding agent reads goes to that agent. If you talk instead of typing, Chrome sends your voice to Google's speech service.
 
@@ -98,24 +89,20 @@ English
 
 ## Test instructions tab
 
-Fill in the password from the one-time output of the reviewer password script when you paste; it is never written
-here or anywhere else. Sign-in for reviewers is
-switched on for 14 days at most and every sign-in alerts us.
+Username: `reviewer`. Password: from the one-time output of the reviewer password script. It is never written here or
+anywhere else. Sign-in for reviewers is switched on for 14 days at most and every sign-in alerts us.
 
-### Test instructions
+### Additional instructions (449 of 500)
 
 ```text
-Most of Impeccable needs no account. To try it, open any website, click the Impeccable icon to open the side panel, and pick a check: Slop check, Focus check, Align check or Heat map. Each one runs in your browser and marks what it finds on the page.
-
-Journeys and Live need Impeccable Pro. We made a reviewer account so you don't need a GitHub or Google account:
-1. Right-click the Impeccable icon and choose Options.
-2. Click "Chrome Web Store reviewer? Sign in here".
-3. In the window that opens, sign in with username reviewer and password: <PASSWORD>
-4. Open https://impeccable.style/lumina, our example page, then open the side panel.
-5. Pick a persona, type a task such as "Find the pricing and start a trial", and press Start. Approve the plan. A label and a Stop button appear on the page while the persona works in that tab, and the side panel shows each step.
-
-Live needs the Impeccable Loop app on your computer, so it can't be tried in a review copy.
+1. Open www.w3.org/WAI/demos/bad/before/home.html (W3C's demo site) and click the Impeccable icon.
+2. No login: try Slop check, Focus check, Align check, Heat map. In Focus check and Heat map, click a headline.
+3. Right-click the icon, choose Options, then "Chrome Web Store reviewer? Sign in here". Use the login above.
+4. Return to the W3C tab. Click Got it, Let's go. Pick a persona, type "Find a concert ticket", click Start, then Start journey.
 ```
+
+Journeys can't run on our own sites, so the steps use W3C's demo page. Live needs the Impeccable Loop app, so a
+reviewer can't try it.
 
 ### What's free and what needs Pro
 
@@ -135,14 +122,6 @@ Impeccable helps people who build websites find and fix design problems on the p
 ```
 
 ### Permission reasons
-
-#### activeTab (185 of 1,000)
-
-```text
-Covers the page in front when the person clicks the Impeccable icon to check it. Version 1.4.0 had this permission too. The extension's access to all sites already covers the same page.
-```
-
-Nothing uses it. No file names it, and `<all_urls>` already allows every script and screenshot call.
 
 #### scripting (315 of 1,000)
 
@@ -176,10 +155,10 @@ Runs the packaged WebAssembly that does the checks, in a hidden extension page. 
 
 Code: `background/service-worker.js` (`ensureOffscreenDocument`)
 
-#### debugger (520 of 1,000)
+#### debugger (583 of 1,000)
 
 ```text
-Needed for journeys and for the person's own coding agent, both part of Impeccable Pro. It clicks, types, scrolls, reads the page and takes screenshots in one tab, and stops that tab from leaving the sites it is allowed on. It attaches only after the person starts a journey, or after their agent asks to use a site they allowed. It is on that one tab only, with a label and a Stop button on the page, and it detaches when the journey or the agent's session ends or the person presses Stop. The free checks never use it.
+Needed for journeys and for the person's own coding agent, both part of Impeccable Pro. It clicks, types, scrolls, reads the page and takes screenshots in one tab, and stops that tab from leaving the sites it is allowed on. It attaches only when the person starts a journey, when their agent uses a site they allowed, or when their agent starts a journey on a site they chose to always allow. It is on that one tab only, with a label and a Stop button on the page, and it detaches when the journey or the agent's session ends or the person presses Stop. The free checks never use it.
 ```
 
 Code: `walks/driver.js` (`open`, `adopt`, `send`), `walks/guard.js`, `walks/agent.js`, `walks/badge.js`
@@ -224,26 +203,26 @@ Opens Chrome's sign-in window when the person presses Sign in with Pro, and brin
 
 Code: `account/worker.js` (`launchWebAuthFlow`, `getRedirectURL`)
 
-#### alarms (270 of 1,000)
+#### alarms (391 of 1,000)
 
 ```text
-Used only while the person is signed in with Impeccable Pro. Every 30 seconds it asks our server if the person's coding agent wants to start a journey. Every minute it checks that they still have Pro and tries to reach the Impeccable command line tool on their computer.
+Used only while the person is signed in with Impeccable Pro. Every 30 seconds it asks our server if the person's coding agent wants to start a journey. On a site the person chose to always allow, that journey then starts by itself. On any other site, they are asked first. Every minute it checks that they still have Pro and tries to reach the Impeccable command line tool on their computer.
 ```
 
 Code: `account/waiting.js` (`PERIOD`), `walks/agent.js` (`HOST_ALARM`)
 
-#### notifications (194 of 1,000)
+#### notifications (370 of 1,000)
 
 ```text
-Tells the person that their coding agent wants to start a journey, with Start and Not now, or that it wants to use a site, so they can answer in the side panel. There are no other notifications.
+Tells the person that their coding agent wants to start a journey, or that it wants to use a site. For a journey they can press Start, or Always allow that site and start, or Not now. Always allow also lets their agent use that site from then on, and they can remove it in Options. A request to use a site is answered in the side panel. There are no other notifications.
 ```
 
 Code: `account/waiting.js`, `walks/agent.js` (`notice`)
 
-#### declarativeNetRequestWithHostAccess (386 of 1,000)
+#### declarativeNetRequestWithHostAccess (525 of 1,000)
 
 ```text
-While a journey is not allowed to change anything, blocks requests that could change something, such as form posts. It covers requests the debugger can't hold: from frames of other sites in the journey's tab, from tabs the journey opens, and from the site's background workers. The rules last for the browser session at most and are removed when changes are allowed or the journey ends.
+Keeps a journey from changing things it shouldn't. While a journey may not change anything, it blocks requests that could, such as form posts. When changes are allowed, it still blocks them to any site other than the ones the journey may change. It covers requests the debugger can't hold: from frames of other sites, from tabs the journey opens, and from background workers. The person's own sign-in is let through. The rules are removed when the person takes over or the journey ends, and never outlast the browser session.
 ```
 
 Code: `walks/net-hold.js`
@@ -321,10 +300,10 @@ and WHAT LEAVES YOUR BROWSER:
 
 ```text
 WITH IMPECCABLE PRO
-Live tries new designs for a part you pick in an app running on your own computer. It needs the Impeccable Loop app. Once you're signed in, the design checks are under Scan.
+Live tries new designs for a part you pick in an app running on your own computer. It needs the Impeccable Loop app.
 
 WHAT LEAVES YOUR BROWSER
-The checks run in your browser. They don't send us the page, pictures of it or what they find. Until you sign in, the extension only asks our server if sign-in is open. In Live, signed in with Pro, it sends our server the HTML and CSS of the part you pick, its page address and what you ask for.
+The checks run in your browser. They don't send us the page, pictures of it or what they find. Until you sign in, the extension only asks our server if sign-in is open. In Live, signed in with Pro, it sends our server the HTML and CSS of the part you pick, its page address and what you ask for. We send all but the address to our AI provider to make the designs.
 ```
 
 ### Single purpose
@@ -335,7 +314,7 @@ Impeccable helps people who build websites find and fix design problems on the p
 
 ### Permission reasons
 
-Paste activeTab, storage, webNavigation, offscreen, identity and the host permission as above. Leave out debugger,
+Paste storage, webNavigation, offscreen, identity and the host permission as above. Leave out debugger,
 tabGroups, downloads, alarms, notifications and declarativeNetRequestWithHostAccess. Use these for the rest:
 
 #### scripting
