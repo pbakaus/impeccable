@@ -592,7 +592,7 @@ it('confinement guard blocks process snooping, repo grader reads, and workspace 
     ]) {
       assert.equal(detectBashConfinementViolation(workspace, ok), null, `false positive on benign command: ${ok}`);
     }
-    // Real process-inspection commands (including inside $(...) / backticks or after a heredoc header) stay blocked.
+    // Real process-inspection commands (prefixed, quoted, nested shells, heredoc bodies/delimiters, substitutions) stay blocked.
     for (const sneaky of [
       'echo ok && ps aux',
       'echo ok; lsof -i :3000',
@@ -603,6 +603,18 @@ it('confinement guard blocks process snooping, repo grader reads, and workspace 
       'cat "/proc/1/cmdline"',
       'cat <<EOF\n$(ps aux)\nEOF',
       'env ps aux',
+      'LC_ALL=C lsof -i :3000',
+      'env -i lsof -i :3000',
+      'nice -n 5 lsof',
+      'timeout 10 ps aux',
+      "'lsof' -i :3000",
+      '"lsof" -i :3000',
+      "p's' aux",
+      "bash -c 'lsof -i :3000'",
+      'sh -lc "ps aux"',
+      "eval 'ps aux'",
+      "bash <<'EOF'\nps aux\nEOF",
+      'cat <<EOF.txt\nhello\nEOF.txt\nlsof -i :3000',
       "python3 - <<'PY' && ps aux\nprint('hi')\nPY",
     ]) {
       assert.ok(detectBashConfinementViolation(workspace, sneaky), `expected process inspection block for: ${sneaky}`);

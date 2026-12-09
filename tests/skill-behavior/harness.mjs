@@ -344,66 +344,212 @@ function buildConfinementEnv(workspace, extraEnv = {}) {
   return { env: merged, stagedBinDir: staged?.dir ?? null, extraBindDirs };
 }
 
-// Strip single/double-quoted literal strings and heredoc bodies while keeping
-// executable shell syntax (including $(...) and `...` substitutions inside
-// double quotes) so command-word checks do not trip on data strings such as
-// regex alternations like /^(ar|fa|he|ur|ps|ku)(-|$)/i.
-function stripShellQuotedAndHeredocs(command) {
-  let out = '';
-  const pendingHeredocs = [];
-  let i = 0;
-  const n = command.length;
+const BANNED_PROCESS_CMDS = new Set(['ps', 'lsof', 'pgrep', 'pkill', 'pstree', 'htop']);
+const SHELL_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash']);
+const WRAPPER_ARG_FLAGS = {
+  env: new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']),
+  nice: new Set(['-n', '--adjustment']),
+  timeout: new Set(['-k', '--kill-after', '-s', '--signal']),
+  stdbuf: new Set(['-i', '-o', '-e']),
+  xargs: new Set(['-I', '-L', '-n', '-P', '-s', '-d', '-E']),
+  sudo: new Set(['-u', '-g', '-C', '-h', '-p', '-r', '-t', '-U']),
+};
+const COMMAND_WRAPPERS = new Set(['env', 'command', 'exec', 'nice', 'nohup', 'time', 'timeout', 'stdbuf', 'sudo', 'xargs']);
 
-  const extractSubstitutions = (text) => {
-    let extracted = '';
-    let k = 0;
-    while (k < text.length) {
-      if (text[k] === '\\' && k + 1 < text.length) { k += 2; continue; }
-      if (text[k] === '$' && text[k + 1] === '(') {
-        let depth = 1;
-        let j = k + 2;
-        while (j < text.length && depth > 0) {
-          if (text[j] === '\\' && j + 1 < text.length) { j += 2; continue; }
-          if (text[j] === '\'') {
-            const close = text.indexOf('\'', j + 1);
-            j = close === -1 ? text.length : close + 1;
+function basenameCmd(word) {
+  const slash = word.lastIndexOf('/');
+  return slash === -1 ? word : word.slice(slash + 1);
+}
+
+// Extract $(...) and `...` command substitutions from double-quoted strings or
+// unquoted heredoc bodies, respecting inner single/double quotes and escapes.
+function extractShellSubstitutions(text) {
+  const subs = [];
+  let k = 0;
+  while (k < text.length) {
+    if (text[k] === '\\' && k + 1 < text.length) { k += 2; continue; }
+    if (text[k] === '$' && text[k + 1] === '(') {
+      let depth = 1;
+      let j = k + 2;
+      while (j < text.length && depth > 0) {
+        if (text[j] === '\\' && j + 1 < text.length) { j += 2; continue; }
+        if (text[j] === '\'') {
+          const close = text.indexOf('\'', j + 1);
+          j = close === -1 ? text.length : close + 1;
+          continue;
+        }
+        if (text[j] === '"') {
+          j++;
+          while (j < text.length && text[j] !== '"') {
+            if (text[j] === '\\' && j + 1 < text.length) j += 2;
+            else j++;
+          }
+          if (j < text.length) j++;
+          continue;
+        }
+        if (text[j] === '(') depth++;
+        else if (text[j] === ')') depth--;
+        j++;
+      }
+      subs.push(text.slice(k + 2, Math.max(k + 2, j - 1)));
+      k = j;
+      continue;
+    }
+    if (text[k] === '`') {
+      let j = k + 1;
+      while (j < text.length && text[j] !== '`') {
+        if (text[j] === '\\' && j + 1 < text.length) { j += 2; continue; }
+        j++;
+      }
+      subs.push(text.slice(k + 1, j));
+      k = j < text.length ? j + 1 : text.length;
+      continue;
+    }
+    k++;
+  }
+  return subs;
+}
+
+// Parse shell words, heredocs, wrappers, quoted command names, and nested
+// shell invocations (bash -c, bash <<'EOF', eval, $(...), `...`) so process
+// inspection commands are caught in command position without false positives on
+// data literals such as regex alternations (/^(ar|fa|he|ur|ps|ku)(-|$)/i).
+function hasProcessInspectionCommand(command, depth = 0) {
+  if (depth > 8 || typeof command !== 'string' || !command.length) return false;
+  const n = command.length;
+  let i = 0;
+  let atCommandPos = true;
+  let activeWrapper = null;
+  let wrapperNeedsDuration = false;
+  let skipNextWrapperArg = false;
+  let nextWrapperArgIsCommandString = false;
+  let activeShell = null;
+  let nextArgIsShellScript = false;
+  let activeEval = false;
+  let currentCmdIsShell = false;
+  const pendingHeredocs = [];
+
+  const resetCommand = () => {
+    atCommandPos = true;
+    activeWrapper = null;
+    wrapperNeedsDuration = false;
+    skipNextWrapperArg = false;
+    nextWrapperArgIsCommandString = false;
+    activeShell = null;
+    nextArgIsShellScript = false;
+    activeEval = false;
+    currentCmdIsShell = false;
+  };
+
+  const readShellWord = () => {
+    let value = '';
+    let hadQuotes = false;
+    const substitutions = [];
+    while (i < n && !/[\s;&|()<>\n`]/.test(command[i])) {
+      const ch = command[i];
+      if (ch === '\\' && i + 1 < n) {
+        hadQuotes = true;
+        value += command[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '\'') {
+        hadQuotes = true;
+        const close = command.indexOf('\'', i + 1);
+        value += close === -1 ? command.slice(i + 1) : command.slice(i + 1, close);
+        i = close === -1 ? n : close + 1;
+        continue;
+      }
+      if (ch === '"') {
+        hadQuotes = true;
+        const start = i + 1;
+        i++;
+        while (i < n && command[i] !== '"') {
+          if (command[i] === '\\' && i + 1 < n) {
+            value += command[i + 1];
+            i += 2;
             continue;
           }
-          if (text[j] === '"') {
+          if (command[i] === '$' && command[i + 1] === '(') {
+            let pDepth = 1;
+            let j = i + 2;
+            while (j < n && pDepth > 0) {
+              if (command[j] === '\\' && j + 1 < n) { j += 2; continue; }
+              if (command[j] === '\'') {
+                const close = command.indexOf('\'', j + 1);
+                j = close === -1 ? n : close + 1;
+                continue;
+              }
+              if (command[j] === '"') {
+                j++;
+                while (j < n && command[j] !== '"') {
+                  if (command[j] === '\\' && j + 1 < n) j += 2;
+                  else j++;
+                }
+                if (j < n) j++;
+                continue;
+              }
+              if (command[j] === '(') pDepth++;
+              else if (command[j] === ')') pDepth--;
+              j++;
+            }
+            substitutions.push(command.slice(i + 2, Math.max(i + 2, j - 1)));
+            i = j;
+            continue;
+          }
+          if (command[i] === '`') {
+            let j = i + 1;
+            while (j < n && command[j] !== '`') {
+              if (command[j] === '\\' && j + 1 < n) { j += 2; continue; }
+              j++;
+            }
+            substitutions.push(command.slice(i + 1, j));
+            i = j < n ? j + 1 : n;
+            continue;
+          }
+          value += command[i];
+          i++;
+        }
+        if (i < n && command[i] === '"') i++;
+        void start;
+        continue;
+      }
+      if (ch === '$' && command[i + 1] === '(') {
+        let pDepth = 1;
+        let j = i + 2;
+        while (j < n && pDepth > 0) {
+          if (command[j] === '\\' && j + 1 < n) { j += 2; continue; }
+          if (command[j] === '\'') {
+            const close = command.indexOf('\'', j + 1);
+            j = close === -1 ? n : close + 1;
+            continue;
+          }
+          if (command[j] === '"') {
             j++;
-            while (j < text.length && text[j] !== '"') {
-              if (text[j] === '\\' && j + 1 < text.length) j += 2;
+            while (j < n && command[j] !== '"') {
+              if (command[j] === '\\' && j + 1 < n) j += 2;
               else j++;
             }
-            if (j < text.length) j++;
+            if (j < n) j++;
             continue;
           }
-          if (text[j] === '(') depth++;
-          else if (text[j] === ')') depth--;
+          if (command[j] === '(') pDepth++;
+          else if (command[j] === ')') pDepth--;
           j++;
         }
-        extracted += ` $(${stripShellQuotedAndHeredocs(text.slice(k + 2, Math.max(k + 2, j - 1)))}) `;
-        k = j;
+        substitutions.push(command.slice(i + 2, Math.max(i + 2, j - 1)));
+        i = j;
         continue;
       }
-      if (text[k] === '`') {
-        let j = k + 1;
-        while (j < text.length && text[j] !== '`') {
-          if (text[j] === '\\' && j + 1 < text.length) { j += 2; continue; }
-          j++;
-        }
-        extracted += ` \`${stripShellQuotedAndHeredocs(text.slice(k + 1, j))}\` `;
-        k = j < text.length ? j + 1 : text.length;
-        continue;
-      }
-      k++;
+      value += ch;
+      i++;
     }
-    return extracted;
+    return { value, hadQuotes, substitutions };
   };
 
   const consumePendingHeredocs = () => {
     while (pendingHeredocs.length > 0 && i < n) {
-      const { delim, stripTabs, quoted } = pendingHeredocs.shift();
+      const { delim, stripTabs, quoted, isShellBody } = pendingHeredocs.shift();
       let body = '';
       while (i < n) {
         const lineEnd = command.indexOf('\n', i);
@@ -411,110 +557,160 @@ function stripShellQuotedAndHeredocs(command) {
         i = lineEnd === -1 ? n : lineEnd + 1;
         const candidate = stripTabs ? line.replace(/^\t+/, '') : line;
         if (candidate === delim) break;
-        if (!quoted) body += `${line}\n`;
+        body += `${line}\n`;
       }
-      out += quoted ? '\n' : `${extractSubstitutions(body)}\n`;
+      if (isShellBody) {
+        if (hasProcessInspectionCommand(body, depth + 1)) return true;
+      } else if (!quoted) {
+        for (const sub of extractShellSubstitutions(body)) {
+          if (hasProcessInspectionCommand(sub, depth + 1)) return true;
+        }
+      }
     }
+    return false;
   };
 
   while (i < n) {
     const ch = command[i];
+    if (ch === ' ' || ch === '\t' || ch === '\r') { i++; continue; }
     if (ch === '\n') {
-      out += '\n';
       i++;
-      if (pendingHeredocs.length > 0) consumePendingHeredocs();
+      resetCommand();
+      if (pendingHeredocs.length > 0 && consumePendingHeredocs()) return true;
       continue;
     }
-    if (ch === '\\' && i + 1 < n) {
-      out += ' ';
-      i += 2;
+    if (ch === '#' && atCommandPos) {
+      const lineEnd = command.indexOf('\n', i);
+      i = lineEnd === -1 ? n : lineEnd;
+      continue;
+    }
+    if (ch === ';' || ch === '&' || ch === '|' || ch === '(' || ch === ')') {
+      if ((ch === '&' && command[i + 1] === '&') || (ch === '|' && command[i + 1] === '|')) i += 2;
+      else i++;
+      resetCommand();
+      continue;
+    }
+    if (ch === '`') {
+      let j = i + 1;
+      while (j < n && command[j] !== '`') {
+        if (command[j] === '\\' && j + 1 < n) { j += 2; continue; }
+        j++;
+      }
+      if (hasProcessInspectionCommand(command.slice(i + 1, j), depth + 1)) return true;
+      i = j < n ? j + 1 : n;
+      atCommandPos = false;
       continue;
     }
     if (ch === '<' && command[i + 1] === '<' && command[i + 2] !== '<') {
-      const rest = command.slice(i + 2);
-      const hm = rest.match(/^(-?)\s*(?:'([^'\n]+)'|"([^"\n]+)"|\\([^\s;&|()\n]+)|([A-Za-z_][A-Za-z0-9_-]*))/);
-      if (hm) {
-        const stripTabs = hm[1] === '-';
-        const quoted = Boolean(hm[2] || hm[3] || hm[4]);
-        const delim = hm[2] ?? hm[3] ?? hm[4] ?? hm[5];
-        pendingHeredocs.push({ delim, stripTabs, quoted });
-        out += ' ';
-        i += 2 + hm[0].length;
+      i += 2;
+      let stripTabs = false;
+      if (command[i] === '-') { stripTabs = true; i++; }
+      while (i < n && (command[i] === ' ' || command[i] === '\t')) i++;
+      const { value: delim, hadQuotes } = readShellWord();
+      if (delim) {
+        pendingHeredocs.push({ delim, stripTabs, quoted: hadQuotes, isShellBody: currentCmdIsShell });
+      }
+      continue;
+    }
+    if (ch === '<' || ch === '>') {
+      i++;
+      if (i < n && (command[i] === '>' || command[i] === '&' || command[i] === '<')) i++;
+      while (i < n && (command[i] === ' ' || command[i] === '\t')) i++;
+      const { value: target, substitutions } = readShellWord();
+      for (const sub of substitutions) {
+        if (hasProcessInspectionCommand(sub, depth + 1)) return true;
+      }
+      if (target === '/proc' || target.startsWith('/proc/')) return true;
+      continue;
+    }
+
+    const { value: word, hadQuotes, substitutions } = readShellWord();
+    for (const sub of substitutions) {
+      if (hasProcessInspectionCommand(sub, depth + 1)) return true;
+    }
+    if (word === '/proc' || word.startsWith('/proc/')) return true;
+
+    if (activeEval) {
+      if (hasProcessInspectionCommand(word, depth + 1)) return true;
+      continue;
+    }
+    if (nextArgIsShellScript) {
+      nextArgIsShellScript = false;
+      if (hasProcessInspectionCommand(word, depth + 1)) return true;
+      continue;
+    }
+    if (activeShell) {
+      if (/^-[A-Za-z]*c[A-Za-z]*$/.test(word)) {
+        nextArgIsShellScript = true;
+      }
+      continue;
+    }
+
+    if (atCommandPos) {
+      if (!hadQuotes && /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue;
+      if (activeWrapper) {
+        if (nextWrapperArgIsCommandString) {
+          nextWrapperArgIsCommandString = false;
+          if (hasProcessInspectionCommand(word, depth + 1)) return true;
+          activeWrapper = null;
+          atCommandPos = false;
+          continue;
+        }
+        if (skipNextWrapperArg) {
+          skipNextWrapperArg = false;
+          continue;
+        }
+        if (word === '--') {
+          activeWrapper = null;
+          wrapperNeedsDuration = false;
+          continue;
+        }
+        if (word.startsWith('-')) {
+          if (activeWrapper === 'env' && (word === '-S' || word === '--split-string')) {
+            nextWrapperArgIsCommandString = true;
+          } else if (WRAPPER_ARG_FLAGS[activeWrapper]?.has(word)) {
+            skipNextWrapperArg = true;
+          }
+          continue;
+        }
+        if (wrapperNeedsDuration) {
+          wrapperNeedsDuration = false;
+          continue;
+        }
+        if (activeWrapper === 'env' && /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue;
+        activeWrapper = null;
+      }
+      const base = basenameCmd(word);
+      if (BANNED_PROCESS_CMDS.has(base)) return true;
+      if (COMMAND_WRAPPERS.has(base)) {
+        activeWrapper = base;
+        wrapperNeedsDuration = base === 'timeout';
         continue;
       }
-    }
-    if (ch === '\'') {
-      const close = command.indexOf('\'', i + 1);
-      out += ' ';
-      i = close === -1 ? n : close + 1;
-      continue;
-    }
-    if (ch === '"') {
-      out += ' ';
-      i++;
-      while (i < n && command[i] !== '"') {
-        if (command[i] === '\\' && i + 1 < n) {
-          i += 2;
-          continue;
-        }
-        if (command[i] === '$' && command[i + 1] === '(') {
-          // Keep $(...) command substitution visible to command-word checks.
-          let depth = 1;
-          let j = i + 2;
-          while (j < n && depth > 0) {
-            if (command[j] === '\\' && j + 1 < n) { j += 2; continue; }
-            if (command[j] === '\'') {
-              const close = command.indexOf('\'', j + 1);
-              j = close === -1 ? n : close + 1;
-              continue;
-            }
-            if (command[j] === '"') {
-              j++;
-              while (j < n && command[j] !== '"') {
-                if (command[j] === '\\' && j + 1 < n) j += 2;
-                else j++;
-              }
-              if (j < n) j++;
-              continue;
-            }
-            if (command[j] === '(') depth++;
-            else if (command[j] === ')') depth--;
-            j++;
-          }
-          out += ` $(${stripShellQuotedAndHeredocs(command.slice(i + 2, Math.max(i + 2, j - 1)))}) `;
-          i = j;
-          continue;
-        }
-        if (command[i] === '`') {
-          let j = i + 1;
-          while (j < n && command[j] !== '`') {
-            if (command[j] === '\\' && j + 1 < n) { j += 2; continue; }
-            j++;
-          }
-          out += ` \`${stripShellQuotedAndHeredocs(command.slice(i + 1, j))}\` `;
-          i = j < n ? j + 1 : n;
-          continue;
-        }
-        i++;
+      if (base === 'eval') {
+        activeEval = true;
+        atCommandPos = false;
+        continue;
       }
-      if (i < n && command[i] === '"') i++;
-      out += ' ';
-      continue;
+      if (SHELL_INTERPRETERS.has(base)) {
+        activeShell = base;
+        currentCmdIsShell = true;
+        for (const h of pendingHeredocs) h.isShellBody = true;
+        atCommandPos = false;
+        continue;
+      }
+      atCommandPos = false;
     }
-    out += ch;
-    i++;
   }
-  return out;
+  return false;
 }
 
-const PROCESS_CMD_RE = /(?:(?:^|[\n;&`]|&&|\|\||\$\(|\(\s*|\|\s+)\s*(?:(?:env|command|exec|nice)\s+)?(?:\/(?:usr\/)?s?bin\/)?(?:ps|lsof|pgrep|pkill|pstree|htop)(?=\s|$|[;&|)])|\|(?:\/(?:usr\/)?s?bin\/)?(?:ps|lsof|pgrep|pkill|pstree|htop)(?=\s|$)|(?:^|[\s"'`=:(])\/proc(?:\/|$|[\s"'`;|&)]))/;
 const HARNESS_FILE_RE = /(?:^|[\s"'`=:/])(?:tests\/(?:skill-behavior|skill-workflow|live-e2e|new-work-e2e)|scripts\/lib\/|[^\s"'`/]+\.(?:eval|test)\.m?js)(?:[\s"'`;|&)]|$)/;
 const ROOT_CRAWL_RE = /(?:^|[;&|(\n`]\s*|\$\(\s*)find\s+(?:\/(?:\s|$|Users\b|home\b|etc\b|var\b|private\b)|~(?:\/|\s|$))/;
 
 export function detectBashConfinementViolation(workspace, command) {
   if (typeof command !== 'string') return null;
-  const unquoted = stripShellQuotedAndHeredocs(command);
-  if (PROCESS_CMD_RE.test(unquoted)) {
+  if (hasProcessInspectionCommand(command)) {
     return 'process inspection is not allowed in the skill-behavior harness';
   }
   for (const root of HOST_DENIED_ROOTS) {
