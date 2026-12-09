@@ -34,7 +34,7 @@ import { execSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { DETECTOR_WORKER, moduleReferences, stageFirefox, stageStore } from './lib/extension-manifests.js';
+import { DETECTOR_WORKER, moduleReferences, stageFirefox, stageReviewerTest, stageStore } from './lib/extension-manifests.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -160,6 +160,10 @@ const chromeStoreManifest = stageStore(EXT_DIR, chromeStageDir);
 console.log(`Staged ${path.relative(ROOT, chromeStageDir)}/ (Chrome store manifest)`);
 checkReferences(chromeStageDir, chromeStoreManifest, `${path.relative(ROOT, chromeStageDir)}/`);
 packZip(path.join(DIST, 'extension.zip'), chromeStageDir, ['*.DS_Store']);
+// The same store build with the manifest's public key kept, to test unpacked before upload (stageReviewerTest).
+const reviewerTestDir = path.join(DIST, 'extension-reviewer-test');
+stageReviewerTest(EXT_DIR, reviewerTestDir);
+packZip(path.join(DIST, 'extension-reviewer-test.zip'), reviewerTestDir, ['*.DS_Store']);
 // The walks-held store build: sign-in and Live, no walks or their permissions. The fallback submission if the walk
 // guard isn't cleared for the store in time (REN-3192); walks come in a store update after.
 const heldStageDir = path.join(DIST, 'extension-chrome-no-walks');

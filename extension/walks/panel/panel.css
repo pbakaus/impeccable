@@ -243,6 +243,10 @@ b { font-weight: 500; }
 .end .face { margin-bottom: 14px; }
 .end.is-still .face { box-shadow: 0 0 0 4px var(--paper-raised), 0 0 0 6px var(--gray-2); }
 .end .hd { font-size: 3rem; }
+.end-issues { width: 100%; max-width: 34ch; margin: 4px 0 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: 10px; text-align: left; font-size: 14px; line-height: 1.45; }
+.end-issues b { font-weight: 600; }
+.end-issues span { color: var(--muted); }
+div.hist-row { cursor: default; }
 .screen-end .btn-big { margin-top: 24px; }
 .btn.sm { height: 32px; padding: 0 12px; }
 .btn.full { width: 100%; }
@@ -255,6 +259,10 @@ b { font-weight: 500; }
 .foot { flex: none; display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding-top: 12px; border-top: 1px solid var(--rule); text-align: center; }
 /* Signed out: one line on what Pro adds, its lead in ink, then the Pro button. */
 .pro-foot { gap: 12px; margin-top: 20px; padding-top: 16px; text-align: left; }
+/* Signed in without Pro: one line under the home of tools, its Use another account a link. */
+.no-pro { flex: none; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--rule); font-size: 14px; line-height: 1.5; color: var(--muted); text-align: center; text-wrap: pretty; }
+.no-pro button { all: unset; cursor: pointer; color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+.no-pro button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 2px; }
 .pro-line { font-size: 14px; line-height: 1.5; color: var(--muted); text-wrap: pretty; }
 .pro-line b { color: var(--ink); }
 
@@ -345,8 +353,8 @@ b { font-weight: 500; }
 .hist + .out-grp { margin-top: 24px; }
 .hist-row { width: 100%; display: flex; gap: 12px; align-items: flex-start; padding: 13px 16px; text-align: left; }
 .hist li + li { border-top: 1px solid var(--rule); }
-.hist-row:hover, .hist-row:focus-visible { background: var(--paper-deep); }
-.hist-row:focus-visible { outline-offset: -2px; }
+button.hist-row:hover, button.hist-row:focus-visible { background: var(--paper-deep); }
+button.hist-row:focus-visible { outline-offset: -2px; }
 .hist li:first-child .hist-row { border-radius: 16px 16px 0 0; }
 .hist li:last-child .hist-row { border-radius: 0 0 16px 16px; }
 .hist li:only-child .hist-row { border-radius: 16px; }
@@ -452,7 +460,7 @@ b { font-weight: 500; }
 /* The panel can be dragged wide and sits tall on big screens: everything under the top row stops at a little past the
    width the tiles were drawn for (498px) and stays centred, and The feel's row keeps one height whatever the panel's.
    The top row spans the panel like Chrome's header above it, so the cog stays under Chrome's pin (".top", 45px in). */
-#app.screen-signed-out > :not(.top) { width: 100%; max-width: 520px; margin-inline: auto; }
+#app:is(.screen-signed-out, .screen-not-pro) > :not(.top) { width: 100%; max-width: 520px; margin-inline: auto; }
 .hd.out-hd { flex: none; font-size: 50px; line-height: 1; margin: 8px 0 18px; text-wrap: initial; }
 /* Everything on the home sits on the centre line: the headline (and Slop check's, Focus check's, and any tool's on a page it can't read),
    each group's name between two rules, and every tile's words. */
@@ -549,8 +557,8 @@ b { font-weight: 500; }
 /* A narrow panel (Chrome's side panel goes down to 360px): a little less room around the column and inside each tile, and
    the lines a half point smaller, so every name, line and Sign in with Pro stays on one line. */
 @media (max-width: 440px) {
-  #app.screen-signed-out { padding-inline: 16px; }
-  #app.screen-signed-out > .top { margin-inline: 12px 13px; } /* the cog still 45px in */
+  #app:is(.screen-signed-out, .screen-not-pro) { padding-inline: 16px; }
+  #app:is(.screen-signed-out, .screen-not-pro) > .top { margin-inline: 12px 13px; } /* the cog still 45px in */
   .out-tile { padding-inline: 12px; }
   .out-tile small { font-size: 12.5px; }
   .out-cta { margin: 0 -12px; padding: 0 12px; }

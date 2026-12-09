@@ -75,6 +75,12 @@ Source code: https://github.com/pbakaus/impeccable
 No rule count: the registry has 62 rules, but some can't fire in the extension, such as the four that need a
 project's DESIGN.md.
 
+### What's new (version notes for 1.5.0)
+
+```text
+Impeccable moves to Chrome's side panel (the old DevTools panel is retired) with Slop, Focus, Align, and Heat map checks. Copy all findings in one click for your coding agent. Expanded local detection with open shadow-root support, straggler, unbalanced-heading, and hard-offset-shadow checks, grouped duplicate counts, and more reliable checks across client-side routes and extension reloads.
+```
+
 ### Category
 
 ```text
