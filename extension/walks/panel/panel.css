@@ -349,8 +349,8 @@ div.hist-row { cursor: default; }
 .hist + .out-grp { margin-top: 24px; }
 .hist-row { width: 100%; display: flex; gap: 12px; align-items: flex-start; padding: 13px 16px; text-align: left; }
 .hist li + li { border-top: 1px solid var(--rule); }
-.hist-row:hover, .hist-row:focus-visible { background: var(--paper-deep); }
-.hist-row:focus-visible { outline-offset: -2px; }
+button.hist-row:hover, button.hist-row:focus-visible { background: var(--paper-deep); }
+button.hist-row:focus-visible { outline-offset: -2px; }
 .hist li:first-child .hist-row { border-radius: 16px 16px 0 0; }
 .hist li:last-child .hist-row { border-radius: 0 0 16px 16px; }
 .hist li:only-child .hist-row { border-radius: 16px; }

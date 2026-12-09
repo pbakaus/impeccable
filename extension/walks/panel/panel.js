@@ -1657,7 +1657,7 @@ function end() {
   // here instead of a link to a page that would ask it to sign in.
   const noApp = account?.noApp === true;
   const link = noApp ? null : resultsUrl();
-  const listed = noApp && view.outcome?.issues.length
+  const listed = noApp && view.outcome?.issues?.length
     ? el('ol', { class: 'end-issues', 'aria-label': COPY.end.issues(name()) }, view.outcome.issues.map((issue) => el('li', {}, el('b', { text: issue.what }), issue.said ? el('span', { text: ` ${issue.said}` }) : null)))
     : null;
   const reason = state === 'failed' ? view.failure?.reason ?? 'connection' : null;
