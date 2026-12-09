@@ -333,3 +333,89 @@ fn sends_project_header_from_working_folder_and_omits_without_repo() {
     serve(one_call.as_bytes(), &mut Vec::new(), &mut Vec::new(), up);
     assert_eq!(fake.record.lock().unwrap().mcp_projects, vec![None]);
 }
+
+// Proves the MCP proxy never fills omitted optional array arguments (such as `assets: []` on
+// `artifact.update`) — for both dotted clients and underscore-renamed clients — and leaves the
+// upstream tool's `inputSchema` untouched.
+#[test]
+fn artifact_update_omitted_optional_arrays_are_not_synthesized() {
+    let schema = json!({
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+            "id": { "type": "string" },
+            "edits": { "type": "array", "items": { "type": "object" } },
+            "assets": { "type": "array", "items": { "type": "string" } }
+        }
+    });
+    for (client, called_name) in [
+        ("claude-code", "artifact.update"),
+        ("antigravity-client", "artifact_update"),
+    ] {
+        let fake = Fake::start();
+        let env = fake.env(&format!("mcp-omitted-assets-{client}"));
+        // Fake::route returns this for every POST /mcp; `tools/list` inspects `result.tools`
+        // while `tools/call` forwards the reply verbatim, and `fake.record.bodies` captures the
+        // exact JSON body sent upstream over HTTP.
+        fake.route(
+            "POST",
+            "/mcp",
+            200,
+            vec![("content-type", "application/json".into())],
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": {
+                    "tools": [{
+                        "name": "artifact.update",
+                        "description": "Update an artifact.",
+                        "inputSchema": schema
+                    }]
+                }
+            })
+            .to_string(),
+        );
+        login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+
+        let edits = json!([{ "old": "before", "new": "after" }]);
+        let session = [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": client } } }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": called_name, "arguments": { "id": "art-1", "edits": edits } } }),
+        ]
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect::<String>();
+
+        let up = std::sync::Arc::new(service(env.clone(), false, Box::new(|_: &str| false)));
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        serve(session.as_bytes(), &mut out, &mut err, up);
+
+        // `tools/list` kept `artifact.update`'s inputSchema untouched (only renamed `name` for underscore clients).
+        let replies: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let listed = replies.iter().find(|r| r["id"] == 2).expect("tools/list reply");
+        assert_eq!(listed["result"]["tools"][0]["name"], called_name, "{client}");
+        assert_eq!(listed["result"]["tools"][0]["inputSchema"], schema, "{client}");
+
+        // The exact JSON forwarded upstream to POST /mcp for tools/call must not contain `assets`.
+        let bodies = fake.record.lock().unwrap().bodies.clone();
+        let forwarded = bodies
+            .iter()
+            .filter(|(path, _)| path == "/mcp")
+            .map(|(_, body)| body)
+            .find(|b| b["method"] == "tools/call")
+            .expect("forwarded tools/call body");
+        assert_eq!(forwarded["params"]["name"], "artifact.update", "{client}: {forwarded}");
+        let args = forwarded["params"]["arguments"].as_object().expect("arguments object");
+        assert!(!args.contains_key("assets"), "{client}: proxy synthesized assets key: {forwarded}");
+        assert_eq!(
+            forwarded["params"]["arguments"],
+            json!({ "id": "art-1", "edits": edits }),
+            "{client}: {forwarded}"
+        );
+    }
+}
