@@ -1,257 +1,37 @@
-Performance is a feature. Identify the actual bottleneck for THIS interface, fix it, then measure. Don't optimize what isn't slow.
+Performance is a feature. Measure first to identify the actual bottleneck for this interface, fix it, then verify the before/after numbers. Do not optimize what is not slow.
 
-## Assess Performance Issues
+## Assess Performance
 
-Understand current performance and identify problems:
-
-1. **Measure current state**:
-   - **Core Web Vitals**: LCP, INP, CLS scores
-   - **Load time**: Time to interactive, first contentful paint
-   - **Bundle size**: JavaScript, CSS, image sizes
-   - **Runtime performance**: Frame rate, memory usage, CPU usage
-   - **Network**: Request count, payload sizes, waterfall
-
-2. **Identify bottlenecks**:
-   - What's slow? (Initial load? Interactions? Animations?)
-   - What's causing it? (Large images? Expensive JavaScript? Layout thrashing?)
-   - How bad is it? (Perceivable? Annoying? Blocking?)
-   - Who's affected? (All users? Mobile only? Slow connections?)
-
-Measure before and after. Optimizing without a measurement spends effort on things that do not matter.
+Measure before changing code: Core Web Vitals (**LCP**, **INP**, **CLS**), load timing (FCP, TTI, TBT), JS/CSS/image payload sizes, runtime frame rate/CPU/memory, and network waterfall/request counts. Isolate what is slow (initial load, interaction, or animation), what causes it, and who feels it (especially mobile and slow connections).
 
 ## Optimization Strategy
 
-Create systematic improvement plan:
-
 ### Loading Performance
+- **Images**: serve WebP/AVIF, resize to display dimensions (never ship 3,000px for a 300px slot), lazy-load below-fold images only (never lazy-load LCP/above-fold media), use responsive `srcset`/`sizes` and `<picture>`, compress at ~80-85% quality, and serve via CDN.
+- **JavaScript & CSS**: route- and component-level code splitting, tree shaking, drop unused dependencies and dead CSS, inline critical CSS and defer the rest, minify, and use CSS containment for independent regions.
+- **Fonts**: use `font-display: swap` or `optional`, subset character ranges (`unicode-range`), preload critical WOFF2 faces, limit loaded weights, or use system fonts where appropriate.
+- **Loading strategy**: prioritize critical resources (`async`/`defer` non-critical scripts), preload key assets, prefetch likely next routes, cache with service workers, and leverage HTTP/2 or HTTP/3.
 
-**Optimize Images**:
-- Use modern formats (WebP, AVIF)
-- Proper sizing (don't load 3000px image for 300px display)
-- Lazy loading for below-fold images
-- Responsive images (`srcset`, `picture` element)
-- Compress images (80-85% quality is usually imperceptible)
-- Use CDN for faster delivery
+### Rendering & Animation Performance
+- **Prevent layout thrashing**: batch all DOM layout reads (`offsetHeight`, `getBoundingClientRect`) before DOM style writes rather than alternating reads and writes inside loops.
+- **DOM & lists**: keep DOM shallow and small, apply `contain` and `content-visibility: auto` to long off-screen sections, and virtualize very long lists (`react-window`, TanStack Virtual).
+- **Paint & compositing**: prefer `transform` and `opacity` for movement while allowing bounded blur, filters, masks, clip paths, shadows, and color shifts when they deliver real polish; avoid casual animation of layout properties (`width`, `height`, `top`, `left`, margins); use `will-change` only as a targeted hint for known heavy animations (never globally); keep expensive paint regions small and isolated.
+- **60fps interaction**: budget <= 16ms per frame, drive JS animations with `requestAnimationFrame`, avoid long JS tasks during motion, debounce/throttle scroll handlers, and use `IntersectionObserver` for viewport detection.
 
-```html
-<img 
-  src="hero.webp"
-  srcset="hero-400.webp 400w, hero-800.webp 800w, hero-1200.webp 1200w"
-  sizes="(max-width: 400px) 400px, (max-width: 800px) 800px, 1200px"
-  alt="Hero image"
-/>
-```
+### Framework & Network Optimization
+- **Framework**: memoize genuinely expensive components/computations (`memo`, `useMemo`, `useCallback`), avoid unnecessary re-renders and hot inline allocations, profile with framework DevTools before micro-optimizing.
+- **Network**: strip unused third-party scripts, inline tiny critical assets, paginate large API responses, request only needed fields, enable gzip/brotli and HTTP caching headers, serve static assets from CDN, and adapt payload weight on slow connections (`navigator.connection`) with optimistic updates and progressive enhancement.
 
-**Reduce JavaScript Bundle**:
-- Code splitting (route-based, component-based)
-- Tree shaking (remove unused code)
-- Remove unused dependencies
-- Lazy load non-critical code
-- Use dynamic imports for large components
+## Core Web Vitals Targets
 
-```javascript
-// Lazy load heavy component
-const HeavyChart = lazy(() => import('./HeavyChart'));
-```
-
-**Optimize CSS**:
-- Remove unused CSS
-- Critical CSS inline, rest async
-- Minimize CSS files
-- Use CSS containment for independent regions
-
-**Optimize Fonts**:
-- Use `font-display: swap` or `optional`
-- Subset fonts (only characters you need)
-- Preload critical fonts
-- Use system fonts when appropriate
-- Limit font weights loaded
-
-```css
-@font-face {
-  font-family: 'CustomFont';
-  src: url('/fonts/custom.woff2') format('woff2');
-  font-display: swap; /* Show fallback immediately */
-  unicode-range: U+0020-007F; /* Basic Latin only */
-}
-```
-
-**Optimize Loading Strategy**:
-- Critical resources first (async/defer non-critical)
-- Preload critical assets
-- Prefetch likely next pages
-- Service worker for offline/caching
-- HTTP/2 or HTTP/3 for multiplexing
-
-### Rendering Performance
-
-**Avoid Layout Thrashing**:
-```javascript
-// ❌ Bad: Alternating reads and writes (causes reflows)
-elements.forEach(el => {
-  const height = el.offsetHeight; // Read (forces layout)
-  el.style.height = height * 2; // Write
-});
-
-// ✅ Good: Batch reads, then batch writes
-const heights = elements.map(el => el.offsetHeight); // All reads
-elements.forEach((el, i) => {
-  el.style.height = heights[i] * 2; // All writes
-});
-```
-
-**Optimize Rendering**:
-- Use CSS `contain` property for independent regions
-- Minimize DOM depth (flatter is faster)
-- Reduce DOM size (fewer elements)
-- Use `content-visibility: auto` for long lists
-- Virtual scrolling for very long lists (react-window, TanStack Virtual)
-
-**Reduce Paint & Composite**:
-- Use `transform` and `opacity` for reliable movement, but allow blur, filters, masks, clip paths, shadows, and color shifts when they create meaningful polish
-- Avoid casual animation of layout-driving properties (`width`, `height`, `top`, `left`, margins)
-- Use `will-change` sparingly for known expensive operations
-- Bound expensive paint areas for blur/filter/shadow effects (smaller and isolated is faster)
-
-### Animation Performance
-
-**GPU Acceleration**:
-```css
-/* ✅ GPU-accelerated (fast) */
-.animated {
-  transform: translateX(100px);
-  opacity: 0.5;
-}
-
-/* ❌ CPU-bound (slow) */
-.animated {
-  left: 100px;
-  width: 300px;
-}
-```
-
-**Smooth 60fps**:
-- Target 16ms per frame (60fps)
-- Use `requestAnimationFrame` for JS animations
-- Debounce/throttle scroll handlers
-- Use CSS animations when possible
-- Avoid long-running JavaScript during animations
-
-**Intersection Observer**:
-```javascript
-// Efficiently detect when elements enter viewport
-const observer = new IntersectionObserver((entries) => {
-  entries.forEach(entry => {
-    if (entry.isIntersecting) {
-      // Element is visible, lazy load or animate
-    }
-  });
-});
-```
-
-### React/Framework Optimization
-
-**React-specific**:
-- Use `memo()` for expensive components
-- `useMemo()` and `useCallback()` for expensive computations
-- Virtualize long lists
-- Code split routes
-- Avoid inline function creation in render
-- Use React DevTools Profiler
-
-**Framework-agnostic**:
-- Minimize re-renders
-- Debounce expensive operations
-- Memoize computed values
-- Lazy load routes and components
-
-### Network Optimization
-
-**Reduce Requests**:
-- Combine small files
-- Use SVG sprites for icons
-- Inline small critical assets
-- Remove unused third-party scripts
-
-**Optimize APIs**:
-- Use pagination (don't load everything)
-- GraphQL to request only needed fields
-- Response compression (gzip, brotli)
-- HTTP caching headers
-- CDN for static assets
-
-**Optimize for Slow Connections**:
-- Adaptive loading based on connection (navigator.connection)
-- Optimistic UI updates
-- Request prioritization
-- Progressive enhancement
-
-## Core Web Vitals Optimization
-
-### Largest Contentful Paint (LCP < 2.5s)
-- Optimize hero images
-- Inline critical CSS
-- Preload key resources
-- Use CDN
-- Server-side rendering
-
-### Interaction to Next Paint (INP < 200ms)
-- Break up long tasks
-- Defer non-critical JavaScript
-- Use web workers for heavy computation
-- Reduce JavaScript execution time
-
-### Cumulative Layout Shift (CLS < 0.1)
-- Set dimensions on images and videos
-- Don't inject content above existing content
-- Use `aspect-ratio` CSS property
-- Reserve space for ads/embeds
-- Avoid animations that cause layout shifts
-
-```css
-/* Reserve space for image */
-.image-container {
-  aspect-ratio: 16 / 9;
-}
-```
-
-## Performance Monitoring
-
-**Tools to use**:
-- Chrome DevTools (Lighthouse, Performance panel)
-- WebPageTest
-- Core Web Vitals (Chrome UX Report)
-- Bundle analyzers (webpack-bundle-analyzer)
-- Performance monitoring (Sentry, DataDog, New Relic)
-
-**Key metrics**:
-- LCP, INP, CLS (Core Web Vitals; INP replaced FID in March 2024)
-- Time to Interactive (TTI)
-- First Contentful Paint (FCP)
-- Total Blocking Time (TBT)
-- Bundle size
-- Request count
-
-Measure on real devices with real network conditions. Desktop Chrome on a fast connection isn't representative.
-
-**Avoid**:
-- Optimize without measuring (premature optimization)
-- Sacrifice accessibility for performance
-- Break functionality while optimizing
-- Use `will-change` everywhere (creates new layers, uses memory)
-- Lazy load above-fold content
-- Optimize micro-optimizations while ignoring major issues (optimize the biggest bottleneck first)
-- Forget about mobile performance (often slower devices, slower connections)
+- **LCP < 2.5s**: optimize and preload hero media, inline critical CSS, use SSR and CDN.
+- **INP < 200ms** (replaced FID in March 2024): break up long tasks, defer non-critical JS, move heavy work to web workers, cut script execution time.
+- **CLS < 0.1**: set explicit dimensions or `aspect-ratio` on media/embeds/ads, never inject content above existing content, avoid layout-shifting animations.
 
 ## Verify Improvements
 
-Test that optimizations worked:
+Compare before/after numbers using Chrome DevTools (Lighthouse, Performance panel), WebPageTest, CrUX/RUM, and bundle analyzers across low-end Android devices and throttled 3G networks, not just desktop Chrome on fast Wi-Fi. Confirm zero functional or accessibility regressions and verify the UI genuinely feels faster.
 
-- **Before/after metrics**: Compare Lighthouse scores
-- **Real user monitoring**: Track improvements for real users
-- **Different devices**: Test on low-end Android, not just flagship iPhone
-- **Slow connections**: Throttle to 3G, test experience
-- **No regressions**: Ensure functionality still works
-- **User perception**: Does it *feel* faster?
+Avoid optimizing without measuring, trading away accessibility, breaking features, carpeting `will-change`, lazy-loading above-fold content, or chasing micro-optimizations ahead of the real bottleneck.
 
 When the user-facing numbers move, hand off to `{{command_prefix}}impeccable polish` for the final pass.
