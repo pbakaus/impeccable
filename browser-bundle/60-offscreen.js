@@ -31,6 +31,10 @@
 //       -> { views: [{ kind, dataUrl }] }   the three pixel views of a capture of the visible tab, drawn by the core
 //                                           at `width` x `height` CSS px (what the CLI's shot draws), as WebP
 //       -> { error: message }
+//   { action: 'scores', dataUrl, width, height }
+//       -> { cell, cols, rows, scores }   how strongly each part of the same capture stands out (the Heat map): one
+//                                           score for each `cell` x `cell` px, row by row, 0 to 255, as base64
+//       -> { error: message }
 //   { action: 'layout-park', id, snapshot, facts }   (from the agent's tab: its capture for one layout view)
 //       -> { ok: true }   held, one at a time, until the view with that `id` takes it
 //   { action: 'view', kind, dataUrl, id }   (the agent's `browser_look view`, REN-2053)
@@ -237,8 +241,7 @@
   // Mirror and gray stay the CLI's alone: blind on 10 pages with known issues, neither showed one the others did not
   // (REN-2750, Paul's call).
   const VIEWS = ['squint', 'notan', 'weight'];
-  async function runViews(msg) {
-    const wasm = await coreReady();
+  async function atCssSize(msg) {
     const width = Math.round(msg.width);
     const height = Math.round(msg.height);
     if (!(width > 0 && height > 0)) throw new Error('no size to draw at');
@@ -247,7 +250,11 @@
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(shot, 0, 0, width, height);
     shot.close();
-    const rgba = ctx.getImageData(0, 0, width, height).data;
+    return { width, height, canvas, ctx, rgba: ctx.getImageData(0, 0, width, height).data };
+  }
+  async function runViews(msg) {
+    const wasm = await coreReady();
+    const { width, height, canvas, ctx, rgba } = await atCssSize(msg);
     const views = [];
     for (const kind of VIEWS) {
       const drawn = wasm.pixel_view(kind, width, height, rgba);
@@ -258,6 +265,13 @@
       views.push({ kind, dataUrl });
     }
     return { views };
+  }
+  async function runScores(msg) {
+    const wasm = await coreReady();
+    const { width, height, rgba } = await atCssSize(msg);
+    const out = wasm.weight_scores_json(width, height, rgba);
+    if (!out) throw new Error('no scores');
+    return JSON.parse(out);
   }
 
   // One view of a picture of the agent's tab (REN-2053, `browser_look view`): what the CLI's `shot --view` draws, at
@@ -337,6 +351,10 @@
     }
     if (msg.action === 'views') {
       runViews(msg).then(sendResponse, (err) => sendResponse({ error: err?.message || String(err) }));
+      return true;
+    }
+    if (msg.action === 'scores') {
+      runScores(msg).then(sendResponse, (err) => sendResponse({ error: err?.message || String(err) }));
       return true;
     }
     if (msg.action === 'scan-cancel' || msg.action === 'scan-cancel-tab') {

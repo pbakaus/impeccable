@@ -7,7 +7,8 @@
 // as the server's block and the tab's id alone. The welcome page (welcome.js) may ask one thing: to open the side panel.
 import { newerFrom } from './update.js';
 import { BUILD } from '../shared/build.js';
-import { adopt, opensPanel } from '../walks/link.js';
+import { HOST_ALARM, addSite, admit, removeSite } from '../walks/agent.js';
+import { adopt, agentJourneyToken, endAgentJourney, opensPanel, startAgentJourney } from '../walks/link.js';
 import { planned } from '../walks/control.js';
 import { current, ready } from '../walks/store.js';
 import { faceOf, isLive } from '../walks/view.js';
@@ -18,6 +19,8 @@ import { liveState, serveLive } from './live/worker.js';
 import { serveLoop } from './live/loop.js';
 
 const POPUP = chrome.runtime.getURL('popup/');
+/** The ids the server's sign-in knows: the store's, and the one the manifest key pins for a copy loaded unpacked. */
+const OUR_IDS = ['bdkgmiklpdmaojlpflclinlofgjfpabf', 'apffhogljdpdafpcjokfkgbcmhldjmpi'];
 /** A development build (shared/build.js): only such a build may sign in to another server. */
 const UNPACKED = BUILD.devHosts;
 
@@ -45,13 +48,48 @@ const session = createSession({
   redirectUri: chrome.identity.getRedirectURL('callback'),
 });
 
-const agent = checkIns({ session, chrome, issuer: () => issuer });
+/**
+ * Journeys the person's own agent asked for, started with no notice and no press on sites they always allow (REN-3189,
+ * waiting.js). Only where the agent's own line is on (shared/build.js `agent`): the store build holds it, as it holds
+ * the bridge, until REN-2053's Pro check. The list is the bridge's own (walks/agent.js `SITES_KEY`), exact origins.
+ */
+const SITES = 'agentSites';
+const alwaysSites = async () => {
+  const kept = (await chrome.storage.local.get(SITES).catch(() => ({})))[SITES];
+  return Array.isArray(kept) ? kept.filter((origin) => typeof origin === 'string') : [];
+};
+const auto = BUILD.agent ? {
+  sites: alwaysSites,
+  allow: (origin) => addSite(origin),
+  /**
+   * `still()`: the check-in's word that this sign-in and server are still the ones it started under. A journey handed
+   * over but not walked here (a walk under way, a block it may not take, signed out or switched meanwhile) answers
+   * `refused`, which the check-in calls off and keeps calling off until the server hears.
+   */
+  async start(journey, still = () => true) {
+    const at = issuer;
+    // Taken before the server is asked to start it: a sign-out or a switch while that request is out (which ends agent
+    // journeys first, link.js `endAgentJourney`) leaves this start unwanted, though it arrives after.
+    const token = agentJourneyToken();
+    const live = () => issuer === at && still() && token === agentJourneyToken();
+    const started = await session.startWaiting(journey.id);
+    if (!started.ok) return started;
+    // Only a socket of the server that answered, as a walk of the person's own tab (`walk`).
+    const socket = socketOf(at);
+    if (!live() || !socket || typeof started.handoff?.socket !== 'string' || !started.handoff.socket.startsWith(`${socket}/api/outings/`)) return { ok: false, why: 'refused' };
+    const taken = await startAgentJourney(JSON.stringify(started.handoff), started.sees, live).catch(() => null);
+    return taken?.ok ? { ok: true } : { ok: false, why: 'refused' };
+  },
+} : null;
+const agent = checkIns({ session, chrome, issuer: () => issuer, auto });
 const live = serveLive({ session, chosen, signIn: () => ANSWERS['sign-in']() });
 // Live via Loop (REN-2916): only where Loop is installed and the person's designer is bound. Why it stays quiet otherwise
 // is said by the pill in the page (REN-3110); a build that can switch servers also hears which Loop is installed.
 const loop = serveLoop({ session, chosen, issuer: () => issuer, live: () => liveState(session), start: live.start, notice: live.notice, probe: UNPACKED });
 // A build without these permissions has no such APIs: the rest of the worker (the detector, walks) still starts.
 chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === ALARM) void chosen.then(() => agent.checkIn()); });
+// An agent's line to the CLI keeps this worker running, so a Pro that ended is heard of only by asking (`admit`).
+if (!UNPACKED) chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === HOST_ALARM) void status().catch(() => undefined); });
 chrome.notifications?.onButtonClicked.addListener((notice, button) => { void chosen.then(() => agent.pressed(notice, button)).catch(() => undefined); });
 chrome.notifications?.onClicked.addListener((notice) => { void chosen.then(() => agent.pressed(notice)).catch(() => undefined); });
 /** Signed in with Pro, by the server's word now: true, false, or null when it is not known (out of reach). */
@@ -61,12 +99,18 @@ const checkedIn = (answer, how) => { if (proOf(answer) === true) void agent.chec
 
 /** Whether the account signed in had Pro at the last clear answer: null signed out, or not known. */
 let hadPro = null;
+/** Whether a sign-out is under way, and the account in use by number: an answer from before either lets no agent in. */
+let leaving = false;
+let era = 0;
 /** What the popup is told of the account. */
 async function status() {
+  const from = era;
   const answer = await account();
   const signedIn = await session.signedIn().catch(() => false);
   const pro = signedIn ? proOf(answer) : null;
   void agent.keep(signedIn ? pro : false).catch(() => undefined);
+  // The person's own agent over the CLI (walks/agent.js): only with Pro, and not while the server says sign-in is off.
+  if (!leaving && from === era) admit(!signedIn || (answer.available === false && !answer.undecided) ? false : pro);
   // Pro bought while signed in: its welcome page, as after a first sign-in with Pro (once, `welcomeSeen`).
   if (hadPro === false && pro === true) void welcome(answer);
   if (pro !== null || !signedIn) hadPro = pro;
@@ -98,7 +142,9 @@ async function account() {
   await chosen;
   session.retry();
   const server = UNPACKED ? { server: issuer, unpacked: true } : {};
-  if (!(await session.available())) return { ok: true, available: false, ...server };
+  // `undecided`: the server was not heard in time, so sign-in is not known to be off, and the panel asks again.
+  const offered = await session.available();
+  if (offered !== true) return { ok: true, available: false, ...(offered === null ? { undecided: true } : {}), ...server };
   if (!(await session.signedIn())) return { ok: true, available: true, signedIn: false, ...server };
   const me = await session.me();
   return me ? { ok: true, available: true, signedIn: true, email: me.email, pro: me.pro, ...(me.planLine ? { planLine: me.planLine } : {}), ...server } : { ok: true, available: true, signedIn: await session.signedIn(), ...server };
@@ -274,7 +320,12 @@ const ANSWERS = {
     const resume = loop?.accountChanging();
     let done;
     try { done = await session.signIn(); } finally { resume?.(); }
-    if (!done.ok) return { ok: false, why: done.why };
+    if (!done.ok) {
+      console.warn(`Impeccable: sign-in didn't finish (${done.why}) for ${chrome.runtime.id}`);
+      // A copy with an id of its own (a store package loaded unpacked, which drops the key) is one no server lets in.
+      return { ok: false, why: OUR_IDS.includes(chrome.runtime.id) ? done.why : 'copy' };
+    }
+    era += 1;
     const answer = await status().then(checkedIn).then(welcome);
     if (answer.signedIn === true && answer.pro !== false) await Promise.resolve(chrome.storage.session?.set({ connected: true })).catch(() => undefined);
     return answer;
@@ -287,22 +338,46 @@ const ANSWERS = {
     return { ok: true };
   },
   async 'sign-out'() {
-    const resume = loop?.accountChanging();
+    // Before anything waits, every check-in and press still under way is no longer wanted (`forget` moves its generation
+    // at once), then a journey their agent started ends: theirs alone (REN-3189, cross-model read).
+    // Check-ins and presses stay off until the whole sign-out has finished, tokens included (cross-model read).
+    // At once, before anything waits: an agent using this browser stops with the account.
+    leaving = true;
+    admit(false);
+    let finished;
+    const forgetting = agent.forget(new Promise((done) => { finished = done; }));
     try {
-      await chrome.storage.local.remove('appForSite').catch(() => undefined); await session.signOut(); await agent.forget(); await chrome.storage.session.set({ personaCreate: null });
-    } finally { resume?.(); }
+      await endAgentJourney().catch(() => undefined);
+      const resume = loop?.accountChanging();
+      try {
+        await chrome.storage.local.remove('appForSite').catch(() => undefined); await session.signOut(); await forgetting; await chrome.storage.session.set({ personaCreate: null });
+      } finally { resume?.(); }
+    } finally { leaving = false; era += 1; finished(); }
     return status();
+  },
+  /** Options' Remove on a site the person's agent may always use: through the list's one writer (walks/agent.js `removeSite`). */
+  async 'forget-site'({ origin }) {
+    if (typeof origin !== 'string') return { ok: false };
+    await removeSite(origin);
+    return { ok: true };
   },
   async server({ server }) {
     if (!issuerAllowed(server, UNPACKED)) return { ok: false, why: 'server' };
     // The new server takes effect at once: a sign-in that lands while the old server's state is cleared uses it.
     const moved = server !== issuer;
-    const resume = loop?.accountChanging();
-    issuer = server;
+    // A journey their agent started belongs to the server it came from: check-ins under way are let go at once, and it
+    // ends before the switch (REN-3189, cross-model read).
+    let finished = () => {};
+    const forgetting = moved ? agent.forget(new Promise((done) => { finished = done; })) : null;
     try {
-      await chrome.storage.local.set({ accountServer: server });
-      if (moved) { hadPro = null; await agent.forget(); await chrome.storage.local.remove('appForSite').catch(() => undefined); }
-    } finally { resume?.(); }
+      if (moved) await endAgentJourney().catch(() => undefined);
+      const resume = loop?.accountChanging();
+      issuer = server;
+      try {
+        await chrome.storage.local.set({ accountServer: server });
+        if (moved) { hadPro = null; await forgetting; await chrome.storage.local.remove('appForSite').catch(() => undefined); }
+      } finally { resume?.(); }
+    } finally { finished(); }
     return status().then(checkedIn);
   },
 };
@@ -318,6 +393,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
   // Every answer is for the server chosen, once it is known: a worker Chrome just started reads it first.
-  void chosen.then(() => ANSWERS[message.account](message)).then(respond, () => respond({ ok: false, why: 'failed' }));
+  void chosen.then(() => ANSWERS[message.account](message)).then(respond, (error) => {
+    console.warn(`Impeccable: ${message.account} failed`, error);
+    respond({ ok: false, why: 'failed' });
+  });
   return true;
 });

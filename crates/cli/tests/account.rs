@@ -1248,7 +1248,7 @@ fn session_start_reads_cached_team_lines_from_the_events_working_copy() {
     wire_user_claude_hook(&root);
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
     impeccable_account::store::private_dir(&account.dir()).unwrap();
-    let key = impeccable_account::health::repo_key(&project.to_string_lossy(), &env).unwrap().0;
+    let key = impeccable_account::repo::repo_key(&project.to_string_lossy(), &env).unwrap().0;
     let entry = serde_json::json!({
         "issuer":account.issuer,"fetchedAt":impeccable_account::session::now(),
         "remote":{"rev":7,"team":["a11y","untrusted service text"],"me":["taste"],"teamSet":true}
@@ -1353,7 +1353,7 @@ fn help_lists_only_free_commands_and_pro_explains_itself_when_asked() {
         ("IMPECCABLE_NO_UPDATE_CHECK".to_string(), "1".to_string()),
     ]);
     let run = |args: &[&str]| String::from_utf8(impeccable(&env, args).output().unwrap().stdout).unwrap();
-    let pro = ["  login ", "  taste ", "  walkthrough ", "  loop ", "  world ", "  health ", "  journeys "];
+    let pro = ["  login ", "  taste ", "  walkthrough ", "  loop ", "  world ", "  journeys "];
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
     impeccable_account::store::private_dir(&account.dir()).unwrap();
     // The cache 4.13.4 and earlier trust is not this CLI's: theirs saying open never opens it (Greptile on #1923).
@@ -1361,7 +1361,7 @@ fn help_lists_only_free_commands_and_pro_explains_itself_when_asked() {
     for open in [false, true] {
         std::fs::write(account.dir().join("sign-in-open"), format!("{} 99999999999\n", u8::from(open))).unwrap();
         let help = run(&["--help"]);
-        assert!(help.contains("  detect ") && help.contains("  foundations "), "{help}");
+        assert!(help.contains("  detect ") && !help.contains("  foundations "), "{help}");
         assert!(pro.iter().all(|row| !help.contains(row)), "{help}");
         assert_eq!(help.contains("  pro "), open, "{help}");
         assert_eq!(help.contains("Pro"), open, "{help}");
@@ -1402,7 +1402,7 @@ fn gemini_md_gets_the_loop_line_once_antigravity_is_connected() {
     refresh();
     assert!(read().contains("Before UI work: taste.get") && !read().contains(loop_line), "Gemini CLI alone has no Loop: {}", read());
 
-    // Loop 0.2.3 and an agy, then connect Antigravity.
+    // Loop 0.2.6 (the first that wakes Antigravity) and an agy, then connect Antigravity.
     let app = home.join("Applications/Impeccable Loop.app/Contents");
     std::fs::create_dir_all(app.join("MacOS")).unwrap();
     let executable = |p: &std::path::Path, body: &str| {
@@ -1411,7 +1411,7 @@ fn gemini_md_gets_the_loop_line_once_antigravity_is_connected() {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
     };
     executable(&app.join("MacOS/loop-hook"), "#!/bin/sh\nexit 0\n");
-    std::fs::write(app.join("Info.plist"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.2.3</string></dict></plist>\n").unwrap();
+    std::fs::write(app.join("Info.plist"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.2.6</string></dict></plist>\n").unwrap();
     let agy = home.join("agy");
     executable(&agy, "#!/bin/sh\nexit 99\n");
     let mut with_agy = env.clone();
@@ -1658,7 +1658,7 @@ fn codex_session_start_prints_how_we_build_once_and_never_beside_its_block() {
     std::fs::write(codex.join("hooks.json"), hooks.to_string()).unwrap();
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
     impeccable_account::store::private_dir(&account.dir()).unwrap();
-    let key = impeccable_account::health::repo_key(&project.to_string_lossy(), &env).unwrap().0;
+    let key = impeccable_account::repo::repo_key(&project.to_string_lossy(), &env).unwrap().0;
     let entry = serde_json::json!({"issuer": account.issuer, "fetchedAt": impeccable_account::session::now(),
         "remote": {"rev": 7, "team": ["a11y"], "me": [], "teamSet": true}});
     impeccable_account::store::write_private(&account.dir().join(format!("agent-lines-{key}.json")), entry.to_string().as_bytes()).unwrap();

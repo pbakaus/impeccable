@@ -81,7 +81,9 @@ fn seeds_workspace_root_from_nested_cwd_and_context_reads_it() {
     let out = run(&env, &cwd, &["context"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(text(&out.stdout).contains("SEEDED_WORLD:"), "{}", text(&out.stdout));
-    std::fs::remove_dir_all(dir).unwrap();
+    // Detached background account/taste refresh children can briefly hold `dir`
+    // as their cwd on Windows right after `context` exits.
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn seeds_beside_fallback_product(folder: &str, env_override: bool) {
@@ -120,9 +122,9 @@ fn seeds_beside_fallback_product(folder: &str, env_override: bool) {
     assert!(!context_dir.join(".impeccable/design.json").exists());
     assert_eq!(std::fs::read_to_string(context_dir.join("PRODUCT.md")).unwrap(), product);
     if !context_dir.starts_with(&dir) {
-        std::fs::remove_dir_all(context_dir).unwrap();
+        let _ = std::fs::remove_dir_all(context_dir);
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -159,7 +161,7 @@ fn inherited_repository_product_refuses_workspace_seed() {
         assert!(!folder.join("DESIGN.md").exists());
         assert!(!folder.join(".impeccable").exists());
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -182,7 +184,7 @@ fn legacy_design_beside_fallback_product_blocks_seed() {
         assert!(!destination.join("DESIGN.md").exists());
         assert!(!dir.join(".impeccable").exists());
         assert_eq!(std::fs::read_to_string(destination.join("DESIGN.json")).unwrap(), "{}");
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
@@ -201,8 +203,8 @@ fn symlinked_docs_product_folder_is_refused() {
     assert!(!outside.join("DESIGN.md").exists());
     assert!(!outside.join(".impeccable").exists());
     assert!(!dir.join(".impeccable").exists());
-    std::fs::remove_dir_all(dir).unwrap();
-    std::fs::remove_dir_all(outside).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(outside);
 }
 
 #[test]
@@ -224,7 +226,7 @@ fn existing_workspace_sidecar_blocks_seed_from_nested_cwd() {
     assert_eq!(f.hits(SEED), 0);
     assert!(!cwd.join("DESIGN.md").exists());
     assert_eq!(std::fs::read_to_string(sidecar).unwrap(), "{}");
-    std::fs::remove_dir_all(dir).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

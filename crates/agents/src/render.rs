@@ -25,13 +25,23 @@ pub(super) fn dedicated_wake_file(s: &Spec) -> Option<PathBuf> {
     }
 }
 
-/// The folder of the engine's own files that an apply creates when it's missing (and an undo removes when empty):
-/// the dedicated wake file's, or Antigravity's `config` (its hooks and MCP files both live there).
-pub(super) fn own_dir(s: &Spec) -> Option<PathBuf> {
-    if s.harness == "antigravity" && (!s.hooks.is_empty() || !s.mcp_entries.is_empty()) {
-        return Some(s.root.join("config"));
+/// Folders of the engine's own files that an apply creates when missing (and an undo removes when empty):
+/// the dedicated wake file's, or Antigravity's `config` (hooks/MCP) and `antigravity-cli` (approvals).
+pub(super) fn own_dirs(s: &Spec) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if s.harness == "antigravity" {
+        if !s.hooks.is_empty() || !s.mcp_entries.is_empty() {
+            dirs.push(s.root.join("config"));
+        }
+        if !s.mcp_approvals.is_empty() {
+            dirs.push(s.root.join("antigravity-cli"));
+        }
+        return dirs;
     }
-    dedicated_wake_file(s).and_then(|p| p.parent().map(Path::to_path_buf))
+    if let Some(dir) = dedicated_wake_file(s).and_then(|p| p.parent().map(Path::to_path_buf)) {
+        dirs.push(dir);
+    }
+    dirs
 }
 
 /// Whether `path` is a harness rule file (its instruction block lives there).
@@ -39,13 +49,21 @@ pub(super) fn is_rule_file(path: &Path) -> bool {
     path.ends_with("CLAUDE.md") || path.ends_with("AGENTS.md") || path.ends_with("GEMINI.md")
 }
 
+pub(super) fn approvals_file(s: &Spec, path: &Path) -> bool {
+    match s.harness.as_str() {
+        "cursor" => path.ends_with("cli-config.json"),
+        "antigravity" => path.ends_with("settings.json"),
+        _ => false,
+    }
+}
+
 pub(super) fn json_entries_file(s: &Spec, path: &Path) -> bool {
     match s.harness.as_str() {
         "cursor" => path.ends_with("mcp.json") || path.ends_with("cli-config.json"),
         "copilot" => path.ends_with("mcp-config.json"),
         "opencode" => path.ends_with("opencode.json"),
-        // By file name only: a linked `config` folder resolves to a folder named otherwise.
-        "antigravity" => path.ends_with("mcp_config.json"),
+        // By file name only: a linked `config` or `antigravity-cli` folder resolves to a folder named otherwise.
+        "antigravity" => path.ends_with("mcp_config.json") || path.ends_with("settings.json"),
         _ => false,
     }
 }
@@ -894,7 +912,7 @@ fn mcp_entry(s: &Spec, given: &Value) -> Value {
 
 /// Edited entries must keep the journal even when other entries were removed.
 pub(super) fn drifted_http_servers(s: &Spec, path: &Path, current: &[u8], original: Option<&[u8]>) -> Vec<String> {
-    if !json_entries_file(s, path) || path.ends_with("cli-config.json") { return vec![]; }
+    if !json_entries_file(s, path) || approvals_file(s, path) { return vec![]; }
     let Ok(current) = parse_unique_json(current) else { return vec![] };
     let original = original.and_then(|b| parse_unique_json(b).ok());
     let section = if s.harness == "opencode" { "mcp" } else { "mcpServers" };
@@ -928,7 +946,7 @@ pub(super) fn render_json_entries(
     let root = doc
         .as_object_mut()
         .ok_or_else(|| invalid_toml("MCP config must be an object"))?;
-    if !path.ends_with("cli-config.json") {
+    if !approvals_file(s, path) {
         let section = if s.harness == "opencode" { "mcp" } else { "mcpServers" };
         let servers = root
             .entry(section)
@@ -965,7 +983,10 @@ pub(super) fn render_json_entries(
             .as_array_mut()
             .ok_or_else(|| invalid_toml("permissions.allow must be an array"))?;
         for approval in &s.mcp_approvals {
-            let entry = json!(format!("Mcp({}:*)", approval.server));
+            let entry = match s.harness.as_str() {
+                "antigravity" => json!(format!("mcp({}/*)", approval.server)),
+                _ => json!(format!("Mcp({}:*)", approval.server)),
+            };
             if undo {
                 if !prior
                     .pointer("/permissions/allow")

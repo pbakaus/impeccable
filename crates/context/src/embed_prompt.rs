@@ -184,6 +184,16 @@ fn is_raster(p: &str) -> bool {
 }
 
 pub fn run(args: &[String], io: &mut Io) -> i32 {
+    run_inner(args, io, true)
+}
+
+/// Internal entry point for `generate-image`, which prints `IMAGE_TOOLS` once
+/// itself rather than duplicating it on the nested prompt-embed pass.
+pub(crate) fn run_without_image_tools(args: &[String], io: &mut Io) -> i32 {
+    run_inner(args, io, false)
+}
+
+fn run_inner(args: &[String], io: &mut Io, emit_image_tools: bool) -> i32 {
     let cwd = io.cwd.to_string_lossy().into_owned();
     let abs = |p: &str| -> String { jsp::resolve(&cwd, &[p]) };
     let file = args.iter().find(|a| !a.starts_with("--")).cloned();
@@ -312,6 +322,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             };
             let _ = std::fs::write(&file_abs, out);
             io.out(&format!("EMBEDDED: {} (png tEXt, {} chars)\n", file, plen));
+            if emit_image_tools {
+                io.out(&format!("{}\n", crate::context_cli::format_image_tools_directive(&io.env)));
+            }
             0
         } else if jpeg {
             let mut seg = KEYWORD.to_vec();
@@ -329,6 +342,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             out.extend_from_slice(&buf[2..]);
             let _ = std::fs::write(&file_abs, out);
             io.out(&format!("EMBEDDED: {} (jpeg COM, {} chars)\n", file, plen));
+            if emit_image_tools {
+                io.out(&format!("{}\n", crate::context_cli::format_image_tools_directive(&io.env)));
+            }
             0
         } else {
             let mut m = Map::new();
@@ -336,6 +352,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             m.insert("createdAt".into(), Value::String(iso_now()));
             let _ = std::fs::write(&sidecar_abs, json_pretty(&Value::Object(m)));
             io.out(&format!("EMBEDDED: {} (sidecar fallback for this format)\n", sidecar));
+            if emit_image_tools {
+                io.out(&format!("{}\n", crate::context_cli::format_image_tools_directive(&io.env)));
+            }
             0
         }
     }

@@ -29,7 +29,7 @@ pub fn wanted_for(io: &Io, focus: Option<&str>) -> bool {
         return false;
     }
     taste::read(&account.home.join(taste::cache_name(focus))).is_none_or(|v| {
-        v["repository"].as_str() != crate::health::github_repository(&io.cwd.to_string_lossy()).as_deref()
+        v["repository"].as_str() != crate::repo::github_repository(&io.cwd.to_string_lossy()).as_deref()
             || v["issuer"] != account.issuer
             || v["fetchedAt"].as_u64().is_none_or(|t| t > now() || now().saturating_sub(t) > 60)
     })
@@ -118,7 +118,7 @@ pub(crate) fn login_needed(env: &std::collections::HashMap<String, String>) -> S
 
 /// Foreground reads and the detached worker share validators, fallback and locks.
 fn refresh(focus: Option<&str>, io: &Io) -> Result<Value, String> {
-    let repository = crate::health::github_repository(&io.cwd.to_string_lossy());
+    let repository = crate::repo::github_repository(&io.cwd.to_string_lossy());
     let account = Account::from_env(&io.env)?;
     let store = Store::new(&account);
     let state = store.state().filter(|s| s.signed_in && s.taste).ok_or_else(|| login_needed(&io.env))?;
@@ -399,7 +399,7 @@ fn note_body(args: &[String], io: &Io) -> Result<Value, String> {
         if body.get(key).is_none() { return Err(format!("--{key} is required.")); }
     }
     if body.get("repository").is_none() {
-        if let Some(repository) = crate::health::github_repository(&io.cwd.to_string_lossy()) { body["repository"] = repository.into(); }
+        if let Some(repository) = crate::repo::github_repository(&io.cwd.to_string_lossy()) { body["repository"] = repository.into(); }
     }
     if body.get("event").is_none() {
         // A serialized tuple preserves field boundaries and distinguishes absent values.
