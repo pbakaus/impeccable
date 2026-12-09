@@ -2111,6 +2111,12 @@ test('the walks-held store build makes the tools home when signed in, and invite
   const line = updated.app.querySelector('[data-update]');
   assert.ok(line, 'the newer version’s line');
   assert.equal(line.children.find((child) => child?.tagName === 'A')?.attributes.href, 'https://app.impeccable.style/app/-/account?tab=plan#extension');
+  // Signed in without Pro, the invite's button is Get Pro: this build has no Journeys tile to offer it (Greptile on #2016).
+  const noPro = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: true, pro: false, email: 'dana@example.com' }, root });
+  assert.equal(noPro.body.dataset.screen, 'not-pro');
+  assert.deepEqual(noPro.acts().filter((act) => /^get-pro$|^sign-in$|^another-account$/.test(act)), ['get-pro', 'another-account']);
+  await noPro.press('get-pro');
+  assert.deepEqual(noPro.sent.filter((m) => m.account === 'get-pro').length, 1);
   const out = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, root });
   assert.match(words(out.body), /Live redesigns what you point at, and it learns your taste/);
   assert.doesNotMatch(words(out.body), /personas try your app|your agent works/);

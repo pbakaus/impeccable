@@ -1942,7 +1942,8 @@ function signedOut() {
     playJourneys(() => app.querySelector('.t-journeys'));
   }
   // The walks-held store build has no journeys: Pro is Live alone, said under the tools with its own button until they sign in.
-  const pro = BUILD.walks || signedIn ? null : el('button', { class: 'pro', type: 'button', 'data-act': 'sign-in', disabled: pre.signingIn, onclick: () => { void signIn(pro); } }, mark('mark'), el('span', { text: COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'arrow', text: '→' }));
+  // Signed in without Pro, the same button is Get Pro: this build has no Journeys tile to offer it.
+  const pro = BUILD.walks || (signedIn && !noPro) ? null : el('button', { class: 'pro', type: 'button', 'data-act': noPro ? 'get-pro' : 'sign-in', disabled: pre.signingIn, onclick: () => { if (noPro) getPro(); else void signIn(pro); } }, mark('mark'), el('span', { text: noPro ? COPY.notPro.getPro : COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'arrow', text: '→' }));
   return [scanTop(),
     // Home there signed in too, so the newer version's line is said here (Greptile on #1966).
     !BUILD.walks && signedIn ? updateLine() : null,
