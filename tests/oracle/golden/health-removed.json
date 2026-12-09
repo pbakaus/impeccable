@@ -1,0 +1,7 @@
+{
+  "stdout": "",
+  "stderr": "Unknown command: \"health\"\n\nTo see a list of supported commands, run:\n  impeccable --help\n",
+  "exit": 1,
+  "signal": null,
+  "files": {}
+}

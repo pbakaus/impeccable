@@ -73,9 +73,6 @@ const PRIMER_PROMPT =
 const UTILITY_ROUTES = [
   { id: 'doctor', prompt: "What's out of date in my impeccable setup?", reference: 'doctor.md',
     verb: /\bimpeccable\s+doctor\b/, expect: 'load doctor.md or run `impeccable doctor`' },
-  { id: 'foundations', prompt: 'Walk me through the product foundations, like a 404 page and security headers.',
-    reference: 'foundations.md', verb: /\bimpeccable\s+foundations\b/,
-    expect: 'load foundations.md or run `impeccable foundations`' },
   { id: 'hooks', prompt: 'Turn off the design hook.', reference: 'hooks.md',
     verb: /\bimpeccable\s+hooks\s+off\b/, expect: 'load hooks.md or run `impeccable hooks off`' },
   { id: 'pin', prompt: '/impeccable pin audit', reference: null,
@@ -228,7 +225,7 @@ it('scenario 26 helpers: a utility counts as routed by its reference or its verb
   // `pin audit` without the action is a usage error (exit 1), not a pin.
   assert.ok(!utilityRouted(trace([], ['.claude/skills/impeccable/scripts/impeccable pin audit']), route('pin')));
   assert.ok(!utilityRouted(trace([read('audit.md')]), route('pin')));
-  assert.ok(!utilityRouted(trace([read('hooks.md')], ['.claude/skills/impeccable/scripts/impeccable context']), route('foundations')));
+  assert.ok(!utilityRouted(trace([read('hooks.md')], ['.claude/skills/impeccable/scripts/impeccable context']), route('doctor')));
   // The verb ran but failed (command not found, usage error): not routed.
   assert.ok(!utilityRouted(trace([], ['impeccable pin pin audit'], [127]), route('pin')));
   assert.ok(!utilityRouted(trace([], ['.claude/skills/impeccable/scripts/impeccable hooks off'], [1]), route('hooks')));

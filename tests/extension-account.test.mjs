@@ -523,7 +523,8 @@ describe('account worker', () => {
     const tick = () => Promise.all(heard.alarm.map((listener) => listener({ name: 'check-in' }))).then(settle);
     await tick();
     await tick();
-    const GET = ['/extension/v1/waiting', 'GET', 'Bearer access-in'];
+    // A build where the person's agent may act asks with `auto`: it starts journeys on sites they always allow (REN-3189).
+    const GET = ['/extension/v1/waiting?auto=1', 'GET', 'Bearer access-in'];
     const no = (id) => [`/extension/v1/waiting/${id}/decline`, 'POST', 'Bearer access-in'];
     // Twice asked, one notice: never the page that isn't ours, which the server is told No for, so no agent waits on it.
     assert.deepEqual(asked, [GET, no('o8'), GET]);
@@ -984,5 +985,154 @@ describe('welcome page', () => {
       return event.prevented;
     };
     assert.deepEqual([press(false), press(true), JSON.parse(JSON.stringify(sent))], [false, true, [{ panel: 'open' }]]);
+  });
+});
+
+// REN-3189: a journey the person's own agent asked for starts on its own on a site they always allow, and asks once elsewhere.
+describe('agent journeys that start on their own', async () => {
+  const { checkIns } = await import('../extension/account/waiting.js');
+  const ID = '01a25300-0000-7000-8000-000000000001';
+  const journey = (url) => ({ id: ID, page: `https://app.impeccable.style/app/acme/outings/${ID}`, persona: 'Maya', site: new URL(url).host, task: 'Book a table', url });
+  function harness({ url = 'http://localhost:3000/book', sites = [], auto = true, start = { ok: true }, issuer = () => 'https://api.impeccable.style', allowing = async () => {}, clearing = async () => {}, listing = async () => {} } = {}) {
+    const notices = [];
+    const tabs = [];
+    const starts = [];
+    const asks = [];
+    const declines = [];
+    const kept = {};
+    const allowed = [...sites];
+    const chrome = {
+      notifications: { create: async (id, opts) => { notices.push({ id, ...opts }); return id; }, clear: async () => { await clearing(); return true; }, getAll: async () => { await listing(); return {}; } },
+      storage: { session: { get: async (key) => ({ [key]: kept[key] }), set: async (values) => { Object.assign(kept, values); }, remove: async (key) => { delete kept[key]; } } },
+      runtime: { getURL: (file) => file },
+      tabs: { create: async (opts) => { tabs.push(opts); } },
+    };
+    const waitedWith = [];
+    const session = {
+      waiting: async (how) => { waitedWith.push(how); return [journey(url)]; },
+      decline: async (id) => { declines.push(id); return { ok: true }; },
+      askWaiting: async (id, host) => { asks.push([id, host]); return { ok: true }; },
+    };
+    const agent = checkIns({
+      session, chrome, issuer,
+      auto: auto ? { sites: async () => allowed, allow: async (origin) => { allowed.push(origin); await allowing(); }, start: async (j, still) => { starts.push([j.id, typeof still]); return start; } } : null,
+    });
+    return { agent, notices, tabs, starts, asks, declines, allowed, waitedWith };
+  }
+
+  it('starts one on a site they always allow with no notice, and tells the server this build can', async () => {
+    const h = harness({ sites: ['http://localhost:3000'] });
+    await h.agent.checkIn();
+    assert.deepEqual([h.starts, h.notices.length, h.waitedWith[0]], [[[ID, 'function']], 0, { auto: true }]);
+  });
+
+  it('asks once on a site not allowed yet: the press allows it and starts it, with no page', async () => {
+    const h = harness();
+    await h.agent.checkIn();
+    assert.deepEqual([h.starts, h.notices.map((n) => n.buttons.map((b) => b.title)), h.asks], [[], [['Always allow localhost:3000 and start', 'Not now']], [[ID, 'localhost:3000']]]);
+    // What the press also does is said: the site joins the list the person's own agent uses (the floor read).
+    assert.equal(h.notices[0].contextMessage, 'localhost:3000 joins the sites your agent may always use. Remove it in Options.');
+    await h.agent.pressed(`journey:${ID}`, 0);
+    assert.deepEqual([h.allowed, h.starts, h.tabs], [['http://localhost:3000'], [[ID, 'function']], []]);
+  });
+
+  // A sign-out or a server switch while the press is still allowing the site: the journey doesn't start (cross-model read).
+  for (const [label, during] of [['a sign-out', (h) => h.agent.forget()], ['a switch of server', (h, set) => set('https://api.impeccable-staging.style')]]) {
+    it(`starts nothing when ${label} comes while the press is allowing the site`, async () => {
+      let server = 'https://api.impeccable.style';
+      let go;
+      const h = harness({ issuer: () => server, allowing: () => new Promise((resolve) => { go = resolve; }) });
+      await h.agent.checkIn();
+      const pressing = h.agent.pressed(`journey:${ID}`, 0);
+      for (let turn = 0; turn < 20 && !go; turn++) await new Promise((resolve) => setImmediate(resolve));
+      await during(h, (next) => { server = next; });
+      go();
+      await pressing;
+      assert.deepEqual(h.starts, []);
+    });
+  }
+
+  // Earlier still: a sign-out or switch while the press is clearing its notice. Nothing is allowed, started or opened for a
+  // press made under the sign-in that's gone (cross-model read).
+  for (const [label, during] of [['a sign-out', (h) => h.agent.forget()], ['a switch of server', (h, set) => set('https://api.impeccable-staging.style')]]) {
+    it(`does nothing for a press when ${label} comes while its notice is clearing`, async () => {
+      let server = 'https://api.impeccable.style';
+      let go = null;
+      let gated = false;
+      const h = harness({ issuer: () => server, clearing: () => (gated ? Promise.resolve() : (gated = true, new Promise((resolve) => { go = resolve; }))) });
+      await h.agent.checkIn();
+      const pressing = h.agent.pressed(`journey:${ID}`, 0);
+      for (let turn = 0; turn < 20 && !go; turn++) await new Promise((resolve) => setImmediate(resolve));
+      const meanwhile = during(h, (next) => { server = next; });
+      go();
+      await Promise.all([pressing, meanwhile]);
+      assert.deepEqual([h.allowed, h.starts, h.tabs], [[], [], []]);
+    });
+  }
+
+  // Codex's read: a look is never a grant. Clicking the notice itself opens the journey's page and allows nothing.
+  // Our own app never joins the sites the person always allows, though a journey names it (cross-model read).
+  it('never always-allows our own app from a notice', async () => {
+    const h = harness({ url: 'https://app.impeccable.style/app/acme' });
+    await h.agent.checkIn();
+    await h.agent.pressed(`journey:${ID}`, 0);
+    assert.deepEqual([h.allowed, h.starts], [[], []]);
+  });
+
+  // A check-in an alarm starts while a sign-out is still under way starts nothing (cross-model read).
+  it('starts nothing from a check-in while a sign-out is still under way', async () => {
+    const h = harness({ sites: ['http://localhost:3000'] });
+    let finish;
+    const forgetting = h.agent.forget(new Promise((done) => { finish = done; }));
+    await forgetting;
+    await h.agent.checkIn();
+    assert.deepEqual([h.starts, h.notices.length], [[], 0]);
+    finish();
+    await new Promise((resolve) => setImmediate(resolve));
+    await h.agent.checkIn();
+    assert.equal(h.starts.length, 1, 'once it has finished, check-ins go on');
+  });
+
+  // A press while a sign-out is clearing the notices: nothing starts under the sign-in that's going (cross-model read).
+  it('does nothing for a press while a sign-out is clearing its notices', async () => {
+    let go = null;
+    const h = harness({ listing: () => new Promise((resolve) => { go = resolve; }) });
+    await h.agent.checkIn();
+    const forgetting = h.agent.forget();
+    for (let turn = 0; turn < 20 && !go; turn++) await new Promise((resolve) => setImmediate(resolve));
+    await h.agent.pressed(`journey:${ID}`, 0);
+    go();
+    await forgetting;
+    assert.deepEqual([h.allowed, h.starts, h.tabs], [[], [], []]);
+  });
+
+  it('opens the journey page when the notice itself is clicked, and allows no site', async () => {
+    const h = harness();
+    await h.agent.checkIn();
+    await h.agent.pressed(`journey:${ID}`);
+    assert.deepEqual([h.allowed, h.starts, h.tabs.map((t) => t.url)], [[], [], [journey('http://localhost:3000/book').page]]);
+  });
+
+  it('calls off a journey it was handed but couldn’t walk, until the server hears', async () => {
+    const h = harness({ sites: ['http://localhost:3000'], start: { ok: false, why: 'refused' } });
+    await h.agent.checkIn();
+    assert.deepEqual([h.declines, h.notices.length], [[ID], 0]);
+  });
+
+  it('shows the notice when it couldn’t start one, and nothing when the journey is gone', async () => {
+    const failed = harness({ sites: ['http://localhost:3000'], start: { ok: false, why: 'failed' } });
+    await failed.agent.checkIn();
+    assert.equal(failed.notices.length, 1);
+    const gone = harness({ sites: ['http://localhost:3000'], start: { ok: false, why: 'gone' } });
+    await gone.agent.checkIn();
+    assert.equal(gone.notices.length, 0);
+  });
+
+  it('starts nothing on its own in a build that may not (the store build), and Start opens the journey page', async () => {
+    const h = harness({ auto: false, sites: ['http://localhost:3000'] });
+    await h.agent.checkIn();
+    assert.deepEqual([h.starts, h.notices.map((n) => n.buttons[0].title), h.waitedWith[0]], [[], ['Start'], { auto: false }]);
+    await h.agent.pressed(`journey:${ID}`, 0);
+    assert.deepEqual(h.tabs.map((t) => t.url), [journey('http://localhost:3000/').page]);
   });
 });

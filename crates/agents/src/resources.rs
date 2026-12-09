@@ -190,9 +190,12 @@ pub(super) fn apply(
             }
         }
     }
-    let new_dirs = render::own_dir(s)
-        .filter(|p| matches!(fs::symlink_metadata(p), Err(e) if e.kind() == io::ErrorKind::NotFound))
-        .map(|p| canonical_target(&p)).transpose()?.into_iter().collect::<Vec<_>>();
+    let mut new_dirs = Vec::new();
+    for dir in render::own_dirs(s) {
+        if matches!(fs::symlink_metadata(&dir), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+            new_dirs.push(canonical_target(&dir)?);
+        }
+    }
     let mut created_dirs = old.map(|j| j.created_dirs.clone()).unwrap_or_default();
     for dir in &new_dirs { if !created_dirs.contains(dir) { created_dirs.push(dir.clone()); } }
     let pending_path = home.join(format!("{}.pending.json", installation_id(s)));

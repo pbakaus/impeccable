@@ -195,5 +195,35 @@
     return { html: out, css: css(cssSource, hidden, refs) };
   }
 
-  (globalThis.ImpeccableLive ??= {}).outbound = { html, css, element, isSecret };
+  /** SHA-256 hex of a string's UTF-8 bytes, synchronous: crypto.subtle isn't on every page, and Loop's state wants it at once. */
+  function sha256(s) {
+    const m = new TextEncoder().encode(s);
+    const n = ((m.length + 9 + 63) >> 6) << 6;
+    const b = new Uint8Array(n);
+    b.set(m); b[m.length] = 0x80;
+    const v = new DataView(b.buffer);
+    v.setUint32(n - 8, Math.floor(m.length / 0x20000000)); v.setUint32(n - 4, (m.length << 3) >>> 0);
+    const k = SHA_K;
+    const h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    const w = new Uint32Array(64);
+    const r = (x, c) => (x >>> c) | (x << (32 - c));
+    for (let o = 0; o < n; o += 64) {
+      for (let i = 0; i < 16; i++) w[i] = v.getUint32(o + i * 4);
+      for (let i = 16; i < 64; i++) w[i] = (w[i - 16] + (r(w[i - 15], 7) ^ r(w[i - 15], 18) ^ (w[i - 15] >>> 3)) + w[i - 7] + (r(w[i - 2], 17) ^ r(w[i - 2], 19) ^ (w[i - 2] >>> 10))) >>> 0;
+      let [a, bb, c, d, e, f, g, hh] = h;
+      for (let i = 0; i < 64; i++) {
+        const t1 = (hh + (r(e, 6) ^ r(e, 11) ^ r(e, 25)) + ((e & f) ^ (~e & g)) + k[i] + w[i]) >>> 0;
+        const t2 = ((r(a, 2) ^ r(a, 13) ^ r(a, 22)) + ((a & bb) ^ (a & c) ^ (bb & c))) >>> 0;
+        hh = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = bb; bb = a; a = (t1 + t2) >>> 0;
+      }
+      [a, bb, c, d, e, f, g, hh].forEach((x, i) => { h[i] = (h[i] + x) >>> 0; });
+    }
+    return h.map((x) => x.toString(16).padStart(8, '0')).join('');
+  }
+  const SHA_K = Uint32Array.from('428a2f98 71374491 b5c0fbcf e9b5dba5 3956c25b 59f111f1 923f82a4 ab1c5ed5 d807aa98 12835b01 243185be 550c7dc3 72be5d74 80deb1fe 9bdc06a7 c19bf174 e49b69c1 efbe4786 0fc19dc6 240ca1cc 2de92c6f 4a7484aa 5cb0a9dc 76f988da 983e5152 a831c66d b00327c8 bf597fc7 c6e00bf3 d5a79147 06ca6351 14292967 27b70a85 2e1b2138 4d2c6dfc 53380d13 650a7354 766a0abb 81c2c92e 92722c85 a2bfe8a1 a81a664b c24b8b70 c76c51a3 d192e819 d6990624 f40e3585 106aa070 19a4c116 1e376c08 2748774c 34b0bcb5 391c0cb3 4ed8aa4a 5b9cca4f 682e6ff3 748f82ee 78a5636f 84c87814 8cc70208 90befffa a4506ceb bef9a3f7 c67178f2'.split(' '), (x) => parseInt(x, 16));
+
+  /** What Loop pins for a pick and checks a keep against: sha256 hex of html + '\n' + css, as they leave. */
+  const hash = ({ html: h, css: c }) => sha256(`${h}\n${c}`);
+
+  (globalThis.ImpeccableLive ??= {}).outbound = { html, css, element, isSecret, hash };
 })();

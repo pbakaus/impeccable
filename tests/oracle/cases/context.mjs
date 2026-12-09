@@ -542,6 +542,12 @@ const cases = [
     env: env(), files: IMPECCABLE_FILES,
   },
   { id: 'context-openai-key', verb: 'context', workspace: 'ctx-product-only', env: env({ OPENAI_API_KEY: 'sk-oracle' }), files: IMPECCABLE_FILES },
+  // Boot directive budget cases: OPENAI_API_KEY, compact buildPath, and --command gating.
+  { id: 'context-openai-key-with-build-path', verb: 'context', workspace: 'ctx-full', setup: (ws) => { sidecarNewer(ws); write(ws, '.impeccable/config.json', JSON.stringify({ buildPath: 'code' }) + '\n'); }, env: env({ OPENAI_API_KEY: 'sk-oracle-test' }), files: IMPECCABLE_FILES },
+  { id: 'context-openai-key-no-product', verb: 'context', workspace: 'ctx-visual-only', env: env({ OPENAI_API_KEY: 'sk-oracle-test' }), files: IMPECCABLE_FILES },
+  { id: 'context-command-polish', verb: 'context', workspace: 'ctx-full', setup: sidecarNewer, args: ['--command', 'polish'], env: env({ OPENAI_API_KEY: 'sk-oracle-test' }), files: IMPECCABLE_FILES },
+  { id: 'context-command-critique', verb: 'context', workspace: 'ctx-full', setup: sidecarNewer, args: ['--command', 'critique'], env: env({ OPENAI_API_KEY: 'sk-oracle-test' }), files: IMPECCABLE_FILES },
+  { id: 'context-command-overdrive', verb: 'context', workspace: 'ctx-full', setup: sidecarNewer, args: ['--command', 'overdrive'], env: env({ OPENAI_API_KEY: 'sk-oracle-test' }), files: IMPECCABLE_FILES },
   { id: 'context-no-staleness-check-env', verb: 'context', workspace: 'ctx-legacy', setup: legacySetup, env: env({ IMPECCABLE_NO_STALENESS_CHECK: '1' }), files: IMPECCABLE_FILES },
   {
     id: 'context-no-staleness-check-config', verb: 'context', workspace: 'ctx-legacy',
@@ -1049,6 +1055,7 @@ const cases = [
   { id: 'seed-platform-invalid', verb: 'concept-seed', workspace: 'ctx-product-only', args: ['--scope', 'surface', '--from', 'k1', '--platform', 'tv'], env: seedEnv() },
   { id: 'seed-candidate-count-invalid', verb: 'concept-seed', workspace: 'ctx-product-only', args: ['--scope', 'direction', '--from', 'k1', '--candidate-count', '9'], env: seedEnv() },
   { id: 'seed-no-product-gate', verb: 'concept-seed', workspace: 'ctx-visual-only', args: ['--scope', 'direction', '--from', 'k1'], env: seedEnv() },
+  { id: 'seed-presentation-openai-key', verb: 'concept-seed', workspace: 'ctx-product-only', args: ['--scope', 'direction', '--mode', 'persuade', '--from', 'oracle-key-1'], env: seedEnv({ IMPECCABLE_SEED_SALT: 'oracle', OPENAI_API_KEY: 'sk-oracle-test' }) },
   {
     id: 'seed-surface-settled-world', verb: 'concept-seed', workspace: 'ctx-empty',
     setup: (ws) => {

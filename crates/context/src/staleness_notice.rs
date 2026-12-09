@@ -161,9 +161,9 @@ pub fn build_staleness_directive(findings: &[Finding], command: &str) -> Option<
         ));
     }
     lines.extend([
-        "Impeccable's own project files have drifted from what this version reads. Do not stop, reorder, or expand the requested task for any of these findings.".to_string(),
-        "By severity: `auto` is a migration the next write to that file performs anyway, so apply it then and do not raise it with the user. `mention` and `route` reach the user only through that fixed sentence; doctor owns their details and fixes.".to_string(),
-        "A finding that reports a deprecated field is binding: treat that field as absent for every decision in this session, whatever value it holds.".to_string(),
+        "Do not stop, reorder, or expand the requested task for these findings.".to_string(),
+        "Apply `auto` migrations on the next write without mentioning them; `mention` and `route` surface only through the fixed sentence above (doctor owns their details and fixes).".to_string(),
+        "Treat any deprecated field reported here as absent for this session.".to_string(),
     ]);
     Some(lines.join(" "))
 }

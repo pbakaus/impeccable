@@ -1049,7 +1049,35 @@ function locateChange(markers, perMarker, reveal = false, inView = false, observ
         const selector = m.charAt(0) === "&" ? m.slice(1) : m.charAt(0) === "=" ? m.slice(1).split(" ").map(function(c) {
           return "." + g.CSS.escape(c);
         }).join("") : m.charAt(0) === "." ? "." + g.CSS.escape(m.slice(1)) : "#" + g.CSS.escape(m.slice(1));
-        const found = doc.querySelectorAll(selector);
+        let found = doc.querySelectorAll(selector);
+        if (found.length === 0 && m.charAt(0) === "&" && selector.indexOf(":is(.") >= 0) {
+          let anyVite = false;
+          const viteSel = selector.replace(/:is\(\.(-?[A-Za-z_][A-Za-z0-9_-]*)(?:,\[class[\^*]="[^"]+"\])+\)/g, function(full, name) {
+            const cands = doc.querySelectorAll('[class^="_' + name + '_"],[class*=" _' + name + '_"]');
+            const tokenRe = new RegExp("^_" + name + "_[A-Za-z0-9-]{3,10}_\\d+$");
+            const seen = {};
+            const tokens = [];
+            for (let j = 0;j < cands.length && tokens.length < 16; j++) {
+              const cls = cands[j].getAttribute ? cands[j].getAttribute("class") || "" : "";
+              const parts = cls.split(/\s+/);
+              for (let k = 0;k < parts.length; k++) {
+                const tok = parts[k];
+                if (tokenRe.test(tok) && !seen[tok]) {
+                  seen[tok] = true;
+                  tokens.push(tok);
+                }
+              }
+            }
+            if (tokens.length === 0)
+              return full;
+            anyVite = true;
+            return tokens.length === 1 ? "." + g.CSS.escape(tokens[0]) : ":is(" + tokens.map(function(t) {
+              return "." + g.CSS.escape(t);
+            }).join(",") + ")";
+          });
+          if (anyVite)
+            found = doc.querySelectorAll(viteSel);
+        }
         for (let i = 0;i < found.length && i < perMarker; i++)
           push(found[i], m);
       } catch {}
@@ -2256,4 +2284,4 @@ export const atAPoint = Object.freeze(["clickByText","confirmingControl","fieldR
 export const noSecrets = Object.freeze({"typeInto":3,"fieldReads":1});
 
 /** This file's and consent-rules.js's hash (sha-256 of the two, this line left out): the hello says it. */
-export const HASH = '2b56decfea1ddfd2';
+export const HASH = 'baeae705fc644259';
