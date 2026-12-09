@@ -1062,7 +1062,7 @@ describe('walk worker', () => {
 
   // A screen reader's reads: Chrome's tree of the walked tab and its same-site frames, never a secret field's value or
   // text, never another site's frame, never another tab, and never a protocol method the server names.
-  it('hears the walked tab’s accessibility tree and its same-site frames, with no secret field’s value, and nothing else', async () => {
+  it('hears the walked tab’s accessibility tree and its same-site frames, each secret field by its role only, and nothing else', async () => {
     const { ops } = await walked();
     page.seen = {};
     const text = (id, name, parent) => ({ nodeId: id, role: { value: 'StaticText' }, name: { value: name }, childIds: [], parent });
@@ -1085,7 +1085,7 @@ describe('walk worker', () => {
       const at = sent.length;
       const { value } = await ops.hear({ what: 'tree' });
       const byId = new Map(value.nodes.map((n) => [n.nodeId, n]));
-      assert.deepEqual([byId.get('2').value, byId.get('2').name.value, byId.has('3'), byId.get('4').value.value, byId.has('5')], [undefined, 'Card number', false, 'milk', true], 'the card field keeps its label, not its number');
+      assert.deepEqual([byId.get('2').value, byId.get('2').name, byId.get('2').secret, byId.has('3'), byId.get('4').name.value, byId.get('4').value.value, byId.has('5')], [undefined, undefined, true, false, 'Search', 'milk', true], 'the card field by its role alone, marked as secret: a page may name it by its number (REN-2935); other fields as they are');
       assert.deepEqual(value.frames.map(([el, nodes]) => [el, nodes ? nodes.filter((n) => n.nodeId !== '1').map((n) => n.value ?? 'blank') : null]), [[60, ['blank', 'blank', 'blank']], [70, null]], 'the same site’s frame is read, its code field and its passwords shown as text (marked, or a new field a button swapped in) blank; another site’s is not');
       assert.deepEqual(args.slice(at).filter((_, i) => sent[at + i] === 'Accessibility.getFullAXTree').map((p) => p?.frameId ?? 'top'), ['top', 'own']);
       // One node by its number: its box, in view, focused. Nothing for another tab, a node by no number, or a method by name.

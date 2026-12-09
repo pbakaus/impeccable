@@ -1841,7 +1841,12 @@ function secretField(node) {
   return (input && attr('type') === 'password') || attrs.some((name, i) => i % 2 === 0 && ['data-impeccable-secret-field', 'data-impeccable-secret-maybe'].includes(String(name).toLowerCase())) || tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-')) || (input && !/^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/.test(attr('type')) && ['name', 'id', 'placeholder', 'aria-label'].some((name) => /passw|pwd/.test(attr(name))));
 }
 
-/** A tree without what a secret field holds: its value and the text inside it go, its name stays. One that can't be described counts as one. */
+/**
+ * A tree without what a secret field holds: it keeps its role and its states alone. Its name and description go too, as
+ * a page may set either from the secret (an aria-label holding a one-time code, REN-2935), and so does the text inside
+ * it. Each is marked `secret`, so a reader can say its name was left out rather than that it has none. One that can't
+ * be described counts as one.
+ */
 async function withoutSecrets(nodes) {
   // An editable region by its focusable root only: what is inside a rich-text editor is editable too, and no field.
   const editable = (n) => n.properties?.some((p) => p.name === 'editable') && n.properties?.some((p) => p.name === 'focusable' && p.value?.value === true);
@@ -1856,12 +1861,16 @@ async function withoutSecrets(nodes) {
   const drop = new Set();
   const under = (id) => { for (const c of byId.get(id)?.childIds ?? []) if (!drop.has(c)) { drop.add(c); under(c); } };
   for (const id of secret) under(id);
-  return nodes.filter((n) => !drop.has(n.nodeId)).map((n) => (secret.has(n.nodeId) ? { ...n, value: undefined, childIds: [] } : n));
+  // Only states (focused, required, invalid…) stay: a property that carries text or names other nodes, whose text it
+  // brings along, goes.
+  const STATE = new Set(['boolean', 'booleanOrUndefined', 'tristate', 'token', 'integer', 'number']);
+  const roleOnly = ({ name: _name, description: _description, value: _value, properties, ...n }) => ({ ...n, properties: properties?.filter((p) => STATE.has(p.value?.type) && !p.value?.relatedNodes), childIds: [], secret: true });
+  return nodes.filter((n) => !drop.has(n.nodeId)).map((n) => (secret.has(n.nodeId) ? roleOnly(n) : n));
 }
 
 /**
  * The walked tab's accessibility tree, as a screen reader starts from it: the top document's, and each frame's of the
- * same site by its frame element (another site's is listed as null, never read), with no secret field's value or text.
+ * same site by its frame element (another site's is listed as null, never read), with each secret field by its role only.
  */
 async function hearTree() {
   const { frameTree } = await cmd('Page.getFrameTree');
