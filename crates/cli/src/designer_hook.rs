@@ -34,8 +34,12 @@ fn handle_input(io: &Io, raw: &str) -> Option<String> {
         return None;
     }
     let input: Value = serde_json::from_str(raw).ok()?;
+    let harness = detect_harness(io, &input);
+    if !matches!(harness, "claude" | "antigravity") {
+        return None;
+    }
     if let Some(tool) = input.get("tool_name").and_then(Value::as_str) {
-        if !matches!(tool, "Bash" | "bash" | "Shell" | "shell" | "run_command") {
+        if !matches!(tool, "Bash" | "bash" | "run_command") {
             return None;
         }
     }
@@ -55,22 +59,17 @@ fn handle_input(io: &Io, raw: &str) -> Option<String> {
     if designer_running(io, &cwd) {
         return None;
     }
-    let harness = detect_harness(io, &input);
-    Some(format_payload(REMINDER, harness))
+    Some(format_payload(REMINDER))
 }
 
-fn format_payload(text: &str, harness: &str) -> String {
-    if harness == "cursor" {
-        serde_json::json!({ "additional_context": text }).to_string()
-    } else {
-        serde_json::json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "additionalContext": text,
-            }
-        })
-        .to_string()
-    }
+fn format_payload(text: &str) -> String {
+    serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": text,
+        }
+    })
+    .to_string()
 }
 
 fn tool_failed(input: &Value) -> bool {
@@ -92,7 +91,11 @@ fn tool_failed(input: &Value) -> bool {
 fn extract_command(input: &Value) -> Option<&str> {
     input
         .get("tool_input")
-        .and_then(|t| t.get("command").or_else(|| t.get("cmd")))
+        .and_then(|t| {
+            t.get("command")
+                .or_else(|| t.get("cmd"))
+                .or_else(|| t.get("CommandLine"))
+        })
         .or_else(|| input.get("command"))
         .and_then(Value::as_str)
         .map(str::trim)
@@ -103,8 +106,28 @@ fn detect_harness<'a>(io: &'a Io, input: &Value) -> &'a str {
     if let Some(h) = io.env("IMPECCABLE_HOOK_HARNESS").filter(|s| !s.is_empty()) {
         return h;
     }
-    if input.get("hook_event_name").and_then(Value::as_str) == Some("postToolUse") {
-        return "cursor";
+    if let Some(ev) = input.as_object() {
+        let hook_event = ev.get("hook_event_name").and_then(Value::as_str);
+        if matches!(hook_event, Some("BeforeTool" | "AfterAgent")) {
+            return "gemini";
+        }
+        if hook_event == Some("postToolUse")
+            || ev.get("conversation_id").and_then(Value::as_str).is_some()
+        {
+            return "cursor";
+        }
+        if ev.get("turn_id").and_then(Value::as_str).is_some() {
+            return "codex";
+        }
+        if ev.get("conversationId").and_then(Value::as_str).is_some() {
+            return "antigravity";
+        }
+        if (ev.get("toolName").and_then(Value::as_str).is_some() || ev.contains_key("toolArgs"))
+            && !ev.contains_key("tool_name")
+            && !ev.contains_key("tool_input")
+        {
+            return "other";
+        }
     }
     "claude"
 }
@@ -584,9 +607,91 @@ mod tests {
             "cwd": dir.display().to_string()
         })
         .to_string();
-        let (mut io, cap) = Io::captured(&payload, dir.clone(), env);
+        let (mut io, cap) = Io::captured(&payload, dir.clone(), env.clone());
         assert_eq!(run(&mut io), 0);
         assert_eq!(String::from_utf8(cap.stdout.borrow().clone()).unwrap(), "");
+
+        // 5. Antigravity payload (conversationId + run_command + CommandLine) -> fires.
+        let payload = serde_json::json!({
+            "conversationId": "conv-1",
+            "tool_name": "run_command",
+            "tool_input": { "CommandLine": "npx vite --port 5173" },
+            "cwd": dir.display().to_string()
+        })
+        .to_string();
+        let (mut io, cap) = Io::captured(&payload, dir.clone(), env.clone());
+        assert_eq!(run(&mut io), 0);
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        let v: Value = serde_json::from_str(out.trim()).unwrap();
+        assert!(
+            v["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap()
+                .contains("npx impeccable designer --wait")
+        );
+
+        // 6. Codex and Cursor harnesses/payloads -> strictly silent.
+        for (harness_env, payload) in [
+            (
+                Some("codex"),
+                serde_json::json!({
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "npm run dev" },
+                    "cwd": dir.display().to_string()
+                }),
+            ),
+            (
+                None,
+                serde_json::json!({
+                    "turn_id": "turn-1",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "npm run dev" },
+                    "cwd": dir.display().to_string()
+                }),
+            ),
+            (
+                Some("cursor"),
+                serde_json::json!({
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "npm run dev" },
+                    "cwd": dir.display().to_string()
+                }),
+            ),
+            (
+                None,
+                serde_json::json!({
+                    "hook_event_name": "postToolUse",
+                    "conversation_id": "c-1",
+                    "tool_name": "Shell",
+                    "tool_input": { "command": "npm run dev" },
+                    "cwd": dir.display().to_string()
+                }),
+            ),
+            (
+                None,
+                serde_json::json!({
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Shell",
+                    "tool_input": { "command": "npm run dev" },
+                    "cwd": dir.display().to_string()
+                }),
+            ),
+        ] {
+            let mut e = env.clone();
+            if let Some(h) = harness_env {
+                e.insert("IMPECCABLE_HOOK_HARNESS".to_string(), h.to_string());
+            }
+            let (mut io, cap) = Io::captured(&payload.to_string(), dir.clone(), e);
+            assert_eq!(run(&mut io), 0);
+            assert_eq!(
+                String::from_utf8(cap.stdout.borrow().clone()).unwrap(),
+                "",
+                "must stay silent for {harness_env:?} {payload}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
