@@ -113,7 +113,7 @@ pub(crate) fn add_mcp(io: &mut Io) -> bool {
 const ACCOUNT_VAR: &str = "IMPECCABLE_ACCOUNT_URL";
 
 /// Whether `IMPECCABLE_HOME` names a home other than `~/.impeccable`.
-fn own_home(env: &std::collections::HashMap<String, String>) -> bool {
+pub(crate) fn own_home(env: &std::collections::HashMap<String, String>) -> bool {
     let Some(home) = env.get("IMPECCABLE_HOME").filter(|v| !v.is_empty()) else { return false };
     let default = env.get("HOME").or_else(|| env.get("USERPROFILE")).map(|h| std::path::Path::new(h).join(".impeccable"));
     default.is_none_or(|d| std::path::Path::new(home.trim_end_matches(['/', '\\'])) != d)
