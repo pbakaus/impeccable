@@ -147,10 +147,9 @@ fn handoff_at(account: &impeccable_account::config::Account, sock: &Path) -> Out
     });
     let resp = match post {
         Ok(v) => v,
-        Err(SessionError::Api(ApiError::Status { status, code }))
-            if (400..500).contains(&status) =>
-        {
-            send_refused(&mut stream, code.as_deref().unwrap_or("refused"));
+        Err(SessionError::Api(ApiError::Status { status, code })) => {
+            let fallback = format!("http_{status}");
+            send_refused(&mut stream, code.as_deref().unwrap_or(&fallback));
             return Outcome::Fallback;
         }
         Err(SessionError::Expired) => {
@@ -230,6 +229,16 @@ fn my_uid() -> u32 {
 }
 
 #[cfg(target_os = "macos")]
+fn dir_entry_trusted(is_symlink: bool, is_dir: bool, uid: u32, mode: u32, me: u32) -> bool {
+    !is_symlink && is_dir && uid == me && (mode & 0o077) == 0
+}
+
+#[cfg(target_os = "macos")]
+fn sock_entry_trusted(is_symlink: bool, is_socket: bool, uid: u32, mode: u32, me: u32) -> bool {
+    !is_symlink && is_socket && uid == me && (mode & 0o077) == 0
+}
+
+#[cfg(target_os = "macos")]
 fn verify_socket_paths(sock: &Path) -> bool {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
@@ -240,20 +249,25 @@ fn verify_socket_paths(sock: &Path) -> bool {
     let Ok(dir_meta) = std::fs::symlink_metadata(dir) else {
         return false;
     };
-    if dir_meta.file_type().is_symlink()
-        || !dir_meta.is_dir()
-        || dir_meta.uid() != me
-        || (dir_meta.mode() & 0o077) != 0
-    {
+    if !dir_entry_trusted(
+        dir_meta.file_type().is_symlink(),
+        dir_meta.is_dir(),
+        dir_meta.uid(),
+        dir_meta.mode(),
+        me,
+    ) {
         return false;
     }
     let Ok(sock_meta) = std::fs::symlink_metadata(sock) else {
         return false;
     };
-    !sock_meta.file_type().is_symlink()
-        && sock_meta.file_type().is_socket()
-        && sock_meta.uid() == me
-        && (sock_meta.mode() & 0o077) == 0
+    sock_entry_trusted(
+        sock_meta.file_type().is_symlink(),
+        sock_meta.file_type().is_socket(),
+        sock_meta.uid(),
+        sock_meta.mode(),
+        me,
+    )
 }
 
 /// Connect to `sock` only if its parent channel folder is a non-symlink 0700
@@ -817,5 +831,80 @@ mod tests {
         wrong_port_listener.set_nonblocking(true).unwrap();
         assert!(wrong_port_listener.accept().is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn handoff_refuses_symlinked_socket_wrong_owner_and_reports_http_status_for_5xx() {
+        // 1. Wrong owner is rejected for both channel dir and socket file.
+        let me = my_uid();
+        let other = me.wrapping_add(1);
+        assert!(dir_entry_trusted(false, true, me, 0o700, me));
+        assert!(!dir_entry_trusted(false, true, other, 0o700, me));
+        assert!(!dir_entry_trusted(true, true, me, 0o700, me));
+        assert!(!dir_entry_trusted(false, true, me, 0o755, me));
+        assert!(sock_entry_trusted(false, true, me, 0o600, me));
+        assert!(!sock_entry_trusted(false, true, other, 0o600, me));
+        assert!(!sock_entry_trusted(true, true, me, 0o600, me));
+        assert!(!sock_entry_trusted(false, true, me, 0o644, me));
+
+        // 2. Symlinked signin.sock is refused before connecting.
+        let (root, account) = make_signed_in_account("symlink", "http://127.0.0.1:9");
+        let real_sock = root.join("real.sock");
+        let _real_listener = UnixListener::bind(&real_sock).unwrap();
+        std::fs::set_permissions(&real_sock, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let dir = root.join("Library/Application Support/Impeccable Loop/dev");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link_sock = dir.join("signin.sock");
+        std::os::unix::fs::symlink(&real_sock, &link_sock).unwrap();
+        assert!(!verify_socket_paths(&link_sock));
+        assert_eq!(handoff_for_account(&account, &root), Outcome::Fallback);
+        let _ = std::fs::remove_dir_all(&root);
+
+        // 3. Any non-200 without JSON error (e.g. 502) sends reason "http_<status>",
+        // and 503 with { error: "terms_unavailable" } sends "terms_unavailable".
+        for (status_line, body, want_reason) in [
+            ("503 Service Unavailable", r#"{"error":"terms_unavailable"}"#, "terms_unavailable"),
+            ("502 Bad Gateway", "", "http_502"),
+        ] {
+            let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let api_port = api_listener.local_addr().unwrap().port();
+            let api_url = format!("http://127.0.0.1:{api_port}");
+            let sl = status_line.to_string();
+            let b = body.to_string();
+            let api_t = thread::spawn(move || {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let _ = read_http_request(&mut s);
+                let resp = format!(
+                    "HTTP/1.1 {sl}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                    b.len()
+                );
+                s.write_all(resp.as_bytes()).unwrap();
+            });
+            let (root2, account2) = make_signed_in_account(want_reason, &api_url);
+            let (_sock, listener) = bind_signin_sock(&root2, "dev");
+            let auth_url = format!("http://127.0.0.1:{api_port}/oauth/authorize?client_id=impeccable-mac&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Fcallback&state=s6");
+            let got = Arc::new(Mutex::new(String::new()));
+            let got_c = got.clone();
+            let sock_t = thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = r.read_line(&mut line);
+                let reply = format!("{}\n", serde_json::json!({ "authorize": auth_url }));
+                s.write_all(reply.as_bytes()).unwrap();
+                s.flush().unwrap();
+                let mut second = String::new();
+                let _ = r.read_line(&mut second);
+                *got_c.lock().unwrap() = second;
+            });
+            assert_eq!(handoff_for_account(&account2, &root2), Outcome::Fallback);
+            sock_t.join().unwrap();
+            api_t.join().unwrap();
+            let refusal: serde_json::Value = serde_json::from_str(&got.lock().unwrap()).unwrap();
+            assert_eq!(refusal["type"], "sign-in-refused");
+            assert_eq!(refusal["reason"], want_reason);
+            let _ = std::fs::remove_dir_all(&root2);
+        }
     }
 }
