@@ -1002,6 +1002,36 @@ test('the side panel’s cog opens the account in the panel: the email, a way to
   assert.deepEqual([issue(), cog().attributes['aria-expanded']], [['https://github.com/pbakaus/impeccable/issues/new', ['body'], true, false], 'false']);
 });
 
+// What the persona typed in, said at the end: the fields it knows, and never as if that list were whole when it may not
+// be (focus that moved as it typed; Greptile on #1960).
+test('the end says the fields the persona typed in, and that there may be others when it may have missed some', async () => {
+  const { COPY } = await import('../extension/walks/panel/copy.js');
+  assert.equal(COPY.end.leftTyped('Mira', ['Email', '']), 'Mira typed in “Email” and another field. The page may still save that text.');
+  assert.equal(COPY.end.leftTyped('Mira', ['Email'], true), 'Mira typed in “Email” and maybe other fields. The page may still save that text.');
+});
+
+// Paul's try of the guard chain (8 Dec): the sites his agent may always use were only behind a right-click. Signed in
+// with Pro, the cog opens Options, where they're kept; signed out, or without Pro, it offers nothing of the kind.
+test('the side panel’s cog opens the sites your agent may use, signed in with Pro only', async () => {
+  const pro = await sidePanel({ view: STUBS.idle, status: { ...signedIn, pro: true } });
+  await pro.press('settings');
+  await pro.press('agent-sites');
+  assert.deepEqual([pro.opened, pro.acts().includes('agent-sites')], [['options'], false], 'Options opens and the menu closes');
+  const without = await sidePanel({ view: STUBS.idle, status: { ...signedIn, pro: false } });
+  if (without.acts().includes('settings')) await without.press('settings');
+  assert.equal(without.acts().includes('agent-sites'), false, 'no Pro');
+  const out = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false } });
+  await out.press('settings');
+  assert.equal(out.acts().includes('agent-sites'), false, 'signed out');
+});
+
+test('Options shows the sites your agent may always use even before there are any, and says how one is added', async () => {
+  const page = await optionsPage(() => PRODUCTION_STATUS);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual([page.el('agent-sites').hidden, page.el('agent-sites-label').textContent, page.el('agent-sites-none').hidden, page.el('agent-sites-none').textContent],
+    [false, 'Sites your agent may always use', false, 'None yet. Your agent asks you the first time it uses a site.']);
+});
+
 // Before Pro too, in every state of Scan: a page no extension can read has no other way to report it.
 for (const [label, status, shown, called] of [
   // What people see before launch: the cog may not say there is an account.

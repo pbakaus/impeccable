@@ -280,6 +280,8 @@ function accountMenu() {
         account.planLine ? el('small', { class: 'acct-plan', text: account.planLine }) : null) : null,
       onSlop() ? prefs : null,
       signedIn && screen() !== 'personas' ? button('your-personas', COPY.yours.title, 'sec full', openYours) : null,
+      // The sites the person's own agent may always use, kept in Options: signed in with Pro, in a build that carries the agent.
+      signedIn && account.pro === true && BUILD.agent ? button('agent-sites', COPY.account.sites, 'sec full', () => { void Promise.resolve(chrome.runtime.openOptionsPage?.()).catch(() => undefined); closeMenu(); }) : null,
       button('help', COPY.account.help, 'sec full', () => { void chrome.tabs.create({ url: helpUrl(), active: true }).catch(() => undefined); closeMenu(); }),
       signedIn ? button('sign-out', COPY.account.signOut, 'sec full', () => { void signOut(); }) : null),
   ];
@@ -1872,7 +1874,9 @@ function end() {
     el('div', { class: `end${state === 'done' ? '' : ' is-still'}` },
       face(walking(), 132, mood(state)),
       el('h2', { class: 'hd', role: 'status', text: head }),
-      why ? el('p', { class: 'err', role: 'alert', text: why }) : saidNo ? el('p', { class: 'line task', text: COPY.end.saidNo(name(), saidNo) }) : view.workflow?.goal ? el('q', { class: 'task', text: view.workflow.goal }) : null),
+      why ? el('p', { class: 'err', role: 'alert', text: why }) : saidNo ? el('p', { class: 'line task', text: COPY.end.saidNo(name(), saidNo) }) : view.workflow?.goal ? el('q', { class: 'task', text: view.workflow.goal }) : null,
+      // What it left typed: the tab is the person's now, and the page may save that text on its own (8 Dec ruling).
+      view.left?.length ? el('p', { class: 'line task', 'data-left': '', text: COPY.end.leftTyped(name(), view.left, view.leftMore === true) }) : null),
     el('span', { class: 'grow' }),
     results,
   ];

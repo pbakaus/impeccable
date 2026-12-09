@@ -3691,6 +3691,172 @@ describe('walk worker', () => {
     }
   });
 
+  // Once a walk ends, the tab is the person's (8 Dec ruling): its end says what the persona typed in, by the fields' names
+  // (read as typing starts, never their text), as the page may still save it. Nothing is read of the page after Stop.
+  it('says at its end what the persona typed in, by the fields’ names only, reading nothing after Stop', async () => {
+    const { ops, current, rearm, dispatch, command } = await walked();
+    await ops.close().catch(() => undefined);
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
+    page.seen = {};
+    const was = answers['Runtime.evaluate'];
+    // Each name read: typing reads where it starts and where focus ended up; a key that puts text in or takes it out
+    // (Space, Enter, an emoji of two code units, Backspace) reads one; a key that only moves reads none (Greptile on #1960).
+    const named = ['Email', 'Email', 'Email', 'Email', 'Note', 'Note', '', 'Code'];
+    let asked = 0;
+    answers['Runtime.evaluate'] = (params) => (/function fieldName/.test(params.expression) ? { result: { value: named[asked++] } } : was(params));
+    try {
+      await ops.keyboard({ action: 'type', text: 'mira@example.com' });
+      await ops.keyboard({ action: 'press', key: 'Space' });
+      await ops.keyboard({ action: 'press', key: 'Enter' });
+      await ops.keyboard({ action: 'press', key: 'ArrowLeft' });
+      await ops.keyboard({ action: 'press', key: '😀' });
+      await ops.keyboard({ action: 'press', key: 'Backspace' });
+      await ops.keyboard({ action: 'type', text: 'hello' });
+      assert.equal(asked, 8, 'each field’s name read as typing starts and ends, and for each key that edits');
+      const from = sent.length;
+      await command('stop');
+      await settle(20);
+      // Focus moved while "hello" went in (from a field with no name to Code): there may be more, and the end says so.
+      assert.deepEqual([current().state, current().left, current().leftMore], ['stopped', ['Email', 'Note', '', 'Code'], true]);
+      assert.equal(sent.slice(from).includes('Runtime.evaluate'), false, 'nothing of the page read after Stop');
+    } finally {
+      answers['Runtime.evaluate'] = was;
+    }
+  });
+
+  // A field the page helper filled (typeInto, through evaluate) is said at the end too, by the name another element gives
+  // it (aria-labelledby) where it has no label of its own (Greptile on #1960). fieldName runs here as the page would run it.
+  it('says at its end a field the page helper filled, by the name another element gives it', async () => {
+    const { ops, current, rearm, dispatch, command } = await walked();
+    await ops.close().catch(() => undefined);
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
+    const { walk: now } = await import('../extension/walks/driver.js');
+    now.named = true;
+    page.seen = {};
+    const was = answers['Runtime.evaluate'];
+    const label = { innerText: 'Delivery date' };
+    const field = { localName: 'input', shadowRoot: null, labels: [], getAttribute: (name) => (name === 'aria-labelledby' ? 'when' : null), ownerDocument: { getElementById: (id) => (id === 'when' ? label : null) } };
+    answers['Runtime.evaluate'] = (params) => {
+      if (/function fieldName/.test(params.expression)) return { result: { value: vm.runInNewContext(params.expression, { document: { activeElement: field, body: {} } }) } };
+      if (/typeInto/.test(params.expression)) return { result: { value: { typed: 'tomorrow' } } };
+      return was(params);
+    };
+    try {
+      await ops.evaluate({ helper: 'typeInto', args: ['When', 'tomorrow', false] });
+      await command('stop');
+      await settle(20);
+      assert.deepEqual([current().state, current().left, current().leftMore], ['stopped', ['Delivery date'], false]);
+    } finally {
+      answers['Runtime.evaluate'] = was;
+    }
+  });
+
+  // Space or Enter on a button or a checkbox puts no text in a field: the end never says it typed in one (Greptile on
+  // #1960; a false claim is worse than a miss). fieldName runs here as the page would run it.
+  it('says nothing typed for Space or Enter on a button or a checkbox', async () => {
+    const { ops, current, rearm, dispatch, command } = await walked();
+    await ops.close().catch(() => undefined);
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
+    page.seen = {};
+    const was = answers['Runtime.evaluate'];
+    const control = (localName, type, label) => ({ localName, type, shadowRoot: null, labels: [], isContentEditable: false, getAttribute: (name) => (name === 'aria-label' ? label : name === 'type' ? type : null) });
+    let focused = null;
+    answers['Runtime.evaluate'] = (params) => (/function fieldName/.test(params.expression) ? { result: { value: vm.runInNewContext(params.expression, { document: { activeElement: focused, body: {} } }) } } : was(params));
+    try {
+      focused = control('button', 'submit', 'Submit');
+      await ops.keyboard({ action: 'press', key: 'Enter' });
+      focused = control('input', 'checkbox', 'Remember me');
+      await ops.keyboard({ action: 'press', key: 'Space' });
+      focused = control('textarea', undefined, 'Note');
+      await ops.keyboard({ action: 'press', key: 'Enter' });
+      // A type Chrome doesn't know is a text field to it (el.type 'text'), and is named (Greptile on #1960).
+      focused = { ...control('input', 'text', 'Coupon'), getAttribute: (name) => (name === 'aria-label' ? 'Coupon' : name === 'type' ? 'coupon' : null) };
+      await ops.keyboard({ action: 'press', key: 'x' });
+      await command('stop');
+      await settle(20);
+      assert.deepEqual([current().state, current().left], ['stopped', ['Note', 'Coupon']]);
+    } finally {
+      answers['Runtime.evaluate'] = was;
+    }
+  });
+
+  // A pause that comes while the page helper fills a field: its name is never read while the person holds the tab
+  // (Greptile on #1960).
+  it('reads no field name once a pause comes while the page helper fills a field', async () => {
+    const { ops, rearm, dispatch, command } = await walked();
+    await ops.close().catch(() => undefined);
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
+    const { walk: now } = await import('../extension/walks/driver.js');
+    now.named = true;
+    page.seen = {};
+    const was = answers['Runtime.evaluate'];
+    let release = null;
+    let names = 0;
+    answers['Runtime.evaluate'] = (params) => {
+      if (/function fieldName/.test(params.expression)) { names += 1; return { result: { value: 'When' } }; }
+      if (/typeInto/.test(params.expression)) return new Promise((resolve) => { release = () => resolve({ result: { value: { typed: 'tomorrow' } } }); });
+      return was(params);
+    };
+    try {
+      const filling = ops.evaluate({ helper: 'typeInto', args: ['When', 'tomorrow', false] });
+      for (let turn = 0; turn < 50 && !release; turn++) await settle(1);
+      assert.ok(release, 'the helper is filling the field');
+      await command('pause');
+      release();
+      await settle(20);
+      assert.equal(names, 0, 'no name read while paused');
+      await command('resume');
+      await Promise.race([filling.catch(() => undefined), settle(200)]);
+    } finally {
+      answers['Runtime.evaluate'] = was;
+    }
+  });
+
+  // Ended by Cancel on Chrome's debugging bar, the end says the same; and a pause while a field's name is read lets no key
+  // through (Greptile on this PR).
+  it('says what the persona typed after Cancel on Chrome’s bar, and types and keeps nothing when paused while a name is read', async () => {
+    const { ops, current, rearm, dispatch, command } = await walked();
+    await ops.close().catch(() => undefined);
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
+    page.seen = {};
+    const was = answers['Runtime.evaluate'];
+    let go = null;
+    answers['Runtime.evaluate'] = (params) => {
+      if (!/function fieldName/.test(params.expression)) return was(params);
+      if (go === false) return { result: { value: 'Message' } };
+      // The read a pause cuts short names another field: it was never typed in, so the end never names it (Greptile).
+      return new Promise((resolve) => { go = () => resolve({ result: { value: 'Draft' } }); });
+    };
+    try {
+      const from = sent.length;
+      const typing = ops.keyboard({ action: 'type', text: 'hi' }).then(() => 'typed', (err) => err.name);
+      for (let turn = 0; turn < 50 && !go; turn++) await settle(1);
+      await command('pause');
+      go();
+      await typing;
+      assert.equal(sent.slice(from).some((m) => m.startsWith('Input.')), false, 'no key after the pause');
+      await command('resume');
+      go = false;
+      await ops.keyboard({ action: 'type', text: 'hi' });
+      const { walk: now } = await import('../extension/walks/driver.js');
+      for (const listener of listeners.detach) listener({ tabId: now.tabId }, 'canceled_by_user');
+      await settle(20);
+      assert.deepEqual(current().left, ['Message']);
+    } finally {
+      answers['Runtime.evaluate'] = was;
+    }
+  });
+
   // Last, as it ends the walk: a frame already running when Chrome hands it over, which the guard can't be put on, ends
   // the walk rather than let it drive beside an unguarded frame (cross-model floor read on #1950).
   it('ends the walk when a frame already running can’t be guarded', async () => {

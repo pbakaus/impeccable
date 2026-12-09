@@ -442,6 +442,10 @@ function frameEvent(sessionId, method, params) {
 /** The walk lets go of the tab, whoever ended it. The debugger is already off, or never coming back. */
 async function letGo(tab, why) {
   hush = false;
+  // However it ended (Cancel on Chrome's debugging bar too: Greptile on this PR), what the persona left typed is said,
+  // unless the tab itself went.
+  if (why === 'target_closed') tab.leftTyped = [];
+  else if (!tab.leftTyped) rememberTyped(tab);
   if (tab.grouped) await chrome.tabs.ungroup(tab.tabId).catch(() => undefined);
   for (const hook of hooks.closed) { try { await hook(why, tab); } catch { /* a listener's failure is its own */ } }
 }
@@ -450,6 +454,7 @@ async function letGo(tab, why) {
 export async function endWalk(told, why, { tidy = false } = {}) {
   const tab = walk;
   if (!tab) return;
+  rememberTyped(tab);
   tab.ending = true;
   if (tidy) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
   if (walk !== tab) return;
@@ -1891,6 +1896,50 @@ async function focusedNode() {
   return id;
 }
 
+/**
+ * What the persona typed in, for the walk's end to say (8 Dec ruling, REN-3192): once it ends, the tab is the person's,
+ * and a page may save a field's text on its own. Each field's name is read as the walk starts typing in it (never its
+ * text), so nothing of the page is read at the end: after Stop, nothing reaches the tab.
+ */
+function fieldName() {
+  // Followed as focus is when a key is checked (`focusHidden`): through open shadow roots and same-origin frames.
+  let el = document.activeElement;
+  for (;;) {
+    if (el && el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
+    const tag = String(el?.localName ?? '').toLowerCase();
+    if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement && inner.activeElement !== inner.body) { el = inner.activeElement; continue; } }
+    break;
+  }
+  if (!el || el === document.body) return null;
+  // Only a control that takes text: Space or Enter on a button or a checkbox types nothing, and the end never says it
+  // did (Greptile on #1960; a false claim is worse than a miss).
+  const tag = String(el.localName ?? '').toLowerCase();
+  // Chrome's own reading of the type first: one it doesn't know is a text field (Greptile on #1960).
+  const kind = String(el.type ?? el.getAttribute('type') ?? 'text').toLowerCase();
+  const TEXT = ['', 'text', 'search', 'email', 'url', 'tel', 'password', 'number', 'date', 'datetime-local', 'month', 'week', 'time'];
+  if (!(tag === 'textarea' || el.isContentEditable === true || (tag === 'input' && TEXT.includes(kind)))) return null;
+  // A name another element gives it (aria-labelledby) counts as its own label does (Greptile on #1960).
+  const byIds = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map((id) => el.ownerDocument?.getElementById(id)?.innerText ?? '').join(' ').trim();
+  const label = el.getAttribute('aria-label') || byIds || el.labels?.[0]?.innerText || el.getAttribute('placeholder') || el.getAttribute('name') || '';
+  return label.trim().replace(/\s+/g, ' ').slice(0, 40);
+}
+async function markTyped(at) {
+  const tab = walk;
+  // Paused or taken over already: the page is never read while the person holds the tab (Greptile on #1960).
+  if (!tab || fences !== at) return undefined;
+  const named = await inLookout(`(${fieldName})()`).catch(() => null);
+  // Paused while the name was read: nothing is typed there, so nothing is kept (Greptile on this PR).
+  if (fences !== at) return undefined;
+  if (typeof named?.value === 'string') (tab.typedIn ??= new Set()).add(named.value);
+  return named?.value;
+}
+function rememberTyped(tab) {
+  tab.leftTyped = [...(tab.typedIn ?? [])].slice(0, 4);
+  // Focus that moved while text went in may have taken some of it to a field between the first and the last: the end
+  // then says there may be more, never that the list is whole (Greptile on #1960).
+  tab.leftMaybeMore = tab.typedMaybeMore === true || (tab.typedIn?.size ?? 0) > 4;
+}
+
 /** The one picture a walk ever attaches: a plain square, drawn here. Nothing from the person's computer, nothing fetched. */
 const PHOTO = { name: 'photo.png', type: 'image/png', side: 192, rgb: [0xb8, 0xc4, 0xd6] };
 let photoData = null;
@@ -2000,6 +2049,8 @@ function keyOf(name) {
 /** What typing must never reach, by what has focus (signin.js `lookInPage`). */
 const UNTYPABLE = { password: 'a password field', card: 'a payment card field', code: 'a one-time code field', frame: 'a frame on another origin' };
 
+/** Keys that change a field's text with none of their own. */
+const EDITS = new Set(['Backspace', 'Delete']);
 /** Keys that only move focus or close something: no text goes in and none comes out, so they leave any field, or a frame on another origin. */
 const MOVES = new Set(['Tab', 'Shift+Tab', 'Escape']);
 
@@ -2240,6 +2291,7 @@ export const ops = {
   async evaluate(req) {
     const tab = walk;
     if (!tab) throw fail('OutingClosed', 'no tab is open');
+    const at = fences;
     const source = await serverExpression(req);
     const run = async () => {
       let world = {};
@@ -2265,6 +2317,8 @@ export const ops = {
     }
     const { result, exceptionDetails } = answer;
     if (exceptionDetails) throw fail('Error', String(exceptionDetails.exception?.description ?? exceptionDetails.text).slice(0, 500));
+    // The page helper that fills a field leaves it focused: its name is kept for the end, as typing's is (Greptile on #1960).
+    if (req.helper === 'typeInto' && result.value) await markTyped(at);
     return result.unserializableValue ? { unserializable: result.unserializableValue } : { value: result.value };
   },
 
@@ -2446,19 +2500,29 @@ export const ops = {
     walk.lastInputAt = Date.now();
     if (action === 'press') {
       await typable(String(key));
+      // Any key that puts text in (Space, Enter, one character however many code units) or takes it out (Greptile on #1960).
+      if (EDITS.has(String(key)) || (() => { try { return Boolean(keyOf(String(key)).text); } catch { return false; } })()) await markTyped(at);
+      // Paused or taken over while the field's name was read: the key goes nowhere (Greptile on this PR).
       overtaken(at);
       // On a focused native list, its choice steps (`stepList`); on another site, where the walk only looks, it stays.
       const listed = await inLookout(`(${stepList})(${JSON.stringify(String(key))}, ${!lookOnly()})`);
       if (listed?.value !== true) await press(key);
     } else {
-      for (const ch of text) {
+      let first;
+      for (const [i, ch] of [...text].entries()) {
         if (lookOnly()) throw fail('NotAllowed', 'on another site a journey only looks');
         await typable();
+        if (i === 0) first = await markTyped(at);
         overtaken(at);
         if (ch === '\n' || ch === '\r') await press('Enter');
         // One code point a key where it has one; anything else is put in as text, as an input method would.
         else if (ch.length === 1 && ch >= ' ' && ch <= '~') await press(ch === ' ' ? 'Space' : ch);
         else await cmd('Input.insertText', { text: ch });
+      }
+      // Where focus ended up: a page that moves it as text arrives (a date in parts) took some of it elsewhere.
+      if (text.length > 1) {
+        const last = await markTyped(at);
+        if (last !== undefined && last !== first && walk) walk.typedMaybeMore = true;
       }
     }
     return {};
@@ -2539,6 +2603,7 @@ export const ops = {
   async close() {
     stopOpening();
     const tab = walk;
+    if (tab) rememberTyped(tab);
     if (tab) tab.ending = true;
     if (tab) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
     walk = null;
