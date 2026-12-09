@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-import { stageStore, storeManifest } from '../scripts/lib/extension-manifests.js';
+import { stageStore } from '../scripts/lib/extension-manifests.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MANIFEST = JSON.parse(readFileSync(path.join(ROOT, 'extension/manifest.json'), 'utf8'));
@@ -23,12 +23,14 @@ describe('agent host', () => {
     assert.ok(MANIFEST.permissions.includes('nativeMessaging'));
   });
 
-  it('stays out of the store build until its own submission', () => {
-    assert.equal(storeManifest(MANIFEST).permissions.includes('nativeMessaging'), false);
+  // The store build carries the agent's line to the CLI as well as Live's to Loop (REN-2053, REN-3189; ruled 8 Dec:
+  // a core draw). Its build switch is on there, held to production like the rest.
+  it('is switched on in the store build', () => {
     const root = path.join(mkdtempSync(path.join(tmpdir(), 'impeccable-agent-')), 'extension');
     try {
       stageStore(path.join(ROOT, 'extension'), root);
-      assert.equal(JSON.parse(readFileSync(path.join(root, 'manifest.json'), 'utf8')).permissions.includes('nativeMessaging'), false);
+      assert.match(readFileSync(path.join(root, 'shared/build.js'), 'utf8'), /devHosts: false, agent: true/);
+      assert.match(readFileSync(path.join(root, 'walks/agent.js'), 'utf8'), /if \(BUILD\.agent && typeof chrome\.runtime\.connectNative === 'function'\)/);
     } finally {
       rmSync(path.dirname(root), { recursive: true, force: true });
     }

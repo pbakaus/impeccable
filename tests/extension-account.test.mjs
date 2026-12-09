@@ -866,6 +866,25 @@ describe('account worker', () => {
     });
   }
 
+  // Abdul's copy (8 Dec): a store package loaded unpacked drops the manifest key, so its id is its own and no server lets
+  // it in. Its failed sign-in says so, rather than "try again"; a copy of ours says the real reason.
+  it('says a failed sign-in is this copy of the extension, when its id is none of ours', async () => {
+    await loaded;
+    startServer(() => json(404, {}));
+    const { id } = chrome.runtime;
+    const warn = console.warn;
+    console.warn = () => undefined;
+    chrome.identity.launchWebAuthFlow = async () => { throw new Error('closed'); };
+    try {
+      assert.deepEqual(await ask({ account: 'sign-in' }, fromPanel), { ok: false, why: 'copy' });
+      chrome.runtime.id = 'apffhogljdpdafpcjokfkgbcmhldjmpi';
+      assert.deepEqual(await ask({ account: 'sign-in' }, { ...fromPanel, id: chrome.runtime.id }), { ok: false, why: 'cancelled' });
+    } finally {
+      chrome.runtime.id = id;
+      console.warn = warn;
+    }
+  });
+
   // A sign-in from the extension opens the Pro welcome page; that page's button (welcome.js) opens the side panel on its tab.
   it('opens the Pro welcome page on the server’s website after the first sign-in only, and the side panel when that page alone asks', async () => {
     await loaded;

@@ -1,7 +1,8 @@
 /**
  * The extension's options page (right-click the toolbar icon, then Options): who is signed in, Sign in or Sign out,
  * and, in a build loaded unpacked, the server it signs in to. It lives under popup/ so the account worker answers it
- * as it answers the popup. The store build and Firefox leave it out.
+ * as it answers the popup. Firefox leaves it out. Until the server offers sign-in, nobody is signed in and the build
+ * can't pick another server (the store's), it shows no account at all (REN-2932).
  */
 (() => {
   const WORDS = globalThis.IMPECCABLE_WORDS.popup;
@@ -15,11 +16,13 @@
     status = next;
     const signedIn = next?.signedIn === true;
     document.body.dataset.account = signedIn ? 'signed-in' : 'signed-out';
+    const offered = signedIn || next?.available === true || typeof next?.server === 'string';
+    $('account-label').hidden = !offered;
     $('account-label').textContent = signedIn ? WORDS.signedIn : WORDS.signedOut;
     $('account-email').textContent = next?.email ?? '';
     $('account-email').hidden = !signedIn || !next?.email;
     $('btn-account').textContent = signedIn ? WORDS.signOut : WORDS.signIn;
-    $('btn-account').hidden = !next?.ok;
+    $('btn-account').hidden = !next?.ok || !offered;
     $('account-server-row').hidden = typeof next?.server !== 'string';
     if (typeof next?.server === 'string') $('account-server').value = next.server;
   }
@@ -52,7 +55,7 @@
     if (status?.signedIn === true) return;
     if (status?.available !== true) { say(WORDS.signInUnavailable); return; }
     const answer = await ask('sign-in');
-    if (answer?.ok) draw(answer); else say(WORDS.failed);
+    if (answer?.ok) draw(answer); else say(answer?.why === 'copy' ? WORDS.copy : WORDS.failed);
   });
   $('account-server').addEventListener('change', (event) => { say(''); void changeServer(event.target.value); });
   void ask('status').then(draw);

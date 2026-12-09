@@ -24,6 +24,8 @@ let act = () => undefined;
 let account = BUILD.account ? undefined : null;
 /** Whether the panel's last sign-in did not finish: said until one does. */
 let signInFailed = false;
+/** Why the last sign-in failed, as the worker says it: `copy` is a copy no server lets in. */
+let signInWhy = null;
 /**
  * The tab this panel's window shows, and its address (undefined on a stand-in). A finished walk's result is drawn on
  * its own tab alone; a walk stopped or failed says so wherever the panel is.
@@ -2039,6 +2041,7 @@ async function signIn(control) {
   const answer = await chrome.runtime.sendMessage({ account: 'sign-in' }).catch(() => null);
   pre.signingIn = false;
   signInFailed = answer?.ok !== true;
+  signInWhy = answer?.why ?? null;
   if (!signInFailed) take(answer);
   if (account?.signedIn === true) void loadPersonas();
   // History that couldn't be read for want of a sign-in is asked again too.
@@ -2116,7 +2119,7 @@ function signedOut() {
   return [scanTop(), el('h1', { class: 'hd out-hd', text: COPY.out.headline }),
     group(COPY.out.look), el('div', { class: 'out-look' }, tile('slop', 'wide'), tile('focus', 'half'), tile('align', 'half')),
     group(COPY.out.feel), el('div', { class: 'out-feel' }, tile('heat', 'tall'), journeys),
-    signInFailed && !pre.signingIn ? el('p', { class: 'err out-line', role: 'alert', text: COPY.signedOut.failed }) : null,
+    signInFailed && !pre.signingIn ? el('p', { class: 'err out-line', role: 'alert', text: signInWhy === 'copy' ? COPY.signedOut.copy : COPY.signedOut.failed }) : null,
     pre.signingIn ? el('p', { class: 'task out-line', role: 'status', text: COPY.signedOut.signingIn }) : null];
 }
 
@@ -2235,7 +2238,7 @@ const notPro = () => [scanTop(), scanBox(), el('div', { class: 'foot' }, el('p',
   button('get-pro', COPY.notPro.getPro, 'gold full', () => { awaitPro(); void chrome.runtime.sendMessage({ account: 'get-pro' }).catch(() => undefined); }),
   button('another-account', COPY.notPro.other, 'sec full', () => { void signOut(); }))];
 
-/** No account here (the store build, or a server not yet offering sign-in): the detector alone. */
+/** No account here (a server not yet offering sign-in): the detector alone. */
 const terminal = () => [scanTop(), scanBox()];
 
 /* ------------------------------ first run ------------------------------ */

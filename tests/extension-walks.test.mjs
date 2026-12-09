@@ -62,10 +62,11 @@ describe('walk contract with the web app', () => {
 // A journey the person's own agent started, handed over with no page (REN-3189): walked only on sites they always allow.
 describe('agent journey hand-off', () => {
   // Codex's read: the gate must exist in the builds themselves, not only in tests that pass `auto` in.
-  it('lets the person’s agent act in the build loaded unpacked, and not in the store build', async () => {
+  // The store build carries it too, let in only while signed in with Pro (walks/agent.js `admit`, REN-2053).
+  it('lets the person’s agent act in the build loaded unpacked and in the store build', async () => {
     const dev = await import(pathToFileURL(path.join(ROOT, 'extension/shared/build.js')).href);
     const store = await import(pathToFileURL(path.join(STORE(), 'shared/build.js')).href);
-    assert.deepEqual([dev.BUILD.agent, store.BUILD.agent], [true, false]);
+    assert.deepEqual([dev.BUILD.agent, store.BUILD.agent], [true, true]);
   });
 
   const always = ['http://localhost:3000', 'https://shop.example'];
@@ -4069,30 +4070,25 @@ describe('derived extension manifests', () => {
     assert.deepEqual(readdirSync(FIREFOX(), { recursive: true }).filter((file) => /^(walks|account)\b|^background\/chrome-worker\.js$|popup\/(account|words)\.js$/.test(file)), []);
   });
 
-  it('ships walks in the store build, held to production hosts with its switches off, and the account out', () => {
+  it('ships walks in the store build, held to production hosts, with dev hosts off and the agent\'s line on', () => {
     const store = STORE();
     const manifest = JSON.parse(readFileSync(path.join(store, 'manifest.json'), 'utf8'));
     const shipped = readdirSync(store, { recursive: true });
     assert.deepEqual(files('walks').filter((file) => !shipped.includes(file)), [], 'every walk file');
-    assert.deepEqual(shipped.filter((file) => /^account\b|popup\/(account|words)\.js$/.test(file)), []);
-    assert.deepEqual(files('account').filter((file) => isStoreFile(file)), []);
     assert.equal(isStoreFile('outing.json'), false, 'a browser test\'s outing.json');
     assert.deepEqual(moduleReferences(store, manifest.background.service_worker).filter((file) => !existsSync(path.join(store, file))), []);
-    assert.deepEqual(manifest.content_scripts.flatMap((entry) => entry.js).sort(), ['walks/handoff-content.js', 'walks/present.js']);
-    const matches = manifest.content_scripts.flatMap((entry) => entry.matches);
-    assert.deepEqual(matches.filter((match) => /staging|localhost/.test(match)), []);
+    const walkMatches = manifest.content_scripts.filter((entry) => entry.js.some((file) => file.startsWith('walks/'))).flatMap((entry) => entry.matches);
+    assert.deepEqual(walkMatches.filter((match) => /staging|localhost/.test(match)), []);
     assert.equal('key' in manifest, false);
-    assert.match(readFileSync(path.join(store, 'shared/build.js'), 'utf8'), /account: false, devHosts: false/);
-    assert.doesNotMatch(readFileSync(path.join(store, 'popup/popup.html'), 'utf8'), /account\.js|words\.js/);
-    assert.deepEqual(['account/worker.js', 'walks/worker.js'].filter((file) => !moduleReferences(path.join(ROOT, 'extension'), MANIFEST.background.service_worker).includes(file)), []);
+    assert.match(readFileSync(path.join(store, 'shared/build.js'), 'utf8'), /devHosts: false, agent: true/);
   });
 });
 
 // Chrome's permission warnings (developer.chrome.com, "Permissions list" and "Permission warning guidelines"): the
 // permissions below show none. Any other permission, and any host, counts as one. An update that adds a warning
-// switches the extension off until the person accepts it: walks add the four of driving a tab, and nothing else. The
-// account (not in the store build) adds one more: the notice when an agent asks for a journey. So does the person's own
-// agent's line to the CLI (walks/agent.js), the developer build's alone until its own submission.
+// switches the extension off until the person accepts it: walks add the four of driving a tab. The account (in the
+// store build since REN-2932) adds two more in the same prompt: the notice when an agent asks for a journey, and the
+// line to Loop for Live and to the CLI for the person's own agent (account/live/loop.js, walks/agent.js).
 describe('extension install warnings', () => {
   const SILENT = ['activeTab', 'alarms', 'declarativeNetRequestWithHostAccess', 'identity', 'offscreen', 'scripting', 'sidePanel', 'storage'];
   /** As published in 1.4.0, the version people have installed. */
@@ -4101,7 +4097,7 @@ describe('extension install warnings', () => {
   const hosts = (manifest) => [...(manifest.host_permissions ?? []), ...(manifest.content_scripts ?? []).flatMap((entry) => entry.matches)];
 
   const GAINED = ['debugger', 'downloads', 'tabGroups', 'tabs'];
-  for (const [label, manifest, account] of [['loaded unpacked', MANIFEST, ['nativeMessaging', 'notifications']], ['the store build', storeManifest(MANIFEST), []]]) {
+  for (const [label, manifest, account] of [['loaded unpacked', MANIFEST, ['nativeMessaging', 'notifications']], ['the store build', storeManifest(MANIFEST), ['nativeMessaging', 'notifications']]]) {
     it(`asks for no warning 1.4.0 did not but walks': ${label}`, () => {
       assert.deepEqual(warned(manifest), [...warned(PUBLISHED), ...GAINED, ...account].sort());
       // 1.4.0 has every site, so any content script's pages are already in its warning.

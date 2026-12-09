@@ -1699,9 +1699,10 @@ test('the side panel’s first run shows once: Before you start, then the tab gr
   assert.equal(next.body.dataset.screen, 'home');
 });
 
-test('the store build’s side panel asks nothing of an account and offers only the detector and the cog', async () => {
-  const h = await sidePanel({ view: STUBS['signed-out'], status: signedIn, root: stagedStore() });
-  assert.deepEqual([h.sent.filter((m) => m.account), h.acts(), h.body.dataset.account], [[], ['settings'], 'off']);
+// REN-2932: the store build carries the account, and signs in against production once the server offers sign-in.
+test('the store build’s side panel signs in like the developer build once production offers it', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, root: stagedStore(), personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
+  assert.deepEqual([h.sent.some((m) => m.account === 'status'), h.body.dataset.screen], [true, 'home']);
 });
 
 /* ------------------------------ the detector: "Scan is the welcome" (REN-2575) ------------------------------ */
@@ -2145,17 +2146,57 @@ test('Settings lists the rules turned off by name, and Turn on brings one back',
   assert.equal(h.node('rules-off').hidden, true, 'nothing turned off: no list');
 });
 
-// The launch gate: a build without the account shows nothing of sign-in or Pro, in the side panel or the popup.
+// The launch gate: while production doesn't offer sign-in, the store build shows nothing of sign-in or Pro, in the side
+// panel or the popup (REN-2932: the account is in the build, held back by the server's word alone).
 const PRO = /\bPro\b|sign.?in/i;
-test('the store build’s side panel shows no sign-in and no Pro', async () => {
+test('the store build’s side panel shows no sign-in and no Pro while production offers no sign-in', async () => {
   const store = stagedStore();
-  const h = await sidePanel({ view: STUBS['signed-out'], status: signedIn, root: store });
+  const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: false }, root: store });
   assert.equal(h.body.dataset.screen, 'terminal');
+  assert.deepEqual(h.acts(), ['settings'], 'the detector and the cog alone');
   assert.doesNotMatch(words(h.body), PRO);
   assert.doesNotMatch(words(h.body), /npx|terminal/i, 'the detector alone: no command to copy');
   const page = readFileSync(path.join(store, 'walks/panel/panel.html'), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
   assert.doesNotMatch(page.replace(/<[^>]+>/g, ' '), PRO);
   assert.doesNotMatch(readFileSync(path.join(store, 'popup/popup.js'), 'utf8') + readFileSync(path.join(store, 'shared/findings-list.js'), 'utf8'), /['"`][^'"`]*\b(Pro|Sign in)\b[^'"`]*['"`]/);
+});
+
+// The Options page (right-click the toolbar icon) is in the store build too: it offers no sign-in until the server does.
+async function storeOptionsPage(sources, status) {
+  const els = {};
+  const el = (id) => (els[id] ??= { id, hidden: false, textContent: '', value: '', listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; }, replaceChildren() {}, setAttribute() {} });
+  const context = {
+    document: { getElementById: el, body: { dataset: {} }, createElement: () => el(Math.random().toString()) },
+    chrome: {
+      runtime: { lastError: null, sendMessage: (msg, done) => done(msg.account === 'status' ? status : null) },
+      storage: { local: { get: async () => ({}), set: async () => {} }, onChanged: { addListener() {} } },
+    },
+    URL,
+  };
+  context.globalThis = context;
+  vm.createContext(context);
+  for (const source of sources) vm.runInContext(source, context);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return el;
+}
+
+test('the store build’s Options page shows no account while production offers no sign-in, and Sign in with Pro once it does', async () => {
+  const store = stagedStore();
+  const sources = ['popup/words.js', 'popup/settings.js'].map((file) => readFileSync(path.join(store, file), 'utf8'));
+  const off = await storeOptionsPage(sources, { ok: true, available: false });
+  assert.deepEqual([off('account-label').hidden, off('btn-account').hidden], [true, true]);
+  const on = await storeOptionsPage(sources, { ok: true, available: true });
+  assert.deepEqual([on('account-label').hidden, on('btn-account').hidden, on('btn-account').textContent], [false, false, 'Sign in with Pro']);
+  // The rows set a `display` of their own, which would show the Server field and an empty list of sites regardless.
+  assert.match(readFileSync(path.join(store, 'popup/settings.html'), 'utf8'), /\[hidden\] \{ display: none !important; \}/);
+});
+
+// Once production offers sign-in, the store build has the signed-out home: every tool, and Journeys with its sign-in.
+test('the store build’s side panel opens the signed-out home once production offers sign-in', async () => {
+  const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, root: stagedStore() });
+  assert.equal(h.body.dataset.screen, 'signed-out');
+  assert.deepEqual(h.acts().filter((act) => /^out-|^sign-in$/.test(act)).sort(), ['out-align', 'out-focus', 'out-heat', 'out-slop', 'sign-in']);
+  assert.match(words(h.body), /Before you ship.*Sign in with Pro/s);
 });
 
 test('the Firefox popup shows no sign-in and no Pro', async () => {
@@ -2178,6 +2219,15 @@ test('signed out, the side panel shows the page it is on, the home of tools, and
   assert.match(words(h.app.querySelector('[data-act="sign-in"]')), /Journeys[\s\S]*Sign in with Pro/);
   await h.press('sign-in');
   assert.ok(h.sent.some((m) => m.account === 'sign-in'));
+});
+
+// Abdul's copy (8 Dec): a failed sign-in in a copy no server lets in says so, not "try again"; any other failure says try again.
+test('a failed sign-in says when it is this copy of the extension, and try again otherwise', async () => {
+  for (const [why, line] of [['copy', /This copy of Impeccable can’t sign in\. Install Impeccable from the Chrome Web Store\./], ['cancelled', /Sign-in didn’t finish\. Try again\./]]) {
+    const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, signIn: { ok: false, why } });
+    await h.press('sign-in');
+    assert.match(words(h.app), line, why);
+  }
 });
 
 // Catches Scan alone for good after a reload: the panel's first status came before a cold server answered, and the

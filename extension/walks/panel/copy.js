@@ -31,7 +31,7 @@ export const COPY = {
     allowNote: (host) => `${host} joins the sites your agent may always use. Remove it in Options.`,
     later: 'Not now',
   },
-  signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', signingIn: 'Finish in the window Chrome opened.' },
+  signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', copy: 'This copy of Impeccable can’t sign in. Install Impeccable from the Chrome Web Store.', signingIn: 'Finish in the window Chrome opened.' },
   /** The signed-out home (locked 4 December 2026, build/extension-captures/uiux/COPY-DECISION.md) and its tools' screens. */
   out: {
     headline: 'Before you ship',
@@ -228,7 +228,7 @@ export const COPY = {
   },
   /**
    * The cog's popover: who is signed in, Report an issue, and Sign out. `noAccount` is the cog's name where there is no
-   * account (the store build, or a server not yet offering sign-in), `settings` on Slop check, whose settings it holds.
+   * account (a server not yet offering sign-in), `settings` on Slop check, whose settings it holds.
    */
   account: { title: 'Account', noAccount: 'Help', settings: 'Settings', signedIn: 'Signed in as', sites: 'Sites your agent may use', help: 'Report an issue', signOut: 'Sign out' },
   /** Your personas, from the cog: the person's own, each with Remove (asking `ask.title` first), and the six everyone has. */
