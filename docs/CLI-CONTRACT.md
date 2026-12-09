@@ -3117,7 +3117,7 @@ With the plan part, and only with it, `context` prints one more part right after
 it, fixed text:
 
 ```
-LOOP_ROUND: with loop.post among your tools, a direction or layout round whose cards are all HTML sketches goes to Loop, not the decision page. Write the payload first and post before any sketch is shot, as the round field of loop.post says, in place of serve-question --start. Serve the decision page only when that field says to.
+LOOP_ROUND: with loop.post among your tools, a direction or layout round whose cards are all HTML sketches goes to Loop, not the decision page. Write the payload first, then follow the round field of loop.post in place of serve-question --start. Serve the decision page only when that field says to.
 ```
 
 The skill's steps name only the decision page, and a walked agent that follows
@@ -3716,12 +3716,17 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   once links are followed is refused before anything is read. A
   list without `loop.post` gains nothing. The property's description is the
   whole instruction for when to send a round here (a direction or layout round
-  whose cards are HTML sketches with no generated comp: set each card's
-  `picture` to `<card id>/<W>x<H>.png` in the payload's folder, post once before
-  any sketch is shot, then write and shoot each sketch with `impeccable shot
-  --out <the payload's folder>/<card id>` and wait with `loop.answer` once all
-  are shot; serve the round on the decision page when the reply names it, and
-  fix any other refusal and post again); the skill carries none of it, so a free or signed-out
+  whose cards are HTML sketches with no generated comp; serve the round on the
+  decision page when the reply names it, and fix any other refusal and post
+  again): when the service's `loop.post` entry advertises
+  `_meta.latePictures: true` (REN-3105), the description tells the agent to set
+  each card's `picture` to `<card id>/<W>x<H>.png` in the payload's folder,
+  post once before any sketch is shot, then write and shoot each sketch with
+  `impeccable shot --out <the payload's folder>/<card id>` and wait with
+  `loop.answer` once all are shot; without that flag, it tells the agent to
+  shoot each sketch first and then post with `round` and `wait_seconds`, and a
+  round with unshot pictures is refused before posting. The skill carries none
+  of it, so a free or signed-out
   session never reads it. `context`'s `LOOP_ROUND` part, printed only beside
   `PLAN:`, points the agent at it. With no `notes` from the agent the card says
   `None of these? Say what you'd like instead and you'll get three more.`
@@ -3741,10 +3746,15 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
     2048 x 1280, 1600 x 1000, 1280 x 800, 1024 x 640, 800 x 500 or 640 x 400
     that does. One that can't be read as a picture or fits in none is refused,
     naming the decision page command. One within both caps is sent byte for
-    byte. A picture with no file there yet (its shot still to come, REN-3105)
-    must be named with no way up (no `..`, not absolute); it is declared at the
-    cap (`format` `webp`, `bytes` 1500000, an upper bound the service accepts a
-    smaller picture under) and lands later, below. Nothing is inferred
+    byte. When `_meta.latePictures: true` is advertised, a picture with no file
+    there yet — or an existing regular file inside the payload's folder older
+    than the payload file (an earlier round's shot, REN-3105) — must be named
+    with no way up (no `..`, not absolute); it is declared at the cap (`format`
+    `webp`, `bytes` 1500000, an upper bound the service accepts a smaller
+    picture under) and lands later, below. Without `_meta.latePictures: true`,
+    a missing picture is refused before posting ("shoot each sketch first, then
+    post") and an existing file on disk is read as ready regardless of its
+    timestamp. Nothing is inferred
     from `comp` or `html`. The payload is a regular file of at most 512 KB.
   - `round` with `interaction`, `attachments`, `screenshot` or `options` is
     refused. Any refusal is the tool's error text, naming the field or path, and
@@ -3764,16 +3774,30 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   items too); the deliveries it hands over are receipted once the reply is
   written, as a `loop.answer`'s are. A wait that fails leaves the post's answer.
   A round with looks still to be shot posts at once: the card shows a drawing
-  slot for each. The process then watches each such picture's path for up to
-  20 minutes and, once its file is the same size on two reads 0.4 s apart,
-  still resolves inside the payload's folder, is a regular file and reads as a
-  whole picture, PUTs it to its own address as a lossless webp within the caps
-  above, in whatever order the shots finish (a failed PUT is tried three times
-  in all). Such a post never waits, whatever `wait_seconds` says, and its reply
-  adds a line telling the agent to shoot each sketch now and wait with
-  `loop.answer` once all are shot.
+  slot for each. When Loop is open (`loop.connected` not false), the process
+  records the round (by card id and `question_key`) and watches each such
+  picture's path on its own thread for up to 20 minutes (so a slow or stalled
+  upload on one look never blocks the others); once its file is no older than the
+  payload, has the same non-zero size and modification time on two reads 0.4 s
+  apart, still resolves inside the payload's folder, is a regular file and reads
+  as a whole picture, it PUTs it to its own address as a lossless webp within
+  the caps above, in whatever order the shots finish (a failed PUT is tried
+  three times in all, and a stable file that still cannot be read as a picture
+  after three ticks fails; failures and 20-minute timeouts are recorded per look,
+  and `loop.withdraw` stops watching that card).
+  Such a post never waits, whatever `wait_seconds` says, and its reply adds a
+  line naming every watched path and telling the agent to shoot each sketch now
+  and wait with `loop.answer` once all are shot. When the agent calls
+  `loop.answer` for that card while any look is still drawing, failed, or timed
+  out (after briefly letting an already-written fresh shot finish uploading),
+  the process forces `wait_seconds` to `0` and appends a line naming each
+  unlanded look's path and the fix: shoot any missing sketch to that path, or
+  post again with the same `question_key`, or serve the decision page without
+  `--ready`. When Loop is closed, no watcher starts.
   A round Loop can't show goes to the decision page, named with its command
-  (`<this engine> serve-question --start --ready --payload <the round's path>`, the running engine's own path and the payload path each quoted when needed,
+  (`<this engine> serve-question --start --ready --payload <the round's path>`,
+  dropping `--ready` while looks are still to be shot, the running engine's own
+  path and the payload path each quoted when needed,
   where `--ready` tells `serve-question --start` not to fingerprint sketches
   or comps already on disk as stale from an earlier round), in three cases.
   The service's answer says `loop.connected` false: its `loop.next` is
