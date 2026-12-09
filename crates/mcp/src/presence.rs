@@ -376,6 +376,7 @@ pub(crate) fn agents_with_loop(
     }
     let mut cursor_app_emitted = false;
     let mut seen_cursor_sessions = std::collections::HashSet::new();
+    let mut repos_by_cwd: HashMap<String, Option<(String, Option<String>)>> = HashMap::new();
     for r in cursor_app_records {
         let Some(session) = r["session"].as_str().filter(|s| !s.is_empty() && !s.chars().any(char::is_control)) else {
             continue;
@@ -399,7 +400,12 @@ pub(crate) fn agents_with_loop(
             continue;
         }
         let cwd = r["cwd"].as_str().filter(|s| !s.is_empty());
-        let repo = cwd.and_then(|c| impeccable_account::repo::repo_key(c, env));
+        let repo = cwd.and_then(|c| {
+            repos_by_cwd
+                .entry(c.to_string())
+                .or_insert_with(|| impeccable_account::repo::repo_key(c, env))
+                .clone()
+        });
         let name = repo
             .as_ref()
             .and_then(|(_, label)| label.as_deref())
