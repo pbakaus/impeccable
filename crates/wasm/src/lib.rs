@@ -41,9 +41,10 @@ pub fn installed_rule_pack() -> Option<&'static dyn RulePack> {
 }
 
 /// `collectBrowserFindings()`: `config_json` is `{ extensionMode,
-/// disabledRules, disabledValues, skipScan, designSystem, lineLengthMax }`;
+/// disabledRules, disabledValues, skipScan, unfoldRepeats, designSystem,
+/// lineLengthMax }`;
 /// returns
-/// `{ groups: [{ el, findings }], pageLevel: [...] }`.
+/// `{ groups: [{ el, findings }], pageLevel: [...], collapsed: [...] }`.
 #[wasm_bindgen]
 pub fn collect_browser_findings(config_json: &str) -> String {
     let mut config: BrowserConfig = serde_json::from_str(config_json).unwrap_or_default();
