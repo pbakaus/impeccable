@@ -203,18 +203,20 @@ fn is_path_like(s: &str) -> bool {
 }
 
 fn is_machine_title(s: &str) -> bool {
-    let t = s.trim();
-    let lower = t.to_ascii_lowercase().replace('\u{2019}', "'");
-    if ["'s macbook", "'s imac", "'s mac studio", "'s mac mini", "'s mac pro"]
+    let lower = s.trim().to_ascii_lowercase().replace('\u{2019}', "'");
+    ["'s macbook", "'s imac", "'s mac studio", "'s mac mini", "'s mac pro"]
         .iter()
         .any(|needle| lower.contains(needle))
-    {
+}
+
+fn is_window_host_suffix(s: &str) -> bool {
+    let t = s.trim();
+    if is_machine_title(t) || t.ends_with(" (") {
         return true;
     }
-    lower.ends_with(".local")
-        || lower.contains(".local ")
-        || lower.contains(".local(")
-        || t.ends_with(" (")
+    t.split([' ', '('])
+        .next()
+        .is_some_and(|host| host.to_ascii_lowercase().ends_with(".local"))
 }
 
 /// True when a candidate session name is actually a raw filesystem path or a terminal/machine window title
@@ -225,7 +227,7 @@ fn is_raw_path_or_window_title(name: &str) -> bool {
         return true;
     }
     if let Some((left, right)) = t.split_once(" @ ") {
-        if is_path_like(left) || left.contains('/') || left.contains('\\') || is_machine_title(right) {
+        if is_path_like(left) || left.contains('/') || left.contains('\\') || is_window_host_suffix(right) {
             return true;
         }
     }
@@ -1150,8 +1152,9 @@ mod tests {
 
     #[test]
     fn clean_name_keeps_human_at_names_and_trims_leading_spaces_before_truncating() {
-        // Human names containing ` @ ` are kept; path/machine window titles using ` @ ` are dropped.
+        // Human names containing ` @ ` or `.local` in task text are kept; path/machine window titles are dropped.
         assert_eq!(clean_name("review @ checkout").as_deref(), Some("review @ checkout"));
+        assert_eq!(clean_name("fix .local discovery").as_deref(), Some("fix .local discovery"));
         assert_eq!(clean_name("~/code/impeccable @ Paul's MacBook Pro ("), None);
         assert_eq!(clean_name("code/impeccable @ devbox"), None);
         assert_eq!(clean_name("project @ devbox.local"), None);
