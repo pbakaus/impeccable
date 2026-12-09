@@ -79,6 +79,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
     let rest = &args[1..];
     // Only this router names the plan for `context`: a value from outside never reaches it.
     io.env.remove(impeccable_account::plan_hint::ENV);
+    io.env.remove(impeccable_context::context_cli::FOUNDATIONS_CONNECT_ENV);
     // The same for its How we build choices.
     io.env.remove(impeccable_context::context_cli::HOW_WE_BUILD_ENV);
     // Chrome starts the binary as the Impeccable extension's native-messaging host, its origin first (REN-2053).
@@ -295,6 +296,12 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "context" => {
             if let Some(plan) = impeccable_account::plan_hint::at_boot(io) {
                 io.env.insert(impeccable_account::plan_hint::ENV.into(), plan.into());
+                if let Some(url) = foundations_connect_url(io) {
+                    io.env.insert(
+                        impeccable_context::context_cli::FOUNDATIONS_CONNECT_ENV.into(),
+                        url,
+                    );
+                }
             }
             // `HOW_WE_BUILD:` lines for the choices that change how the skill works, from the
             // cached How we build reply alone (never the network).
@@ -941,7 +948,7 @@ fn is_build_finish_ship(rest: &[String]) -> bool {
             || rest.iter().any(|a| a == "--disposition=ship"))
 }
 
-fn foundations_connect_hint(io: &Io) -> Option<String> {
+fn foundations_connect_url(io: &Io) -> Option<String> {
     impeccable_account::plan_hint::at_boot(io)?;
     if impeccable_account::repo::github_repository(&io.cwd.to_string_lossy()).is_some() {
         return None;
@@ -950,8 +957,13 @@ fn foundations_connect_hint(io: &Io) -> Option<String> {
         .ok()
         .and_then(|a| a.home_url())
         .unwrap_or("https://app.impeccable.style/app");
+    Some(format!("{home}/-/connect"))
+}
+
+fn foundations_connect_hint(io: &Io) -> Option<String> {
+    let url = foundations_connect_url(io)?;
     Some(format!(
-        "Foundations checks your code for the basics every good app needs. To start yours, push this folder to GitHub and connect it at {home}/-/connect.\n"
+        "Foundations checks your code for the basics every good app needs. To start yours, push this folder to GitHub and connect it at {url}.\n"
     ))
 }
 
