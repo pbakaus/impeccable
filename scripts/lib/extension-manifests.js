@@ -93,6 +93,19 @@ export function stageStore(from, to, { walks = true } = {}) {
   return manifest;
 }
 
+/**
+ * The store build with the source manifest's public key kept, for testing it unpacked before upload: the key pins the
+ * one unpacked ID the server's sign-in knows, where an unpacked copy of the store build gets a random one and every
+ * sign-in is refused. Never uploaded: the store refuses a key.
+ */
+export function stageReviewerTest(from, to) {
+  const { key } = sourceManifest(from);
+  if (!key) throw new Error(`${path.join(from, 'manifest.json')} has no key: the reviewer-test build would get a random ID`);
+  const manifest = { ...stageStore(from, to), key };
+  fs.writeFileSync(path.join(to, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+  return manifest;
+}
+
 /** Every file a module worker loads through static imports, itself included, relative to `dir`. */
 export function moduleReferences(dir, entry) {
   const seen = new Set();
