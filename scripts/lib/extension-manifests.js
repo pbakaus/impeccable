@@ -36,21 +36,13 @@ const ACCOUNT_PERMISSIONS = ['identity', 'alarms', 'notifications'];
 const AGENT_PERMISSIONS = ['nativeMessaging'];
 
 /**
- * What only walks need: a build without them (`walks: false`) asks for none of these. `alarms` and `notifications` are
- * the check-ins for journeys an agent asked for (account/waiting.js) and the agent's line (walks/agent.js), both off
- * there. `tabs` stays: Live reads the tab in front.
- */
-const WALK_ONLY = ['debugger', 'tabGroups', 'downloads', 'declarativeNetRequestWithHostAccess', 'alarms', 'notifications'];
-
-/**
  * The store manifest: no key (the store gives the id), content scripts on production hosts only (and Live's fence on
- * loopback). Without walks (`walks: false`, the fallback if the guard isn't cleared for the store in time): none of
- * their permissions, and none of their content scripts.
+ * loopback).
  */
-export function storeManifest(source, { walks = true } = {}) {
+export function storeManifest(source) {
   const { key: _key, content_scripts: scripts = [], ...rest } = source;
-  const kept = onlyStoreHosts(walks ? scripts : scripts.filter((entry) => !entry.js.some(isWalkFile)));
-  return { ...rest, permissions: walks ? rest.permissions : rest.permissions.filter((permission) => !WALK_ONLY.includes(permission)), ...(kept.length ? { content_scripts: kept } : {}) };
+  const kept = onlyStoreHosts(scripts);
+  return { ...rest, ...(kept.length ? { content_scripts: kept } : {}) };
 }
 
 /** Whether a path in extension/ goes into the store build: all of it but the listing's text and a checkout's litter. */
@@ -60,13 +52,9 @@ export const isStoreFile = (rel) => notListing(rel);
 const isFirefoxFile = (rel) => notListing(rel) && !isAccountFile(rel) && !isWalkFile(rel) && !['background/chrome-worker.js', 'shared/build.js'].includes(rel);
 
 /** The lines the store build changes: production alone, never another server (account/flow.js `issuerAllowed`). */
-const SOURCE_BUILD = 'export const BUILD = { account: true, devHosts: true, agent: true, walks: true };';
+const SOURCE_BUILD = 'export const BUILD = { account: true, devHosts: true, agent: true };';
 const STORE_LINES = {
-  'shared/build.js': [SOURCE_BUILD, 'export const BUILD = { account: true, devHosts: false, agent: true, walks: true };'],
-};
-/** The walks-held build's: no walks, and so no agent's line either (it drives a walk). */
-const HELD_LINES = {
-  'shared/build.js': [SOURCE_BUILD, 'export const BUILD = { account: true, devHosts: false, agent: false, walks: false };'],
+  'shared/build.js': [SOURCE_BUILD, 'export const BUILD = { account: true, devHosts: false, agent: true };'],
 };
 
 /** Replaces `line` in `file` with `instead`; a line not found exactly as written stops the build. */
@@ -87,9 +75,9 @@ function stage(from, to, keep, manifest) {
 const sourceManifest = (from) => JSON.parse(fs.readFileSync(path.join(from, 'manifest.json'), 'utf-8'));
 
 /** Copies extension/ (`from`) to `to` as the store build has it: its files, its lines, its manifest. */
-export function stageStore(from, to, { walks = true } = {}) {
-  const manifest = stage(from, to, isStoreFile, storeManifest(sourceManifest(from), { walks }));
-  for (const [rel, change] of Object.entries(walks ? STORE_LINES : HELD_LINES)) rewrite(path.join(to, rel), change);
+export function stageStore(from, to) {
+  const manifest = stage(from, to, isStoreFile, storeManifest(sourceManifest(from)));
+  for (const [rel, change] of Object.entries(STORE_LINES)) rewrite(path.join(to, rel), change);
   return manifest;
 }
 

@@ -78,13 +78,6 @@ describe('account sign-in flow', () => {
     it(`asks for ${scope}`, () => { assert.equal(readMetadata({ ...META, scopes_supported: listed }, ISSUER).scope, scope); });
   }
 
-  // The walks-held build starts no journeys and makes no personas: its sign-in never asks to, so the consent page never says it.
-  it('asks a build without walks for Live alone beyond who is signed in', () => {
-    const listed = ['account:read', 'personas:read', 'personas:create', 'outings:start', 'live:generate'];
-    assert.equal(readMetadata({ ...META, scopes_supported: listed }, ISSUER, { walks: false }).scope, 'account:read personas:read live:generate');
-    assert.equal(readMetadata({ ...META, scopes_supported: listed }, ISSUER).scope, 'account:read personas:read outings:start personas:create live:generate');
-  });
-
   for (const [issuer, unpacked, allowed] of [
     [PRODUCTION, false, true],
     ['https://api.impeccable-staging.style', false, false],
