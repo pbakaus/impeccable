@@ -169,7 +169,7 @@ async function account() {
   if (offered !== true) return { ok: true, available: false, ...(offered === null ? { undecided: true } : {}), ...server };
   if (!(await session.signedIn())) return { ok: true, available: true, signedIn: false, ...((await session.reviewerOffered()) ? { reviewer: true } : {}), ...server };
   const me = await session.me();
-  return me ? { ok: true, available: true, signedIn: true, email: me.email, pro: me.pro, ...(me.planLine ? { planLine: me.planLine } : {}), ...server } : { ok: true, available: true, signedIn: await session.signedIn(), ...server };
+  return me ? { ok: true, available: true, signedIn: true, email: me.email, pro: me.pro, ...(me.planLine ? { planLine: me.planLine } : {}), ...(me.noApp ? { noApp: true } : {}), ...server } : { ok: true, available: true, signedIn: await session.signedIn(), ...server };
 }
 
 /** The website paired with the account server `at`: a fixed pair, as walks/handoff.js holds it too. */

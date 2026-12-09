@@ -243,6 +243,10 @@ b { font-weight: 500; }
 .end .face { margin-bottom: 14px; }
 .end.is-still .face { box-shadow: 0 0 0 4px var(--paper-raised), 0 0 0 6px var(--gray-2); }
 .end .hd { font-size: 3rem; }
+.end-issues { width: 100%; max-width: 34ch; margin: 4px 0 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: 10px; text-align: left; font-size: 14px; line-height: 1.45; }
+.end-issues b { font-weight: 600; }
+.end-issues span { color: var(--muted); }
+div.hist-row { cursor: default; }
 .screen-end .btn-big { margin-top: 24px; }
 .btn.sm { height: 32px; padding: 0 12px; }
 .btn.full { width: 100%; }
