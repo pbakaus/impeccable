@@ -2213,9 +2213,17 @@ test('the walks-held store build makes Scan home when signed in, and invites to 
   // The cog opens the account there too: Sign out and Having problems? (Greptile on #1966).
   await pro.press('settings');
   assert.deepEqual(pro.acts().filter((act) => act === 'help' || act === 'sign-out'), ['help', 'sign-out']);
+  // Scan is home, so a newer version's line is said there (Greptile on #1966).
+  const updated = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: true, pro: true, email: 'dana@example.com', update: { version: '1.5.0.2', link: 'https://app.impeccable.style/app/-/account?tab=plan#extension' } }, root });
+  assert.equal(updated.body.dataset.screen, 'scan');
+  const line = updated.app.querySelector('[data-update]');
+  assert.ok(line, 'the newer version’s line');
+  assert.equal(line.children.find((child) => child?.tagName === 'A')?.attributes.href, 'https://app.impeccable.style/app/-/account?tab=plan#extension');
   const out = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, root });
   assert.match(words(out.body), /Live redesigns what you point at, and it learns your taste/);
   assert.doesNotMatch(words(out.body), /personas try your app|your agent works/);
+  // Heat map alone takes the whole row: no empty column where Journeys would be (Greptile on #1966).
+  assert.ok(out.app.querySelector('.out-feel').className.includes('solo'));
   // While production offers no sign-in, no Pro at all: the detector and the cog alone (REN-3177).
   const off = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: false }, root });
   assert.equal(off.body.dataset.screen, 'terminal');
