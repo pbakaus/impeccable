@@ -1498,7 +1498,7 @@ function home() {
     el('div', { class: 'box' },
       pre.note ? el('p', { class: 'err', role: 'alert', text: pre.note }) : null,
       // A copy Chrome won't update (loaded from the app's download): one quiet line when a newer one is out.
-      account?.update?.link ? ((link) => el('p', { class: 'line task', 'data-update': '' }, `${COPY.update.line} `,
+      (drawnUpdate = account?.update?.link ?? null) ? ((link) => el('p', { class: 'line task', 'data-update': '' }, `${COPY.update.line} `,
         el('a', { href: link, onclick: (event) => { event.preventDefault(); void chrome.tabs.create({ url: link, active: true }).catch(() => undefined); } }, COPY.update.get)))(account.update.link) : null,
       // Screen on the left and Sees on the right, as tabs on the box's top edge.
       el('div', { class: 'tabs' }, widths(), sights()),
@@ -2388,19 +2388,22 @@ function take(answer) {
 }
 
 /** `taken`: whether to take this answer; every answer, but for Get Pro's rechecks. */
+/** The newer version's link the home last drew (null for none): a line held back while the person typed is drawn later. */
+let drawnUpdate = null;
 async function knowAccount(taken = () => true) {
   const answer = await chrome.runtime.sendMessage({ account: 'status' }).catch(() => null);
   if (!taken(answer)) return;
   // Pro come just now (Get Pro paid for) counts as just signed in: no personas were asked for without it.
   const was = account?.signedIn === true && account.pro !== false;
   const before = screen();
-  const updateBefore = account?.update?.link ?? null;
   take(answer);
   if (account?.signedIn === true && account.pro !== false && (!was || pre.personas === null)) void loadPersonas();
   // Drawn again only when the screen changes, or a newer version's line comes or goes while nobody is typing (Greptile on
   // #1961): a redraw would take the task box, or Make a persona's description, from under the person's typing.
+  // Against the line as last drawn, not the answer before: one held back while the person typed is drawn on the next
+  // answer that comes while they don't (Greptile on #1961).
   const typing = ['TEXTAREA', 'INPUT'].includes(document.activeElement?.tagName);
-  if (screen() !== before || (!typing && (account?.update?.link ?? null) !== updateBefore)) render();
+  if (screen() !== before || (!typing && screen() === 'home' && (account?.update?.link ?? null) !== drawnUpdate)) render();
 }
 
 /** The walk's results page, as the worker kept it: only on the walk's own server (handoff.js `resultLink`). */
