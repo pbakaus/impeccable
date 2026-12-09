@@ -132,21 +132,192 @@ fn detect_harness<'a>(io: &'a Io, input: &Value) -> &'a str {
     "claude"
 }
 
-/// Whether `cmd` starts a local web dev server. Splits shell chains (`&&`, `||`,
-/// `;`, `\n`, `&`) and strips leading env assignments and wrappers (`nohup`,
-/// `npx`, `bunx`, etc.) before matching known dev-server commands.
+/// Whether `cmd` starts a local web dev server. Strips heredoc bodies, splits
+/// shell chains (`&&`, `||`, `;`, `\n`, `&`, subshells), and strips leading env
+/// assignments and wrappers (`nohup`, `npx`, `bunx`, `bash -lc`, etc.) before
+/// matching known dev-server commands.
 pub(crate) fn is_dev_server_command(cmd: &str) -> bool {
-    let lower_whole = cmd.to_ascii_lowercase();
-    if lower_whole.contains("impeccable designer") {
+    is_dev_server_command_depth(cmd, 0)
+}
+
+fn is_dev_server_command_depth(cmd: &str, depth: u8) -> bool {
+    let stripped = strip_heredocs(cmd);
+    if stripped.to_ascii_lowercase().contains("impeccable designer") {
         return false;
     }
-    for segment in split_segments(cmd) {
+    for segment in split_segments(&stripped) {
         let words = shell_words(&segment);
-        if segment_starts_dev_server(&words) {
+        if segment_starts_dev_server(&words, depth) {
             return true;
         }
     }
     false
+}
+
+/// Remove heredoc bodies (`<<EOF ... EOF`, `<<'EOF' ... EOF`, `<<-EOF ... \tEOF`)
+/// and shell `#` comments so file contents written via heredocs are never mistaken
+/// for executed commands.
+fn strip_heredocs(cmd: &str) -> String {
+    let mut out = String::with_capacity(cmd.len());
+    let mut quote: Option<char> = None;
+    let mut pending: Vec<(String, bool)> = Vec::new();
+    let bytes = cmd.as_bytes();
+    let mut idx = 0;
+
+    while idx < cmd.len() {
+        let ch = cmd[idx..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        match quote {
+            Some(q) => {
+                if ch == '\\' && q == '"' {
+                    out.push(ch);
+                    idx += ch_len;
+                    if idx < cmd.len() {
+                        let next = cmd[idx..].chars().next().unwrap();
+                        out.push(next);
+                        idx += next.len_utf8();
+                    }
+                } else {
+                    if ch == q {
+                        quote = None;
+                    }
+                    out.push(ch);
+                    idx += ch_len;
+                }
+            }
+            None => match ch {
+                '\'' | '"' => {
+                    quote = Some(ch);
+                    out.push(ch);
+                    idx += ch_len;
+                }
+                '\\' => {
+                    out.push(ch);
+                    idx += ch_len;
+                    if idx < cmd.len() {
+                        let next = cmd[idx..].chars().next().unwrap();
+                        out.push(next);
+                        idx += next.len_utf8();
+                    }
+                }
+                '#' if out.is_empty()
+                    || out.ends_with(|c: char| {
+                        c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | '{')
+                    }) =>
+                {
+                    // Skip comment text up to (but not including) the newline.
+                    while idx < cmd.len() && bytes[idx] != b'\n' {
+                        idx += 1;
+                    }
+                }
+                '<' if cmd[idx..].starts_with("<<<") => {
+                    out.push_str("<<<");
+                    idx += 3;
+                }
+                '<' if cmd[idx..].starts_with("<<") => {
+                    out.push_str("<<");
+                    idx += 2;
+                    let mut strip_tabs = false;
+                    if cmd[idx..].starts_with('-') {
+                        strip_tabs = true;
+                        out.push('-');
+                        idx += 1;
+                    }
+                    while idx < cmd.len() && matches!(bytes[idx], b' ' | b'\t') {
+                        out.push(bytes[idx] as char);
+                        idx += 1;
+                    }
+                    let mut delim = String::new();
+                    let mut dquote: Option<char> = None;
+                    while idx < cmd.len() {
+                        let dc = cmd[idx..].chars().next().unwrap();
+                        let dlen = dc.len_utf8();
+                        match dquote {
+                            Some(dq) => {
+                                if dc == '\\' && dq == '"' {
+                                    idx += dlen;
+                                    if idx < cmd.len() {
+                                        let next = cmd[idx..].chars().next().unwrap();
+                                        delim.push(next);
+                                        out.push('\\');
+                                        out.push(next);
+                                        idx += next.len_utf8();
+                                    }
+                                } else if dc == dq {
+                                    dquote = None;
+                                    out.push(dc);
+                                    idx += dlen;
+                                } else {
+                                    delim.push(dc);
+                                    out.push(dc);
+                                    idx += dlen;
+                                }
+                            }
+                            None => match dc {
+                                '\'' | '"' => {
+                                    dquote = Some(dc);
+                                    out.push(dc);
+                                    idx += dlen;
+                                }
+                                '\\' => {
+                                    out.push(dc);
+                                    idx += dlen;
+                                    if idx < cmd.len() {
+                                        let next = cmd[idx..].chars().next().unwrap();
+                                        delim.push(next);
+                                        out.push(next);
+                                        idx += next.len_utf8();
+                                    }
+                                }
+                                c if c.is_whitespace()
+                                    || matches!(c, ';' | '&' | '|' | '<' | '>' | '(' | ')') =>
+                                {
+                                    break;
+                                }
+                                _ => {
+                                    delim.push(dc);
+                                    out.push(dc);
+                                    idx += dlen;
+                                }
+                            },
+                        }
+                    }
+                    if !delim.is_empty() {
+                        pending.push((delim, strip_tabs));
+                    }
+                }
+                '\n' => {
+                    out.push('\n');
+                    idx += 1;
+                    if !pending.is_empty() {
+                        for (delim, strip_tabs) in std::mem::take(&mut pending) {
+                            while idx < cmd.len() {
+                                let line_end = cmd[idx..]
+                                    .find('\n')
+                                    .map(|rel| idx + rel)
+                                    .unwrap_or(cmd.len());
+                                let raw_line = cmd[idx..line_end].trim_end_matches('\r');
+                                idx = if line_end < cmd.len() { line_end + 1 } else { cmd.len() };
+                                let candidate = if strip_tabs {
+                                    raw_line.trim_start_matches('\t')
+                                } else {
+                                    raw_line
+                                };
+                                if candidate == delim {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    out.push(ch);
+                    idx += ch_len;
+                }
+            },
+        }
+    }
+    out
 }
 
 fn split_segments(cmd: &str) -> Vec<String> {
@@ -185,6 +356,14 @@ fn split_segments(cmd: &str) -> Vec<String> {
                         chars.next();
                     }
                     if !cur.trim().is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                }
+                '(' | ')' => {
+                    // Split subshells like `(npm run dev) &`, but leave `$(...)` intact.
+                    if c == '(' && cur.ends_with('$') {
+                        cur.push(c);
+                    } else if !cur.trim().is_empty() {
                         out.push(std::mem::take(&mut cur));
                     }
                 }
@@ -267,7 +446,7 @@ fn basename(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
-fn segment_starts_dev_server(words: &[String]) -> bool {
+fn segment_starts_dev_server(words: &[String], depth: u8) -> bool {
     if words.is_empty() {
         return false;
     }
@@ -275,11 +454,11 @@ fn segment_starts_dev_server(words: &[String]) -> bool {
         return false;
     }
 
-    // Strip leading env assignments and common command wrappers.
+    // Strip leading env assignments, command-group braces, and common wrappers.
     let mut i = 0;
     while i < words.len() {
         let w = words[i].as_str();
-        if is_env_assignment(w) {
+        if w == "{" || is_env_assignment(w) {
             i += 1;
             continue;
         }
@@ -290,6 +469,41 @@ fn segment_starts_dev_server(words: &[String]) -> bool {
                 while i < words.len() && words[i].starts_with('-') {
                     i += 1;
                 }
+            }
+            "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => {
+                let mut j = i + 1;
+                let mut saw_c = false;
+                while j < words.len() {
+                    let arg = words[j].as_str();
+                    if arg == "--" {
+                        j += 1;
+                        break;
+                    }
+                    if arg.starts_with('-') && arg.len() > 1 {
+                        if arg == "-c"
+                            || (!arg.starts_with("--")
+                                && arg[1..].bytes().all(|ch| ch.is_ascii_alphabetic())
+                                && arg[1..].contains('c'))
+                        {
+                            saw_c = true;
+                        }
+                        j += 1;
+                        if saw_c {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if saw_c {
+                    if words.get(j).map(String::as_str) == Some("--") {
+                        j += 1;
+                    }
+                    if let Some(script) = words.get(j) {
+                        return depth < 4 && is_dev_server_command_depth(script, depth + 1);
+                    }
+                }
+                return false;
             }
             "npx" | "bunx" | "pnpx" => {
                 i += 1;
@@ -353,7 +567,7 @@ fn segment_starts_dev_server(words: &[String]) -> bool {
         if matches!(sub, Some("exec" | "x")) {
             let next_start = i + 1 + idx + 1;
             if next_start < words.len() {
-                return segment_starts_dev_server(&words[next_start..]);
+                return segment_starts_dev_server(&words[next_start..], depth);
             }
         }
         return false;
@@ -514,6 +728,16 @@ mod tests {
             "hugo server -D",
             "trunk serve",
             "npm exec vite",
+            "(npm run dev) &",
+            "(cd apps/web && npm run dev) &",
+            "{ npm run dev; } &",
+            "bash -lc 'npm run dev'",
+            "sh -c \"cd app && vite --port 5173\"",
+            "zsh -l -c 'pnpm dev'",
+            "nohup bash -c 'npm run dev' >/tmp/dev.log 2>&1 &",
+            "cat <<EOF > .env\nPORT=3000\nEOF\nnpm run dev",
+            "cat <<-EOF > .env\n\tPORT=3000\n\tEOF\nvite --port 5173",
+            "cat <<< 'hello'\nnpm run dev",
         ] {
             assert!(is_dev_server_command(yes), "expected dev server: {yes}");
         }
@@ -521,6 +745,16 @@ mod tests {
         for no in [
             "npx impeccable designer --wait",
             "impeccable designer",
+            "bash -lc 'npx impeccable designer --wait'",
+            "bash -lc 'npm test'",
+            "cat > dev.sh <<EOF\nnpm run dev\nEOF",
+            "cat <<'EOF' > start.sh\n#!/bin/sh\nvite --port 5173\nEOF\necho done",
+            "cat <<-EOF > dev.sh\n\tnpm run dev\n\tEOF",
+            "cat <<A; cat <<B\nnpm run dev\nA\nvite\nB",
+            "bash -lc \"cat > dev.sh <<EOF\nnpm run dev\nEOF\"",
+            "# npm run dev",
+            "echo '(npm run dev)'",
+            "cat <<< 'npm run dev'",
             "npm install",
             "npm ci",
             "npm test",
