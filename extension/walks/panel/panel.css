@@ -128,7 +128,7 @@ b { font-weight: 500; }
 /*
  * Words past the box's edge fade out over 18px there (panel.js \`fade\`); the scrollbar's 6px strip stays unmasked.
  */
-.text[data-fade~="top"], .text[data-fade~="bottom"], .groups[data-fade~="top"], .groups[data-fade~="bottom"] { mask-size: calc(100% - 6px) 100%, 6px 100%; mask-position: 0 0, 100% 0; mask-repeat: no-repeat; }
+.text[data-fade~="top"], .text[data-fade~="bottom"] { mask-size: calc(100% - 6px) 100%, 6px 100%; mask-position: 0 0, 100% 0; mask-repeat: no-repeat; }
 .text[data-fade="bottom"], .groups[data-fade="bottom"] { mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent), linear-gradient(#000, #000); }
 .text[data-fade="top"], .groups[data-fade="top"] { mask-image: linear-gradient(to bottom, transparent, #000 18px), linear-gradient(#000, #000); }
 .text[data-fade="top bottom"], .groups[data-fade="top bottom"] { mask-image: linear-gradient(to bottom, transparent, #000 18px, #000 calc(100% - 18px), transparent), linear-gradient(#000, #000); }
@@ -338,6 +338,8 @@ b { font-weight: 500; }
 /* Each group's rows in one white card, under its name; all of it scrolls as one. */
 .groups { flex: 0 1 auto; min-height: 0; overflow-y: auto; padding: 18px 2px 14px; }
 .hist { overflow: hidden; border-radius: 16px; background: var(--paper-raised); box-shadow: 0 0 0 1px oklch(13% 0 0 / .12), 0 1px 2px oklch(13% 0 0 / .05), 0 6px 12px oklch(13% 0 0 / .04); }
+/* The fade runs the full width here, over the card's right edge too. */
+.groups[data-fade] { mask-composite: intersect; }
 .hist + .out-grp { margin-top: 24px; }
 .hist-row { width: 100%; display: flex; gap: 12px; align-items: flex-start; padding: 13px 16px; text-align: left; }
 .hist li + li { border-top: 1px solid var(--rule); }
