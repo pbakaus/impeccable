@@ -2667,28 +2667,20 @@ fn failed_secondary_claude_upgrade_still_reports_primary_connected() {
 
 #[test]
 fn connect_upgrade_json_reports_per_folder_had_added_skipped_and_cli_version() {
-    let expected_cli_version: String = serde_json::from_str::<serde_json::Value>(include_str!("../../../package.json"))
-        .unwrap()["version"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_ne!(expected_cli_version, env!("CARGO_PKG_VERSION"));
-
     let mut b = Box::new("claude-upgrade-json");
-    // Missing Loop still prints plain CLI release cliVersion in --json error output.
+    // On a bare engine binary (no shim env, no installed skill), cliVersion is null (never 0.1.x).
     let no_loop = b.run(&["loop", "connect", "--upgrade", "--json"]);
     assert!(!no_loop.status.success());
     let no_loop_v: serde_json::Value = serde_json::from_slice(&no_loop.stdout).unwrap();
     assert_eq!(no_loop_v["ok"], false);
-    assert_eq!(no_loop_v["cliVersion"], expected_cli_version);
+    assert!(no_loop_v["cliVersion"].is_null(), "{no_loop_v}");
     assert!(no_loop_v["error"].as_str().is_some());
 
-    // Shim-exported IMPECCABLE_CLI_VERSION overrides the compiled package.json version.
+    // Shim-exported IMPECCABLE_CLI_VERSION supplies the plain CLI release semver.
     b.env.insert("IMPECCABLE_CLI_VERSION".into(), "4.13.7".into());
     let from_shim = b.run(&["loop", "connect", "--check", "--json"]);
     let from_shim_v: serde_json::Value = serde_json::from_slice(&from_shim.stdout).unwrap();
     assert_eq!(from_shim_v["cliVersion"], "4.13.7", "{from_shim_v}");
-    b.env.remove("IMPECCABLE_CLI_VERSION");
 
     // Invalid flag combinations exit 1 and still report cliVersion in --json.
     for bad in [
@@ -2700,7 +2692,7 @@ fn connect_upgrade_json_reports_per_folder_had_added_skipped_and_cli_version() {
         assert!(!out.status.success(), "{bad:?}");
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(v["ok"], false, "{v}");
-        assert_eq!(v["cliVersion"], expected_cli_version, "{v}");
+        assert_eq!(v["cliVersion"], "4.13.7", "{v}");
     }
 
     // 1. Primary ~/.claude connected on Loop 0.2.0 (missing UserPromptSubmit:presence).
@@ -2734,7 +2726,8 @@ fn connect_upgrade_json_reports_per_folder_had_added_skipped_and_cli_version() {
     let empty_sibling = b.home().join(".claude-empty");
     fs::create_dir_all(&empty_sibling).unwrap();
 
-    // 4. Cursor folder with Loop hooks while Loop is 0.2.0 (< 0.2.6) reports loop_update_required.
+    // 4. Cursor folder with Loop hooks while Loop is 0.2.0 (< 0.2.6) reports loop_update_required
+    //    in JSON AND surfaces the skip notice in text output (never claiming "already up to date").
     let cursor_dir = b.home().join(".cursor");
     fs::create_dir_all(&cursor_dir).unwrap();
     let cursor_hooks = serde_json::json!({"version": 1, "hooks": {
@@ -2748,6 +2741,11 @@ fn connect_upgrade_json_reports_per_folder_had_added_skipped_and_cli_version() {
     assert_eq!(cursor_v["folders"][0]["skipped"], true, "{cursor_v}");
     assert_eq!(cursor_v["folders"][0]["reason"], "loop_update_required", "{cursor_v}");
     assert_eq!(fs::read_to_string(cursor_dir.join("hooks.json")).unwrap(), cursor_before);
+    let cursor_txt = b.run(&["loop", "connect", "--upgrade", "--agent", "cursor"]);
+    assert!(cursor_txt.status.success(), "{}", text(&cursor_txt));
+    let cursor_out = text(&cursor_txt);
+    assert!(cursor_out.contains("impeccable loop update"), "{cursor_out}");
+    assert!(!cursor_out.contains("already up to date"), "{cursor_out}");
 
     // Upgrade Loop to 0.2.6. First run --check (both `--check` and `--upgrade --check`):
     // must report the exact hooks it would add while writing nothing at all.
@@ -2764,7 +2762,7 @@ fn connect_upgrade_json_reports_per_folder_had_added_skipped_and_cli_version() {
         assert!(chk.status.success(), "{check_args:?}: {}", text(&chk));
         let cv: serde_json::Value = serde_json::from_slice(&chk.stdout).unwrap();
         assert_eq!(cv["ok"], true, "{cv}");
-        assert_eq!(cv["cliVersion"], expected_cli_version, "{cv}");
+        assert_eq!(cv["cliVersion"], "4.13.7", "{cv}");
         assert_eq!(cv["loopVersion"], "0.2.6", "{cv}");
         let cf = cv["folders"].as_array().unwrap();
         let cfind = |dir: &Path| cf.iter().find(|f| f["path"] == dir.display().to_string()).unwrap();
@@ -2794,7 +2792,7 @@ fn connect_upgrade_json_reports_per_folder_had_added_skipped_and_cli_version() {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|e| panic!("{e}: {}", text(&out)));
     assert_eq!(v["ok"], true, "{v}");
-    assert_eq!(v["cliVersion"], expected_cli_version, "{v}");
+    assert_eq!(v["cliVersion"], "4.13.7", "{v}");
     assert_eq!(v["loopVersion"], "0.2.6", "{v}");
 
     let folders = v["folders"].as_array().unwrap();
@@ -2861,8 +2859,49 @@ fn connect_upgrade_json_reports_per_folder_had_added_skipped_and_cli_version() {
 }
 
 #[test]
-fn connect_upgrade_preserves_mcp_and_rules_on_journaled_codex() {
+fn connect_upgrade_preserves_mcp_and_rules_and_surfaces_codex_trust_outcome() {
     let b = Box::new("codex-upgrade-json");
+    // First test with a Codex CLI that supports app-server hook trust: upgrade succeeds and trusts hooks.
+    script(
+        &b.root.join("bin/codex"),
+        r#"#!/bin/sh
+home="${CODEX_HOME:-$HOME/.codex}"
+f="$home/config.toml"
+t="$home/trusted.list"
+if [ "$1" = app-server ]; then
+  touch "$t"
+  while IFS= read -r line; do
+    id=$(printf '%s' "$line" | jq '.id // empty')
+    [ -n "$id" ] || continue
+    case $(printf '%s' "$line" | jq -r .method) in
+    hooks/list) r=$(jq -c --arg p "$home/hooks.json" --rawfile t "$t" '{data:[{hooks:[.hooks|to_entries[]|.key as $e|.value|to_entries[]|.key as $g|.value.hooks|to_entries[]|($p+":"+($e|gsub("(?<a>[a-z])(?<b>[A-Z])";"\(.a)_\(.b)")|ascii_downcase)+":"+($g|tostring)+":"+(.key|tostring)) as $k|{key:$k,sourcePath:$p,currentHash:("h-"+$k),trustStatus:(if ($t|split("\n")|index($k)) then "trusted" else "untrusted" end)}]}]}' "$home/hooks.json");;
+    config/batchWrite)
+      printf '%s' "$line" | jq -r '.params.edits[]|select(.value!=null)|.keyPath|capture("hooks.state.\"(?<k>.*)\"").k' >> "$t"
+      r='{}';;
+    *) r='{}';;
+    esac
+    printf '{"id":%s,"result":%s}\n' "$id" "$r"
+  done
+  exit 0
+fi
+case "$2" in
+add)
+  n="$3"; shift 3
+  env=""
+  while [ "$1" = --env ]; do env="$env$2
+"; shift 2; done
+  [ "$1" = -- ] && shift
+  cmd="$1"; shift
+  args=""; for a in "$@"; do args="$args${args:+, }\"$a\""; done
+  printf '\n[mcp_servers.%s]\ncommand = "%s"\nargs = [%s]\n' "$n" "$cmd" "$args" >> "$f"
+  if [ -n "$env" ]; then
+    printf '\n[mcp_servers.%s.env]\n' "$n" >> "$f"
+    printf '%s' "$env" | while IFS== read -r k v; do [ -n "$k" ] && printf '%s = "%s"\n' "$k" "$v" >> "$f"; done
+  fi;;
+esac
+exit 0
+"#,
+    );
     b.install_loop_version("0.2.0");
     assert!(b.run(&["loop", "connect", "--agent", "codex"]).status.success());
     let agents_md = b.home().join(".codex/AGENTS.md");
@@ -2881,4 +2920,59 @@ fn connect_upgrade_preserves_mcp_and_rules_on_journaled_codex() {
     assert_eq!(row["added"], serde_json::json!(["UserPromptSubmit:presence"]), "{row}");
     assert_eq!(fs::read_to_string(&agents_md).unwrap(), before_rule);
     assert_eq!(fs::read_to_string(b.home().join(".codex/config.toml")).unwrap(), before_toml);
+    assert!(
+        fs::read_to_string(b.home().join(".codex/trusted.list")).unwrap().contains("user_prompt_submit"),
+        "upgraded presence hook was not trusted in Codex"
+    );
+
+    // When Codex trust fails, --upgrade must surface an error rather than silently succeeding.
+    let b2 = Box::new("codex-upgrade-trust-fail");
+    b2.install_loop_version("0.2.0");
+    assert!(b2.run(&["loop", "connect", "--agent", "codex"]).status.success());
+    b2.install_loop_version("0.2.6");
+    let fail = b2.run(&["loop", "connect", "--upgrade", "--agent", "codex", "--json"]);
+    assert!(!fail.status.success(), "{}", text(&fail));
+    let fv: serde_json::Value = serde_json::from_slice(&fail.stdout).unwrap();
+    assert_eq!(fv["ok"], false, "{fv}");
+    assert_eq!(fv["folders"][0]["added"], serde_json::json!(["UserPromptSubmit:presence"]), "{fv}");
+    assert!(
+        fv["folders"][0]["error"].as_str().is_some_and(|e| e.contains("/hooks")),
+        "{fv}"
+    );
+}
+
+#[test]
+fn connect_upgrade_never_recreates_deleted_mcp_or_approval_files() {
+    let b = Box::new("cursor-upgrade-deleted-mcp");
+    script(&b.root.join("bin/cursor-agent"), "#!/bin/sh\nexit 0\n");
+    b.install_loop_version("0.2.6");
+    assert!(b.run(&["loop", "connect", "--agent", "cursor", "--no-taste"]).status.success());
+    let cursor = b.home().join(".cursor");
+    assert!(cursor.join("mcp.json").exists());
+    assert!(cursor.join("cli-config.json").exists());
+
+    // Simulate the person deleting Cursor's MCP config and approval file while keeping Loop hooks,
+    // plus dropping the presence hook so --upgrade performs a real hook update.
+    fs::remove_file(cursor.join("mcp.json")).unwrap();
+    fs::remove_file(cursor.join("cli-config.json")).unwrap();
+    let helper = b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
+    let partial = serde_json::json!({"version": 1, "hooks": {
+        "stop": [{"command": format!("'{}' 'cursor' 'lifecycle'", helper.display())}]
+    }});
+    fs::write(cursor.join("hooks.json"), serde_json::to_string_pretty(&partial).unwrap()).unwrap();
+
+    let out = b.run(&["loop", "connect", "--upgrade", "--agent", "cursor", "--json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(
+        v["folders"][0]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h == "beforeSubmitPrompt:presence"),
+        "{v}"
+    );
+    assert!(!cursor.join("mcp.json").exists(), "--upgrade must not recreate deleted mcp.json");
+    assert!(!cursor.join("cli-config.json").exists(), "--upgrade must not recreate deleted cli-config.json");
 }

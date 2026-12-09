@@ -2847,10 +2847,12 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   `{ok, cliVersion, loopVersion, folders:[{agent, path, had, added, skipped, reason?, error?}]}`,
   where each hook name in `had` and `added` (the hooks added by `--upgrade`, or
   that `--upgrade` would add under `--check`) is `<Event>:<kind>` (for example
-  `UserPromptSubmit:presence`). `cliVersion` is always the plain semver of the
-  CLI release (for example `4.13.7`, never the engine crate version), present
-  even on errors (missing Loop, non-macOS, invalid flags) so Loop can compare it
-  to its minimum before acting. When `skipped` is true, `reason` is:
+  `UserPromptSubmit:presence`). `cliVersion` is the plain semver of the CLI
+  release (for example `4.13.7`, from `IMPECCABLE_CLI_VERSION` exported by the
+  npm shim or the installed skill's `SKILL.md`, and `null` on a bare engine
+  binary invoked outside both — never the engine crate version), present even on
+  errors (missing Loop, non-macOS, invalid flags) so Loop can compare it to its
+  minimum before acting. When `skipped` is true, `reason` is:
   - `no_loop_hooks`: the folder has no Loop hooks and is left untouched.
   - `loop_update_required`: the installed Loop app is too old to wake this agent; tell the person to update Loop (`impeccable loop update`) before upgrading its hooks.
   Exits 0 iff `ok` is true. `impeccable loop update` reruns this same

@@ -217,19 +217,17 @@ exec "$best" "$@"
 const MCP_NAME: &str = "impeccable";
 /// The agents-engine owner id for everything this writes.
 const OWNER: &str = "impeccable-loop";
-const PACKAGE_JSON: &str = include_str!("../../../package.json");
 
-/// Plain semver of the running CLI release (e.g. `"4.13.7"`), never the engine crate
-/// version (`0.1.x`). Prefers `IMPECCABLE_CLI_VERSION` exported by the npm shim, falling
-/// back to the `package.json` version compiled into this binary.
-pub(crate) fn cli_version(io: &Io) -> String {
+/// Plain semver of the running CLI release (e.g. `"4.13.7"`), matching `impeccable --version`:
+/// prefers `IMPECCABLE_CLI_VERSION` exported by the npm shim (`cli/bin/cli.js`), then the
+/// installed skill's `SKILL.md` frontmatter version, else `None` on a bare engine binary
+/// invoked outside both (never the engine crate version `0.1.x`).
+pub(crate) fn cli_version(io: &Io) -> Option<String> {
     if let Some(v) = io.env("IMPECCABLE_CLI_VERSION").map(str::trim).filter(|v| !v.is_empty()) {
-        return v.to_string();
+        return Some(v.to_string());
     }
-    serde_json::from_str::<Value>(PACKAGE_JSON)
-        .ok()
-        .and_then(|v| v["version"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+    let cwd = io.cwd.to_string_lossy().into_owned();
+    impeccable_context::context_cli::installed_skill_version(&io.env, &cwd)
 }
 const APP: &str = "Applications/Impeccable Loop.app";
 const HELPER: &str = "Contents/MacOS/loop-hook";
@@ -941,11 +939,13 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
                 }
                 Err(e) => {
                     failed += 1;
+                    let after = existing_loop_hooks(d, &root, &helper);
+                    let added: Vec<String> = after.into_iter().filter(|h| !had.contains(h)).collect();
                     folders.push(json!({
                         "agent": d.harness,
                         "path": path_str,
                         "had": had,
-                        "added": [],
+                        "added": added,
                         "skipped": false,
                         "error": e,
                     }));
@@ -1007,6 +1007,12 @@ fn format_upgrade_folders(home: &Path, value: &Value, check_only: bool) -> (Stri
             continue;
         }
         if f["skipped"] == true {
+            if f["reason"] == "loop_update_required" {
+                let agent = f["agent"].as_str().map(label).unwrap_or("this agent");
+                upgraded.push_str(&format!(
+                    "Skipped Loop hooks in {display}: update Loop to use it with {agent}: impeccable loop update\n"
+                ));
+            }
             continue;
         }
         let added: Vec<&str> = f["added"]
@@ -2359,7 +2365,7 @@ fn upgrade_folder_hooks(
     let before = fs::read(&settings).ok();
     let fresh = spec(&target, helper);
     let upgrade_spec = match existing_journal {
-        Some(existing) => Spec { hooks: fresh.hooks, ..existing.clone() },
+        Some(existing) => preserve_existing_non_hook_targets(existing, fresh.hooks),
         None => Spec {
             mcp_entries: Default::default(),
             mcp_servers: vec![],
@@ -2428,17 +2434,56 @@ fn upgrade_folder_hooks(
     if target.harness == "claude" {
         record_extra_account(support, target.harness, &target.root)?;
     }
-    if target.harness == "codex" {
-        if let Some(exe) = resolve(io, "codex") {
-            let _ = codex_trust::trust(&exe, &target.root, &commands(&upgrade_spec));
-        }
-    }
     let after = fs::read(&settings).ok();
     let changed = match (before.as_deref().and_then(|b| serde_json::from_slice::<Value>(b).ok()), after.as_deref().and_then(|b| serde_json::from_slice::<Value>(b).ok())) {
         (Some(a), Some(b)) => a != b,
         _ => before != after,
     };
+    if target.harness == "codex" && changed {
+        let Some(exe) = resolve(io, "codex") else {
+            return Err("upgraded hooks, but couldn't find codex to trust them; approve them in Codex with /hooks".into());
+        };
+        if let Err(e) = codex_trust::trust(&exe, &target.root, &commands(&upgrade_spec)) {
+            return Err(format!("upgraded hooks, but Codex didn't trust them ({e}); approve them in Codex with /hooks"));
+        }
+    }
     Ok(changed)
+}
+
+/// Keep only the existing journal's non-hook entries whose target files still exist on disk,
+/// so `--upgrade` never recreates a deleted MCP config, approval file, or rule file, while
+/// leaving intact files untouched.
+fn preserve_existing_non_hook_targets(existing: &Spec, hooks: Vec<impeccable_agents::Hook>) -> Spec {
+    let mcp_path = match existing.harness.as_str() {
+        "cursor" => Some(existing.root.join("mcp.json")),
+        "copilot" => Some(existing.root.join("mcp-config.json")),
+        "opencode" => Some(existing.root.join("opencode.json")),
+        "antigravity" => Some(existing.root.join("config/mcp_config.json")),
+        _ => None,
+    };
+    let approvals_path = match existing.harness.as_str() {
+        "cursor" => Some(existing.root.join("cli-config.json")),
+        "antigravity" => Some(existing.root.join("antigravity-cli/settings.json")),
+        "codex" => Some(existing.root.join("config.toml")),
+        _ => None,
+    };
+    let rule = rule_file(&existing.harness, &existing.root);
+    Spec {
+        hooks,
+        mcp_servers: vec![],
+        mcp_entries: if mcp_path.is_some_and(|p| p.exists()) {
+            existing.mcp_entries.clone()
+        } else {
+            Default::default()
+        },
+        mcp_approvals: if approvals_path.is_some_and(|p| p.exists()) {
+            existing.mcp_approvals.clone()
+        } else {
+            vec![]
+        },
+        instruction: existing.instruction.clone().filter(|_| rule.exists()),
+        ..existing.clone()
+    }
 }
 
 fn restore_if_unchanged(

@@ -43,7 +43,7 @@ export default [
     id: 'loop-connect-upgrade-bad-args-json',
     verb: 'loop',
     args: ['connect', '--upgrade', '--mcp-only', '--json'],
-    normalize: [['"cliVersion":"[^"]+"', 'g', '"cliVersion":"<VERSION>"']],
+    env: { IMPECCABLE_CLI_VERSION: '4.13.7' },
   },
   {
     id: 'loop-connect-check-json',
@@ -85,10 +85,10 @@ export default [
       IMPECCABLE_AGENTS_HOME: '<WS>/.oracle-home/.impeccable/agents',
       IMPECCABLE_LOOP_SUPPORT: '<WS>/.oracle-home/Library/Application Support/Impeccable Loop',
       IMPECCABLE_ALLOW_TEST_HOME: '1',
+      IMPECCABLE_CLI_VERSION: '4.13.7',
       CLAUDE_CONFIG_DIR: '',
     },
     files: ['.oracle-home/.claude/settings.json', '.oracle-home/.claude-other/settings.json'],
-    normalize: [['"cliVersion":"[^"]+"', 'g', '"cliVersion":"<VERSION>"']],
   },
   // Upgrade-only hook pass on macOS: upgrades folders that already carry Loop hooks, leaves
   // folders without Loop hooks untouched, and reports per-folder had/added/skipped + cliVersion.
@@ -132,10 +132,10 @@ export default [
       IMPECCABLE_AGENTS_HOME: '<WS>/.oracle-home/.impeccable/agents',
       IMPECCABLE_LOOP_SUPPORT: '<WS>/.oracle-home/Library/Application Support/Impeccable Loop',
       IMPECCABLE_ALLOW_TEST_HOME: '1',
+      IMPECCABLE_CLI_VERSION: '4.13.7',
       CLAUDE_CONFIG_DIR: '',
     },
     files: ['.oracle-home/.claude/settings.json', '.oracle-home/.claude-other/settings.json'],
-    normalize: [['"cliVersion":"[^"]+"', 'g', '"cliVersion":"<VERSION>"']],
   },
   { id: 'skills-namespace-install-help', verb: 'skills', args: ['install', '--help'] },
   { id: 'skills-namespace-check-help-short', verb: 'skills', args: ['check', '-h'] },
