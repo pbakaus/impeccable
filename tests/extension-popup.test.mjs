@@ -2285,16 +2285,18 @@ async function optionsPage(answer, { sites = [] } = {}) {
 }
 const PRODUCTION_STATUS = { ok: true, available: true, signedIn: false, server: 'https://api.impeccable.style', unpacked: true };
 
-// The store reviewer's way in: a small link in Options, only while
-// signed out and the server takes sign-ins, asking for the reviewer's sign-in.
-test('Options offers the store reviewer’s sign-in while signed out, and asks the worker for it', async () => {
-  const page = await optionsPage((msg) => (msg.account === 'sign-in' ? { ok: false, why: 'cancelled' } : PRODUCTION_STATUS));
+// The store reviewer's way in: a small link in Options, only while signed out and the server says its reviewer sign-in
+// is open, asking for the reviewer's sign-in. Outside a review window, signed-out people see nothing new.
+test('Options offers the store reviewer’s sign-in only during a review window, and asks the worker for it', async () => {
+  const REVIEW = { ...PRODUCTION_STATUS, reviewer: true };
+  const page = await optionsPage((msg) => (msg.account === 'sign-in' ? { ok: false, why: 'cancelled' } : REVIEW));
   assert.deepEqual([page.el('btn-reviewer').hidden, page.el('btn-reviewer').textContent], [false, 'Chrome Web Store reviewer? Sign in here']);
   await page.el('btn-reviewer').listeners.click();
   assert.deepEqual(JSON.parse(JSON.stringify(page.sent.filter((m) => m.account === 'sign-in'))), [{ account: 'sign-in', reviewer: true }]);
-  const signedIn = await optionsPage(() => ({ ...PRODUCTION_STATUS, signedIn: true, email: 'r@example.com' }));
-  const off = await optionsPage(() => ({ ok: true, available: false }));
-  assert.deepEqual([signedIn.el('btn-reviewer').hidden, off.el('btn-reviewer').hidden], [true, true]);
+  const normal = await optionsPage(() => PRODUCTION_STATUS);
+  const signedIn = await optionsPage(() => ({ ...REVIEW, signedIn: true, email: 'r@example.com' }));
+  const off = await optionsPage(() => ({ ok: true, available: false, reviewer: true }));
+  assert.deepEqual([normal.el('btn-reviewer').hidden, signedIn.el('btn-reviewer').hidden, off.el('btn-reviewer').hidden], [true, true, true]);
 });
 
 // Greptile on #1932: Options' Remove wrote the list from its own page, and could undo an Always allow saved meanwhile,

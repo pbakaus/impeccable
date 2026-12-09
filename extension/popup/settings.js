@@ -23,9 +23,10 @@
     $('account-email').hidden = !signedIn || !next?.email;
     $('btn-account').textContent = signedIn ? WORDS.signOut : WORDS.signIn;
     $('btn-account').hidden = !next?.ok || !offered;
-    // The store reviewer's way in: only while signed out and the server takes sign-ins. The server decides the rest.
+    // The store reviewer's way in: only while signed out and the server says its reviewer sign-in is open, so nobody
+    // sees it outside a review window. The server decides the rest.
     $('btn-reviewer').textContent = WORDS.reviewer;
-    $('btn-reviewer').hidden = signedIn || next?.available !== true;
+    $('btn-reviewer').hidden = signedIn || next?.available !== true || next?.reviewer !== true;
     $('account-server-row').hidden = typeof next?.server !== 'string';
     if (typeof next?.server === 'string') $('account-server').value = next.server;
   }
@@ -65,7 +66,7 @@
     // As Sign in does: a Server change still on its way lands first, so the sign-in opens the server it will answer to.
     if (!$('account-server-row').hidden && !(await changeServer($('account-server').value))) return;
     if (status?.signedIn === true) return;
-    if (status?.available !== true) { say(WORDS.signInUnavailable); return; }
+    if (status?.available !== true || status?.reviewer !== true) { say(WORDS.signInUnavailable); return; }
     const answer = await ask('sign-in', { reviewer: true });
     if (answer?.ok) draw(answer); else say(answer?.why === 'copy' ? WORDS.copy : WORDS.failed);
   });

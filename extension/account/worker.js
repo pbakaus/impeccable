@@ -124,7 +124,7 @@ async function account() {
   // `undecided`: the server was not heard in time, so sign-in is not known to be off, and the panel asks again.
   const offered = await session.available();
   if (offered !== true) return { ok: true, available: false, ...(offered === null ? { undecided: true } : {}), ...server };
-  if (!(await session.signedIn())) return { ok: true, available: true, signedIn: false, ...server };
+  if (!(await session.signedIn())) return { ok: true, available: true, signedIn: false, ...((await session.reviewerOffered()) ? { reviewer: true } : {}), ...server };
   const me = await session.me();
   return me ? { ok: true, available: true, signedIn: true, email: me.email, pro: me.pro, ...(me.planLine ? { planLine: me.planLine } : {}), ...server } : { ok: true, available: true, signedIn: await session.signedIn(), ...server };
 }
