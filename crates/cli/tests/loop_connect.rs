@@ -2664,3 +2664,79 @@ fn failed_secondary_claude_upgrade_still_reports_primary_connected() {
     let claude = status["agents"].as_array().unwrap().iter().find(|a| a["agent"] == "claude").unwrap();
     assert_eq!(claude["connected"], true, "{claude}");
 }
+
+#[test]
+fn claude_connect_installs_dev_server_designer_hook_and_disconnect_removes_it() {
+    use std::io::Write;
+    let b = Box::new("claude-designer-hook");
+    b.install_loop_version("0.2.6");
+    let out = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(out.status.success(), "{}", text(&out));
+
+    let raw = fs::read_to_string(b.home().join(".claude/settings.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let bash_hooks: Vec<&str> = v["hooks"]["PostToolUse"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["matcher"] == "Bash")
+        .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
+        .filter_map(|h| h["command"].as_str())
+        .collect();
+    assert_eq!(bash_hooks.len(), 1, "{raw}");
+    let hook_cmd = bash_hooks[0];
+    assert!(hook_cmd.ends_with(" designer-hook"), "{hook_cmd}");
+
+    // Running the installed hook command via sh with a dev-server Bash event emits `npx impeccable designer --wait`.
+    let event = serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": "npm run dev" },
+        "cwd": b.root.display().to_string(),
+    })
+    .to_string();
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", hook_cmd])
+        .env_clear()
+        .envs(&b.env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(event.as_bytes()).unwrap();
+    let res = child.wait_with_output().unwrap();
+    assert!(res.status.success(), "{}", text(&res));
+    let out_json: serde_json::Value = serde_json::from_slice(&res.stdout).unwrap();
+    let ctx = out_json["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(ctx.contains("npx impeccable designer --wait"), "{ctx}");
+    assert!(ctx.contains("background"), "{ctx}");
+
+    // Non-dev-server command stays silent.
+    let quiet_event = serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": "npm test" },
+        "cwd": b.root.display().to_string(),
+    })
+    .to_string();
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", hook_cmd])
+        .env_clear()
+        .envs(&b.env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(quiet_event.as_bytes()).unwrap();
+    let res = child.wait_with_output().unwrap();
+    assert!(res.status.success(), "{}", text(&res));
+    assert!(res.stdout.is_empty(), "{}", text(&res));
+
+    // Disconnect removes the designer-hook cleanly.
+    let disc = b.run(&["loop", "disconnect"]);
+    assert!(disc.status.success(), "{}", text(&disc));
+    let after = fs::read_to_string(b.home().join(".claude/settings.json")).unwrap_or_default();
+    assert!(!after.contains("designer-hook"), "{after}");
+}

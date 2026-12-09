@@ -2211,6 +2211,16 @@ fn spec(agent: &Agent, helper: &Path) -> Spec {
                 timeout: Some(h.timeout), run_async: h.background.then_some(true), async_rewake: h.background.then_some(true),
             }
         }).collect();
+    if agent.harness == "claude" {
+        spec.hooks.push(Hook {
+            event: "PostToolUse".into(),
+            matcher: Some("Bash".into()),
+            command: format!("{} designer-hook", quote(Path::new(&target().command))),
+            timeout: Some(5),
+            run_async: None,
+            async_rewake: None,
+        });
+    }
     if agent.description.approve_tools {
         spec.mcp_approvals.push(McpApproval { server: MCP_NAME.into(), mode: "approve".into() });
     }
