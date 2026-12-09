@@ -529,8 +529,7 @@ fn refused_late_upload_forces_wait_zero_and_reaches_agent_on_loop_answer() {
         note.contains(".impeccable/mocks/decision/zine/1440x900.png")
             && note.contains("upload failed")
             && note.contains("question_key (look-fail)")
-            && note.contains("serve-question --start --payload")
-            && !note.contains("--ready"),
+            && note.contains("serve-question --start --ready --payload"),
         "{note}"
     );
 
@@ -629,7 +628,13 @@ fn unreadable_late_shot_fails_cleanly_and_unscoped_answer_reports_once() {
     let first = session.send(answer_call(3, json!({ "wait_seconds": 60 })));
     assert_eq!(service.calls.lock().unwrap()[1]["arguments"]["wait_seconds"], 0);
     let note = first["result"]["content"].as_array().unwrap().last().unwrap()["text"].as_str().unwrap();
-    assert!(note.contains(".impeccable/mocks/decision/zine/1440x900.png") && note.contains("couldn't read picture"), "{note}");
+    assert!(
+        note.contains(".impeccable/mocks/decision/zine/1440x900.png")
+            && note.contains("couldn't read picture")
+            && note.contains("serve-question --start --payload")
+            && !note.contains("--ready"),
+        "{note}"
+    );
 
     // A later unscoped loop.answer for unrelated cards is not poisoned forever; explicit id still reports the failure.
     let second = session.send(answer_call(4, json!({ "wait_seconds": 60 })));

@@ -410,6 +410,16 @@ struct WatchedLook {
     state: WatchState,
 }
 
+impl WatchedLook {
+    fn has_fresh_file(&self) -> bool {
+        std::fs::symlink_metadata(&self.file)
+            .ok()
+            .filter(|m| m.file_type().is_file() && m.len() > 0)
+            .and_then(|m| m.modified().ok())
+            .is_some_and(|at| at >= self.since)
+    }
+}
+
 struct Tracked {
     token: u64,
     card_id: Option<String>,
@@ -538,13 +548,11 @@ impl Watching {
             if round.looks.iter().any(|l| matches!(l.state, WatchState::Failed(_))) {
                 break;
             }
-            let all_fresh = round.looks.iter().filter(|l| l.state == WatchState::Drawing).all(|l| {
-                std::fs::symlink_metadata(&l.file)
-                    .ok()
-                    .filter(|m| m.file_type().is_file() && m.len() > 0)
-                    .and_then(|m| m.modified().ok())
-                    .is_some_and(|at| at >= l.since)
-            });
+            let all_fresh = round
+                .looks
+                .iter()
+                .filter(|l| l.state == WatchState::Drawing)
+                .all(WatchedLook::has_fresh_file);
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if !all_fresh || remaining.is_zero() {
                 break;
@@ -568,10 +576,22 @@ impl Watching {
             Some(qk) => format!("post again with the same question_key ({qk})"),
             None => "post again with the same question_key".to_string(),
         };
-        Some(format!(
-            "Not every look reached this card ({}). Shoot any missing sketch to that path, or {re_post}, or {}.",
-            unlanded.join(", "),
+        // Keep `--ready` when every look is already finished on disk (either uploaded or a valid fresh shot whose
+        // upload failed) so the decision page shows finished sketches instead of drawing placeholders. Omit `--ready`
+        // whenever any look is still drawing, missing, stale, or unreadable.
+        let all_on_disk = round.looks.iter().all(|l| match l.state {
+            WatchState::Sent => true,
+            WatchState::Failed("upload failed") => l.has_fresh_file(),
+            WatchState::Drawing | WatchState::Failed(_) => false,
+        });
+        let fallback = if all_on_disk {
+            page(&round.payload)
+        } else {
             page_unready(&round.payload)
+        };
+        Some(format!(
+            "Not every look reached this card ({}). Shoot any missing sketch to that path, or {re_post}, or {fallback}.",
+            unlanded.join(", "),
         ))
     }
 }
@@ -1008,5 +1028,72 @@ mod tests {
         payload(&dir, json!({ "options": [look("a/1440x900.png"), look("round/b.png")] }));
         assert_eq!(read(&dir, "round/payload.json", true).unwrap().looks.len(), 2);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn outstanding_keeps_ready_when_every_fresh_sketch_is_on_disk() {
+        let dir = folder("outstanding-ready");
+        let a = dir.join("round/a.png");
+        let b = dir.join("round/b.png");
+        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::write(&a, b"png-a").unwrap();
+        std::fs::write(&b, b"png-b").unwrap();
+
+        let watch = Watching::default();
+        let token = watch.register(
+            Some("c1".into()),
+            Some("qk1".into()),
+            "round/payload.json".into(),
+            vec![
+                (a.clone(), "round/a.png".into(), since),
+                (b.clone(), "round/b.png".into(), since),
+            ],
+        );
+        watch.mark(token, 0, WatchState::Sent);
+        watch.mark(token, 1, WatchState::Failed("upload failed"));
+        let msg = watch
+            .outstanding(Some("c1"), None, std::time::Duration::ZERO)
+            .expect("failed upload reported");
+        assert!(
+            msg.contains("serve-question --start --ready --payload round/payload.json"),
+            "all fresh sketches on disk should keep --ready: {msg}"
+        );
+
+        // An unreadable shot on disk must omit `--ready` so serve-question waits for a valid shot.
+        watch.mark(token, 1, WatchState::Failed("couldn't read picture"));
+        let unreadable = watch
+            .outstanding(Some("c1"), None, std::time::Duration::ZERO)
+            .expect("unreadable sketch reported");
+        assert!(
+            unreadable.contains("serve-question --start --payload round/payload.json")
+                && !unreadable.contains("--ready"),
+            "unreadable sketch must omit --ready: {unreadable}"
+        );
+
+        // When a sketch on disk is older than `since` (from a previous round), omit `--ready`.
+        watch.mark(token, 1, WatchState::Failed("upload failed"));
+        let stale = since - std::time::Duration::from_secs(60);
+        std::fs::OpenOptions::new().write(true).open(&b).unwrap().set_modified(stale).unwrap();
+        let stale_msg = watch
+            .outstanding(Some("c1"), None, std::time::Duration::ZERO)
+            .expect("stale sketch reported");
+        assert!(
+            stale_msg.contains("serve-question --start --payload round/payload.json")
+                && !stale_msg.contains("--ready"),
+            "stale sketch must omit --ready: {stale_msg}"
+        );
+
+        // When a sketch is missing, omit `--ready`.
+        std::fs::remove_file(&b).unwrap();
+        let missing = watch
+            .outstanding(Some("c1"), None, std::time::Duration::ZERO)
+            .expect("missing sketch reported");
+        assert!(
+            missing.contains("serve-question --start --payload round/payload.json")
+                && !missing.contains("--ready"),
+            "missing sketch must omit --ready: {missing}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
