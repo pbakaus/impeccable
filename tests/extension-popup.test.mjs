@@ -2252,6 +2252,22 @@ test('the side panel shows a newer version when a later look finds one, takes it
   assert.equal(h.opened.at(-1).url, 'https://app.impeccable.style/app/-/account?tab=plan#extension', 'a line drawn before opens its own link');
 });
 
+// Greptile on #1961: a newer version found while the person writes in Make a persona redrew the screen and took the
+// description box from under them. Nothing is redrawn for it while a text field has focus.
+test('the side panel keeps the person’s typing when a newer version is found while they write', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const status = { ...signedIn, pro: true };
+  const h = await sidePanel({ view: STUBS.idle, status, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
+  await h.press('make-persona');
+  const box = h.app.querySelector('textarea');
+  box.focus();
+  status.update = { version: '1.5.0.2', link: 'https://app.impeccable.style/app/-/account?tab=plan#extension' };
+  t.mock.timers.tick(2500);
+  await h.focus();
+  for (let n = 0; n < 5; n += 1) await tick();
+  assert.equal(h.app.querySelector('textarea'), box, 'the same box, still theirs');
+});
+
 test('the side panel shows Scan while sign-in is not known, asks again by itself, and then offers Sign in with Pro', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const status = { ok: true, available: false, undecided: true };
