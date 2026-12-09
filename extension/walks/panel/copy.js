@@ -17,7 +17,7 @@ export const COPY = {
   product: 'Impeccable',
 
   /** Signed in, and the server says the account has no Impeccable Pro. */
-  notPro: { line: 'This account doesn’t have Impeccable Pro.', getPro: 'Get Pro', other: 'Use another account' },
+  notPro: { line: 'This account doesn’t have Pro.', getPro: 'Get Pro', other: 'Use another account' },
   /** Chrome's notice when an agent asks for a journey (account/waiting.js): who, where and what, in one line. */
   agent: {
     title: 'Your agent wants to start a journey',
@@ -392,6 +392,8 @@ export const COPY = {
       return `${name || 'Your persona'} typed in ${list}. The page may still save that text.`;
     },
     home: 'Done',
+    /** The list of what a persona ran into, shown in the panel where the account has no app page to open (the store reviewer). */
+    issues: (name) => `What ${name || 'your persona'} ran into`,
     see: (name) => `See ${name ? `${name}’s` : 'the'} journey`,
   },
 

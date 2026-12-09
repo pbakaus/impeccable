@@ -153,6 +153,13 @@ pub struct BrowserConfig {
     /// so every scan stage answers empty.
     #[serde(default)]
     pub skip_scan: bool,
+    /// When true, return every element a rule hits without folding repeats
+    /// into `(and N more)` or dropping duplicate elements via `SafeTagTextSeen`
+    /// / `DesignSeen`, and return an empty `collapsed` list so the visual
+    /// contrast pass checks every element. Defaults to false so CLI and normal
+    /// page scans stay unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unfold_repeats: bool,
     /// `window.__IMPECCABLE_CONFIG__?.designSystem`, raw.
     #[serde(default)]
     pub design_system: Option<serde_json::Value>,

@@ -7,7 +7,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
-import { stageFirefox, stageStore } from '../scripts/lib/extension-manifests.js';
+import { stageFirefox, stageReviewerTest, stageStore } from '../scripts/lib/extension-manifests.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -189,6 +189,28 @@ describe('extension packaging', () => {
         assert.equal('devtools_page' in manifest, false, name);
         assert.equal(existsSync(path.join(folder, 'devtools')), false, name);
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('The reviewer-test build', () => {
+  // The store build loaded unpacked gets a random ID, which sign-in refuses. The reviewer-test build is the same store
+  // build with the source's public key, so it loads as the one unpacked ID sign-in knows; the store build keeps none.
+  it('keeps the public key in the reviewer-test build and none in the store build, which are otherwise the same', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-reviewer-test-'));
+    try {
+      const source = path.join(ROOT, 'extension');
+      const { key } = JSON.parse(readFileSync(path.join(source, 'manifest.json'), 'utf8'));
+      const store = stageStore(source, path.join(dir, 'store'));
+      const test = stageReviewerTest(source, path.join(dir, 'test'));
+      const written = (name) => JSON.parse(readFileSync(path.join(dir, name, 'manifest.json'), 'utf8'));
+      assert.ok(key, 'the source manifest has the key');
+      assert.equal('key' in written('store'), false, 'the store build has no key');
+      assert.equal(written('test').key, key, 'the reviewer-test build has the source key');
+      const { key: _key, ...rest } = test;
+      assert.deepEqual(rest, store);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

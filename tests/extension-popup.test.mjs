@@ -474,6 +474,25 @@ test('the side panel shows a finished walk on its own tab alone, with one button
   assert.deepEqual([back.body.dataset.screen, back.opened], ['home', []], 'Back in the top row goes home and opens nothing');
 });
 
+// The store reviewer has no app page to open (no app session, by design): a finished journey's issues are listed in the
+// panel instead of a button to a page that asks it to sign in, and History's rows open nothing.
+test('the side panel lists a finished journey’s issues and opens no app page for an account with no app', async () => {
+  const { reduce } = await import('../extension/walks/view.js');
+  const { HISTORY } = await import('../extension/walks/panel/stub.js');
+  const issues = [{ step: 5, page: '/edit.html', what: 'Not saved', said: 'I pressed Save and nothing changed.' }, { step: 8, page: '/', what: 'Gone at once' }];
+  const ended = [{ type: 'opened', name: 'Mira', tab: 7 }, { type: 'finish', outcome: { finished: true, issues }, replayUrl: 'https://impeccable.reviews/app/-/outings/o-1' }].reduce(reduce, STUBS.waiting);
+  const reviewer = { ...signedIn, noApp: true };
+  const h = await sidePanel({ view: ended, status: reviewer, tab: 7 });
+  const list = h.app.querySelectorAll('ol.end-issues');
+  assert.deepEqual([h.body.dataset.screen, h.acts().includes('results'), list.length, list[0]?.children.length], ['end', false, 1, 2]);
+  const mira = [{ name: 'Mira', role: '', slug: 'mira' }];
+  const past = await sidePanel({ view: STUBS.idle, status: reviewer, personas: mira, journeys: { ok: true, journeys: HISTORY } });
+  await past.press('history');
+  for (let n = 0; n < 3; n += 1) await tick();
+  // Rows, but not buttons: nothing to press, so nothing opens.
+  assert.deepEqual([past.app.querySelectorAll('button.hist-row').length, past.app.querySelectorAll('div.hist-row').length, past.opened], [0, HISTORY.length, []]);
+});
+
 // Catches a paused screen that never tells the person to take over when a passkey or phone sign-in was held.
 test('the side panel’s sign-in pause says how else to sign in only once a write was held, and not after Continue', async () => {
   const { reduce } = await import('../extension/walks/view.js');
@@ -892,19 +911,28 @@ for (const [label, status, offers] of [
   ['signed out', { ok: true, available: true, signedIn: false }, ['sign-in']],
   // Before launch (the server's impeccable_sign_in_open off, missing or unread): no sign-in prompt and no Pro line.
   ['a server not offering sign-in', { ok: true, available: false }, []],
-  // The server says who has Impeccable Pro: without it, Get Pro or another account, and no personas asked for.
-  ['signed in to an account the server says has no Pro', { ok: true, available: true, signedIn: true, pro: false }, ['get-pro', 'another-account']],
+  // The server says who has Impeccable Pro: without it, the same home of tools, its Journeys tile Get Pro, then Get Pro or
+  // another account, and no personas asked for.
+  ['signed in to an account the server says has no Pro', { ok: true, available: true, signedIn: true, pro: false }, ['out-get-pro', 'another-account']],
 ]) {
   test(`with no walk running, the side panel offers ${offers.join(' and ') || 'only Scan'}: ${label}`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     const h = await sidePanel({ view: STUBS['signed-out'], status, signIn: { ...signedIn, ok: true }, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
     // Signed out, the home of tools (locked 4 December 2026): its four tools, Journeys' Sign in with Pro, and no Scan
     // until Slop check is opened.
-    const tools = h.body.dataset.screen === 'signed-out' ? ['out-slop', 'out-focus', 'out-align', 'out-heat'] : [];
+    const tools = ['signed-out', 'not-pro'].includes(h.body.dataset.screen) ? ['out-slop', 'out-focus', 'out-align', 'out-heat'] : [];
     assert.deepEqual(h.acts(), ['settings', ...tools, ...offers]);
     if (!tools.length) assert.equal(h.app.querySelector('section[id="panel-scan"]')?.hidden, false, 'Scan is on the screen');
-    if (offers[0] === 'get-pro') {
+    if (offers[0] === 'out-get-pro') {
       assert.deepEqual([h.body.dataset.screen, h.sent.some((m) => m.account === 'personas')], ['not-pro', false]);
+      // The Journeys tile opens the checkout as Get Pro does, and the home stays.
+      await h.press('out-get-pro');
+      assert.deepEqual([h.sent.filter((m) => m.account === 'get-pro').length, h.body.dataset.screen], [1, 'not-pro']);
+      // Its tools open as signed out: Focus check, then Back to the home.
+      await h.press('out-focus');
+      assert.equal(h.app.querySelector('.out-hd')?.textContent, 'Focus check');
+      await h.press('out-back');
+      assert.ok(h.acts().includes('out-get-pro'), 'back on the home of tools');
       const asked = (panel) => panel.sent.filter((m) => m.account === 'status').length;
       const wait = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
       const shown = asked(h);
@@ -914,7 +942,6 @@ for (const [label, status, offers] of [
       await wait(2000);
       await h.change({ status: 'loading', url: 'https://impeccable.reviews/app/-/account' }, 0);
       assert.equal(asked(h), shown + 2);
-      await h.press('get-pro');
       await h.press('another-account');
       assert.deepEqual([h.sent.filter((m) => m.account === 'get-pro' || m.account === 'sign-out').map((m) => m.account), h.body.dataset.screen], [['get-pro', 'sign-out'], 'signed-out']);
       const out = asked(h);
@@ -923,8 +950,8 @@ for (const [label, status, offers] of [
       // Paid in the checkout's tab, the panel left open: within a moment it has Pro, with no reopening.
       const paying = { ...status };
       const p = await sidePanel({ view: STUBS['signed-out'], status: paying, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
-      await p.press('get-pro');
-      await p.press('get-pro');
+      await p.press('out-get-pro');
+      await p.press('out-get-pro');
       const first = asked(p);
       await wait(5000);
       assert.deepEqual([asked(p) - first, p.body.dataset.screen], [1, 'not-pro'], 'asked again once, however often pressed');
@@ -2103,6 +2130,12 @@ test('the walks-held store build makes the tools home when signed in, and invite
   const line = updated.app.querySelector('[data-update]');
   assert.ok(line, 'the newer version’s line');
   assert.equal(line.children.find((child) => child?.tagName === 'A')?.attributes.href, 'https://app.impeccable.style/app/-/account?tab=plan#extension');
+  // Signed in without Pro, the invite's button is Get Pro: this build has no Journeys tile to offer it (Greptile on #2016).
+  const noPro = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: true, pro: false, email: 'dana@example.com' }, root });
+  assert.equal(noPro.body.dataset.screen, 'not-pro');
+  assert.deepEqual(noPro.acts().filter((act) => /^get-pro$|^sign-in$|^another-account$/.test(act)), ['get-pro', 'another-account']);
+  await noPro.press('get-pro');
+  assert.deepEqual(noPro.sent.filter((m) => m.account === 'get-pro').length, 1);
   const out = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, root });
   assert.match(words(out.body), /Live redesigns what you point at, and it learns your taste/);
   assert.doesNotMatch(words(out.body), /personas try your app|your agent works/);
@@ -2267,6 +2300,20 @@ test('Options offers the store reviewer’s sign-in only during a review window,
   const signedIn = await optionsPage(() => ({ ...REVIEW, signedIn: true, email: 'r@example.com' }));
   const off = await optionsPage(() => ({ ok: true, available: false, reviewer: true }));
   assert.deepEqual([normal.el('btn-reviewer').hidden, signedIn.el('btn-reviewer').hidden, off.el('btn-reviewer').hidden], [true, true, true]);
+});
+
+// Signed in, yet the account didn't load (the server refused it a moment after the sign-in, as when a switch is still
+// reaching every server): Options says so, rather than showing a sign-in with no account.
+test('Options says the account didn’t load when a sign-in finishes but the account is refused', async () => {
+  const REVIEW = { ...PRODUCTION_STATUS, reviewer: true };
+  for (const button of ['btn-account', 'btn-reviewer']) {
+    const page = await optionsPage((msg) => (msg.account === 'sign-in' ? { ...REVIEW, signedIn: true } : REVIEW));
+    await page.el(button).listeners.click();
+    assert.equal(page.el('account-error').textContent, 'Signed in, but your account didn’t load. Try again in a minute.', button);
+  }
+  const fine = await optionsPage((msg) => (msg.account === 'sign-in' ? { ...REVIEW, signedIn: true, email: 'r@example.com' } : REVIEW));
+  await fine.el('btn-reviewer').listeners.click();
+  assert.equal(fine.el('account-error').textContent, '');
 });
 
 // Greptile on #1932: Options' Remove wrote the list from its own page, and could undo an Always allow saved meanwhile,

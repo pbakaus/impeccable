@@ -244,7 +244,9 @@ function top(url = hereUrl, { tools = false, back = null, act: named = 'back', n
 }
 
 /** Slop check is the screen shown. */
-const onSlop = () => screen() === 'signed-out' && pre.out === 'slop';
+/** The home of tools: signed out, or signed in to an account without Pro, whose Journeys tile is Get Pro. */
+const toolsHome = (shown = screen()) => shown === 'signed-out' || shown === 'not-pro';
+const onSlop = () => toolsHome() && pre.out === 'slop';
 /**
  * The detector's two settings (panel.html, worked by popup/popup.js): in the cog on Slop check, under the list on the
  * other screens that show Scan. The same elements, moved.
@@ -312,7 +314,7 @@ let wasUnread = false;
 function reachable() {
   if (unread() === wasUnread) return;
   wasUnread = !wasUnread;
-  const start = { check: runCheck, focus: openFocus, heat: openHeat }[screen() === 'signed-out' ? outLens() : null];
+  const start = { check: runCheck, focus: openFocus, heat: openHeat }[toolsHome() ? outLens() : null];
   if (!start) return;
   if (wasUnread) { leaveCheck(); leaveFocus(); leaveHeat(); }
   render();
@@ -347,7 +349,7 @@ function updateLine() {
  * own (`alignPage`), with gold marks on the page.
  */
 /** Signed out, a check that fails on a page still loading goes on showing as at work (`held`): it runs again once the page has loaded. */
-const stillLoading = () => pageLoading && screen() === 'signed-out';
+const stillLoading = () => pageLoading && toolsHome();
 let checked = null;
 let checkTurn = 0;
 /**
@@ -1653,7 +1655,13 @@ function verdict() {
 function end() {
   const state = view.state;
   const n = found();
-  const link = resultsUrl();
+  // An account with no app page to open (the store reviewer, signed in to the extension alone): what it found is listed
+  // here instead of a link to a page that would ask it to sign in.
+  const noApp = account?.noApp === true;
+  const link = noApp ? null : resultsUrl();
+  const listed = noApp && view.outcome?.issues?.length
+    ? el('ol', { class: 'end-issues', 'aria-label': COPY.end.issues(name()) }, view.outcome.issues.map((issue) => el('li', {}, el('b', { text: issue.what }), issue.said ? el('span', { text: ` ${issue.said}` }) : null)))
+    : null;
   const reason = state === 'failed' ? view.failure?.reason ?? 'connection' : null;
   const why = reason ? (typeof COPY.failed[reason] === 'function' ? COPY.failed[reason](view.site, name()) : COPY.failed[reason]) : null;
   // The first deed the person said No to (a walk with no plan): the walk's page says it in these words. `held` is not a No.
@@ -1673,7 +1681,8 @@ function end() {
       el('h2', { class: 'hd', role: 'status', text: head }),
       why ? el('p', { class: 'err', role: 'alert', text: why }) : saidNo ? el('p', { class: 'line task', text: COPY.end.saidNo(name(), saidNo) }) : view.workflow?.goal ? el('q', { class: 'task', text: view.workflow.goal }) : null,
       // What it left typed: the tab is the person's now, and the page may save that text on its own (8 Dec ruling).
-      view.left?.length ? el('p', { class: 'line task', 'data-left': '', text: COPY.end.leftTyped(name(), view.left, view.leftMore === true) }) : null),
+      view.left?.length ? el('p', { class: 'line task', 'data-left': '', text: COPY.end.leftTyped(name(), view.left, view.leftMore === true) }) : null,
+      listed),
     el('span', { class: 'grow' }),
     results,
   ];
@@ -1715,16 +1724,17 @@ function history() {
     none.insertAdjacentHTML?.('afterbegin', NO_JOURNEYS);
     return [...head, none];
   }
+  // With no app page to open (the store reviewer), a row says how the journey went and opens nothing.
+  const noApp = account?.noApp === true;
   const row = (one, i) => el('li', {},
-    el('button', { type: 'button', class: 'hist-row', 'data-act': `journey-${i}`, 'data-outcome': one.outcome,
-      onclick: () => { void chrome.tabs.create({ url: one.url, active: true }).catch(() => undefined); } },
+    el(noApp ? 'div' : 'button', { ...(noApp ? {} : { type: 'button', onclick: () => { void chrome.tabs.create({ url: one.url, active: true }).catch(() => undefined); } }), class: 'hist-row', 'data-act': `journey-${i}`, 'data-outcome': one.outcome },
     face(one.persona, 40),
     el('span', { class: 'hist-t' },
       el('span', { class: 'hist-task', text: one.task }),
       el('span', { class: 'hist-foot' },
         el('span', { class: 'hist-end', text: COPY.history.ended[one.outcome](one.persona.name, one.issues) }),
         el('span', { class: 'hist-when', text: COPY.history.when(one.at) }))),
-    icon('out')));
+    noApp ? null : icon('out')));
   const rows = items.map(row);
   const recent = (_, i) => Date.now() - items[i].at < 86_400_000;
   return [...head, groups([COPY.history.recent, rows.filter(recent)], [COPY.history.earlier, rows.filter((each, i) => !recent(each, i))])];
@@ -1841,7 +1851,7 @@ async function signIn(control) {
   if (pre.signingIn) return;
   control.disabled = true;
   pre.signingIn = true;
-  if (screen() === 'signed-out') render();
+  if (toolsHome()) render();
   const answer = await chrome.runtime.sendMessage({ account: 'sign-in' }).catch(() => null);
   pre.signingIn = false;
   signInFailed = answer?.ok !== true;
@@ -1929,17 +1939,19 @@ function signedOut() {
   if (pre.out !== 'home') return outScreen();
   const [name, line] = COPY.out.journeys;
   const signedIn = account?.signedIn === true;
-  const journeys = el('button', { class: `out-tile t-journeys${journeysRunning ? ' run' : ''}`, type: 'button', 'data-act': signedIn ? 'out-journeys' : 'sign-in', disabled: pre.signingIn, onclick: () => { if (signedIn) openJourneys(); else void signIn(journeys); } },
+  const noPro = signedIn && account.pro === false;
+  const journeys = el('button', { class: `out-tile t-journeys${journeysRunning ? ' run' : ''}`, type: 'button', 'data-act': noPro ? 'out-get-pro' : signedIn ? 'out-journeys' : 'sign-in', disabled: pre.signingIn, onclick: () => { if (noPro) getPro(); else if (signedIn) openJourneys(); else void signIn(journeys); } },
     el('span', { class: 'out-head' }, el('b', { text: name }), el('span', { class: 'out-chip', text: COPY.out.pro })), el('small', { text: line }));
   journeys.insertAdjacentHTML?.('beforeend', PICTURES.journeys);
-  journeys.append(el('span', { class: 'out-cta' }, mark('mark'), el('span', { text: signedIn ? COPY.out.start : COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'out-ar', text: '→' })));
+  journeys.append(el('span', { class: 'out-cta' }, mark('mark'), el('span', { text: noPro ? COPY.notPro.getPro : signedIn ? COPY.out.start : COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'out-ar', text: '→' })));
   // The cursor tags fit their names once the tile is in the panel and its font is in.
   if (BUILD.walks) {
     queueMicrotask(() => document.fonts?.ready.then(() => sizeTags(journeys)));
     playJourneys(() => app.querySelector('.t-journeys'));
   }
   // The walks-held store build has no journeys: Pro is Live alone, said under the tools with its own button until they sign in.
-  const pro = BUILD.walks || signedIn ? null : el('button', { class: 'pro', type: 'button', 'data-act': 'sign-in', disabled: pre.signingIn, onclick: () => { void signIn(pro); } }, mark('mark'), el('span', { text: COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'arrow', text: '→' }));
+  // Signed in without Pro, the same button is Get Pro: this build has no Journeys tile to offer it.
+  const pro = BUILD.walks || (signedIn && !noPro) ? null : el('button', { class: 'pro', type: 'button', 'data-act': noPro ? 'get-pro' : 'sign-in', disabled: pre.signingIn, onclick: () => { if (noPro) getPro(); else void signIn(pro); } }, mark('mark'), el('span', { text: noPro ? COPY.notPro.getPro : COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'arrow', text: '→' }));
   return [scanTop(),
     // Home there signed in too, so the newer version's line is said here (Greptile on #1966).
     !BUILD.walks && signedIn ? updateLine() : null,
@@ -1948,7 +1960,8 @@ function signedOut() {
     group(COPY.out.feel), el('div', { class: `out-feel${BUILD.walks ? '' : ' solo'}` }, tile('heat', 'tall'), BUILD.walks ? journeys : null),
     pro ? el('div', { class: 'foot pro-foot' }, el('p', { class: 'pro-line' }, el('b', { text: COPY.signedOut.lead }), el('span', { text: ` ${COPY.signedOut.moreLive}` })), pro) : null,
     signInFailed && !pre.signingIn ? el('p', { class: 'err out-line', role: 'alert', text: signInWhy === 'copy' ? COPY.signedOut.copy : COPY.signedOut.failed }) : null,
-    pre.signingIn ? el('p', { class: 'task out-line', role: 'status', text: COPY.signedOut.signingIn }) : null];
+    pre.signingIn ? el('p', { class: 'task out-line', role: 'status', text: COPY.signedOut.signingIn }) : null,
+    noPro ? noProFoot() : null];
 }
 
 /** A tool's screen: Back and the page it is on, the tool's name in the home's headline voice, then what it found. */
@@ -2063,10 +2076,15 @@ function relook() {
   void knowAccount(screen() === 'not-pro' ? settled : undefined);
 }
 
-/** Signed in without Impeccable Pro, by the server's word: Scan, then Get Pro and another account. */
-const notPro = () => [scanTop(), scanBox(), el('div', { class: 'foot' }, el('p', { class: 'task', text: COPY.notPro.line }),
-  button('get-pro', COPY.notPro.getPro, 'gold full', () => { awaitPro(); void chrome.runtime.sendMessage({ account: 'get-pro' }).catch(() => undefined); }),
-  button('another-account', COPY.notPro.other, 'sec full', () => { void signOut(); }))];
+/** Get Pro: the checkout in a tab beside the panel, and the account asked again until Pro lands. */
+function getPro() {
+  awaitPro();
+  void chrome.runtime.sendMessage({ account: 'get-pro' }).catch(() => undefined);
+}
+/** Signed in without Impeccable Pro, by the server's word: the home of tools, its Journeys tile Get Pro, and one line under it. */
+const noProFoot = () => el('p', { class: 'no-pro' }, COPY.notPro.line, ' ',
+  el('button', { type: 'button', 'data-act': 'another-account', onclick: () => { void signOut(); }, text: COPY.notPro.other }));
+const notPro = () => signedOut();
 
 /** No account here (a server not yet offering sign-in): the detector alone. */
 const terminal = () => [scanTop(), scanBox()];
@@ -2141,7 +2159,7 @@ function render() {
   const shown = screen();
   if (shown !== voiceAt) hush();
   // Away from a check (a walk starting, signing out), what it drew leaves the page with it.
-  if (!(shown === 'signed-out' && outLens())) leaveLens();
+  if (!(toolsHome(shown) && outLens())) leaveLens();
   // The account popover belongs to the screens that have the cog: another screen closes it.
   if (!['home', 'planning', 'signed-out', 'not-pro', 'terminal', 'make', 'history', 'personas', 'end'].includes(shown)) pre.menu = false;
   // The moment's time runs from when it is first drawn; a stand-in holds it.
@@ -2161,7 +2179,7 @@ function render() {
   app.className = `screen screen-${shown}`;
   // Scan's box lives in the page, not in a screen: put it back in the body before the screens are swapped, or it goes with them.
   // Another tool draws in its place, so it goes back too.
-  if (!SCANS.has(shown) || (shown === 'signed-out' && pre.out !== 'slop')) { const box = document.getElementById('panel-scan'); if (box && box !== app) { box.hidden = true; if (box.parentElement !== document.body) document.body.append(box); } }
+  if (!SCANS.has(shown) || (toolsHome(shown) && pre.out !== 'slop')) { const box = document.getElementById('panel-scan'); if (box && box !== app) { box.hidden = true; if (box.parentElement !== document.body) document.body.append(box); } }
   // A step list the person scrolled away from its top (the current step) stays where they put it as new steps come.
   const list = app.querySelector('.sofar');
   const kept = list && list.scrollTop > 4 ? { top: list.scrollTop, height: list.scrollHeight } : null;
@@ -2232,7 +2250,7 @@ async function knowAccount(taken = () => true) {
   // Against the line as last drawn, not the answer before: one held back while the person typed is drawn on the next
   // answer that comes while they don't (Greptile on #1961).
   const typing = ['TEXTAREA', 'INPUT'].includes(document.activeElement?.tagName);
-  if (screen() !== before || (!typing && (screen() === 'home' || (screen() === 'signed-out' && pre.out === 'home' && !BUILD.walks)) && (account?.update?.link ?? null) !== drawnUpdate)) render();
+  if (screen() !== before || (!typing && (screen() === 'home' || (toolsHome() && pre.out === 'home' && !BUILD.walks)) && (account?.update?.link ?? null) !== drawnUpdate)) render();
 }
 
 /** The walk's results page, as the worker kept it: only on the walk's own server (handoff.js `resultLink`). */
@@ -2331,7 +2349,7 @@ async function start() {
       const site = hostOf(hereUrl) !== hostOf(change.url);
       hereUrl = change.url;
       moved();
-      if ((screen() === 'home' || (SCANS.has(screen()) && (site || (screen() === 'signed-out' && outLens() === 'check')))) && !isLive(view)) render();
+      if ((screen() === 'home' || (SCANS.has(screen()) && (site || (toolsHome() && outLens() === 'check')))) && !isLive(view)) render();
     });
     const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
     if (kept?.v === 1) view = kept;

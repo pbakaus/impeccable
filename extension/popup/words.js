@@ -12,6 +12,7 @@ globalThis.IMPECCABLE_WORDS = {
     agentSitesNone: 'None yet. Your agent asks you the first time it uses a site.',
     remove: 'Remove',
     failed: 'Couldn’t sign in. Try again.',
+    unread: 'Signed in, but your account didn’t load. Try again in a minute.',
     copy: 'This copy of Impeccable can’t sign in. Install Impeccable from the Chrome Web Store.',
     serverRefused: 'That isn’t an Impeccable server this build can sign in to.',
     notPro: 'This account doesn’t have Impeccable Pro.',
