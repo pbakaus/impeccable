@@ -185,10 +185,8 @@ pub fn session_name(p: &Proc) -> Option<String> {
     clean_name(&words.join(" "))
 }
 
-/// True when a candidate session name is actually a raw filesystem path or a terminal/machine window title
-/// (such as `~/code/impeccable @ Paul's MacBook Pro (`) rather than a human session name.
-fn is_raw_path_or_window_title(name: &str) -> bool {
-    let t = name.trim();
+fn is_path_like(s: &str) -> bool {
+    let t = s.trim();
     if t == "~"
         || t.starts_with("~/")
         || t.starts_with('/')
@@ -201,26 +199,50 @@ fn is_raw_path_or_window_title(name: &str) -> bool {
         return true;
     }
     let bytes = t.as_bytes();
-    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/') {
-        return true;
-    }
-    if t.contains(" @ ") {
-        return true;
-    }
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
+fn is_machine_title(s: &str) -> bool {
+    let t = s.trim();
     let lower = t.to_ascii_lowercase().replace('\u{2019}', "'");
-    ["'s macbook", "'s imac", "'s mac studio", "'s mac mini", "'s mac pro"]
+    if ["'s macbook", "'s imac", "'s mac studio", "'s mac mini", "'s mac pro"]
         .iter()
         .any(|needle| lower.contains(needle))
+    {
+        return true;
+    }
+    lower.ends_with(".local")
+        || lower.contains(".local ")
+        || lower.contains(".local(")
+        || t.ends_with(" (")
+}
+
+/// True when a candidate session name is actually a raw filesystem path or a terminal/machine window title
+/// (such as `~/code/impeccable @ Paul's MacBook Pro (`) rather than a human session name.
+fn is_raw_path_or_window_title(name: &str) -> bool {
+    let t = name.trim();
+    if is_path_like(t) || is_machine_title(t) {
+        return true;
+    }
+    if let Some((left, right)) = t.split_once(" @ ") {
+        if is_path_like(left) || left.contains('/') || left.contains('\\') || is_machine_title(right) {
+            return true;
+        }
+    }
+    false
 }
 
 /// A name as it may be saved and shown: no control characters (a newline or an escape would reach Loop and the
-/// terminal), at most 40 characters, never blank, and never a raw path or machine window title.
+/// terminal), trimmed, at most 40 characters, never blank, and never a raw path or machine window title.
 fn clean_name(name: &str) -> Option<String> {
     let stripped: String = name.chars().filter(|c| !c.is_control()).collect();
-    if stripped.trim().is_empty() || is_raw_path_or_window_title(&stripped) {
+    let trimmed = stripped.trim();
+    if trimmed.is_empty() || is_raw_path_or_window_title(trimmed) {
         return None;
     }
-    Some(stripped.chars().take(40).collect())
+    let shortened: String = trimmed.chars().take(40).collect();
+    let final_name = shortened.trim_end();
+    (!final_name.is_empty()).then(|| final_name.to_string())
 }
 
 pub fn dir(env: &HashMap<String, String>) -> Option<PathBuf> {
@@ -1124,5 +1146,20 @@ mod tests {
         if let Some(self_proc) = procs.get(&pid) {
             assert_eq!(formatted, self_proc.start);
         }
+    }
+
+    #[test]
+    fn clean_name_keeps_human_at_names_and_trims_leading_spaces_before_truncating() {
+        // Human names containing ` @ ` are kept; path/machine window titles using ` @ ` are dropped.
+        assert_eq!(clean_name("review @ checkout").as_deref(), Some("review @ checkout"));
+        assert_eq!(clean_name("~/code/impeccable @ Paul's MacBook Pro ("), None);
+        assert_eq!(clean_name("code/impeccable @ devbox"), None);
+        assert_eq!(clean_name("project @ devbox.local"), None);
+        assert_eq!(clean_name("project @ Paul\u{2019}s MacBook Air"), None);
+
+        // Leading whitespace is trimmed before the 40-char cap so blank prefixes never truncate to spaces.
+        let padded = format!("{}review-session", " ".repeat(45));
+        assert_eq!(clean_name(&padded).as_deref(), Some("review-session"));
+        assert_eq!(clean_name(&" ".repeat(45)), None);
     }
 }
