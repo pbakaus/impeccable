@@ -3441,9 +3441,10 @@ The cache retains the sanitized `say` line, and on a ready reply the sanitized `
 `impeccable taste [--focus web|slides|motion] [--since <rev>] [--json]`
 is the foreground equivalent of `taste.get` for agents without MCP. It
 revalidates the requested slice using the same account session, conditional
-GET, repository resolution, locks, fallback and cache as the worker. Text
-prints personal rules, repository rules, the server's `say` line, its `apply` line
-when it sent one, and `rev: <revision>`. JSON prints `{state, rules, repositoryRules, say, rev, paused}`,
+GET, repository resolution, locks, fallback and cache as the worker. Text prints personal rules, repository rules, a plain-language attribution hint
+(when rules are present and the server sent `say`, framing any `<...>` placeholder
+instead of printing it literally), the server's `apply` line when it sent one
+with rules, and `rev: <revision>`. JSON prints `{state, rules, repositoryRules, say, rev, paused}`,
 plus `apply` when the server sent one. When the person paused their own taste but the repository's rules are served (`state: "ready"`, `paused: true`), text output starts with "Your own taste is paused; these are this repository's rules."
 The revision is the exact ETag, including quotes if present; a response
 without ETag uses the hex SHA-256 of the sanitized state/rules/repositoryRules/

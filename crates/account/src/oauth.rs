@@ -183,6 +183,9 @@ pub struct Pending {
     /// Your setup on the app's own origin (the authorization endpoint's), where a
     /// finished sign-in sends the browser.
     setup_url: Option<String>,
+    /// The plan / trial page on the authorization endpoint's origin, where a
+    /// `plan_required` callback sends the browser.
+    plan_url: Option<String>,
     /// The page a sign-in that didn't finish shows, naming the command to try again.
     fail_page: String,
 }
@@ -238,6 +241,15 @@ fn setup_url(authorization_endpoint: &str) -> Option<String> {
         .then(|| format!("{}/app/-/setup?signed-in=cli", origin.ascii_serialization()))
 }
 
+/// `<origin of the authorization endpoint>/app/-/plan`.
+fn plan_url(authorization_endpoint: &str) -> Option<String> {
+    let url = url::Url::parse(authorization_endpoint).ok()?;
+    let origin = url.origin();
+    origin
+        .is_tuple()
+        .then(|| format!("{}/app/-/plan", origin.ascii_serialization()))
+}
+
 /// Bind the loopback listener and build the authorization URL.
 /// `retry`: the command a sign-in that didn't finish names on its page.
 pub fn start(account: &Account, meta: &Metadata, retry: &str) -> Result<Pending, String> {
@@ -268,7 +280,8 @@ pub fn start_with_loop(
             .append_pair("code_challenge_method", "S256")
             .append_pair("resource", &account.resource())
             .append_pair("scope", &scopes(meta))
-            .append_pair("state", &state);
+            .append_pair("state", &state)
+            .append_pair("plan_redirect", "1");
         if loop_opt_in {
             qp.append_pair("loop", "1");
         }
@@ -284,6 +297,7 @@ pub fn start_with_loop(
             .map(str::to_string)
             .collect(),
         setup_url: setup_url(&meta.authorization_endpoint),
+        plan_url: plan_url(&meta.authorization_endpoint),
         fail_page: fail_page(retry),
     })
 }
@@ -292,6 +306,7 @@ pub fn start_with_loop(
 pub enum CallbackError {
     StateMismatch,
     WrongIssuer,
+    PlanRequired(Option<String>),
     Denied(String),
     Malformed,
     TimedOut,
@@ -305,6 +320,12 @@ impl std::fmt::Display for CallbackError {
             }
             CallbackError::WrongIssuer => {
                 f.write_str("the sign-in answer came from a different account service")
+            }
+            CallbackError::PlanRequired(Some(url)) => {
+                write!(f, "Impeccable requires a Pro or Team plan. Start your 14-day trial at {url}")
+            }
+            CallbackError::PlanRequired(None) => {
+                f.write_str("Impeccable requires a Pro or Team plan.")
             }
             CallbackError::Denied(code) if code == "access_denied" => {
                 f.write_str("sign-in was declined")
@@ -398,6 +419,18 @@ impl Pending {
                 code,
                 Callback { stream: Some(stream), setup_url: self.setup_url.clone(), fail_page: self.fail_page.clone() },
             ))),
+            Some(Err(CallbackError::PlanRequired(ref url))) => {
+                match url {
+                    Some(plan_url) => {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 303 See Other\r\nlocation: {plan_url}\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                        );
+                    }
+                    None => page(&mut stream, &self.fail_page),
+                }
+                Some(Err(CallbackError::PlanRequired(url.clone())))
+            }
             Some(Err(e)) => {
                 page(&mut stream, &self.fail_page);
                 Some(Err(e))
@@ -428,6 +461,9 @@ impl Pending {
             return Some(Err(CallbackError::WrongIssuer));
         }
         if let Some(error) = seen.get("error") {
+            if error == "plan_required" {
+                return Some(Err(CallbackError::PlanRequired(self.plan_url.clone())));
+            }
             let code = if error.len() <= 64
                 && error
                     .bytes()
@@ -768,5 +804,57 @@ mod omitted_scope_regressions {
         let with_loop = start_with_loop(&account, &meta, "impeccable login", true).unwrap();
         let loop_url = url::Url::parse(&with_loop.url).unwrap();
         assert!(loop_url.query_pairs().any(|(k, v)| k == "loop" && v == "1"), "{}", with_loop.url);
+        assert!(plain_url.query_pairs().any(|(k, v)| k == "plan_redirect" && v == "1"), "{}", plain.url);
+    }
+
+    #[test]
+    fn plan_required_callback_explains_why_and_redirects_to_plan_page() {
+        let account = Account {
+            issuer: "https://api.impeccable.style".into(),
+            home: std::env::temp_dir(),
+        };
+        let meta = Metadata {
+            authorization_endpoint: "https://impeccable.style/app/oauth/authorize".into(),
+            token_endpoint: "https://api.impeccable.style/oauth/token".into(),
+            revocation_endpoint: None,
+            setup: false,
+            taste: false,
+            critiques: false,
+            design: false,
+            worlds: false,
+            journeys: false,
+            mcp: vec![],
+        };
+        let pending = start(&account, &meta, "impeccable login").unwrap();
+        let redirect = url::Url::parse(&pending.redirect_uri).unwrap();
+        let port = redirect.port().unwrap();
+        let state = pending.state.clone();
+        let client_handle = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let req = format!(
+                "GET /callback?error=plan_required&state={state}&iss=https%3A%2F%2Fapi.impeccable.style HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            let _ = stream.read_to_string(&mut resp);
+            resp
+        });
+        let err = match pending.wait(&account.issuer, Duration::from_secs(5)) {
+            Err(e) => e,
+            Ok(_) => panic!("expected PlanRequired callback error"),
+        };
+        let resp = client_handle.join().unwrap();
+        assert_eq!(
+            err,
+            CallbackError::PlanRequired(Some("https://impeccable.style/app/-/plan".into()))
+        );
+        assert_eq!(
+            err.to_string(),
+            "Impeccable requires a Pro or Team plan. Start your 14-day trial at https://impeccable.style/app/-/plan"
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 303 See Other\r\nlocation: https://impeccable.style/app/-/plan\r\n"),
+            "{resp}"
+        );
     }
 }
