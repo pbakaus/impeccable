@@ -593,6 +593,8 @@ describe('Live via Loop: the extension’s end', () => {
     assert.equal(k2.ok, true);
     const sentApply = w.toLoop.filter((m) => m.type === 'keep').at(-1);
     assert.deepEqual([sentApply.op, sentApply.hash, sentApply.variantId], ['apply', hash, 'instant-1-1']);
+    await w.say({ type: 'keepAck', txId: k2.txId, outcome: 'applied' });
+    assert.deepEqual(w.toPill.at(-1)[2].keepAck, { txId: k2.txId, drawId: null, op: 'apply', selGen: 2, variantId: 'instant-1-1', outcome: 'applied' }, 'apply keepAck carries selGen and variantId');
     const k3 = await w.fromPill({ ownerGen: 1, keep: { op: 'remove', selGen: 2, hash, element: { name: 'Hero', html: '<h1>A</h1>', css: '' } } });
     assert.equal(k3.ok, true);
     const sentRm = w.toLoop.filter((m) => m.type === 'keep').at(-1);
@@ -1099,6 +1101,23 @@ describe('Live via Loop: the worker and the pill together', () => {
     assert.equal(designerDraw.steer, '/polish');
     assert.equal(w.lastState().drewWith, 'designer');
     assert.equal(w.lastState().action, 'polish');
+    // Stale apply keepAck from the prior Instant Keep must not label the newer Designer draw.
+    await direct({ ownerGen: 31, keepAck: { txId: 'old-apply', drawId: null, op: 'apply', selGen: w.lastState().selGen, variantId: versions[1].id, outcome: 'refused' } });
+    assert.equal(await page.evaluate(() => ImpeccableLive.pill.root().querySelector('.c-err')), null, 'stale apply keepAck ignored on designer draw');
+    // Versions arriving while Compare's snap is in flight wait for snap before mounting, and Steer -> Browse restores the original cleanly.
+    await w.say({ type: 'versions', drawId: designerDraw.drawId, variants: [{ id: 'dp1', n: 1, html: '<section class="hero"><h1>Polished</h1></section>', css: '' }] });
+    await tick(100);
+    assert.equal(await shown(), 'Polished');
+    assert.equal(w.lastState().canCompare, true, 'Designer draw captured Compare snap before showing preview');
+    await clickShadow('.pa [data-a="steer"]');
+    await tick(40);
+    // Switching back to Browse after Steer removes the mounted preview and restores the original element.
+    await clickShadow('.gbar [data-mode="pick"]');
+    await clickShadow('.gbar [data-mode="pick"]');
+    await tick(50);
+    assert.equal(w.lastState().mode, 'browse');
+    assert.equal(await shown(), null, 'leaving Steer into Browse cleans up mounted preview');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#hero')).display), 'block', 'original element restored');
     w.clock.pass(LEASE_MS + 100);
     await tick(700);
   });

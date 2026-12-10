@@ -366,7 +366,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       if (!kept || !['sent', 'applied', 'refused'].includes(m.outcome)) return;
       if (m.outcome !== 'sent') keeps.delete(m.txId);
       // Only to the ownership and draw it was sent under: a Keep of another ownership says nothing to this one.
-      if (owns(kept.tabId, kept.docId) && owner.ownerGen === kept.ownerGen) await toPill(kept.tabId, kept.docId, owner.ownerGen, { keepAck: { txId: m.txId, drawId: kept.drawId, ...(kept.op ? { op: kept.op } : {}), ...(kept.selGen !== undefined ? { selGen: kept.selGen } : {}), outcome: m.outcome } });
+      if (owns(kept.tabId, kept.docId) && owner.ownerGen === kept.ownerGen) await toPill(kept.tabId, kept.docId, owner.ownerGen, { keepAck: { txId: m.txId, drawId: kept.drawId, ...(kept.op ? { op: kept.op } : {}), ...(kept.selGen !== undefined ? { selGen: kept.selGen } : {}), ...(kept.variantId ? { variantId: kept.variantId } : {}), outcome: m.outcome } });
     }
   }
 
@@ -438,7 +438,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
         const shape = (e) => e && { name: String(e.name ?? '').slice(0, 120), html: String(e.html ?? ''), css: String(e.css ?? '') };
         const keep = { type: 'keep', txId, op: 'apply', cmdId: m.cmdId, docId, selGen: m.selGen, hash: answer.hash, drawId: null, variantId: cmd.variantId, element: shape(element), original: shape(original), source: snap.pick?.source ?? null };
         if (!element || !original || !HASH.test(answer.hash ?? '') || bytes(keep) > DRAW_MAX) return 'refused';
-        keeps.set(txId, { tabId, docId, ownerGen, drawId: null, op: 'apply' });
+        keeps.set(txId, { tabId, docId, ownerGen, drawId: null, op: 'apply', selGen: m.selGen, variantId: cmd.variantId });
         queueMicrotask(() => { if (conn === mine) post(keep); });
         return outcome;
       }
@@ -521,7 +521,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
         const txId = uuid();
         const keep = { type: 'keep', txId, op: 'apply', cmdId: uuid(), docId, selGen: snap.selGen, hash: k.hash, drawId: null, variantId: k.variantId, element, original, source: snap.pick?.source ?? null };
         if (bytes(keep) > DRAW_MAX) { reply({ ok: false, outcome: 'refused' }); return false; }
-        keeps.set(txId, { tabId, docId, ownerGen: owner.ownerGen, drawId: null, op: 'apply' });
+        keeps.set(txId, { tabId, docId, ownerGen: owner.ownerGen, drawId: null, op: 'apply', selGen: snap.selGen, variantId: k.variantId });
         post(keep);
         reply({ ok: true, txId });
         return false;

@@ -348,7 +348,7 @@
     port.postMessage(message);
   }
 
-  let snapped = null;
+  let snapped = null, snapInFlight = false;
   function heard(message) {
     if ('snap' in message) { snapped?.(message.snap); return; }
     if (message.draw !== S.draw) return;
@@ -411,15 +411,26 @@
     const covers = (!$.pa.hidden && overlaps($.pa.getBoundingClientRect(), r))
       || (!$.gbar.hidden && overlaps($.gbar.getBoundingClientRect(), r))
       || (!$.actPop.hidden && overlaps($.actPop.getBoundingClientRect(), r));
-    if (covers) host.style.setProperty('visibility', 'hidden', 'important');
-    $.tag.style.visibility = $.run.style.visibility = $.ring.style.visibility = $.insRail.style.visibility = 'hidden';
-    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-    const url = await new Promise((done) => { snapped = done; send({ snap: true }); setTimeout(() => done(null), 1500); });
-    snapped = null;
-    if (!host) return null;
-    host.style.removeProperty('visibility');
-    $.tag.style.visibility = $.run.style.visibility = $.ring.style.visibility = $.insRail.style.visibility = '';
-    if (!url || S.el !== el) return null;
+    snapInFlight = true;
+    let url = null;
+    try {
+      if (covers) host.style.setProperty('visibility', 'hidden', 'important');
+      $.tag.style.visibility = $.run.style.visibility = $.ring.style.visibility = $.insRail.style.visibility = 'hidden';
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      url = await new Promise((done) => {
+        snapped = done;
+        try { send({ snap: true }); } catch { done(null); return; }
+        setTimeout(() => done(null), 1500);
+      });
+    } finally {
+      snapped = null;
+      snapInFlight = false;
+      if (host && $) {
+        host.style.removeProperty('visibility');
+        $.tag.style.visibility = $.run.style.visibility = $.ring.style.visibility = $.insRail.style.visibility = '';
+      }
+    }
+    if (!host || !url || S.el !== el || document.querySelector('[data-live-variant]')) return null;
     const vis = { left: Math.max(0, r.left), top: Math.max(0, r.top), right: Math.min(innerWidth, r.right), bottom: Math.min(innerHeight, r.bottom) };
     if (vis.right <= vis.left || vis.bottom <= vis.top) return null;
     return { url, vw: innerWidth, vh: innerHeight, dx: vis.left - r.left, dy: vis.top - r.top, x: vis.left, y: vis.top, w: vis.right - vis.left, h: vis.bottom - vis.top };
@@ -462,7 +473,8 @@
   }
 
   function setTool(tool) {
-    if (S.mode === 'working' || S.mode === 'ready') stop();
+    if (S.mode === 'working' || S.mode === 'ready' || S.versions.length) stop();
+    L.render.restore();
     const next = currentTool() === tool && (S.mode === 'picking' || S.mode === 'browsing') ? 'browse' : tool;
     S.actionsOpen = false; S.el = null; S.pick = null; S.hover = null; S.action = null; S.ask = '';
     S.line = ''; S.keptMsg = ''; S.keepRefused = false; S.snap = null;
@@ -476,7 +488,8 @@
   }
 
   function take(el, at) {
-    if (S.mode === 'working' || S.mode === 'ready') stop();
+    if (S.mode === 'working' || S.mode === 'ready' || S.versions.length) stop();
+    L.render.restore();
     selGen++;
     if (LP) {
       LP.removing = false; LP.drewWith = null;
@@ -581,6 +594,11 @@
     if (loopOwned()) {
       const vid = ids()[S.cur - 1];
       if (!vid) return;
+      const atGen = selGen, atDraw = S.draw;
+      const markRefused = () => {
+        if (selGen !== atGen || S.draw !== atDraw || S.mode !== 'ready') return;
+        S.line = 'Your agent didn’t take it'; S.keepRefused = true; draw();
+      };
       if (LP.drewWith === 'instant') {
         if (!S.pick?.hash) return;
         const was = pinnedNow();
@@ -591,14 +609,14 @@
         S.line = 'Sent to your agent'; S.keepRefused = false;
         draw();
         chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, keep: { op: 'apply', variantId: vid, selGen, hash: S.pick.hash, element: { name, html: out.html, css: out.css }, original: { name, html: was.html, css: was.css } } } })
-          .then((r) => { if (r && r.ok === false) { S.line = 'Your agent didn’t take it'; S.keepRefused = true; draw(); } }, () => { S.line = 'Your agent didn’t take it'; S.keepRefused = true; draw(); });
+          .then((r) => { if (r && r.ok === false) markRefused(); }, markRefused);
         return;
       }
       if (!LP.drawId) return;
       S.line = 'Sent to your agent'; S.keepRefused = false;
       draw();
       chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, keep: { drawId: LP.drawId, variantId: vid, selGen } } })
-        .then((r) => { if (r && r.ok === false) { S.line = 'Your agent didn’t take it'; S.keepRefused = true; draw(); } }, () => { S.line = 'Your agent didn’t take it'; S.keepRefused = true; draw(); });
+        .then((r) => { if (r && r.ok === false) markRefused(); }, markRefused);
       return;
     }
     if (startedByLoop) return;
@@ -624,7 +642,7 @@
 
   function offerRemove() {
     if (!loopOwned() || LP.mode !== 'pick' || !S.el || !S.pick || LP.removing) return false;
-    if (S.mode === 'working' || S.mode === 'ready') stop();
+    if (S.mode === 'working' || S.mode === 'ready' || S.versions.length) stop();
     LP.mode = 'remove'; LP.place = null; LP.offered = true;
     S.actionsOpen = false; S.line = '';
     set('asking');
@@ -637,6 +655,7 @@
     if (LP?.offered && LP.mode === 'remove' && S.el && !LP.removing) { LP.mode = 'pick'; LP.offered = false; draw(); }
     else if (S.mode === 'working' || S.mode === 'ready') discard();
     else if (S.mode === 'asking' || S.mode === 'kept') {
+      if (S.versions.length) stop();
       L.render.restore();
       S.versions = []; S.cur = 0; S.cmp = false;
       S.el = null; S.pick = null; S.line = ''; S.keptMsg = ''; S.keepRefused = false; S.action = null; S.ask = '';
@@ -1121,7 +1140,12 @@
     const element = { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css };
     const at = S.draw;
     const gen = LP.ownerGen;
-    void takeSnap().then((snap) => { if (S.draw === at && snap) { S.snap = snap; draw(); } });
+    void takeSnap().then((snap) => {
+      if (S.draw !== at) return;
+      if (snap) S.snap = snap;
+      if (S.mode === 'ready' && S.cur && !document.querySelector('[data-live-variant]')) showCurrent();
+      draw();
+    });
     chrome.runtime.sendMessage({ liveLoop: { ownerGen: gen, draw: { element, steer: effectiveSteer, ...(act ? { action: act } : {}) } } }).then((r) => {
       if (!LP?.active || LP.ownerGen !== gen || S.draw !== at) return;
       if (r?.ok) { LP.drawId = r.drawId; draw(); } else fail('failed');
@@ -1137,7 +1161,8 @@
     LP.ids = sorted.map((v) => v.id);
     S.streaming = false;
     S.mode = 'ready'; S.cur = 1;
-    showCurrent();
+    // If Compare's original capture is still in flight, mount the version the instant capture finishes so Compare never snapshots a preview.
+    if (!snapInFlight) showCurrent();
     draw();
   }
 
@@ -1159,7 +1184,8 @@
   function loopCmd(cmd, atGen) {
     if (atGen !== selGen) return { outcome: 'stale' };
     if (cmd.kind === 'mode') {
-      if (S.mode === 'working' || S.mode === 'ready') stop();
+      if (S.mode === 'working' || S.mode === 'ready' || S.versions.length) stop();
+      L.render.restore();
       selGen++;
       LP.mode = cmd.mode; LP.place = null; LP.removing = false; LP.offered = false; LP.drewWith = null;
       S.el = null; S.pick = null; S.hover = null; S.action = null; S.actionsOpen = false; S.ask = ''; S.line = ''; S.snap = null;
@@ -1264,7 +1290,18 @@
     else if (m.versions) { loopVersions(m.versions); reply({}); }
     else if (m.drawRefused) { if (m.drawRefused.drawId === LP.drawId) { LP.drawId = null; fail('failed'); } reply({}); }
     else if (m.keepAck?.op === 'remove') { removed(m.keepAck.outcome, m.keepAck.selGen); reply({}); }
-    else if (m.keepAck && m.keepAck.op !== 'apply' && m.keepAck.drawId !== LP.drawId) reply({});
+    else if (m.keepAck?.op === 'apply') {
+      const matches = m.keepAck.selGen === selGen && LP.drewWith === 'instant' && S.mode === 'ready'
+        && (!m.keepAck.variantId || ids()[S.cur - 1] === m.keepAck.variantId);
+      if (matches) {
+        if (m.keepAck.outcome === 'applied') { S.line = 'Applied'; S.keepRefused = false; S.keptMsg = 'Applied in your coding agent'; }
+        else if (m.keepAck.outcome === 'refused') { S.line = 'Your agent didn’t take it'; S.keepRefused = true; }
+        else { S.line = 'Sent to your agent'; S.keepRefused = false; }
+        draw();
+      }
+      reply({});
+    }
+    else if (m.keepAck && (LP.drewWith !== 'designer' || m.keepAck.drawId !== LP.drawId)) reply({});
     else if (m.keepAck) {
       if (m.keepAck.outcome === 'applied') { S.line = 'Applied'; S.keepRefused = false; S.keptMsg = 'Applied in your coding agent'; }
       else if (m.keepAck.outcome === 'refused') { S.line = 'Your agent didn’t take it'; S.keepRefused = true; }
@@ -1326,7 +1363,7 @@
       if (t.dataset.v !== undefined) { S.cur = Number(t.dataset.v); if (!S.cur) S.cmp = false; S.fresh = 0; showCurrent(); draw(); return; }
       const a = t.dataset.a;
       if (a === 'actions') { S.actionsOpen = !S.actionsOpen; renderActionPop(); const trig = $.pa.querySelector('[data-a="actions"]'); if (trig) trig.setAttribute('aria-expanded', String(S.actionsOpen)); }
-      else if (a === 'clear-pick') { L.render.restore(); S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = ''; S.action = null; S.ask = ''; S.actionsOpen = false; if (LP) { LP.place = null; LP.removing = false; LP.offered = false; selGen++; } set(currentTool() === 'browse' ? 'browsing' : 'picking'); }
+      else if (a === 'clear-pick') { if (S.versions.length) stop(); L.render.restore(); S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = ''; S.action = null; S.ask = ''; S.actionsOpen = false; if (LP) { LP.place = null; LP.removing = false; LP.offered = false; selGen++; } set(currentTool() === 'browse' ? 'browsing' : 'picking'); }
       else if (a === 'confirm-remove') confirmRemove();
       else if (a === 'stop' || a === 'discard') discard();
       else if (a === 'prev') flip(-1);
@@ -1335,7 +1372,7 @@
       else if (a === 'steer') { S.cmp = false; S.line = ''; S.keepRefused = false; set('asking'); $.pa.querySelector('.c-inp')?.focus({ preventScroll: true }); }
       else if (a === 'keep') void keep();
       else if (a === 'copy-kept') void copyCurrent();
-      else if (a === 'done') { L.render.restore(); S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = ''; S.keptMsg = ''; if (LP) { LP.mode = 'browse'; LP.place = null; selGen++; } else S.tool = 'browse'; set('browsing'); }
+      else if (a === 'done') { if (S.versions.length) stop(); L.render.restore(); S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = ''; S.keptMsg = ''; if (LP) { LP.mode = 'browse'; LP.place = null; selGen++; } else S.tool = 'browse'; set('browsing'); }
       else if (S.mode === 'notice') pressNotice(a);
     });
     $.pa.addEventListener('submit', (e) => { e.preventDefault(); if (e.isTrusted && !pausedLoop()) submitAsk(); });
