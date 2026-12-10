@@ -480,13 +480,15 @@ pub(crate) fn loop_harnesses() -> Vec<LoopHarness> {
 /// nowhere else: connect writes none of its hooks, line or record there and says why, refresh takes out what an
 /// earlier connect wrote (`drop_unoffered`), status names it unsupported, login's offer leaves it out, and the
 /// MCP proxy hides Loop's tools from it. Their descriptions stay, for when one passes its lifecycle walk:
-/// - GitHub Copilot CLI and opencode: no lifecycle walk has passed.
+/// - GitHub Copilot CLI: no lifecycle walk has passed.
 ///
 /// Antigravity is back (REN-3139, Loop answer 01a24f0a): its Stop no longer holds the TUI, because Loop's helper
 /// waits in the background and wakes agy through its own permission prompt (the `permit` hook).
 /// Cursor is back (REN-2916, so Live works in Cursor): its `stop` hook holds while Loop waits and wakes the open
 /// conversation with Cursor's `followup_message`.
-const FULL_LIFECYCLE: &[&str] = &["claude", "codex", "antigravity", "cursor"];
+/// OpenCode is back: its wake plugin (`plugin/impeccable-loop.ts`) registers cards and wakes idle sessions once
+/// the answer lands.
+const FULL_LIFECYCLE: &[&str] = &["claude", "codex", "antigravity", "cursor", "opencode"];
 
 /// Whether Loop is offered for `harness` (see `FULL_LIFECYCLE`).
 pub(crate) fn offered(harness: &str) -> bool {
@@ -646,7 +648,7 @@ pub(crate) fn connect(io: &Io) -> Result<String> {
     connect_only(io, None)
 }
 
-/// `loop connect [--agent claude|codex|antigravity]`: the full text report, sign-in and follow-up
+/// `loop connect [--agent claude|codex|antigravity|cursor|opencode]`: the full text report, sign-in and follow-up
 /// steps included, for every agent or just the one named.
 pub(crate) fn connect_only(io: &Io, only: Option<&str>) -> Result<String> {
     match connect_agents(io, only) {
@@ -729,7 +731,7 @@ fn connect_report(out: String, only: Option<&str>, connected: usize, failed: usi
     Ok(out)
 }
 
-/// `loop connect [--agent claude|codex|antigravity] --json`, for Loop's own Settings and first-run
+/// `loop connect [--agent claude|codex|antigravity|cursor|opencode] --json`, for Loop's own Settings and first-run
 /// panel: never asks anything, and always answers one JSON object on stdout. The bool
 /// is whether every agent asked for connected.
 pub(crate) fn connect_json(io: &Io, only: Option<&str>) -> (Value, bool) {
@@ -1120,6 +1122,9 @@ fn desired_loop_hooks(d: &AgentDescription, installed_loop: Option<&semver::Vers
                 out.push(name);
             }
         }
+    }
+    if d.plugin.is_some() && d.hooks_required(installed_loop) {
+        out.push("plugin:wake".into());
     }
     out
 }
@@ -2315,6 +2320,7 @@ fn hook_file(harness: &str, root: &Path) -> Option<PathBuf> {
         "claude" => Some(root.join("settings.json")),
         "codex" | "cursor" => Some(root.join("hooks.json")),
         "antigravity" => Some(root.join("config/hooks.json")),
+        "opencode" => Some(root.join("plugin/impeccable-loop.ts")),
         _ => None,
     }
 }
@@ -2406,6 +2412,9 @@ fn existing_loop_hooks(d: &AgentDescription, root: &Path, helper: &Path) -> Vec<
     let Some(file) = hook_file(d.harness, root) else {
         return Vec::new();
     };
+    if d.harness == "opencode" {
+        return if file.is_file() { vec!["plugin:wake".into()] } else { Vec::new() };
+    }
     let Ok(bytes) = fs::read(file) else {
         return Vec::new();
     };
@@ -2595,13 +2604,12 @@ fn upgrade_folder_hooks(
     let before = fs::read(&settings).ok();
     let fresh = spec(io, &target, helper);
     let upgrade_spec = match existing_journal {
-        Some(existing) => preserve_existing_non_hook_targets(existing, fresh.hooks),
+        Some(existing) => preserve_existing_non_hook_targets(existing, fresh.hooks, fresh.wake_plugin),
         None => Spec {
             mcp_entries: Default::default(),
             mcp_servers: vec![],
             mcp_approvals: vec![],
             instruction: None,
-            wake_plugin: None,
             ..fresh
         },
     };
@@ -2611,8 +2619,8 @@ fn upgrade_folder_hooks(
     };
     // Strip pre-existing Loop hooks (including commands matching `upgrade_spec.hooks`) before
     // creating a fresh journal so none are absorbed into the journal's baseline and left
-    // behind on disconnect.
-    let stripped = if !was_installed {
+    // behind on disconnect. OpenCode uses a whole-file TypeScript plugin, not JSON hooks.
+    let stripped = if !was_installed && target.harness != "opencode" {
         match drop_legacy_hooks(&target, helper, &upgrade_spec, false) {
             Ok(written) => written,
             Err(e) => return Err(format!("couldn't take out its older Loop hooks: {e}")),
@@ -2656,7 +2664,7 @@ fn upgrade_folder_hooks(
             "its hooks aren't in place after installing; run impeccable loop connect again".into(),
         ));
     }
-    if was_installed {
+    if was_installed && target.harness != "opencode" {
         if let Err(e) = drop_legacy_hooks(&target, helper, &upgrade_spec, true) {
             return Err(format!("couldn't take out its older Loop hooks: {e}"));
         }
@@ -2688,7 +2696,11 @@ fn upgrade_folder_hooks(
 /// Keep only the existing journal's non-hook entries whose target files still exist on disk,
 /// so `--upgrade` never recreates a deleted MCP config, approval file, or rule file, while
 /// leaving intact files untouched.
-fn preserve_existing_non_hook_targets(existing: &Spec, hooks: Vec<impeccable_agents::Hook>) -> Spec {
+fn preserve_existing_non_hook_targets(
+    existing: &Spec,
+    hooks: Vec<impeccable_agents::Hook>,
+    wake_plugin: Option<String>,
+) -> Spec {
     let mcp_path = match existing.harness.as_str() {
         "cursor" => Some(existing.root.join("mcp.json")),
         "copilot" => Some(existing.root.join("mcp-config.json")),
@@ -2705,6 +2717,7 @@ fn preserve_existing_non_hook_targets(existing: &Spec, hooks: Vec<impeccable_age
     let rule = rule_file(&existing.harness, &existing.root);
     Spec {
         hooks,
+        wake_plugin,
         mcp_servers: vec![],
         mcp_entries: if mcp_path.is_some_and(|p| p.exists()) {
             existing.mcp_entries.clone()

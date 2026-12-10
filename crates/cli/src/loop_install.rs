@@ -13,7 +13,7 @@ use url::Url;
 const PINS: &str = include_str!("../loop-checksums.txt");
 const BASE: &str = "https://github.com/pbakaus/impeccable/releases/download";
 const APP: &str = "Impeccable Loop.app";
-const USAGE: &str = "Usage: impeccable loop install [--version X.Y.Z] [--no-open] [--connect|--no-connect] [--taste|--no-taste]\n       impeccable loop update [--no-open]\n       impeccable loop connect [--agent claude|codex|antigravity] [--taste|--no-taste] [--json]\n       impeccable loop connect --upgrade|--check [--agent claude|codex|antigravity|cursor] [--json]\n       impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]\n       impeccable loop status [--json]\n       impeccable loop disconnect\n";
+const USAGE: &str = "Usage: impeccable loop install [--version X.Y.Z] [--no-open] [--connect|--no-connect] [--taste|--no-taste]\n       impeccable loop update [--no-open]\n       impeccable loop connect [--agent claude|codex|antigravity|cursor|opencode] [--taste|--no-taste] [--json]\n       impeccable loop connect --upgrade|--check [--agent claude|codex|antigravity|cursor|opencode] [--json]\n       impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]\n       impeccable loop status [--json]\n       impeccable loop disconnect\n";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -394,7 +394,7 @@ fn run_on(args: &[String], io: &mut Io, os: &str) -> i32 {
     }
 }
 
-/// `loop connect --upgrade|--check [--agent claude|codex|antigravity|cursor] [--json]`:
+/// `loop connect --upgrade|--check [--agent claude|codex|antigravity|cursor|opencode] [--json]`:
 /// upgrade-only pass (or read-only check when `--check` is present) over every config
 /// folder that already carries Loop hooks, reporting per folder what hooks it had, what
 /// hooks it added (or would add), and whether it was skipped, plus this CLI's version.
@@ -412,7 +412,7 @@ fn run_upgrade(args: &[String], io: &mut Io, os: &str) -> i32 {
         ["connect", "--agent", h] => Some(*h),
         _ => {
             let e = format!(
-                "--upgrade and --check go with loop connect [--agent claude|codex|antigravity|cursor] [--json], and nothing else.\n{USAGE}"
+                "--upgrade and --check go with loop connect [--agent claude|codex|antigravity|cursor|opencode] [--json], and nothing else.\n{USAGE}"
             );
             if json {
                 io.out(&format!(
@@ -681,7 +681,7 @@ fn connect_answer(bytes_read: usize, line: &str) -> bool {
         && matches!(line.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes")
 }
 
-/// `loop status --json` and `loop connect [--agent claude|codex|antigravity] --json`. `None` when
+/// `loop status --json` and `loop connect [--agent claude|codex|antigravity|cursor|opencode] --json`. `None` when
 /// the arguments are not one of those, so usage errors read as usual.
 fn run_json(
     args: &[String],
