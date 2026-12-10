@@ -185,6 +185,11 @@ fn run_rule(
 static PSEUDO_STRIP_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"::?[a-zA-Z-]+(\([^)]*\))?").expect("PSEUDO_STRIP_RE"));
 
+static PSEUDO_ELEM_STRIP_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"::[a-zA-Z-]+(\([^)]*\))?|:(?:before|after|first-line|first-letter)\b")
+        .expect("PSEUDO_ELEM_STRIP_RE")
+});
+
 fn read_source(file_path: &Path) -> Result<String, HtmlEngineError> {
     let bytes = std::fs::read(file_path).map_err(|source| HtmlEngineError::Read {
         path: file_path.to_string_lossy().into_owned(),
@@ -436,13 +441,46 @@ pub fn detect_html_source(
                     {
                         continue;
                     }
-                    if f.id == "pulsing-dot"
-                        && !matches.is_empty()
-                        && matches.iter().all(|el| static_pulsing_dot_is_loader(el, &matches))
+                    hosts = matches;
+                }
+                if f.id == "pulsing-dot" {
+                    // Preserve structural pseudo-classes (e.g. `:nth-child(1)`)
+                    // when gathering matches for the loader exemption; strip only
+                    // pseudo-elements (and state pseudo-classes if needed).
+                    let no_pseudo_el = PSEUDO_ELEM_STRIP_RE.replace_all(selector, "");
+                    let exact = impeccable_core::js::trim(&no_pseudo_el);
+                    let state_free = impeccable_core::checks::side_bar::without_state_pseudos(exact);
+                    let loader_matches = if !exact.is_empty() && doc.compile(exact).is_ok() {
+                        Some(doc.query_selector_all(exact))
+                    } else if !state_free.is_empty() && doc.compile(&state_free).is_ok() {
+                        Some(doc.query_selector_all(&state_free))
+                    } else {
+                        None
+                    };
+                    if let Some(lm) = loader_matches {
+                        if !lm.is_empty()
+                            && lm.iter().all(|el| static_pulsing_dot_is_loader(el, &lm))
+                        {
+                            continue;
+                        }
+                    }
+                }
+            } else if f.id == "pulsing-dot" {
+                if let Some(anim) = impeccable_core::checks::css_scan::tailwind_pulsing_dot_anim(&f.snippet) {
+                    let tw_matches: Vec<StaticElement<'_>> = doc
+                        .query_selector_all("[class]")
+                        .into_iter()
+                        .filter(|el| {
+                            el.get_attribute("class").is_some_and(|cls| {
+                                impeccable_core::checks::css_scan::class_matches_tailwind_pulsing_dot(cls, anim)
+                            })
+                        })
+                        .collect();
+                    if !tw_matches.is_empty()
+                        && tw_matches.iter().all(|el| static_pulsing_dot_is_loader(el, &tw_matches))
                     {
                         continue;
                     }
-                    hosts = matches;
                 }
             }
             // A side bar from the style text stands at 2px, and thinner on

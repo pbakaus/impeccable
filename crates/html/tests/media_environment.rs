@@ -358,6 +358,30 @@ fn pulsing_dot_skips_bare_three_dot_loader_but_keeps_lone_role_status_dot() {
     </style></head><body><div role="status"><span class="live"></span> All systems operational</div></body></html>"#;
     let f2 = detect_html_source(status_dot, Path::new("status.html"), &DetectHtmlOptions::default());
     assert!(f2.iter().any(|f| f.antipattern == "pulsing-dot"), "{f2:?}");
+
+    // Structural pseudo-class matching only 1 of 3 siblings must NOT be treated as a 3-dot loader.
+    let nth_dot = r#"<!doctype html><html><head><style>
+        .dot:nth-child(1) { display: inline-block; width: 8px; height: 8px; border-radius: 50%; animation: pulse 2s infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+    </style></head><body><span class="group"><i class="dot"></i><i class="dot"></i><i class="dot"></i></span></body></html>"#;
+    let f3 = detect_html_source(nth_dot, Path::new("nth.html"), &DetectHtmlOptions::default());
+    assert!(
+        f3.iter().any(|f| f.antipattern == "pulsing-dot"),
+        "nth-child(1) matching 1 of 3 siblings must still flag: {f3:?}"
+    );
+
+    // Tailwind loaders inside aria-busy="true" or bare 3-dot groups are silent; lone Tailwind dots still flag.
+    let tw_busy = r#"<!doctype html><html><body><div aria-busy="true"><span class="animate-pulse w-2 h-2 rounded-full"></span></div></body></html>"#;
+    let f4 = detect_html_source(tw_busy, Path::new("tw-busy.html"), &DetectHtmlOptions::default());
+    assert!(f4.iter().all(|f| f.antipattern != "pulsing-dot"), "{f4:?}");
+
+    let tw_dots = r#"<!doctype html><html><body><span class="dots"><i class="animate-pulse w-1.5 h-1.5 rounded-full"></i><i class="animate-pulse w-1.5 h-1.5 rounded-full"></i><i class="animate-pulse w-1.5 h-1.5 rounded-full"></i></span></body></html>"#;
+    let f5 = detect_html_source(tw_dots, Path::new("tw-dots.html"), &DetectHtmlOptions::default());
+    assert!(f5.iter().all(|f| f.antipattern != "pulsing-dot"), "{f5:?}");
+
+    let tw_lone = r#"<!doctype html><html><body><div role="status"><span class="animate-pulse w-2 h-2 rounded-full"></span> Live</div></body></html>"#;
+    let f6 = detect_html_source(tw_lone, Path::new("tw-lone.html"), &DetectHtmlOptions::default());
+    assert!(f6.iter().any(|f| f.antipattern == "pulsing-dot"), "{f6:?}");
 }
 
 #[test]

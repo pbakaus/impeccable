@@ -1221,6 +1221,23 @@ fn pattern_finding_stands<'s>(
     index: &once_cell::unsync::OnceCell<crate::checks::css_scan::CssHostIndex<'s>>,
 ) -> Option<Option<Vec<ElId>>> {
     let Some(selector) = f.selector.as_deref().filter(|s| !s.is_empty()) else {
+        if f.id == "pulsing-dot" {
+            if let Some(anim) = crate::checks::css_scan::tailwind_pulsing_dot_anim(&f.snippet) {
+                let tw_matches: Vec<ElId> = super::dom::elements_deep(dom)
+                    .into_iter()
+                    .filter(|&el| {
+                        dom.attr(el, "class").is_some_and(|cls| {
+                            crate::checks::css_scan::class_matches_tailwind_pulsing_dot(&cls, anim)
+                        })
+                    })
+                    .collect();
+                if !tw_matches.is_empty()
+                    && tw_matches.iter().all(|&el| live_pulsing_dot_is_loader(dom, el, &tw_matches))
+                {
+                    return None;
+                }
+            }
+        }
         return Some(None);
     };
     // A side bar in a hover or focus state paints on the elements its
@@ -6573,6 +6590,46 @@ mod page_level_form_tests {
         assert!(
             !details(&scan(&d6), "pulsing-dot").is_empty(),
             "3 sibling wrappers containing child elements must not be treated as empty loader dots"
+        );
+
+        // 7. Tailwind `animate-pulse` dot inside `aria-busy="true"` -> silent.
+        let (mut d7, body7) = page("");
+        d7.html_for_patterns = r#"<html><head></head><body><div aria-busy="true"><span class="animate-pulse w-2 h-2 rounded-full"></span></div></body></html>"#.to_string();
+        let busy7 = d7.add(Some(body7), "div");
+        d7.set_attr(busy7, "aria-busy", "true");
+        let dot7 = d7.add(Some(busy7), "span");
+        d7.set_attr(dot7, "class", "animate-pulse w-2 h-2 rounded-full");
+        assert!(
+            details(&scan(&d7), "pulsing-dot").is_empty(),
+            "Tailwind loader inside aria-busy should not flag: {:?}",
+            details(&scan(&d7), "pulsing-dot")
+        );
+
+        // 8. Tailwind bare 3-dot loader -> silent.
+        let (mut d8, body8) = page("");
+        d8.html_for_patterns = r#"<html><head></head><body><span class="dots"><i class="animate-pulse w-1.5 h-1.5 rounded-full"></i><i class="animate-pulse w-1.5 h-1.5 rounded-full"></i><i class="animate-pulse w-1.5 h-1.5 rounded-full"></i></span></body></html>"#.to_string();
+        let wrap8 = d8.add(Some(body8), "span");
+        d8.set_attr(wrap8, "class", "dots");
+        for _ in 0..3 {
+            let dot = d8.add(Some(wrap8), "i");
+            d8.set_attr(dot, "class", "animate-pulse w-1.5 h-1.5 rounded-full");
+        }
+        assert!(
+            details(&scan(&d8), "pulsing-dot").is_empty(),
+            "Tailwind bare 3-dot loader should not flag: {:?}",
+            details(&scan(&d8), "pulsing-dot")
+        );
+
+        // 9. Tailwind lone decorative dot -> MUST STILL FLAG.
+        let (mut d9, body9) = page("");
+        d9.html_for_patterns = r#"<html><head></head><body><div role="status"><span class="animate-pulse w-2 h-2 rounded-full"></span> Online</div></body></html>"#.to_string();
+        let status9 = d9.add(Some(body9), "div");
+        d9.set_attr(status9, "role", "status");
+        let dot9 = d9.add(Some(status9), "span");
+        d9.set_attr(dot9, "class", "animate-pulse w-2 h-2 rounded-full");
+        assert!(
+            !details(&scan(&d9), "pulsing-dot").is_empty(),
+            "Tailwind lone decorative dot must still flag"
         );
     }
 }
