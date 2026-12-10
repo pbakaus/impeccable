@@ -348,6 +348,59 @@ fn resolve_loopback(netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
         .collect())
 }
 
+/// Whether `raw` is a plain HTTP URL pointing strictly at a loopback host
+/// with an explicit non-zero port and no userinfo.
+pub fn is_loopback_http_redirect(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.scheme() != "http" {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    if !parsed.port().is_some_and(|p| p != 0) {
+        return false;
+    }
+    match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
+
+/// Plain HTTP GET to a strictly loopback URL, never following redirects and
+/// never consulting system DNS or proxy settings. Never quotes the URL in
+/// errors (it may carry a one-use authorization code).
+pub fn get_loopback_no_redirect(raw: &str, timeout: Duration) -> Result<(), &'static str> {
+    if !is_loopback_http_redirect(raw) {
+        return Err("invalid_redirect");
+    }
+    let agent = ureq::AgentBuilder::new()
+        .resolver(resolve_loopback)
+        .redirects(0)
+        .timeout_connect(timeout.min(Duration::from_secs(5)))
+        .timeout_read(timeout)
+        .timeout(timeout)
+        .user_agent(concat!("impeccable/", env!("CARGO_PKG_VERSION")))
+        .build();
+    match agent.get(raw).call() {
+        Ok(resp) => {
+            let mut sink = [0u8; 4096];
+            let _ = resp.into_reader().take(4096).read(&mut sink);
+            Ok(())
+        }
+        Err(ureq::Error::Status(_, resp)) => {
+            let mut sink = [0u8; 4096];
+            let _ = resp.into_reader().take(4096).read(&mut sink);
+            Ok(())
+        }
+        Err(ureq::Error::Transport(_)) => Err("callback_failed"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,6 +481,23 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "refused a request outside the account service"
+        );
+    }
+
+    #[test]
+    fn loopback_http_redirect_accepts_only_loopback_http_with_port() {
+        assert!(is_loopback_http_redirect("http://127.0.0.1:54321/callback?code=abc"));
+        assert!(is_loopback_http_redirect("http://[::1]:54321/callback?code=abc"));
+        assert!(is_loopback_http_redirect("http://localhost:54321/callback?code=abc"));
+        assert!(!is_loopback_http_redirect("https://127.0.0.1:54321/callback?code=abc"));
+        assert!(!is_loopback_http_redirect("http://127.0.0.1/callback?code=abc"));
+        assert!(!is_loopback_http_redirect("http://user:pass@127.0.0.1:54321/callback"));
+        assert!(!is_loopback_http_redirect("http://example.com:8080/callback"));
+        assert!(!is_loopback_http_redirect("http://0.0.0.0:54321/callback"));
+        assert!(!is_loopback_http_redirect("http://sub.localhost:54321/callback"));
+        assert_eq!(
+            get_loopback_no_redirect("https://evil.example/cb?code=SECRET", Duration::from_secs(1)),
+            Err("invalid_redirect")
         );
     }
 }
