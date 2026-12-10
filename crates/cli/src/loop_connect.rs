@@ -217,6 +217,18 @@ exec "$best" "$@"
 const MCP_NAME: &str = "impeccable";
 /// The agents-engine owner id for everything this writes.
 const OWNER: &str = "impeccable-loop";
+
+/// Plain semver of the running CLI release (e.g. `"4.13.7"`), matching `impeccable --version`:
+/// prefers `IMPECCABLE_CLI_VERSION` exported by the npm shim (`cli/bin/cli.js`), then the
+/// installed skill's `SKILL.md` frontmatter version, else `None` on a bare engine binary
+/// invoked outside both (never the engine crate version `0.1.x`).
+pub(crate) fn cli_version(io: &Io) -> Option<String> {
+    if let Some(v) = io.env("IMPECCABLE_CLI_VERSION").map(str::trim).filter(|v| !v.is_empty()) {
+        return Some(v.to_string());
+    }
+    let cwd = io.cwd.to_string_lossy().into_owned();
+    impeccable_context::context_cli::installed_skill_version(&io.env, &cwd)
+}
 const APP: &str = "Applications/Impeccable Loop.app";
 const HELPER: &str = "Contents/MacOS/loop-hook";
 /// Where Loop's helper keeps its state (the old name stays until Loop migrates it).
@@ -753,8 +765,14 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
                 let mut upgraded = Vec::new();
                 let mut upgrade_failures = Vec::new();
                 if harness == "claude" {
+                    let committed = installed_specs(OWNER).map(|f| f.committed).unwrap_or_default();
                     for extra_root in other_claude_hook_folders(io, &home, &agent, &helper, &support) {
-                        match upgrade_claude_hooks(&home, &agent, extra_root.clone(), &helper, &support) {
+                        let extra_canon = fs::canonicalize(&extra_root).unwrap_or_else(|_| extra_root.clone());
+                        let existing = committed.iter().find(|s| {
+                            s.harness == "claude"
+                                && fs::canonicalize(&s.root).unwrap_or_else(|_| s.root.clone()) == extra_canon
+                        });
+                        match upgrade_folder_hooks(io, &home, agent.description, extra_root.clone(), &helper, &support, existing) {
                             Ok(true) => upgraded.push(extra_root),
                             Ok(false) => {}
                             Err(e) => upgrade_failures.push((extra_root, e)),
@@ -810,6 +828,231 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
         tell_how_we_build(io, true);
     }
     Ok((out, connected, failed, rows))
+}
+
+/// `loop connect --upgrade|--check [--agent claude|codex|cursor|antigravity] --json`:
+/// upgrade-only pass over every config folder that already carries Loop hooks, reporting
+/// per folder the hooks it had, the hooks it added (or would add when `check_only` is true),
+/// and whether it was skipped, plus this CLI's plain semver release version.
+/// When `check_only` is true, nothing is written and no lock is taken.
+/// Never wires a folder without Loop hooks, and never rewrites `mcpServers` or rule lines.
+pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Value, bool) {
+    let version_cli = cli_version(io);
+    let err = |msg: String| (json!({ "ok": false, "cliVersion": version_cli, "error": msg }), false);
+    if let Some(h) = only {
+        if description(h).is_none() {
+            return err(format!("Unknown agent: {h}. Use {}.", offered_harnesses()));
+        }
+        if !offered(h) {
+            return err(not_offered(h));
+        }
+    }
+    if check_only {
+        let _ = init_target(io);
+    } else if let Err(e) = init_target(io) {
+        return err(e);
+    }
+    let home = match home(io) {
+        Ok(h) => h,
+        Err(e) => return err(e),
+    };
+    let helper = home.join(APP).join(HELPER);
+    if !helper.is_file() {
+        return err(missing_loop(&helper));
+    }
+    let support = if check_only {
+        SUPPORT.iter().fold(home.join(SUPPORT_PARENT), |d, part| d.join(part))
+    } else {
+        match support_dir(&home) {
+            Ok(s) => s,
+            Err(e) => return err(e),
+        }
+    };
+    let _lock = if check_only {
+        None
+    } else {
+        match lock(&support) {
+            Ok(l) => Some(l),
+            Err(e) => return err(e),
+        }
+    };
+    let version = bundle_version(&helper);
+    let installed_loop = version.as_deref().and_then(loop_version);
+    let committed = installed_specs(OWNER).map(|f| f.committed).unwrap_or_default();
+    let mut folders = Vec::new();
+    let mut failed = 0usize;
+    for d in AGENTS {
+        if !offered(d.harness) || only.is_some_and(|h| h != d.harness) {
+            continue;
+        }
+        for root in upgrade_candidates(io, &home, d, &support, &committed) {
+            let had = existing_loop_hooks(d, &root, &helper);
+            let path_str = root.display().to_string();
+            if had.is_empty() {
+                folders.push(json!({
+                    "agent": d.harness,
+                    "path": path_str,
+                    "had": [],
+                    "added": [],
+                    "skipped": true,
+                    "reason": "no_loop_hooks",
+                }));
+                continue;
+            }
+            if update_step(d, installed_loop.as_ref()).is_some() {
+                folders.push(json!({
+                    "agent": d.harness,
+                    "path": path_str,
+                    "had": had,
+                    "added": [],
+                    "skipped": true,
+                    "reason": "loop_update_required",
+                }));
+                continue;
+            }
+            if check_only {
+                let added: Vec<String> = desired_loop_hooks(d, installed_loop.as_ref())
+                    .into_iter()
+                    .filter(|h| !had.contains(h))
+                    .collect();
+                folders.push(json!({
+                    "agent": d.harness,
+                    "path": path_str,
+                    "had": had,
+                    "added": added,
+                    "skipped": false,
+                }));
+                continue;
+            }
+            let root_canon = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+            let existing = committed.iter().find(|s| {
+                s.harness == d.harness
+                    && fs::canonicalize(&s.root).unwrap_or_else(|_| s.root.clone()) == root_canon
+            });
+            match upgrade_folder_hooks(io, &home, d, root.clone(), &helper, &support, existing) {
+                Ok(_) => {
+                    let after = existing_loop_hooks(d, &root, &helper);
+                    let added: Vec<String> = after.into_iter().filter(|h| !had.contains(h)).collect();
+                    folders.push(json!({
+                        "agent": d.harness,
+                        "path": path_str,
+                        "had": had,
+                        "added": added,
+                        "skipped": false,
+                    }));
+                }
+                Err(e) => {
+                    failed += 1;
+                    let after = existing_loop_hooks(d, &root, &helper);
+                    let added: Vec<String> = after.into_iter().filter(|h| !had.contains(h)).collect();
+                    folders.push(json!({
+                        "agent": d.harness,
+                        "path": path_str,
+                        "had": had,
+                        "added": added,
+                        "skipped": false,
+                        "error": e,
+                    }));
+                }
+            }
+        }
+    }
+    let ok = failed == 0;
+    (
+        json!({
+            "ok": ok,
+            "cliVersion": version_cli,
+            "loopVersion": version,
+            "folders": folders,
+        }),
+        ok,
+    )
+}
+
+/// Human-readable form of `loop connect --upgrade` / `loop connect --check`.
+pub(crate) fn upgrade_text(io: &Io, only: Option<&str>, check_only: bool) -> Result<String> {
+    let (value, ok) = upgrade_json(io, only, check_only);
+    if let Some(e) = value["error"].as_str() {
+        return Err(e.to_string());
+    }
+    let home = home(io).unwrap_or_default();
+    let (upgraded, errors) = format_upgrade_folders(&home, &value, check_only);
+    if !ok {
+        let mut out = upgraded;
+        out.push_str(&errors);
+        return Err(out.trim_end().to_string());
+    }
+    if upgraded.is_empty() {
+        Ok("Loop hooks are already up to date.\n".into())
+    } else {
+        Ok(upgraded)
+    }
+}
+
+/// Best-effort hook upgrade rerun by `impeccable loop update` so new hooks reach every
+/// already-hooked folder with no extra step. Silent when no folder changed.
+pub(crate) fn upgrade_after_update(io: &Io) -> (String, Option<String>) {
+    let (value, ok) = upgrade_json(io, None, false);
+    if let Some(e) = value["error"].as_str() {
+        return (String::new(), Some(e.to_string()));
+    }
+    let home = home(io).unwrap_or_default();
+    let (upgraded, errors) = format_upgrade_folders(&home, &value, false);
+    (upgraded, (!ok && !errors.is_empty()).then_some(errors))
+}
+
+fn format_upgrade_folders(home: &Path, value: &Value, check_only: bool) -> (String, String) {
+    let (mut upgraded, mut errors) = (String::new(), String::new());
+    for f in value["folders"].as_array().into_iter().flatten() {
+        let path = Path::new(f["path"].as_str().unwrap_or_default());
+        let display = tilde(home, path);
+        if let Some(e) = f["error"].as_str() {
+            errors.push_str(&format!("Couldn't upgrade Loop hooks in {display}: {e}\n"));
+            continue;
+        }
+        if f["skipped"] == true {
+            if f["reason"] == "loop_update_required" {
+                let agent = f["agent"].as_str().map(label).unwrap_or("this agent");
+                upgraded.push_str(&format!(
+                    "Skipped Loop hooks in {display}: update Loop to use it with {agent}: impeccable loop update\n"
+                ));
+            }
+            continue;
+        }
+        let added: Vec<&str> = f["added"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !added.is_empty() {
+            if check_only {
+                upgraded.push_str(&format!(
+                    "Would upgrade Loop hooks in {display} (would add {}).\n",
+                    added.join(", ")
+                ));
+            } else {
+                upgraded.push_str(&format!(
+                    "Upgraded Loop hooks in {display} (added {}).\n",
+                    added.join(", ")
+                ));
+            }
+        }
+    }
+    (upgraded, errors)
+}
+
+fn desired_loop_hooks(d: &AgentDescription, installed_loop: Option<&semver::Version>) -> Vec<String> {
+    let mut out = Vec::new();
+    for h in d.hooks {
+        if h.since.as_ref().is_none_or(|gate| installed_loop.is_some_and(|v| v >= gate)) {
+            let name = format!("{}:{}", h.event, h.kind);
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out
 }
 
 /// `loop status [--json]`: what Loop and each agent look like right now, read only.
@@ -1884,6 +2127,19 @@ fn journal_spec(agent: &Agent) -> Spec {
     }
 }
 
+fn hook_file(harness: &str, root: &Path) -> Option<PathBuf> {
+    match harness {
+        "claude" => Some(root.join("settings.json")),
+        "codex" | "cursor" => Some(root.join("hooks.json")),
+        "antigravity" => Some(root.join("config/hooks.json")),
+        _ => None,
+    }
+}
+
+fn hooks_key(harness: &str) -> &'static str {
+    if harness == "antigravity" { OWNER } else { "hooks" }
+}
+
 /// Takes the hand-written forms of Loop's hooks out of the agent's hook file: the helper
 /// run directly with quoted arguments (`'<helper>' 'claude' 'register'`), or the older
 /// `needs-you-hook.mjs` script, for this agent and one of connect's kinds. When
@@ -1893,13 +2149,12 @@ fn journal_spec(agent: &Agent) -> Spec {
 /// the rewritten bytes when the file changed. Nothing else is touched: another agent's
 /// hooks, other kinds and every other command stay.
 fn drop_legacy_hooks(agent: &Agent, helper: &Path, spec: &Spec, keep_written: bool) -> Result<Option<Vec<u8>>> {
-    let file = match agent.harness {
-        "claude" => agent.root.join("settings.json"),
-        "codex" | "cursor" => agent.root.join("hooks.json"),
-        _ => return Ok(None),
+    let Some(file) = hook_file(agent.harness, &agent.root) else {
+        return Ok(None);
     };
     let Ok(bytes) = fs::read(&file) else { return Ok(None) };
     let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) else { return Ok(None) };
+    let key = hooks_key(agent.harness);
     let kinds: Vec<&str> = agent.description.hooks.iter().map(|h| h.kind).collect();
     let written: Vec<&str> = if keep_written {
         spec.hooks.iter().map(|h| h.command.as_str()).collect()
@@ -1908,7 +2163,7 @@ fn drop_legacy_hooks(agent: &Agent, helper: &Path, spec: &Spec, keep_written: bo
     };
     let legacy = |c: &str| !written.contains(&c) && legacy_hook(c, helper, agent.harness, &kinds);
     let mut removed = 0;
-    for entries in doc.get_mut("hooks").and_then(Value::as_object_mut).into_iter().flat_map(|e| e.values_mut()).filter_map(Value::as_array_mut) {
+    for entries in doc.get_mut(key).and_then(Value::as_object_mut).into_iter().flat_map(|e| e.values_mut()).filter_map(Value::as_array_mut) {
         entries.retain_mut(|entry| {
             if let Some(c) = entry.get("command").and_then(Value::as_str) {
                 let keep = !legacy(c);
@@ -1922,7 +2177,7 @@ fn drop_legacy_hooks(agent: &Agent, helper: &Path, spec: &Spec, keep_written: bo
             before == 0 || !commands.is_empty()
         });
     }
-    if let Some(map) = doc.get_mut("hooks").and_then(Value::as_object_mut) {
+    if let Some(map) = doc.get_mut(key).and_then(Value::as_object_mut) {
         map.retain(|_, v| !v.as_array().is_some_and(Vec::is_empty));
     }
     if removed == 0 {
@@ -1952,36 +2207,133 @@ fn is_loop_helper(path: &str, helper: &str) -> bool {
     path == helper || path.ends_with("/Impeccable Loop.app/Contents/MacOS/loop-hook")
 }
 
-/// Whether `root/settings.json` already carries at least one Loop hook for Claude Code.
-fn has_claude_loop_hooks(root: &Path, helper: &Path) -> bool {
-    let Ok(bytes) = fs::read(root.join("settings.json")) else {
-        return false;
+fn loop_hook_kind(command: &str, helper: &str, harness: &str) -> Option<String> {
+    let tail = command.rsplit_once("|| exec ").map_or(command, |(_, t)| t);
+    let words = shell_words(tail);
+    match words.as_slice() {
+        [h, a, k] if a == harness && is_loop_helper(h, helper) => Some(k.clone()),
+        [_, script, a, _, k] if a == harness && script.ends_with("/needs-you-hook.mjs") => Some(k.clone()),
+        _ => None,
+    }
+}
+
+/// Loop hooks currently present in `root`'s hook file for `d`, named `"<Event>:<kind>"`
+/// in `d.hooks` canonical order (followed by any extra/legacy event:kind sorted).
+fn existing_loop_hooks(d: &AgentDescription, root: &Path, helper: &Path) -> Vec<String> {
+    let Some(file) = hook_file(d.harness, root) else {
+        return Vec::new();
+    };
+    let Ok(bytes) = fs::read(file) else {
+        return Vec::new();
     };
     let Ok(doc) = serde_json::from_slice::<Value>(&bytes) else {
-        return false;
+        return Vec::new();
     };
-    let Some(hooks) = doc.get("hooks").and_then(Value::as_object) else {
-        return false;
+    let Some(hooks) = doc.get(hooks_key(d.harness)).and_then(Value::as_object) else {
+        return Vec::new();
     };
-    let helper = helper.to_string_lossy();
-    let is_loop_cmd = |c: &str| {
-        let tail = c.rsplit_once("|| exec ").map_or(c, |(_, t)| t);
-        let words = shell_words(tail);
-        match words.as_slice() {
-            [h, a, _k] => a == "claude" && is_loop_helper(h, &helper),
-            [_, script, a, _, _k] => a == "claude" && script.ends_with("/needs-you-hook.mjs"),
-            _ => false,
+    let helper_s = helper.to_string_lossy();
+    let mut found = std::collections::BTreeSet::new();
+    for (event, entries) in hooks {
+        for entry in entries.as_array().into_iter().flatten() {
+            if let Some(c) = entry.get("command").and_then(Value::as_str) {
+                if let Some(kind) = loop_hook_kind(c, &helper_s, d.harness) {
+                    found.insert(format!("{event}:{kind}"));
+                }
+            }
+            for h in entry.get("hooks").and_then(Value::as_array).into_iter().flatten() {
+                if let Some(c) = h.get("command").and_then(Value::as_str) {
+                    if let Some(kind) = loop_hook_kind(c, &helper_s, d.harness) {
+                        found.insert(format!("{event}:{kind}"));
+                    }
+                }
+            }
         }
-    };
-    hooks.values().filter_map(Value::as_array).flatten().any(|entry| {
-        entry.get("command").and_then(Value::as_str).is_some_and(is_loop_cmd)
-            || entry
-                .get("hooks")
-                .and_then(Value::as_array)
-                .into_iter()
+    }
+    let mut ordered = Vec::with_capacity(found.len());
+    for h in d.hooks {
+        let name = format!("{}:{}", h.event, h.kind);
+        if found.remove(&name) {
+            ordered.push(name);
+        }
+    }
+    ordered.extend(found);
+    ordered
+}
+
+/// Whether `root/settings.json` already carries at least one Loop hook for Claude Code.
+fn has_claude_loop_hooks(root: &Path, helper: &Path) -> bool {
+    description("claude").is_some_and(|d| !existing_loop_hooks(d, root, helper).is_empty())
+}
+
+/// Candidate config folders for `d` on this machine (env override, default folder,
+/// committed journals, Loop's install record, and for Claude sibling `~/.claude*` dirs).
+fn upgrade_candidates(
+    io: &Io,
+    home: &Path,
+    d: &AgentDescription,
+    support: &Path,
+    committed: &[Spec],
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(name) = d.root_env {
+        if let Some(v) = io.env(name).filter(|v| !v.is_empty()) {
+            let p: PathBuf = io
+                .cwd
+                .join(v)
+                .components()
+                .filter(|c| !matches!(c, std::path::Component::CurDir))
+                .collect();
+            let p = d.root_env_suffix.map_or(p.clone(), |suffix| p.join(suffix));
+            candidates.push(p);
+        }
+    }
+    candidates.push(home.join(d.root));
+    for s in committed {
+        if s.harness == d.harness {
+            candidates.push(s.root.clone());
+        }
+    }
+    if let Some(rec) = read_record(support, d.harness) {
+        if let Some(dir) = rec["configDir"].as_str() {
+            candidates.push(PathBuf::from(dir));
+        }
+        for acc in rec["accounts"].as_array().into_iter().flatten() {
+            if let Some(dir) = acc.as_str() {
+                candidates.push(PathBuf::from(dir));
+            }
+        }
+    }
+    if d.harness == "claude" {
+        if let Ok(entries) = fs::read_dir(home) {
+            let mut siblings: Vec<PathBuf> = entries
                 .flatten()
-                .any(|h| h.get("command").and_then(Value::as_str).is_some_and(is_loop_cmd))
-    })
+                .filter_map(|e| {
+                    let path = e.path();
+                    let name = e.file_name();
+                    let name = name.to_str()?;
+                    (name == ".claude" || (name.starts_with(".claude") && path.is_dir())).then_some(path)
+                })
+                .collect();
+            siblings.sort();
+            candidates.extend(siblings);
+        }
+    }
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for root in candidates {
+        if !root.is_absolute() || !root.is_dir() {
+            continue;
+        }
+        let canon = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        if seen.contains(&canon) {
+            continue;
+        }
+        test_guard(io, &[&root]);
+        seen.push(canon);
+        out.push(root);
+    }
+    out
 }
 
 /// Other Claude Code config folders on this machine that already carry Loop hooks
@@ -1995,102 +2347,78 @@ fn other_claude_hook_folders(
     helper: &Path,
     support: &Path,
 ) -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(found) = installed_specs(OWNER) {
-        for s in found.committed {
-            if s.harness == "claude" {
-                candidates.push(s.root);
-            }
-        }
-    }
-    if let Some(rec) = read_record(support, "claude") {
-        if let Some(dir) = rec["configDir"].as_str() {
-            candidates.push(PathBuf::from(dir));
-        }
-        for acc in rec["accounts"].as_array().into_iter().flatten() {
-            if let Some(dir) = acc.as_str() {
-                candidates.push(PathBuf::from(dir));
-            }
-        }
-    }
-    candidates.push(home.join(primary.description.root));
-    if let Ok(entries) = fs::read_dir(home) {
-        let mut siblings: Vec<PathBuf> = entries
-            .flatten()
-            .filter_map(|e| {
-                let path = e.path();
-                let name = e.file_name();
-                let name = name.to_str()?;
-                (name == ".claude" || (name.starts_with(".claude") && path.is_dir())).then_some(path)
-            })
-            .collect();
-        siblings.sort();
-        candidates.extend(siblings);
-    }
+    let committed = installed_specs(OWNER).map(|f| f.committed).unwrap_or_default();
     let primary_canon = fs::canonicalize(&primary.root).unwrap_or_else(|_| primary.root.clone());
-    let mut seen = vec![primary_canon];
-    let mut out = Vec::new();
-    for root in candidates {
-        if !root.is_absolute() || !root.is_dir() {
-            continue;
-        }
-        let canon = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
-        if seen.contains(&canon) {
-            continue;
-        }
-        test_guard(io, &[&root]);
-        if has_claude_loop_hooks(&root, helper) {
-            seen.push(canon);
-            out.push(root);
-        }
-    }
-    out
+    upgrade_candidates(io, home, primary.description, support, &committed)
+        .into_iter()
+        .filter(|root| {
+            let canon = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+            canon != primary_canon && has_claude_loop_hooks(root, helper)
+        })
+        .collect()
 }
 
-/// Upgrade Loop's hooks in another Claude Code config folder that already has Loop hooks,
-/// without touching its MCP server configuration or moving `configDir` off `primary`.
-/// Returns `Ok(true)` when `settings.json` changed.
-fn upgrade_claude_hooks(
+/// Upgrade ONLY Loop's hooks in a config folder that already has Loop hooks, preserving
+/// any existing journal's non-hook entries (`mcpServers`, approvals, rule lines) untouched
+/// and never moving `configDir` off the primary account.
+/// Returns `Ok(true)` when the hook file changed.
+fn upgrade_folder_hooks(
+    io: &Io,
     home: &Path,
-    primary: &Agent,
+    d: &'static AgentDescription,
     root: PathBuf,
     helper: &Path,
     support: &Path,
+    existing_journal: Option<&Spec>,
 ) -> Result<bool> {
-    let default_root = home.join(primary.description.root);
-    let is_default = root == default_root;
-    let extra = Agent {
-        description: primary.description,
-        harness: primary.harness,
-        executable: primary.executable.clone(),
-        mcp_file: if is_default {
-            home.join(primary.description.mcp_file)
+    let target_root = existing_journal.map_or(root, |s| s.root.clone());
+    let default_root = home.join(d.root);
+    let is_default = target_root == default_root;
+    let target = Agent {
+        description: d,
+        harness: d.harness,
+        executable: None,
+        mcp_file: if d.mcp_in_home && is_default {
+            home.join(d.mcp_file)
         } else {
-            root.join(primary.description.mcp_file)
+            target_root.join(d.mcp_file)
         },
-        env: (!is_default).then(|| ("CLAUDE_CONFIG_DIR", root.clone())),
-        root,
+        env: (d.harness == "claude" && !is_default).then(|| ("CLAUDE_CONFIG_DIR", target_root.clone())),
+        root: target_root,
     };
-    let settings = extra.root.join("settings.json");
+    let Some(settings) = hook_file(target.harness, &target.root) else {
+        return Ok(false);
+    };
     let before = fs::read(&settings).ok();
-    let spec = spec(&extra, helper);
-    let was_installed = match run_spec("status", &spec) {
+    let fresh = spec(&target, helper);
+    let upgrade_spec = match existing_journal {
+        Some(existing) => preserve_existing_non_hook_targets(existing, fresh.hooks),
+        None => Spec {
+            mcp_entries: Default::default(),
+            mcp_servers: vec![],
+            mcp_approvals: vec![],
+            instruction: None,
+            wake_plugin: None,
+            ..fresh
+        },
+    };
+    let was_installed = match run_spec("status", &upgrade_spec) {
         Ok(s) => s["installed"] == true,
         Err((_, msg)) => return Err(format!("couldn't read its hooks: {msg}")),
     };
-    // Strip pre-existing Loop hooks (including commands matching `spec.hooks`) before
+    // Strip pre-existing Loop hooks (including commands matching `upgrade_spec.hooks`) before
     // creating a fresh journal so none are absorbed into the journal's baseline and left
     // behind on disconnect.
     let stripped = if !was_installed {
-        match drop_legacy_hooks(&extra, helper, &spec, false) {
+        match drop_legacy_hooks(&target, helper, &upgrade_spec, false) {
             Ok(written) => written,
             Err(e) => return Err(format!("couldn't take out its older Loop hooks: {e}")),
         }
     } else {
         None
     };
-    if let Err((_, msg)) = run_spec("apply", &spec) {
-        let err = match recover_spec(&spec) {
+    if let Err((_, msg)) = run_spec("apply", &upgrade_spec) {
+        let err = match recover_spec(&upgrade_spec) {
             Ok(r) if r["state"] == "conflict" => format!(
                 "{msg}; its half-applied hooks couldn't be rolled back because a file changed, see impeccable agents recover"
             ),
@@ -2109,13 +2437,13 @@ fn upgrade_claude_hooks(
         }
         finish_secondary_rollback(
             why,
-            run_spec("undo", &spec),
+            run_spec("undo", &upgrade_spec),
             &settings,
             before.as_deref(),
             stripped.as_deref(),
         )
     };
-    let status = match run_spec("status", &spec) {
+    let status = match run_spec("status", &upgrade_spec) {
         Ok(s) => s,
         Err((_, m)) => return Err(rollback_after_apply(m)),
     };
@@ -2126,17 +2454,63 @@ fn upgrade_claude_hooks(
         ));
     }
     if was_installed {
-        if let Err(e) = drop_legacy_hooks(&extra, helper, &spec, true) {
+        if let Err(e) = drop_legacy_hooks(&target, helper, &upgrade_spec, true) {
             return Err(format!("couldn't take out its older Loop hooks: {e}"));
         }
     }
-    record_extra_account(support, primary, &extra.root)?;
+    if target.harness == "claude" {
+        record_extra_account(support, target.harness, &target.root)?;
+    }
     let after = fs::read(&settings).ok();
     let changed = match (before.as_deref().and_then(|b| serde_json::from_slice::<Value>(b).ok()), after.as_deref().and_then(|b| serde_json::from_slice::<Value>(b).ok())) {
         (Some(a), Some(b)) => a != b,
         _ => before != after,
     };
+    if target.harness == "codex" {
+        let Some(exe) = resolve(io, "codex") else {
+            return Err("couldn't find codex to trust its hooks; approve them in Codex with /hooks".into());
+        };
+        if let Err(e) = codex_trust::trust(&exe, &target.root, &commands(&upgrade_spec)) {
+            return Err(format!("Codex didn't trust its hooks ({e}); approve them in Codex with /hooks"));
+        }
+    }
     Ok(changed)
+}
+
+/// Keep only the existing journal's non-hook entries whose target files still exist on disk,
+/// so `--upgrade` never recreates a deleted MCP config, approval file, or rule file, while
+/// leaving intact files untouched.
+fn preserve_existing_non_hook_targets(existing: &Spec, hooks: Vec<impeccable_agents::Hook>) -> Spec {
+    let mcp_path = match existing.harness.as_str() {
+        "cursor" => Some(existing.root.join("mcp.json")),
+        "copilot" => Some(existing.root.join("mcp-config.json")),
+        "opencode" => Some(existing.root.join("opencode.json")),
+        "antigravity" => Some(existing.root.join("config/mcp_config.json")),
+        _ => None,
+    };
+    let approvals_path = match existing.harness.as_str() {
+        "cursor" => Some(existing.root.join("cli-config.json")),
+        "antigravity" => Some(existing.root.join("antigravity-cli/settings.json")),
+        "codex" => Some(existing.root.join("config.toml")),
+        _ => None,
+    };
+    let rule = rule_file(&existing.harness, &existing.root);
+    Spec {
+        hooks,
+        mcp_servers: vec![],
+        mcp_entries: if mcp_path.is_some_and(|p| p.exists()) {
+            existing.mcp_entries.clone()
+        } else {
+            Default::default()
+        },
+        mcp_approvals: if approvals_path.is_some_and(|p| p.exists()) {
+            existing.mcp_approvals.clone()
+        } else {
+            vec![]
+        },
+        instruction: existing.instruction.clone().filter(|_| rule.exists()),
+        ..existing.clone()
+    }
 }
 
 fn restore_if_unchanged(
@@ -2178,8 +2552,8 @@ fn finish_secondary_rollback(
 
 /// Add another upgraded Claude config folder to `claude-install.json`'s `accounts`
 /// without moving `configDir` away from the primary folder `connect` just wired.
-fn record_extra_account(support: &Path, primary: &Agent, extra_root: &Path) -> Result<()> {
-    let Some(mut record) = read_record(support, primary.harness) else {
+fn record_extra_account(support: &Path, harness: &str, extra_root: &Path) -> Result<()> {
+    let Some(mut record) = read_record(support, harness) else {
         return Ok(());
     };
     let extra = extra_root.display().to_string();
@@ -2193,7 +2567,7 @@ fn record_extra_account(support: &Path, primary: &Agent, extra_root: &Path) -> R
     if !accounts.contains(&extra) {
         accounts.push(extra);
         record["accounts"] = json!(accounts);
-        publish(support, &format!("{}-install.json", primary.harness), &record)?;
+        publish(support, &format!("{harness}-install.json"), &record)?;
     }
     Ok(())
 }

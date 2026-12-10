@@ -131,7 +131,7 @@ if (!bin) {
 }
 const result = spawnSync(bin, argv, {
   stdio: 'inherit',
-  env: { IMPECCABLE_SELF: 'npx impeccable', ...process.env },
+  env: { IMPECCABLE_SELF: 'npx impeccable', ...process.env, IMPECCABLE_CLI_VERSION: pkg.version },
 });
 if (result.error) {
   process.stderr.write(`impeccable: failed to run ${bin}: ${result.error.message}\n`);
