@@ -1547,8 +1547,22 @@ fn own_shape(dom: &dyn Dom, el: ElId) -> String {
 
 fn region_pass(dom: &dyn Dom, atoms: &[Atom], found: &mut Vec<Miss>) {
     let tag = |el: ElId| dom.tag_name(el).to_ascii_lowercase();
+    let (sx, sy) = (dom.scroll_x(), dom.scroll_y());
+    let doc_rect = |el: ElId| {
+        let r = dom.rect(el);
+        R { l: r.left + sx, t: r.top + sy, r: r.right + sx, b: r.bottom + sy }
+    };
+    let has_ancestor_tag = |el: ElId, names: &[&str]| {
+        std::iter::successors(dom.parent(el), |&p| dom.parent(p)).any(|p| names.contains(&tag(p).as_str()))
+    };
     let first_with_tag = |t: &str| atoms.iter().flat_map(|a| a.ancestors.iter().copied()).find(|&e| tag(e) == t);
-    let (header, aside, main) = (first_with_tag("header"), first_with_tag("aside"), first_with_tag("main"));
+    // Only a page-level banner <header> (outside <main>, <article>, <section>,
+    // <aside>, <nav>) counts as the shell's top bar, never a card/article header.
+    let header = atoms
+        .iter()
+        .flat_map(|a| a.ancestors.iter().copied())
+        .find(|&e| tag(e) == "header" && !has_ancestor_tag(e, &["main", "article", "section", "aside", "nav"]));
+    let (aside, main) = (first_with_tag("aside"), first_with_tag("main"));
     let push = |found: &mut Vec<Miss>, edge: Edge, mover: usize, anchor: usize, mv: (f64, &'static str), av: (f64, &'static str), why: &str| {
         let d = (mv.0 - av.0).abs();
         if (MIN_REGION_DELTA..=MAX_REGION_DELTA).contains(&d) && !found.iter().any(|f| f.mover == mover && f.edge.horizontal() == edge.horizontal()) {
@@ -1558,7 +1572,7 @@ fn region_pass(dom: &dyn Dom, atoms: &[Atom], found: &mut Vec<Miss>) {
     let left_of = |i: usize| readings(&atoms[i], Edge::Left).0.first().map(|r| (r.v, r.how));
     // 1. The top bar's first control starts on the page's content column.
     if let (Some(h), Some(m)) = (header, main) {
-        let hr = dom.rect(h);
+        let hr = doc_rect(h);
         let lead = (0..atoms.len()).filter(|&i| inside(&atoms[i], h) && content(dom, &atoms[i])).min_by(|&p, &q| atoms[p].rect.l.total_cmp(&atoms[q].rect.l));
         // The page's title: its first h1, else its first h2 (a notice line
         // above it isn't the content column), including text nested in a span/link.
@@ -1575,7 +1589,7 @@ fn region_pass(dom: &dyn Dom, atoms: &[Atom], found: &mut Vec<Miss>) {
         };
         let title = heading("h1").or_else(|| heading("h2"));
         if let (Some(l), Some(t)) = (lead, title) {
-            let over = atoms[t].rect.l >= hr.x - 1.0 && atoms[t].rect.l <= hr.x + hr.width;
+            let over = atoms[t].rect.l >= hr.l - 1.0 && atoms[t].rect.l <= hr.r;
             if over && atoms[t].rect.t > atoms[l].rect.b {
                 // Control icons (`drawn bbox` SVGs) return empty `readings()`,
                 // so fall back to their measured box left edge.
@@ -1636,8 +1650,8 @@ fn region_pass(dom: &dyn Dom, atoms: &[Atom], found: &mut Vec<Miss>) {
     // Rows of one list are as wide as each other; wrapped chips aren't.
     let same_list = |(m1, t1): (usize, usize), (m2, t2): (usize, usize)| match (row_of(m1, t1), row_of(m2, t2)) {
         (Some(r1), Some(r2)) => {
-            let (a, b) = (dom.rect(r1), dom.rect(r2));
-            (a.x - b.x).abs() <= 1.0 && (a.width - b.width).abs() <= 1.0 && (a.y - b.y).abs() >= a.height.min(b.height) - 1.0
+            let (a, b) = (doc_rect(r1), doc_rect(r2));
+            (a.l - b.l).abs() <= 1.0 && (a.w() - b.w()).abs() <= 1.0 && (a.t - b.t).abs() >= a.h().min(b.h()) - 1.0
         }
         _ => false,
     };
@@ -1678,9 +1692,8 @@ fn region_pass(dom: &dyn Dom, atoms: &[Atom], found: &mut Vec<Miss>) {
     for &c in &bands {
         let cr = atoms[c].rect;
         let Some(pc) = dom.parent(atoms[c].el) else { continue };
-        let prc = dom.rect(pc);
-        let prc_b = prc.y + prc.height;
-        if cr.h() >= 0.5 * prc.height || (cr.b - prc_b).abs() > 2.0 {
+        let prc = doc_rect(pc);
+        if cr.h() >= 0.5 * prc.h() || (cr.b - prc.b).abs() > 2.0 {
             continue;
         }
         let c_shape = own_shape(dom, atoms[c].el);
@@ -1693,14 +1706,13 @@ fn region_pass(dom: &dyn Dom, atoms: &[Atom], found: &mut Vec<Miss>) {
                 }
                 let or = atoms[o].rect;
                 let Some(po) = dom.parent(atoms[o].el) else { return false };
-                let pro = dom.rect(po);
-                let pro_b = pro.y + pro.height;
+                let pro = doc_rect(po);
                 (or.b - cr.b).abs() <= 2.0
-                    && (or.b - pro_b).abs() <= 2.0
-                    && (pro.y - prc.y).abs() <= 2.0
-                    && (pro_b - prc_b).abs() <= 2.0
+                    && (or.b - pro.b).abs() <= 2.0
+                    && (pro.t - prc.t).abs() <= 2.0
+                    && (pro.b - prc.b).abs() <= 2.0
                     && (or.w() - cr.w()).abs() <= 8.0
-                    && (pro.x >= prc.x + prc.width - 1.0 || pro.x + pro.width <= prc.x + 1.0)
+                    && (pro.l >= prc.r - 1.0 || pro.r <= prc.l + 1.0)
             })
             .collect();
         if peers.is_empty() {
@@ -2966,17 +2978,57 @@ pub fn measure(dom: &dyn Dom, target: Target, options: &Options) -> Result<Measu
         group_of.push(gi);
     }
     // A repeat of one structure is one fix: report it once, with the count.
+    // Only collapse misses that live inside the same non-root repeating
+    // container (either direct siblings under one parent, or identical relative
+    // paths under a shared list/table/grid container whose repeated item
+    // carries a class or is a semantic list/table row) so unrelated classless
+    // blocks on the page keep their own locations.
+    let same_repeated_structure = |a: ElId, b: ElId| -> bool {
+        let lineage = |el: ElId| -> Vec<ElId> {
+            let mut v: Vec<ElId> = std::iter::successors(Some(el), |&e| dom.parent(e)).collect();
+            v.reverse();
+            v
+        };
+        let (la, lb) = (lineage(a), lineage(b));
+        let common = la.iter().zip(&lb).take_while(|(x, y)| x == y).count();
+        if common == 0 {
+            return false;
+        }
+        let nca = la[common - 1];
+        let nca_tag = dom.tag_name(nca).to_ascii_lowercase();
+        if matches!(nca_tag.as_str(), "html" | "body" | "main") {
+            return false;
+        }
+        let (ra, rb) = (&la[common..], &lb[common..]);
+        if ra.is_empty() || ra.len() != rb.len() || ra.len() > 7 {
+            return false;
+        }
+        if ra.len() == 1 {
+            // Direct siblings under the same non-root parent (e.g. legend items).
+            return own_shape(dom, ra[0]) == own_shape(dom, rb[0]);
+        }
+        if !ra.iter().zip(rb).all(|(&x, &y)| own_shape(dom, x) == own_shape(dom, y)) {
+            return false;
+        }
+        // Repeated items under the shared container: require either a CSS class
+        // on the repeated item or a semantic row/item tag (li, tr, article, section).
+        let item = ra[0];
+        let has_class = dom.attr(item, "class").is_some_and(|c| !c.trim().is_empty());
+        let item_tag = dom.tag_name(item).to_ascii_lowercase();
+        has_class || matches!(item_tag.as_str(), "li" | "tr" | "article" | "section")
+    };
     let mut repeats: Vec<usize> = vec![0; misses.len()];
-    let mut first_of_shape: Vec<(String, usize)> = Vec::new();
+    let mut first_of_shape: Vec<(String, ElId, usize)> = Vec::new();
     let mut keep: Vec<bool> = vec![true; misses.len()];
     for (n, m) in misses.iter().enumerate() {
-        let shape = format!("{}|{}|{}|{}", m.edge.name(), (m.delta() * 4.0).round(), shape_of(dom, atoms[m.mover].el), shape_of(dom, atoms[m.anchor].el));
-        match first_of_shape.iter().find(|(s, _)| *s == shape) {
-            Some(&(_, first)) => {
+        let mover_el = atoms[m.mover].el;
+        let shape = format!("{}|{}|{}|{}", m.edge.name(), (m.delta() * 4.0).round(), shape_of(dom, mover_el), shape_of(dom, atoms[m.anchor].el));
+        match first_of_shape.iter().find(|(s, prev_el, _)| *s == shape && same_repeated_structure(*prev_el, mover_el)) {
+            Some(&(_, _, first)) => {
                 repeats[first] += 1;
                 keep[n] = false;
             }
-            None => first_of_shape.push((shape, n)),
+            None => first_of_shape.push((shape, mover_el, n)),
         }
     }
     let mut findings = Vec::new();
@@ -4455,5 +4507,93 @@ mod tests {
             font_size: 13.0,
         });
         assert!(run(&d3).findings.is_empty(), "line-box centred compact swatch should pass: {:#?}", run(&d3).findings);
+    }
+
+    #[test]
+    fn region_pass_handles_scroll_ignores_article_headers_and_dedup_keeps_unrelated_classless_blocks() {
+        // 1. Scrolled page (scroll_y = 240): card footers in document coords
+        // still match their parent cards' doc bottoms and report the uneven footer.
+        let (mut d, body) = page();
+        d.scroll_y = 240.0;
+        let main = d.add(Some(body), "main");
+        d.set_rect(main, 0.0, -240.0, 1200.0, 1200.0);
+        for (idx, foot_h) in [48.0, 76.0, 48.0].into_iter().enumerate() {
+            let x = 40.0 + idx as f64 * 360.0;
+            // Viewport y = 100..320 (doc y = 340..560).
+            let card = bar(&mut d, main, x, 100.0, 340.0, 220.0);
+            d.set_attr(card, "class", "pr-sheet tile");
+            let foot = bar(&mut d, card, x, 320.0 - foot_h, 340.0, foot_h);
+            d.set_attr(foot, "class", "pr-sheet__foot foot");
+        }
+        let m = run(&d);
+        assert!(
+            m.findings.iter().any(|f| f.check == "align.top" && (f.fix.as_ref().unwrap().px - 28.0).abs() <= 0.2),
+            "scrolled uneven card footer must still fire: {:#?}",
+            m.findings
+        );
+
+        // 2. An <article><header> inside <main> without a site-level <header>
+        // must not be treated as the shell's top bar.
+        let (mut d2, body2) = page();
+        let main2 = d2.add(Some(body2), "main");
+        d2.set_rect(main2, 0.0, 0.0, 1200.0, 800.0);
+        let art = d2.add(Some(main2), "article");
+        d2.set_rect(art, 40.0, 40.0, 800.0, 400.0);
+        let art_head = d2.add(Some(art), "header");
+        d2.set_rect(art_head, 40.0, 40.0, 800.0, 48.0);
+        let art_h1 = d2.add(Some(art_head), "h1");
+        d2.set_rect(art_h1, 40.0, 48.0, 300.0, 32.0);
+        d2.add_text(art_h1, "Article");
+        d2.el_mut(art_h1).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(40.0, 48.0, 300.0, 32.0)],
+            first: Some(GlyphStart { ch: "A".into(), origin: 40.0, ink_left: 40.4 }),
+            first_letter: None,
+            last: None,
+            baseline: 72.0,
+            cap_height: 20.0,
+            x_height: 14.0,
+            font_size: 24.0,
+        });
+        let sec = d2.add(Some(art), "section");
+        d2.set_rect(sec, 56.0, 140.0, 760.0, 200.0);
+        let sec_h2 = d2.add(Some(sec), "h2");
+        d2.set_rect(sec_h2, 56.0, 140.0, 300.0, 28.0);
+        d2.add_text(sec_h2, "Section");
+        d2.el_mut(sec_h2).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(56.0, 140.0, 300.0, 28.0)],
+            first: Some(GlyphStart { ch: "S".into(), origin: 56.0, ink_left: 56.4 }),
+            first_letter: None,
+            last: None,
+            baseline: 162.0,
+            cap_height: 18.0,
+            x_height: 12.0,
+            font_size: 20.0,
+        });
+        assert!(run(&d2).findings.is_empty(), "article header inside main must not trip top-bar check: {:#?}", run(&d2).findings);
+
+        // 3. Two independent classless <div> containers under <body> with the
+        // same 2px <p> offset must stay two separate findings, not collapse.
+        let (mut d3, body3) = page();
+        for y in [40.0, 340.0] {
+            let box_el = bar(&mut d3, body3, 40.0, y, 400.0, 140.0);
+            for (idx, x) in [56.0, 56.0, 58.0].into_iter().enumerate() {
+                let p = d3.add(Some(box_el), "p");
+                let py = y + 16.0 + idx as f64 * 32.0;
+                d3.set_rect(p, x, py, 200.0, 20.0);
+                d3.add_text(p, "Line");
+                d3.el_mut(p).glyph_edges = Some(GlyphEdges {
+                    lines: vec![Rect::from_xywh(x, py, 200.0, 20.0)],
+                    first: Some(GlyphStart { ch: "L".into(), origin: x, ink_left: x + 0.3 }),
+                    first_letter: None,
+                    last: None,
+                    baseline: py + 15.0,
+                    cap_height: 10.0,
+                    x_height: 7.0,
+                    font_size: 14.0,
+                });
+            }
+        }
+        let m3 = run(&d3);
+        assert_eq!(m3.findings.len(), 2, "unrelated classless blocks must not collapse: {:#?}", m3.findings);
     }
 }
