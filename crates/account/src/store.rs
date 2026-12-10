@@ -1383,6 +1383,28 @@ mod release_gate_tests {
             assert!(os_keychain::delete(SERVICE, "empty-home-probe")
                 .unwrap_err()
                 .contains("this session has no macOS keychain"));
+            // Also exercise the real macOS file-backed sign-out cleanup path
+            // under this empty process HOME with keychain_available = true.
+            let scratch = std::env::temp_dir().join(format!(
+                "impeccable-empty-home-signout-{}",
+                crate::oauth::random_b64(12)
+            ));
+            let store = Store::new(&Account {
+                home: scratch.clone(),
+                issuer: "http://127.0.0.1:1".into(),
+            });
+            let _lock = store.lock().unwrap();
+            write_private(&store.dir().join("credentials.json"), b"{}").unwrap();
+            let sign_out_res = store.remove_secret_after_sign_out(
+                Some(Backend::File),
+                true,
+                || os_keychain::delete(SERVICE, "empty-home-probe"),
+                || os_keychain::delete_noninteractive(SERVICE, "empty-home-probe"),
+            );
+            let cred_gone = !store.dir().join("credentials.json").exists();
+            let _ = fs::remove_dir_all(&scratch);
+            assert!(sign_out_res.is_ok(), "file-backed sign-out under empty HOME failed: {sign_out_res:?}");
+            assert!(cred_gone, "credentials.json must be removed");
             return;
         }
         let empty_home = std::env::temp_dir().join(format!(
