@@ -1458,7 +1458,7 @@ describe('Live via Loop: the worker and the pill together', () => {
     await page.evaluate(() => {
       document.body.insertAdjacentHTML(
         'beforeend',
-        '<section id="wrap-sec" style="margin:0 80px;padding:12px"><p class="ok" style="margin:0">Public copy</p><div data-impeccable-secret-field id="sec-key-77" class="secret-tok-99" style="height:24px">sk_test</div></section>',
+        '<section id="wrap-sec" style="margin:0 80px;padding:12px"><p class="ok" style="margin:0">Public copy</p><div data-impeccable-secret-field id="sec-key-77" class="secret-tok-99 calc(100%)" style="height:24px">sk_test</div><span data-impeccable-secret-field id="secret(" style="display:inline-block;width:10px;height:10px"></span></section>',
       );
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.__copied = t; } } });
       window.__sent = [];

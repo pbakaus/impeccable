@@ -1105,7 +1105,7 @@
     for (const name of hidden) {
       if (plain.includes(name)) return true;
       const raw = name.slice(1);
-      if (raw.length >= 2 && new RegExp(`(?:^|[^\\w-])${raw.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&')}(?=$|[^\\w-])`).test(plain)) return true;
+      if (raw.length >= 2 && new RegExp(`(?:^|[^\\w-])${raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[^\\w-])`).test(plain)) return true;
     }
     return false;
   };
