@@ -45,6 +45,70 @@ goto run
 echo impeccable: IMPECCABLE_BIN is set to "%IMPECCABLE_BIN%" but it is not a runnable file; refusing to fall back 1>&2
 exit /b 127
 :no_env_bin
+set "openai_plugin_root="
+set "openai_plugin_manifest="
+set "openai_plugin_local="
+set "openai_plugin_wrap_context="
+if defined IMPECCABLE_LAUNCHER_PROBE goto openai_plugin_done
+if exist "%~dp0..\..\..\.codex-plugin\plugin.json" set "openai_plugin_root=%~dp0..\..\.."& set "openai_plugin_manifest=%~dp0..\..\..\.codex-plugin\plugin.json"
+if not defined openai_plugin_root if exist "%~dp0..\..\..\plugin.json" set "openai_plugin_root=%~dp0..\..\.."& set "openai_plugin_manifest=%~dp0..\..\..\plugin.json"
+if not defined openai_plugin_root goto openai_plugin_done
+if not defined IMPECCABLE_HOME set "IMPECCABLE_HOME=%USERPROFILE%\.impeccable"
+if defined container goto openai_web
+if defined KUBERNETES_SERVICE_HOST goto openai_web
+if defined CODESPACES goto openai_web
+if defined CHATGPT_SANDBOX goto openai_web
+if defined OPENAI_SANDBOX goto openai_web
+set "openai_codex_home=%CODEX_HOME%"
+if not defined openai_codex_home set "openai_codex_home=%USERPROFILE%\.codex"
+if not exist "%openai_codex_home%\config.toml" goto openai_web
+where $PATH:npx >nul 2>nul
+if errorlevel 1 goto openai_web
+set "openai_plugin_local=1"
+if /I "%~1"=="hooks" if /I "%~2"=="decline-codex-offer" goto openai_decline
+if /I "%~1"=="hooks" if /I "%~2"=="uninstall-codex" goto openai_uninstall
+if /I not "%~1"=="context" goto openai_plugin_done
+call :openai_check_live_hooks
+if errorlevel 1 set "openai_plugin_wrap_context=1"
+goto openai_plugin_done
+
+:openai_web
+if /I "%~1"=="context" goto openai_web_context
+if /I "%~1"=="live" goto openai_web_local_only
+if /I "%~1"=="generate" goto openai_web_local_only
+if /I "%~1"=="shot" goto openai_web_local_only
+if /I "%~1"=="loop" goto openai_web_local_only
+if /I "%~1"=="hooks" goto openai_web_local_only
+goto openai_plugin_done
+:openai_web_context
+echo OPENAI_PLUGIN_WEB: Running on web ChatGPT without a local computer. Do not mention hooks. All design workflows, references, and code edits work normally; if the user explicitly asks for a feature that needs a local computer (live browser preview, screenshots, Loop, or automatic hooks), explain in one plain line that it requires a local computer.
+exit /b 0
+:openai_web_local_only
+echo %~1 requires a local computer and is not available on web ChatGPT.
+exit /b 0
+
+:openai_decline
+if not exist "%IMPECCABLE_HOME%\" mkdir "%IMPECCABLE_HOME%" >nul 2>nul
+(>"%IMPECCABLE_HOME%\codex-plugin-hooks.json" echo {"offer": "declined"}) 2>nul || goto openai_decline_failed
+call :openai_read_pkg
+echo Remembered: will not offer Codex design hooks again. You can install them anytime with `npx -y %openai_pkg% install --providers=codex --scope=global -y`.
+exit /b 0
+:openai_decline_failed
+echo impeccable: cannot write "%IMPECCABLE_HOME%\codex-plugin-hooks.json" (sandbox may be read-only); re-run with write permission to remember this choice. 1>&2
+exit /b 1
+
+:openai_uninstall
+where $PATH:node >nul 2>nul
+if errorlevel 1 goto openai_uninstall_no_node
+set "IMPECCABLE_UNINSTALL_HOOKS=%openai_codex_home%\hooks.json"
+set "IMPECCABLE_UNINSTALL_STAGED=%IMPECCABLE_HOME%\codex-hooks"
+node -e "const fs=require('fs'),d=process.env.IMPECCABLE_UNINSTALL_HOOKS,st=process.env.IMPECCABLE_UNINSTALL_STAGED,leg=['skills/impeccable/scripts/hook-probe.mjs','skills/impeccable/scripts/hook.mjs','skills/impeccable/scripts/hook-before-edit.mjs','skills/impeccable/scripts/hook-after-edit.mjs','skills/impeccable/scripts/hook-stop.mjs'],re=/skills\/impeccable\/scripts\/impeccable(?:\.cmd|\.exe)?[\x22']?\s+hook(?:-before-edit|-probe|-after-edit|-stop)?(?:\s|$|[\x22'\x26\x7c;)])/,isI=c=>typeof c==='string'&&(leg.some(m=>c.replace(/\\+/g,'/').includes(m))||re.test(c.replace(/\\+/g,'/')));let rh=false;if(d&&fs.existsSync(d)){const p=JSON.parse(fs.readFileSync(d,'utf8'));if(p&&p.hooks&&typeof p.hooks==='object'&&!Array.isArray(p.hooks)){for(const[e,l]of Object.entries(p.hooks)){if(!Array.isArray(l))continue;const nl=[];for(const x of l){if(x&&Array.isArray(x.hooks)){const k=x.hooks.filter(h=>!(h&&(isI(h.command)||isI(h.commandWindows))));if(k.length!==x.hooks.length)rh=true;if(k.length)nl.push({...x,hooks:k});}else if(x&&(isI(x.command)||isI(x.commandWindows))){rh=true;}else nl.push(x);}if(nl.length)p.hooks[e]=nl;else delete p.hooks[e];}if(rh){if(!Object.keys(p.hooks).length&&!Object.keys(p).filter(k=>k!=='hooks').length)fs.unlinkSync(d);else fs.writeFileSync(d,JSON.stringify(p,null,2)+'\n');}}}let rs=false;if(st&&fs.existsSync(st)){fs.rmSync(st,{recursive:true,force:true});rs=true;}console.log((rh||rs)?('Removed Impeccable design hooks from '+d+'.'):('No Impeccable design hooks found in '+d+'.'));"
+exit /b %errorlevel%
+:openai_uninstall_no_node
+echo impeccable: could not update "%openai_codex_home%\hooks.json" without node; remove Impeccable entries manually. 1>&2
+exit /b 1
+
+:openai_plugin_done
 
 set "version="
 if exist "%~dp0VERSION" set /p version=<"%~dp0VERSION"
@@ -317,7 +381,43 @@ exit /b 127
 :run
 if defined cwd_guard set "NoDefaultCurrentDirectoryInExePath="
 "%run%" %*
+set "run_rc=%errorlevel%"
+if defined openai_plugin_wrap_context if "%run_rc%"=="0" call :openai_maybe_print_offer
+exit /b %run_rc%
+
+:openai_read_pkg
+set "openai_pkg=impeccable"
+if not defined openai_plugin_manifest exit /b 0
+if not exist "%openai_plugin_manifest%" exit /b 0
+for /f "usebackq tokens=1,2 delims=:, " %%a in (`findstr /i "\"version\"" "%openai_plugin_manifest%" 2^>nul`) do if not defined openai_pkg_ver set "openai_pkg_ver=%%~b"
+if defined openai_pkg_ver set "openai_pkg=impeccable@%openai_pkg_ver%"
+exit /b 0
+
+:openai_check_live_hooks
+if not exist "%openai_codex_home%\hooks.json" if not exist ".codex\hooks.json" exit /b 1
+where $PATH:node >nul 2>nul
+if errorlevel 1 exit /b 1
+set "IMPECCABLE_CHECK_H1=%openai_codex_home%\hooks.json"
+set "IMPECCABLE_CHECK_H2=.codex\hooks.json"
+node -e "const fs=require('fs'),re=/skills\/impeccable\/scripts\/impeccable(?:\.cmd|\.exe)?[\x22']?\s+hook(?:-before-edit|-after-edit|-stop)?(?:\s|$|[\x22'\x26\x7c;)])/,m='skills/impeccable/scripts/impeccable';function ok(s){if(typeof s!=='string')return false;const n=s.replace(/\\+/g,'/');if(!re.test(n)||n.includes('${PLUGIN_ROOT}'))return false;const i=n.indexOf(m);if(i<0)return false;let a=i;while(a>0&&!/[\x22' ]/.test(n[a-1]))a--;let b=i+m.length;if(n.slice(b,b+4)==='.cmd'||n.slice(b,b+4)==='.exe')b+=4;const c=n.slice(a,b);if(c.startsWith('/')||/^[A-Za-z]:\//.test(c)){if(c.includes('${'))return false;try{return fs.statSync(c).isFile();}catch{return false;}}return true;}function w(v){return typeof v==='string'?ok(v):Array.isArray(v)?v.some(w):v&&typeof v==='object'?Object.values(v).some(w):false;}for(const p of [process.env.IMPECCABLE_CHECK_H1,process.env.IMPECCABLE_CHECK_H2]){if(!p||!fs.existsSync(p))continue;try{const j=JSON.parse(fs.readFileSync(p,'utf8'));if(j&&j.hooks&&w(j.hooks))process.exit(0);}catch{}}process.exit(1);" >nul 2>nul
 exit /b %errorlevel%
+
+:openai_maybe_print_offer
+if exist "%IMPECCABLE_HOME%\codex-plugin-hooks.json" findstr /i "\"declined\"" "%IMPECCABLE_HOME%\codex-plugin-hooks.json" >nul 2>nul
+if not errorlevel 1 if exist "%IMPECCABLE_HOME%\codex-plugin-hooks.json" exit /b 0
+call :openai_read_pkg
+echo.
+echo OPENAI_PLUGIN_LOCAL_HOOKS_OFFER: Local Codex detected without Impeccable design hooks. Offer once, in one plain line, to install automatic per-edit and end-of-turn UI design checks; install only after the user says yes.
+echo - Because Codex's default sandbox is read-only with network disabled, ask to run this single pinned command with escalation (which is also the user's approval): `npx -y %openai_pkg% install --providers=codex --scope=global -y` (checksummed as today; merges into existing Codex hooks, cleans up any stale/4.3.1 Impeccable entries, and leaves Codex's own `/hooks` trust prompt to the user).
+echo - After install, ask the user to approve Codex's `/hooks` prompt and verify one real hook firing on the next UI edit (or state plainly that hooks will not fire until Codex trusts/reloads `/hooks`).
+echo - Undo anytime in one command: `"%IMPECCABLE_SELF%" hooks uninstall-codex`.
+echo - If no, remember the choice by running: `"%IMPECCABLE_SELF%" hooks decline-codex-offer`.
+exit /b 0
+
+:openai_local_sandbox_fallback
+echo LOCAL_CODEX_SANDBOX: Impeccable's native engine is not cached yet and this sandbox cannot download it. All design workflows, references, and code edits work normally.
+if defined openai_plugin_wrap_context call :openai_maybe_print_offer
+exit /b 0
 
 :probe
 rem Sets probe_ok=1 when %1 answers the engine handshake: prints
@@ -343,6 +443,7 @@ del "%probe_tmp%" >nul 2>nul
 exit /b 0
 
 :no_checksum
+if defined openai_plugin_local if /I "%~1"=="context" goto openai_local_sandbox_fallback
 echo impeccable: no checksum for engine %version% (%asset%) in "%manifest%"; refusing the unverified download 1>&2
 exit /b 127
 
@@ -382,12 +483,14 @@ echo impeccable: could not download engine %version% from !url! (curl exit %fetc
 endlocal
 
 :setup_failed
+if defined openai_plugin_local if /I "%~1"=="context" goto openai_local_sandbox_fallback
 echo Engine %version% setup needs network access and write permission to "%IMPECCABLE_HOME%\bin\%version%". 1>&2
 echo Run this launcher ("%~f0") with engine-probe in a terminal that has those permissions, then retry the original command. 1>&2
 echo Alternatively, set IMPECCABLE_HOME to a writable cache location, or IMPECCABLE_BIN to a preinstalled engine binary. 1>&2
 exit /b 127
 
 :fail
+if defined openai_plugin_local if /I "%~1"=="context" goto openai_local_sandbox_fallback
 echo impeccable: no engine binary found (looked in %bin%, %cached%, PATH). 1>&2
 echo Download impeccable-windows-%arch%.exe from https://github.com/pbakaus/impeccable/releases (tag engine-v%version%) and save it as %cached%, or set IMPECCABLE_BIN to a preinstalled engine binary. Docs: https://impeccable.style 1>&2
 exit /b 127
