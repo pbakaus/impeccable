@@ -6,7 +6,7 @@ This is a code-level audit, not a design critique. Check what's measurable and v
 
 ## Diagnostic Scan
 
-Run comprehensive checks across 5 dimensions. Score each dimension 0-4 using the criteria below.
+Run comprehensive checks across 5 dimensions and score each from 0 to 4 using the criteria below. When the app cannot run and committed visual-regression goldens or screenshot fixtures exist, inspect them and verify their freshness against current tokens, CSS, components, or assets.
 
 ### 1. Accessibility (A11y)
 
@@ -147,7 +147,7 @@ Keep P3s few: a long tail of minor issues buries the ones that matter.
 
 ## Save the Report
 
-After the report is delivered, save a copy so the findings outlive this conversation: write it, from the score table through Recommended Actions, to a temp file. Write the scores as JSON to a second temp file with your file-writing tool. Page text such as the title never goes inside a shell command; with only a shell, use a heredoc whose delimiter is quoted (`<<'IMPECCABLE_META'`). Then run the write command and delete both temp files:
+After delivering the report in chat, save a copy (from the score table through Recommended Actions) to a temp file and write the scores JSON to a second temp file with your file-writing tool. Never put page text such as the title inside a shell command; with only a shell, use a quoted heredoc (`<<'IMPECCABLE_META'`). Run the write command and delete both temp files:
 
 ```json
 {"target":"<user phrasing, or .>","title":"<page title, or empty>","total_score":<n>,"max_score":20,"p0_count":<n>,"p1_count":<n>,"p2_count":<n>,"p3_count":<n>}
@@ -157,4 +157,4 @@ After the report is delivered, save a copy so the findings outlive this conversa
 .claude/skills/impeccable/scripts/impeccable audit-storage write "<resolved target, or . for the whole project>" <temp-file> --meta <meta-file>
 ```
 
-Use the observed `<title>` or first h1 for `title`; leave it empty when unknown. The helper prints the path it wrote, which you mention in one line. Pass any `Saved to Impeccable: <url>` or `Not saved to Impeccable: <reason>` line on to the person word for word; `REPORTS OFF:` means the project opted out, and you mention nothing. Saving never replaces delivering: the user reads the report in chat first.
+Use the observed `<title>` or first h1 for `title`, or leave it empty when unknown. Mention the written path in one line, and pass any `Saved to Impeccable: <url>` or `Not saved to Impeccable: <reason>` line on word for word (`REPORTS OFF:` means the project opted out, so say nothing). Saving never replaces delivering the report in chat first.

@@ -37,9 +37,13 @@ set "arch=x64"
 if /I "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "arch=arm64"
 
 if not defined IMPECCABLE_BIN goto no_env_bin
-if not exist "%IMPECCABLE_BIN%" goto no_env_bin
+if not exist "%IMPECCABLE_BIN%" goto bad_env_bin
+if exist "%IMPECCABLE_BIN%\" goto bad_env_bin
 set "run=%IMPECCABLE_BIN%"
 goto run
+:bad_env_bin
+echo impeccable: IMPECCABLE_BIN is set to "%IMPECCABLE_BIN%" but it is not a runnable file; refusing to fall back 1>&2
+exit /b 127
 :no_env_bin
 
 set "version="
@@ -122,6 +126,12 @@ rem Loop letters c and k are not path modifiers, so %%~xc reads as the
 rem extension of c and never as a loop variable followed by text.
 for /f "delims=" %%c in ('where $PATH:impeccable 2^>nul') do if not defined path_bin for %%k in (.exe .com .cmd .bat) do if /I "%%~xc"=="%%k" set "path_bin=%%c"
 if not defined path_bin goto download
+rem Never the home engine skipped above for its version, when its folder is on PATH too: compared
+rem as short (8.3) full paths, so another spelling of the same file still matches.
+set "path_short="& set "home_short="
+for %%a in ("%path_bin%") do set "path_short=%%~sfa"
+for %%a in ("%home_bin%") do set "home_short=%%~sfa"
+if /I "%path_short%"=="%home_short%" goto download
 call :probe "%path_bin%"
 if not "%probe_ok%"=="1" goto download
 if defined cwd_guard set "NoDefaultCurrentDirectoryInExePath="
