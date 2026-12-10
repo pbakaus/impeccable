@@ -364,7 +364,11 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let env = [("HOME".to_string(), home_str)].into();
+        let env = [
+            ("HOME".to_string(), home_str.clone()),
+            ("USERPROFILE".to_string(), home_str),
+        ]
+        .into();
         let (io, _) = Io::captured("", dir.clone(), env);
         let found = user_skill_hooks(&io, &codex);
         let mut matched = suffixes(&codex.join("hooks.json"), &found);
