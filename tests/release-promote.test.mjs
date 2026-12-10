@@ -6,7 +6,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { gates, promotePr, npmTags, fullReleases, packageDiffOk, withoutPublishConfig, bookkeeping, generatedPaths } from '../scripts/release-promote.mjs';
+import { gates, getJson, promotePr, npmTags, fullReleases, packageDiffOk, withoutPublishConfig, bookkeeping, generatedPaths } from '../scripts/release-promote.mjs';
 import { NeedsPerson } from '../scripts/release-pro.mjs';
 import { signBundle, publicKeyHex } from '../scripts/sign-bundle.mjs';
 import { movePointer, pointerJson } from '../scripts/release-finish.mjs';
@@ -43,6 +43,7 @@ function deps(over = {}) {
     bundle: async () => ({ zip: over.tampered ? Buffer.from('other bytes') : zip, sig }),
     npm: async () => ({ versions: { [V]: {} }, 'dist-tags': { latest: '4.13.1', beta: over.npmBeta ?? V } }),
     site: async () => ({ skills: over.stable ?? '4.13.1', ...(over.siteBeta === null ? {} : { beta: over.siteBeta ?? V }) }),
+    environment: async () => (over.unprotectedEnv ? { ok: false, reviewers: [], reason: 'no required_reviewers' } : { ok: true, reviewers: ['pbakaus'] }),
   };
 }
 
@@ -67,6 +68,7 @@ describe('promotion gates', () => {
       [{ tampered: true }, ['bundle']],
       [{ npmBeta: '4.13.2' }, ['beta-agrees']],
       [{ stable: '4.15.0' }, ['not-older']],
+      [{ unprotectedEnv: true }, ['environment']],
     ];
     for (const [over, ids] of cases) assert.deepEqual(failing(await run(over)), ids, JSON.stringify(over));
   });
@@ -74,6 +76,20 @@ describe('promotion gates', () => {
   it('no beta pointer passes, and a rerun after npm beta moved passes', async () => {
     assert.deepEqual(failing(await run({ siteBeta: null })), []);
     assert.deepEqual(failing(await run({ siteBeta: '4.13.2', npmBeta: V })), []);
+  });
+
+  it('getJson sends Authorization strictly to api.github.com and never to npm or site hosts', async () => {
+    const seen = [];
+    const fetchImpl = async (url, init) => {
+      seen.push({ url, auth: init.headers.authorization ?? null });
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    };
+    await getJson('https://api.github.com/repos/pbakaus/impeccable/releases/tags/skill-v4.13.7', { token: 'ghs_secret', fetchImpl });
+    await getJson('https://registry.npmjs.org/impeccable', { token: 'ghs_secret', fetchImpl });
+    await getJson('https://impeccable.style/api/version', { token: 'ghs_secret', fetchImpl });
+    assert.equal(seen[0].auth, 'Bearer ghs_secret');
+    assert.equal(seen[1].auth, null);
+    assert.equal(seen[2].auth, null);
   });
 });
 
