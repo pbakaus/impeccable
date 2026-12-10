@@ -62,8 +62,7 @@ const SETUP_PLUGIN_TEXT =
 // (anthropics/claude-code#65768 observed subagents receiving the literal;
 // it was auto-closed stale and the docs table postdates it. Frontmatter
 // still has no variable, which is why the node pre-approval is dropped
-// rather than rewritten.) Grok Build reads this same subtree with its own
-// substitution behavior, so the embed instruction carries a sidecar
+// rather than rewritten.) The embed instruction carries a sidecar
 // fallback for any harness that hands the agent the unexpanded literal.
 export const PLUGIN_AGENT_SCRIPTS_PATH = '${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts';
 

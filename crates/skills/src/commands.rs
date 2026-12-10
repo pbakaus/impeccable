@@ -551,7 +551,7 @@ fn decide_hook_install(sys: &Sys, prompt: &mut Prompt, io: &mut Io, root: &str, 
 /// the manifests at `hook_root` against the skill at `skill_root`. In user
 /// scope those differ (project manifests, home skill), and the home manifests
 /// are repaired as well, since that is where a global install writes the
-/// Cursor, Codex and Grok hooks (#1190). They are repaired, never pruned: a
+/// Cursor and Codex hooks (#1190). They are repaired, never pruned: a
 /// home manifest is global, so removing its entry would drop the hook from
 /// every other project. A stale project copy is pruned only once the home
 /// hook is written (`prune_duplicate_home_hooks`); until then a home and a
@@ -877,7 +877,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
             if want_hooks && scope == Scope::User && hook_targets.contains(&".agent") {
                 hook_manifest::prune_dead_project_antigravity_hook(&sys, &install_root, &hook_root)?;
             }
-            // The same for Codex, Cursor and Grok, whose global hook is in
+            // The same for Codex and Cursor, whose global hook is in
             // home (#1190): a project an older global install wrote a
             // manifest into loses only that stale copy.
             if want_hooks && scope == Scope::User {
@@ -1048,6 +1048,20 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
 
     let target = sys.resolve_update_target(&project_root, explicit_scope, only.as_deref());
     let Some(target) = target else {
+        let home_rooted = sys.is_home_dir(&project_root);
+        let mut removed_grok = false;
+        if only.is_none() {
+            if explicit_scope != Some(Scope::User) && !home_rooted {
+                removed_grok |= hook_manifest::prune_retired_grok_install(&project_root).unwrap_or(false);
+            }
+            if explicit_scope != Some(Scope::Project) {
+                removed_grok |= hook_manifest::prune_retired_grok_install(&home).unwrap_or(false);
+            }
+        }
+        if removed_grok {
+            out(io, "Removed retired .grok install (Grok Build TUI is no longer supported).");
+            return Err(Flow::Exit(0));
+        }
         match explicit_scope {
             Some(scope) => {
                 let where_ = if scope == Scope::User {
@@ -1059,7 +1073,6 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
             }
             None => out(io, "No impeccable skill folders found in this project or at the user level."),
         }
-        let home_rooted = sys.is_home_dir(&project_root);
         if codex_in_scope && explicit_scope != Some(Scope::User) && !home_rooted {
             note_unmanaged_codex_skill(&sys, io, &project_root, false, false, &[]);
         }
@@ -1104,7 +1117,7 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
         .map(|(_, dir)| util::realpath(&dir).unwrap_or(dir))
         .collect();
     // Hook manifests follow install's placement: a user-scope install writes
-    // the Claude, Codex, Cursor and Grok hooks under home and the rest
+    // the Claude, Codex and Cursor hooks under home and the rest
     // (Copilot, Gemini) into the project, against the home skill root
     // (`copy_provider_hooks` picks each destination). `hook_root` is that
     // project, where consent is read and the project manifests are repaired.
@@ -1139,7 +1152,7 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
         }
     };
     if up_to_date {
-        let outcome: R<(Vec<String>, bool)> = (|| {
+        let outcome: R<(Vec<String>, bool, bool)> = (|| {
             // Repair any stale pre-launcher (`node .../hook.mjs`) manifest a v3
             // install left behind, regardless of hook consent (triage E8).
             repair_update_hook_manifests(&sys, &hook_root, &root, &copy_providers).map_err(Flow::Throw)?;
@@ -1149,13 +1162,23 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
             } else {
                 Vec::new()
             };
-            Ok((hook_targets, want_hooks))
+            let mut removed_grok = false;
+            if only.is_none() {
+                removed_grok |= hook_manifest::prune_retired_grok_install(&root).map_err(Flow::Throw)?;
+                if hook_root != root {
+                    removed_grok |= hook_manifest::prune_retired_grok_install(&hook_root).map_err(Flow::Throw)?;
+                }
+            }
+            Ok((hook_targets, want_hooks, removed_grok))
         })();
         util::rm_rf(&tmp_dir);
         return match outcome {
-            Ok((hook_targets, want_hooks)) => {
+            Ok((hook_targets, want_hooks, removed_grok)) => {
                 let v = providers.iter().find_map(|p| sys.provider_skills_version(&root, p, scope));
                 out(io, &format!("Skills are up to date{}.", version_suffix(&v)));
+                if removed_grok {
+                    out(io, "Removed retired .grok install (Grok Build TUI is no longer supported).");
+                }
                 report_hook_targets(&sys, io, &hook_targets, if want_hooks { &copy_providers } else { &[] });
                 if codex_in_scope {
                     note_unmanaged_codex_skill(&sys, io, &root, user_root, has_agents, &managed);
@@ -1210,6 +1233,15 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
         } else {
             Vec::new()
         };
+        if only.is_none() {
+            let mut removed_grok = hook_manifest::prune_retired_grok_install(&root).map_err(Flow::Throw)?;
+            if hook_root != root {
+                removed_grok |= hook_manifest::prune_retired_grok_install(&hook_root).map_err(Flow::Throw)?;
+            }
+            if removed_grok {
+                out(io, "Removed retired .grok install (Grok Build TUI is no longer supported).");
+            }
+        }
         util::rm_rf(&tmp_dir);
         // The updated providers' version, not the first copy in any folder (`--providers`).
         let v = providers.iter().find_map(|p| sys.provider_skills_version(&root, p, scope));

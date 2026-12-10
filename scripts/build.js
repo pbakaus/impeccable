@@ -746,7 +746,6 @@ This folder contains skills for all supported tools:
   .agents/    -> Codex CLI (and hooks.json, the Antigravity design hook)
   .agent/     -> Antigravity
   .github/    -> GitHub Copilot
-  .grok/      -> Grok Build TUI
   .hermes/    -> Hermes Agent
   .kiro/      -> Kiro
   .opencode/  -> OpenCode
@@ -869,6 +868,12 @@ async function build() {
       console.log(`🪝 Synced provider plugins to: ${syncedPlugins.join(', ')}`);
     }
 
+    // Remove retired root harness directories so release sync cleans them from git.
+    for (const retiredDir of ['.grok']) {
+      const retiredPath = path.join(ROOT_DIR, retiredDir);
+      if (fs.existsSync(retiredPath)) fs.rmSync(retiredPath, { recursive: true, force: true });
+    }
+
     // Remove deprecated skill stubs from local harness dirs. They exist
     // in dist/ so the cleanup script can redirect users, but they should
     // not clutter the repo's own skill directories.
@@ -892,24 +897,19 @@ async function build() {
     // Build the shared plugin subtree at ./plugin/.
     // Claude Code marketplace is configured with `source: "./plugin"`, so the
     // plugin cache only copies this slim directory (~0.3 MB) instead of the
-    // entire monorepo. Grok Build installs the same subtree via
-    // `grok plugin install pbakaus/impeccable#plugin --trust` (or the
-    // marketplace source). The harness dirs above stay where they are because
+    // entire monorepo. The harness dirs above stay where they are because
     // `npx skills add pbakaus/impeccable` reads them from the GitHub repo.
     const pluginRoot = path.join(ROOT_DIR, 'plugin');
     const pluginManifestDir = path.join(pluginRoot, '.claude-plugin');
-    const grokPluginManifestDir = path.join(pluginRoot, '.grok-plugin');
     const pluginSkillsDir = path.join(pluginRoot, 'skills');
     const pluginAgentsDir = path.join(pluginRoot, 'agents');
     const pluginHooksDir = path.join(pluginRoot, 'hooks');
     if (fs.existsSync(pluginManifestDir)) fs.rmSync(pluginManifestDir, { recursive: true });
-    if (fs.existsSync(grokPluginManifestDir)) fs.rmSync(grokPluginManifestDir, { recursive: true });
     if (fs.existsSync(pluginSkillsDir)) fs.rmSync(pluginSkillsDir, { recursive: true });
     if (fs.existsSync(pluginAgentsDir)) fs.rmSync(pluginAgentsDir, { recursive: true });
     if (fs.existsSync(pluginHooksDir)) fs.rmSync(pluginHooksDir, { recursive: true });
-    // Clean up the short-lived mixed-provider subtree from early OpenAI plugin
-    // development. The canonical Codex preview now lives in dist/openai/.
-    for (const staleRel of ['.codex-plugin', 'assets']) {
+    // Clean up retired plugin subtrees (early OpenAI preview, retired Grok Build TUI).
+    for (const staleRel of ['.codex-plugin', '.grok-plugin', 'assets']) {
       const stalePath = path.join(pluginRoot, staleRel);
       if (fs.existsSync(stalePath)) fs.rmSync(stalePath, { recursive: true });
     }
@@ -932,26 +932,6 @@ async function build() {
     fs.writeFileSync(
       path.join(pluginManifestDir, 'plugin.json'),
       JSON.stringify(pluginManifest, null, 2) + '\n',
-    );
-
-    // Native Grok plugin manifest. Grok also reads `.claude-plugin/`; dual
-    // manifests keep both marketplaces and `grok plugin validate` happy when
-    // Claude compat is disabled.
-    // https://docs.x.ai/build/features/skills-plugins-marketplaces
-    const grokPluginManifest = {
-      name: pluginManifest.name,
-      version: pluginManifest.version,
-      description: pluginManifest.description,
-      author: pluginManifest.author,
-      homepage: pluginManifest.homepage,
-      repository: pluginManifest.repository,
-      license: pluginManifest.license || 'MIT',
-      keywords: ['design', 'frontend', 'ui', 'ux', 'skills', 'hooks'],
-    };
-    fs.mkdirSync(grokPluginManifestDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(grokPluginManifestDir, 'plugin.json'),
-      JSON.stringify(grokPluginManifest, null, 2) + '\n',
     );
 
     const claudeSkillsSrc = path.join(DIST_DIR, 'claude-code', '.claude', 'skills', 'impeccable');
@@ -979,9 +959,8 @@ async function build() {
       }
     }
 
-    // Ship the design detector as a plugin-packaged hook. Claude Code and
-    // Grok Build both auto-discover `hooks/hooks.json` at the plugin root
-    // (Grok aliases CLAUDE_PLUGIN_ROOT → GROK_PLUGIN_ROOT), so marketplace /
+    // Ship the design detector as a plugin-packaged hook. Claude Code
+    // auto-discovers `hooks/hooks.json` at the plugin root, so marketplace /
     // plugin-install users get PostToolUse + Stop without merging into project
     // settings (that path remains the CLI's job for project-scoped installs).
     fs.mkdirSync(pluginHooksDir, { recursive: true });
@@ -990,7 +969,7 @@ async function build() {
       JSON.stringify(buildClaudePluginHooksManifest(), null, 2) + '\n',
     );
 
-    console.log('📦 Built Claude Code / Grok Build TUI plugin subtree at ./plugin/');
+    console.log('📦 Built Claude Code plugin subtree at ./plugin/');
   } else {
     console.log('📋 Skipped root harness and plugin sync (--skip-root-sync)');
   }

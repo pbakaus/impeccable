@@ -487,10 +487,10 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
             detector_threw_any = true;
             continue;
         }
-        // JS: Grok and Antigravity ignore PostToolUse stdout, so Stop is the
+        // Antigravity ignores PostToolUse stdout, so Stop is the
         // user-visible pass. Remembering here would dedupe those findings out
-        // of Stop. Touch the file so Stop has it, and leave reported empty (#646).
-        if matches!(harness, "grok" | "antigravity") {
+        // of Stop. Touch the file so Stop has it, and leave reported empty.
+        if harness == "antigravity" {
             touch_file(&mut cache, &session_id, file_path);
             if !is_primary {
                 mark_co_scanned(&mut cache, &session_id, file_path);
@@ -572,7 +572,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
                 shown_keys.push(k);
             }
         }
-        if harness != "grok" && !shown_keys.is_empty() {
+        if !shown_keys.is_empty() {
             record_reported_findings(&mut cache, &session_id, &shown_keys);
             for k in &shown_keys {
                 session_delta.record_reported(&project_cwd, k);
@@ -758,28 +758,9 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
     }
     let event = normalize_hook_event(rt, &event, &rt.proc_cwd, harness);
     // Stop-hook re-entry guard (#400): Claude Code and Codex send
-    // `stop_hook_active`; Grok sends `stopHookActive`, copied onto the
-    // snake_case field by the normalizer. Cursor and GitHub Copilot omit
-    // the field, so the strict `=== true` is a no-op for them.
+    // `stop_hook_active`. Cursor and GitHub Copilot omit the field, so the
+    // strict `=== true` is a no-op for them.
     let stop_hook_active = event.get("stop_hook_active") == Some(&Value::Bool(true));
-    // JS: Grok fires Stop twice: `end_turn` (the gate that can inject
-    // additionalContext) then an observe-only `shutdown`. A second deep
-    // pass would re-emit the same findings. Claude omits `reason`; only
-    // skip when Grok named a reason that is not end_turn (#646).
-    if harness == "grok" {
-        if let Some(Value::String(reason)) = event.get("reason") {
-            if reason != "end_turn" {
-                return result(
-                    &audit,
-                    vec![
-                        ("skipped", Value::from("stop-reason")),
-                        ("reason", Value::String(reason.clone())),
-                        ("durationMs", ms_since(started)),
-                    ],
-                );
-            }
-        }
-    }
     if harness == "antigravity" {
         // The binary spells the reason `NO_TOOL_CALL`; the published docs
         // show `model_stop` for the same natural end of a turn.
@@ -1145,8 +1126,8 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
 /// JS: hook.mjs#isStopEvent(stdinJson)
 fn is_stop_event(stdin: &str) -> bool {
     // JS: hook.mjs#stdinIsStop routes on the raw stdin via hook-lib's
-    // isStopEvent, which matches Claude's `hook_event_name: "Stop"` and
-    // Grok Build's `hookEventName: "stop"`.
+    // isStopEvent, which matches `hook_event_name: "Stop"` / `"AfterAgent"`
+    // and Antigravity's camelCase Stop envelopes.
     match serde_json::from_str::<Value>(stdin) {
         Ok(Value::Object(o)) => crate::hook_lib::is_stop_event(&o),
         _ => false,
