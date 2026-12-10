@@ -102,11 +102,20 @@ pub struct Limits {
     pub hold: Duration,
     /// A browser call's, from when it is queued: the relay's own wait (a site approval), and a little more.
     pub browser: Duration,
+    /// How long the late-picture watcher waits for each shot to land after a post-first design round.
+    pub late_shot: Duration,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { start: Duration::from_secs(5), call: Duration::from_secs(90), upload: Duration::from_secs(660), hold: SIGN_IN_WAIT, browser: Duration::from_secs(6 * 60 + 30) }
+        Limits {
+            start: Duration::from_secs(5),
+            call: Duration::from_secs(90),
+            upload: Duration::from_secs(660),
+            hold: SIGN_IN_WAIT,
+            browser: Duration::from_secs(6 * 60 + 30),
+            late_shot: Duration::from_secs(1200),
+        }
     }
 }
 
@@ -231,6 +240,9 @@ pub fn serve_limited(
     let cwd = here.map(|(_, cwd)| cwd.to_path_buf());
     let mut inbox: Option<Arc<claims::Claims>> = None;
     let mut inbox_asked = false;
+    // Set from `loop.post`'s `_meta.latePictures: true` on `tools/list`; fail closed until the service advertises it.
+    let mut late_pictures = false;
+    let watching = Arc::new(round::Watching::default());
     std::thread::scope(|scope| {
         let reader = tx.clone();
         scope.spawn(move || {
@@ -274,6 +286,9 @@ pub fn serve_limited(
                         for request in std::mem::take(&mut deferred) {
                             listed_with = Some(relay_there());
                             let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
+                            if let Some(flag) = has_late_pictures(&reply) {
+                                late_pictures = flag;
+                            }
                             frame(out, &named_for(without_loop(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
                         }
                     }
@@ -290,6 +305,9 @@ pub fn serve_limited(
                             for request in std::mem::take(&mut deferred) {
                                 listed_with = Some(relay_there());
                                 let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
+                                if let Some(flag) = has_late_pictures(&reply) {
+                                    late_pictures = flag;
+                                }
                                 frame(out, &named_for(without_loop(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
                             }
                         }
@@ -387,15 +405,24 @@ pub fn serve_limited(
                         "tools/list" => {
                             listed_with = Some(relay_there());
                             let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
+                            if let Some(flag) = has_late_pictures(&reply) {
+                                late_pictures = flag;
+                            }
                             frame(out, &named_for(without_loop(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
                         }
                         _ => {
                             let key = id.to_string();
                             let upload = method == "tools/call" && request.pointer("/params/name") == Some(&json!(asset::NAME));
                             let a_round = is_round(&request);
+                            let a_loop_answer = is_loop_answer(&request);
+                            if is_loop_withdraw(&request) {
+                                let card_id = request.pointer("/params/arguments/id").and_then(Value::as_str);
+                                watching.clear(card_id, None);
+                            }
                             let allowance = if upload || a_round { limits.upload } else { limits.call };
                             flying.insert(key.clone(), InFlight { request: request.clone(), until: Instant::now() + allowance, allowance });
-                            let (upstream, tx, cwd) = (upstream.clone(), tx.clone(), cwd.clone());
+                            let (upstream, tx, cwd, watching) = (upstream.clone(), tx.clone(), cwd.clone(), watching.clone());
+                            let late_budget = limits.late_shot;
                             // Detached: a call stuck on the service is answered at its deadline, and never holds the
                             // session open past it.
                             std::thread::spawn(move || {
@@ -405,7 +432,9 @@ pub fn serve_limited(
                                 let reply = if upload {
                                     uploaded(&request, &key, &tx, upstream.as_ref(), cwd.as_deref())
                                 } else if a_round {
-                                    rounded(&request, &key, &tx, upstream.as_ref(), cwd.as_deref())
+                                    rounded(&request, &key, &tx, &upstream, cwd.as_deref(), late_pictures, late_budget, &watching)
+                                } else if a_loop_answer {
+                                    answered(&request, &key, &tx, upstream.as_ref(), &watching)
                                 } else {
                                     answer(&request, &key, &tx, upstream.as_ref())
                                 };
@@ -420,7 +449,8 @@ pub fn serve_limited(
         drop(browser_calls.take());
         drop(rx);
     });
-    // The session ended: its inbox is released, with a moment for the server to confirm.
+    // The session ended: stop any late-picture watchers and release the inbox.
+    watching.stop();
     if let Some(c) = inbox {
         c.stop();
     }
@@ -534,6 +564,17 @@ fn within(upstream: &Arc<dyn Upstream>, request: &Value, wait: Duration, kind: &
     }
 }
 
+/// Whether the service's `tools/list` reply advertises `_meta.latePictures: true` on `loop.post` (None when the reply
+/// carries no tool list at all, e.g. an error frame).
+fn has_late_pictures(reply: &Value) -> Option<bool> {
+    let list = reply.pointer("/result/tools").and_then(Value::as_array)?;
+    Some(
+        list.iter()
+            .filter(|t| t["name"].as_str().is_some_and(|n| loop_name(n) == "loop.post"))
+            .any(|t| t.pointer("/_meta/latePictures") == Some(&Value::Bool(true))),
+    )
+}
+
 /// A tool list as the agent sees it. The service's own `artifact.asset` takes a digest; the agent gets this one, which
 /// takes a file. The agent driving keeps its browser tools; any other lists them while the relay is up and free.
 /// Local tools don't wait on the account service: when its list fails, they're the list.
@@ -545,8 +586,9 @@ fn listed(mut reply: Value, request: &Value, socket: Option<&std::path::Path>, d
         // A design round posts through the `loop.post` the service listed, and only there: a list without it
         // (signed out, no Loop) gains nothing.
         for tool in list.iter_mut().filter(|t| t["name"].as_str().is_some_and(|n| loop_name(n) == "loop.post")) {
+            let late = tool.pointer("/_meta/latePictures") == Some(&Value::Bool(true));
             if let Some(properties) = tool.pointer_mut("/inputSchema/properties").and_then(Value::as_object_mut) {
-                properties.insert(round::FIELD.into(), round::property());
+                properties.insert(round::FIELD.into(), round::property(late));
             }
         }
     }
@@ -735,29 +777,83 @@ fn is_round(request: &Value) -> bool {
         && request.pointer("/params/arguments").is_some_and(|a| a.get(round::FIELD).is_some())
 }
 
-/// `loop.post` with `round` (REN-3035): the round's looks read here, posted as one card under the agent's own call
-/// (so its claim, `from` and receipt are the session's), and each picture sent from here. Everything is read before
-/// the post, so a refused picture posts nothing. With `wait_seconds`, the card's answer is read once the pictures
-/// are up, since the service never waits on a card it still owes pictures.
-fn rounded(
+/// A `loop.answer` call (by any of its aliases).
+fn is_loop_answer(request: &Value) -> bool {
+    request.get("method").and_then(Value::as_str) == Some("tools/call")
+        && request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| loop_name(n) == "loop.answer")
+}
+
+/// A `loop.withdraw` call (by any of its aliases).
+fn is_loop_withdraw(request: &Value) -> bool {
+    request.get("method").and_then(Value::as_str) == Some("tools/call")
+        && request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| loop_name(n) == "loop.withdraw")
+}
+
+/// `loop.answer` with late-picture awareness: when the targeted design round still has looks drawing, failed, or timed
+/// out, forces `wait_seconds` to `0` and appends a line naming each unlanded look's path and the fix so a refused PUT
+/// or missing shot reaches the agent instead of hanging.
+fn answered(
     request: &Value,
     key: &str,
     tx: &std::sync::mpsc::Sender<Msg>,
     upstream: &dyn Upstream,
-    cwd: Option<&std::path::Path>,
+    watching: &round::Watching,
 ) -> Value {
+    let args = request.pointer("/params/arguments");
+    let card_id = args.and_then(|a| a.get("id")).and_then(Value::as_str);
+    let question_key = args.and_then(|a| a.get("question_key")).and_then(Value::as_str);
+    let Some(note) = watching.outstanding(card_id, question_key, Duration::from_secs(15)) else {
+        return answer(request, key, tx, upstream);
+    };
+    let mut ask = request.clone();
+    if let Some(params) = ask.get_mut("params").and_then(Value::as_object_mut) {
+        let map = params.entry("arguments").or_insert_with(|| json!({})).as_object_mut();
+        if let Some(arguments) = map {
+            arguments.insert("wait_seconds".into(), json!(0));
+        }
+    }
+    let mut reply = answer(&ask, key, tx, upstream);
+    if let Some(content) = reply.pointer_mut("/result/content").and_then(Value::as_array_mut) {
+        content.push(json!({ "type": "text", "text": note }));
+    }
+    reply
+}
+
+/// `loop.post` with `round` (REN-3035): the round's looks read here, posted as one card under the agent's own call
+/// (so its claim, `from` and receipt are the session's), and each picture sent from here. Everything on disk is read
+/// before the post, so a refused picture posts nothing. When the service advertises `_meta.latePictures: true`, a look
+/// whose shot hasn't landed yet is declared at the cap and sent by a watcher here the moment it lands (REN-3105: the
+/// card arrives first, looks land one by one); without that flag, a round with unshot looks is refused before posting.
+/// With `wait_seconds`, the card's answer is read once every picture is up; a round still drawing returns at once, so
+/// the agent can shoot.
+fn rounded(
+    request: &Value,
+    key: &str,
+    tx: &std::sync::mpsc::Sender<Msg>,
+    shared: &Arc<dyn Upstream>,
+    cwd: Option<&std::path::Path>,
+    late_pictures: bool,
+    late_budget: Duration,
+    watching: &Arc<round::Watching>,
+) -> Value {
+    let upstream = shared.as_ref();
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let args = request.pointer("/params/arguments").and_then(Value::as_object).cloned().unwrap_or_default();
     let Some(path) = args.get(round::FIELD).and_then(Value::as_str).map(str::to_string) else {
         return said(&id, request, "Pass round: the path of the round's payload file.");
     };
     let here = cwd.map(std::path::Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-    let looks = match round::read(&here, &path) {
+    let looks = match round::read(&here, &path, late_pictures) {
         Ok(r) => r,
         Err(line) => return said(&id, request, &line),
     };
+    if !late_pictures && looks.drawing() {
+        let missing = looks.later_names();
+        return said(&id, request, &format!("These pictures aren't on disk yet ({}): shoot each sketch first, then post.", missing.join(", ")));
+    }
     let wait = args.get("wait_seconds").cloned();
     let (from, workspace) = (args.get("from").cloned(), args.get("workspace").cloned());
+    let question_key = args.get("question_key").and_then(Value::as_str).map(str::to_string);
     let post = match round::arguments(args, &looks) {
         Ok(a) => a,
         Err(line) => return said(&id, request, &line),
@@ -767,10 +863,10 @@ fn rounded(
     let reply = held(&ask, key, tx, upstream);
     let Some(result) = reply.get("result") else { return reply };
     if result.get("isError") == Some(&Value::Bool(true)) {
-        return round::refused(reply, &path);
+        return round::refused(reply, &looks, &path);
     }
     // Walked: after three failed tries an agent sent the looks as a list of words. The page is the better second place.
-    let again = &format!("The card is posted but not every picture arrived, so it isn't shown yet. Post again with the same question_key. If that fails too: {}.", round::page(&path));
+    let again = &format!("The card is posted but not every picture arrived, so it isn't shown yet. Post again with the same question_key. If that fails too: {}.", looks.page(&path));
     let Some(sent) = result.pointer("/content/0/text").and_then(Value::as_str).and_then(|t| serde_json::from_str::<Value>(t).ok()) else {
         return said(&id, request, again);
     };
@@ -778,16 +874,41 @@ fn rounded(
         Ok(p) => p,
         Err(line) => return said(&id, request, &line),
     };
+    let mut later = Vec::new();
     for (at, url) in places {
-        let picture = &looks.looks[at].picture;
-        if upstream.upload(&url, picture.content_type, &picture.bytes).is_err() {
-            return said(&id, request, again);
+        match &looks.looks[at].picture {
+            round::Shot::Ready(picture) => {
+                if upstream.upload(&url, picture.content_type, &picture.bytes).is_err() {
+                    return said(&id, request, again);
+                }
+            }
+            round::Shot::Later { file, named, root, since } => later.push((file.clone(), named.clone(), root.clone(), *since, url)),
         }
     }
+    let drawing = later.len();
     let card = sent["id"].clone();
-    // Nobody answers a card Loop isn't open to show: the agent goes to the decision page at once.
+    let card_id = card.as_str().map(str::to_string);
+    // Nobody answers a card Loop isn't open to show: the agent goes to the decision page at once, and no watcher runs.
     let open = !round::closed(&sent);
+    if drawing > 0 && open {
+        let tracked = later.iter().map(|(file, named, _, since, _)| (file.clone(), named.clone(), *since)).collect();
+        let token = watching.register(card_id, question_key, path.clone(), tracked);
+        // One watcher thread per late look so a slow or stalled upload on one look never blocks the others.
+        for (at, (file, named, root, since, url)) in later.into_iter().enumerate() {
+            let upstream = Arc::clone(shared);
+            let watching = Arc::clone(watching);
+            std::thread::spawn(move || land_one(file, named, root, since, url, upstream.as_ref(), late_budget, &watching, token, at));
+        }
+    } else {
+        watching.clear(card_id.as_deref(), question_key.as_deref());
+    }
+    let wait = wait.filter(|_| drawing == 0);
     let mut done = round::done(sent, &looks, &path);
+    if drawing > 0 && open {
+        if let Some(content) = done["content"].as_array_mut() {
+            content.push(json!({ "type": "text", "text": round::drawing(&looks.later_names()) }));
+        }
+    }
     if let (Some(wait), true) = (wait, card.is_string() && open) {
         let mut read = json!({ "id": card, "wait_seconds": wait });
         for (name, value) in [("from", from), ("workspace", workspace)] {
@@ -810,6 +931,90 @@ fn rounded(
         }
     }
     json!({ "jsonrpc": "2.0", "id": id, "result": done })
+}
+
+/// Sends one later look's picture the moment its shot lands, on its own thread so a slow or stalled upload on one look
+/// never blocks the others: a shot counts as landed once its file is the same size and modification time on two reads
+/// 0.4 s apart, is no older than the payload, and reads as a whole picture (`shot` writes in place). A failed send is
+/// tried three times in all; any look that fails or never lands within `budget` is recorded in `watching` so
+/// `loop.answer` reaches the agent with the fix.
+fn land_one(
+    file: std::path::PathBuf,
+    named: String,
+    root: std::path::PathBuf,
+    since: std::time::SystemTime,
+    url: String,
+    upstream: &dyn Upstream,
+    budget: std::time::Duration,
+    watching: &round::Watching,
+    token: u64,
+    at: usize,
+) {
+    let until = std::time::Instant::now() + budget;
+    let poll = std::time::Duration::from_millis(400);
+    let mut last: Option<(u64, std::time::SystemTime)> = None;
+    let mut read_tries: u32 = 0;
+    let mut upload_tries: u32 = 0;
+    while watching.is_active(token) {
+        let now = std::time::Instant::now();
+        if now >= until {
+            if upload_tries > 0 {
+                watching.mark(token, at, round::WatchState::Failed("upload failed"));
+            } else {
+                watching.timeout_look(token, at);
+            }
+            return;
+        }
+        std::thread::sleep(poll.min(until.saturating_duration_since(now)));
+        if !watching.is_active(token) {
+            return;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&file) else { continue };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else { continue };
+        if modified < since {
+            continue;
+        }
+        let size = meta.len();
+        if size == 0 {
+            last = None;
+            read_tries = 0;
+            continue;
+        }
+        let seen = Some((size, modified));
+        if seen != last {
+            last = seen;
+            read_tries = 0;
+            continue;
+        }
+        let picture = match round::landed(&file, &named, &root, since) {
+            Ok(p) => p,
+            Err(_) if read_tries >= 2 => {
+                watching.mark(token, at, round::WatchState::Failed("couldn't read picture"));
+                return;
+            }
+            Err(_) => {
+                read_tries += 1;
+                continue;
+            }
+        };
+        match upstream.upload(&url, picture.content_type, &picture.bytes) {
+            Ok(()) => {
+                watching.mark(token, at, round::WatchState::Sent);
+                return;
+            }
+            Err(_) if upload_tries >= 2 => {
+                watching.mark(token, at, round::WatchState::Failed("upload failed"));
+                return;
+            }
+            Err(_) => {
+                read_tries = 0;
+                upload_tries += 1;
+            }
+        }
+    }
 }
 
 /// A browser tool's call, answered over the relay; None for anything else.

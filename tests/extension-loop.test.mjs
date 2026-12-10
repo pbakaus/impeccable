@@ -236,7 +236,7 @@ describe('Live via Loop: the extension’s end', () => {
     assert.equal(w.toPill.filter(([, , m]) => m.own === false).length, 0, 'renewed while Loop shows it');
     w.clock.pass(1000);
     await tick(600);
-    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 4, own: false }], 'past the lease, the bar is back');
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 4, own: false, reason: 'lease' }], 'past the lease, ownership pauses');
   });
 
   it('drops the tab the moment Chrome loses focus, but not to Loop’s line holding it', async () => {
@@ -250,7 +250,7 @@ describe('Live via Loop: the extension’s end', () => {
     await w.say({ type: 'released', ownerGen: 2 });
     await tick(80);
     assert.deepEqual(w.toLoop.filter((m) => m.type === 'blur').length, 1, 'released, and Chrome isn’t focused: a blur');
-    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 2, own: false }]);
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 2, own: false, reason: 'blur' }]);
   });
 
   it('drops the tab at once when Chrome loses focus, and an older check can’t bring it back', async () => {
@@ -259,7 +259,7 @@ describe('Live via Loop: the extension’s end', () => {
     await owned(w, 2);
     w.win.focused = false;
     for (const f of w.heard.focus) f(-1);
-    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 2, own: false }], 'at once');
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 2, own: false, reason: 'blur' }], 'at once');
     await tick(80);
     assert.deepEqual(await w.fromPill({ ownerGen: 2, draw: { element: {}, steer: null } }), { ok: false });
   });
@@ -276,7 +276,7 @@ describe('Live via Loop: the extension’s end', () => {
     resume();
     await tick(100);
     assert.equal(w.toLoop.filter((m) => m.type === 'hello').length, 2);
-    assert.deepEqual(w.toPill.filter(([, , m]) => m.own === false), [[7, 'doc-7', { ownerGen: 3, own: false }]]);
+    assert.deepEqual(w.toPill.filter(([, , m]) => m.own === false), [[7, 'doc-7', { ownerGen: 3, own: false, reason: 'close' }]]);
     await tick(100);
   });
 
@@ -287,7 +287,7 @@ describe('Live via Loop: the extension’s end', () => {
     v.setReady(false);
     await v.focusTo();
     assert.equal(v.port().closed, true);
-    assert.deepEqual(v.toPill.at(-1), [7, 'doc-7', { ownerGen: 3, own: false }]);
+    assert.deepEqual(v.toPill.at(-1), [7, 'doc-7', { ownerGen: 3, own: false, reason: 'close' }]);
   });
 
   it('runs a command once, only for what the person saw', async () => {
@@ -363,12 +363,12 @@ describe('Live via Loop: the extension’s end', () => {
     // Loop stops saying it holds (the person went to another app): past the lease, Chrome not focused is a blur.
     for (let i = 0; i < 4; i++) { w.clock.pass(1000); await w.say({ type: 'showing', ownerGen: 6, rev: 1 }); }
     await tick(700);
-    assert.deepEqual(w.toPill.filter(([, , m]) => m.own === false), [[7, 'doc-7', { ownerGen: 6, own: false }]]);
+    assert.deepEqual(w.toPill.filter(([, , m]) => m.own === false), [[7, 'doc-7', { ownerGen: 6, own: false, reason: 'blur' }]]);
     const v = world();
     await serve(v);
     await owned(v, 7);
     for (const f of v.heard.focus) f(2);
-    assert.deepEqual(v.toPill.at(-1), [7, 'doc-7', { ownerGen: 7, own: false }], 'another window: at once');
+    assert.deepEqual(v.toPill.at(-1), [7, 'doc-7', { ownerGen: 7, own: false, reason: 'blur' }], 'another window: at once');
     assert.equal((await v.fromPill({ ownerGen: 7, state: { selGen: 1, rev: 1 } })).ok, false);
     await tick(100);
   });
@@ -380,7 +380,7 @@ describe('Live via Loop: the extension’s end', () => {
     await w.fromPill({ ownerGen: 8, state: { selGen: 1, rev: 7, pick: { name: 'Hero' } } });
     w.pill.answer = (m) => (m.renew ? { ok: false } : m.own ? { ok: true } : {});
     await w.say({ type: 'showing', ownerGen: 8, rev: 1 });
-    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 8, own: false }], 'a refused renewal');
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 8, own: false, reason: 'lease' }], 'a refused renewal');
     await w.say({ type: 'own', ownerGen: 9, rev: w.lastState().rev });
     assert.equal((await w.fromPill({ ownerGen: 9, state: { selGen: 2, rev: 1, pick: { name: 'Hero' } } })).ok, true, 'the first report under a new owner');
   });
@@ -415,7 +415,7 @@ describe('Live via Loop: the extension’s end', () => {
     // Loop goes quiet: lease and hold end together.
     w.clock.pass(LEASE_MS + 100);
     await tick(700);
-    assert.deepEqual(w.toPill.filter(([, , m]) => m.own === false), [[7, 'doc-7', { ownerGen: 2, own: false }]]);
+    assert.deepEqual(w.toPill.filter(([, , m]) => m.own === false), [[7, 'doc-7', { ownerGen: 2, own: false, reason: 'lease' }]]);
     await w.say({ type: 'own', ownerGen: 3, rev: w.lastState().rev });
     assert.equal(w.toPill.filter(([, , m]) => m.own === true).length, 1, 'no new ownership in the background');
   });
@@ -426,7 +426,7 @@ describe('Live via Loop: the extension’s end', () => {
     await owned(w, 4);
     w.clock.pass(LEASE_MS + 1);
     await w.say({ type: 'showing', ownerGen: 4, rev: 1 });
-    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 4, own: false }], 'a heartbeat after the deadline releases');
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 4, own: false, reason: 'lease' }], 'a heartbeat after the deadline releases');
     const v = world();
     await serve(v);
     await owned(v, 5);
@@ -466,6 +466,67 @@ describe('Live via Loop: the extension’s end', () => {
     assert.equal(await w.fromPill({ ownerGen: 5, draw: { element: {}, steer: null } }, { id: 'another-extension' }), undefined);
     assert.equal((await w.fromPill({ ownerGen: 5, draw: { element: {}, steer: null } }, { documentId: 'doc-old' })).ok, false);
     assert.equal((await w.fromPill({ ownerGen: 4, state: { selGen: 1, rev: 1 } })).ok, false);
+  });
+
+  it('defaults to browse, preserves engine and completed draws across blur/refocus, and hard-closes paused tabs on disconnect or navigation', async () => {
+    const w = world();
+    const served = await serve(w);
+    await owned(w, 1);
+    assert.equal(w.lastState().mode, 'browse', 'Loop-owned tab starts in browse mode');
+    await w.say({ type: 'cmd', cmdId: 'm-browse', ownerGen: 1, docId: 'doc-7', selGen: 0, rev: w.lastState().rev, kind: 'mode', mode: 'browse' });
+    assert.equal(w.toLoop.filter((m) => m.type === 'ack').at(-1).outcome, 'done');
+    await w.fromPill({ ownerGen: 1, state: { selGen: 1, rev: 1, mode: 'pick', engine: 'designer', pick: { name: 'Hero' }, versions: [] } });
+    const draw = await w.fromPill({ ownerGen: 1, draw: { element: { name: 'Hero', html: '<p>x</p>', css: '' }, steer: null } });
+    await w.say({ type: 'versions', drawId: draw.drawId, variants: [{ id: 'v1', n: 1, html: '<p>1</p>', css: '' }] });
+    await w.fromPill({ ownerGen: 1, state: { selGen: 1, rev: 2, mode: 'pick', engine: 'designer', pick: { name: 'Hero' }, versions: [{ id: 'v1', n: 1 }], shownVariantId: 'v1' } });
+    // Blur pauses without cancelling the completed designer draw; refocus keeps Keep working.
+    w.pill.answer = (m) => (m.cmd ? { outcome: 'done', ...(m.cmd.drawId ? { drawId: m.cmd.drawId } : {}) }
+      : m.report ? { state: { selGen: 1, mode: 'pick', engine: 'designer', pick: { name: 'Hero' }, versions: [{ id: 'v1', n: 1 }], shownVariantId: 'v1' } }
+        : m.own || m.renew ? { ok: true } : {});
+    w.win.focused = false;
+    await w.focusTo(-1);
+    assert.equal(w.toLoop.filter((m) => m.type === 'cancel').length, 0, 'completed draw is not cancelled on blur');
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 1, own: false, reason: 'blur' }]);
+    w.win.focused = true;
+    await w.focusTo(1);
+    assert.deepEqual([w.lastState().mode, w.lastState().versions], ['pick', [{ id: 'v1', n: 1 }]]);
+    await w.say({ type: 'own', ownerGen: 2, rev: w.lastState().rev });
+    await w.say({ type: 'cmd', cmdId: 'k-after-blur', ownerGen: 2, docId: 'doc-7', selGen: 1, rev: w.lastState().rev, kind: 'keep', variantId: 'v1' });
+    assert.equal(w.toLoop.filter((m) => m.type === 'keep').at(-1)?.drawId, draw.drawId, 'Keep still reaches the designer after blur/refocus');
+    // Engine survives blur/refocus; account change hard-closes even while blurred.
+    await w.say({ type: 'cmd', cmdId: 'e-instant', ownerGen: 2, docId: 'doc-7', selGen: 1, rev: w.lastState().rev, kind: 'engine', engine: 'instant' });
+    w.pill.answer = (m) => (m.report ? { state: { selGen: 1, mode: 'pick', engine: 'instant', pick: { name: 'Hero' }, versions: [] } } : m.own || m.renew ? { ok: true } : {});
+    w.win.focused = false;
+    await w.focusTo(-1);
+    w.win.focused = true;
+    await w.focusTo(1);
+    assert.equal(w.lastState().engine, 'instant', 'instant engine survives blur/refocus');
+    await w.say({ type: 'own', ownerGen: 3, rev: w.lastState().rev });
+    w.win.focused = false;
+    await w.focusTo(-1);
+    const resume = served.accountChanging();
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 3, own: false, reason: 'close' }], 'paused tab gets hard close on account change');
+    resume();
+    await tick(80);
+    // Navigation hard-closes and clears completed draw + engine.
+    w.win.focused = true;
+    await w.focusTo(1);
+    await welcomed(w);
+    await w.say({ type: 'own', ownerGen: 4, rev: w.lastState().rev });
+    await w.say({ type: 'cmd', cmdId: 'e-inst-2', ownerGen: 4, docId: 'doc-7', selGen: 0, rev: w.lastState().rev, kind: 'engine', engine: 'instant' });
+    assert.equal(w.lastState().engine, 'instant');
+    w.pill.answer = (m) => (m.report ? { state: {} } : m.own || m.renew ? { ok: true } : {});
+    for (const f of w.heard.updated) f(7, { status: 'loading' }, { id: 7, active: true, url: w.tab.url });
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 4, own: false, reason: 'close' }], 'navigation triggers hard close');
+    await tick(80);
+    assert.equal(w.lastState().engine, 'designer', 'navigation resets engine to designer');
+    // A paused background tab whose URL changes (e.g. history.pushState) is hard-closed so its preview never orphans.
+    await w.say({ type: 'own', ownerGen: 5, rev: w.lastState().rev });
+    w.win.focused = false;
+    await w.focusTo(-1);
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 5, own: false, reason: 'blur' }]);
+    for (const f of w.heard.updated) f(7, { url: 'http://localhost:5173/pushed' }, { id: 7, active: false, url: 'http://localhost:5173/pushed' });
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 5, own: false, reason: 'close' }], 'paused tab gets hard close on pushState/URL update');
   });
 });
 
@@ -590,17 +651,37 @@ describe('Live via Loop: the worker and the pill together', () => {
   });
   after(async () => { await browser?.close(); });
 
-  it('hides the bar only while Loop owns the tab, and runs the pick, versions, flips and Keep end to end', async () => {
+  it('starts Loop ownership in browse mode, hides the bar across blur/refocus, and runs pick, versions, flips and Keep end to end', async () => {
     await welcomed(w);
     assert.deepEqual(w.lastState().pick, undefined, 'the open pill said nothing is picked');
     assert.equal(await barHidden(), true, 'picking: no bar either way');
     await w.say({ type: 'own', ownerGen: 1, rev: w.lastState().rev });
+    await tick(50);
+    assert.equal(w.lastState().mode, 'browse', 'Loop takes over in browse mode, never auto-picking');
+    // In browse mode, hover outlines nothing, clicks reach the page, and Escape passes through.
+    await page.evaluate(() => {
+      window.__pageClicks = 0; window.__pageEsc = 0;
+      document.querySelector('#hero').addEventListener('click', () => { window.__pageClicks++; });
+      window.addEventListener('keydown', (e) => { if (e.key === 'Escape') window.__pageEsc++; });
+    });
     const box = await (await page.$('#hero')).boundingBox();
+    await page.mouse.move(box.x + 10, box.y + 10);
+    await page.mouse.click(box.x + 10, box.y + 10);
+    await page.keyboard.press('Escape');
+    await tick(50);
+    assert.deepEqual(await page.evaluate(() => [window.__pageClicks, window.__pageEsc, ImpeccableLive.pill.root().querySelector('.ring').hidden]), [1, 1, true]);
+    assert.equal(w.lastState().pick, undefined, 'clicks in browse mode never pick');
+    const cmd = (kind, over = {}, gen = 1) => w.say({ type: 'cmd', cmdId: `c-${Math.random()}`, ownerGen: gen, docId: 'doc-7', selGen: w.lastState().selGen, rev: w.lastState().rev, kind, ...over });
+    // Enter pick mode explicitly via Loop's mode cmd.
+    await cmd('mode', { mode: 'pick' });
+    await tick(50);
+    assert.equal(w.lastState().mode, 'pick');
     await page.mouse.move(box.x + 10, box.y + 10);
     await page.mouse.click(box.x + 10, box.y + 10);
     await tick(50);
     assert.equal(await barHidden(), true, 'the asking card is Loop’s line now');
-    assert.deepEqual([w.lastState().selGen, w.lastState().pick.name], [1, 'Hero']);
+    assert.equal(await page.evaluate(() => window.__pageClicks), 1, 'pick mode intercepts clicks');
+    assert.deepEqual([w.lastState().selGen, w.lastState().pick.name], [2, 'Hero']);
     // The pick itself asks the designer; what leaves is serialized.
     const draw = w.toLoop.filter((m) => m.type === 'draw').at(-1);
     assert.equal(draw.steer, null);
@@ -613,27 +694,52 @@ describe('Live via Loop: the worker and the pill together', () => {
     // Each version's dropped count comes with the list, before it's ever shown (v2's `body` rule can't be rooted).
     assert.deepEqual(w.lastState().versions, [{ id: 'v1', n: 1 }, { id: 'v2', n: 2, dropped: 1 }]);
     assert.equal(w.lastState().drawing, undefined, 'the draw is done: Loop leaves working');
-    const cmd = (kind, over = {}) => w.say({ type: 'cmd', cmdId: `c-${Math.random()}`, ownerGen: 1, docId: 'doc-7', selGen: w.lastState().selGen, rev: w.lastState().rev, kind, ...over });
     await cmd('version', { variantId: 'v2' });
     await tick(50);
     assert.equal(await shown(), 'Two');
     assert.equal(w.lastState().shownVariantId, 'v2');
-    await cmd('steer', { text: 'warmer', selGen: 0 });
+    // Blur and refocus: standalone card never pops back, landed versions survive, and Keep still works after refocus.
+    w.win.focused = false;
+    await w.focusTo(-1);
+    await tick(50);
+    assert.equal(await barHidden(), true, 'blur never unhides the standalone card');
+    assert.equal(await shown(), 'Two', 'landed version stays on page across blur');
+    w.win.focused = true;
+    await w.focusTo(1);
+    await tick(50);
+    assert.deepEqual([w.lastState().mode, w.lastState().pick?.name, w.lastState().shownVariantId, w.lastState().versions.length], ['pick', 'Hero', 'v2', 2]);
+    await w.say({ type: 'own', ownerGen: 11, rev: w.lastState().rev });
+    await tick(50);
+    assert.equal(await shown(), 'Two');
+    assert.deepEqual([w.lastState().ownerGen, w.lastState().shownVariantId, w.lastState().versions.length], [11, 'v2', 2]);
+    await cmd('steer', { text: 'warmer', selGen: 0 }, 11);
     assert.equal(w.toLoop.filter((m) => m.type === 'ack').at(-1).outcome, 'stale', 'an older pick');
     // Enter keeps through the clipboard only without Loop: here it does nothing.
     await page.keyboard.press('Enter');
-    await cmd('keep', { variantId: 'v2' });
+    await cmd('keep', { variantId: 'v2' }, 11);
     await tick(50);
     const keep = w.toLoop.filter((m) => m.type === 'keep');
     assert.deepEqual(keep.map((k) => [k.drawId, k.variantId]), [[draw.drawId, 'v2']]);
     await w.say({ type: 'keepAck', txId: keep[0].txId, outcome: 'applied' });
     assert.deepEqual(replies.filter(([m]) => m.keepAck).map(([, r]) => r), [{}], 'the pill took the ack');
-    // Loop stops showing: past the lease the bar is back, the designer's versions gone with Loop.
+    // Escape ladder: ready -> discard (asking) -> drop pick (picking) -> browse -> passes through to page.
+    await page.keyboard.press('Escape');
+    await tick(50);
+    assert.equal(await shown(), null, 'first Esc discards versions');
+    assert.equal(w.lastState().pick?.name, 'Hero');
+    await page.keyboard.press('Escape');
+    await tick(50);
+    assert.deepEqual([w.lastState().mode, w.lastState().pick], ['pick', undefined], 'second Esc drops pick');
+    await page.keyboard.press('Escape');
+    await tick(50);
+    assert.equal(w.lastState().mode, 'browse', 'third Esc returns to browse instead of closing ownership');
+    await page.keyboard.press('Escape');
+    await tick(50);
+    assert.equal(await page.evaluate(() => window.__pageEsc), 2, 'fourth Esc in browse passes through to page');
+    // Loop stops showing (lease lapse): bar stays hidden, stale commands refused.
     w.clock.pass(LEASE_MS + 100);
     await tick(700);
-    assert.equal(await barHidden(), false);
-    assert.equal(await shown(), null);
-    assert.match(await page.evaluate(() => ImpeccableLive.pill.root().querySelector('.pa').textContent), /Bolder/, 'the asking card');
+    assert.equal(await barHidden(), true, 'lease lapse never unhides standalone card for Loop-started pill');
   });
 
   it('takes a note’s picture for Loop to read in chunks, and removes an element as a Keep of its own', async () => {
@@ -754,14 +860,27 @@ describe('Live via Loop: the worker and the pill together', () => {
     await tick(50);
     const staleAck = w.toLoop.filter((m) => m.type === 'ack' && m.cmdId === 'c-remove-stale').at(-1);
     assert.deepEqual([staleAck?.outcome, keeps()], ['stale', before], 'nothing leaves on bytes Loop didn’t pin');
-    // Loop's Remove key is the confirm: the removal goes to the designer, and once sent the page is back to picking.
+    // Blur while a removal is pending clears the in-flight state so refocusing can retry Remove instead of getting stale.
     const pressedAt = w.lastState().selGen;
     const pinned = w.lastState().pick.hash;
     assert.notEqual(pinned, before_secret, 'pinned again with the secret field’s bytes');
-    await cmd('remove', { cmdId: 'c-remove-press' });
+    await cmd('remove', { cmdId: 'c-remove-blur' });
+    await tick(50);
+    assert.equal(await page.evaluate(() => ImpeccableLive.pill.root().querySelector('.ring').classList.contains('rm')), true);
+    w.win.focused = false;
+    await w.focusTo(-1);
+    await tick(50);
+    assert.equal(await page.evaluate(() => ImpeccableLive.pill.root().querySelector('.ring').classList.contains('rm')), false, 'blur clears pending removal ring');
+    w.win.focused = true;
+    await w.focusTo(1);
+    await tick(50);
+    await w.say({ type: 'own', ownerGen: 91, rev: w.lastState().rev });
+    await tick(50);
+    const beforeRetry = keeps();
+    await w.say({ type: 'cmd', cmdId: 'c-remove-press', ownerGen: 91, docId: 'doc-7', selGen: w.lastState().selGen, rev: w.lastState().rev, kind: 'remove' });
     await tick(50);
     const keep = w.toLoop.filter((m) => m.type === 'keep').at(-1);
-    assert.deepEqual([keeps(), keep.op], [before + 1, 'remove']);
+    assert.deepEqual([keeps(), keep.op], [beforeRetry + 1, 'remove']);
     // It names the press it answers, so Loop ties it to that press and no later one, and the bytes it pinned.
     assert.deepEqual([keep.cmdId, keep.docId, keep.selGen, keep.hash], ['c-remove-press', 'doc-7', pressedAt, pinned]);
     assert.equal(createHash('sha256').update(`${keep.element.html}\n${keep.element.css}`).digest('hex'), pinned, 'the element hashes as Loop computes it');
@@ -822,10 +941,23 @@ describe('Live via Loop: the worker and the pill together', () => {
     assert.deepEqual(await page.evaluate(() => window.__asks), ['warmer']);
     const versions = w.lastState().versions;
     assert.equal(versions.length, 2);
+    // Blur and refocus with Instant: engine and landed versions survive, standalone card stays hidden, Keep still applies.
+    w.win.focused = false;
+    await w.focusTo(-1);
+    await tick(50);
+    assert.equal(await barHidden(), true, 'blur never pops standalone card during Instant');
+    assert.equal(await shown(), 'Warm');
+    w.win.focused = true;
+    await w.focusTo(1);
+    await tick(50);
+    assert.deepEqual([w.lastState().engine, w.lastState().versions.length], ['instant', 2]);
+    await w.say({ type: 'own', ownerGen: 31, rev: w.lastState().rev });
+    await tick(50);
+    const cmd31 = (kind, over = {}) => w.say({ type: 'cmd', cmdId: `c-${Math.random()}`, ownerGen: 31, docId: 'doc-7', selGen: w.lastState().selGen, rev: w.lastState().rev, kind, ...over });
     const pressedAt = w.lastState().selGen;
     const pinned = w.lastState().pick.hash;
     assert.match(pinned ?? '', /^[0-9a-f]{64}$/);
-    await cmd('keep', { variantId: versions[1].id, cmdId: 'c-apply-press' });
+    await cmd31('keep', { variantId: versions[1].id, cmdId: 'c-apply-press' });
     await tick(50);
     const keep = w.toLoop.filter((m) => m.type === 'keep').at(-1);
     assert.deepEqual([keep.op, keep.drawId, keep.variantId], ['apply', null, versions[1].id]);
@@ -845,9 +977,11 @@ describe('Live via Loop: the worker and the pill together', () => {
   it('keeps its own lease clock, and names a secret pick by its tag', async () => {
     // From here the pill's messages are recorded, not sent to the worker.
     await page.evaluate(() => { window.__sent = []; window.chrome.runtime.sendMessage = async (m) => { window.__sent.push(m.liveLoop); return m.liveLoop.draw ? { ok: true, drawId: 'dx' } : { ok: true }; }; });
+    await direct({ ownerGen: 31, own: false, reason: 'close' });
     await direct({ ownerGen: 7, own: true, until: 500 });
     const { selGen } = (await direct({ report: true })).state;
-    assert.deepEqual(await direct({ ownerGen: 7, cmd: { kind: 'letGo' }, selGen }), { outcome: 'done' });
+    assert.deepEqual(await direct({ ownerGen: 7, cmd: { kind: 'mode', mode: 'pick' }, selGen }), { outcome: 'done' });
+    assert.deepEqual(await direct({ ownerGen: 7, cmd: { kind: 'letGo' }, selGen: selGen + 1 }), { outcome: 'done' });
     const pw = await (await page.$('#pw')).boundingBox();
     await page.mouse.move(pw.x + 5, pw.y + 5);
     await page.mouse.click(pw.x + 5, pw.y + 5);
@@ -855,14 +989,16 @@ describe('Live via Loop: the worker and the pill together', () => {
     const sent = await page.evaluate(() => window.__sent);
     assert.equal(sent.filter((m) => m.state).at(-1).state.pick.name, 'input', 'never its aria-label');
     assert.equal(sent.filter((m) => m.draw).at(-1).draw.element.name, 'input');
-    // Past its own clock, nothing runs and no renewal brings it back.
+    // Past its own clock, nothing runs and no renewal brings it back, and the standalone bar stays hidden.
     await new Promise((resolve) => setTimeout(resolve, 700));
     assert.deepEqual(await direct({ ownerGen: 7, renew: true, until: 3000 }), { ok: false, outcome: 'refused' });
     assert.deepEqual(await direct({ ownerGen: 7, cmd: { kind: 'letGo' }, selGen: 2 }), { ok: false, outcome: 'refused' });
-    assert.equal(await barHidden(), false);
-    // A pick made while Loop doesn't own the tab is pinned once it does, so Remove and Instant's Keep work on it.
-    await page.keyboard.press('Escape');
-    await tick(50);
+    assert.equal(await barHidden(), true);
+    // Hard teardown restores DOM and unmounts cleanly (still never unhiding the standalone bar).
+    await direct({ ownerGen: 7, own: false, reason: 'close' });
+    assert.equal(await page.evaluate(() => ImpeccableLive.pill.root()), null, 'hard close unmounts host');
+    // A pick made in standalone mode before Loop owns the tab is pinned once Loop takes over.
+    await page.evaluate(() => ImpeccableLive.pill.start());
     const hero = await (await page.$('#hero')).boundingBox();
     await page.mouse.move(hero.x + 10, hero.y + 10);
     await page.mouse.click(hero.x + 10, hero.y + 10);
@@ -887,6 +1023,8 @@ describe('Live via Loop: the worker and the pill together', () => {
       window.chrome.runtime.sendMessage = async (m) => { window.__sent.push(m.liveLoop); return m.liveLoop.draw ? { ok: true, drawId: 'dy' } : { ok: true }; };
     });
     await direct({ ownerGen: 9, own: true, until: 60_000 });
+    const { selGen } = (await direct({ report: true })).state;
+    await direct({ ownerGen: 9, cmd: { kind: 'mode', mode: 'pick' }, selGen });
     const b = await (await page.$('b.pickme')).boundingBox();
     await page.mouse.move(b.x + 5, b.y + 5);
     await page.mouse.click(b.x + 5, b.y + 5);

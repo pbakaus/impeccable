@@ -78,13 +78,6 @@ describe('account sign-in flow', () => {
     it(`asks for ${scope}`, () => { assert.equal(readMetadata({ ...META, scopes_supported: listed }, ISSUER).scope, scope); });
   }
 
-  // The walks-held build starts no journeys and makes no personas: its sign-in never asks to, so the consent page never says it.
-  it('asks a build without walks for Live alone beyond who is signed in', () => {
-    const listed = ['account:read', 'personas:read', 'personas:create', 'outings:start', 'live:generate'];
-    assert.equal(readMetadata({ ...META, scopes_supported: listed }, ISSUER, { walks: false }).scope, 'account:read personas:read live:generate');
-    assert.equal(readMetadata({ ...META, scopes_supported: listed }, ISSUER).scope, 'account:read personas:read outings:start personas:create live:generate');
-  });
-
   for (const [issuer, unpacked, allowed] of [
     [PRODUCTION, false, true],
     ['https://api.impeccable-staging.style', false, false],
@@ -967,6 +960,45 @@ describe('account worker', () => {
     for (let n = 0; n < 2; n += 1) assert.equal((await ask({ account: 'status' }, fromPanel)).pro, true);
     await settle();
     assert.deepEqual(opened.slice(tabs).map((tab) => tab.url), ['https://impeccable.reviews/pro/welcome']);
+  });
+
+  // Greptile on #2014: an inconclusive /me (5xx) while the reviewer stays signed in must keep noApp so the panel
+  // doesn't restore clickable app links; signing out or switching to a non-reviewer account clears it.
+  it('keeps the reviewer’s noApp through a failed /me and clears it on sign-out or a non-reviewer account', async () => {
+    await loaded;
+    let me = () => json(200, { email: 'Chrome Web Store reviewer', pro: true, reviewer: true });
+    globalThis.fetch = async (url, init = {}) => {
+      if (url === `${ISSUER}/.well-known/oauth-authorization-server`) return json(200, META);
+      if (url === META.token_endpoint) return json(200, { token_type: 'Bearer', access_token: 'access-rev', refresh_token: 'refresh-walk', expires_in: 900 });
+      if (url.startsWith(`${ISSUER}/extension/v1/me`)) return init.headers?.authorization ? me() : json(401, {});
+      return json(404, {});
+    };
+    const confirmed = await ask({ account: 'status' }, fromPanel);
+    assert.deepEqual([confirmed.signedIn, confirmed.noApp], [true, true]);
+    // Temporary 5xx on /me while still signed in: noApp stands.
+    me = () => json(503, {});
+    const flaky = await ask({ account: 'status' }, fromPanel);
+    assert.deepEqual([flaky.signedIn, flaky.noApp], [true, true]);
+    // Signing out clears it, so a later sign-in whose first /me fails never inherits the reviewer's noApp.
+    const out = await ask({ account: 'sign-out' }, fromPanel);
+    assert.deepEqual([out.signedIn, out.noApp], [false, undefined]);
+    chrome.identity.launchWebAuthFlow = async ({ url }) => `${REDIRECT}?${new URLSearchParams({ code: 'code-0123456789', state: new URL(url).searchParams.get('state'), iss: ISSUER })}`;
+    const afterSignIn = await ask({ account: 'sign-in' }, fromPanel);
+    assert.deepEqual([afterSignIn.signedIn, afterSignIn.noApp], [true, undefined]);
+    // A confirmed reviewer read followed by signing in over the kept grant clears noApp even if the new /me fails.
+    me = () => json(200, { email: 'Chrome Web Store reviewer', pro: true, reviewer: true });
+    assert.equal((await ask({ account: 'status' }, fromPanel)).noApp, true);
+    me = () => json(503, {});
+    const overKept = await ask({ account: 'sign-in' }, fromPanel);
+    assert.deepEqual([overKept.signedIn, overKept.noApp], [true, undefined]);
+    // A confirmed reviewer read followed by a non-reviewer read clears noApp too.
+    me = () => json(200, { email: 'Chrome Web Store reviewer', pro: true, reviewer: true });
+    assert.equal((await ask({ account: 'status' }, fromPanel)).noApp, true);
+    me = () => json(200, { email: 'mira@example.com', pro: true });
+    assert.equal((await ask({ account: 'status' }, fromPanel)).noApp, undefined);
+    me = () => json(503, {});
+    assert.equal((await ask({ account: 'status' }, fromPanel)).noApp, undefined);
+    records.set(ISSUER, kept(ISSUER, 'refresh-walk'));
   });
 });
 

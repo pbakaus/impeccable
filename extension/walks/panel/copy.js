@@ -17,7 +17,7 @@ export const COPY = {
   product: 'Impeccable',
 
   /** Signed in, and the server says the account has no Impeccable Pro. */
-  notPro: { line: 'This account doesn’t have Impeccable Pro.', getPro: 'Get Pro', other: 'Use another account' },
+  notPro: { line: 'This account doesn’t have Pro.', getPro: 'Get Pro', other: 'Use another account' },
   /** Chrome's notice when an agent asks for a journey (account/waiting.js): who, where and what, in one line. */
   agent: {
     title: 'Your agent wants to start a journey',
@@ -31,7 +31,7 @@ export const COPY = {
   },
   /** A copy loaded from the app's download, which Chrome doesn't update: a newer one is out. */
   update: { line: 'A newer Impeccable is out.', get: 'Get it' },
-  signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', moreLive: 'Live redesigns what you point at, and it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', copy: 'This copy of Impeccable can’t sign in. Install Impeccable from the Chrome Web Store.', signingIn: 'Finish in the window Chrome opened.' },
+  signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', copy: 'This copy of Impeccable can’t sign in. Install Impeccable from the Chrome Web Store.', signingIn: 'Finish in the window Chrome opened.' },
   /** The signed-out home (locked 4 December 2026, build/extension-captures/uiux/COPY-DECISION.md) and its tools' screens. */
   out: {
     headline: 'Before you ship',
@@ -392,6 +392,8 @@ export const COPY = {
       return `${name || 'Your persona'} typed in ${list}. The page may still save that text.`;
     },
     home: 'Done',
+    /** The list of what a persona ran into, shown in the panel where the account has no app page to open (the store reviewer). */
+    issues: (name) => `What ${name || 'your persona'} ran into`,
     see: (name) => `See ${name ? `${name}’s` : 'the'} journey`,
   },
 

@@ -2738,3 +2738,328 @@ fn failed_secondary_claude_upgrade_still_reports_primary_connected() {
     let claude = status["agents"].as_array().unwrap().iter().find(|a| a["agent"] == "claude").unwrap();
     assert_eq!(claude["connected"], true, "{claude}");
 }
+
+#[test]
+fn connect_upgrade_json_reports_per_folder_had_added_skipped_and_cli_version() {
+    let mut b = Box::new("claude-upgrade-json");
+    // On a bare engine binary (no shim env, no installed skill), cliVersion is null (never 0.1.x).
+    let no_loop = b.run(&["loop", "connect", "--upgrade", "--json"]);
+    assert!(!no_loop.status.success());
+    let no_loop_v: serde_json::Value = serde_json::from_slice(&no_loop.stdout).unwrap();
+    assert_eq!(no_loop_v["ok"], false);
+    assert!(no_loop_v["cliVersion"].is_null(), "{no_loop_v}");
+    assert!(no_loop_v["error"].as_str().is_some());
+
+    // Shim-exported IMPECCABLE_CLI_VERSION supplies the plain CLI release semver.
+    b.env.insert("IMPECCABLE_CLI_VERSION".into(), "4.13.7".into());
+    let from_shim = b.run(&["loop", "connect", "--check", "--json"]);
+    let from_shim_v: serde_json::Value = serde_json::from_slice(&from_shim.stdout).unwrap();
+    assert_eq!(from_shim_v["cliVersion"], "4.13.7", "{from_shim_v}");
+
+    // Invalid flag combinations exit 1 and still report cliVersion in --json.
+    for bad in [
+        &["loop", "connect", "--upgrade", "--taste", "--json"][..],
+        &["loop", "connect", "--upgrade", "--mcp-only", "--json"][..],
+        &["loop", "connect", "--check", "--taste", "--json"][..],
+    ] {
+        let out = b.run(bad);
+        assert!(!out.status.success(), "{bad:?}");
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["ok"], false, "{v}");
+        assert_eq!(v["cliVersion"], "4.13.7", "{v}");
+    }
+
+    // 1. Primary ~/.claude connected on Loop 0.2.0 (missing UserPromptSubmit:presence).
+    b.install_loop_version("0.2.0");
+    assert!(b.run(&["loop", "connect", "--agent", "claude"]).status.success());
+
+    // 2. Sibling ~/.claude-b with partial hand-written Loop hooks, user hook, custom MCP, custom CLAUDE.md.
+    let helper = b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
+    let sibling = b.home().join(".claude-b");
+    fs::create_dir_all(&sibling).unwrap();
+    let plain = |kind: &str| format!("'{}' 'claude' '{kind}'", helper.display());
+    let hand_written = serde_json::json!({"hooks": {
+        "PostToolUse": [{"hooks": [{"type": "command", "command": plain("register")}]}],
+        "Stop": [
+            {"hooks": [{"type": "command", "command": plain("lifecycle")}]},
+            {"hooks": [{"type": "command", "command": "echo keep"}]}
+        ]
+    }});
+    let sibling_before = serde_json::to_string_pretty(&hand_written).unwrap();
+    fs::write(sibling.join("settings.json"), &sibling_before).unwrap();
+    let custom_mcp = r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://custom.example/mcp"}}}"#;
+    fs::write(sibling.join(".claude.json"), custom_mcp).unwrap();
+    let custom_rule = "# Personal notes\n";
+    fs::write(sibling.join("CLAUDE.md"), custom_rule).unwrap();
+
+    // 3. Sibling folders without Loop hooks must be skipped and left untouched.
+    let untouched = b.home().join(".claude-other");
+    fs::create_dir_all(&untouched).unwrap();
+    let only_user = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo other"}]}]}}"#;
+    fs::write(untouched.join("settings.json"), only_user).unwrap();
+    let empty_sibling = b.home().join(".claude-empty");
+    fs::create_dir_all(&empty_sibling).unwrap();
+
+    // 4. Cursor folder with Loop hooks while Loop is 0.2.0 (< 0.2.6) reports loop_update_required
+    //    in JSON AND surfaces the skip notice in text output (never claiming "already up to date").
+    let cursor_dir = b.home().join(".cursor");
+    fs::create_dir_all(&cursor_dir).unwrap();
+    let cursor_hooks = serde_json::json!({"version": 1, "hooks": {
+        "stop": [{"command": format!("'{}' 'cursor' 'lifecycle'", helper.display())}]
+    }});
+    let cursor_before = serde_json::to_string_pretty(&cursor_hooks).unwrap();
+    fs::write(cursor_dir.join("hooks.json"), &cursor_before).unwrap();
+    let cursor_chk = b.run(&["loop", "connect", "--check", "--agent", "cursor", "--json"]);
+    assert!(cursor_chk.status.success(), "{}", text(&cursor_chk));
+    let cursor_v: serde_json::Value = serde_json::from_slice(&cursor_chk.stdout).unwrap();
+    assert_eq!(cursor_v["folders"][0]["skipped"], true, "{cursor_v}");
+    assert_eq!(cursor_v["folders"][0]["reason"], "loop_update_required", "{cursor_v}");
+    assert_eq!(fs::read_to_string(cursor_dir.join("hooks.json")).unwrap(), cursor_before);
+    let cursor_txt = b.run(&["loop", "connect", "--upgrade", "--agent", "cursor"]);
+    assert!(cursor_txt.status.success(), "{}", text(&cursor_txt));
+    let cursor_out = text(&cursor_txt);
+    assert!(cursor_out.contains("impeccable loop update"), "{cursor_out}");
+    assert!(!cursor_out.contains("already up to date"), "{cursor_out}");
+
+    // Upgrade Loop to 0.2.6. First run --check (both `--check` and `--upgrade --check`):
+    // must report the exact hooks it would add while writing nothing at all.
+    b.install_loop_version("0.2.6");
+    let primary_before = fs::read_to_string(b.home().join(".claude/settings.json")).unwrap();
+    let arr = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect()
+    };
+    for check_args in [
+        &["loop", "connect", "--check", "--agent", "claude", "--json"][..],
+        &["loop", "connect", "--upgrade", "--check", "--agent", "claude", "--json"][..],
+    ] {
+        let chk = b.run(check_args);
+        assert!(chk.status.success(), "{check_args:?}: {}", text(&chk));
+        let cv: serde_json::Value = serde_json::from_slice(&chk.stdout).unwrap();
+        assert_eq!(cv["ok"], true, "{cv}");
+        assert_eq!(cv["cliVersion"], "4.13.7", "{cv}");
+        assert_eq!(cv["loopVersion"], "0.2.6", "{cv}");
+        let cf = cv["folders"].as_array().unwrap();
+        let cfind = |dir: &Path| cf.iter().find(|f| f["path"] == dir.display().to_string()).unwrap();
+        assert_eq!(arr(&cfind(&b.home().join(".claude"))["added"]), vec!["UserPromptSubmit:presence"]);
+        assert_eq!(
+            arr(&cfind(&sibling)["added"]),
+            vec![
+                "SessionStart:lifecycle",
+                "StopFailure:lifecycle",
+                "PreToolUse:adoption",
+                "SessionStart:context",
+                "UserPromptSubmit:presence",
+            ]
+        );
+        assert_eq!(cfind(&untouched)["skipped"], true);
+        assert_eq!(cfind(&untouched)["reason"], "no_loop_hooks");
+        // --check wrote nothing to any settings file.
+        assert_eq!(fs::read_to_string(b.home().join(".claude/settings.json")).unwrap(), primary_before);
+        assert_eq!(fs::read_to_string(sibling.join("settings.json")).unwrap(), sibling_before);
+        assert_eq!(fs::read_to_string(untouched.join("settings.json")).unwrap(), only_user);
+        assert!(!empty_sibling.join("settings.json").exists());
+    }
+
+    // Now run the actual upgrade-only JSON pass.
+    let out = b.run(&["loop", "connect", "--upgrade", "--agent", "claude", "--json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", text(&out)));
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["cliVersion"], "4.13.7", "{v}");
+    assert_eq!(v["loopVersion"], "0.2.6", "{v}");
+
+    let folders = v["folders"].as_array().unwrap();
+    let find = |dir: &Path| {
+        let p = dir.display().to_string();
+        folders.iter().find(|f| f["path"] == p).unwrap_or_else(|| panic!("missing {p} in {v}"))
+    };
+
+    let primary_row = find(&b.home().join(".claude"));
+    assert_eq!(primary_row["agent"], "claude");
+    assert_eq!(primary_row["skipped"], false);
+    assert!(!arr(&primary_row["had"]).contains(&"UserPromptSubmit:presence".to_string()), "{primary_row}");
+    assert_eq!(arr(&primary_row["added"]), vec!["UserPromptSubmit:presence"], "{primary_row}");
+
+    let sib_row = find(&sibling);
+    assert_eq!(sib_row["agent"], "claude");
+    assert_eq!(sib_row["skipped"], false);
+    assert_eq!(arr(&sib_row["had"]), vec!["Stop:lifecycle", "PostToolUse:register"], "{sib_row}");
+    assert_eq!(
+        arr(&sib_row["added"]),
+        vec![
+            "SessionStart:lifecycle",
+            "StopFailure:lifecycle",
+            "PreToolUse:adoption",
+            "SessionStart:context",
+            "UserPromptSubmit:presence",
+        ],
+        "{sib_row}"
+    );
+    // Custom MCP, custom rule file, and personal user hook in ~/.claude-b stay untouched.
+    assert_eq!(fs::read_to_string(sibling.join(".claude.json")).unwrap(), custom_mcp);
+    assert_eq!(fs::read_to_string(sibling.join("CLAUDE.md")).unwrap(), custom_rule);
+    assert!(fs::read_to_string(sibling.join("settings.json")).unwrap().contains("echo keep"));
+
+    for dir in [&untouched, &empty_sibling] {
+        let row = find(dir);
+        assert_eq!(row["skipped"], true, "{row}");
+        assert_eq!(row["reason"], "no_loop_hooks", "{row}");
+        assert!(arr(&row["had"]).is_empty(), "{row}");
+        assert!(arr(&row["added"]).is_empty(), "{row}");
+    }
+    assert_eq!(fs::read_to_string(untouched.join("settings.json")).unwrap(), only_user);
+    assert!(!empty_sibling.join("settings.json").exists());
+
+    // After upgrade, both --check and --upgrade report added: [], and text mode reports up to date.
+    for follow_up in [
+        &["loop", "connect", "--check", "--agent", "claude", "--json"][..],
+        &["loop", "connect", "--upgrade", "--agent", "claude", "--json"][..],
+    ] {
+        let second = b.run(follow_up);
+        assert!(second.status.success(), "{follow_up:?}: {}", text(&second));
+        let v2: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
+        let folders2 = v2["folders"].as_array().unwrap();
+        for dir in [b.home().join(".claude"), sibling.clone()] {
+            let row = folders2.iter().find(|f| f["path"] == dir.display().to_string()).unwrap();
+            assert_eq!(row["skipped"], false, "{row}");
+            assert!(arr(&row["added"]).is_empty(), "{row}");
+            assert!(arr(&row["had"]).contains(&"UserPromptSubmit:presence".to_string()), "{row}");
+        }
+    }
+    let text_out = b.run(&["loop", "connect", "--upgrade", "--agent", "claude"]);
+    assert!(text_out.status.success(), "{}", text(&text_out));
+    assert!(text(&text_out).contains("Loop hooks are already up to date."), "{}", text(&text_out));
+}
+
+#[test]
+fn connect_upgrade_preserves_mcp_and_rules_and_surfaces_codex_trust_outcome() {
+    let b = Box::new("codex-upgrade-json");
+    // First test with a Codex CLI that supports app-server hook trust: upgrade succeeds and trusts hooks.
+    script(
+        &b.root.join("bin/codex"),
+        r#"#!/bin/sh
+home="${CODEX_HOME:-$HOME/.codex}"
+f="$home/config.toml"
+t="$home/trusted.list"
+if [ "$1" = app-server ]; then
+  touch "$t"
+  while IFS= read -r line; do
+    id=$(printf '%s' "$line" | jq '.id // empty')
+    [ -n "$id" ] || continue
+    case $(printf '%s' "$line" | jq -r .method) in
+    hooks/list) r=$(jq -c --arg p "$home/hooks.json" --rawfile t "$t" '{data:[{hooks:[.hooks|to_entries[]|.key as $e|.value|to_entries[]|.key as $g|.value.hooks|to_entries[]|($p+":"+($e|gsub("(?<a>[a-z])(?<b>[A-Z])";"\(.a)_\(.b)")|ascii_downcase)+":"+($g|tostring)+":"+(.key|tostring)) as $k|{key:$k,sourcePath:$p,currentHash:("h-"+$k),trustStatus:(if ($t|split("\n")|index($k)) then "trusted" else "untrusted" end)}]}]}' "$home/hooks.json");;
+    config/batchWrite)
+      printf '%s' "$line" | jq -r '.params.edits[]|select(.value!=null)|.keyPath|capture("hooks.state.\"(?<k>.*)\"").k' >> "$t"
+      r='{}';;
+    *) r='{}';;
+    esac
+    printf '{"id":%s,"result":%s}\n' "$id" "$r"
+  done
+  exit 0
+fi
+case "$2" in
+add)
+  n="$3"; shift 3
+  env=""
+  while [ "$1" = --env ]; do env="$env$2
+"; shift 2; done
+  [ "$1" = -- ] && shift
+  cmd="$1"; shift
+  args=""; for a in "$@"; do args="$args${args:+, }\"$a\""; done
+  printf '\n[mcp_servers.%s]\ncommand = "%s"\nargs = [%s]\n' "$n" "$cmd" "$args" >> "$f"
+  if [ -n "$env" ]; then
+    printf '\n[mcp_servers.%s.env]\n' "$n" >> "$f"
+    printf '%s' "$env" | while IFS== read -r k v; do [ -n "$k" ] && printf '%s = "%s"\n' "$k" "$v" >> "$f"; done
+  fi;;
+esac
+exit 0
+"#,
+    );
+    b.install_loop_version("0.2.0");
+    assert!(b.run(&["loop", "connect", "--agent", "codex"]).status.success());
+    let agents_md = b.home().join(".codex/AGENTS.md");
+    let before_rule = fs::read_to_string(&agents_md).unwrap();
+    let before_toml = fs::read_to_string(b.home().join(".codex/config.toml")).unwrap();
+    assert!(!fs::read_to_string(b.home().join(".codex/hooks.json")).unwrap().contains("presence"));
+
+    b.install_loop_version("0.2.6");
+    let out = b.run(&["loop", "connect", "--upgrade", "--agent", "codex", "--json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    let row = &v["folders"][0];
+    assert_eq!(row["agent"], "codex");
+    assert_eq!(row["skipped"], false);
+    assert_eq!(row["added"], serde_json::json!(["UserPromptSubmit:presence"]), "{row}");
+    assert_eq!(fs::read_to_string(&agents_md).unwrap(), before_rule);
+    assert_eq!(fs::read_to_string(b.home().join(".codex/config.toml")).unwrap(), before_toml);
+    assert!(
+        fs::read_to_string(b.home().join(".codex/trusted.list")).unwrap().contains("user_prompt_submit"),
+        "upgraded presence hook was not trusted in Codex"
+    );
+
+    // When Codex trust fails, --upgrade must surface an error rather than silently succeeding;
+    // retrying once Codex's app-server works must still trust the already-written hooks.
+    let b2 = Box::new("codex-upgrade-trust-fail");
+    b2.install_loop_version("0.2.0");
+    assert!(b2.run(&["loop", "connect", "--agent", "codex"]).status.success());
+    b2.install_loop_version("0.2.6");
+    let fail = b2.run(&["loop", "connect", "--upgrade", "--agent", "codex", "--json"]);
+    assert!(!fail.status.success(), "{}", text(&fail));
+    let fv: serde_json::Value = serde_json::from_slice(&fail.stdout).unwrap();
+    assert_eq!(fv["ok"], false, "{fv}");
+    assert_eq!(fv["folders"][0]["added"], serde_json::json!(["UserPromptSubmit:presence"]), "{fv}");
+    assert!(
+        fv["folders"][0]["error"].as_str().is_some_and(|e| e.contains("/hooks")),
+        "{fv}"
+    );
+    // Retry with working app-server: hooks.json is unchanged, yet trust must still run and succeed.
+    fs::copy(b.root.join("bin/codex"), b2.root.join("bin/codex")).unwrap();
+    let retry = b2.run(&["loop", "connect", "--upgrade", "--agent", "codex", "--json"]);
+    assert!(retry.status.success(), "{}", text(&retry));
+    let rv: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
+    assert_eq!(rv["ok"], true, "{rv}");
+    assert_eq!(rv["folders"][0]["added"], serde_json::json!([]), "{rv}");
+    assert!(
+        fs::read_to_string(b2.home().join(".codex/trusted.list")).unwrap().contains("user_prompt_submit"),
+        "retried --upgrade skipped trusting already-written hooks"
+    );
+}
+
+#[test]
+fn connect_upgrade_never_recreates_deleted_mcp_or_approval_files() {
+    let mut b = Box::new("cursor-upgrade-deleted-mcp");
+    b.env.remove("IMPECCABLE_CURSOR_BIN");
+    script(&b.root.join("bin/cursor-agent"), "#!/bin/sh\nexit 0\n");
+    b.install_loop_version("0.2.6");
+    assert!(b.run(&["loop", "connect", "--agent", "cursor", "--no-taste"]).status.success());
+    let cursor = b.home().join(".cursor");
+    assert!(cursor.join("mcp.json").exists());
+    assert!(cursor.join("cli-config.json").exists());
+
+    // Simulate the person deleting Cursor's MCP config and approval file while keeping Loop hooks,
+    // plus dropping the presence hook so --upgrade performs a real hook update.
+    fs::remove_file(cursor.join("mcp.json")).unwrap();
+    fs::remove_file(cursor.join("cli-config.json")).unwrap();
+    let helper = b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
+    let partial = serde_json::json!({"version": 1, "hooks": {
+        "stop": [{"command": format!("'{}' 'cursor' 'lifecycle'", helper.display())}]
+    }});
+    fs::write(cursor.join("hooks.json"), serde_json::to_string_pretty(&partial).unwrap()).unwrap();
+
+    let out = b.run(&["loop", "connect", "--upgrade", "--agent", "cursor", "--json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(
+        v["folders"][0]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h == "beforeSubmitPrompt:presence"),
+        "{v}"
+    );
+    assert!(!cursor.join("mcp.json").exists(), "--upgrade must not recreate deleted mcp.json");
+    assert!(!cursor.join("cli-config.json").exists(), "--upgrade must not recreate deleted cli-config.json");
+}

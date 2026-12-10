@@ -145,13 +145,14 @@ pub fn choose(page: Page) -> Value {
     let mut here: Vec<Value> = Vec::new();
     for (mut agent, at) in page.agents {
         let harness = agent["parent"]["pid"].as_u64().unwrap_or(0) as u32;
-        // Cursor.app's host processes serve many chats, so a dev server descending from one
-        // belongs to the checkout's chat by `cwd` rather than every chat on that host.
-        let shared_cursor_host = page
+        // Desktop app host processes (Cursor.app / Grok Build, Antigravity.app) serve many chats,
+        // so a dev server descending from one belongs to the checkout's chat by `cwd` rather than
+        // every chat on that host.
+        let shared_app_host = page
             .procs
             .get(&harness)
-            .is_some_and(|p| presence::is_cursor_app_process(&p.args));
-        let started = !shared_cursor_host
+            .is_some_and(|p| presence::is_shared_app_process(&p.args));
+        let started = !shared_app_host
             && page
                 .server
                 .is_some_and(|s| harness != 0 && descends(page.procs, s, harness));
@@ -200,7 +201,7 @@ pub fn resolve(url: &str, env: &HashMap<String, String>) -> Option<Value> {
                 .iter()
                 .filter(|a| a["cwd"].is_null())
                 .filter_map(|a| a["pid"].as_u64().map(|p| p as u32))
-                .filter(|pid| !procs.get(pid).is_some_and(|p| presence::is_cursor_app_process(&p.args))),
+                .filter(|pid| !procs.get(pid).is_some_and(|p| presence::is_shared_app_process(&p.args))),
         )
         .collect();
     let found = cwds(&unknown);
@@ -384,5 +385,32 @@ mod tests {
             ],
         });
         assert_eq!(tied["agent"], Value::Null);
+    }
+
+    #[test]
+    fn matches_antigravity_app_chats_by_checkout_even_when_server_descends_from_shared_host() {
+        let procs = presence::parse_ps(
+            "  700     1 Tue Dec  8 10:00:00 2026     /Applications/Antigravity.app/Contents/MacOS/Antigravity
+  701   700 Tue Dec  8 10:00:01 2026     /Applications/Antigravity.app/Contents/Resources/bin/language_server --stdio
+  702   701 Tue Dec  8 10:00:02 2026     /bin/zsh -c bun run dev
+  703   702 Tue Dec  8 10:00:03 2026     node vite
+",
+        );
+        let chat = |key: &str, connected: bool| {
+            json!({ "key": key, "harness": "antigravity", "parent": { "pid": 701 }, "connected": connected })
+        };
+        let got = choose(Page {
+            port: 5173,
+            server: Some(703),
+            checkout: Some("/w/app".into()),
+            procs: &procs,
+            agents: vec![
+                (chat("antigravity:sess-app", true), Some("/w/app".into())),
+                (chat("antigravity:sess-other", true), Some("/w/other".into())),
+            ],
+        });
+        assert_eq!(got["agent"], "antigravity:sess-app");
+        assert_eq!(got["agents"].as_array().unwrap().len(), 1);
+        assert_eq!(got["agents"][0]["startedServer"], false);
     }
 }

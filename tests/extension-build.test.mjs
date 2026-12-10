@@ -7,7 +7,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
-import { stageFirefox, stageStore } from '../scripts/lib/extension-manifests.js';
+import { stageFirefox, stageReviewerTest, stageStore } from '../scripts/lib/extension-manifests.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -195,6 +195,28 @@ describe('extension packaging', () => {
   });
 });
 
+describe('The reviewer-test build', () => {
+  // The store build loaded unpacked gets a random ID, which sign-in refuses. The reviewer-test build is the same store
+  // build with the source's public key, so it loads as the one unpacked ID sign-in knows; the store build keeps none.
+  it('keeps the public key in the reviewer-test build and none in the store build, which are otherwise the same', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-reviewer-test-'));
+    try {
+      const source = path.join(ROOT, 'extension');
+      const { key } = JSON.parse(readFileSync(path.join(source, 'manifest.json'), 'utf8'));
+      const store = stageStore(source, path.join(dir, 'store'));
+      const test = stageReviewerTest(source, path.join(dir, 'test'));
+      const written = (name) => JSON.parse(readFileSync(path.join(dir, name, 'manifest.json'), 'utf8'));
+      assert.ok(key, 'the source manifest has the key');
+      assert.equal('key' in written('store'), false, 'the store build has no key');
+      assert.equal(written('test').key, key, 'the reviewer-test build has the source key');
+      const { key: _key, ...rest } = test;
+      assert.deepEqual(rest, store);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('Live in the builds', () => {
   // REN-2932: the store build carries the account and Live, held to production; Firefox stays the detector alone.
   it('puts the account and Live in the store build, held to production, and leaves them out of Firefox', () => {
@@ -217,24 +239,6 @@ describe('Live in the builds', () => {
       for (const entry of store.content_scripts.filter((e) => e !== fence)) {
         for (const match of entry.matches) assert.match(match, /^https:\/\/(impeccable\.reviews|app\.impeccable\.style)\//, `${entry.js}: ${match}`);
       }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  // The fallback if the walk guard isn't cleared for the store in time (REN-3192): sign-in and Live, no walks, and none
-  // of their permissions, so the store reviews only what it carries: no check-ins for an agent's journeys either.
-  it('stages a store build without walks: none of their permissions or content scripts, sign-in and Live kept', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-held-'));
-    try {
-      const held = stageStore(path.join(ROOT, 'extension'), path.join(dir, 'held'), { walks: false });
-      for (const permission of ['debugger', 'tabGroups', 'downloads', 'declarativeNetRequestWithHostAccess', 'alarms', 'notifications']) assert.equal(held.permissions.includes(permission), false, permission);
-      for (const permission of ['tabs', 'sidePanel', 'identity', 'nativeMessaging', 'scripting']) assert.ok(held.permissions.includes(permission), permission);
-      assert.deepEqual((held.content_scripts ?? []).flatMap((entry) => entry.js).filter((file) => file.startsWith('walks/')), [], 'no walk content scripts');
-      assert.match(readFileSync(path.join(dir, 'held/shared/build.js'), 'utf8'), /account: true, devHosts: false, agent: false, walks: false/);
-      // The worker loads walks' modules (the account imports them): none may touch the debugger as it loads.
-      const driver = readFileSync(path.join(dir, 'held/walks/driver.js'), 'utf8');
-      assert.equal(/^chrome\.debugger\./m.test(driver), false, 'no module-level debugger listener without a guard');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -853,11 +857,11 @@ describe('extension instruments', () => {
   });
 
   // Check (REN-3110): a scan that completes at once, then align and optical; `hold` keeps align waiting until released.
-  function checkHarness({ hold = null, scanNever = false, shown = { ok: true, rows: [], unsure: false } } = {}) {
+  function checkHarness({ hold = null, scanNever = false, findings = [], stats = undefined, shown = { ok: true, rows: [] } } = {}) {
     const h = scannerHarness({
       existingHost: true,
       deliverScan: (m) => {
-        if (!scanNever) setImmediate(() => h.listeners.message({ action: 'findings', scanId: m.scanId, scanComplete: true, findings: [] }, { tab: { id: 7 }, url: 'https://example.test/' }, () => {}));
+        if (!scanNever) setImmediate(() => h.listeners.message({ action: 'findings', scanId: m.scanId, scanComplete: true, findings, ...(stats ? { stats } : {}) }, { tab: { id: 7 }, url: 'https://example.test/' }, () => {}));
         return { ok: true };
       },
       // A scan that never ends holds the core: a measurement queued behind it never answers either.
@@ -883,7 +887,7 @@ describe('extension instruments', () => {
   // REN-3145: Loop's pick runs a check on its own element, under the person's eyes.
   it('checks a pick quietly: the page is quiet before the scan, the badge moves once, and rows keep where they are', async () => {
     const box = { x: 10, y: 400, w: 120, h: 40 };
-    const h = checkHarness({ shown: { ok: true, unsure: false, rows: [{ n: 1, kind: 'alignment', what: 'Left edge is off', fix: '2px →', where: '.card h3', detail: '', box }] } });
+    const h = checkHarness({ shown: { ok: true, rows: [{ n: 1, kind: 'alignment', what: 'Left edge is off', fix: '2px →', where: '.card h3', detail: '', box }] } });
     const badges = [];
     h.context.chrome.action.setBadgeText = async ({ text }) => { badges.push(text); };
     const answer = await h.context.impeccableLooks.check(7, { selector: '.card' });
@@ -893,15 +897,19 @@ describe('extension instruments', () => {
     assert.deepEqual(answer.rows.map((r) => r.box), [box]);
   });
 
-  // Catches (REN-3145) "Design wasn't checked" on a pick whose own design misses were found, because a counted rule
-  // elsewhere on the page might also apply: the misses stand, design is never called fine, and the answer says so.
-  it('keeps a pick’s design misses when a rule elsewhere may also apply, and never calls its design fine', async () => {
-    const row = { n: 1, kind: 'design', what: 'Low contrast text', fix: '', where: '.card p', detail: '2.4:1', box: null };
-    const withRows = await checkHarness({ shown: { ok: true, unsure: true, rows: [row] } }).context.impeccableLooks.check(7, { selector: '.card' });
-    assert.equal(withRows.ok, true);
-    assert.deepEqual([withRows.rows.map((r) => r.what), withRows.checked.includes('design'), withRows.missed.includes('design'), withRows.elsewhere], [['Low contrast text'], true, false, true]);
-    const without = await checkHarness({ shown: { ok: true, unsure: true, rows: [] } }).context.impeccableLooks.check(7, { selector: '.card' });
-    assert.deepEqual([without.checked.includes('design'), without.missed.includes('design'), without.elsewhere], [false, false, true], 'no design rows: neither fine nor unchecked, and it says why');
+  // Catches (REN-3145, Paul's Loop answer 01a25907) a pick's design check read from a list the core folded ("(and 10
+  // more)"): a pick asks for every element of each rule, a page scan doesn't, and a list the core cut short is said as
+  // design not checked, never as fine or shown partial.
+  it('asks the core for every element on a pick, and never calls a cut-short list whole', async () => {
+    const h = checkHarness();
+    await h.context.impeccableLooks.check(7, { selector: '.card' });
+    await h.context.impeccableLooks.check(7, {});
+    assert.deepEqual(h.tabMessages.filter((m) => m.action === 'scan').map((m) => m.config.unfoldRepeats === true), [true, false]);
+    const partial = [{ selector: '.card p', findings: [{ type: 'low-contrast', name: 'Low contrast text', detail: '2.4:1' }] }];
+    const cutHarness = checkHarness({ findings: partial, stats: { truncated: true } });
+    const cut = await cutHarness.context.impeccableLooks.check(7, { selector: '.card' });
+    assert.deepEqual([cut.checked.includes('design'), cut.missed.includes('design')], [false, true]);
+    assert.deepEqual([...(cutHarness.tabMessages.find((m) => m.action === 'check-show')?.found.detector ?? ['missing'])], [], 'truncated findings never reach the page while design is reported missed');
   });
 
   it('lets a navigation during a pick\'s check clear the badge', async () => {
@@ -922,7 +930,7 @@ describe('extension instruments', () => {
   });
 
   it('answers a pick that left the page as gone, and takes its quiet off', async () => {
-    const h = checkHarness({ shown: { rows: [], unsure: false, gone: true } });
+    const h = checkHarness({ shown: { rows: [], gone: true } });
     const answer = await h.context.impeccableLooks.check(7, { selector: '.card' });
     assert.deepEqual([answer.ok, answer.why, answer.checked.length], [false, 'gone', 0]);
     assert.equal(h.tabMessages.at(-1).action, 'align-clear');
