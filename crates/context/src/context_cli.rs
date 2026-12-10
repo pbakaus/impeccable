@@ -3090,8 +3090,9 @@ mod boot_directive_budget_tests {
         let out_wired = parts_wired.render();
         assert!(out_wired.trim().is_empty(), "{out_wired:?}");
 
-        // 5. Web / non-local host with native engine -> emits OPENAI_PLUGIN_WEB and keeps
-        //    hook-free MANUAL_DETECTOR_REQUIRED so real Linux desktops still run the design check.
+        // 5. Web / non-local host with native engine and no wired hook -> emits OPENAI_PLUGIN_WEB
+        //    and keeps hook-free MANUAL_DETECTOR_REQUIRED so real Linux desktops still run the design check.
+        let _ = std::fs::remove_file(codex_home.join("hooks.json"));
         let mut parts_web = Parts::default();
         append_openai_plugin_directive(
             &mut parts_web,
