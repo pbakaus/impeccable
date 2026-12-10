@@ -38,10 +38,28 @@ fn browser_env() -> Option<HashMap<String, String>> {
     Some(env)
 }
 
+/// A page whose shifting controls carry `data-impeccable-ignore` waivers (direct
+/// rule id, ancestor `*`, and an unrelated rule that must still report).
+fn waived() -> Vec<u8> {
+    concat!(
+        "<!doctype html><html lang=en><head><meta charset=utf-8><title>Waived</title>",
+        "<style>body{display:flex;gap:8px;padding:16px}button{border:0;padding:8px 12px}",
+        "button:hover{border:3px solid #111}</style></head><body>",
+        "<button id=\"waived-direct\" data-impeccable-ignore=\"hover-layout-shift\">Direct</button>",
+        "<div data-impeccable-ignore=\"*\"><button id=\"waived-ancestor\">Ancestor</button></div>",
+        "<button id=\"waived-empty\" data-impeccable-ignore=\"\">Empty</button>",
+        "<button id=\"other-rule\" data-impeccable-ignore=\"low-contrast\">Other</button>",
+        "</body></html>",
+    )
+    .as_bytes()
+    .to_vec()
+}
+
 fn origin() -> String {
     http::serve(|path| match path {
         "/states.html" => Some(("text/html; charset=utf-8", fixture("states.html"))),
         "/many.html" => Some(("text/html; charset=utf-8", many(80))),
+        "/waived.html" => Some(("text/html; charset=utf-8", waived())),
         _ => None,
     })
 }
@@ -138,4 +156,18 @@ fn a_page_with_more_controls_than_the_cap_says_what_it_left_out() {
         scan.notes.iter().filter(|n| n.contains(hover_shift::RULE)).collect::<Vec<_>>(),
         [&format!("Capture note: hover-layout-shift hovered and focused the first {checked} of 80 controls on {url} ({expected_why}); the rest were not checked.")]
     );
+}
+
+#[test]
+fn data_impeccable_ignore_waives_controls_and_subtrees() {
+    let Some(env) = browser_env() else { return };
+    let url = format!("{}/waived.html", origin());
+    let scan = BrowserEngine::new(env).detect_url_scan(&url, &ScanOptions::default()).expect("scan");
+    let flagged: Vec<&str> = scan
+        .findings
+        .iter()
+        .filter(|f| f.antipattern == hover_shift::RULE)
+        .filter_map(|f| f.extras.get("selector").and_then(|s| s.as_str()))
+        .collect();
+    assert_eq!(flagged, ["#other-rule"], "only the unwaived control should report: {:?}", scan.findings);
 }

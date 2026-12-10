@@ -1539,6 +1539,7 @@ fn hover_shift_results(page: &mut Page<'_>, base: &SnapshotDom, url: &str, notes
             report
                 .findings
                 .into_iter()
+                .filter(|f| !f.el.is_some_and(|el| impeccable_core::browser::driver::scoped_ignore_active(base, el, hover_shift::RULE)))
                 .map(|f| RawResult {
                     selector: Some(f.selector),
                     scan_el: f.el,

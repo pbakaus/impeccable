@@ -37,9 +37,9 @@ pub const SELECTOR: &str = "a[href], button, [role=\"button\"], input:not([type=
 /// (where the navigation and the first calls to action are).
 pub const CAP: usize = 60;
 
-/// The pass stops starting new elements once it has spent this long; what
-/// it did not reach is said in a note and on each finding.
-pub const BUDGET: Duration = Duration::from_millis(600);
+/// The pass stops starting new elements once its probe loop has spent this
+/// long; what it did not reach is said in a note and on each finding.
+pub const BUDGET: Duration = Duration::from_millis(1500);
 
 /// A box that moves or resizes by more than this, in CSS pixels, moved.
 pub const TOLERANCE_PX: f64 = 0.5;
@@ -92,11 +92,20 @@ fn setup_js() -> String {
     }}
     return parts.join(' > ');
   }};
+  const waived = el => {{
+    for (let n = el; n; n = n.parentElement || (n.getRootNode && n.getRootNode().host) || null) {{
+      if (!n.hasAttribute || !n.hasAttribute('data-impeccable-ignore')) continue;
+      const raw = (n.getAttribute('data-impeccable-ignore') || '').trim().toLowerCase();
+      const parts = raw ? raw.split(/[\s,]+/).filter(Boolean) : [];
+      if (!parts.length || parts.includes('*') || parts.includes({rule})) return true;
+    }}
+    return false;
+  }};
   for (let i = 0; i < all.length; i++) {{
     const el = all[i];
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) continue;
-    if (getComputedStyle(el).visibility !== 'visible' || el.closest('[inert]')) continue;
+    if (getComputedStyle(el).visibility !== 'visible' || el.closest('[inert]') || waived(el)) continue;
     shown++;
     if (els.length < {cap}) {{
       els.push(el);
@@ -142,6 +151,7 @@ fn setup_js() -> String {
   return {{ all: all.length, shown, picked: picked.map((p, k) => ({{ ...p, rest: globalThis.__impeccableHoverShift.measure(k) }})) }};
 }})()"#,
         sel = serde_json::to_string(SELECTOR).unwrap(),
+        rule = serde_json::to_string(RULE).unwrap(),
         cap = CAP,
         props = serde_json::to_string(&CAUSE_PROPS).unwrap(),
         siblings = SIBLINGS,
@@ -437,13 +447,12 @@ fn element(
 /// Run the pass over a loaded page. `base` is the scan's capture, used to
 /// name each element with the selector the other passes give it.
 pub fn run(page: &mut Page<'_>, base: &dyn Dom) -> Result<HoverShiftReport, CdpError> {
-    let started = Instant::now();
     page.state_command("DOM.enable", json!({}))?;
     let result = (|| {
         page.state_command("CSS.enable", json!({}))?;
         let sheet = page.state_command("CSS.createStyleSheet", json!({}))?;
         let sheet = sheet["styleSheetId"].as_str().unwrap_or_default().to_string();
-        let out = with_sheet(page, base, &sheet, started);
+        let out = with_sheet(page, base, &sheet);
         if !sheet.is_empty() {
             let _ = page.state_command("CSS.setStyleSheetText", json!({ "styleSheetId": sheet, "text": "" }));
         }
@@ -455,7 +464,7 @@ pub fn run(page: &mut Page<'_>, base: &dyn Dom) -> Result<HoverShiftReport, CdpE
     result
 }
 
-fn with_sheet(page: &mut Page<'_>, base: &dyn Dom, sheet: &str, started: Instant) -> Result<HoverShiftReport, CdpError> {
+fn with_sheet(page: &mut Page<'_>, base: &dyn Dom, sheet: &str) -> Result<HoverShiftReport, CdpError> {
     if !sheet.is_empty() {
         page.state_command("CSS.setStyleSheetText", json!({ "styleSheetId": sheet, "text": NO_TRANSITIONS }))?;
     }
@@ -477,6 +486,7 @@ fn with_sheet(page: &mut Page<'_>, base: &dyn Dom, sheet: &str, started: Instant
     }
     // The capture's own list, to name each element the way the other passes do.
     let captured = base.query_all(None, SELECTOR).ok().filter(|l| l.len() == all);
+    let started = Instant::now();
     for (k, p) in picked.iter().enumerate() {
         if started.elapsed() >= BUDGET {
             report.out_of_time = true;
