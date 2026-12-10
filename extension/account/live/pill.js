@@ -206,6 +206,7 @@
       padding: 6px 8px; border-radius: 6px; text-align: left; color: var(--i-text); font-weight: 400; cursor: default; }
     button.row:hover, button.row:focus-visible, button.row.on { background: var(--i-hover); }
     .row .m { font: 500 12px/20px var(--i-mono); font-variant-numeric: tabular-nums; }
+    .row .d { display: block; color: var(--i-muted); font: 400 11.5px/1.35 var(--i-sans); margin-top: 1px; }
     .row .w, .row.still { color: var(--i-muted); }
     .row.still .m { font-family: var(--i-sans); font-weight: 400; }
     .say { padding: 4px 8px 8px; color: var(--i-text); }
@@ -1089,7 +1090,7 @@
     // gone, is said, never shown.
     if (!sameView(mine) || mine.viewGen !== viewGen || checkTarget()?.node !== target.node) { S.chk = { ...mine, state: 'failed', why: 'moved' }; draw(); return; }
     if (!a?.ok) { S.chk = { ...mine, state: 'failed', why: a?.why === 'timeout' || a?.why === 'gone' ? a.why : 'page' }; draw(); return; }
-    const rows = (Array.isArray(a.rows) ? a.rows : []).map((r) => ({ n: r.n, kind: r.kind, what: String(r.what ?? ''), fix: String(r.fix ?? ''), where: String(r.where ?? ''), box: r.box ?? null }));
+    const rows = (Array.isArray(a.rows) ? a.rows : []).map((r) => ({ n: r.n, kind: r.kind, what: String(r.what ?? ''), fix: String(r.fix ?? ''), detail: String(r.detail ?? ''), where: String(r.where ?? ''), box: r.box ?? null }));
     const known = (list) => (Array.isArray(list) ? list.filter((k) => k in KINDS) : []);
     S.chk = { ...mine, state: 'done', rows, checked: known(a.checked), missed: known(a.missed) };
     draw();
@@ -1098,13 +1099,15 @@
   /** What was measured, in the list's head and what's copied: the pick by its name, or the version by its number. */
   const checkedWhat = (c) => (c.on ? `Version ${c.on}` : inSecret() ? S.el.localName : S.pick.label);
 
+  const rowNote = (r) => r.fix || (!inSecret() ? r.detail : '');
+
   /** The list for the agent: each miss with where it is on the pick, then what wasn't checked. */
   function checkText() {
     const c = S.chk;
     const hidden = secretNames();
     const named = (where) => where && !c.on && ![...hidden].some((name) => O().unescape(where).includes(name));
     return [`Check of ${checkedWhat(c)}, measured in the browser:`,
-      ...c.rows.map((r) => `${r.n}. ${r.what}${r.fix ? ` (${r.fix})` : ''}, ${KINDS[r.kind] ?? r.kind}${named(r.where) ? `: ${r.where}` : ''}`),
+      ...c.rows.map((r) => { const n = rowNote(r); return `${r.n}. ${r.what}${n ? ` (${n})` : ''}, ${KINDS[r.kind] ?? r.kind}${named(r.where) ? `: ${r.where}` : ''}`; }),
       ...c.missed.map((k) => `${KINDS[k]} wasn't checked.`)].join('\n');
   }
 
@@ -1112,7 +1115,7 @@
   function fixChecked() {
     const c = S.chk;
     if (!c || c.on || !c.rows.length || !loopOwned()) return;
-    const steer = `Fix what Check measured: ${c.rows.map((r) => `${r.what}${r.fix ? ` (${r.fix})` : ''}`).join('; ')}`.slice(0, 1800);
+    const steer = `Fix what Check measured: ${c.rows.map((r) => { const n = rowNote(r); return `${r.what}${n ? ` (${n})` : ''}`; }).join('; ')}`.slice(0, 1800);
     c.open = false;
     if (LP.engine === 'instant') { LP.drewWith = 'instant'; void go(null, steer); } else loopDraw(steer);
   }
@@ -1147,7 +1150,7 @@
     if (c.state === 'measuring') return `${head('measuring')}`;
     if (c.state === 'failed') return `${head('')}<div class="say" role="status">${esc(FAILED[c.why] ?? FAILED.page)}</div>
       <div class="foot"><span></span><button type="button" class="ck key" data-c="again">Check again</button></div>`;
-    const rows = c.rows.map((r) => `<button type="button" class="ck row" data-n="${r.n}"><span class="num">${r.n}</span><span>${esc(r.what)}</span>
+    const rows = c.rows.map((r) => `<button type="button" class="ck row" data-n="${r.n}"><span class="num">${r.n}</span><span>${esc(r.what)}${!r.fix && r.detail ? `<small class="d">${esc(r.detail)}</small>` : ''}</span>
       <span class="m">${esc(r.fix)}</span><span class="w">${esc(KINDS[r.kind] ?? r.kind)}</span></button>`).join('');
     // Each kind that ran and found nothing says so in one row; each that couldn't run says that, plainly.
     const fine = c.checked.filter((k) => !c.rows.some((r) => r.kind === k));

@@ -1399,4 +1399,56 @@ describe('Live via Loop: the worker and the pill together', () => {
     assert.ok(!copied.includes('551177'), copied.slice(0, 300));
     await page.evaluate(() => { ImpeccableLive.pill.close(); document.getElementById('otp:551177').remove(); });
   });
+
+  it('keeps design finding detail in the list, Copy, and Fix, and keeps a dismissed list closed when measuring finishes', async () => {
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.__copied = t; } } });
+      window.__sent = [];
+      window.__held2 = new Promise((r) => { window.__release2 = r; });
+      window.__check = [
+        { ok: true, checked: ['design', 'alignment', 'optical'], missed: [], rows: [
+          { n: 1, kind: 'design', what: 'Low contrast text', fix: '', detail: '2.8:1 contrast (needs 4.5:1)', where: '#hero > h1', box: null },
+        ] },
+      ];
+      window.chrome.runtime.sendMessage = async (m) => {
+        window.__sent.push(m.liveLoop);
+        if (m.liveLoop.check) {
+          if (window.__holdNext) { window.__holdNext = false; await window.__held2; }
+          return window.__check.shift() ?? { ok: true, rows: [], checked: ['design', 'alignment', 'optical'], missed: [] };
+        }
+        return m.liveLoop.draw ? { ok: true, drawId: 'dd' } : { ok: true };
+      };
+    });
+    await direct({ ownerGen: 14, own: true, until: 60_000 });
+    const s0 = (await direct({ report: true })).state;
+    await direct({ ownerGen: 14, cmd: { kind: 'mode', mode: 'pick' }, selGen: s0.selGen });
+    const hero = await (await page.$('#hero')).boundingBox();
+    await page.mouse.move(hero.x + 10, hero.y + 10);
+    await page.mouse.click(hero.x + 10, hero.y + 10);
+    await tick(450);
+    const listText = await page.evaluate(() => ImpeccableLive.pill.root().querySelector('.checks').textContent);
+    assert.ok(listText.includes('2.8:1 contrast (needs 4.5:1)'), 'list shows design detail');
+    const copyBtn = await page.evaluateHandle(() => [...ImpeccableLive.pill.root().querySelectorAll('.checks .foot button')].find((x) => x.textContent.trim() === 'Copy'));
+    await copyBtn.click();
+    await tick(40);
+    assert.ok((await page.evaluate(() => window.__copied)).includes('2.8:1 contrast (needs 4.5:1)'), 'Copy includes design detail');
+    const fixBtn = await page.evaluateHandle(() => [...ImpeccableLive.pill.root().querySelectorAll('.checks .foot button')].find((x) => x.textContent.trim() === 'Fix'));
+    await fixBtn.click();
+    await tick(40);
+    const fixDraw = (await page.evaluate(() => window.__sent)).filter((m) => m.draw).at(-1);
+    assert.ok(fixDraw.draw.steer.includes('2.8:1 contrast (needs 4.5:1)'), 'Fix includes design detail');
+    // Dismissing while measuring keeps the list closed once Check finishes.
+    await page.evaluate(() => { window.__holdNext = true; });
+    const chkPos = await page.evaluate(() => { const r = ImpeccableLive.pill.root().querySelector('.chk').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+    await page.mouse.click(chkPos.x, chkPos.y);
+    await tick(30);
+    const closePos = await page.evaluate(() => { const r = ImpeccableLive.pill.root().querySelector('.checks [data-c="close"]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+    await page.mouse.click(closePos.x, closePos.y);
+    await tick(20);
+    assert.equal(await page.evaluate(() => ImpeccableLive.pill.root().querySelector('.checks').hidden), true);
+    await page.evaluate(() => window.__release2());
+    await tick(40);
+    assert.equal(await page.evaluate(() => ImpeccableLive.pill.root().querySelector('.checks').hidden), true, 'dismissed list stays closed after answer lands');
+    await page.evaluate(() => ImpeccableLive.pill.close());
+  });
 });
