@@ -29,6 +29,9 @@ pub struct Provider {
     /// `<prefix>impeccable`
     pub command: String,
     pub skill_dir: Option<String>,
+    /// True when the skill runs from an OpenAI / ChatGPT plugin bundle
+    /// (`.codex-plugin/plugin.json` or `plugin.json` beside `skills/`).
+    pub is_openai_plugin: bool,
     /// How to spell this binary in printed commands
     /// (`impeccable_common::launcher::spell_self` of `self_raw`).
     pub self_cmd: String,
@@ -103,11 +106,15 @@ pub fn detect(env: &Env, cwd: &str) -> Provider {
         Some(v) => Some(jsp::resolve(cwd, &[v.trim()])),
         None => exe_path().and_then(|p| find_skill_dir_from(&jsp::dirname(&p))),
     };
+    let is_openai_plugin = skill_dir
+        .as_deref()
+        .is_some_and(crate::openai_plugin::is_openai_plugin_skill_dir);
     let id = match env.get("IMPECCABLE_PROVIDER_ID").filter(|v| !v.trim().is_empty()) {
         Some(v) => v.trim().to_string(),
         None => skill_dir
             .as_deref()
             .and_then(provider_from_skill_dir)
+            .or(if is_openai_plugin { Some("codex") } else { None })
             .unwrap_or(SOURCE_PROVIDER)
             .to_string(),
     };
@@ -118,7 +125,7 @@ pub fn detect(env: &Env, cwd: &str) -> Provider {
         None => exe_path().unwrap_or_else(|| "impeccable".to_string()),
     };
     let self_cmd = impeccable_common::launcher::spell_self(&self_raw);
-    Provider { id, command_prefix, command, skill_dir, self_cmd, self_raw }
+    Provider { id, command_prefix, command, skill_dir, is_openai_plugin, self_cmd, self_raw }
 }
 
 impl Provider {

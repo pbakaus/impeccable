@@ -148,8 +148,14 @@ pub fn grok_manifest_for(win32: bool) -> Value {
 }
 
 fn agents_manifest() -> Value {
-    let cmd = &guarded_hook_command(AGENTS_LAUNCHER);
-    let win = &crate::hook_markers::windows_launcher_hook_command(AGENTS_LAUNCHER, "hook");
+    codex_manifest_for_launcher(AGENTS_LAUNCHER)
+}
+
+/// Codex `hooks.json` manifest (PostToolUse + Stop) for an arbitrary launcher path.
+pub fn codex_manifest_for_launcher(launcher: &str) -> Value {
+    let posix_launcher = launcher.replace('\\', "/");
+    let cmd = &guarded_hook_command(&posix_launcher);
+    let win = &crate::hook_markers::windows_launcher_hook_command(launcher, "hook");
     obj(vec![(
         "hooks",
         obj(vec![

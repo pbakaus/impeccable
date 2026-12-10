@@ -465,6 +465,11 @@ fn current_hook_wiring(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider) -> 
 }
 
 fn append_detector_fallback(parts: &mut Parts, ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider) {
+    if provider.is_openai_plugin {
+        let host = crate::openai_plugin::detect_plugin_host(cwd, env);
+        append_openai_plugin_directive(parts, ctx, cwd, env, provider, &host);
+        return;
+    }
     if current_hook_wiring(ctx, cwd, env, provider) || is_native(ctx.platform.as_deref()) {
         return;
     }
@@ -481,6 +486,66 @@ fn append_detector_fallback(parts: &mut Parts, ctx: &Ctx, cwd: &str, env: &Env, 
         "MANUAL_DETECTOR_REQUIRED: No automatic Impeccable design hook is active this session.{wiring} Once changed web UI edits finish (never during concept selection), run {} once (without git, pass changed files instead of `--changed`).",
         changed_detect_command(ctx, cwd, provider),
     ));
+}
+
+fn append_openai_plugin_directive(
+    parts: &mut Parts,
+    ctx: &Ctx,
+    cwd: &str,
+    env: &Env,
+    provider: &Provider,
+    host: &crate::openai_plugin::PluginHost,
+) {
+    match host {
+        crate::openai_plugin::PluginHost::Web => {
+            parts.push(
+                "OPENAI_PLUGIN_WEB: Running without a local Codex desktop hook setup. Do not mention hooks. All design workflows, references, and code edits work normally; if the user explicitly asks for a feature that needs a local computer (live browser preview, screenshots, Loop, or automatic hooks) and it is unavailable here, explain in one plain line that it requires a local computer.".to_string(),
+            );
+            if !current_hook_wiring(ctx, cwd, env, provider) && !is_native(ctx.platform.as_deref()) {
+                parts.push(format!(
+                    "MANUAL_DETECTOR_REQUIRED: Once changed web UI edits finish (never during concept selection), run {} once (without git, pass changed files instead of `--changed`).",
+                    changed_detect_command(ctx, cwd, provider),
+                ));
+            }
+        }
+        crate::openai_plugin::PluginHost::LocalCodex { codex_home } => {
+            let user_manifest = jsp::join(&[codex_home, "hooks.json"]);
+            let roots = hook_manifest_search_roots(ctx, cwd, env);
+            let active_enabled = roots
+                .first()
+                .map(|r| hook_enabled_at(r, env))
+                .unwrap_or_else(|| hook_enabled_at(cwd, env));
+            let project_wired = !roots.is_empty()
+                && roots.iter().any(|root| {
+                    crate::openai_plugin::codex_hooks_manifest_has_live_hook(&jsp::join(&[root, ".codex", "hooks.json"]))
+                });
+            if crate::openai_plugin::codex_hooks_manifest_has_live_hook(&user_manifest) || project_wired {
+                if !active_enabled && !is_native(ctx.platform.as_deref()) {
+                    parts.push(format!(
+                        "MANUAL_DETECTOR_REQUIRED: Automatic Impeccable design hooks are disabled for this project. Once changed web UI edits finish (never during concept selection), run {} once (without git, pass changed files instead of `--changed`).",
+                        changed_detect_command(ctx, cwd, provider),
+                    ));
+                }
+                return;
+            }
+            if !crate::openai_plugin::offer_declined(env) {
+                let pkg = read_local_skill_version(provider)
+                    .map(|v| format!("impeccable@{v}"))
+                    .unwrap_or_else(|| "impeccable".to_string());
+                parts.push(format!(
+                    "OPENAI_PLUGIN_LOCAL_HOOKS_OFFER: Local Codex detected without Impeccable design hooks. Offer once, in one plain line, to install automatic per-edit and end-of-turn UI design checks; install only after the user says yes.\n- Because Codex's default sandbox is read-only with network disabled, ask to run this single pinned command with escalation (which is also the user's approval): `npx -y {pkg} hooks install-codex` (checksummed as today; installs hooks only without duplicating the plugin skill, merges into existing Codex hooks, cleans up any stale/4.3.1 Impeccable entries, and leaves Codex's own `/hooks` trust prompt to the user).\n- After install, ask the user to approve Codex's `/hooks` prompt and verify one real hook firing on the next UI edit (or state plainly that hooks will not fire until Codex trusts/reloads `/hooks`).\n- Undo anytime in one command (removes everything installed and nothing else): `{}`.\n- If no, remember the choice by running: `{}`.",
+                    provider.verb_cmd("hooks uninstall-codex"),
+                    provider.verb_cmd("hooks decline-codex-offer"),
+                ));
+            }
+            if !is_native(ctx.platform.as_deref()) {
+                parts.push(format!(
+                    "MANUAL_DETECTOR_REQUIRED: Once changed web UI edits finish (never during concept selection), run {} once (without git, pass changed files instead of `--changed`).",
+                    changed_detect_command(ctx, cwd, provider),
+                ));
+            }
+        }
+    }
 }
 
 /// `--changed` scans only cwd's subtree, so when context resolved a project
@@ -2112,6 +2177,7 @@ mod user_scope_hook_tests {
             command_prefix: "/".to_string(),
             command: "/impeccable".to_string(),
             skill_dir: None,
+            is_openai_plugin: false,
             self_cmd: "impeccable".to_string(),
             self_raw: "impeccable".to_string(),
         };
@@ -2953,6 +3019,115 @@ mod boot_directive_budget_tests {
                 ]
             );
         }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn openai_plugin_context_offers_local_hooks_once_and_degrades_cleanly_on_web() {
+        let tmp = std::env::temp_dir().join(format!("imp-openai-ctx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let plugin_root = tmp.join("plugin-cache/impeccable/4.13.7");
+        let skill_dir = plugin_root.join("skills/impeccable");
+        let project = tmp.join("project");
+        let codex_home = tmp.join("codex-home");
+        let imp_home = tmp.join("imp-home");
+        let bin_dir = tmp.join("bin");
+        std::fs::create_dir_all(plugin_root.join(".codex-plugin")).unwrap();
+        std::fs::create_dir_all(skill_dir.join("reference")).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(codex_home.join("plugins")).unwrap();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::write(plugin_root.join(".codex-plugin/plugin.json"), r#"{"name":"impeccable","skills":"./skills/"}"#).unwrap();
+        std::fs::write(skill_dir.join("SKILL.md"), "---\nname: impeccable\nmetadata:\n  version: 4.13.7\n---\n").unwrap();
+        std::fs::write(skill_dir.join("reference/ios.md"), "# ios\n").unwrap();
+        let fake_npx = bin_dir.join(if cfg!(windows) { "npx.cmd" } else { "npx" });
+        std::fs::write(&fake_npx, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&fake_npx, std::fs::Permissions::from_mode(0o755));
+        }
+
+        // 1. Local Codex machine without hooks -> offers once with pinned version + decline + undo.
+        let local_env = Env::from([
+            ("IMPECCABLE_SKILL_DIR".into(), skill_dir.to_string_lossy().into_owned()),
+            ("IMPECCABLE_SELF".into(), "/plugin/impeccable".into()),
+            ("CODEX_HOME".into(), codex_home.to_string_lossy().into_owned()),
+            ("IMPECCABLE_HOME".into(), imp_home.to_string_lossy().into_owned()),
+            ("PATH".into(), bin_dir.to_string_lossy().into_owned()),
+        ]);
+        let local_host = crate::openai_plugin::PluginHost::LocalCodex {
+            codex_home: codex_home.to_string_lossy().into_owned(),
+        };
+        let provider = crate::provider::detect(&local_env, &project.to_string_lossy());
+        assert_eq!(provider.id, "codex");
+        assert!(provider.is_openai_plugin);
+        let ctx = load_context(&project.to_string_lossy(), &TargetOptions::default(), &local_env);
+        let mut parts = Parts::default();
+        append_openai_plugin_directive(&mut parts, &ctx, &project.to_string_lossy(), &local_env, &provider, &local_host);
+        let out = parts.render();
+        assert!(out.contains("OPENAI_PLUGIN_LOCAL_HOOKS_OFFER"), "{out}");
+        assert!(out.contains("npx -y impeccable@4.13.7 hooks install-codex"), "{out}");
+        assert!(out.contains("hooks uninstall-codex"), "{out}");
+        assert!(out.contains("hooks decline-codex-offer"), "{out}");
+        assert!(!out.contains("impeccable hooks on"), "{out}");
+
+        // 2. Dangling 4.3.1 hook pointing to a missing launcher STILL triggers the offer.
+        let dangling = crate::hook_wiring::codex_manifest_for_launcher(
+            &tmp.join("4.3.1/skills/impeccable/scripts/impeccable").to_string_lossy(),
+        );
+        std::fs::write(codex_home.join("hooks.json"), serde_json::to_string_pretty(&dangling).unwrap()).unwrap();
+        let mut parts_dangling = Parts::default();
+        append_openai_plugin_directive(&mut parts_dangling, &ctx, &project.to_string_lossy(), &local_env, &provider, &local_host);
+        assert!(parts_dangling.render().contains("OPENAI_PLUGIN_LOCAL_HOOKS_OFFER"));
+
+        // 3. After declining -> offer is not shown again.
+        crate::openai_plugin::record_offer_declined(&local_env).unwrap();
+        let mut parts_declined = Parts::default();
+        append_openai_plugin_directive(&mut parts_declined, &ctx, &project.to_string_lossy(), &local_env, &provider, &local_host);
+        let out_declined = parts_declined.render();
+        assert!(!out_declined.contains("OPENAI_PLUGIN_LOCAL_HOOKS_OFFER"), "{out_declined}");
+        crate::openai_plugin::clear_offer_declined(&local_env);
+
+        // 4. Once wired with a live launcher in $CODEX_HOME/hooks.json -> completely silent when enabled.
+        let live_launcher = tmp.join("live/skills/impeccable/scripts/impeccable");
+        std::fs::create_dir_all(live_launcher.parent().unwrap()).unwrap();
+        std::fs::write(&live_launcher, "#!/bin/sh\n").unwrap();
+        let wired = crate::hook_wiring::codex_manifest_for_launcher(&live_launcher.to_string_lossy());
+        std::fs::write(codex_home.join("hooks.json"), serde_json::to_string_pretty(&wired).unwrap()).unwrap();
+        let mut parts_wired = Parts::default();
+        append_openai_plugin_directive(&mut parts_wired, &ctx, &project.to_string_lossy(), &local_env, &provider, &local_host);
+        let out_wired = parts_wired.render();
+        assert!(out_wired.trim().is_empty(), "{out_wired:?}");
+
+        // 4b. Wired hook disabled via IMPECCABLE_HOOK_DISABLED=1 -> no offer, but keeps MANUAL_DETECTOR_REQUIRED.
+        let mut disabled_env = local_env.clone();
+        disabled_env.insert("IMPECCABLE_HOOK_DISABLED".into(), "1".into());
+        let mut parts_disabled = Parts::default();
+        append_openai_plugin_directive(&mut parts_disabled, &ctx, &project.to_string_lossy(), &disabled_env, &provider, &local_host);
+        let out_disabled = parts_disabled.render();
+        assert!(!out_disabled.contains("OPENAI_PLUGIN_LOCAL_HOOKS_OFFER"), "{out_disabled}");
+        assert!(out_disabled.contains("MANUAL_DETECTOR_REQUIRED"), "{out_disabled}");
+
+        // 5. Web / non-local host with native engine and no wired hook -> emits OPENAI_PLUGIN_WEB
+        //    and keeps hook-free MANUAL_DETECTOR_REQUIRED so real Linux desktops still run the design check.
+        let _ = std::fs::remove_file(codex_home.join("hooks.json"));
+        let mut parts_web = Parts::default();
+        append_openai_plugin_directive(
+            &mut parts_web,
+            &ctx,
+            &project.to_string_lossy(),
+            &local_env,
+            &provider,
+            &crate::openai_plugin::PluginHost::Web,
+        );
+        let out_web = parts_web.render();
+        assert!(out_web.contains("OPENAI_PLUGIN_WEB"), "{out_web}");
+        assert!(!out_web.contains("OPENAI_PLUGIN_LOCAL_HOOKS_OFFER"), "{out_web}");
+        assert!(out_web.contains("MANUAL_DETECTOR_REQUIRED"), "{out_web}");
+        assert!(!out_web.contains("design hook"), "{out_web}");
+        assert!(!out_web.contains("hooks on"), "{out_web}");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

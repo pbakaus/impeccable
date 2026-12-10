@@ -4,9 +4,12 @@ Use this packet for the initial public submission of Impeccable. The release bui
 
 ## Submission type
 
-Choose **Skills only**. Impeccable has no MCP server. The package includes one skill, its referenced scripts and files, and a branded icon. It bundles no lifecycle hook, because OpenAI's review no longer accepts plugins that do.
+Choose **Skills only**. Impeccable has no MCP server. The package includes one skill, its referenced scripts and files, and a branded icon. It bundles no lifecycle hook, because OpenAI's review no longer accepts plugins that do (hooks cannot run in web ChatGPT).
 
-Without a hook, `impeccable context` tells the agent to run the bundled detector over the UI files it changed once the work is finished. The detector runs locally and does not call an Impeccable service. Per-edit checks need the hook, which a plugin install cannot wire today (`impeccable hooks on` finds no provider skill folder from the plugin cache). `npx impeccable install` sets it up, and Codex asks each user to review and trust it before it runs.
+When `impeccable context` runs from an OpenAI plugin install, it detects the host environment by capability (local Codex home + `npx` vs. web sandbox; unsure defaults to web; never prints env values or reads credential files):
+
+- **On a local ChatGPT / Codex desktop machine without hooks:** `impeccable context` emits a one-time offer describing automatic per-edit and end-of-turn UI checks. Because Codex's default local sandbox is read-only with network disabled, only after the user says yes does the agent ask to run `npx -y impeccable@<version> hooks install-codex` with escalation (checksum-verified as today), installing hooks only into `~/.impeccable/codex-hooks/` and merging into `$CODEX_HOME/hooks.json` without duplicating the plugin skill, preserving existing user hooks, cleaning up any stale/4.3.1 Impeccable entries, and leaving Codex's own `/hooks` trust prompt to the user. Safe to run twice; undone in one command with `hooks uninstall-codex` (which removes everything installed and nothing else). Declining records the choice so the prompt is not repeated.
+- **On web ChatGPT:** everything that can run in-model (all 24 design workflows, references, and code guidance) works normally, nothing mentions hooks or fails, and local-only features (`live`, `generate`, `shot`, `loop`, hooks) say in one plain line that they require a local computer when asked for.
 
 ## Listing
 
