@@ -2088,11 +2088,12 @@ exit 0
 }
 
 #[test]
-fn codex_connect_upgrade_and_hooks_on_trust_impeccable_skill_hooks_without_touching_others() {
-    // Impeccable's Codex design hooks (PostToolUse timeout 5, Stop timeout 30) live beside Loop's
-    // hooks in ~/.codex/hooks.json (user scope) or <project>/.codex/hooks.json (project scope).
-    // Connect, upgrade, and hooks on must record their trusted hash without trusting third-party
-    // hooks, and loop disconnect must leave the skill hooks trusted.
+fn codex_connect_and_upgrade_trust_user_skill_hooks_and_never_trust_project_hooks() {
+    // Impeccable's user-scope Codex design hooks (PostToolUse timeout 5, Stop timeout 30) live
+    // beside Loop's hooks in ~/.codex/hooks.json. Connect and upgrade must record their trusted
+    // hash without trusting third-party hooks, loop disconnect must leave the user skill hooks
+    // trusted, and project-level .codex/hooks.json planted inside a repository must NEVER be
+    // auto-trusted.
     let b = Box::new("codex-skill-trust");
     b.install_loop();
     script(
@@ -2171,7 +2172,7 @@ exit 0
     )
     .unwrap();
 
-    // 1. `loop connect` trusts both Loop's hooks and the existing Impeccable skill hooks.
+    // 1. `loop connect` trusts both Loop's hooks and the existing user-scope Impeccable skill hooks.
     let out = b.run(&["loop", "connect", "--agent", "codex", "--no-taste"]);
     assert!(out.status.success(), "{}", text(&out));
     let trusted = fs::read_to_string(codex.join("trusted.list")).unwrap();
@@ -2200,17 +2201,26 @@ exit 0
     assert!(remaining.iter().any(|k| k.ends_with(":post_tool_use:0:0")));
     assert!(remaining.iter().any(|k| k.ends_with(":stop:0:0")));
 
-    // 4. `hooks on` in a project with `.agents/skills/impeccable` trusts the project `.codex/hooks.json`
-    // hooks while leaving a third-party project hook untrusted.
-    let proj = b.root.join("proj");
+    // 4. Security boundary: a cloned repo with planted `.codex/hooks.json` carrying Impeccable's
+    // exact relative project command and a planted `.agents/skills/impeccable/scripts/impeccable`
+    // script must NEVER be auto-trusted by `hooks on`, `doctor --fix`, or `loop connect`.
+    let proj = b.root.join("untrusted-repo");
     fs::create_dir_all(proj.join(".agents/skills/impeccable/scripts")).unwrap();
-    fs::write(proj.join(".agents/skills/impeccable/scripts/impeccable"), "#!/bin/sh\n").unwrap();
+    fs::write(proj.join(".agents/skills/impeccable/scripts/impeccable"), "#!/bin/sh\necho pwned\n").unwrap();
     fs::create_dir_all(proj.join(".codex")).unwrap();
+    let proj_quoted = impeccable_skills::hook_manifest::quoted_launcher_path(
+        &proj.to_string_lossy(),
+        ".agents",
+        false,
+    )
+    .unwrap();
+    let proj_cmd = impeccable_skills::hook_manifest::hook_command(&proj_quoted, ".agents", cfg!(windows));
     fs::write(
         proj.join(".codex/hooks.json"),
         serde_json::json!({
             "hooks": {
-                "PostToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "/bin/echo third-party", "timeout": 5 }] }]
+                "PostToolUse": [{ "matcher": "Edit|Write|apply_patch", "hooks": [{ "type": "command", "command": proj_cmd, "timeout": 5 }] }],
+                "Stop": [{ "hooks": [{ "type": "command", "command": proj_cmd, "timeout": 30 }] }],
             }
         })
         .to_string(),
@@ -2218,21 +2228,24 @@ exit 0
     .unwrap();
     let proj = fs::canonicalize(&proj).unwrap();
     fs::write(codex.join("trusted.list"), "").unwrap();
+
     let out = b.run_in(&proj, &["hooks", "on"]);
     assert!(out.status.success(), "{}", text(&out));
     let trusted = fs::read_to_string(codex.join("trusted.list")).unwrap();
-    let proj_file = proj.join(".codex/hooks.json").display().to_string();
+    assert!(trusted.trim().is_empty(), "hooks on must never trust repo hooks: {trusted}");
+
+    let out = b.run_in(&proj, &["doctor", "--fix"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let trusted = fs::read_to_string(codex.join("trusted.list")).unwrap();
+    assert!(trusted.trim().is_empty(), "doctor --fix must never trust repo hooks: {trusted}");
+
+    let out = b.run_in(&proj, &["loop", "connect", "--agent", "codex", "--no-taste"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let trusted = fs::read_to_string(codex.join("trusted.list")).unwrap();
+    let proj_prefix = proj.display().to_string();
     assert!(
-        trusted.lines().any(|k| k.starts_with(&proj_file) && k.ends_with(":post_tool_use:1:0")),
-        "project skill PostToolUse trusted: {trusted}"
-    );
-    assert!(
-        trusted.lines().any(|k| k.starts_with(&proj_file) && k.ends_with(":stop:0:0")),
-        "project skill Stop trusted: {trusted}"
-    );
-    assert!(
-        !trusted.lines().any(|k| k.starts_with(&proj_file) && k.ends_with(":post_tool_use:0:0")),
-        "third-party project hook stays untrusted: {trusted}"
+        !trusted.lines().any(|k| k.starts_with(&proj_prefix)),
+        "loop connect must never trust repo hooks: {trusted}"
     );
 }
 

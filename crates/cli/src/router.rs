@@ -172,7 +172,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 if !impeccable_account::sign_in_offered(io) {
                     let code = impeccable_skills::run(&install, io);
                     if code == 0 {
-                        crate::codex_trust::trust_skill_hooks(&[], io);
+                        crate::codex_trust::trust_user_skill_hooks(&[], io);
                         register_browser_host(&[], io);
                     }
                     return code;
@@ -181,7 +181,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 let code = on_stderr(io, |io| {
                     let code = impeccable_skills::run(&install, io);
                     if code == 0 {
-                        crate::codex_trust::trust_skill_hooks(&[], io);
+                        crate::codex_trust::trust_user_skill_hooks(&[], io);
                         register_browser_host(&[], io);
                     }
                     code
@@ -254,7 +254,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 register_browser_host(&rest[1..], io);
             }
             if code == 0 && matches!(rest.first().map(String::as_str), Some("install" | "update")) {
-                crate::codex_trust::trust_skill_hooks(&rest[1..], io);
+                crate::codex_trust::trust_user_skill_hooks(&rest[1..], io);
                 crate::install_sign_in::telemetry_notice(&rest[1..], io);
             }
             code
@@ -280,7 +280,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             let code = impeccable_skills::run(args, io);
             // Install ends with the usage-data question at most: no account, no plan (REN-3177).
             if code == 0 {
-                crate::codex_trust::trust_skill_hooks(rest, io);
+                crate::codex_trust::trust_user_skill_hooks(rest, io);
                 register_browser_host(rest, io);
                 crate::install_sign_in::after_install(rest, io);
             }
@@ -289,7 +289,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "update" => {
             let code = impeccable_skills::run(args, io);
             if code == 0 {
-                crate::codex_trust::trust_skill_hooks(rest, io);
+                crate::codex_trust::trust_user_skill_hooks(rest, io);
                 crate::install_sign_in::telemetry_notice(rest, io);
             }
             code
@@ -355,13 +355,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         }
         "embed-prompt" => impeccable_context::run_embed_prompt(rest, io),
         "signals" | "context-signals" => impeccable_context::run_signals(rest, io),
-        "doctor" => {
-            let code = impeccable_context::run_doctor(rest, io);
-            if code == 0 && rest.iter().any(|a| a == "--fix") {
-                crate::codex_trust::trust_skill_hooks(rest, io);
-            }
-            code
-        }
+        "doctor" => impeccable_context::run_doctor(rest, io),
         "design-compact" => impeccable_context::run_design_compact(rest, io),
         "design-lookup" => impeccable_context::run_design_lookup(rest, io),
         "font-fetch" => impeccable_context::run_font_fetch(rest, io),
@@ -437,13 +431,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "hook-before-edit" => {
             impeccable_hook::run_hook_before_edit_with_pack(rest, io, engines.html, pack.rule_pack)
         }
-        "hooks" | "hook-admin" => {
-            let code = impeccable_hook::run_hook_admin(rest, io);
-            if code == 0 && matches!(rest.first().map(String::as_str), Some("on")) {
-                crate::codex_trust::trust_skill_hooks(&rest[1..], io);
-            }
-            code
-        }
+        "hooks" | "hook-admin" => impeccable_hook::run_hook_admin(rest, io),
         // A successful variant accept records the prototyping session (REN-1917), after its result is out.
         v if v.starts_with("live") => impeccable_live::run_with_accepted(v, rest, io, &mut |io, a| {
             let json = rest.iter().any(|a| matches!(a.as_str(), "--json" | "-json"));

@@ -6,7 +6,7 @@
 use impeccable_common::Io;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
@@ -19,23 +19,11 @@ pub(crate) type Written = (String, Option<u64>);
 /// The timeouts written on Codex's two Impeccable design-hook entries (`PostToolUse`, `Stop`).
 const SKILL_HOOK_TIMEOUTS: &[u64] = &[5, 30];
 
-/// Trusts each hook in `home/hooks.json` that connect wrote (`written`), then checks
-/// that Codex reads every one of them as trusted.
+/// Trusts each hook in `home/hooks.json` that connect or user-scope skill install/update wrote
+/// (`written`), then checks that Codex reads every one of them as trusted.
 pub(crate) fn trust(exe: &Path, home: &Path, written: &[Written]) -> Result<(), String> {
-    trust_in(exe, home, &home.join("hooks.json"), home, written)
-}
-
-/// Trusts each hook in `file` (discovered by Codex for `cwd`) that matches `written`,
-/// then checks that Codex reads every one of them as trusted.
-pub(crate) fn trust_in(
-    exe: &Path,
-    home: &Path,
-    file: &Path,
-    cwd: &Path,
-    written: &[Written],
-) -> Result<(), String> {
-    let mut server = Server::start(exe, home, cwd)?;
-    let hooks = server.ours_in(file, cwd, written)?;
+    let mut server = Server::start(exe, home)?;
+    let hooks = server.ours(home, written)?;
     if hooks.is_empty() {
         return Err("Codex doesn't list Impeccable's hooks".into());
     }
@@ -57,7 +45,7 @@ pub(crate) fn trust_in(
         )?;
     }
     if server
-        .ours_in(file, cwd, written)?
+        .ours(home, written)?
         .iter()
         .any(|h| h["trustStatus"] != "trusted")
     {
@@ -67,8 +55,9 @@ pub(crate) fn trust_in(
 }
 
 /// Impeccable's own user-scope skill hooks (`PostToolUse` + `Stop`) currently present in
-/// `codex_home/hooks.json`, matched strictly against the exact launcher command Impeccable writes.
-/// Returns empty when none are present so callers never trust unrelated hooks or spawn Codex.
+/// `codex_home/hooks.json`, matched strictly against the exact absolute launcher command
+/// Impeccable writes into the user's home directory. Never matches project-scope or third-party
+/// hooks; returns empty when none are present so callers never spawn Codex unnecessarily.
 pub(crate) fn user_skill_hooks(io: &Io, codex_home: &Path) -> Vec<Written> {
     let file = codex_home.join("hooks.json");
     if !file.is_file() {
@@ -82,7 +71,7 @@ pub(crate) fn user_skill_hooks(io: &Io, codex_home: &Path) -> Vec<Written> {
             homes.push(s);
         }
     }
-    let expected = expected_skill_hooks(&homes, true);
+    let expected = expected_user_skill_hooks(&homes);
     if suffixes(&file, &expected).is_empty() {
         vec![]
     } else {
@@ -90,22 +79,10 @@ pub(crate) fn user_skill_hooks(io: &Io, codex_home: &Path) -> Vec<Written> {
     }
 }
 
-/// Impeccable's own project-scope skill hooks currently present in `<project>/.codex/hooks.json`,
-/// matched strictly against the exact relative launcher command Impeccable writes.
-fn project_skill_hooks(project_root: &Path) -> Option<(PathBuf, Vec<Written>)> {
-    let file = project_root.join(".codex/hooks.json");
-    if !file.is_file() {
-        return None;
-    }
-    let root_str = project_root.to_string_lossy().into_owned();
-    let expected = expected_skill_hooks(&[root_str], false);
-    (!suffixes(&file, &expected).is_empty()).then_some((file, expected))
-}
-
-fn expected_skill_hooks(roots: &[String], absolute: bool) -> Vec<Written> {
+fn expected_user_skill_hooks(homes: &[String]) -> Vec<Written> {
     let mut out = Vec::new();
-    for root in roots {
-        let Some(quoted) = impeccable_skills::hook_manifest::quoted_launcher_path(root, ".agents", absolute) else {
+    for home in homes {
+        let Some(quoted) = impeccable_skills::hook_manifest::quoted_launcher_path(home, ".agents", true) else {
             continue;
         };
         let cmd = impeccable_skills::hook_manifest::hook_command(&quoted, ".agents", cfg!(windows));
@@ -119,13 +96,15 @@ fn expected_skill_hooks(roots: &[String], absolute: bool) -> Vec<Written> {
     out
 }
 
-/// Best-effort trust for Impeccable's Codex skill hooks after `install`, `update`, `hooks on`,
-/// or `doctor --fix` so Codex doesn't greet the person with a "Hooks need review" dialog.
-/// Never touches third-party hooks, and skips when no Impeccable skill hooks are present.
-pub(crate) fn trust_skill_hooks(args: &[String], io: &Io) {
+/// Best-effort trust for Impeccable's user-scope Codex skill hooks (`$CODEX_HOME/hooks.json`)
+/// after `install` or `update`, so Codex doesn't greet the person with a "Hooks need review"
+/// dialog. Strictly user-scope only: never trusts repository `.codex/hooks.json` or third-party
+/// hooks, and skips when no Impeccable user-scope skill hooks are present.
+pub(crate) fn trust_user_skill_hooks(args: &[String], io: &Io) {
     if !cfg!(unix)
         || io.env("CI").is_some_and(|v| !v.is_empty())
-        || args.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "--no-hooks"))
+        || args.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "--no-hooks" | "--project" | "--scope=project"))
+        || args.windows(2).any(|w| w[0] == "--scope" && w[1] == "project")
     {
         return;
     }
@@ -136,48 +115,19 @@ pub(crate) fn trust_skill_hooks(args: &[String], io: &Io) {
             None => return,
         },
     };
-    let user_only = args.iter().any(|a| {
-        matches!(a.as_str(), "--user" | "--global" | "--scope=user" | "--scope=global")
-    }) || args.windows(2).any(|w| {
-        w[0] == "--scope" && matches!(w[1].as_str(), "user" | "global")
-    });
-    let project_only = args.iter().any(|a| matches!(a.as_str(), "--project" | "--scope=project"))
-        || args.windows(2).any(|w| w[0] == "--scope" && w[1] == "project");
-    let user = if project_only {
-        vec![]
-    } else {
-        user_skill_hooks(io, &codex_root)
-    };
-    let sys = impeccable_skills::providers::Sys::new(io.env.clone(), io.cwd.to_string_lossy().into_owned());
-    let project_root = PathBuf::from(sys.find_project_root());
-    let has_codex_home = codex_root.is_dir()
-        || io.env("IMPECCABLE_CODEX_BIN").is_some_and(|v| !v.is_empty());
-    let project = if !user_only
-        && has_codex_home
-        && project_root != codex_root
-        && !sys.is_home_dir(&project_root.to_string_lossy())
-    {
-        project_skill_hooks(&project_root)
-    } else {
-        None
-    };
-    if user.is_empty() && project.is_none() {
+    let user = user_skill_hooks(io, &codex_root);
+    if user.is_empty() {
         return;
     }
     let Some((exe, codex_home)) = crate::loop_connect::codex(io) else { return };
-    if !user.is_empty() {
-        let _ = trust(&exe, &codex_home, &user);
-    }
-    if let Some((file, written)) = project {
-        let _ = trust_in(&exe, &codex_home, &file, &project_root, &written);
-    }
+    let _ = trust(&exe, &codex_home, &user);
 }
 
 /// Takes back the trust `trust` wrote, while the hooks are still in `hooks.json`.
 pub(crate) fn untrust(exe: &Path, home: &Path, written: &[Written]) -> Result<(), String> {
-    let mut server = Server::start(exe, home, home)?;
+    let mut server = Server::start(exe, home)?;
     let edits: Vec<Value> = server
-        .ours_in(&home.join("hooks.json"), home, written)?
+        .ours(home, written)?
         .iter()
         .filter(|h| h["trustStatus"] != "untrusted")
         .filter_map(|h| {
@@ -199,10 +149,14 @@ fn key_path(key: &str) -> Option<String> {
 /// The key suffixes (`:<event>:<group>:<hook>`) of the entries in `hooks.json` whose
 /// command and timeout are one of `written`: the positions Codex names its hooks by.
 fn suffixes(hooks_json: &Path, written: &[Written]) -> Vec<String> {
-    let Some(doc) = std::fs::read(hooks_json)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-    else {
+    let Ok(bytes) = std::fs::read(hooks_json) else {
+        return vec![];
+    };
+    suffixes_from_bytes(&bytes, written)
+}
+
+fn suffixes_from_bytes(bytes: &[u8], written: &[Written]) -> Vec<String> {
+    let Ok(doc) = serde_json::from_slice::<Value>(bytes) else {
         return vec![];
     };
     let mut out = vec![];
@@ -241,11 +195,11 @@ struct Server {
 }
 
 impl Server {
-    fn start(exe: &Path, home: &Path, cwd: &Path) -> Result<Server, String> {
+    fn start(exe: &Path, home: &Path) -> Result<Server, String> {
         let mut child = Command::new(exe)
             .arg("app-server")
             .env("CODEX_HOME", home)
-            .current_dir(cwd)
+            .current_dir(home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -309,22 +263,31 @@ impl Server {
         }
     }
 
-    /// Codex's own listing of the hooks matching `written` in `file`, matched by file and position.
-    fn ours_in(&mut self, file: &Path, cwd: &Path, written: &[Written]) -> Result<Vec<Value>, String> {
-        let suffixes = suffixes(file, written);
+    /// Codex's own listing of the hooks matching `written` in `home/hooks.json`, matched by file
+    /// and position. Re-reads `hooks.json` after `hooks/list` so a concurrent edit cannot shift
+    /// positions and cause an unrelated hook to be trusted.
+    fn ours(&mut self, home: &Path, written: &[Written]) -> Result<Vec<Value>, String> {
+        let file = home.join("hooks.json");
+        let Ok(before) = std::fs::read(&file) else {
+            return Ok(vec![]);
+        };
+        let suffixes = suffixes_from_bytes(&before, written);
         if suffixes.is_empty() {
             return Ok(vec![]);
         }
-        let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
-        let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-        let listed = self.call("hooks/list", json!({ "cwds": [cwd] }))?;
+        let canon_file = file.canonicalize().unwrap_or_else(|_| file.clone());
+        let listed = self.call("hooks/list", json!({ "cwds": [home] }))?;
+        let after = std::fs::read(&file).ok();
+        if after.as_deref() != Some(before.as_slice()) {
+            return Err("Codex hooks.json changed while listing hooks".into());
+        }
         Ok(listed["data"][0]["hooks"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|h| {
                 let source = h["sourcePath"].as_str().map(Path::new);
-                source.is_some_and(|s| s.canonicalize().is_ok_and(|s| s == file))
+                source.is_some_and(|s| s.canonicalize().is_ok_and(|s| s == canon_file))
                     && h["key"]
                         .as_str()
                         .is_some_and(|k| suffixes.iter().any(|s| k.ends_with(s.as_str())))
