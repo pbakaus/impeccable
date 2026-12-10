@@ -568,11 +568,17 @@ pub struct Installed {
     pub unreadable: Vec<PathBuf>,
 }
 
-/// Every installation `owner` made. Other owners' journals and pending transactions are
-/// left out; a file that can't be read is reported, never skipped silently.
+/// Every installation `owner` made in the active agents journal directory. Other owners'
+/// journals and pending transactions are left out; a file that can't be read is reported,
+/// never skipped silently.
 pub fn installed_specs(owner: &str) -> Result<Installed, (String, String)> {
     let home = cli::agents_home().map_err(|(c, m, _)| (c.to_string(), m))?;
-    let entries = match fs::read_dir(&home) {
+    installed_specs_in(&home, owner)
+}
+
+/// Read-only scan of every installation `owner` made in a specific journal directory `home`.
+pub fn installed_specs_in(home: &Path, owner: &str) -> Result<Installed, (String, String)> {
+    let entries = match fs::read_dir(home) {
         Ok(entries) => entries.flatten().map(|e| e.path()).collect::<Vec<_>>(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Installed::default()),
         Err(e) => return Err(("io_error".into(), e.to_string())),

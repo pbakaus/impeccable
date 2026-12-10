@@ -187,10 +187,62 @@ pub(super) fn operate(verb: &str, s: &Spec) -> Result<Value, (&'static str, Stri
     result
 }
 pub(super) fn agents_home() -> Result<PathBuf, (&'static str, String, i32)> {
-    std::env::var_os("IMPECCABLE_AGENTS_HOME")
+    agents_home_from(
+        std::env::var_os("IMPECCABLE_AGENTS_HOME"),
+        std::env::var_os("IMPECCABLE_HOME"),
+        std::env::var_os("HOME"),
+    )
+}
+
+fn agents_home_from(
+    agents_override: Option<std::ffi::OsString>,
+    impeccable_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Result<PathBuf, (&'static str, String, i32)> {
+    agents_override
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".impeccable/agents")))
+        .or_else(|| {
+            impeccable_home
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join("agents"))
+        })
+        .or_else(|| {
+            home.filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".impeccable/agents"))
+        })
         .ok_or_else(|| ("io_error", "No home directory configured".into(), 1))
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn agents_home_respects_priority_order() {
+        let os = |s: &str| Some(OsString::from(s));
+        // IMPECCABLE_AGENTS_HOME wins over IMPECCABLE_HOME and HOME.
+        assert_eq!(
+            agents_home_from(os("/custom-agents"), os("/scratch"), os("/real-home")).unwrap(),
+            PathBuf::from("/custom-agents")
+        );
+        // IMPECCABLE_HOME/agents wins over HOME/.impeccable/agents.
+        assert_eq!(
+            agents_home_from(None, os("/scratch"), os("/real-home")).unwrap(),
+            PathBuf::from("/scratch/agents")
+        );
+        // Empty IMPECCABLE_AGENTS_HOME falls through to IMPECCABLE_HOME/agents.
+        assert_eq!(
+            agents_home_from(os(""), os("/scratch"), os("/real-home")).unwrap(),
+            PathBuf::from("/scratch/agents")
+        );
+        // Default fallback when only HOME is set.
+        assert_eq!(
+            agents_home_from(None, None, os("/real-home")).unwrap(),
+            PathBuf::from("/real-home/.impeccable/agents")
+        );
+    }
 }
 /// Every committed installation in the journal, as a setup report: who owns it, which harness, which hook events
 /// and other entries it wrote, and whether each is still as written. Read-only, without the lock (journals are
