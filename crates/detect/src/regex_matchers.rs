@@ -1914,6 +1914,141 @@ pub fn names_image_source(name: &str) -> bool {
             .is_some_and(|(_, last)| is_source(last))
 }
 
+/// `open` or a framework binding of it (`:open`, `v-bind:open`, `bind:open`,
+/// `[open]`, `[attr.open]`, `v-bind`), which may render a `<dialog>` open.
+pub fn is_dialog_open_attr(name: &str) -> bool {
+    if name.eq_ignore_ascii_case("v-bind") {
+        return true;
+    }
+    let name = match name.strip_prefix('[').and_then(|n| n.strip_suffix(']')) {
+        Some(inner) => inner.strip_prefix("attr.").unwrap_or(inner),
+        None => name,
+    };
+    let base = name.split('.').next().unwrap_or(name);
+    base.eq_ignore_ascii_case("open")
+        || base
+            .rsplit_once(':')
+            .is_some_and(|(_, last)| last.eq_ignore_ascii_case("open"))
+}
+
+fn dialog_tag_may_be_open(tag: &str, expressions: bool) -> bool {
+    let b = tag.as_bytes();
+    let mut p = 7; // <dialog
+    while p < b.len() {
+        while p < b.len() && (b[p].is_ascii_whitespace() || b[p] == b'/') {
+            p += 1;
+        }
+        if p >= b.len() || b[p] == b'>' {
+            break;
+        }
+        if b[p] == b'{' {
+            let Some(close) = matching_close(b, p) else {
+                return true;
+            };
+            if expressions {
+                let expr = tag[p + 1..close].trim();
+                if expr == "open" || expr.starts_with("...") {
+                    return true;
+                }
+            }
+            p = close + 1;
+            continue;
+        }
+        let start = p;
+        while p < b.len() && !b[p].is_ascii_whitespace() && !matches!(b[p], b'=' | b'>' | b'/') {
+            p += 1;
+        }
+        let name = &tag[start..p];
+        if is_dialog_open_attr(name) {
+            return true;
+        }
+        while p < b.len() && b[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        if p >= b.len() || b[p] != b'=' {
+            continue;
+        }
+        p += 1;
+        while p < b.len() && b[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        if p < b.len() && matches!(b[p], b'\'' | b'"') {
+            let quote = b[p];
+            p += 1;
+            while p < b.len() && b[p] != quote {
+                p += 1;
+            }
+            p = (p + 1).min(b.len());
+        } else if p < b.len() && b[p] == b'{' {
+            p = matching_close(b, p).map(|close| close + 1).unwrap_or(b.len());
+        } else {
+            while p < b.len() && !b[p].is_ascii_whitespace() && b[p] != b'>' {
+                p += 1;
+            }
+        }
+    }
+    false
+}
+
+fn image_has_hash_placeholder(tag: &str) -> bool {
+    let b = tag.as_bytes();
+    let mut p = 4; // <img
+    while p < b.len() {
+        while p < b.len() && (b[p].is_ascii_whitespace() || b[p] == b'/') {
+            p += 1;
+        }
+        if p >= b.len() || b[p] == b'>' {
+            break;
+        }
+        if b[p] == b'{' {
+            let Some(close) = matching_close(b, p) else {
+                break;
+            };
+            p = close + 1;
+            continue;
+        }
+        let start = p;
+        while p < b.len() && !b[p].is_ascii_whitespace() && !matches!(b[p], b'=' | b'>' | b'/') {
+            p += 1;
+        }
+        let name = &tag[start..p];
+        while p < b.len() && b[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        if p >= b.len() || b[p] != b'=' {
+            continue;
+        }
+        p += 1;
+        while p < b.len() && b[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        let value_start = p;
+        let value = if p < b.len() && matches!(b[p], b'\'' | b'"') {
+            let quote = b[p];
+            p += 1;
+            let start = p;
+            while p < b.len() && b[p] != quote {
+                p += 1;
+            }
+            let value = &tag[start..p];
+            p = (p + 1).min(b.len());
+            Some(value)
+        } else if p < b.len() && b[p] == b'{' {
+            p = matching_close(b, p).map(|close| close + 1).unwrap_or(b.len());
+            None
+        } else {
+            while p < b.len() && !b[p].is_ascii_whitespace() && b[p] != b'>' {
+                p += 1;
+            }
+            Some(&tag[value_start..p])
+        };
+        if names_image_source(name) && value.is_some_and(|v| v.trim() == "#") {
+            return true;
+        }
+    }
+    false
+}
+
 /// How far a tag may run past its `<img`, so an unclosed one costs little.
 const MAX_IMG_TAG_BYTES: usize = 8 * 1024;
 
@@ -1937,13 +2072,22 @@ pub(crate) struct MarkupScanOptions {
     pub nested_tags: bool,
     pub raw_text: bool,
     pub markup: bool,
+    /// Treat `<template>` as an inert HTML template (false for Vue SFCs).
+    pub inert_template: bool,
 }
 
 /// One scan of a source file, retaining the lexical context at every byte and
-/// the bounded closing offset of each real `<img` start tag.
+/// the bounded closing offset of each real `<img` start tag plus whether it
+/// sits inside an inert container (closed `<dialog>` or HTML `<template>`).
 pub(crate) struct MarkupContextIndex {
     context: Vec<MarkupContext>,
-    images: Vec<(usize, usize)>,
+    images: Vec<(usize, usize, bool)>,
+}
+
+#[derive(Clone, Copy)]
+enum InertContainer {
+    Template,
+    Dialog { closed: bool },
 }
 
 enum MarkupFrame {
@@ -1969,6 +2113,7 @@ enum MarkupFrame {
     Expression {
         start: usize,
         depth: usize,
+        inert_depth: usize,
         quote: Option<u8>,
         escaped: bool,
         line_comment: bool,
@@ -2005,10 +2150,11 @@ fn void_element(name: &[u8]) -> bool {
     .any(|v| name.eq_ignore_ascii_case(v))
 }
 
-fn expression_frame(start: usize, regex_can_start: bool) -> MarkupFrame {
+fn expression_frame(start: usize, regex_can_start: bool, inert_depth: usize) -> MarkupFrame {
     MarkupFrame::Expression {
         start,
         depth: 1,
+        inert_depth,
         quote: None,
         escaped: false,
         line_comment: false,
@@ -2027,12 +2173,12 @@ fn open_tag_frame(
     nested: bool,
     raw_eligible: bool,
     context: &mut [MarkupContext],
-    images: &mut Vec<(usize, usize)>,
+    images: &mut Vec<(usize, usize, bool)>,
     stack: &mut Vec<MarkupFrame>,
 ) -> usize {
     mark_range(context, p, name_end, MarkupContext::Tag);
     let image_slot = (!closing && image_tag_start(b, p)).then(|| {
-        images.push((p, 0));
+        images.push((p, 0, false));
         images.len() - 1
     });
     stack.push(MarkupFrame::Tag {
@@ -2151,20 +2297,28 @@ pub(crate) fn scan_markup_context(text: &str, options: MarkupScanOptions) -> Mar
 
     let mut images = Vec::new();
     let mut stack = vec![MarkupFrame::Text];
+    let mut inert_stack: Vec<InertContainer> = Vec::new();
     let mut p = 0usize;
     loop {
         // JSX arrives with its code literals masked, so a long expression
         // there (a component body) hides nothing and is not bounded.
         let opener = match stack.last() {
-            Some(MarkupFrame::Tag { start, .. }) => Some((*start, true)),
-            Some(MarkupFrame::Expression { start, .. }) => Some((*start, !options.jsx)),
+            Some(MarkupFrame::Tag { start, .. }) => Some((*start, true, None)),
+            Some(MarkupFrame::Expression {
+                start,
+                inert_depth,
+                ..
+            }) => Some((*start, !options.jsx, Some(*inert_depth))),
             _ => None,
         };
-        if let Some((opener, windowed)) = opener {
+        if let Some((opener, windowed, saved_inert_depth)) = opener {
             if p >= b.len() || (windowed && p - opener > MAX_IMG_TAG_BYTES) {
                 stack.pop();
+                if let Some(depth) = saved_inert_depth {
+                    inert_stack.truncate(depth);
+                }
                 mark_range(&mut context, opener, p, MarkupContext::Text);
-                images.truncate(images.partition_point(|(start, _)| *start < opener));
+                images.truncate(images.partition_point(|(start, _, _)| *start < opener));
                 p = opener + 1;
                 continue;
             }
@@ -2228,7 +2382,7 @@ pub(crate) fn scan_markup_context(text: &str, options: MarkupScanOptions) -> Mar
                     // In Svelte and Vue text, `{/` closes a block (`{/if}`);
                     // it never opens a regex.
                     let block_close = !options.nested_tags && b.get(p + 1) == Some(&b'/');
-                    stack.push(expression_frame(p, !block_close));
+                    stack.push(expression_frame(p, !block_close, inert_stack.len()));
                 }
                 p += 1;
             }
@@ -2266,7 +2420,7 @@ pub(crate) fn scan_markup_context(text: &str, options: MarkupScanOptions) -> Mar
                     }
                     b'{' if options.expressions => {
                         context[p] = MarkupContext::Expression;
-                        stack.push(expression_frame(p, true));
+                        stack.push(expression_frame(p, true, inert_stack.len()));
                         p += 1;
                     }
                     b'>' => {
@@ -2279,12 +2433,49 @@ pub(crate) fn scan_markup_context(text: &str, options: MarkupScanOptions) -> Mar
                         let name = &b[name_start..name_end];
                         let is_raw_script = name.eq_ignore_ascii_case(b"script");
                         let is_raw_style = name.eq_ignore_ascii_case(b"style");
+                        let is_dialog = name.eq_ignore_ascii_case(b"dialog");
+                        let is_template = options.inert_template && name.eq_ignore_ascii_case(b"template");
                         let self_closing = *last_non_space == Some(b'/');
                         if let Some(slot) = image_slot {
                             if tag_end - tag_start <= MAX_IMG_TAG_BYTES
                                 && context[tag_start] == MarkupContext::Tag
                             {
+                                let inert = inert_stack.iter().any(|c| {
+                                    matches!(
+                                        c,
+                                        InertContainer::Template
+                                            | InertContainer::Dialog { closed: true }
+                                    )
+                                });
                                 images[*slot].1 = tag_end;
+                                images[*slot].2 = inert;
+                            }
+                        }
+                        if is_closing {
+                            if is_dialog {
+                                if let Some(pos) = inert_stack
+                                    .iter()
+                                    .rposition(|c| matches!(c, InertContainer::Dialog { .. }))
+                                {
+                                    inert_stack.truncate(pos);
+                                }
+                            } else if is_template {
+                                if let Some(pos) = inert_stack
+                                    .iter()
+                                    .rposition(|c| matches!(c, InertContainer::Template))
+                                {
+                                    inert_stack.truncate(pos);
+                                }
+                            }
+                        } else if !self_closing {
+                            if is_template {
+                                inert_stack.push(InertContainer::Template);
+                            } else if is_dialog {
+                                let closed = !dialog_tag_may_be_open(
+                                    &text[tag_start..tag_end],
+                                    options.expressions,
+                                );
+                                inert_stack.push(InertContainer::Dialog { closed });
                             }
                         }
                         let enter_raw = *raw_eligible && !is_closing && !self_closing;
@@ -2490,7 +2681,7 @@ pub(crate) fn scan_markup_context(text: &str, options: MarkupScanOptions) -> Mar
         }
     }
 
-    images.retain(|(start, end)| *end > *start);
+    images.retain(|(start, end, _)| *end > *start);
     MarkupContextIndex { context, images }
 }
 
@@ -2509,7 +2700,7 @@ pub(crate) fn find_broken_images_in_line(
         *cursor += 1;
     }
     while *cursor < index.images.len() {
-        let (start, end) = index.images[*cursor];
+        let (start, end, inert) = index.images[*cursor];
         if start >= line_end {
             break;
         }
@@ -2518,6 +2709,9 @@ pub(crate) fn find_broken_images_in_line(
             continue;
         }
         let tag = &text[start..end];
+        if inert && !image_has_hash_placeholder(tag) {
+            continue;
+        }
         if image_source_is_missing(tag, "") {
             let tag = if tag.contains('\n') {
                 tag.lines()
@@ -2549,6 +2743,7 @@ pub(crate) fn find_broken_images(text: &str) -> Vec<MatchCtx> {
             nested_tags: true,
             raw_text: true,
             markup: true,
+            inert_template: true,
         },
     );
     let mut cursor = 0;
@@ -3608,6 +3803,7 @@ mod tests {
                 nested_tags: false,
                 raw_text: true,
                 markup: true,
+                inert_template: true,
             },
         );
         assert_eq!(index.images.len(), 1);
@@ -3625,6 +3821,7 @@ mod tests {
                 nested_tags: true,
                 raw_text: false,
                 markup: true,
+                inert_template: true,
             },
         );
         assert_eq!(index.images.len(), 1);
