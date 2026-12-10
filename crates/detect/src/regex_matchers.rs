@@ -2433,8 +2433,17 @@ pub(crate) fn scan_markup_context(text: &str, options: MarkupScanOptions) -> Mar
                         let name = &b[name_start..name_end];
                         let is_raw_script = name.eq_ignore_ascii_case(b"script");
                         let is_raw_style = name.eq_ignore_ascii_case(b"style");
-                        let is_dialog = name.eq_ignore_ascii_case(b"dialog");
-                        let is_template = options.inert_template && name.eq_ignore_ascii_case(b"template");
+                        let is_dialog = if options.expressions {
+                            name == b"dialog"
+                        } else {
+                            name.eq_ignore_ascii_case(b"dialog")
+                        };
+                        let is_template = options.inert_template
+                            && if options.expressions {
+                                name == b"template"
+                            } else {
+                                name.eq_ignore_ascii_case(b"template")
+                            };
                         let self_closing = *last_non_space == Some(b'/');
                         if let Some(slot) = image_slot {
                             if tag_end - tag_start <= MAX_IMG_TAG_BYTES
