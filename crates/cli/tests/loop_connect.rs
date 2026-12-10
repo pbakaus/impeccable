@@ -3193,3 +3193,54 @@ fn connect_upgrade_never_recreates_deleted_mcp_or_approval_files() {
     assert!(!cursor.join("mcp.json").exists(), "--upgrade must not recreate deleted mcp.json");
     assert!(!cursor.join("cli-config.json").exists(), "--upgrade must not recreate deleted cli-config.json");
 }
+
+#[test]
+fn connect_upgrade_refreshes_launcher_before_wiring_claude_session_hook() {
+    let b = Box::new("claude-upgrade-launcher-refresh");
+    b.install_loop_version("0.2.6");
+    let helper = b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
+    let claude = b.home().join(".claude");
+    fs::create_dir_all(&claude).unwrap();
+    let hand_written = serde_json::json!({"hooks": {
+        "Stop": [{"hooks": [{"type": "command", "command": format!("'{}' 'claude' 'lifecycle'", helper.display())}]}]
+    }});
+    fs::write(claude.join("settings.json"), serde_json::to_string_pretty(&hand_written).unwrap()).unwrap();
+    fs::write(
+        claude.join("CLAUDE.md"),
+        "Personal note.\n\n<!-- impeccable start -->\nFor design or UI work, use the impeccable skill (/impeccable).\n<!-- impeccable end -->\n",
+    )
+    .unwrap();
+
+    // Seed a stale launcher and engine from an earlier install outside the version cache.
+    let bin_dir = b.home().join(".impeccable/bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::write(bin_dir.join("mcp"), "#!/bin/sh\nconnected_version='0.0.1'\n").unwrap();
+    fs::write(bin_dir.join("mcp-engine"), b"stale-engine").unwrap();
+
+    // Read-only --check must leave the stale launcher untouched.
+    let check = b.run(&["loop", "connect", "--check", "--agent", "claude", "--json"]);
+    assert!(check.status.success(), "{}", text(&check));
+    assert_eq!(fs::read(bin_dir.join("mcp-engine")).unwrap(), b"stale-engine");
+
+    // --upgrade must refresh bin/mcp and bin/mcp-engine before wiring the hook and stripping CLAUDE.md.
+    let out = b.run(&["loop", "connect", "--upgrade", "--agent", "claude", "--json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+
+    let launcher = fs::read_to_string(bin_dir.join("mcp")).unwrap();
+    assert!(
+        launcher.contains(&format!("connected_version='{}'", env!("CARGO_PKG_VERSION"))),
+        "expected refreshed launcher version, got:\n{launcher}"
+    );
+    assert_ne!(
+        fs::read(bin_dir.join("mcp-engine")).unwrap(),
+        b"stale-engine",
+        "expected bin/mcp-engine to be refreshed to the current engine"
+    );
+    let settings = fs::read_to_string(claude.join("settings.json")).unwrap();
+    assert!(settings.contains("IMPECCABLE_HOOK_HARNESS=claude"), "{settings}");
+    let md = fs::read_to_string(claude.join("CLAUDE.md")).unwrap();
+    assert!(md.contains("Personal note."), "{md}");
+    assert!(!md.contains("impeccable start"), "{md}");
+}

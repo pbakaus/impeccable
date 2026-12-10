@@ -921,11 +921,20 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
             Err(e) => return err(e),
         }
     };
+    let _mcp_lock = if check_only {
+        None
+    } else {
+        match mcp_lock(io) {
+            Ok(l) => Some(l),
+            Err(e) => return err(e),
+        }
+    };
     let version = bundle_version(&helper);
     let installed_loop = version.as_deref().and_then(loop_version);
     let committed = installed_specs(OWNER).map(|f| f.committed).unwrap_or_default();
     let mut folders = Vec::new();
     let mut failed = 0usize;
+    let mut launcher_written = false;
     for d in AGENTS {
         if !offered(d.harness) || only.is_some_and(|h| h != d.harness) {
             continue;
@@ -968,6 +977,12 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
                     "skipped": false,
                 }));
                 continue;
+            }
+            if !launcher_written {
+                if let Err(e) = write_launcher(io) {
+                    return err(e);
+                }
+                launcher_written = true;
             }
             let root_canon = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
             let existing = committed.iter().find(|s| {
