@@ -2604,7 +2604,10 @@ fn sign_in_offered(home: &Path, offered: bool) {
 
 #[test]
 fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
-    let b = Box::new("sign-in-closed");
+    let mut b = Box::new("sign-in-closed");
+    // Keep best-effort switch sync offline so synthetic credentials never hit
+    // the live account service or get signed out with 400 invalid_grant.
+    b.env.insert("HTTPS_PROXY".into(), "http://127.0.0.1:9".into());
     b.install_loop();
     sign_in_offered(&b.home().join(".impeccable"), false);
     let out = b.run(&["loop", "connect"]);
@@ -2617,6 +2620,49 @@ fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
     let out = b.run(&["loop", "status", "--json"]);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["signedIn"], false, "{v}");
+
+    // Even with stored credentials, closed offers must not print a Loop sign-in prompt.
+    let account = impeccable_account::config::Account {
+        issuer: "https://api.impeccable.style".into(),
+        home: b.home().join(".impeccable"),
+    };
+    let store = impeccable_account::store::Store::new(&account);
+    let lock = store.lock().unwrap();
+    let state = impeccable_account::store::State {
+        taste: false,
+        schema: 1,
+        scopes: vec!["needs-you:write".into()],
+        issuer: account.issuer.clone(),
+        generation: 1,
+        signed_in: true,
+        backend: impeccable_account::store::Backend::File,
+        token_endpoint: "http://127.0.0.1:9/oauth/token".into(),
+        revocation_endpoint: None,
+        login: 1,
+        signed_out_at: 0,
+    };
+    let secret = impeccable_account::store::Secret {
+        generation: 1,
+        refresh_token: "rt_test".into(),
+        access_token: "at_test".into(),
+        access_expires_at: impeccable_account::session::now() + 3600,
+    };
+    store.save(&lock, &state, &secret).unwrap();
+    drop(lock);
+    let out = b.run(&["loop", "connect"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        !text(&out).contains("Loop will ask you to sign in")
+            && !text(&out).contains("Sign in")
+            && !text(&out).contains("impeccable login"),
+        "{}",
+        text(&out)
+    );
+    // Once offers reopen, the same stored credentials trigger the browser sign-in note.
+    sign_in_offered(&b.home().join(".impeccable"), true);
+    let out = b.run(&["loop", "connect"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("Loop will ask you to sign in once in the browser."), "{}", text(&out));
 }
 
 #[test]
