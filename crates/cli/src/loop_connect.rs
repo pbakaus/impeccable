@@ -259,6 +259,11 @@ const CURSOR_WAKE: semver::Version = semver::Version::new(0, 2, 6);
 
 const ANTIGRAVITY_WAKE: semver::Version = semver::Version::new(0, 2, 6);
 
+// The Loop GitHub Copilot CLI's lifecycle walk passes on: its helper normalizes Copilot CLI's
+// hyphenated MCP tool names and releases held `agentStop` on disconnect. Older Loops get
+// "Update Loop to use it with GitHub Copilot CLI".
+const COPILOT_WAKE: semver::Version = semver::Version::new(0, 2, 8);
+
 /// A Loop bundle's version as three numbers. Station builds are `26.MMDD.HHMM`, whose `HHMM`
 /// can start with a zero (`26.1126.0905`), which semver refuses: read leniently, so those
 /// builds keep every gate their version earns.
@@ -385,11 +390,11 @@ const AGENTS: &[AgentDescription] = &[
         mcp_format: McpFormat::Json { section: "mcpServers" }, registration: Registration::Journal,
         rule: "copilot-instructions.md", rule_override: None, rule_existing_only: false, post_add: &[],
         follow_up: Some("In each repo, answer \"Yes, and don't ask again\" for Impeccable's tools once; then Copilot wakes by itself."),
-        record: RecordLayout::Global, approve_tools: false, wake_gate: Some(CLI_WAKE),
+        record: RecordLayout::Global, approve_tools: false, wake_gate: Some(COPILOT_WAKE),
         plugin: None, hooks: &[
-            hook("sessionStart", None, "lifecycle", 10, false, Some(CLI_WAKE)),
-            hook("postToolUse", None, "register", 10, false, Some(CLI_WAKE)),
-            hook("agentStop", None, "lifecycle", 3600, false, Some(CLI_WAKE)),
+            hook("sessionStart", None, "lifecycle", 10, false, Some(COPILOT_WAKE)),
+            hook("postToolUse", None, "register", 10, false, Some(COPILOT_WAKE)),
+            hook("agentStop", None, "lifecycle", 3600, false, Some(COPILOT_WAKE)),
         ],
     },
     AgentDescription {
@@ -480,13 +485,15 @@ pub(crate) fn loop_harnesses() -> Vec<LoopHarness> {
 /// nowhere else: connect writes none of its hooks, line or record there and says why, refresh takes out what an
 /// earlier connect wrote (`drop_unoffered`), status names it unsupported, login's offer leaves it out, and the
 /// MCP proxy hides Loop's tools from it. Their descriptions stay, for when one passes its lifecycle walk:
-/// - GitHub Copilot CLI and opencode: no lifecycle walk has passed.
+/// - opencode: no lifecycle walk has passed.
 ///
 /// Antigravity is back (REN-3139, Loop answer 01a24f0a): its Stop no longer holds the TUI, because Loop's helper
 /// waits in the background and wakes agy through its own permission prompt (the `permit` hook).
 /// Cursor is back (REN-2916, so Live works in Cursor): its `stop` hook holds while Loop waits and wakes the open
 /// conversation with Cursor's `followup_message`.
-const FULL_LIFECYCLE: &[&str] = &["claude", "codex", "antigravity", "cursor"];
+/// GitHub Copilot CLI is back: its `agentStop` hook holds while Loop waits and wakes the open session once the
+/// answer lands.
+const FULL_LIFECYCLE: &[&str] = &["claude", "codex", "antigravity", "cursor", "copilot"];
 
 /// Whether Loop is offered for `harness` (see `FULL_LIFECYCLE`).
 pub(crate) fn offered(harness: &str) -> bool {
@@ -2314,6 +2321,7 @@ fn hook_file(harness: &str, root: &Path) -> Option<PathBuf> {
     match harness {
         "claude" => Some(root.join("settings.json")),
         "codex" | "cursor" => Some(root.join("hooks.json")),
+        "copilot" => Some(root.join("hooks/impeccable-loop.json")),
         "antigravity" => Some(root.join("config/hooks.json")),
         _ => None,
     }
@@ -2321,6 +2329,10 @@ fn hook_file(harness: &str, root: &Path) -> Option<PathBuf> {
 
 fn hooks_key(harness: &str) -> &'static str {
     if harness == "antigravity" { OWNER } else { "hooks" }
+}
+
+fn hook_command_key(harness: &str) -> &'static str {
+    if harness == "copilot" { "bash" } else { "command" }
 }
 
 /// Takes the hand-written forms of Loop's hooks out of the agent's hook file: the helper
@@ -2346,16 +2358,17 @@ fn drop_legacy_hooks(agent: &Agent, helper: &Path, spec: &Spec, keep_written: bo
     };
     let legacy = |c: &str| !written.contains(&c) && legacy_hook(c, helper, agent.harness, &kinds);
     let mut removed = 0;
+    let cmd_key = hook_command_key(agent.harness);
     for entries in doc.get_mut(key).and_then(Value::as_object_mut).into_iter().flat_map(|e| e.values_mut()).filter_map(Value::as_array_mut) {
         entries.retain_mut(|entry| {
-            if let Some(c) = entry.get("command").and_then(Value::as_str) {
+            if let Some(c) = entry.get(cmd_key).and_then(Value::as_str) {
                 let keep = !legacy(c);
                 removed += usize::from(!keep);
                 return keep;
             }
             let Some(commands) = entry.get_mut("hooks").and_then(Value::as_array_mut) else { return true };
             let before = commands.len();
-            commands.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(legacy));
+            commands.retain(|h| !h.get(cmd_key).and_then(Value::as_str).is_some_and(legacy));
             removed += before - commands.len();
             before == 0 || !commands.is_empty()
         });
@@ -2416,16 +2429,17 @@ fn existing_loop_hooks(d: &AgentDescription, root: &Path, helper: &Path) -> Vec<
         return Vec::new();
     };
     let helper_s = helper.to_string_lossy();
+    let cmd_key = hook_command_key(d.harness);
     let mut found = std::collections::BTreeSet::new();
     for (event, entries) in hooks {
         for entry in entries.as_array().into_iter().flatten() {
-            if let Some(c) = entry.get("command").and_then(Value::as_str) {
+            if let Some(c) = entry.get(cmd_key).and_then(Value::as_str) {
                 if let Some(kind) = loop_hook_kind(c, &helper_s, d.harness) {
                     found.insert(format!("{event}:{kind}"));
                 }
             }
             for h in entry.get("hooks").and_then(Value::as_array).into_iter().flatten() {
-                if let Some(c) = h.get("command").and_then(Value::as_str) {
+                if let Some(c) = h.get(cmd_key).and_then(Value::as_str) {
                     if let Some(kind) = loop_hook_kind(c, &helper_s, d.harness) {
                         found.insert(format!("{event}:{kind}"));
                     }

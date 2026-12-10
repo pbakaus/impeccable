@@ -2253,8 +2253,22 @@ fn cursor_preserves_preexisting_server_and_rules_and_removes_created_configs() {
 #[test]
 fn copilot_connect_roundtrip_merges_and_gates_hooks() {
     const FOLLOW_UP: &str = "In each repo, answer \"Yes, and don't ask again\" for Impeccable's tools once; then Copilot wakes by itself.";
-    // An older Loop writes nothing for an agent it can't wake (cursor_on_a_loop_too_old_to_wake_it_connects_nothing).
-    for (name, version, wake) in [("copilot-new", "0.2.0", true)] {
+    // An older Loop writes nothing for an agent it can't wake.
+    let old = Box::new("copilot-old");
+    script(&old.root.join("bin/copilot"), "#!/bin/sh\nexit 99\n");
+    old.install_loop_version("0.2.7");
+    fs::create_dir_all(old.home().join(".copilot")).unwrap();
+    let denied = old.run(&["loop", "connect", "--agent", "copilot", "--no-taste"]);
+    assert!(!denied.status.success(), "{}", text(&denied));
+    assert!(
+        text(&denied).contains("Update Loop to use it with GitHub Copilot CLI: impeccable loop update"),
+        "{}",
+        text(&denied)
+    );
+    assert!(!old.home().join(".copilot/hooks/impeccable-loop.json").exists());
+    assert!(!old.home().join(".copilot/mcp-config.json").exists());
+
+    for (name, version, wake) in [("copilot-new", "0.2.8", true)] {
         let mut b = Box::new(name);
         script(&b.root.join("bin/copilot"), "#!/bin/sh\nexit 99\n"); // Connect never runs it.
         b.install_loop_version(version);
@@ -2574,12 +2588,12 @@ fn loop_hooks_in(b: &Box, harness: &str) -> Vec<String> {
 }
 
 #[test]
-fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
-    // Catches (REN-3045, Paul: "the loop should either work, or not"): Loop's hooks, line and record written into a
-    // harness whose lifecycle doesn't work (Copilot, opencode), and status or connect silent about why.
-    // Claude Code, Codex, Antigravity (back under REN-3139) and Cursor (back under REN-2916) connect.
-    let b = every_agent("full-or-nothing", "0.2.6");
-    let unsupported = [("copilot", "GitHub Copilot CLI"), ("opencode", "opencode")];
+fn loop_is_full_or_nothing_claude_code_codex_antigravity_cursor_and_copilot() {
+    // Catches: Loop's hooks, line and record written into a harness whose lifecycle doesn't work
+    // (opencode), and status or connect silent about why. Claude Code, Codex, Antigravity,
+    // Grok Build (Cursor), and GitHub Copilot CLI connect.
+    let b = every_agent("full-or-nothing", "0.2.8");
+    let unsupported = [("opencode", "opencode")];
     for (harness, label) in unsupported {
         let out = b.run(&["loop", "connect", "--agent", harness, "--no-taste"]);
         assert!(!out.status.success(), "{harness}");
@@ -2591,16 +2605,25 @@ fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
     let out = b.run(&["loop", "connect", "--no-taste"]);
     assert!(out.status.success(), "{}", text(&out));
     let said = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(said.contains("Claude Code: connected.") && said.contains("Codex: connected.") && said.contains("Antigravity: connected.") && said.contains("Grok Build: connected."), "{said}");
-    // The hook files themselves, not the install records: 0.2.6 is the first Loop that wakes Antigravity and Cursor.
+    assert!(
+        said.contains("Claude Code: connected.")
+            && said.contains("Codex: connected.")
+            && said.contains("Antigravity: connected.")
+            && said.contains("Grok Build: connected.")
+            && said.contains("GitHub Copilot CLI: connected."),
+        "{said}"
+    );
+    // The hook files themselves, not the install records.
     assert!(read(&b.home().join(".gemini/config/hooks.json")).contains("loop-hook"));
     assert!(read(&b.home().join(".cursor/hooks.json")).contains("loop-hook"));
     assert!(read(&b.home().join(".cursor/rules/impeccable.mdc")).contains(INSTRUCTION));
+    assert!(read(&b.home().join(".copilot/hooks/impeccable-loop.json")).contains("loop-hook"));
+    assert!(read(&b.home().join(".copilot/copilot-instructions.md")).contains(INSTRUCTION));
     for (harness, label) in unsupported {
         assert!(said.contains(&format!("{label}: Loop doesn't support {label} yet.")), "{said}");
         assert!(loop_hooks_in(&b, harness).is_empty(), "{harness}: {:?}", loop_hooks_in(&b, harness));
     }
-    assert!(!read(&b.home().join(".copilot/copilot-instructions.md")).contains(INSTRUCTION));
+    assert!(!read(&b.home().join(".config/opencode/AGENTS.md")).contains(INSTRUCTION));
     assert!(read(&b.home().join(".gemini/GEMINI.md")).contains(INSTRUCTION));
     let status = text(&b.run(&["loop", "status"]));
     for (_, label) in unsupported {
@@ -2608,14 +2631,108 @@ fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
     }
     let rows: serde_json::Value = serde_json::from_slice(&b.run(&["loop", "status", "--json"]).stdout).unwrap();
     for row in rows["agents"].as_array().unwrap() {
-        let full = ["claude", "codex", "antigravity", "cursor"].iter().any(|a| row["agent"] == *a);
+        let full = ["claude", "codex", "antigravity", "cursor", "copilot"].iter().any(|a| row["agent"] == *a);
         assert_eq!(row["supported"], full, "{row}");
     }
-    // Impeccable's MCP server (its other tools) still reaches them through --mcp-only, as login gives it.
-    let mcp = b.run(&["loop", "connect", "--mcp-only", "--agent", "copilot"]);
+    // Impeccable's MCP server (its other tools) still reaches unsupported harnesses through --mcp-only.
+    let mcp = b.run(&["loop", "connect", "--mcp-only", "--agent", "opencode"]);
     assert!(mcp.status.success(), "{}", text(&mcp));
-    assert!(read(&b.home().join(".copilot/mcp-config.json")).contains("\"impeccable\""));
-    assert!(loop_hooks_in(&b, "copilot").is_empty());
+    assert!(read(&b.home().join(".config/opencode/opencode.json")).contains("\"impeccable\""));
+    assert!(loop_hooks_in(&b, "opencode").is_empty());
+}
+
+#[test]
+fn copilot_connect_check_and_upgrade_detect_bash_hooks_and_preserve_mcp() {
+    let mut b = Box::new("copilot-upgrade");
+    b.env.remove("IMPECCABLE_TEST_LOOP_AS_BEFORE");
+    script(&b.root.join("bin/copilot"), "#!/bin/sh\nexit 99\n");
+    b.install_loop_version("0.2.8");
+    let root = b.home().join(".copilot");
+    fs::create_dir_all(&root).unwrap();
+    let mcp_before = "{\"mcpServers\":{\"other\":{\"url\":\"https://other\"}}}\n";
+    let rules_before = "Mine.\n";
+    fs::write(root.join("mcp-config.json"), mcp_before).unwrap();
+    fs::write(root.join("copilot-instructions.md"), rules_before).unwrap();
+
+    let out = b.run(&["loop", "connect", "--agent", "copilot", "--no-taste"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let mcp_after_connect = read(&root.join("mcp-config.json"));
+    let rules_after_connect = read(&root.join("copilot-instructions.md"));
+
+    // --check sees all three bash hooks and reports nothing missing.
+    let check = b.run(&["loop", "connect", "--check", "--agent", "copilot", "--json"]);
+    assert!(check.status.success(), "{}", text(&check));
+    let check_json: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(check_json["ok"], true, "{check_json}");
+    let folder = &check_json["folders"][0];
+    assert_eq!(folder["agent"], "copilot", "{check_json}");
+    assert_eq!(folder["skipped"], false, "{check_json}");
+    assert_eq!(
+        folder["had"],
+        serde_json::json!(["sessionStart:lifecycle", "postToolUse:register", "agentStop:lifecycle"]),
+        "{check_json}"
+    );
+    assert_eq!(folder["added"], serde_json::json!([]), "{check_json}");
+
+    // Seed an older 2-hook file (without agentStop) and its matching journal snapshot;
+    // --upgrade must restore agentStop without rewriting MCP or rules, and disconnect must
+    // still remove hooks/impeccable-loop.json cleanly.
+    let hook_path = root.join("hooks/impeccable-loop.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&read(&hook_path)).unwrap();
+    doc["hooks"].as_object_mut().unwrap().remove("agentStop");
+    let older_hooks = format!("{}\n", serde_json::to_string_pretty(&doc).unwrap());
+    let older_bytes = older_hooks.as_bytes().to_vec();
+    let older_hash: String = {
+        use sha2::Digest;
+        sha2::Sha256::digest(&older_bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let hook_canon = fs::canonicalize(&hook_path).unwrap();
+    let journal_path = journals(&b)
+        .into_iter()
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("impeccable-loop-copilot-")
+        })
+        .expect("a copilot journal");
+    let mut journal: serde_json::Value = serde_json::from_str(&read(&journal_path)).unwrap();
+    journal["spec"]["hooks"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|h| h["event"] != "agentStop");
+    for snap in journal["snapshots"].as_array_mut().unwrap() {
+        if snap["path"].as_str().map(Path::new) == Some(hook_canon.as_path()) {
+            snap["last_written_value"] = serde_json::json!(older_bytes);
+            snap["written_hash"] = serde_json::Value::String(older_hash.clone());
+        }
+    }
+    fs::write(&journal_path, serde_json::to_string_pretty(&journal).unwrap()).unwrap();
+    fs::write(&hook_path, &older_hooks).unwrap();
+
+    let check2 = b.run(&["loop", "connect", "--check", "--agent", "copilot", "--json"]);
+    assert!(check2.status.success(), "{}", text(&check2));
+    let check2_json: serde_json::Value = serde_json::from_slice(&check2.stdout).unwrap();
+    assert_eq!(check2_json["folders"][0]["added"], serde_json::json!(["agentStop:lifecycle"]), "{check2_json}");
+
+    let upgrade = b.run(&["loop", "connect", "--upgrade", "--agent", "copilot", "--json"]);
+    assert!(upgrade.status.success(), "{}", text(&upgrade));
+    let up_json: serde_json::Value = serde_json::from_slice(&upgrade.stdout).unwrap();
+    assert_eq!(up_json["ok"], true, "{up_json}");
+    assert_eq!(up_json["folders"][0]["added"], serde_json::json!(["agentStop:lifecycle"]), "{up_json}");
+    assert!(read(&hook_path).contains("agentStop"));
+    assert_eq!(read(&root.join("mcp-config.json")), mcp_after_connect);
+    assert_eq!(read(&root.join("copilot-instructions.md")), rules_after_connect);
+
+    // Disconnect cleanly removes hooks/impeccable-loop.json and restores pre-existing MCP and rules.
+    let disc = b.run(&["loop", "disconnect"]);
+    assert!(disc.status.success(), "{}", text(&disc));
+    assert!(!hook_path.exists());
+    assert_eq!(read(&root.join("mcp-config.json")), mcp_before);
+    assert_eq!(read(&root.join("copilot-instructions.md")), rules_before);
 }
 
 #[test]
@@ -2663,21 +2780,21 @@ fn a_refresh_takes_loop_out_of_an_earlier_unsupported_connect_and_keeps_its_serv
     // Catches (REN-3045, impeccable-cli's review on #1882): an install connected before full or nothing keeping
     // Loop's hooks and line in Cursor and Copilot, half-connected forever. The next refresh takes out the hooks, the
     // line and the record, and leaves the impeccable MCP server (Impeccable's other tools) and Claude Code's Loop.
-    // Copilot stands for every harness Loop isn't offered for (Cursor is offered again, REN-2916).
-    let mut b = every_agent("refresh-cleans", "0.2.4");
-    b.env.insert("IMPECCABLE_TEST_LOOP_AS_BEFORE".into(), "copilot".into());
-    for agent in ["copilot", "claude"] {
+    // opencode stands for every harness Loop isn't offered for yet.
+    let mut b = every_agent("refresh-cleans", "0.2.8");
+    b.env.insert("IMPECCABLE_TEST_LOOP_AS_BEFORE".into(), "opencode".into());
+    for agent in ["opencode", "claude"] {
         let out = b.run(&["loop", "connect", "--agent", agent, "--no-taste"]);
         assert!(out.status.success(), "{agent}: {}", text(&out));
     }
-    assert!(!loop_hooks_in(&b, "copilot").is_empty(), "the earlier connect");
-    assert!(read(&b.home().join(".copilot/copilot-instructions.md")).contains(INSTRUCTION));
+    assert!(!loop_hooks_in(&b, "opencode").is_empty(), "the earlier connect");
+    assert!(read(&b.home().join(".config/opencode/AGENTS.md")).contains(INSTRUCTION));
     b.env.remove("IMPECCABLE_TEST_LOOP_AS_BEFORE");
     let out = b.run(&["switches-refresh", "--now"]);
     assert!(out.status.success(), "{}", text(&out));
-    assert!(loop_hooks_in(&b, "copilot").is_empty(), "copilot: {:?}", loop_hooks_in(&b, "copilot"));
-    assert!(!read(&b.home().join(".copilot/copilot-instructions.md")).contains(INSTRUCTION));
-    assert!(read(&b.home().join(".copilot/mcp-config.json")).contains("\"impeccable\""), "Copilot keeps Impeccable's server");
+    assert!(loop_hooks_in(&b, "opencode").is_empty(), "opencode: {:?}", loop_hooks_in(&b, "opencode"));
+    assert!(!read(&b.home().join(".config/opencode/AGENTS.md")).contains(INSTRUCTION));
+    assert!(read(&b.home().join(".config/opencode/opencode.json")).contains("\"impeccable\""), "opencode keeps Impeccable's server");
     assert!(b.claude_hooks_present(), "Claude Code keeps Loop");
     // A second refresh has nothing left to take out.
     assert!(b.run(&["switches-refresh", "--now"]).status.success());
