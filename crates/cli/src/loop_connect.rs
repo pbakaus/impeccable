@@ -1740,6 +1740,18 @@ pub(crate) fn disconnect(io: &Io) -> Result<String> {
                 if spec.harness == "claude" && impeccable_account::sign_in_recorded(io) {
                     crate::claude_session::install_for(io, &spec.root);
                 }
+                if spec.harness == "codex" {
+                    // Removing Loop's groups can shift Impeccable's user-scope skill hooks
+                    // (appended after Loop by install/update) to lower indices, whose Codex
+                    // trust keys include the group index. Re-trust any remaining user skill
+                    // hooks at their new positions so Codex doesn't prompt for review again.
+                    let remaining_skill_hooks = codex_trust::user_skill_hooks(io, &spec.root);
+                    if !remaining_skill_hooks.is_empty() {
+                        if let Some(exe) = resolve(io, "codex") {
+                            let _ = codex_trust::trust(&exe, &spec.root, &remaining_skill_hooks);
+                        }
+                    }
+                }
                 match result["conflicts"].as_array().map_or(0, Vec::len) {
                     0 => out.push_str(&format!("{label}: disconnected.\n")),
                     kept => out.push_str(&format!(

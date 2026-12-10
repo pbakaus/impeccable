@@ -2402,7 +2402,7 @@ fn codex_connect_and_upgrade_trust_user_skill_hooks_and_never_trust_project_hook
     // trusted, and project-level .codex/hooks.json planted inside a repository must NEVER be
     // auto-trusted.
     let b = Box::new("codex-skill-trust");
-    b.install_loop();
+    b.install_loop_version("0.2.6");
     script(
         &b.root.join("bin/codex"),
         r#"#!/bin/sh
@@ -2507,6 +2507,62 @@ exit 0
     assert_eq!(remaining.len(), 2, "only the 2 skill hooks remain trusted: {remaining:?}");
     assert!(remaining.iter().any(|k| k.ends_with(":post_tool_use:0:0")));
     assert!(remaining.iter().any(|k| k.ends_with(":stop:0:0")));
+
+    // 3b. Reverse order (Loop connected first, then skill hooks appended after Loop's groups):
+    // `loop disconnect` removes Loop's groups, shifting the skill hooks to index 0, and must
+    // re-trust them at their new indices so Codex doesn't prompt for review again.
+    fs::remove_file(codex.join("hooks.json")).unwrap();
+    fs::write(codex.join("trusted.list"), "").unwrap();
+    let out = b.run(&["loop", "connect", "--agent", "codex", "--no-taste"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let mut after_loop: serde_json::Value =
+        serde_json::from_str(&read(&codex.join("hooks.json"))).unwrap();
+    let mut appended = false;
+    for (event, matcher, timeout) in [
+        ("PostToolUse", Some("Edit|Write|apply_patch"), 5u64),
+        ("Stop", None, 30u64),
+    ] {
+        let mut group = serde_json::json!({
+            "hooks": [{ "type": "command", "command": skill_cmd, "timeout": timeout }]
+        });
+        if let Some(m) = matcher {
+            group["matcher"] = serde_json::json!(m);
+        }
+        let arr = after_loop["hooks"][event].as_array_mut().unwrap();
+        assert!(!arr.is_empty(), "expected Loop's {event} hook before appending skill hook");
+        arr.push(group);
+        appended = true;
+    }
+    assert!(appended);
+    fs::write(
+        codex.join("hooks.json"),
+        serde_json::to_string_pretty(&after_loop).unwrap(),
+    )
+    .unwrap();
+    // Simulate skill install/update having trusted the appended skill hooks at their post-Loop indices.
+    let out = b.run(&["loop", "connect", "--upgrade", "--agent", "codex", "--json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let trusted_before_disc = fs::read_to_string(codex.join("trusted.list")).unwrap();
+    assert!(
+        trusted_before_disc.lines().any(|k| k.ends_with(":post_tool_use:1:0")),
+        "expected PostToolUse skill hook trusted at index 1 before disconnect: {trusted_before_disc}"
+    );
+    assert!(
+        trusted_before_disc.lines().any(|k| k.ends_with(":stop:1:0")),
+        "expected Stop skill hook trusted at index 1 before disconnect: {trusted_before_disc}"
+    );
+    // Disconnect removes Loop's index-0 groups, shifting skill hooks to index 0, and re-trusts them.
+    let out = b.run(&["loop", "disconnect"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let trusted_after_disc = fs::read_to_string(codex.join("trusted.list")).unwrap();
+    assert!(
+        trusted_after_disc.lines().any(|k| k.ends_with(":post_tool_use:0:0")),
+        "expected shifted PostToolUse skill hook re-trusted at index 0 after disconnect: {trusted_after_disc}"
+    );
+    assert!(
+        trusted_after_disc.lines().any(|k| k.ends_with(":stop:0:0")),
+        "expected shifted Stop skill hook re-trusted at index 0 after disconnect: {trusted_after_disc}"
+    );
 
     // 4. Security boundary: a cloned repo with planted `.codex/hooks.json` carrying Impeccable's
     // exact relative project command and a planted `.agents/skills/impeccable/scripts/impeccable`
