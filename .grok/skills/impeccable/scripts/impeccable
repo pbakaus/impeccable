@@ -112,8 +112,12 @@ manifest="$dir/engine-checksums.txt"
 : "${IMPECCABLE_SELF:=$0}"
 export IMPECCABLE_SKILL_DIR IMPECCABLE_SELF
 
-if [ -n "${IMPECCABLE_BIN:-}" ] && [ -x "${IMPECCABLE_BIN}" ]; then
-  exec "${IMPECCABLE_BIN}" "$@"
+if [ -n "${IMPECCABLE_BIN:-}" ]; then
+  if [ -f "${IMPECCABLE_BIN}" ] && [ -x "${IMPECCABLE_BIN}" ]; then
+    exec "${IMPECCABLE_BIN}" "$@"
+  fi
+  echo "impeccable: IMPECCABLE_BIN is set to ${IMPECCABLE_BIN} but it is not executable; refusing to fall back" >&2
+  exit 127
 fi
 
 # Windows names itself in the environment, which saves a process there; one
@@ -181,7 +185,8 @@ if [ -n "$version" ] && [ -x "$cached" ]; then
   fi
   echo "impeccable: cannot verify the cached engine $cached against $manifest; not using it" >&2
 fi
-if [ -z "$probing" ] && command -v impeccable >/dev/null 2>&1 && probe_ok impeccable; then
+# Never the home engine skipped above for its version, when ~/.impeccable/bin is on PATH too.
+if [ -z "$probing" ] && command -v impeccable >/dev/null 2>&1 && ! [ "$(command -v impeccable)" -ef "$home_bin" ] && probe_ok impeccable; then
   exec impeccable "$@"
 fi
 

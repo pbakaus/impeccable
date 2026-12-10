@@ -138,9 +138,15 @@ if (!bin) {
   );
   process.exit(127);
 }
+// How the binary spells itself in the commands it prints. A package published
+// to the beta dist-tag names its own version, because plain `npx impeccable`
+// runs the stable package, which may not have the verb at all. Not `@beta`:
+// promotion moves `latest` to this same tarball, publishConfig and all, and a
+// stable install must never send its commands to whatever beta ships next.
+const SELF = pkg.publishConfig?.tag === 'beta' ? `npx impeccable@${pkg.version}` : 'npx impeccable';
 const result = spawnSync(bin, argv, {
   stdio: 'inherit',
-  env: { IMPECCABLE_SELF: 'npx impeccable', ...process.env, IMPECCABLE_CLI_VERSION: pkg.version },
+  env: { IMPECCABLE_SELF: SELF, ...process.env, IMPECCABLE_CLI_VERSION: pkg.version },
 });
 if (result.error) {
   process.stderr.write(`impeccable: failed to run ${bin}: ${result.error.message}\n`);
