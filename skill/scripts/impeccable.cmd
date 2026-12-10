@@ -38,7 +38,7 @@ if /I "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "arch=arm64"
 
 if not defined IMPECCABLE_BIN goto no_env_bin
 if not exist "%IMPECCABLE_BIN%" goto bad_env_bin
-if exist "%IMPECCABLE_BIN%\." goto bad_env_bin
+if exist "%IMPECCABLE_BIN%\" goto bad_env_bin
 set "run=%IMPECCABLE_BIN%"
 goto run
 :bad_env_bin

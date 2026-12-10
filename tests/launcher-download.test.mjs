@@ -923,7 +923,7 @@ test('sh launcher fails closed when IMPECCABLE_BIN is set but not runnable (neve
 test('cmd launcher source fails closed when IMPECCABLE_BIN is set but missing or a directory', () => {
   const cmd = fs.readFileSync(path.join(ROOT, 'skill/scripts/impeccable.cmd'), 'utf8');
   assert.match(cmd, /if not exist "%IMPECCABLE_BIN%" goto bad_env_bin/);
-  assert.match(cmd, /if exist "%IMPECCABLE_BIN%\\\." goto bad_env_bin/);
+  assert.match(cmd, /if exist "%IMPECCABLE_BIN%\\" goto bad_env_bin/);
   assert.match(cmd, /:bad_env_bin[\s\S]*refusing to fall back[\s\S]*exit \/b 127/);
 });
 
