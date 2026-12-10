@@ -823,11 +823,16 @@ describe('Live via Loop: the worker and the pill together', () => {
     await tick(50);
     assert.equal(await shown(), 'Two');
     assert.equal(w.lastState().shownVariantId, 'v2');
-    // Blur and refocus: controls stay in place dimmed, landed Version 2 survives, and Keep still works after refocus.
+    // Blur and refocus: controls stay in place dimmed and inert (focus leaves the bar), landed Version 2 survives, and Keep still works after refocus.
+    await page.evaluate(() => ImpeccableLive.pill.root().querySelector('.pa [data-a="keep"]')?.focus());
     w.win.focused = false;
     await w.focusTo(-1);
     await tick(50);
     assert.equal(await isBlurred(), true, 'blur dims controls in place');
+    assert.deepEqual(await page.evaluate(() => {
+      const r = ImpeccableLive.pill.root();
+      return [r.querySelector('.gbar').inert, r.querySelector('.pa').inert, r.activeElement === null];
+    }), [true, true, true], 'paused controls are inert and release keyboard focus');
     assert.equal(await shown(), 'Two', 'landed version stays on page across blur');
     w.win.focused = true;
     await w.focusTo(1);

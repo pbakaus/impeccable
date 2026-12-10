@@ -798,7 +798,10 @@
   /** Renders the global bar, contextual bar and popover; positions are `place`'s. */
   function draw() {
     if (!host) return;
-    $.ui.classList.toggle('blurred', pausedLoop());
+    const paused = pausedLoop();
+    $.ui.classList.toggle('blurred', paused);
+    $.gbar.inert = $.pa.inert = $.actPop.inert = paused;
+    if (paused && $.root.activeElement) { $.root.activeElement.blur?.(); if (document.activeElement === host) host.blur?.(); }
     if (S.theme) $.ui.setAttribute('data-bar-theme', S.theme);
     else $.ui.removeAttribute('data-bar-theme');
     renderGbar();
@@ -1374,7 +1377,12 @@
       else if (a === 'prev') flip(-1);
       else if (a === 'next') flip(1);
       else if (a === 'cmp') toggleCompare();
-      else if (a === 'steer') { S.cmp = false; S.line = ''; S.keepRefused = false; set('asking'); $.pa.querySelector('.c-inp')?.focus({ preventScroll: true }); }
+      else if (a === 'steer') {
+        if (S.streaming) { if (port) send({ stop: true }); S.draw++; S.streaming = false; }
+        S.cmp = false; S.line = ''; S.keepRefused = false;
+        set('asking');
+        $.pa.querySelector('.c-inp')?.focus({ preventScroll: true });
+      }
       else if (a === 'keep') void keep();
       else if (a === 'copy-kept') void copyCurrent();
       else if (a === 'done') { if (S.versions.length) stop(); L.render.restore(); S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = ''; S.keptMsg = ''; if (LP) { LP.mode = 'browse'; LP.place = null; selGen++; } else S.tool = 'browse'; set('browsing'); }
