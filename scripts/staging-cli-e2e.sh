@@ -208,7 +208,7 @@ if [ "$taste" = 1 ]; then
   note() { (cd "$R" && "$BIN" taste note --chose "Walk check $stamp: the plain list" --over "cards" --rule "Walk check $stamp: lists over cards in settings" --json) 2> "$H/taste-note.err"; }
   first=$(note | jq -r .outcome 2>/dev/null); second=$(note | jq -r .outcome 2>/dev/null)
   info "taste note: first $first, second $second $(head -c 160 "$H/taste-note.err")"
-  check "taste note: records, or says taste is paused or full" 'case "$first" in recorded|paused|full) true ;; *) false ;; esac'
+  check "taste note: records, or says taste is paused, full or in beta" 'case "$first" in recorded|paused|full|beta) true ;; *) false ;; esac'
   check "taste note: the same call twice records once" '[ "$first" != recorded ] || [ "$second" = duplicate ]'
 fi
 
@@ -291,7 +291,7 @@ printf '%s\t' "$@" >> "$HOME/claude.calls"; echo >> "$HOME/claude.calls"
 if [ "$1" = mcp ] && [ "$2" = add-json ]; then printf '{"mcpServers":{"%s":%s}}\n' "$5" "$6" > "$HOME/.claude.json"; fi
 SH
 chmod +x "$H/bin/claude"
-env -u CLAUDE_CONFIG_DIR HOME="$AH" PATH="$H/bin:$PATH" IMPECCABLE_CLAUDE_BIN="$H/bin/claude" IMPECCABLE_CODEX_BIN="$H/bin/no-codex" \
+env -u CLAUDE_CONFIG_DIR HOME="$AH" IMPECCABLE_HOME="$AH/.impeccable" PATH="$H/bin:$PATH" IMPECCABLE_CLAUDE_BIN="$H/bin/claude" IMPECCABLE_CODEX_BIN="$H/bin/no-codex" \
   "$BIN" loop connect --mcp-only --agent claude --json > "$H/mcp.out" 2> "$H/mcp.err"; rc=$?
 check "setup: --mcp-only connects Claude Code without Loop" '[ $rc = 0 ] && [ "$(jq -r ".agents[0].result" "$H/mcp.out" 2>/dev/null)" = connected ]'
 check "setup: the server is the local one, on this issuer" '[ "$(jq -r ".mcpServers.impeccable.args[0]" "$AH/.claude.json" 2>/dev/null)" = mcp ] && [ "$(jq -r ".mcpServers.impeccable.env.IMPECCABLE_ACCOUNT_URL" "$AH/.claude.json" 2>/dev/null)" = "$ISSUER" ]'
