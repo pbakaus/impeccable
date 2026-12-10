@@ -510,11 +510,22 @@ fn append_openai_plugin_directive(
         }
         crate::openai_plugin::PluginHost::LocalCodex { codex_home } => {
             let user_manifest = jsp::join(&[codex_home, "hooks.json"]);
-            let project_wired = !hook_manifest_search_roots(ctx, cwd, env).is_empty()
-                && hook_manifest_search_roots(ctx, cwd, env).iter().any(|root| {
+            let roots = hook_manifest_search_roots(ctx, cwd, env);
+            let active_enabled = roots
+                .first()
+                .map(|r| hook_enabled_at(r, env))
+                .unwrap_or_else(|| hook_enabled_at(cwd, env));
+            let project_wired = !roots.is_empty()
+                && roots.iter().any(|root| {
                     crate::openai_plugin::codex_hooks_manifest_has_live_hook(&jsp::join(&[root, ".codex", "hooks.json"]))
                 });
             if crate::openai_plugin::codex_hooks_manifest_has_live_hook(&user_manifest) || project_wired {
+                if !active_enabled && !is_native(ctx.platform.as_deref()) {
+                    parts.push(format!(
+                        "MANUAL_DETECTOR_REQUIRED: Automatic Impeccable design hooks are disabled for this project. Once changed web UI edits finish (never during concept selection), run {} once (without git, pass changed files instead of `--changed`).",
+                        changed_detect_command(ctx, cwd, provider),
+                    ));
+                }
                 return;
             }
             if !crate::openai_plugin::offer_declined(env) {
@@ -529,7 +540,7 @@ fn append_openai_plugin_directive(
             }
             if !is_native(ctx.platform.as_deref()) {
                 parts.push(format!(
-                    "MANUAL_DETECTOR_REQUIRED: No automatic Impeccable design hook is active this session. Once changed web UI edits finish (never during concept selection), run {} once (without git, pass changed files instead of `--changed`).",
+                    "MANUAL_DETECTOR_REQUIRED: Once changed web UI edits finish (never during concept selection), run {} once (without git, pass changed files instead of `--changed`).",
                     changed_detect_command(ctx, cwd, provider),
                 ));
             }
@@ -3079,7 +3090,7 @@ mod boot_directive_budget_tests {
         assert!(!out_declined.contains("OPENAI_PLUGIN_LOCAL_HOOKS_OFFER"), "{out_declined}");
         crate::openai_plugin::clear_offer_declined(&local_env);
 
-        // 4. Once wired with a live launcher in $CODEX_HOME/hooks.json -> completely silent.
+        // 4. Once wired with a live launcher in $CODEX_HOME/hooks.json -> completely silent when enabled.
         let live_launcher = tmp.join("live/skills/impeccable/scripts/impeccable");
         std::fs::create_dir_all(live_launcher.parent().unwrap()).unwrap();
         std::fs::write(&live_launcher, "#!/bin/sh\n").unwrap();
@@ -3089,6 +3100,15 @@ mod boot_directive_budget_tests {
         append_openai_plugin_directive(&mut parts_wired, &ctx, &project.to_string_lossy(), &local_env, &provider, &local_host);
         let out_wired = parts_wired.render();
         assert!(out_wired.trim().is_empty(), "{out_wired:?}");
+
+        // 4b. Wired hook disabled via IMPECCABLE_HOOK_DISABLED=1 -> no offer, but keeps MANUAL_DETECTOR_REQUIRED.
+        let mut disabled_env = local_env.clone();
+        disabled_env.insert("IMPECCABLE_HOOK_DISABLED".into(), "1".into());
+        let mut parts_disabled = Parts::default();
+        append_openai_plugin_directive(&mut parts_disabled, &ctx, &project.to_string_lossy(), &disabled_env, &provider, &local_host);
+        let out_disabled = parts_disabled.render();
+        assert!(!out_disabled.contains("OPENAI_PLUGIN_LOCAL_HOOKS_OFFER"), "{out_disabled}");
+        assert!(out_disabled.contains("MANUAL_DETECTOR_REQUIRED"), "{out_disabled}");
 
         // 5. Web / non-local host with native engine and no wired hook -> emits OPENAI_PLUGIN_WEB
         //    and keeps hook-free MANUAL_DETECTOR_REQUIRED so real Linux desktops still run the design check.

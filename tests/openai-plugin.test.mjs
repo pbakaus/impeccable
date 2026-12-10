@@ -116,6 +116,8 @@ describe('OpenAI plugin staging', () => {
     const ctxRes = spawnSync('sh', [launcherDst, 'context'], { env: sandboxEnv, encoding: 'utf8' });
     assert.equal(ctxRes.status, 0, ctxRes.stderr);
     assert.match(ctxRes.stdout, /OPENAI_PLUGIN_WEB/);
+    assert.match(ctxRes.stdout, /CONTEXT_NOT_LOADED/);
+    assert.match(ctxRes.stdout, /PRODUCT\.md/);
     assert.doesNotMatch(ctxRes.stdout, /OPENAI_PLUGIN_LOCAL_HOOKS_OFFER/);
     assert.equal(ctxRes.stderr, '');
 
@@ -161,16 +163,17 @@ describe('OpenAI plugin staging', () => {
       IMPECCABLE_DOWNLOAD_BASE: 'http://127.0.0.1:1',
     };
 
-    // 1. Read-only / networkless local Codex sandbox without cached engine -> clean offer (not exit 127)
+    // 1. Read-only / networkless local Codex sandbox without cached engine -> clean offer + direct-read note
     const offerRes = spawnSync('sh', [launcherDst, 'context'], { cwd: projectDir, env: localEnv, encoding: 'utf8' });
     assert.equal(offerRes.status, 0, offerRes.stderr);
     assert.match(offerRes.stdout, /LOCAL_CODEX_SANDBOX/);
+    assert.match(offerRes.stdout, /CONTEXT_NOT_LOADED/);
     assert.match(offerRes.stdout, /OPENAI_PLUGIN_LOCAL_HOOKS_OFFER/);
     assert.match(offerRes.stdout, /npx -y impeccable@3\.9\.1 hooks install-codex/);
     assert.match(offerRes.stdout, /hooks uninstall-codex/);
     assert.match(offerRes.stdout, /hooks decline-codex-offer/);
 
-    // 2. Cached 0.1.41-style engine -> strips old .codex/hooks.json wiring hint and appends offer
+    // 2. Cached 0.1.41-style engine -> strips old wiring/hook-nag hints and ensures MANUAL_DETECTOR_REQUIRED + offer
     const stubDir = path.join(scriptsDir, 'bin', `darwin-${process.arch === 'arm64' ? 'arm64' : 'x64'}`);
     fs.mkdirSync(stubDir, { recursive: true });
     const stubBin = path.join(stubDir, 'impeccable');
@@ -183,7 +186,21 @@ describe('OpenAI plugin staging', () => {
     assert.equal(wrappedRes.status, 0, wrappedRes.stderr);
     assert.match(wrappedRes.stdout, /RESOLVED_CONTEXT/);
     assert.match(wrappedRes.stdout, /OPENAI_PLUGIN_LOCAL_HOOKS_OFFER/);
+    assert.match(wrappedRes.stdout, /MANUAL_DETECTOR_REQUIRED/);
     assert.doesNotMatch(wrappedRes.stdout, /Check or repair \.codex\/hooks\.json wiring/);
+    assert.doesNotMatch(wrappedRes.stdout, /No automatic Impeccable design hook is active this session/);
+
+    // 2a. Engine that emits no MANUAL_DETECTOR_REQUIRED (e.g. 0.1.41 source provider) still gets MANUAL_DETECTOR_REQUIRED
+    const quietBin = path.join(root, 'quiet-engine');
+    fs.writeFileSync(quietBin, '#!/bin/sh\necho "RESOLVED_CONTEXT: {}"\n', { mode: 0o755 });
+    const quietOfferRes = spawnSync('sh', [launcherDst, 'context'], {
+      cwd: projectDir,
+      env: { ...localEnv, IMPECCABLE_BIN: quietBin },
+      encoding: 'utf8',
+    });
+    assert.equal(quietOfferRes.status, 0, quietOfferRes.stderr);
+    assert.match(quietOfferRes.stdout, /OPENAI_PLUGIN_LOCAL_HOOKS_OFFER/);
+    assert.match(quietOfferRes.stdout, /MANUAL_DETECTOR_REQUIRED/);
 
     // 2b. IMPECCABLE_BIN pointing at a 0.1.41-style engine still goes through plugin wrapping (no bypass)
     const envBinRes = spawnSync('sh', [launcherDst, 'context'], {
@@ -212,17 +229,31 @@ describe('OpenAI plugin staging', () => {
     assert.equal(danglingRes.status, 0, danglingRes.stderr);
     assert.match(danglingRes.stdout, /OPENAI_PLUGIN_LOCAL_HOOKS_OFFER/);
 
-    // 4. Decline remembers "no" and works even without npx on PATH
+    // 4. --help never mutates; decline remembers "no" without npx on PATH, and still keeps MANUAL_DETECTOR_REQUIRED
     const noNpxDir = path.join(root, 'node-only-tools');
     fs.mkdirSync(noNpxDir, { recursive: true });
     fs.symlinkSync(process.execPath, path.join(noNpxDir, 'node'));
     const noNpxEnv = { ...localEnv, PATH: `${noNpxDir}:/usr/bin:/bin` };
+    const decHelp = spawnSync('sh', [launcherDst, 'hooks', 'decline-codex-offer', '--help'], { cwd: projectDir, env: noNpxEnv, encoding: 'utf8' });
+    assert.equal(decHelp.status, 0, decHelp.stderr);
+    assert.match(decHelp.stdout, /Usage:/);
+    assert.equal(fs.existsSync(path.join(impHome, 'codex-plugin-hooks.json')), false);
+    const unHelp = spawnSync('sh', [launcherDst, 'hooks', 'uninstall-codex', '--help'], { cwd: projectDir, env: noNpxEnv, encoding: 'utf8' });
+    assert.equal(unHelp.status, 0, unHelp.stderr);
+    assert.match(unHelp.stdout, /Usage:/);
+    assert.ok(fs.readFileSync(hooksJson, 'utf8').includes('deleted-4.3.1'));
+
     const decRes = spawnSync('sh', [launcherDst, 'hooks', 'decline-codex-offer'], { cwd: projectDir, env: noNpxEnv, encoding: 'utf8' });
     assert.equal(decRes.status, 0, decRes.stderr);
     assert.ok(fs.existsSync(path.join(impHome, 'codex-plugin-hooks.json')));
-    const afterDecline = spawnSync('sh', [launcherDst, 'context'], { cwd: projectDir, env: localEnv, encoding: 'utf8' });
+    const afterDecline = spawnSync('sh', [launcherDst, 'context'], {
+      cwd: projectDir,
+      env: { ...localEnv, IMPECCABLE_BIN: quietBin },
+      encoding: 'utf8',
+    });
     assert.equal(afterDecline.status, 0, afterDecline.stderr);
     assert.doesNotMatch(afterDecline.stdout, /OPENAI_PLUGIN_LOCAL_HOOKS_OFFER/);
+    assert.match(afterDecline.stdout, /MANUAL_DETECTOR_REQUIRED/);
     fs.unlinkSync(path.join(impHome, 'codex-plugin-hooks.json'));
 
     // 5. Live wired hooks.json -> suppresses offer
@@ -265,6 +296,7 @@ describe('OpenAI plugin staging', () => {
     assert.match(nonLocalNoNpx.stdout, /OPENAI_PLUGIN_WEB/);
     assert.doesNotMatch(nonLocalNoNpx.stdout, /OPENAI_PLUGIN_LOCAL_HOOKS_OFFER/);
     assert.doesNotMatch(nonLocalNoNpx.stdout, /Check or repair \.codex\/hooks\.json wiring/);
+    assert.doesNotMatch(nonLocalNoNpx.stdout, /No automatic Impeccable design hook is active this session/);
 
     const liveWithEngine = spawnSync('sh', [launcherDst, 'live'], {
       cwd: projectDir,

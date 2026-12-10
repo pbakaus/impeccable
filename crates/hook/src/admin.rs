@@ -1342,13 +1342,20 @@ fn install_codex_hooks(cwd: &str, env: &impeccable_context::util::Env) -> Result
     }
     impeccable_context::openai_plugin::clear_offer_declined(env);
 
+    let undo_pkg = env
+        .get("IMPECCABLE_CLI_VERSION")
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
+        .map(|v| format!("impeccable@{v}"))
+        .unwrap_or_else(|| "impeccable".to_string());
+
     if already {
         Ok(format!(
-            "Impeccable design hooks are already installed in {dest}. Approve them in Codex's `/hooks` prompt if you haven't yet. Undo anytime with `npx -y impeccable hooks uninstall-codex`."
+            "Impeccable design hooks are already installed in {dest}. Approve them in Codex's `/hooks` prompt if you haven't yet. Undo anytime with `npx -y {undo_pkg} hooks uninstall-codex`."
         ))
     } else {
         Ok(format!(
-            "Installed Impeccable design hooks into {dest}.{backup_note} Approve them in Codex's `/hooks` prompt to enable them. Undo anytime with `npx -y impeccable hooks uninstall-codex`."
+            "Installed Impeccable design hooks into {dest}.{backup_note} Approve them in Codex's `/hooks` prompt to enable them. Undo anytime with `npx -y {undo_pkg} hooks uninstall-codex`."
         ))
     }
 }
@@ -1389,7 +1396,17 @@ pub fn run(rt: &Runtime, args: &[String], io: &mut impeccable_common::Io) -> i32
     );
     let rest: Vec<String> = args.iter().skip(1).cloned().collect();
     let cwd = rt.proc_cwd.clone();
+    let wants_help = rest.iter().any(|a| a == "-h" || a == "--help");
     let out = match action.as_str() {
+        "install-codex" if wants_help => Ok(
+            "Usage: impeccable hooks install-codex\n\nInstall Impeccable's user-level Codex design hooks (PostToolUse + Stop) into $CODEX_HOME/hooks.json (default ~/.codex/hooks.json) and stage the hook binary under ~/.impeccable/codex-hooks/ without duplicating the plugin skill. Existing user hooks are preserved. Undo anytime with `impeccable hooks uninstall-codex`.".to_string()
+        ),
+        "uninstall-codex" if wants_help => Ok(
+            "Usage: impeccable hooks uninstall-codex\n\nRemove Impeccable's user-level Codex design hooks from $CODEX_HOME/hooks.json (preserving all other user hooks) and delete ~/.impeccable/codex-hooks/.".to_string()
+        ),
+        "decline-codex-offer" if wants_help => Ok(
+            "Usage: impeccable hooks decline-codex-offer\n\nRecord in ~/.impeccable/codex-plugin-hooks.json that you do not want the one-time Codex plugin hook install offer shown again.".to_string()
+        ),
         "install-codex" => install_codex_hooks(&cwd, &rt.env),
         "uninstall-codex" => uninstall_codex_hooks(&cwd, &rt.env),
         "decline-codex-offer" => decline_codex_offer(&rt.env),
@@ -1464,7 +1481,20 @@ mod tests {
         let mut env = impeccable_context::util::Env::new();
         env.insert("CODEX_HOME".into(), codex_home.to_string_lossy().into_owned());
         env.insert("IMPECCABLE_HOME".into(), imp_home.to_string_lossy().into_owned());
+        env.insert("IMPECCABLE_CLI_VERSION".into(), "4.13.8".into());
         let cwd = tmp.to_string_lossy().into_owned();
+
+        // --help prints usage and never mutates hooks.json or stages files.
+        let before_help = std::fs::read_to_string(&hooks_path).unwrap();
+        let html = impeccable_detect::MissingHtmlEngine;
+        let rt = crate::Runtime::new(cwd.clone(), env.clone(), "$impeccable".into(), "impeccable", &html);
+        let (mut io, cap) = impeccable_common::Io::captured("", std::path::PathBuf::from(&cwd), env.clone());
+        let code = super::run(&rt, &["install-codex".into(), "--help".into()], &mut io);
+        assert_eq!(code, 0);
+        let help_out = String::from_utf8_lossy(&cap.stdout.borrow()).into_owned();
+        assert!(help_out.contains("Usage: impeccable hooks install-codex"), "{help_out}");
+        assert_eq!(std::fs::read_to_string(&hooks_path).unwrap(), before_help);
+        assert!(!imp_home.join("codex-hooks").exists());
 
         // Decline is remembered, then install clears it.
         super::decline_codex_offer(&env).unwrap();
@@ -1474,6 +1504,7 @@ mod tests {
         let msg1 = super::install_codex_hooks(&cwd, &env).unwrap();
         assert!(msg1.contains("Installed Impeccable design hooks"), "{msg1}");
         assert!(msg1.contains("/hooks"), "{msg1}");
+        assert!(msg1.contains("npx -y impeccable@4.13.8 hooks uninstall-codex"), "{msg1}");
         assert!(!impeccable_context::openai_plugin::offer_declined(&env));
         assert_eq!(std::fs::read_to_string(&config_path).unwrap(), "# user config untouched\n");
         let after1 = std::fs::read_to_string(&hooks_path).unwrap();

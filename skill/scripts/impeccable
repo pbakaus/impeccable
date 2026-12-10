@@ -290,6 +290,13 @@ openai_print_local_hooks_offer() {
 }
 
 openai_codex_hooks_decline() {
+  case "${3:-}" in
+    -h|--help)
+      echo "Usage: \"$IMPECCABLE_SELF\" hooks decline-codex-offer"
+      echo ""
+      echo "Record in ~/.impeccable/codex-plugin-hooks.json that you do not want the one-time Codex plugin hook install offer shown again."
+      exit 0 ;;
+  esac
   state_dir="${IMPECCABLE_HOME:-${HOME:-/nonexistent}/.impeccable}"
   state_file="$state_dir/codex-plugin-hooks.json"
   if ! mkdir -p "$state_dir" 2>/dev/null || ! printf '{\n  "offer": "declined"\n}\n' > "$state_file" 2>/dev/null; then
@@ -302,6 +309,13 @@ openai_codex_hooks_decline() {
 }
 
 openai_codex_hooks_uninstall() {
+  case "${3:-}" in
+    -h|--help)
+      echo "Usage: \"$IMPECCABLE_SELF\" hooks uninstall-codex"
+      echo ""
+      echo "Remove Impeccable's user-level Codex design hooks from \$CODEX_HOME/hooks.json (preserving all other user hooks) and delete ~/.impeccable/codex-hooks/."
+      exit 0 ;;
+  esac
   user_hooks="$openai_codex_home/hooks.json"
   staged_dir="${IMPECCABLE_HOME:-${HOME:-/nonexistent}/.impeccable}/codex-hooks"
   if ! command -v node >/dev/null 2>&1; then
@@ -408,9 +422,9 @@ openai_print_web_directive() {
 if [ -n "$openai_plugin_root" ]; then
   if openai_plugin_has_local_codex_home; then
     if [ "${1:-}" = hooks ] && [ "${2:-}" = decline-codex-offer ]; then
-      openai_codex_hooks_decline
+      openai_codex_hooks_decline "$@"
     elif [ "${1:-}" = hooks ] && [ "${2:-}" = uninstall-codex ]; then
-      openai_codex_hooks_uninstall
+      openai_codex_hooks_uninstall "$@"
     fi
   fi
   if openai_plugin_is_local; then
@@ -427,6 +441,10 @@ if [ -n "$openai_plugin_root" ]; then
   fi
 fi
 
+openai_print_manual_detector() {
+  printf 'MANUAL_DETECTOR_REQUIRED: Once changed web UI edits finish (never during concept selection), run `"%s" detect --json --changed` once (without git, pass changed files instead of `--changed`).\n' "$IMPECCABLE_SELF"
+}
+
 run_engine() {
   eng=$1
   shift
@@ -441,10 +459,15 @@ run_engine() {
       out_text="${out_text%%"$old_hint"*}${out_text#*"$old_hint"}"
       ;;
   esac
+  old_hook_note=' No automatic Impeccable design hook is active this session.'
+  case "$out_text" in
+    *"$old_hook_note"*)
+      out_text="${out_text%%"$old_hook_note"*}${out_text#*"$old_hook_note"}"
+      ;;
+  esac
   if [ "$openai_plugin_wrap_context" = 2 ]; then
     # On non-local / uncertain hosts (web, Linux, or missing Codex config/npx),
-    # keep full PRODUCT.md / DESIGN.md context from the engine, but never print
-    # hook wiring prompts or MANUAL_DETECTOR_REQUIRED hook nags.
+    # keep full PRODUCT.md / DESIGN.md context from the engine without hook warnings.
     if [ -n "$out_text" ]; then
       printf '%s\n' "$out_text"
     fi
@@ -470,6 +493,13 @@ run_engine() {
           printf '\n'
           openai_print_local_hooks_offer
         fi
+        ;;
+    esac
+    case "$out_text" in
+      *MANUAL_DETECTOR_REQUIRED*|*'"platform":"ios"'*|*'"platform":"android"'*) ;;
+      *)
+        printf '\n'
+        openai_print_manual_detector
         ;;
     esac
   fi
@@ -616,6 +646,8 @@ openai_plugin_sandbox_fallback() {
   if [ "$openai_plugin_local" = 1 ]; then
     if [ "${1:-}" = context ]; then
       echo "LOCAL_CODEX_SANDBOX: Impeccable's native engine is not cached yet and this sandbox cannot download it. All design workflows, references, and code edits work normally."
+      echo ""
+      echo "CONTEXT_NOT_LOADED: Project context was not loaded by the native engine. Read PRODUCT.md and DESIGN.md directly in the project root before designing or editing (if absent, follow reference/init.md)."
       if [ "$openai_plugin_wrap_context" = 1 ] && ! openai_offer_declined; then
         printf '\n'
         openai_print_local_hooks_offer
@@ -627,6 +659,8 @@ openai_plugin_sandbox_fallback() {
   case "${1:-}" in
     context)
       openai_print_web_directive
+      echo ""
+      echo "CONTEXT_NOT_LOADED: Project context was not loaded by the native engine. Read PRODUCT.md and DESIGN.md directly in the project root before designing or editing (if absent, follow reference/init.md)."
       exit 0 ;;
     live|generate|shot|loop|hooks)
       if openai_plugin_is_web_sandbox; then
