@@ -127,30 +127,37 @@ pub(crate) fn wired(root: &Path) -> bool {
 /// `CLAUDE.md` block: `$CLAUDE_CONFIG_DIR`, `~/.claude`, and sibling `~/.claude*` folders that
 /// already hold `settings.json` or an Impeccable block in `CLAUDE.md`.
 pub(crate) fn config_dirs(io: &Io) -> Vec<PathBuf> {
+    let isolated = crate::install_sign_in::own_home(&io.env);
     let mut candidates = Vec::new();
-    if let Some(root) = crate::switch_sync::claude_root(io) {
-        candidates.push(root);
-    }
-    if let Some(home) = io.home() {
-        candidates.push(home.join(".claude"));
-        if let Ok(entries) = std::fs::read_dir(&home) {
-            let mut siblings: Vec<PathBuf> = entries
-                .flatten()
-                .filter_map(|e| {
-                    let path = e.path();
-                    let name = e.file_name();
-                    let name = name.to_str()?;
-                    if name == ".claude" || !name.starts_with(".claude") || !path.is_dir() {
-                        return None;
-                    }
-                    let has_settings = path.join("settings.json").is_file();
-                    let has_block = crate::agent_block::switches_in(&path.join("CLAUDE.md"))
-                        .is_ok_and(|s| !s.is_empty());
-                    (has_settings || has_block).then_some(path)
-                })
-                .collect();
-            siblings.sort();
-            candidates.extend(siblings);
+    if isolated {
+        if let Some(dir) = io.env.get("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+            candidates.push(io.cwd.join(dir));
+        }
+    } else {
+        if let Some(root) = crate::switch_sync::claude_root(io) {
+            candidates.push(root);
+        }
+        if let Some(home) = io.home() {
+            candidates.push(home.join(".claude"));
+            if let Ok(entries) = std::fs::read_dir(&home) {
+                let mut siblings: Vec<PathBuf> = entries
+                    .flatten()
+                    .filter_map(|e| {
+                        let path = e.path();
+                        let name = e.file_name();
+                        let name = name.to_str()?;
+                        if name == ".claude" || !name.starts_with(".claude") || !path.is_dir() {
+                            return None;
+                        }
+                        let has_settings = path.join("settings.json").is_file();
+                        let has_block = crate::agent_block::switches_in(&path.join("CLAUDE.md"))
+                            .is_ok_and(|s| !s.is_empty());
+                        (has_settings || has_block).then_some(path)
+                    })
+                    .collect();
+                siblings.sort();
+                candidates.extend(siblings);
+            }
         }
     }
     let mut seen = Vec::new();
@@ -304,6 +311,32 @@ mod tests {
         assert!(found.contains(&sibling_settings), "{found:?}");
         assert!(found.contains(&sibling_block), "{found:?}");
         assert!(!found.contains(&sibling_empty), "{found:?}");
+
+        // Under an isolated IMPECCABLE_HOME, ignore ~/.claude and sibling ~/.claude* profiles.
+        let own_home = home.join(".impeccable-isolated");
+        let (iso_no_env, _) = Io::captured(
+            "",
+            home.clone(),
+            [
+                ("HOME".to_string(), home.display().to_string()),
+                ("USERPROFILE".to_string(), home.display().to_string()),
+                ("IMPECCABLE_HOME".to_string(), own_home.display().to_string()),
+            ]
+            .into(),
+        );
+        assert!(config_dirs(&iso_no_env).is_empty());
+        let (iso_with_env, _) = Io::captured(
+            "",
+            home.clone(),
+            [
+                ("HOME".to_string(), home.display().to_string()),
+                ("USERPROFILE".to_string(), home.display().to_string()),
+                ("IMPECCABLE_HOME".to_string(), own_home.display().to_string()),
+                ("CLAUDE_CONFIG_DIR".to_string(), custom_dir.display().to_string()),
+            ]
+            .into(),
+        );
+        assert_eq!(config_dirs(&iso_with_env), vec![custom_dir]);
         let _ = std::fs::remove_dir_all(&home);
     }
 

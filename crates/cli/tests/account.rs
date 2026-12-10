@@ -470,6 +470,8 @@ fn the_pages_switches_reach_rule_files_and_file_edits_never_go_back() {
     let mut env = fake.env("switch-sync");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
     let home = std::path::PathBuf::from(&env["HOME"]);
+    // Use the default ~/.impeccable home (Fake::env sets IMPECCABLE_HOME = HOME).
+    env.insert("IMPECCABLE_HOME".into(), home.join(".impeccable").display().to_string());
     let project = home.join("site");
     std::fs::create_dir_all(&project).unwrap();
     let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&project).output().unwrap().status.success());
