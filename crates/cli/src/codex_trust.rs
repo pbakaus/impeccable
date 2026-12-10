@@ -3,9 +3,10 @@
 //! current hash (REN-2057). Connect trusts the hooks it wrote, and only those, the way
 //! Codex's own hook review does: Codex's app server names each hook's key and hash
 //! (`hooks/list`) and writes the trust (`config/batchWrite`). Disconnect takes it back.
+use impeccable_common::Io;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
@@ -15,11 +16,26 @@ const WAIT: Duration = Duration::from_secs(15);
 /// A hook connect wrote, as the engine wrote it: its command and timeout.
 pub(crate) type Written = (String, Option<u64>);
 
+/// The timeouts written on Codex's two Impeccable design-hook entries (`PostToolUse`, `Stop`).
+const SKILL_HOOK_TIMEOUTS: &[u64] = &[5, 30];
+
 /// Trusts each hook in `home/hooks.json` that connect wrote (`written`), then checks
 /// that Codex reads every one of them as trusted.
 pub(crate) fn trust(exe: &Path, home: &Path, written: &[Written]) -> Result<(), String> {
-    let mut server = Server::start(exe, home)?;
-    let hooks = server.ours(home, written)?;
+    trust_in(exe, home, &home.join("hooks.json"), home, written)
+}
+
+/// Trusts each hook in `file` (discovered by Codex for `cwd`) that matches `written`,
+/// then checks that Codex reads every one of them as trusted.
+pub(crate) fn trust_in(
+    exe: &Path,
+    home: &Path,
+    file: &Path,
+    cwd: &Path,
+    written: &[Written],
+) -> Result<(), String> {
+    let mut server = Server::start(exe, home, cwd)?;
+    let hooks = server.ours_in(file, cwd, written)?;
     if hooks.is_empty() {
         return Err("Codex doesn't list Impeccable's hooks".into());
     }
@@ -41,7 +57,7 @@ pub(crate) fn trust(exe: &Path, home: &Path, written: &[Written]) -> Result<(), 
         )?;
     }
     if server
-        .ours(home, written)?
+        .ours_in(file, cwd, written)?
         .iter()
         .any(|h| h["trustStatus"] != "trusted")
     {
@@ -50,11 +66,118 @@ pub(crate) fn trust(exe: &Path, home: &Path, written: &[Written]) -> Result<(), 
     Ok(())
 }
 
+/// Impeccable's own user-scope skill hooks (`PostToolUse` + `Stop`) currently present in
+/// `codex_home/hooks.json`, matched strictly against the exact launcher command Impeccable writes.
+/// Returns empty when none are present so callers never trust unrelated hooks or spawn Codex.
+pub(crate) fn user_skill_hooks(io: &Io, codex_home: &Path) -> Vec<Written> {
+    let file = codex_home.join("hooks.json");
+    if !file.is_file() {
+        return vec![];
+    }
+    let sys = impeccable_skills::providers::Sys::new(io.env.clone(), io.cwd.to_string_lossy().into_owned());
+    let mut homes = vec![sys.home.clone()];
+    if let Ok(canon) = std::fs::canonicalize(&sys.home) {
+        let s = canon.to_string_lossy().into_owned();
+        if !homes.contains(&s) {
+            homes.push(s);
+        }
+    }
+    let expected = expected_skill_hooks(&homes, true);
+    if suffixes(&file, &expected).is_empty() {
+        vec![]
+    } else {
+        expected
+    }
+}
+
+/// Impeccable's own project-scope skill hooks currently present in `<project>/.codex/hooks.json`,
+/// matched strictly against the exact relative launcher command Impeccable writes.
+fn project_skill_hooks(project_root: &Path) -> Option<(PathBuf, Vec<Written>)> {
+    let file = project_root.join(".codex/hooks.json");
+    if !file.is_file() {
+        return None;
+    }
+    let root_str = project_root.to_string_lossy().into_owned();
+    let expected = expected_skill_hooks(&[root_str], false);
+    (!suffixes(&file, &expected).is_empty()).then_some((file, expected))
+}
+
+fn expected_skill_hooks(roots: &[String], absolute: bool) -> Vec<Written> {
+    let mut out = Vec::new();
+    for root in roots {
+        let Some(quoted) = impeccable_skills::hook_manifest::quoted_launcher_path(root, ".agents", absolute) else {
+            continue;
+        };
+        let cmd = impeccable_skills::hook_manifest::hook_command(&quoted, ".agents", cfg!(windows));
+        for &timeout in SKILL_HOOK_TIMEOUTS {
+            let entry = (cmd.clone(), Some(timeout));
+            if !out.contains(&entry) {
+                out.push(entry);
+            }
+        }
+    }
+    out
+}
+
+/// Best-effort trust for Impeccable's Codex skill hooks after `install`, `update`, `hooks on`,
+/// or `doctor --fix` so Codex doesn't greet the person with a "Hooks need review" dialog.
+/// Never touches third-party hooks, and skips when no Impeccable skill hooks are present.
+pub(crate) fn trust_skill_hooks(args: &[String], io: &Io) {
+    if !cfg!(unix)
+        || io.env("CI").is_some_and(|v| !v.is_empty())
+        || args.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "--no-hooks"))
+    {
+        return;
+    }
+    let codex_root = match io.env("CODEX_HOME").filter(|v| !v.is_empty()) {
+        Some(dir) => io.cwd.join(dir),
+        None => match io.home() {
+            Some(h) => h.join(".codex"),
+            None => return,
+        },
+    };
+    let user_only = args.iter().any(|a| {
+        matches!(a.as_str(), "--user" | "--global" | "--scope=user" | "--scope=global")
+    }) || args.windows(2).any(|w| {
+        w[0] == "--scope" && matches!(w[1].as_str(), "user" | "global")
+    });
+    let project_only = args.iter().any(|a| matches!(a.as_str(), "--project" | "--scope=project"))
+        || args.windows(2).any(|w| w[0] == "--scope" && w[1] == "project");
+    let user = if project_only {
+        vec![]
+    } else {
+        user_skill_hooks(io, &codex_root)
+    };
+    let sys = impeccable_skills::providers::Sys::new(io.env.clone(), io.cwd.to_string_lossy().into_owned());
+    let project_root = PathBuf::from(sys.find_project_root());
+    let has_codex_home = codex_root.is_dir()
+        || io.env("IMPECCABLE_CODEX_BIN").is_some_and(|v| !v.is_empty());
+    let project = if !user_only
+        && has_codex_home
+        && project_root != codex_root
+        && !sys.is_home_dir(&project_root.to_string_lossy())
+    {
+        project_skill_hooks(&project_root)
+    } else {
+        None
+    };
+    if user.is_empty() && project.is_none() {
+        return;
+    }
+    let Some((exe, codex_home)) = crate::loop_connect::codex(io) else { return };
+    if !user.is_empty() {
+        let _ = trust(&exe, &codex_home, &user);
+    }
+    if let Some((file, written)) = project {
+        let _ = trust_in(&exe, &codex_home, &file, &project_root, &written);
+    }
+}
+
 /// Takes back the trust `trust` wrote, while the hooks are still in `hooks.json`.
 pub(crate) fn untrust(exe: &Path, home: &Path, written: &[Written]) -> Result<(), String> {
-    let mut server = Server::start(exe, home)?;
+    let mut server = Server::start(exe, home, home)?;
     let edits: Vec<Value> = server
-        .ours(home, written)?
+        .ours_in(&home.join("hooks.json"), home, written)?
         .iter()
         .filter(|h| h["trustStatus"] != "untrusted")
         .filter_map(|h| {
@@ -118,11 +241,11 @@ struct Server {
 }
 
 impl Server {
-    fn start(exe: &Path, home: &Path) -> Result<Server, String> {
+    fn start(exe: &Path, home: &Path, cwd: &Path) -> Result<Server, String> {
         let mut child = Command::new(exe)
             .arg("app-server")
             .env("CODEX_HOME", home)
-            .current_dir(home)
+            .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -186,12 +309,15 @@ impl Server {
         }
     }
 
-    /// Codex's own listing of the hooks connect wrote, matched by file and position.
-    fn ours(&mut self, home: &Path, written: &[Written]) -> Result<Vec<Value>, String> {
-        let file = home.join("hooks.json");
-        let suffixes = suffixes(&file, written);
-        let file = file.canonicalize().unwrap_or(file);
-        let listed = self.call("hooks/list", json!({ "cwds": [home] }))?;
+    /// Codex's own listing of the hooks matching `written` in `file`, matched by file and position.
+    fn ours_in(&mut self, file: &Path, cwd: &Path, written: &[Written]) -> Result<Vec<Value>, String> {
+        let suffixes = suffixes(file, written);
+        if suffixes.is_empty() {
+            return Ok(vec![]);
+        }
+        let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+        let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+        let listed = self.call("hooks/list", json!({ "cwds": [cwd] }))?;
         Ok(listed["data"][0]["hooks"]
             .as_array()
             .into_iter()
@@ -248,6 +374,39 @@ mod tests {
             "hooks.state.\"/h/hooks.json:stop:0:0\""
         );
         assert!(key_path("/h/\"x\"/hooks.json:stop:0:0").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_skill_hooks_matches_exact_launcher_command_only() {
+        let dir = std::env::temp_dir().join(format!("codex-skill-trust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let codex = dir.join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let home_str = dir.to_string_lossy().into_owned();
+        let quoted = impeccable_skills::hook_manifest::quoted_launcher_path(&home_str, ".agents", true).unwrap();
+        let exact = impeccable_skills::hook_manifest::hook_command(&quoted, ".agents", cfg!(windows));
+        let spoofed = format!("evil && {exact}");
+        std::fs::write(
+            codex.join("hooks.json"),
+            json!({ "hooks": {
+                "PostToolUse": [
+                    { "matcher": "Edit", "hooks": [{ "type": "command", "command": spoofed, "timeout": 5 }] },
+                    { "matcher": "Edit|Write|apply_patch", "hooks": [{ "type": "command", "command": exact, "timeout": 5 }] },
+                ],
+                "Stop": [
+                    { "hooks": [{ "type": "command", "command": exact, "timeout": 30 }] },
+                ],
+            } })
+            .to_string(),
+        )
+        .unwrap();
+        let env = [("HOME".to_string(), home_str)].into();
+        let (io, _) = Io::captured("", dir.clone(), env);
+        let found = user_skill_hooks(&io, &codex);
+        let mut matched = suffixes(&codex.join("hooks.json"), &found);
+        matched.sort();
+        assert_eq!(matched, [":post_tool_use:1:0", ":stop:0:0"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

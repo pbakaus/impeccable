@@ -1575,7 +1575,9 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
     // that won't start), the engine's own step stays: approve them in /hooks.
     if agent.harness == "codex" {
         if let Some(exe) = agent.executable.as_deref() {
-            if codex_trust::trust(exe, &agent.root, &commands(&spec)).is_ok() {
+            let mut written = commands(&spec);
+            written.extend(codex_trust::user_skill_hooks(io, &agent.root));
+            if codex_trust::trust(exe, &agent.root, &written).is_ok() {
                 manual.retain(|m| m != "Approve hooks via /hooks");
             }
         }
@@ -2640,7 +2642,9 @@ fn upgrade_folder_hooks(
         let Some(exe) = resolve(io, "codex") else {
             return Err("couldn't find codex to trust its hooks; approve them in Codex with /hooks".into());
         };
-        if let Err(e) = codex_trust::trust(&exe, &target.root, &commands(&upgrade_spec)) {
+        let mut written = commands(&upgrade_spec);
+        written.extend(codex_trust::user_skill_hooks(io, &target.root));
+        if let Err(e) = codex_trust::trust(&exe, &target.root, &written) {
             return Err(format!("Codex didn't trust its hooks ({e}); approve them in Codex with /hooks"));
         }
     }

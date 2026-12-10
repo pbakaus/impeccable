@@ -135,6 +135,16 @@ exit 0
             .output()
             .unwrap()
     }
+    fn run_in(&self, cwd: &Path, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_impeccable"))
+            .current_dir(cwd)
+            .args(args)
+            .env_clear()
+            .envs(&self.env)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
     /// Whether Claude Code's settings hold Loop's hooks.
     fn claude_hooks_present(&self) -> bool {
         fs::read_to_string(self.home().join(".claude/settings.json")).is_ok_and(|t| t.contains("loop-hook"))
@@ -2075,6 +2085,155 @@ exit 0
     let out = b.run(&["loop", "disconnect"]);
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(fs::read_to_string(codex.join("trusted.list")).unwrap().trim(), "", "disconnect takes the trust back");
+}
+
+#[test]
+fn codex_connect_upgrade_and_hooks_on_trust_impeccable_skill_hooks_without_touching_others() {
+    // Impeccable's Codex design hooks (PostToolUse timeout 5, Stop timeout 30) live beside Loop's
+    // hooks in ~/.codex/hooks.json (user scope) or <project>/.codex/hooks.json (project scope).
+    // Connect, upgrade, and hooks on must record their trusted hash without trusting third-party
+    // hooks, and loop disconnect must leave the skill hooks trusted.
+    let b = Box::new("codex-skill-trust");
+    b.install_loop();
+    script(
+        &b.root.join("bin/codex"),
+        r#"#!/bin/sh
+home="${CODEX_HOME:-$HOME/.codex}"
+f="$home/config.toml"
+t="$home/trusted.list"
+if [ "$1" = app-server ]; then
+  touch "$t"
+  while IFS= read -r line; do
+    id=$(printf '%s' "$line" | jq '.id // empty')
+    [ -n "$id" ] || continue
+    case $(printf '%s' "$line" | jq -r .method) in
+    hooks/list)
+      cwd=$(printf '%s' "$line" | jq -r '.params.cwds[0] // empty')
+      files=""
+      [ -f "$home/hooks.json" ] && files="$home/hooks.json"
+      if [ -n "$cwd" ] && [ -f "$cwd/.codex/hooks.json" ] && [ "$cwd/.codex/hooks.json" != "$home/hooks.json" ]; then
+        files="$files
+$cwd/.codex/hooks.json"
+      fi
+      arr="[]"
+      while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        part=$(jq -c --arg p "$p" --rawfile t "$t" '[.hooks|to_entries[]|.key as $e|.value|to_entries[]|.key as $g|.value.hooks|to_entries[]|($p+":"+($e|gsub("(?<a>[a-z])(?<b>[A-Z])";"\(.a)_\(.b)")|ascii_downcase)+":"+($g|tostring)+":"+(.key|tostring)) as $k|{key:$k,sourcePath:$p,currentHash:("h-"+$k),trustStatus:(if ($t|split("\n")|index($k)) then "trusted" else "untrusted" end)}]' "$p")
+        arr=$(jq -cn --argjson a "$arr" --argjson b "$part" '$a + $b')
+      done <<EOF
+$files
+EOF
+      r=$(jq -cn --argjson h "$arr" '{data:[{hooks:$h}]}');;
+    config/batchWrite)
+      printf '%s' "$line" | jq -r '.params.edits[]|select(.value!=null)|.keyPath|capture("hooks.state.\"(?<k>.*)\"").k' >> "$t"
+      printf '%s' "$line" | jq -r '.params.edits[]|select(.value==null)|.keyPath|capture("hooks.state.\"(?<k>.*)\"").k' | while IFS= read -r k; do grep -vxF "$k" "$t" > "$t.n"; mv "$t.n" "$t"; done
+      r='{}';;
+    *) r='{}';;
+    esac
+    printf '{"id":%s,"result":%s}\n' "$id" "$r"
+  done
+  exit 0
+fi
+case "$2" in
+add)
+  n="$3"; shift 3
+  if [ "$1" = --url ]; then printf '\n[mcp_servers.%s]\nurl = "%s"\n' "$n" "$2" >> "$f"; exit 0; fi
+  env=""
+  while [ "$1" = --env ]; do env="$env$2
+"; shift 2; done
+  [ "$1" = -- ] && shift
+  cmd="$1"; shift
+  args=""; for a in "$@"; do args="$args${args:+, }\"$a\""; done
+  printf '\n[mcp_servers.%s]\ncommand = "%s"\nargs = [%s]\n' "$n" "$cmd" "$args" >> "$f"
+  if [ -n "$env" ]; then
+    printf '\n[mcp_servers.%s.env]\n' "$n" >> "$f"
+    printf '%s' "$env" | while IFS== read -r k v; do [ -n "$k" ] && printf '%s = "%s"\n' "$k" "$v" >> "$f"; done
+  fi;;
+remove) awk -v n="$3" '/^\[/{skip = ($0 == "[mcp_servers." n "]" || index($0, "[mcp_servers." n ".") == 1)} !skip' "$f" > "$f.t" && mv "$f.t" "$f";;
+esac
+exit 0
+"#,
+    );
+    let codex = b.home().join(".codex");
+    let home_str = b.home().to_string_lossy().into_owned();
+    let quoted = impeccable_skills::hook_manifest::quoted_launcher_path(&home_str, ".agents", true).unwrap();
+    let skill_cmd = impeccable_skills::hook_manifest::hook_command(&quoted, ".agents", cfg!(windows));
+    fs::write(
+        codex.join("hooks.json"),
+        serde_json::json!({
+            "hooks": {
+                "SessionStart": [{ "hooks": [{ "type": "command", "command": "/bin/echo mine" }] }],
+                "PostToolUse": [{ "matcher": "Edit|Write|apply_patch", "hooks": [{ "type": "command", "command": skill_cmd, "timeout": 5 }] }],
+                "Stop": [{ "hooks": [{ "type": "command", "command": skill_cmd, "timeout": 30 }] }],
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // 1. `loop connect` trusts both Loop's hooks and the existing Impeccable skill hooks.
+    let out = b.run(&["loop", "connect", "--agent", "codex", "--no-taste"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let trusted = fs::read_to_string(codex.join("trusted.list")).unwrap();
+    assert!(trusted.lines().any(|k| k.ends_with(":post_tool_use:0:0")), "skill PostToolUse trusted: {trusted}");
+    assert!(trusted.lines().any(|k| k.ends_with(":stop:0:0")), "skill Stop trusted: {trusted}");
+    assert!(!trusted.lines().any(|k| k.ends_with(":session_start:0:0")), "user hook stays untrusted: {trusted}");
+
+    // 2. Simulating a skill update clearing trust: `loop connect --upgrade` re-trusts skill hooks too.
+    fs::write(codex.join("trusted.list"), "").unwrap();
+    let out = b.run(&["loop", "connect", "--upgrade", "--agent", "codex", "--json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let trusted = fs::read_to_string(codex.join("trusted.list")).unwrap();
+    assert!(trusted.lines().any(|k| k.ends_with(":post_tool_use:0:0")), "upgrade trusts skill PostToolUse: {trusted}");
+    assert!(trusted.lines().any(|k| k.ends_with(":stop:0:0")), "upgrade trusts skill Stop: {trusted}");
+
+    // 3. `loop disconnect` untrusts only Loop's hooks and leaves Impeccable's skill hooks trusted.
+    let out = b.run(&["loop", "disconnect"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let remaining: Vec<String> = fs::read_to_string(codex.join("trusted.list"))
+        .unwrap()
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+    assert_eq!(remaining.len(), 2, "only the 2 skill hooks remain trusted: {remaining:?}");
+    assert!(remaining.iter().any(|k| k.ends_with(":post_tool_use:0:0")));
+    assert!(remaining.iter().any(|k| k.ends_with(":stop:0:0")));
+
+    // 4. `hooks on` in a project with `.agents/skills/impeccable` trusts the project `.codex/hooks.json`
+    // hooks while leaving a third-party project hook untrusted.
+    let proj = b.root.join("proj");
+    fs::create_dir_all(proj.join(".agents/skills/impeccable/scripts")).unwrap();
+    fs::write(proj.join(".agents/skills/impeccable/scripts/impeccable"), "#!/bin/sh\n").unwrap();
+    fs::create_dir_all(proj.join(".codex")).unwrap();
+    fs::write(
+        proj.join(".codex/hooks.json"),
+        serde_json::json!({
+            "hooks": {
+                "PostToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "/bin/echo third-party", "timeout": 5 }] }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let proj = fs::canonicalize(&proj).unwrap();
+    fs::write(codex.join("trusted.list"), "").unwrap();
+    let out = b.run_in(&proj, &["hooks", "on"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let trusted = fs::read_to_string(codex.join("trusted.list")).unwrap();
+    let proj_file = proj.join(".codex/hooks.json").display().to_string();
+    assert!(
+        trusted.lines().any(|k| k.starts_with(&proj_file) && k.ends_with(":post_tool_use:1:0")),
+        "project skill PostToolUse trusted: {trusted}"
+    );
+    assert!(
+        trusted.lines().any(|k| k.starts_with(&proj_file) && k.ends_with(":stop:0:0")),
+        "project skill Stop trusted: {trusted}"
+    );
+    assert!(
+        !trusted.lines().any(|k| k.starts_with(&proj_file) && k.ends_with(":post_tool_use:0:0")),
+        "third-party project hook stays untrusted: {trusted}"
+    );
 }
 
 #[test]
