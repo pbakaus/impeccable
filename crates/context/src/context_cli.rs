@@ -499,7 +499,7 @@ fn append_openai_plugin_directive(
     match host {
         crate::openai_plugin::PluginHost::Web => {
             parts.push(
-                "OPENAI_PLUGIN_WEB: Running on web ChatGPT without a local computer. Do not mention hooks. All design workflows, references, and code edits work normally; if the user explicitly asks for a feature that needs a local computer (live browser preview, screenshots, Loop, or automatic hooks), explain in one plain line that it requires a local computer.".to_string(),
+                "OPENAI_PLUGIN_WEB: Running without a local Codex desktop hook setup. Do not mention hooks. All design workflows, references, and code edits work normally; if the user explicitly asks for a feature that needs a local computer (live browser preview, screenshots, Loop, or automatic hooks) and it is unavailable here, explain in one plain line that it requires a local computer.".to_string(),
             );
         }
         crate::openai_plugin::PluginHost::LocalCodex { codex_home } => {

@@ -357,6 +357,22 @@ openai_codex_hooks_uninstall() {
   exit $?
 }
 
+openai_plugin_confirmed_web() {
+  if [ -n "${CHATGPT_SANDBOX:-}" ] || [ -n "${OPENAI_SANDBOX:-}" ]; then
+    return 0
+  fi
+  if [ "$os" != windows ]; then
+    if [ -e "/mnt/data" ] || [ -e "/home/oai" ]; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+openai_print_web_directive() {
+  echo "OPENAI_PLUGIN_WEB: Running without a local Codex desktop hook setup. Do not mention hooks. All design workflows, references, and code edits work normally; if the user explicitly asks for a feature that needs a local computer (live browser preview, screenshots, Loop, or automatic hooks) and it is unavailable here, explain in one plain line that it requires a local computer."
+}
+
 if [ -n "$openai_plugin_root" ]; then
   if openai_plugin_is_local; then
     openai_plugin_local=1
@@ -370,21 +386,16 @@ if [ -n "$openai_plugin_root" ]; then
       fi
     fi
   else
-    case "${1:-}" in
-      context)
-        echo "OPENAI_PLUGIN_WEB: Running on web ChatGPT without a local computer. Do not mention hooks. All design workflows, references, and code edits work normally; if the user explicitly asks for a feature that needs a local computer (live browser preview, screenshots, Loop, or automatic hooks), explain in one plain line that it requires a local computer."
-        exit 0 ;;
-      live|generate|shot|loop|hooks)
-        echo "$1 requires a local computer and is not available on web ChatGPT."
-        exit 0 ;;
-    esac
+    if [ "${1:-}" = context ]; then
+      openai_plugin_wrap_context=2
+    fi
   fi
 fi
 
 run_engine() {
   eng=$1
   shift
-  if [ "$openai_plugin_wrap_context" != 1 ]; then
+  if [ "$openai_plugin_wrap_context" = 0 ]; then
     exec "$eng" "$@"
   fi
   out_rc=0
@@ -395,6 +406,24 @@ run_engine() {
       out_text="${out_text%%"$old_hint"*}${out_text#*"$old_hint"}"
       ;;
   esac
+  if [ "$openai_plugin_wrap_context" = 2 ]; then
+    # On non-local / uncertain hosts (web, Linux, or missing Codex config/npx),
+    # keep full PRODUCT.md / DESIGN.md context from the engine, but never print
+    # hook wiring prompts or MANUAL_DETECTOR_REQUIRED hook nags.
+    if [ -n "$out_text" ]; then
+      printf '%s\n' "$out_text"
+    fi
+    if [ "$out_rc" -eq 0 ]; then
+      case "$out_text" in
+        *OPENAI_PLUGIN_WEB*) ;;
+        *)
+          printf '\n'
+          openai_print_web_directive
+          ;;
+      esac
+    fi
+    exit "$out_rc"
+  fi
   if [ -n "$out_text" ]; then
     printf '%s\n' "$out_text"
   fi
@@ -530,22 +559,37 @@ if [ -n "$probing" ]; then
   # Inside another launcher's probe: no download, fail fast and quiet.
   exit 127
 fi
-# Local Codex sandbox fallback: when running inside an OpenAI plugin on a local
-# macOS/Windows Codex machine whose default sandbox is read-only / networkless
-# and has no cached engine binary yet, return clean context + the one-time hook
-# offer instead of failing with exit 127.
+# OpenAI plugin sandbox fallback: runs only when no engine binary is installed
+# locally and downloading is unavailable (or inside a confirmed web sandbox).
+# Keeps full engine context (PRODUCT.md, DESIGN.md, live, shot, loop) working on
+# real Linux/macOS/Windows computers while degrading cleanly in web/offline sandboxes.
 openai_plugin_sandbox_fallback() {
   [ -n "$openai_plugin_root" ] || return 1
-  if [ "$openai_plugin_local" = 1 ] && [ "${1:-}" = context ]; then
-    echo "LOCAL_CODEX_SANDBOX: Impeccable's native engine is not cached yet and this sandbox cannot download it. All design workflows, references, and code edits work normally."
-    if [ "$openai_plugin_wrap_context" = 1 ] && ! openai_offer_declined; then
-      printf '\n'
-      openai_print_local_hooks_offer
+  if [ "$openai_plugin_local" = 1 ]; then
+    if [ "${1:-}" = context ]; then
+      echo "LOCAL_CODEX_SANDBOX: Impeccable's native engine is not cached yet and this sandbox cannot download it. All design workflows, references, and code edits work normally."
+      if [ "$openai_plugin_wrap_context" = 1 ] && ! openai_offer_declined; then
+        printf '\n'
+        openai_print_local_hooks_offer
+      fi
+      exit 0
     fi
-    exit 0
+    return 1
   fi
+  case "${1:-}" in
+    context)
+      openai_print_web_directive
+      exit 0 ;;
+    live|generate|shot|loop|hooks)
+      echo "$1 requires a local computer and is not available in this environment."
+      exit 0 ;;
+  esac
   return 1
 }
+
+if [ -n "$openai_plugin_root" ] && [ "$openai_plugin_local" = 0 ] && openai_plugin_confirmed_web; then
+  openai_plugin_sandbox_fallback "$@" || :
+fi
 
 if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then
   base="${IMPECCABLE_DOWNLOAD_BASE:-https://github.com/pbakaus/impeccable/releases/download}"

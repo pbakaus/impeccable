@@ -238,7 +238,29 @@ describe('OpenAI plugin staging', () => {
     assert.equal(unRes2.status, 0, unRes2.stderr);
     assert.match(unRes2.stdout, /No Impeccable design hooks found/);
 
-    // 7. Sandbox env var forces Web even when local macOS config.toml + npx exist
+    // 7. Non-local host WITH an installed engine (e.g. Linux desktop or Mac without npx/config.toml)
+    //    still runs the engine for PRODUCT.md/DESIGN.md context and local verbs, without offering hooks.
+    const nonLocalNoNpx = spawnSync('sh', [launcherDst, 'context'], {
+      cwd: projectDir,
+      env: { PATH: '/usr/bin:/bin', HOME: fakeHome, CODEX_HOME: codexHome, IMPECCABLE_HOME: impHome },
+      encoding: 'utf8',
+    });
+    assert.equal(nonLocalNoNpx.status, 0, nonLocalNoNpx.stderr);
+    assert.match(nonLocalNoNpx.stdout, /RESOLVED_CONTEXT/);
+    assert.match(nonLocalNoNpx.stdout, /OPENAI_PLUGIN_WEB/);
+    assert.doesNotMatch(nonLocalNoNpx.stdout, /OPENAI_PLUGIN_LOCAL_HOOKS_OFFER/);
+    assert.doesNotMatch(nonLocalNoNpx.stdout, /Check or repair \.codex\/hooks\.json wiring/);
+
+    const liveWithEngine = spawnSync('sh', [launcherDst, 'live'], {
+      cwd: projectDir,
+      env: { PATH: '/usr/bin:/bin', HOME: fakeHome, CODEX_HOME: codexHome, IMPECCABLE_HOME: impHome },
+      encoding: 'utf8',
+    });
+    assert.equal(liveWithEngine.status, 0, liveWithEngine.stderr);
+    assert.doesNotMatch(liveWithEngine.stdout, /requires a local computer/);
+
+    // 8. Confirmed web sandbox WITHOUT an engine falls back without attempting network
+    fs.rmSync(stubDir, { recursive: true, force: true });
     const webForced = spawnSync('sh', [launcherDst, 'context'], {
       cwd: projectDir,
       env: { ...localEnv, CHATGPT_SANDBOX: '1' },

@@ -73,19 +73,8 @@ if errorlevel 1 set "openai_plugin_wrap_context=1"
 goto openai_plugin_done
 
 :openai_web
-if /I "%~1"=="context" goto openai_web_context
-if /I "%~1"=="live" goto openai_web_local_only
-if /I "%~1"=="generate" goto openai_web_local_only
-if /I "%~1"=="shot" goto openai_web_local_only
-if /I "%~1"=="loop" goto openai_web_local_only
-if /I "%~1"=="hooks" goto openai_web_local_only
+if /I "%~1"=="context" set "openai_plugin_wrap_context=2"
 goto openai_plugin_done
-:openai_web_context
-echo OPENAI_PLUGIN_WEB: Running on web ChatGPT without a local computer. Do not mention hooks. All design workflows, references, and code edits work normally; if the user explicitly asks for a feature that needs a local computer (live browser preview, screenshots, Loop, or automatic hooks), explain in one plain line that it requires a local computer.
-exit /b 0
-:openai_web_local_only
-echo %~1 requires a local computer and is not available on web ChatGPT.
-exit /b 0
 
 :openai_decline
 if not exist "%IMPECCABLE_HOME%\" mkdir "%IMPECCABLE_HOME%" >nul 2>nul
@@ -382,7 +371,8 @@ exit /b 127
 if defined cwd_guard set "NoDefaultCurrentDirectoryInExePath="
 "%run%" %*
 set "run_rc=%errorlevel%"
-if defined openai_plugin_wrap_context if "%run_rc%"=="0" call :openai_maybe_print_offer
+if "%openai_plugin_wrap_context%"=="1" if "%run_rc%"=="0" call :openai_maybe_print_offer
+if "%openai_plugin_wrap_context%"=="2" if "%run_rc%"=="0" call :openai_print_web_directive
 exit /b %run_rc%
 
 :openai_read_pkg
@@ -414,9 +404,31 @@ echo - Undo anytime in one command: `"%IMPECCABLE_SELF%" hooks uninstall-codex`.
 echo - If no, remember the choice by running: `"%IMPECCABLE_SELF%" hooks decline-codex-offer`.
 exit /b 0
 
+:openai_print_web_directive
+echo.
+echo OPENAI_PLUGIN_WEB: Running without a local Codex desktop hook setup. Do not mention hooks. All design workflows, references, and code edits work normally; if the user explicitly asks for a feature that needs a local computer (live browser preview, screenshots, Loop, or automatic hooks) and it is unavailable here, explain in one plain line that it requires a local computer.
+exit /b 0
+
+:openai_sandbox_fallback
+if defined openai_plugin_local goto openai_local_sandbox_fallback
+if /I "%~1"=="context" goto openai_web_fallback_context
+if /I "%~1"=="live" goto openai_web_fallback_local_only
+if /I "%~1"=="generate" goto openai_web_fallback_local_only
+if /I "%~1"=="shot" goto openai_web_fallback_local_only
+if /I "%~1"=="loop" goto openai_web_fallback_local_only
+if /I "%~1"=="hooks" goto openai_web_fallback_local_only
+exit /b 1
+:openai_web_fallback_context
+echo OPENAI_PLUGIN_WEB: Running without a local Codex desktop hook setup. Do not mention hooks. All design workflows, references, and code edits work normally; if the user explicitly asks for a feature that needs a local computer (live browser preview, screenshots, Loop, or automatic hooks) and it is unavailable here, explain in one plain line that it requires a local computer.
+exit /b 0
+:openai_web_fallback_local_only
+echo %~1 requires a local computer and is not available in this environment.
+exit /b 0
+
 :openai_local_sandbox_fallback
+if /I not "%~1"=="context" exit /b 1
 echo LOCAL_CODEX_SANDBOX: Impeccable's native engine is not cached yet and this sandbox cannot download it. All design workflows, references, and code edits work normally.
-if defined openai_plugin_wrap_context call :openai_maybe_print_offer
+if "%openai_plugin_wrap_context%"=="1" call :openai_maybe_print_offer
 exit /b 0
 
 :probe
@@ -443,7 +455,8 @@ del "%probe_tmp%" >nul 2>nul
 exit /b 0
 
 :no_checksum
-if defined openai_plugin_local if /I "%~1"=="context" goto openai_local_sandbox_fallback
+if defined openai_plugin_root call :openai_sandbox_fallback %*
+if defined openai_plugin_root if not errorlevel 1 exit /b 0
 echo impeccable: no checksum for engine %version% (%asset%) in "%manifest%"; refusing the unverified download 1>&2
 exit /b 127
 
@@ -483,14 +496,16 @@ echo impeccable: could not download engine %version% from !url! (curl exit %fetc
 endlocal
 
 :setup_failed
-if defined openai_plugin_local if /I "%~1"=="context" goto openai_local_sandbox_fallback
+if defined openai_plugin_root call :openai_sandbox_fallback %*
+if defined openai_plugin_root if not errorlevel 1 exit /b 0
 echo Engine %version% setup needs network access and write permission to "%IMPECCABLE_HOME%\bin\%version%". 1>&2
 echo Run this launcher ("%~f0") with engine-probe in a terminal that has those permissions, then retry the original command. 1>&2
 echo Alternatively, set IMPECCABLE_HOME to a writable cache location, or IMPECCABLE_BIN to a preinstalled engine binary. 1>&2
 exit /b 127
 
 :fail
-if defined openai_plugin_local if /I "%~1"=="context" goto openai_local_sandbox_fallback
+if defined openai_plugin_root call :openai_sandbox_fallback %*
+if defined openai_plugin_root if not errorlevel 1 exit /b 0
 echo impeccable: no engine binary found (looked in %bin%, %cached%, PATH). 1>&2
 echo Download impeccable-windows-%arch%.exe from https://github.com/pbakaus/impeccable/releases (tag engine-v%version%) and save it as %cached%, or set IMPECCABLE_BIN to a preinstalled engine binary. Docs: https://impeccable.style 1>&2
 exit /b 127
