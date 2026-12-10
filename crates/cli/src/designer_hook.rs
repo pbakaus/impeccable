@@ -161,9 +161,107 @@ fn is_shell_bin(name: &str) -> bool {
     )
 }
 
+struct ShellInvocation {
+    saw_c: bool,
+    read_stdin_explicit: bool,
+    noexec: bool,
+    first_positional: Option<usize>,
+}
+
+fn is_standalone_redirection(arg: &str) -> bool {
+    matches!(arg, ">" | ">>" | "<" | "1>" | "1>>" | "2>" | "2>>" | "&>" | "&>>")
+}
+
+fn is_attached_redirection(arg: &str) -> bool {
+    !arg.contains(char::is_whitespace)
+        && arg
+            .trim_start_matches(|c: char| c.is_ascii_digit() || c == '&')
+            .starts_with(['>', '<'])
+}
+
+/// Parse leading flags of a shell invocation (`sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`),
+/// tracking `-c`, `-s`, and syntax-check/noexec flags (`-n`, `-o noexec`, `--noexec`,
+/// `--no-execute`, `--help`, `--version`) as well as the index of the first positional arg.
+fn parse_shell_args(words: &[String], start: usize) -> ShellInvocation {
+    let mut inv = ShellInvocation {
+        saw_c: false,
+        read_stdin_explicit: false,
+        noexec: false,
+        first_positional: None,
+    };
+    let mut j = start;
+    while j < words.len() {
+        let arg = words[j].as_str();
+        // Skip standalone redirections like `> /tmp/log` or `2> err` or attached `>/tmp/log`, `2>&1`.
+        if is_standalone_redirection(arg) {
+            j += 2;
+            continue;
+        }
+        if is_attached_redirection(arg) {
+            j += 1;
+            continue;
+        }
+        if arg == "--" || arg == "-" {
+            if j + 1 < words.len() {
+                inv.first_positional = Some(j + 1);
+            }
+            break;
+        }
+        if arg.starts_with("--") && arg.len() > 2 {
+            if matches!(arg, "--noexec" | "--no-execute" | "--help" | "--version") {
+                inv.noexec = true;
+            }
+            j += 1;
+            continue;
+        }
+        if (arg.starts_with('-') || arg.starts_with('+')) && arg.len() > 1 {
+            let enable = arg.starts_with('-');
+            let flags = &arg[1..];
+            if let Some(pos) = flags.find(['o', 'O']) {
+                let before = &flags[..pos];
+                if enable && before.contains('c') {
+                    inv.saw_c = true;
+                }
+                if enable && before.contains('s') {
+                    inv.read_stdin_explicit = true;
+                }
+                if before.contains('n') {
+                    inv.noexec = enable;
+                }
+                let is_lower_o = flags.as_bytes()[pos] == b'o';
+                let opt_name = if pos + 1 < flags.len() {
+                    &flags[pos + 1..]
+                } else {
+                    j += 1;
+                    words.get(j).map(String::as_str).unwrap_or("")
+                };
+                if is_lower_o && opt_name == "noexec" {
+                    inv.noexec = enable;
+                }
+            } else {
+                if enable && flags.contains('c') {
+                    inv.saw_c = true;
+                }
+                if enable && flags.contains('s') {
+                    inv.read_stdin_explicit = true;
+                }
+                if flags.contains('n') {
+                    inv.noexec = enable;
+                }
+            }
+            j += 1;
+            continue;
+        }
+        inv.first_positional = Some(j);
+        break;
+    }
+    inv
+}
+
 /// Whether the command segment immediately preceding `<<` invokes a shell that
 /// will execute its stdin (e.g. `bash <<EOF`, `sh -e <<'EOF'`, `sh -s arg <<EOF`),
-/// as opposed to a data consumer like `cat > dev.sh <<EOF` or `bash script.sh <<EOF`.
+/// as opposed to a data consumer (`cat > dev.sh <<EOF`), a script file
+/// (`bash script.sh <<EOF`), or a syntax check (`bash -n <<EOF`).
 fn heredoc_feeds_shell(out_before_heredoc: &str) -> bool {
     // Take the current command segment (reusing split_segments so redirections like 2>&1 stay intact).
     let segments = split_segments(out_before_heredoc);
@@ -194,43 +292,8 @@ fn heredoc_feeds_shell(out_before_heredoc: &str) -> bool {
     if !is_shell_bin(first) {
         return false;
     }
-    let mut j = i + 1;
-    let mut read_stdin_explicit = false;
-    while j < words.len() {
-        let arg = words[j].as_str();
-        // Skip standalone redirections like `> /tmp/log` or `2> err` or attached `>/tmp/log`, `2>&1`.
-        if matches!(arg, ">" | ">>" | "<" | "1>" | "1>>" | "2>" | "2>>" | "&>" | "&>>") {
-            j += 2;
-            continue;
-        }
-        if arg.contains('>') || arg.contains('<') {
-            j += 1;
-            continue;
-        }
-        if arg == "--" {
-            return read_stdin_explicit || j + 1 >= words.len();
-        }
-        if (arg.starts_with('-') || arg.starts_with('+')) && arg.len() > 1 {
-            if !arg.starts_with("--") {
-                let flags = &arg[1..];
-                if flags.contains('c') {
-                    return false;
-                }
-                if flags.contains('s') {
-                    read_stdin_explicit = true;
-                }
-                if flags.ends_with('o') {
-                    j += 2;
-                    continue;
-                }
-            }
-            j += 1;
-            continue;
-        }
-        // Positional argument: script file unless `-s` was passed.
-        return read_stdin_explicit;
-    }
-    true
+    let inv = parse_shell_args(&words, i + 1);
+    !inv.noexec && !inv.saw_c && (inv.read_stdin_explicit || inv.first_positional.is_none())
 }
 
 /// Remove non-shell heredoc bodies (`cat > dev.sh <<EOF ... EOF`, `<<'EOF'`,
@@ -742,35 +805,9 @@ fn segment_starts_dev_server(words: &[String], depth: u8) -> bool {
                 }
             }
             "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => {
-                let mut j = i + 1;
-                let mut saw_c = false;
-                while j < words.len() {
-                    let arg = words[j].as_str();
-                    if arg == "--" {
-                        j += 1;
-                        break;
-                    }
-                    if arg.starts_with('-') && arg.len() > 1 {
-                        if arg == "-c"
-                            || (!arg.starts_with("--")
-                                && arg[1..].bytes().all(|ch| ch.is_ascii_alphabetic())
-                                && arg[1..].contains('c'))
-                        {
-                            saw_c = true;
-                        }
-                        j += 1;
-                        if saw_c {
-                            break;
-                        }
-                    } else {
-                        break;
-                    }
-                }
-                if saw_c {
-                    if words.get(j).map(String::as_str) == Some("--") {
-                        j += 1;
-                    }
-                    if let Some(script) = words.get(j) {
+                let inv = parse_shell_args(words, i + 1);
+                if inv.saw_c && !inv.noexec {
+                    if let Some(script) = inv.first_positional.and_then(|idx| words.get(idx)) {
                         return depth < 4 && is_dev_server_command_depth(script, depth + 1);
                     }
                 }
@@ -1014,6 +1051,10 @@ mod tests {
             "sh -e <<'EOF'\ncd web && vite --port 5173\nEOF",
             "cd web && env PORT=3000 bash -l <<EOF\nnpm run dev\nEOF",
             "sh -s -- arg1 <<EOF\npnpm dev\nEOF",
+            "sh -o nounset <<EOF\nnpm run dev\nEOF",
+            "bash --norc <<EOF\nnpm run dev\nEOF",
+            "bash -o errexit -c 'npm run dev'",
+            "sh -c \"cd app && vite --port 5173 > /tmp/vite.log 2>&1\"",
             "dev() { npm run dev; }; vite",
         ] {
             assert!(is_dev_server_command(yes), "expected dev server: {yes}");
@@ -1028,6 +1069,18 @@ mod tests {
             "bash <<EOF\ncat > dev.sh <<INNER\nnpm run dev\nINNER\nEOF",
             "bash <<EOF\ndev() { npm run dev; }\nEOF",
             "bash script.sh <<EOF\nnpm run dev\nEOF",
+            "bash -n <<EOF\nnpm run dev\nEOF",
+            "sh -ne <<'EOF'\nnpm run dev\nEOF",
+            "sh -o noexec <<EOF\nnpm run dev\nEOF",
+            "sh -onoexec <<EOF\nnpm run dev\nEOF",
+            "bash --noexec <<EOF\nnpm run dev\nEOF",
+            "fish --no-execute <<EOF\nnpm run dev\nEOF",
+            "bash -n -c 'npm run dev'",
+            "bash -nc 'npm run dev'",
+            "bash -cn 'npm run dev'",
+            "bash -c -n 'npm run dev'",
+            "sh -o noexec -c 'npm run dev'",
+            "fish --no-execute -c 'npm run dev'",
             "dev() { npm run dev; }",
             "dev () {\n  cd web\n  npm run dev\n}",
             "dev() ( npm run dev )",
