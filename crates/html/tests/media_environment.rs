@@ -382,6 +382,14 @@ fn pulsing_dot_skips_bare_three_dot_loader_but_keeps_lone_role_status_dot() {
     let tw_lone = r#"<!doctype html><html><body><div role="status"><span class="animate-pulse w-2 h-2 rounded-full"></span> Live</div></body></html>"#;
     let f6 = detect_html_source(tw_lone, Path::new("tw-lone.html"), &DetectHtmlOptions::default());
     assert!(f6.iter().any(|f| f.antipattern == "pulsing-dot"), "{f6:?}");
+
+    // Interaction-state pseudo-classes (`:hover`) on a loader inside `aria-busy="true"` are stripped before matching.
+    let hover_loader = r#"<!doctype html><html><head><style>
+        button:hover .busy-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; animation: pulse 1.2s infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
+    </style></head><body><button aria-busy="true"><span class="busy-dot"></span></button></body></html>"#;
+    let f7 = detect_html_source(hover_loader, Path::new("hover-loader.html"), &DetectHtmlOptions::default());
+    assert!(f7.iter().all(|f| f.antipattern != "pulsing-dot"), "{f7:?}");
 }
 
 #[test]

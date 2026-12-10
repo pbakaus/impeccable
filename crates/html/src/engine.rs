@@ -448,12 +448,12 @@ pub fn detect_html_source(
                     // when gathering matches for the loader exemption; strip only
                     // pseudo-elements (and state pseudo-classes if needed).
                     let no_pseudo_el = PSEUDO_ELEM_STRIP_RE.replace_all(selector, "");
-                    let exact = impeccable_core::js::trim(&no_pseudo_el);
-                    let state_free = impeccable_core::checks::side_bar::without_state_pseudos(exact);
-                    let loader_matches = if !exact.is_empty() && doc.compile(exact).is_ok() {
-                        Some(doc.query_selector_all(exact))
-                    } else if !state_free.is_empty() && doc.compile(&state_free).is_ok() {
-                        Some(doc.query_selector_all(&state_free))
+                    let state_free = impeccable_core::checks::side_bar::without_state_pseudos(
+                        impeccable_core::js::trim(&no_pseudo_el),
+                    );
+                    let query = impeccable_core::js::trim(&state_free);
+                    let loader_matches = if !query.is_empty() && doc.compile(query).is_ok() {
+                        Some(doc.query_selector_all(query))
                     } else {
                         None
                     };
