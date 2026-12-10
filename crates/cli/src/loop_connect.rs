@@ -1579,6 +1579,9 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
     // other harnesses use their rule file unless their hook carries it.
     if agent.harness == "claude" {
         if crate::switch_sync::claude_user_hook_wired(io, &agent.root) {
+            if let Err(e) = migrate_claude_taste_to_hook(io, &agent.root) {
+                return Err(rollback(format!("couldn't preserve its taste setting: {e}")));
+            }
             let file = rule_file(agent.harness, &agent.root);
             if let Err(e) = agent_block::write_switches(&file, &[]) {
                 return Err(rollback(format!("couldn't update its rule file: {e}")));
@@ -2661,7 +2664,9 @@ fn upgrade_folder_hooks(
     if target.harness == "claude" {
         record_extra_account(support, target.harness, &target.root)?;
         if crate::switch_sync::claude_user_hook_wired(io, &target.root) {
-            let _ = agent_block::write_switches(&target.root.join("CLAUDE.md"), &[]);
+            if migrate_claude_taste_to_hook(io, &target.root).is_ok() {
+                let _ = agent_block::write_switches(&target.root.join("CLAUDE.md"), &[]);
+            }
         }
     }
     let after = fs::read(&settings).ok();
@@ -3171,6 +3176,42 @@ fn set_taste_hook(note: &mut Value, harness: &str, root: &Path, answer: &str) {
         map.retain(|k, _| !taste_hook_matches(k, harness, root, &canon));
         map.insert(key, json!(answer));
     }
+}
+
+fn rule_taste_answer<'a>(note: &'a Value, file: &Path) -> Option<&'a str> {
+    let answers = note[TASTE_KEY].as_object()?;
+    let exact = file.display().to_string();
+    if let Some(ans) = answers.get(&exact).and_then(Value::as_str) {
+        return Some(ans);
+    }
+    let canon = canonical_hook_root(file);
+    answers.iter().find_map(|(k, v)| {
+        (canonical_hook_root(Path::new(k)) == canon)
+            .then(|| v.as_str())
+            .flatten()
+    })
+}
+
+/// Before stripping a legacy Impeccable block from Claude Code's `CLAUDE.md`: copy any prior
+/// `loop connect` taste answer from `note["taste"]` into `tasteHooks` so upgrades never drop a
+/// saved `--taste` preference (or re-prompt after a decline or hand deletion). Caller holds the
+/// connect lock.
+pub(crate) fn migrate_claude_taste_to_hook(io: &Io, root: &Path) -> Result<()> {
+    let Ok(home) = home(io) else { return Ok(()) };
+    let support = support_path(io, &home);
+    let Some(mut note) = read_json(&support.join(TARGETS)) else { return Ok(()) };
+    if taste_hook_answer(&note, "claude", root).is_some() {
+        return Ok(());
+    }
+    let claude_md = root.join("CLAUDE.md");
+    let Some(prior) = rule_taste_answer(&note, &claude_md) else { return Ok(()) };
+    let migrated = if prior == "on" && agent_block::present(&claude_md, "taste") {
+        "on"
+    } else {
+        "off"
+    };
+    set_taste_hook(&mut note, "claude", root, migrated);
+    publish(&support, TARGETS, &note)
 }
 
 /// Before a connect writes to `file`: note it when it doesn't exist yet, returning

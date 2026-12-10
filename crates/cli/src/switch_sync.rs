@@ -138,6 +138,9 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
         if !link.still_current() { return "skipped: not signed in"; }
         crate::claude_session::install_for(io, &root);
         if claude_user_hook_wired(io, &root) {
+            if crate::loop_connect::migrate_claude_taste_to_hook(io, &root).is_err() {
+                return "skipped: a rule file couldn't be written";
+            }
             match agent_block::write_switches(&root.join("CLAUDE.md"), &[]) {
                 Ok(wrote) => changed |= wrote,
                 Err(_) => return "skipped: a rule file couldn't be written",

@@ -127,37 +127,30 @@ pub(crate) fn wired(root: &Path) -> bool {
 /// `CLAUDE.md` block: `$CLAUDE_CONFIG_DIR`, `~/.claude`, and sibling `~/.claude*` folders that
 /// already hold `settings.json` or an Impeccable block in `CLAUDE.md`.
 pub(crate) fn config_dirs(io: &Io) -> Vec<PathBuf> {
-    let isolated = crate::install_sign_in::own_home(&io.env);
     let mut candidates = Vec::new();
-    if isolated {
-        if let Some(dir) = io.env.get("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
-            candidates.push(io.cwd.join(dir));
-        }
-    } else {
-        if let Some(root) = crate::switch_sync::claude_root(io) {
-            candidates.push(root);
-        }
-        if let Some(home) = io.home() {
-            candidates.push(home.join(".claude"));
-            if let Ok(entries) = std::fs::read_dir(&home) {
-                let mut siblings: Vec<PathBuf> = entries
-                    .flatten()
-                    .filter_map(|e| {
-                        let path = e.path();
-                        let name = e.file_name();
-                        let name = name.to_str()?;
-                        if name == ".claude" || !name.starts_with(".claude") || !path.is_dir() {
-                            return None;
-                        }
-                        let has_settings = path.join("settings.json").is_file();
-                        let has_block = crate::agent_block::switches_in(&path.join("CLAUDE.md"))
-                            .is_ok_and(|s| !s.is_empty());
-                        (has_settings || has_block).then_some(path)
-                    })
-                    .collect();
-                siblings.sort();
-                candidates.extend(siblings);
-            }
+    if let Some(root) = crate::switch_sync::claude_root(io) {
+        candidates.push(root);
+    }
+    if let Some(home) = io.home() {
+        candidates.push(home.join(".claude"));
+        if let Ok(entries) = std::fs::read_dir(&home) {
+            let mut siblings: Vec<PathBuf> = entries
+                .flatten()
+                .filter_map(|e| {
+                    let path = e.path();
+                    let name = e.file_name();
+                    let name = name.to_str()?;
+                    if name == ".claude" || !name.starts_with(".claude") || !path.is_dir() {
+                        return None;
+                    }
+                    let has_settings = path.join("settings.json").is_file();
+                    let has_block = crate::agent_block::switches_in(&path.join("CLAUDE.md"))
+                        .is_ok_and(|s| !s.is_empty());
+                    (has_settings || has_block).then_some(path)
+                })
+                .collect();
+            siblings.sort();
+            candidates.extend(siblings);
         }
     }
     let mut seen = Vec::new();
@@ -198,7 +191,9 @@ pub(crate) fn install_all(io: &Io) {
     for root in config_dirs(io) {
         install_for(io, &root);
         if crate::switch_sync::claude_user_hook_wired(io, &root) {
-            let _ = crate::agent_block::write_switches(&root.join("CLAUDE.md"), &[]);
+            if crate::loop_connect::migrate_claude_taste_to_hook(io, &root).is_ok() {
+                let _ = crate::agent_block::write_switches(&root.join("CLAUDE.md"), &[]);
+            }
         }
     }
 }
@@ -309,32 +304,6 @@ mod tests {
         assert!(found.contains(&sibling_settings), "{found:?}");
         assert!(found.contains(&sibling_block), "{found:?}");
         assert!(!found.contains(&sibling_empty), "{found:?}");
-
-        // Under an isolated IMPECCABLE_HOME, ignore ~/.claude and sibling ~/.claude* profiles.
-        let own_home = home.join(".impeccable-isolated");
-        let (iso_no_env, _) = Io::captured(
-            "",
-            home.clone(),
-            [
-                ("HOME".to_string(), home.display().to_string()),
-                ("USERPROFILE".to_string(), home.display().to_string()),
-                ("IMPECCABLE_HOME".to_string(), own_home.display().to_string()),
-            ]
-            .into(),
-        );
-        assert!(config_dirs(&iso_no_env).is_empty());
-        let (iso_with_env, _) = Io::captured(
-            "",
-            home.clone(),
-            [
-                ("HOME".to_string(), home.display().to_string()),
-                ("USERPROFILE".to_string(), home.display().to_string()),
-                ("IMPECCABLE_HOME".to_string(), own_home.display().to_string()),
-                ("CLAUDE_CONFIG_DIR".to_string(), custom_dir.display().to_string()),
-            ]
-            .into(),
-        );
-        assert_eq!(config_dirs(&iso_with_env), vec![custom_dir]);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -416,6 +385,52 @@ mod tests {
         // An unparseable settings.json cannot be wired, so its CLAUDE.md block stays untouched.
         assert!(!wired(&broken));
         assert_eq!(std::fs::read_to_string(broken.join("CLAUDE.md")).unwrap(), legacy);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn install_all_preserves_saved_loop_taste_before_stripping_claude_md() {
+        let home = std::env::temp_dir().join(format!("claude-session-migrate-taste-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let claude = home.join(".claude");
+        let web_only = home.join(".claude-web");
+        let support = home.join("Library/Application Support/Impeccable Reviews/Loop");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::create_dir_all(&web_only).unwrap();
+        std::fs::create_dir_all(&support).unwrap();
+        let legacy = format!(
+            "# mine\n\n{}\n{}\n{}\n",
+            crate::agent_block::START,
+            crate::agent_block::TASTE,
+            crate::agent_block::END
+        );
+        std::fs::write(claude.join("CLAUDE.md"), &legacy).unwrap();
+        std::fs::write(web_only.join("CLAUDE.md"), &legacy).unwrap();
+        std::fs::write(
+            support.join("connect.json"),
+            serde_json::json!({
+                "taste": {
+                    claude.join("CLAUDE.md").display().to_string(): "on"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let env = [
+            ("HOME".to_string(), home.display().to_string()),
+            ("USERPROFILE".to_string(), home.display().to_string()),
+            ("IMPECCABLE_HOME".to_string(), home.join(".impeccable").display().to_string()),
+        ]
+        .into();
+        let (io, _) = Io::captured("", home.clone(), env);
+        install_all(&io);
+
+        assert!(wired(&claude));
+        assert_eq!(std::fs::read_to_string(claude.join("CLAUDE.md")).unwrap(), "# mine\n");
+        assert!(crate::loop_connect::taste_enabled_for(&io, "claude", &claude));
+        // A profile with no prior loop connect taste record stays controlled by How we build.
+        assert!(!crate::loop_connect::taste_enabled_for(&io, "claude", &web_only));
         let _ = std::fs::remove_dir_all(&home);
     }
 

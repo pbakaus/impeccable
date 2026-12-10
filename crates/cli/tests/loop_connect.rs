@@ -1744,6 +1744,49 @@ fn codex_no_taste_while_in_block_mode_clears_saved_hook_answer() {
 }
 
 #[test]
+fn loop_connect_preserves_prior_claude_md_taste_across_upgrade() {
+    // Users who previously ran `loop connect --taste` have `"on"` under `connect.json`'s `taste`
+    // map and a taste line in `CLAUDE.md`. Reconnecting or upgrading must migrate that choice into
+    // `tasteHooks` before stripping `CLAUDE.md`, so the SessionStart hook keeps emitting taste.
+    let mut b = Box::new("taste-upgrade-claude");
+    b.install_loop();
+    let claude = b.home().join(".claude");
+    let claude_md = claude.join("CLAUDE.md");
+    let full_taste = "Before UI work: taste.get with focus web, slides or motion (or impeccable taste --focus <kind>). Record the person's design calls with taste.note (or impeccable taste note).";
+    fs::write(
+        &claude_md,
+        format!("# mine\n\n{START}\n{full_taste}\n{INSTRUCTION}\n{END}\n"),
+    )
+    .unwrap();
+    let support = b.home().join("Library/Application Support/Impeccable Reviews/Loop");
+    fs::create_dir_all(&support).unwrap();
+    fs::write(
+        support.join("connect.json"),
+        serde_json::json!({
+            "taste": {
+                claude_md.display().to_string(): "on"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Connect without `--taste`: strips CLAUDE.md, migrates taste into `tasteHooks`, no re-prompt.
+    let out = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!text(&out).contains("--taste"), "{}", text(&out));
+    assert_eq!(read(&claude_md), "# mine\n");
+
+    b.env.insert("IMPECCABLE_HOOK_HARNESS".into(), "claude".into());
+    let hook = b.run_with_stdin(&["hook"], b"{\"hook_event_name\":\"SessionStart\"}");
+    assert!(hook.status.success(), "{}", text(&hook));
+    let hook_out = String::from_utf8_lossy(&hook.stdout);
+    assert!(hook_out.contains(TASTE_LINE), "{hook_out}");
+    assert!(hook_out.contains("Ask the person through Loop:"), "{hook_out}");
+    b.env.remove("IMPECCABLE_HOOK_HARNESS");
+}
+
+#[test]
 fn an_empty_rule_file_the_person_had_stays_after_disconnect() {
     // Catches: disconnect deleting every rule file it emptied, not just ones connect made.
     let b = Box::new("taste-empty-kept");
