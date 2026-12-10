@@ -1437,12 +1437,11 @@ pub(crate) fn connect_mcp(io: &Io, only: Option<&str>) -> (Result<String>, Value
             match ensure_mcp(&agent) {
                 Ok(added) => {
                     connected += 1;
-                    let what = if manual_mcp(&agent).is_some() { "MCP setup needs a manual step" } else if added { "MCP server added" } else { "MCP server already there" };
-                    out.push_str(&format!("{label}: {what}.\n"));
-                    if let Some(step) = &sign_in { out.push_str(&format!("  Sign in: {step}\n")); }
                     let manual = manual_mcp(&agent);
-                    if let Some(step) = &manual { out.push_str(&format!("  {step}\n")); }
-                    rows.push(json!({ "agent": harness, "label": label, "result": "connected", "added": added, "signIn": sign_in, "manualMcp": manual }));
+                    let what = if manual.is_some() { "MCP setup needs a manual step" } else if added { "MCP server added" } else { "MCP server already there" };
+                    let (line, row) = format_mcp_connect_row(harness, label, what, offered(harness), added, &sign_in, manual);
+                    out.push_str(&line);
+                    rows.push(row);
                 }
                 Err(e) => {
                     failed += 1;
@@ -1460,6 +1459,43 @@ pub(crate) fn connect_mcp(io: &Io, only: Option<&str>) -> (Result<String>, Value
             (connect_report(out, only, connected, failed), json!({ "ok": ok, "agents": rows }), ok)
         }
     }
+}
+
+/// Formats one connected agent's text lines and JSON row for `loop connect --mcp-only`.
+/// Harnesses Loop is not offered for still keep their MCP server (Impeccable's other tools work)
+/// and warn clearly that Loop doesn't support them yet.
+fn format_mcp_connect_row(
+    harness: &str,
+    label: &str,
+    what: &str,
+    loop_offered: bool,
+    added: bool,
+    sign_in: &Option<String>,
+    manual: Option<String>,
+) -> (String, Value) {
+    let mut line = if loop_offered {
+        format!("{label}: {what}.\n")
+    } else {
+        format!("{label}: {what}. {}\n", not_offered(harness))
+    };
+    if let Some(step) = sign_in {
+        line.push_str(&format!("  Sign in: {step}\n"));
+    }
+    if let Some(step) = &manual {
+        line.push_str(&format!("  {step}\n"));
+    }
+    let mut row = json!({
+        "agent": harness,
+        "label": label,
+        "result": "connected",
+        "added": added,
+        "signIn": sign_in,
+        "manualMcp": manual,
+    });
+    if !loop_offered {
+        row["loop"] = json!("unsupported");
+    }
+    (line, row)
 }
 
 /// One agent. A failure after the hooks were newly installed undoes them; an earlier,
@@ -1603,7 +1639,9 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
     // that won't start), the engine's own step stays: approve them in /hooks.
     if agent.harness == "codex" {
         if let Some(exe) = agent.executable.as_deref() {
-            if codex_trust::trust(exe, &agent.root, &commands(&spec)).is_ok() {
+            let mut written = commands(&spec);
+            written.extend(codex_trust::user_skill_hooks(io, &agent.root));
+            if codex_trust::trust(exe, &agent.root, &written).is_ok() {
                 manual.retain(|m| m != "Approve hooks via /hooks");
             }
         }
@@ -1737,6 +1775,18 @@ pub(crate) fn disconnect(io: &Io) -> Result<String> {
             Ok(result) => {
                 if spec.harness == "claude" && impeccable_account::sign_in_recorded(io) {
                     crate::claude_session::install_for(io, &spec.root);
+                }
+                if spec.harness == "codex" {
+                    // Removing Loop's groups can shift Impeccable's user-scope skill hooks
+                    // (appended after Loop by install/update) to lower indices, whose Codex
+                    // trust keys include the group index. Re-trust any remaining user skill
+                    // hooks at their new positions so Codex doesn't prompt for review again.
+                    let remaining_skill_hooks = codex_trust::user_skill_hooks(io, &spec.root);
+                    if !remaining_skill_hooks.is_empty() {
+                        if let Some(exe) = resolve(io, "codex") {
+                            let _ = codex_trust::trust(&exe, &spec.root, &remaining_skill_hooks);
+                        }
+                    }
                 }
                 match result["conflicts"].as_array().map_or(0, Vec::len) {
                     0 => out.push_str(&format!("{label}: disconnected.\n")),
@@ -2678,7 +2728,9 @@ fn upgrade_folder_hooks(
         let Some(exe) = resolve(io, "codex") else {
             return Err("couldn't find codex to trust its hooks; approve them in Codex with /hooks".into());
         };
-        if let Err(e) = codex_trust::trust(&exe, &target.root, &commands(&upgrade_spec)) {
+        let mut written = commands(&upgrade_spec);
+        written.extend(codex_trust::user_skill_hooks(io, &target.root));
+        if let Err(e) = codex_trust::trust(&exe, &target.root, &written) {
             return Err(format!("Codex didn't trust its hooks ({e}); approve them in Codex with /hooks"));
         }
     }
@@ -3915,5 +3967,37 @@ mod account_tests {
         assert!(cursor_app_present(&app_roots, &dot_cursor), "detected via existing ~/.cursor");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mcp_connect_row_warns_and_marks_unsupported_only_when_loop_is_not_offered() {
+        let (line, row) = format_mcp_connect_row(
+            "copilot",
+            "GitHub Copilot CLI",
+            "MCP server added",
+            false,
+            true,
+            &None,
+            None,
+        );
+        assert_eq!(
+            line,
+            "GitHub Copilot CLI: MCP server added. Loop doesn't support GitHub Copilot CLI yet.\n"
+        );
+        assert_eq!(row["result"], "connected");
+        assert_eq!(row["added"], true);
+        assert_eq!(row["loop"], "unsupported");
+
+        let (ok_line, ok_row) = format_mcp_connect_row(
+            "claude",
+            "Claude Code",
+            "MCP server added",
+            true,
+            true,
+            &None,
+            None,
+        );
+        assert_eq!(ok_line, "Claude Code: MCP server added.\n");
+        assert!(ok_row.get("loop").is_none(), "offered harness should not set loop=unsupported: {ok_row}");
     }
 }

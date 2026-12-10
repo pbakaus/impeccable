@@ -317,12 +317,23 @@ fn run_read(args: &[String], io: &mut Io) -> i32 {
                 if value["state"] != "ready" { io.out(&format!("Taste is {}.\n", value["state"].as_str().unwrap_or("off"))); }
                 // The person paused their own taste; the repository's rules still apply.
                 if value["paused"] == true { io.out("Your own taste is paused; these are this repository's rules.\n"); }
-                for rule in taste::rules(&value["rules"]).into_iter().chain(taste::rules(&value["repositoryRules"])) {
+                let all_rules: Vec<_> = taste::rules(&value["rules"])
+                    .into_iter()
+                    .chain(taste::rules(&value["repositoryRules"]))
+                    .collect();
+                for rule in &all_rules {
                     let label = if rule["direction"] == "prefer" { "Prefer" } else { "Avoid" };
                     io.out(&format!("- {label}: {}\n", rule["text"].as_str().unwrap_or_default()));
                 }
-                for key in ["say", "apply"] {
-                    if let Some(line) = value[key].as_str().filter(|s| !s.is_empty()) { io.out(&format!("{line}\n")); }
+                if !all_rules.is_empty() {
+                    if let Some(say) = value["say"].as_str().filter(|s| !s.is_empty()) {
+                        if let Some(line) = format_say_for_text(say) {
+                            io.out(&format!("{line}\n"));
+                        }
+                    }
+                    if let Some(apply) = value["apply"].as_str().filter(|s| !s.is_empty()) {
+                        io.out(&format!("{apply}\n"));
+                    }
                 }
                 io.out(&format!("rev: {}\n", value["rev"].as_str().unwrap_or_default()));
             }
@@ -330,6 +341,28 @@ fn run_read(args: &[String], io: &mut Io) -> i32 {
         }
         Err(message) => { io.err(&format!("{message}\n")); 1 }
     }
+}
+
+/// Format the server's `say` line for plain-text output so literal `<...>`
+/// placeholders (such as `Applied your taste: <the rule>`) are never printed
+/// raw as if unexpanded.
+fn format_say_for_text(say: &str) -> Option<String> {
+    let trimmed = say.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let (Some(open), Some(close)) = (trimmed.find('<'), trimmed.rfind('>')) {
+        if open < close {
+            let prefix = trimmed[..open].trim();
+            if !prefix.is_empty() {
+                return Some(format!(
+                    "When a choice follows one of these rules, say \"{prefix}\" followed by the rule."
+                ));
+            }
+            return None;
+        }
+    }
+    Some(trimmed.to_string())
 }
 
 fn read_command(args: &[String], io: &Io) -> Result<Value, String> {
