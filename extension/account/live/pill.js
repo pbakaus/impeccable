@@ -1099,15 +1099,26 @@
   /** What was measured, in the list's head and what's copied: the pick by its name, or the version by its number. */
   const checkedWhat = (c) => (c.on ? `Version ${c.on}` : inSecret() ? S.el.localName : S.pick.label);
 
-  const rowNote = (r) => r.fix || (!inSecret() ? r.detail : '');
+  const mentionsSecret = (text, hidden) => {
+    if (!text || !hidden.size) return false;
+    const plain = O().unescape(text);
+    for (const name of hidden) {
+      if (plain.includes(name)) return true;
+      const raw = name.slice(1);
+      if (raw.length >= 2 && new RegExp(`(?:^|[^\\w-])${raw.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&')}(?=$|[^\\w-])`).test(plain)) return true;
+    }
+    return false;
+  };
+
+  const rowNote = (r, hidden) => r.fix || (!inSecret() && !mentionsSecret(r.where, hidden) && !mentionsSecret(r.detail, hidden) ? r.detail : '');
 
   /** The list for the agent: each miss with where it is on the pick, then what wasn't checked. */
   function checkText() {
     const c = S.chk;
     const hidden = secretNames();
-    const named = (where) => where && !c.on && ![...hidden].some((name) => O().unescape(where).includes(name));
+    const named = (where) => where && !c.on && !mentionsSecret(where, hidden);
     return [`Check of ${checkedWhat(c)}, measured in the browser:`,
-      ...c.rows.map((r) => { const n = rowNote(r); return `${r.n}. ${r.what}${n ? ` (${n})` : ''}, ${KINDS[r.kind] ?? r.kind}${named(r.where) ? `: ${r.where}` : ''}`; }),
+      ...c.rows.map((r) => { const n = rowNote(r, hidden); return `${r.n}. ${r.what}${n ? ` (${n})` : ''}, ${KINDS[r.kind] ?? r.kind}${named(r.where) ? `: ${r.where}` : ''}`; }),
       ...c.missed.map((k) => `${KINDS[k]} wasn't checked.`)].join('\n');
   }
 
@@ -1115,7 +1126,8 @@
   function fixChecked() {
     const c = S.chk;
     if (!c || c.on || !c.rows.length || !loopOwned()) return;
-    const steer = `Fix what Check measured: ${c.rows.map((r) => { const n = rowNote(r); return `${r.what}${n ? ` (${n})` : ''}`; }).join('; ')}`.slice(0, 1800);
+    const hidden = secretNames();
+    const steer = `Fix what Check measured: ${c.rows.map((r) => { const n = rowNote(r, hidden); return `${r.what}${n ? ` (${n})` : ''}`; }).join('; ')}`.slice(0, 1800);
     c.open = false;
     if (LP.engine === 'instant') { LP.drewWith = 'instant'; void go(null, steer); } else loopDraw(steer);
   }

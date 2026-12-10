@@ -1451,4 +1451,56 @@ describe('Live via Loop: the worker and the pill together', () => {
     assert.equal(await page.evaluate(() => ImpeccableLive.pill.root().querySelector('.checks').hidden), true, 'dismissed list stays closed after answer lands');
     await page.evaluate(() => ImpeccableLive.pill.close());
   });
+
+  // Catches (Greptile on #2037) a secret descendant's class/id or text leaking through design detail into Copy or Fix
+  // when the user picks an ancestor container around a secret field.
+  it('omits secret descendant names and details from Copy and Fix while keeping non-secret sibling detail', async () => {
+    await page.evaluate(() => {
+      document.body.insertAdjacentHTML(
+        'beforeend',
+        '<section id="wrap-sec" style="margin:0 80px;padding:12px"><p class="ok" style="margin:0">Public copy</p><div data-impeccable-secret-field id="sec-key-77" class="secret-tok-99" style="height:24px">sk_test</div></section>',
+      );
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.__copied = t; } } });
+      window.__sent = [];
+      window.__check = [{
+        ok: true,
+        checked: ['design'],
+        missed: [],
+        rows: [
+          { n: 1, kind: 'design', what: 'Text overflow', fix: '', detail: 'Overflow in .secret-tok-99 (clipped)', where: '#wrap-sec', box: null },
+          { n: 2, kind: 'design', what: 'Clipped text', fix: '', detail: 'sk_test_hidden_value', where: '#sec-key-77', box: null },
+          { n: 3, kind: 'design', what: 'Low contrast text', fix: '', detail: '2.9:1 contrast (needs 4.5:1)', where: '#wrap-sec > p.ok', box: null },
+        ],
+      }];
+      window.chrome.runtime.sendMessage = async (m) => {
+        window.__sent.push(m.liveLoop);
+        if (m.liveLoop.check) return window.__check.shift() ?? { ok: true, rows: [], checked: ['design'], missed: [] };
+        return m.liveLoop.draw ? { ok: true, drawId: 'ds' } : { ok: true };
+      };
+    });
+    await direct({ ownerGen: 15, own: true, until: 60_000 });
+    const s0 = (await direct({ report: true })).state;
+    await direct({ ownerGen: 15, cmd: { kind: 'mode', mode: 'pick' }, selGen: s0.selGen });
+    const wrap = await (await page.$('#wrap-sec')).boundingBox();
+    await page.mouse.move(wrap.x + 6, wrap.y + 6);
+    await page.mouse.click(wrap.x + 6, wrap.y + 6);
+    await tick(450);
+    const copyBtn = await page.evaluateHandle(() => [...ImpeccableLive.pill.root().querySelectorAll('.checks .foot button')].find((x) => x.textContent.trim() === 'Copy'));
+    await copyBtn.click();
+    await tick(40);
+    const copied = await page.evaluate(() => window.__copied);
+    assert.ok(!copied.includes('secret-tok-99'), `Copy leaked secret descendant class: ${copied}`);
+    assert.ok(!copied.includes('sec-key-77'), `Copy leaked secret descendant id: ${copied}`);
+    assert.ok(!copied.includes('sk_test_hidden_value'), `Copy leaked secret descendant detail: ${copied}`);
+    assert.ok(copied.includes('2.9:1 contrast (needs 4.5:1)'), `Copy dropped non-secret sibling detail: ${copied}`);
+    const fixBtn = await page.evaluateHandle(() => [...ImpeccableLive.pill.root().querySelectorAll('.checks .foot button')].find((x) => x.textContent.trim() === 'Fix'));
+    await fixBtn.click();
+    await tick(40);
+    const fixDraw = (await page.evaluate(() => window.__sent)).filter((m) => m.draw).at(-1);
+    assert.ok(!fixDraw.draw.steer.includes('secret-tok-99'), `Fix leaked secret descendant class: ${fixDraw.draw.steer}`);
+    assert.ok(!fixDraw.draw.steer.includes('sec-key-77'), `Fix leaked secret descendant id: ${fixDraw.draw.steer}`);
+    assert.ok(!fixDraw.draw.steer.includes('sk_test_hidden_value'), `Fix leaked secret descendant detail: ${fixDraw.draw.steer}`);
+    assert.ok(fixDraw.draw.steer.includes('2.9:1 contrast (needs 4.5:1)'), `Fix dropped non-secret sibling detail: ${fixDraw.draw.steer}`);
+    await page.evaluate(() => { ImpeccableLive.pill.close(); document.getElementById('wrap-sec').remove(); });
+  });
 });
