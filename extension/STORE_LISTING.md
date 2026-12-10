@@ -75,6 +75,12 @@ Source code: https://github.com/pbakaus/impeccable
 No rule count: the registry has 62 rules, but some can't fire in the extension, such as the four that need a
 project's DESIGN.md.
 
+### What's new (version notes for 1.5.1)
+
+```text
+Bug fixes and more reliable checks.
+```
+
 ### What's new (version notes for 1.5.0)
 
 ```text
