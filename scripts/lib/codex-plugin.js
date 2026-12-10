@@ -39,7 +39,6 @@ export function buildCodexPluginManifest(rootManifest, { commandCount = 24 } = {
       brandColorDark: '#E2AE38',
       composerIcon: './assets/icon.png',
       logo: './assets/icon.png',
-      screenshots: [],
     },
   };
 }
