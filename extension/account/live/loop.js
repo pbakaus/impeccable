@@ -20,10 +20,11 @@ const ABSENT_MS = 30_000;
 const HANDSHAKE_MS = 10_000;
 const NONCE = /^[A-Za-z0-9_-]{22,64}$/;
 const HASH = /^[0-9a-f]{64}$/;
-const KINDS = new Set(['version', 'steer', 'keep', 'letGo', 'mode', 'engine', 'place', 'remove', 'noteRead', 'transferred']);
+const KINDS = new Set(['version', 'steer', 'keep', 'letGo', 'mode', 'engine', 'place', 'remove', 'compare', 'noteRead', 'transferred']);
 const MODES = ['browse', 'pick', 'insert', 'remove', 'note'];
 const ENGINES = ['designer', 'instant'];
 const PLACES = ['before', 'after', 'inside'];
+const ACTIONS = ['bolder', 'quieter', 'distill', 'polish', 'typeset', 'colorize', 'layout', 'delight', 'overdrive'];
 /** A note's picture: at most this many bytes, read by Loop in chunks of at most NOTE_CHUNK. */
 const NOTE_MAX = 20 * 1024 * 1024;
 const NOTE_CHUNK = 512 * 1024;
@@ -248,7 +249,10 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       // Drawing only while the designer works: once its versions are in, the line shows them, not a draw.
       ...(drawing && drawing.docId === docId && !drawing.done ? { drawing: { drawId: drawing.drawId, engine: 'designer' } } : snap.working ? { drawing: { drawId: snap.working, engine: 'instant' } } : {}),
       // No note is `false`, never null: every Loop to date reads noteOn as a plain Bool, and a null fails its whole state.
-      versions, ...(shownVariantId ? { shownVariantId } : {}), noteOn: note && note.docId === docId ? noteOf(note) : false, engine: snap.engine ?? engine, designerConnected: true,
+      versions, ...(shownVariantId ? { shownVariantId } : {}), noteOn: note && note.docId === docId ? noteOf(note) : false, engine: snap.engine ?? engine,
+      ...(snap.drewWith ? { drewWith: snap.drewWith } : {}), ...(snap.action ? { action: snap.action } : {}),
+      ...(snap.canCompare ? { canCompare: true } : {}), ...(snap.comparing ? { comparing: true } : {}),
+      designerConnected: true,
       capabilities: { instant: true, voice: true, designer: true, notes: true },
     });
   }
@@ -387,8 +391,8 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       // Keep is for the draw on view now: the pill checks it is still that one.
       const completed = completedDraws.get(docId);
       const drawId = drawing?.docId === docId ? drawing.drawId : completed?.selGen === snap.selGen ? completed.drawId : null;
-      const activeEngine = snap.engine ?? engine;
-      if (m.kind === 'keep' && !drawId && activeEngine !== 'instant') return 'stale';
+      const keepEngine = snap.drewWith ?? snap.engine ?? engine;
+      if (m.kind === 'keep' && !drawId && keepEngine !== 'instant') return 'stale';
       // The note's picture is the worker's alone: read, or let go once Loop has sent it.
       if (m.kind === 'noteRead') return noteChunk(m);
       if (m.kind === 'transferred') {
@@ -396,9 +400,12 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
         note = null; sendState();
         return 'done';
       }
-      if ((m.kind === 'mode' && !MODES.includes(m.mode)) || (m.kind === 'engine' && !ENGINES.includes(m.engine)) || (m.kind === 'place' && !PLACES.includes(m.place))) return 'refused';
+      if ((m.kind === 'mode' && !MODES.includes(m.mode)) || (m.kind === 'engine' && !ENGINES.includes(m.engine)) || (m.kind === 'place' && !PLACES.includes(m.place))
+        || (m.kind === 'steer' && m.action != null && !ACTIONS.includes(m.action))) return 'refused';
       if (m.kind === 'remove' && m.rev !== snap.rev) return 'stale';
-      const cmd = { kind: m.kind, ...(m.kind === 'version' || m.kind === 'keep' ? { variantId: String(m.variantId ?? '') } : {}), ...(m.kind === 'steer' ? { text: String(m.text ?? '').slice(0, 2000) } : {}), ...(m.kind === 'keep' ? { drawId } : {}),
+      const cmd = { kind: m.kind, ...(m.kind === 'version' || m.kind === 'keep' ? { variantId: String(m.variantId ?? '') } : {}),
+        ...(m.kind === 'steer' ? { text: String(m.text ?? '').slice(0, 2000), ...(m.action ? { action: m.action } : {}) } : {}),
+        ...(m.kind === 'keep' ? { drawId } : {}),
         ...(m.kind === 'mode' ? { mode: m.mode } : {}), ...(m.kind === 'engine' ? { engine: m.engine } : {}), ...(m.kind === 'place' ? { place: m.place } : {}) };
       if (m.kind === 'mode') {
         // A new mode drops the pick: the draw and the note go with it.
@@ -425,7 +432,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       // Keep goes to the designer once the person's Keep is acknowledged: one transaction, for the draw it was asked for.
       // Instant's version is the designer's to write (op apply): the version itself and the element it replaces, as it
       // was, both capped together as a draw is.
-      if (outcome === 'done' && m.kind === 'keep' && (snap.engine ?? engine) === 'instant') {
+      if (outcome === 'done' && m.kind === 'keep' && keepEngine === 'instant') {
         const { element, original } = answer;
         const txId = uuid();
         const shape = (e) => e && { name: String(e.name ?? '').slice(0, 120), html: String(e.html ?? ''), css: String(e.css ?? '') };
@@ -476,6 +483,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     if (m.draw) {
       const d = m.draw;
       const draw = { type: 'draw', txId: uuid(), drawId: uuid(), docId, selGen: snap.selGen, origin: new URL(sender.url).origin, element: d.element, steer: d.steer == null ? null : String(d.steer).slice(0, 2000),
+        ...(ACTIONS.includes(d.action) ? { action: d.action } : {}),
         // In insert mode the designer draws a new element at the place, not a restyle of the pick.
         ...(snap.mode === 'insert' && snap.pick?.place ? { insert: { place: snap.pick.place } } : {}) };
       if (bytes(draw) > DRAW_MAX) { reply({ ok: false, why: 'too-big' }); return false; }
@@ -491,6 +499,40 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       if (drawing && m.cancel === drawing.drawId) { if (!drawing.done) post({ type: 'cancel', drawId: drawing.drawId }); drawing = null; sendState(); }
       if (completedDraws.get(docId)?.drawId === m.cancel) completedDraws.delete(docId);
       reply({ ok: true });
+      return false;
+    }
+    if (m.keep) {
+      const k = m.keep;
+      if (!snap || snap.docId !== docId || k.selGen !== snap.selGen) { reply({ ok: false, outcome: 'stale' }); return false; }
+      const shape = (e) => e && typeof e.html === 'string' && { name: String(e.name ?? '').slice(0, 120), html: e.html, css: String(e.css ?? '') };
+      if (k.op === 'remove') {
+        const element = shape(k.element);
+        if (!element || !HASH.test(k.hash ?? '') || bytes(element) > DRAW_MAX) { reply({ ok: false, outcome: 'refused' }); return false; }
+        const txId = uuid();
+        keeps.set(txId, { tabId, docId, ownerGen: owner.ownerGen, drawId: null, op: 'remove', selGen: snap.selGen });
+        post({ type: 'keep', txId, op: 'remove', cmdId: uuid(), docId, selGen: snap.selGen, hash: k.hash, drawId: null, variantId: null, element, source: snap.pick?.source ?? null });
+        reply({ ok: true, txId });
+        return false;
+      }
+      if (k.op === 'apply') {
+        const element = shape(k.element);
+        const original = shape(k.original);
+        if (!element || !original || !str(k.variantId, 64) || !HASH.test(k.hash ?? '')) { reply({ ok: false, outcome: 'refused' }); return false; }
+        const txId = uuid();
+        const keep = { type: 'keep', txId, op: 'apply', cmdId: uuid(), docId, selGen: snap.selGen, hash: k.hash, drawId: null, variantId: k.variantId, element, original, source: snap.pick?.source ?? null };
+        if (bytes(keep) > DRAW_MAX) { reply({ ok: false, outcome: 'refused' }); return false; }
+        keeps.set(txId, { tabId, docId, ownerGen: owner.ownerGen, drawId: null, op: 'apply' });
+        post(keep);
+        reply({ ok: true, txId });
+        return false;
+      }
+      const nowCompleted = completedDraws.get(docId);
+      const nowDrawId = drawing?.docId === docId ? drawing.drawId : nowCompleted?.selGen === snap.selGen ? nowCompleted.drawId : null;
+      if (!nowDrawId || k.drawId !== nowDrawId || !str(k.variantId, 64)) { reply({ ok: false, outcome: 'stale' }); return false; }
+      const txId = uuid();
+      keeps.set(txId, { tabId, docId, ownerGen: owner.ownerGen, drawId: nowDrawId });
+      post({ type: 'keep', txId, drawId: nowDrawId, variantId: k.variantId });
+      reply({ ok: true, txId });
       return false;
     }
     // The pill closed (Esc to the end): Loop's ownership ends with it.
@@ -563,6 +605,10 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       origin: new URL(url).origin, tabId, docId, selGen: Number.isInteger(s.selGen) ? s.selGen : 0, tabLabel: String(title ?? '').slice(0, 200),
       mode: MODES.includes(s.mode) ? s.mode : 'browse',
       ...(ENGINES.includes(s.engine) ? { engine: s.engine } : {}),
+      ...(ENGINES.includes(s.drewWith) ? { drewWith: s.drewWith } : {}),
+      ...(ACTIONS.includes(s.action) ? { action: s.action } : {}),
+      ...(s.canCompare === true ? { canCompare: true } : {}),
+      ...(s.comparing === true ? { comparing: true } : {}),
       pick: s.pick ? { name: String(s.pick.name ?? '').slice(0, 120), ...(s.pick.source ? { source: String(s.pick.source).slice(0, 300) } : {}), ...(rectOf(s.pick.rect) ? { rect: rectOf(s.pick.rect) } : {}),
         // sha256 hex of the pick as it would leave, html + '\n' + css: Loop pins it at a press (see the keeps below).
         ...(HASH.test(s.pick.hash ?? '') ? { hash: s.pick.hash } : {}),

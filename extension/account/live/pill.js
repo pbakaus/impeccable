@@ -1,17 +1,13 @@
-// Live (REN-2536, REN-2866): the picker and the bar, as Paul picked it (docs/picks/ren-2866-live-bar/b-field-palette.html,
-// "Field and palette", Loop 01a238e9). The person points at an element of their own page and clicks it; a card under it
-// holds a field and the actions as one recessed palette of icon-over-label keys; while it works a light travels the
-// element's outline; then a pill holds the numbered versions, Compare, the gold Keep and a way out; Keep copies the
-// version for their coding agent. The look is the app's and Loop's (the brand's brand.css, design-system/DESIGN.md), light
-// or dark as the person's system is, as Loop follows it. Everything Live draws sits in one fixed root (`.impeccable-live`,
-// its own shadow tree), so nothing on the page moves, and the page's own measurements leave it out (content-script.js `OWN`).
-// Without Loop the pill only says what's missing, as a notice at the foot of the window (REN-3110); it never picks then.
-// A classic script for the content world, loaded after sanitize, edits, capture and render; adds `pill`.
+// Live: the in-extension compact bar (global bottom mode capsule + single-row contextual bar + 3x3 action popover).
+// Everything Live draws sits in one fixed closed shadow root (`.impeccable-live`), following system light/dark appearance
+// automatically so nothing on the host page moves and page measurements exclude it (content-script.js `OWN`).
+// Starts in Browse mode when Loop attaches to a local app tab so clicks and Escape stay the site's until a mode is chosen.
+// A classic script for the content world, loaded after sanitize, edits, capture, render and outbound; adds `pill`.
 (() => {
   const L = globalThis.ImpeccableLive;
   if (L.pill) { L.pill.start(); return; }
 
-  /** The actions Live draws, in the skill bar's order, with its icons (crates/live/src/vocabulary.rs). */
+  /** The canonical Impeccable sub-commands, in the skill bar's order with its stroked icons. */
   const ACTIONS = [
     ['bolder', 'Bolder', '<rect x="6" y="12" width="4" height="7" rx="0.5"/><rect x="14" y="5" width="4" height="14" rx="0.5"/>'],
     ['quieter', 'Quieter', '<rect x="6" y="5" width="4" height="14" rx="0.5"/><rect x="14" y="12" width="4" height="7" rx="0.5"/>'],
@@ -23,6 +19,9 @@
     ['delight', 'Delight', '<path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/>'],
     ['overdrive', 'Overdrive', '<path d="M13 3L5 13h5l-1 8 9-12h-6z"/>'],
   ];
+  const ACTION_IDS = new Set(ACTIONS.map(([a]) => a));
+  const actionLabel = (id) => ACTIONS.find(([k]) => k === id)?.[1] ?? '';
+
   const LINES = {
     'not-pro': 'Live needs Impeccable Pro.',
     scope: 'Sign in again to use Live.',
@@ -33,10 +32,7 @@
     insecure: 'Copy works on localhost or https.',
   };
   const lineFor = (why) => LINES[why] ?? LINES.failed;
-  /**
-   * Why Live stays quiet on this app (REN-3110, account/live/loop.js `notice`): what's missing and the one thing to do.
-   * `code` is a command to copy; `act` a press the worker answers. `found` names the Loop that is installed.
-   */
+
   const NOTICES = {
     absent: { line: 'Live needs Impeccable Loop.', code: 'npx impeccable loop install' },
     found: (loop) => ({ line: `Your Loop is for ${loop}. Switch this extension to ${loop} in Settings to use Live.`, act: ['settings', 'Open Settings'] }),
@@ -44,7 +40,6 @@
     account: { line: 'Loop isn’t signed in to this account. Sign in to Loop with it to use Live.' },
     update: { line: 'Update Impeccable Loop to use Live.', code: 'npx impeccable loop update' },
     scope: { line: LINES.scope, act: ['sign-in', 'Sign in'] },
-    // Loop's word: no designer bound for this app, so Loop's line never takes the page.
     none: { line: 'No designer for this app yet. In its repo, ask your coding agent to run:', code: 'npx impeccable designer' },
   };
   const noticeOf = (why) => {
@@ -53,135 +48,275 @@
     const n = ['absent', 'closed', 'account', 'update', 'scope'].includes(why?.loop) ? NOTICES[why.loop] : null;
     return n ? { key: why.loop, ...n } : null;
   };
-  // Small stroked inline icons on a 24 grid (DESIGN.md, Shapes).
+
   const svg = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  const BRAND = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 2.5H13.5L5.5 21.5H5Q2.5 21.5 2.5 19V5Q2.5 2.5 5 2.5Z"/><path d="M16.5 2.5H19Q21.5 2.5 21.5 5V19Q21.5 21.5 19 21.5H8.5Z"/></svg>';
   const ICON = {
     go: svg('<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>'),
     check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
     x: svg('<path d="M7 7l10 10M17 7 7 17"/>'),
     cmp: svg('<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M12 3v18"/>'),
     grip: svg('<path d="m9 8-4 4 4 4M15 8l4 4-4 4"/>'),
+    prev: svg('<path d="M15 6l-6 6 6 6"/>'),
+    next: svg('<path d="M9 6l6 6-6 6"/>'),
+    chev: svg('<path d="M6 9l6 6 6-6"/>'),
+    edit: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+    pick: svg('<circle cx="12" cy="12" r="9"/><path d="M22 12h-4M6 12H2M12 6V2M12 22v-4"/>'),
+    insert: svg('<path d="M12 5v14M5 12h14"/>'),
+    remove: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
+    note: svg('<path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'),
+    sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>'),
+    moon: svg('<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>'),
   };
 
-  // Tokens from the brand's brand.css (light and dark) and design-system/tokens.css (rules). The page can't
-  // load the brand faces into this root, so Albert Sans and JetBrains Mono fall to their own stated stacks.
-  const LIGHT = `--paper: oklch(97.8% 0 0); --float: oklch(100% 0 0); --raised-surface: oklch(100% 0 0); --field: oklch(100% 0 0);
-      --inset: oklch(95% 0 0); --text: oklch(20% 0 0); --text-2: oklch(39% 0 0); --muted: oklch(48% 0 0);
-      --rule-strong: oklch(13% 0 0 / .14); --control: oklch(56% 0 0); --hover: oklch(94% 0 0); --action: oklch(20% 0 0);
-      --action-hover: oklch(30% 0 0); --on-action: oklch(100% 0 0); --focus: oklch(57% 0 0); --pick: oklch(85% .055 188);
-      --pick-text: oklch(23% .025 188); --shade: oklch(13% 0 0 / .14); --cap-light: oklch(100% 0 0 / .85);`;
-  const DARK = `--paper: oklch(17% 0 0); --float: oklch(26.5% 0 0); --raised-surface: oklch(32% 0 0); --field: oklch(20% 0 0);
-      --inset: oklch(13% 0 0); --text: oklch(95% 0 0); --text-2: oklch(82% 0 0); --muted: oklch(73% 0 0);
-      --rule-strong: oklch(100% 0 0 / .14); --control: oklch(66% 0 0); --hover: oklch(30% 0 0); --action: oklch(95% 0 0);
-      --action-hover: oklch(88% 0 0); --on-action: oklch(13% 0 0); --focus: oklch(64% 0 0); --pick: oklch(38% .055 188);
-      --pick-text: oklch(97% .01 188); --shade: oklch(0% 0 0 / .48); --cap-light: oklch(100% 0 0 / .12);`;
+  // OKLCH tokens matching the chosen compact-bar direction in light (default) and dark (`prefers-color-scheme: dark`).
+  const LIGHT = `--i-bg: oklch(100% 0 0); --i-bg-deep: oklch(96.5% 0 0); --i-raised: oklch(100% 0 0);
+      --i-hover: oklch(94.5% 0 0); --i-well: oklch(93.5% 0 0); --i-text: oklch(20% 0 0); --i-text-2: oklch(34% 0 0);
+      --i-muted: oklch(40% 0 0); --i-border: oklch(13% 0 0 / .16); --i-hairline: oklch(13% 0 0 / .11);
+      --i-cap-top: oklch(100% 0 0 / .9); --i-gold-soft: oklch(84% .19 80.46 / .24); --i-gold-ink: oklch(44% .13 76);
+      --i-brand: oklch(20% 0 0); --i-act-icon: oklch(20% 0 0); --i-green: oklch(54% .16 148);
+      --i-danger: oklch(53% .21 25); --i-danger-soft: oklch(53% .21 25 / .12); --i-focus: oklch(54% 0 0);
+      --i-paper: oklch(97.8% 0 0); --i-shadow: 0 3px 8px oklch(13% 0 0 / .10), 0 18px 44px oklch(13% 0 0 / .16);
+      --i-cap-shadow: inset 0 1px 0 var(--i-cap-top), 0 1px 2px oklch(13% 0 0 / .14);
+      --i-well-shadow: inset 0 1px 3px oklch(13% 0 0 / .12);`;
+  const DARK = `--i-bg: oklch(19% 0 0); --i-bg-deep: oklch(14.5% 0 0); --i-raised: oklch(27% 0 0);
+      --i-hover: oklch(24% 0 0); --i-well: oklch(13% 0 0); --i-text: oklch(96% 0 0); --i-text-2: oklch(82% 0 0);
+      --i-muted: oklch(68% 0 0); --i-border: oklch(100% 0 0 / .13); --i-hairline: oklch(100% 0 0 / .10);
+      --i-cap-top: oklch(100% 0 0 / .10); --i-gold-soft: oklch(84% .19 80.46 / .15); --i-gold-ink: oklch(84% .19 80.46);
+      --i-brand: oklch(84% .19 80.46); --i-act-icon: oklch(84% .19 80.46); --i-green: oklch(68% .16 148);
+      --i-danger: oklch(62% .21 25); --i-danger-soft: oklch(62% .21 25 / .16); --i-focus: oklch(70% 0 0);
+      --i-paper: oklch(17% 0 0); --i-shadow: 0 3px 8px oklch(0% 0 0 / .24), 0 18px 44px oklch(0% 0 0 / .32);
+      --i-cap-shadow: inset 0 1px 0 var(--i-cap-top), 0 1px 2px oklch(0% 0 0 / .36);
+      --i-well-shadow: inset 0 1px 2px oklch(0% 0 0 / .55);`;
+
   const CSS = `
     :host { all: initial !important; position: fixed !important; inset: 0 !important; z-index: 2147483647 !important;
       pointer-events: none !important; contain: strict !important; display: block !important; }
     * { box-sizing: border-box; }
     .ui { ${LIGHT}
-      --gold: oklch(84% .19 80.46); --on-gold: oklch(13% 0 0);
-      --overlay: 0 3px 8px var(--shade), 0 18px 48px var(--shade); --raised: 0 1px 3px var(--shade), 0 5px 12px var(--shade);
-      --cap: inset 0 1px 0 var(--cap-light), 0 1px 2px var(--shade); --well: inset 0 1px 3px var(--shade);
-      --sans: "Albert Sans", "Avenir Next", "Helvetica Neue", Arial, sans-serif;
-      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font: 400 13px/20px var(--sans); color: var(--text); -webkit-font-smoothing: antialiased; }
-    @media (prefers-color-scheme: dark) { .ui { ${DARK} } }
-    .ui ::selection { background: var(--pick); color: var(--pick-text); }
-    svg { width: 16px; height: 16px; flex: none; display: block; }
+      --i-gold: oklch(84% .19 80.46); --i-gold-hover: oklch(88% .17 82); --i-on-gold: oklch(13% 0 0);
+      --i-sans: "Albert Sans", "Avenir Next", "Helvetica Neue", Arial, sans-serif;
+      --i-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --i-ease: cubic-bezier(.16, 1, .3, 1);
+      font: 400 13px/20px var(--i-sans); color: var(--i-text); -webkit-font-smoothing: antialiased; }
+    @media (prefers-color-scheme: dark) { .ui:not([data-bar-theme="light"]) { ${DARK} } }
+    .ui[data-bar-theme="dark"] { ${DARK} }
+    .ui ::selection { background: var(--i-gold-soft); color: var(--i-text); }
+    svg { width: 15px; height: 15px; flex: none; display: block; }
+    button:focus-visible, input:focus-visible { outline: 1.5px solid var(--i-focus); outline-offset: 2px; }
     [hidden] { display: none !important; }
-    /* A picked picture is an ink ring with a paper halo, so it shows on any page. */
-    .ring { position: fixed; border: 2px solid var(--text); border-radius: 4px; box-shadow: 0 0 0 1px var(--paper), inset 0 0 0 1px var(--paper); }
-    .ring.rm { border-style: dashed; }
-    .run { position: fixed; overflow: visible; }
-    .run rect { fill: none; }
-    .run .b { stroke: var(--paper); stroke-width: 4; opacity: .7; }
-    .run .l { stroke: var(--text); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 18 82; animation: run 2.4s linear infinite; }
+
+    /* Selection, hover, remove & note outline */
+    .ring { position: fixed; pointer-events: none; z-index: 90; border: 2px solid var(--i-gold); border-radius: 10px;
+      box-shadow: 0 0 0 1px oklch(0% 0 0 / .24), inset 0 0 0 1px oklch(0% 0 0 / .18); transition: opacity .15s var(--i-ease); }
+    .ring.hover-only { border-width: 1.5px; opacity: .88; }
+    .ring.rm { border-color: var(--i-danger); border-style: dashed; }
+    .ring.note-ring { border-color: oklch(70% .12 188); }
+
+    /* Insert placement rail */
+    .ins-rail { position: fixed; pointer-events: none; z-index: 92; height: 3px; border-radius: 999px;
+      background: var(--i-gold); box-shadow: 0 0 0 1px oklch(0% 0 0 / .25); }
+    .ins-rail::before { content: attr(data-label); position: absolute; left: 0; top: -24px; padding: 2px 7px; border-radius: 4px;
+      background: var(--i-bg); color: var(--i-gold-ink); border: 1px solid var(--i-border);
+      font: 500 11px/16px var(--i-mono); letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; }
+
+    /* Travelling gold light outline while working */
+    .run { position: fixed; pointer-events: none; z-index: 91; overflow: visible; }
+    .run rect { fill: none; stroke: var(--i-gold); }
+    .run .b { stroke-width: 2; opacity: .35; }
+    .run .l { stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 16 84; animation: run 2.2s linear infinite; }
     @keyframes run { to { stroke-dashoffset: -100; } }
-    /* Legends: mono caps printed on a small float. */
-    .tag, .cmp-l { position: fixed; height: 20px; padding: 0 6px; border-radius: 2px; background: var(--float); color: var(--text);
-      box-shadow: var(--raised); font: 500 11px/20px var(--mono); letter-spacing: .08em; text-transform: uppercase; white-space: nowrap;
-      max-width: 40ch; overflow: hidden; text-overflow: ellipsis; }
-    .pa { position: fixed; pointer-events: auto; width: max-content; max-width: calc(100vw - 16px); }
-    /* The card (asking) and the pill (working, versions, kept): one float, its radius concentric with what it holds. */
-    .card { background: var(--float); border: 1px solid var(--rule-strong); border-radius: 14px; box-shadow: var(--overlay); padding: 6px;
-      width: min(600px, calc(100vw - 16px)); }
-    /* One row where it fits; in a narrow window it wraps, so Keep and Discard never leave the screen. 23px is half a
-       row, so a single row is still a pill. */
-    .pill { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; background: var(--float);
-      border: 1px solid var(--rule-strong); border-radius: 23px; box-shadow: var(--overlay); padding: 6px; white-space: nowrap; }
-    .line { padding: 4px 6px 8px; color: var(--text); white-space: normal; }
-    .top { display: flex; gap: 8px; align-items: center; }
-    .inp { flex: 1; min-width: 0; height: 40px; padding: 0 12px; margin: 0; background: var(--field); color: var(--text);
-      border: 1px solid var(--control); border-radius: 8px; box-shadow: var(--well); font: 400 14px/20px var(--sans); outline: none;
-      caret-color: var(--text); }
-    .inp::placeholder { color: var(--muted); opacity: 1; }
-    .inp:focus { border-color: var(--text); }
-    .k { appearance: none; border: 0; background: transparent; color: var(--text-2); font: 500 13px/20px var(--sans); cursor: pointer;
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0; }
-    .k:focus-visible { outline: 1.5px solid var(--focus); outline-offset: 2px; }
-    .go { width: 40px; height: 40px; flex: none; border-radius: 8px; background: var(--action); color: var(--on-action); box-shadow: var(--cap); }
-    .go:hover { background: var(--action-hover); }
-    .palette { display: grid; grid-template-columns: repeat(9, 1fr); gap: 2px; margin-top: 6px; padding: 3px; border-radius: 8px;
-      background: var(--inset); box-shadow: var(--well); }
-    .tile { flex-direction: column; gap: 4px; height: 52px; border-radius: 5px; font: 500 11px/12px var(--sans); }
-    .tile svg { width: 18px; height: 18px; }
-    .tile:hover, .tile:focus-visible { background: var(--raised-surface); color: var(--text); box-shadow: var(--cap); }
-    .strip { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--inset); box-shadow: var(--well); }
-    .strip .k { height: 28px; min-width: 32px; padding: 0 12px; border-radius: 999px; font: 500 11px/16px var(--mono); letter-spacing: .04em;
-      text-transform: uppercase; font-variant-numeric: tabular-nums; }
-    .strip .k:hover { color: var(--text); }
-    .strip .k[aria-pressed="true"] { background: var(--raised-surface); color: var(--text); box-shadow: var(--cap); }
-    .key { height: 34px; padding: 0 14px 0 12px; border-radius: 999px; background: var(--raised-surface); color: var(--text);
-      border: 1px solid var(--rule-strong); box-shadow: var(--cap); }
-    .key[aria-pressed="true"] { background: var(--inset); box-shadow: var(--well); }
-    /* The one gold key: the action we want taken here. Gold never wears an outline. */
-    .keep { height: 34px; padding: 0 16px 0 12px; border-radius: 999px; background: var(--gold); color: var(--on-gold); font-weight: 600; }
-    .keep:hover { filter: brightness(1.05); }
-    .keep[disabled] { background: var(--inset); color: var(--muted); cursor: default; filter: none; }
-    .quiet { height: 34px; min-width: 34px; border-radius: 999px; color: var(--muted); }
-    .quiet:hover { background: var(--hover); color: var(--text); }
-    .quiet.word { padding: 0 14px; color: var(--text-2); }
-    .txt { padding: 0 6px 0 10px; color: var(--text); }
-    .pill .mark { display: inline-flex; padding-left: 8px; color: var(--text); }
-    /* The notice: what's missing, then its command or its one press, and a way to close it, in one row. In a narrow
-       window the words and the close share the first row and the actions take the second; the words wrap. */
-    .note { flex-wrap: nowrap; justify-content: flex-start; white-space: normal; }
-    .note .txt { flex: 0 1 auto; min-width: 0; }
-    .acts { display: inline-flex; flex: none; gap: 8px; align-items: center; }
-    .cmd { padding: 0 10px; border-radius: 999px; background: var(--inset); box-shadow: var(--well); color: var(--text);
-      font: 400 12px/34px var(--mono); white-space: nowrap; user-select: all; }
+
+    /* Floating hover tag & compare legends */
+    .tag, .cmp-l { position: fixed; pointer-events: none; z-index: 93; height: 22px; padding: 0 7px; border-radius: 4px;
+      background: var(--i-bg); color: var(--i-text); border: 1px solid var(--i-border);
+      box-shadow: 0 2px 6px oklch(0% 0 0 / .18); font: 500 11px/20px var(--i-mono); letter-spacing: .07em;
+      text-transform: uppercase; white-space: nowrap; max-width: 40ch; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Tier 1: Global Bottom Capsule */
+    .gbar { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 120; pointer-events: auto;
+      display: inline-flex; align-items: center; height: 44px; padding: 4px 6px 4px 12px; gap: 4px;
+      max-width: calc(100vw - 16px); background: var(--i-bg); border: 1px solid var(--i-border); border-radius: 12px;
+      box-shadow: var(--i-shadow), inset 0 1px 0 var(--i-cap-top); transition: opacity .2s var(--i-ease); }
+    .g-brand { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 28px;
+      color: var(--i-brand); flex: none; }
+    .g-brand svg { width: 17px; height: 17px; }
+    .g-dot { position: absolute; right: 0; bottom: 3px; width: 6px; height: 6px; border-radius: 999px;
+      background: var(--i-green); box-shadow: 0 0 0 2px var(--i-bg); }
+    .g-dot.off { background: var(--i-muted); }
+    .g-sep { width: 1px; height: 20px; background: var(--i-hairline); margin: 0 3px; flex: none; }
+    .g-modes { display: inline-flex; align-items: center; gap: 2px; }
+    .g-mode { appearance: none; border: 0; background: transparent; color: var(--i-muted);
+      font: 500 12.5px/20px var(--i-sans); height: 32px; min-width: 32px; padding: 0 8px; border-radius: 8px; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; position: relative;
+      transition: background .12s var(--i-ease), color .12s var(--i-ease); }
+    .g-mode:hover { background: var(--i-hover); color: var(--i-text); }
+    .g-mode[aria-pressed="true"] { background: var(--i-raised); color: var(--i-text); box-shadow: var(--i-cap-shadow); padding: 0 11px 0 9px; }
+    .g-mode[aria-pressed="true"]::after { content: ""; position: absolute; left: 50%; transform: translateX(-50%); bottom: 2px;
+      width: 12px; height: 2px; border-radius: 2px; background: var(--i-gold); }
+    .g-mode[data-mode="remove"][aria-pressed="true"]::after { background: var(--i-danger); }
+    .g-mode .ml { display: inline-block; max-width: 0; opacity: 0; margin-left: 0; overflow: hidden;
+      transition: max-width .22s var(--i-ease), opacity .16s var(--i-ease), margin-left .22s var(--i-ease); }
+    .g-mode[aria-pressed="true"] .ml { max-width: 72px; opacity: 1; margin-left: 6px; }
+    .eng-strip { display: inline-flex; align-items: center; height: 32px; padding: 3px; gap: 2px; border-radius: 9px;
+      background: var(--i-well); box-shadow: var(--i-well-shadow); flex: none; }
+    .eng-btn { appearance: none; border: 0; background: transparent; color: var(--i-muted); font: 500 12px/16px var(--i-sans);
+      height: 26px; padding: 0 9px; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+      white-space: nowrap; transition: background .14s var(--i-ease), color .14s var(--i-ease); }
+    .eng-btn:hover { color: var(--i-text); }
+    .eng-btn[aria-pressed="true"] { background: var(--i-raised); color: var(--i-text); box-shadow: 0 0 0 1px var(--i-border), var(--i-cap-shadow); }
+    .eng-led { width: 5px; height: 5px; border-radius: 999px; background: var(--i-muted); opacity: .35; flex: none; }
+    .eng-btn[aria-pressed="true"] .eng-led { background: var(--i-gold); opacity: 1; }
+
+    /* Blur pause: opaque surface stays in place, inner controls dimmed, non-interactive */
+    .ui.blurred .gbar, .ui.blurred .cbar, .ui.blurred .note { pointer-events: none; box-shadow: 0 4px 16px oklch(0% 0 0 / .24); }
+    .ui.blurred .gbar > *, .ui.blurred .cbar > *, .ui.blurred .note > * { opacity: .55; filter: saturate(.25); }
+    .ui.blurred .g-dot { background: var(--i-muted); }
+
+    /* Tier 2: Single-row Contextual Bar (and Notice pill) */
+    .pa { position: fixed; z-index: 110; pointer-events: auto; width: max-content; max-width: calc(100vw - 16px); }
+    .cbar { background: var(--i-bg); border: 1px solid var(--i-border); border-radius: 12px;
+      box-shadow: var(--i-shadow), inset 0 1px 0 var(--i-cap-top); }
+    .crow { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 5px 6px 5px 7px; }
+    .c-err { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px 4px;
+      border-bottom: 1px solid var(--i-hairline); color: var(--i-text); font: 400 12.5px/18px var(--i-sans); white-space: normal; }
+    .sel-pill { appearance: none; border: 1px solid var(--i-border); background: var(--i-well); color: var(--i-text);
+      height: 30px; padding: 0 9px; border-radius: 7px; cursor: pointer; font: 500 11px/16px var(--i-mono);
+      letter-spacing: .06em; text-transform: uppercase; display: inline-grid; place-items: center; flex: none;
+      max-width: 160px; overflow: hidden; transition: background .12s var(--i-ease); }
+    .sel-pill > span { grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
+      transition: opacity .12s var(--i-ease); }
+    .sel-pill .sp-clear { opacity: 0; color: var(--i-muted); }
+    .sel-pill:hover { background: var(--i-raised); }
+    .sel-pill:hover .sp-name { opacity: 0; }
+    .sel-pill:hover .sp-clear { opacity: 1; color: var(--i-text); }
+    .c-inp { width: 248px; min-width: 120px; height: 32px; padding: 0 10px; margin: 0; background: var(--i-well);
+      color: var(--i-text); border: 1px solid var(--i-hairline); border-radius: 7px; box-shadow: var(--i-well-shadow);
+      font: 400 13.5px/20px var(--i-sans); caret-color: var(--i-gold); outline: none; }
+    .c-inp::placeholder { color: var(--i-muted); opacity: 1; }
+    .c-inp:focus, .c-inp:focus-visible { outline: none; border-color: var(--i-focus); }
+    .ck { appearance: none; border: 0; background: transparent; color: var(--i-text-2); font: 500 12.5px/20px var(--i-sans);
+      height: 32px; padding: 0 9px; border-radius: 7px; cursor: pointer; display: inline-flex; align-items: center;
+      justify-content: center; gap: 5px; white-space: nowrap; flex: none;
+      transition: background .12s var(--i-ease), color .12s var(--i-ease); }
+    .ck:hover { background: var(--i-hover); color: var(--i-text); }
+    .ck[aria-pressed="true"], .ck[aria-expanded="true"] { background: var(--i-raised); color: var(--i-text); box-shadow: var(--i-cap-shadow); }
+    .ck.quiet { color: var(--i-muted); }
+    .ck.quiet:hover { color: var(--i-text); }
+    .ck.icon { width: 32px; padding: 0; }
+    .ck.act-trig { border: 1px solid var(--i-hairline); padding: 0 9px 0 10px; }
+    .ck.act-trig.chosen { border-color: var(--i-gold); color: var(--i-text); }
+    .ck.act-trig .act-dot { width: 5px; height: 5px; border-radius: 999px; background: var(--i-gold); display: none; }
+    .ck.act-trig.chosen .act-dot { display: block; }
+    .ck.danger { background: var(--i-danger); color: oklch(98% 0 0); font-weight: 600; padding: 0 12px; }
+    .ck.danger:hover { filter: brightness(1.06); }
+    .ck.danger[disabled] { opacity: .5; cursor: default; filter: none; }
+    .ck.gold { background: var(--i-gold); color: var(--i-on-gold); font-weight: 600; padding: 0 13px; }
+    .ck.gold.icon { width: 32px; padding: 0; }
+    .ck.gold:hover { background: var(--i-gold-hover); color: var(--i-on-gold); }
+    .ck.gold[disabled] { background: var(--i-well); color: var(--i-muted); cursor: default; }
+
+    /* Segmented version strip & insert placement strip */
+    .vstrip { display: inline-flex; align-items: center; height: 32px; padding: 3px; gap: 2px; border-radius: 8px;
+      background: var(--i-well); box-shadow: var(--i-well-shadow); }
+    .vstrip button { appearance: none; border: 0; background: transparent; color: var(--i-muted);
+      font: 500 12px/16px var(--i-mono); font-variant-numeric: tabular-nums; height: 26px; min-width: 28px;
+      padding: 0 9px; border-radius: 6px; cursor: pointer; position: relative;
+      transition: color .12s var(--i-ease), background .12s var(--i-ease); }
+    .vstrip button:hover { color: var(--i-text); }
+    .vstrip button[aria-pressed="true"] { background: var(--i-raised); color: var(--i-text); box-shadow: var(--i-cap-shadow); }
+    .vstrip button[aria-pressed="true"]::after { content: ""; position: absolute; left: 50%; transform: translateX(-50%);
+      bottom: 2px; width: 12px; height: 2px; border-radius: 2px; background: var(--i-gold); }
+    .vstrip.text-keys button { font-family: var(--i-sans); font-size: 12px; }
+
+    /* Working progress dots & inline labels */
+    .dots { display: inline-flex; align-items: center; gap: 5px; padding: 0 4px; }
+    .dots i { width: 6px; height: 6px; border-radius: 999px; background: var(--i-muted); opacity: .35; font-style: normal; }
+    .dots i.done { background: var(--i-gold); opacity: 1; }
+    .dots i.now { background: var(--i-gold); opacity: 1; animation: dotPulse 1.1s ease-in-out infinite; }
+    @keyframes dotPulse { 0%, 100% { transform: scale(.85); opacity: .5; } 50% { transform: scale(1.15); opacity: 1; } }
+    .c-meta { color: var(--i-muted); font-size: 12.5px; padding: 0 4px; white-space: nowrap; }
+    .c-strong { color: var(--i-text); font-weight: 600; padding: 0 4px 0 6px; white-space: nowrap; }
+    .c-check { color: var(--i-gold-ink); display: inline-flex; padding-left: 6px; }
+
+    /* Compact 3x3 sub-command popover */
+    .act-pop { position: fixed; z-index: 130; pointer-events: auto; width: 316px; max-width: calc(100vw - 16px); padding: 6px;
+      background: var(--i-bg); border: 1px solid var(--i-border); border-radius: 10px;
+      box-shadow: var(--i-shadow), inset 0 1px 0 var(--i-cap-top); }
+    .act-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 6px 6px; }
+    .act-head span { font: 500 11px/16px var(--i-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--i-muted); }
+    .act-head button { appearance: none; border: 0; background: transparent; color: var(--i-muted);
+      font: 500 11.5px/16px var(--i-sans); cursor: pointer; padding: 2px 5px; border-radius: 4px; }
+    .act-head button:hover { color: var(--i-text); background: var(--i-hover); }
+    .act-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; }
+    .act-item { appearance: none; border: 0; background: transparent; color: var(--i-text-2);
+      font: 500 12px/16px var(--i-sans); padding: 7px 8px; border-radius: 7px; cursor: pointer;
+      display: flex; align-items: center; gap: 7px; text-align: left;
+      transition: background .1s var(--i-ease), color .1s var(--i-ease); }
+    .act-item:hover { background: var(--i-hover); color: var(--i-text); }
+    .act-item[aria-checked="true"] { background: var(--i-gold-soft); color: var(--i-text); }
+    .act-item[aria-checked="true"] svg { color: var(--i-act-icon); }
+
+    /* Notice pill */
+    .note { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; background: var(--i-bg);
+      border: 1px solid var(--i-border); border-radius: 12px; box-shadow: var(--i-shadow); white-space: normal; }
+    .note .txt { flex: 0 1 auto; min-width: 0; color: var(--i-text); }
+    .acts { display: inline-flex; flex: none; gap: 6px; align-items: center; }
+    .cmd { padding: 0 10px; border-radius: 7px; background: var(--i-well); box-shadow: var(--i-well-shadow); color: var(--i-text);
+      font: 400 12px/32px var(--i-mono); white-space: nowrap; user-select: all; }
+    .key { height: 32px; padding: 0 12px; border-radius: 7px; background: var(--i-raised); color: var(--i-text);
+      border: 1px solid var(--i-border); box-shadow: var(--i-cap-shadow); }
+
+    /* Compare wipe */
+    .was { position: fixed; background-repeat: no-repeat; background-color: var(--i-paper); }
+    .cmp-h { position: fixed; width: 0; cursor: ew-resize; pointer-events: auto; touch-action: none; }
+    .cmp-h::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--i-bg);
+      box-shadow: 0 0 0 1px oklch(100% 0 0 / .75); }
+    .cmp-h::after { content: ""; position: absolute; top: 0; bottom: 0; left: -14px; width: 28px; }
+    .grip { position: absolute; top: 50%; left: 0; transform: translate(-50%, -50%); width: 34px; height: 34px; border-radius: 50%;
+      background: var(--i-bg); color: var(--i-text); border: 1px solid var(--i-border); display: grid; place-items: center;
+      box-shadow: var(--i-shadow); z-index: 1; }
+
     @media (max-width: 640px) {
-      .note { flex-wrap: wrap; border-radius: 18px; }
-      .note .txt { flex: 1 1 0; padding-top: 6px; padding-bottom: 6px; align-self: flex-start; }
+      .gbar { bottom: 10px; height: auto; padding: 4px 5px 4px 7px; gap: 2px; }
+      .g-sep { margin: 0 1px; }
+      .g-mode { height: 34px; min-width: 30px; padding: 0 5px; }
+      .g-mode[aria-pressed="true"] { padding: 0 8px 0 6px; }
+      .eng-btn { padding: 0 6px; font-size: 11px; }
+      .gbar .ck.icon { width: 30px; height: 32px; }
+      .crow { flex-wrap: wrap; padding: 6px; gap: 6px; }
+      .crow [data-a="go"], .crow [data-a="keep"] { margin-left: auto; }
+      .c-inp { width: 100%; order: 1; flex: 1 0 100%; font-size: 16px; height: 38px; }
+      .ck { height: 36px; }
+      .act-pop { width: calc(100vw - 20px); }
+      .act-grid { grid-template-columns: repeat(2, 1fr); }
+      .note { flex-wrap: wrap; }
+      .note .txt { flex: 1 1 0; padding: 4px 0; }
       .note .quiet { order: 1; }
       .note .acts { order: 2; flex: 1 0 100%; justify-content: flex-end; }
     }
-    .was { position: fixed; background-repeat: no-repeat; background-color: var(--paper); }
-    .cmp-h { position: fixed; width: 0; cursor: ew-resize; pointer-events: auto; touch-action: none; }
-    .cmp-h::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--text);
-      box-shadow: 0 0 0 1px var(--paper); }
-    .cmp-h::after { content: ""; position: absolute; top: 0; bottom: 0; left: -14px; width: 28px; }
-    .grip { position: absolute; top: 50%; left: 0; transform: translate(-50%, -50%); width: 32px; height: 32px; border-radius: 50%;
-      background: var(--float); color: var(--text); display: grid; place-items: center; box-shadow: var(--overlay); z-index: 1; }
     @media (max-width: 480px) {
-      .palette { grid-template-columns: repeat(5, 1fr); }
-      .pill .label { display: none; }
-      .pill .strip { flex: 1 0 100%; }
-      .pill .strip .k { flex: 1 1 auto; }
-      .key { padding: 0 10px; }
+      .cbar .label { display: none; }
+      .vstrip { flex: 1 1 auto; }
+      .vstrip button { flex: 1 1 auto; padding: 0 6px; }
     }
-    @media (pointer: coarse) { .k, .go { min-width: 44px; min-height: 44px; } .inp { height: 44px; } }
-    @media (prefers-reduced-motion: reduce) { .run .l { animation: none; stroke-dasharray: none; opacity: .85; } }`;
+    @media (pointer: coarse) { .ck, .g-mode { min-width: 40px; min-height: 40px; } .c-inp { height: 42px; } }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+      .run .l { stroke-dasharray: none; opacity: .85; }
+    }`;
 
-  let host = null, $ = null, port = null, loop = 0;
+  let host = null, $ = null, port = null, loop = 0, schemeMql = null;
+  const onScheme = () => { if (host && !S.theme) draw(); };
   /**
-   * mode: browsing (Loop owns the tab, site stays interactive), picking (hover outlines, a click picks), asking (the
-   * field and the actions), working (the light travels), ready (the versions), and kept (the line after Keep, while the
-   * next pick may start).
+   * mode: off, notice, browsing (site stays interactive; bottom capsule ready), picking (hover outlines, click picks),
+   * asking (single-row contextual bar), working (travelling gold light), ready (versions + compare + keep), kept.
    */
-  const S = { mode: 'off', hover: null, el: null, pick: null, action: null, versions: [], cur: 0, cmp: false,
-    cx: 0.5, streaming: false, line: '', snap: null, fresh: 0, draw: 0, notice: null, copied: false };
+  const S = {
+    mode: 'off', tool: 'browse', hover: null, el: null, pick: null, action: null, actionsOpen: false, ask: '',
+    versions: [], cur: 0, cmp: false, cx: 0.5, streaming: false, line: '', keptMsg: '', keepRefused: false,
+    snap: null, fresh: 0, draw: 0, notice: null, copied: false, theme: null,
+  };
 
   const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const ours = (e) => e.target === host;
@@ -193,8 +328,11 @@
     return el.localName;
   };
   const pickable = (el) => el instanceof Element && el !== host && el !== document.documentElement && el !== document.body;
-  /** What the person sees now: the variant on view, else the element itself. */
   const shownRoot = () => document.querySelector('[data-live-variant] > .v-root') ?? S.el;
+  const currentTool = () => (LP ? LP.mode : S.tool);
+  const pausedLoop = () => Boolean(LP && !LP.active);
+  const systemDark = () => typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches;
+  const effectiveTheme = () => S.theme ?? (systemDark() ? 'dark' : 'light');
 
   /* --------------------------------- the port --------------------------------- */
 
@@ -213,7 +351,6 @@
   let snapped = null;
   function heard(message) {
     if ('snap' in message) { snapped?.(message.snap); return; }
-    // Events of a draw since stopped or replaced are not this one's.
     if (message.draw !== S.draw) return;
     if (message.variant) check(message.variant);
     else if (message.failed) { S.streaming = false; if (S.versions.length) settle(); else fail(message.failed); }
@@ -222,17 +359,14 @@
 
   /* ------------------------------ drawing versions ------------------------------ */
 
-  /** Where an insert's versions go against the pick, in Loop's insert mode; else they replace it. */
   const inserting = () => (LP?.mode === 'insert' ? LP.place ?? 'after' : undefined);
 
-  /** Shows the version on view again, or the element itself: after trying another one out of sight. */
   function showCurrent() {
     const v = S.versions[S.cur - 1];
     if (v) L.render.show(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
     else L.render.restore();
   }
 
-  /** Renders a variant and shows what was on view again, all in one task: nothing paints between. */
   function check(raw) {
     if (S.mode !== 'working' && S.mode !== 'ready') return;
     let v;
@@ -251,7 +385,6 @@
     settle();
   }
 
-  /** Once the stream ends, a draw with no rendered versions has failed. */
   function settle() {
     if (!S.streaming && !S.versions.length && S.mode === 'working') { fail('failed'); return; }
     draw();
@@ -266,20 +399,26 @@
     set('asking');
   }
 
-  /** The element's pixels before any variant shows, for Compare: from the tab's capture, cropped to the element. */
+  function overlaps(boxA, boxB) {
+    return boxA.width > 0 && boxA.height > 0 && boxA.bottom > boxB.top && boxA.top < boxB.bottom && boxA.right > boxB.left && boxA.left < boxB.right;
+  }
+
+  /** The element's pixels before any variant shows, for Compare: cropped from the tab capture. */
   async function takeSnap() {
     const el = S.el;
+    if (!el || !host || !$) return null;
     const r = el.getBoundingClientRect();
-    const pill = $.pa.getBoundingClientRect();
-    const covers = pill.bottom > r.top && pill.top < r.bottom && pill.right > r.left && pill.left < r.right;
+    const covers = (!$.pa.hidden && overlaps($.pa.getBoundingClientRect(), r))
+      || (!$.gbar.hidden && overlaps($.gbar.getBoundingClientRect(), r))
+      || (!$.actPop.hidden && overlaps($.actPop.getBoundingClientRect(), r));
     if (covers) host.style.setProperty('visibility', 'hidden', 'important');
-    $.tag.style.visibility = $.run.style.visibility = 'hidden';
+    $.tag.style.visibility = $.run.style.visibility = $.ring.style.visibility = $.insRail.style.visibility = 'hidden';
     await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
     const url = await new Promise((done) => { snapped = done; send({ snap: true }); setTimeout(() => done(null), 1500); });
     snapped = null;
     if (!host) return null;
     host.style.removeProperty('visibility');
-    $.tag.style.visibility = $.run.style.visibility = '';
+    $.tag.style.visibility = $.run.style.visibility = $.ring.style.visibility = $.insRail.style.visibility = '';
     if (!url || S.el !== el) return null;
     const vis = { left: Math.max(0, r.left), top: Math.max(0, r.top), right: Math.min(innerWidth, r.right), bottom: Math.min(innerHeight, r.bottom) };
     if (vis.right <= vis.left || vis.bottom <= vis.top) return null;
@@ -287,20 +426,21 @@
   }
 
   async function go(action, said) {
-    const ask = said ?? $.pa.querySelector('.inp')?.value.trim() ?? '';
-    if (!action && !ask) return;
-    S.action = action; S.ask = ask; S.line = ''; S.versions = []; S.cur = 0; S.cmp = false;
-    S.streaming = true;
+    const ask = said ?? $.pa.querySelector('.c-inp')?.value.trim() ?? S.ask.trim();
+    const act = action && ACTION_IDS.has(action) ? action : null;
+    if (!act && !ask) return;
+    S.action = act; S.ask = ask; S.actionsOpen = false; S.line = ''; S.keepRefused = false;
+    S.versions = []; S.cur = 0; S.cmp = false; S.streaming = true;
+    L.render.restore();
     set('working');
     const draw = ++S.draw;
     S.snap = await takeSnap();
     if (S.draw !== draw || S.mode !== 'working') return;
     const { label, url, html, css } = S.pick;
-    send({ draw: { id: draw, action, ask, pick: { label, url, html, css } } });
+    send({ draw: { id: draw, action: act, ask, pick: { label, url, html, css } } });
   }
 
   function stop() {
-    // Instant's request stops whoever owns the tab; the designer's draw is Loop's to cancel.
     if (LP) dropDraw();
     if (port || !LP) send({ stop: true });
     S.draw++; S.streaming = false;
@@ -310,8 +450,6 @@
 
   /* ------------------------------ the person's moves ------------------------------ */
 
-  /** Where an insert goes against `el`, from the click (REN-2916): its top quarter before, its bottom quarter
-   * after, else inside where it can hold children, else after. */
   const HOLDS_NONE = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr|iframe|video|audio|canvas|svg|select|textarea|button|object|picture)$/;
   function placeOf(el, at) {
     const r = el.getBoundingClientRect();
@@ -323,33 +461,42 @@
     return HOLDS_NONE.test(el.localName) || textOnly ? 'after' : 'inside';
   }
 
-  /** Makes `el` the selection, drawing nothing yet. */
+  function setTool(tool) {
+    if (S.mode === 'working' || S.mode === 'ready') stop();
+    const next = currentTool() === tool && (S.mode === 'picking' || S.mode === 'browsing') ? 'browse' : tool;
+    S.actionsOpen = false; S.el = null; S.pick = null; S.hover = null; S.action = null; S.ask = '';
+    S.line = ''; S.keptMsg = ''; S.keepRefused = false; S.snap = null;
+    if (LP) {
+      selGen++;
+      LP.mode = next; LP.place = null; LP.removing = false; LP.offered = false; LP.drewWith = null;
+    } else {
+      S.tool = next === 'pick' ? 'pick' : 'browse';
+    }
+    set(next === 'browse' ? 'browsing' : 'picking');
+  }
+
   function take(el, at) {
     if (S.mode === 'working' || S.mode === 'ready') stop();
     selGen++;
-    if (LP) { LP.removing = false; if (LP.offered) { LP.mode = 'pick'; LP.offered = false; } LP.place = LP.mode === 'insert' ? placeOf(el, at) : null; }
+    if (LP) {
+      LP.removing = false; LP.drewWith = null;
+      if (LP.offered) { LP.mode = 'pick'; LP.offered = false; }
+      LP.place = LP.mode === 'insert' ? placeOf(el, at) : null;
+    }
     S.el = el;
     S.pick = L.capture.capture(el);
-    S.hover = null; S.line = ''; S.snap = null;
+    S.action = null; S.actionsOpen = false; S.ask = ''; S.hover = null;
+    S.line = ''; S.keptMsg = ''; S.keepRefused = false; S.snap = null;
     if (LP) pinPick(S.pick);
     set('asking');
   }
 
-  /**
-   * With Loop: the pick as it would leave (a removal's element, an apply's original), serialized once, and its hash
-   * (outbound.hash) for Loop's state. Loop pins the hash at a press and takes a keep only whose element hashes to it.
-   */
   function pinPick(at) {
     const out = O().element(at.html, at.css, { secret: inSecret(), hidden: secretNames() });
     at.out = { html: out.html, css: out.css };
     at.hash = O().hash(at.out);
   }
 
-  /**
-   * At a press: the pick serialized again with the page's secret fields as they are now. The same bytes Loop pinned go
-   * as they are; changed ones (a field marked secret since) are pinned anew and reported, and the press sends nothing,
-   * so the next press is for bytes Loop holds.
-   */
   function pinnedNow() {
     const at = S.pick;
     const was = at.hash;
@@ -361,28 +508,40 @@
 
   function pick(el, at) {
     take(el, at);
-    // With Loop, the pick itself asks the designer for versions (steer null); Loop's line steers after. A note or a
-    // removal only picks: Loop's line takes it from there. Instant draws once the line says what to change.
-    if (loopOwned()) { if ((LP.mode === 'pick' || LP.mode === 'insert') && LP.engine === 'designer') loopDraw(null); else draw(); return; }
-    if (startedByLoop) { draw(); return; }
-    $.pa.querySelector('.inp')?.focus({ preventScroll: true });
+    const inp = $.pa?.querySelector('.c-inp');
+    if (inp) inp.focus({ preventScroll: true });
+  }
+
+  function submitAsk() {
+    if (!S.el || !S.pick || S.mode !== 'asking') return;
+    const ask = ($.pa?.querySelector('.c-inp')?.value ?? S.ask).trim();
+    S.ask = ask;
+    S.actionsOpen = false;
+    if (loopOwned() && LP.engine === 'designer') {
+      loopDraw(ask || null, S.action);
+      return;
+    }
+    if (!S.action && !ask) {
+      if (currentTool() === 'pick') { S.actionsOpen = true; renderActionPop(); }
+      else $.pa?.querySelector('.c-inp')?.focus({ preventScroll: true });
+      return;
+    }
+    if (LP) LP.drewWith = 'instant';
+    void go(S.action, ask);
   }
 
   function flip(by) {
     const n = S.versions.length + 1;
     S.cur = (S.cur + by + n) % n;
-    S.line = '';
+    S.line = ''; S.keepRefused = false;
     if (!S.cur) S.cmp = false;
     S.fresh = 0;
     showCurrent();
     draw();
   }
 
-  /** What the person's coding agent needs to make the kept version real in the source. */
   function instruction(v) {
     const { selector, label } = S.pick;
-    // What may run or load leaves here as it left the preview (REN-2931); the real links, forms and images stay. A patch
-    // variant leaves as the html its edits made, as it was shown.
     const { html, css } = L.sanitize.source({ html: v.html, css: v.css }, S.pick.html, S.pick.urls);
     return [
       `Page: ${location.pathname}`,
@@ -397,108 +556,152 @@
     ].join('\n');
   }
 
-  /**
-   * Copies `text` through the async clipboard, started at once inside the press. It fires no copy event the page could
-   * use to swap the text. A page over plain http off this machine (a LAN address, a `.local` name) has none: `insecure`.
-   * Resolves to `copied`, `insecure` or `failed`.
-   */
   function copy(text) {
     if (typeof navigator.clipboard?.writeText !== 'function') return Promise.resolve('insecure');
     return navigator.clipboard.writeText(text).then(() => 'copied', () => 'failed');
   }
 
-  // TODO(REN-2536): hand the kept version to the person's own coding agent over native messaging (walks/agent.js's
-  // relay to the CLI) once the CLI side exists. Until then it is copied for them to paste. It never goes to our server.
-  async function keep() {
+  async function copyCurrent() {
     const v = S.versions[S.cur - 1];
-    if (!v || LP || startedByLoop) return;
-    // Nothing more is drawn once one is kept: the server stops paying for the rest.
+    if (!v) return;
     send({ stop: true });
-    S.draw++; S.streaming = false; S.line = ''; S.cmp = false;
-    // Written while the press still counts as the person's: the clipboard takes nothing later.
+    S.draw++; S.streaming = false; S.line = ''; S.cmp = false; S.keepRefused = false;
     const copied = copy(instruction(v));
     L.render.restore();
     const how = await copied;
-    if (how === 'copied') { S.versions = []; S.cur = 0; set('kept'); return; }
-    // Not copied: the versions are still there to keep.
+    if (how === 'copied') { S.versions = []; S.cur = 0; S.keptMsg = 'Copied for your coding agent'; set('kept'); return; }
     S.line = how === 'insecure' ? LINES.insecure : LINES.copy;
     showCurrent();
     set('ready');
   }
 
+  async function keep() {
+    const v = S.versions[S.cur - 1];
+    if (!v || S.mode !== 'ready') return;
+    if (loopOwned()) {
+      const vid = ids()[S.cur - 1];
+      if (!vid) return;
+      if (LP.drewWith === 'instant') {
+        if (!S.pick?.hash) return;
+        const was = pinnedNow();
+        if (!was) return;
+        const kept = L.sanitize.source({ html: v.html, css: v.css }, S.pick.html, S.pick.urls);
+        const out = O().element(kept.html, kept.css ?? '', { secret: inSecret(), hidden: secretNames() });
+        const name = inSecret() ? S.el.localName : S.pick.label;
+        S.line = 'Sent to your agent'; S.keepRefused = false;
+        draw();
+        chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, keep: { op: 'apply', variantId: vid, selGen, hash: S.pick.hash, element: { name, html: out.html, css: out.css }, original: { name, html: was.html, css: was.css } } } })
+          .then((r) => { if (r && r.ok === false) { S.line = 'Your agent didn’t take it'; S.keepRefused = true; draw(); } }, () => { S.line = 'Your agent didn’t take it'; S.keepRefused = true; draw(); });
+        return;
+      }
+      if (!LP.drawId) return;
+      S.line = 'Sent to your agent'; S.keepRefused = false;
+      draw();
+      chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, keep: { drawId: LP.drawId, variantId: vid, selGen } } })
+        .then((r) => { if (r && r.ok === false) { S.line = 'Your agent didn’t take it'; S.keepRefused = true; draw(); } }, () => { S.line = 'Your agent didn’t take it'; S.keepRefused = true; draw(); });
+      return;
+    }
+    if (startedByLoop) return;
+    await copyCurrent();
+  }
+
+  function confirmRemove() {
+    if (!loopOwned() || LP.mode !== 'remove' || !S.el || !S.pick?.hash || LP.removing) return;
+    const out = pinnedNow();
+    if (!out) return;
+    LP.removing = selGen;
+    const name = inSecret() ? S.el.localName : S.pick.label;
+    draw();
+    chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, keep: { op: 'remove', selGen, hash: S.pick.hash, element: { name, html: out.html, css: out.css } } } })
+      .then((r) => { if (r && r.ok === false && LP?.removing === selGen) { LP.removing = false; S.line = 'Your agent didn’t take it'; draw(); } }, () => { if (LP?.removing === selGen) { LP.removing = false; S.line = 'Your agent didn’t take it'; draw(); } });
+  }
+
   function discard() {
     stop();
+    S.line = ''; S.keepRefused = false;
     set('asking');
   }
 
-  /**
-   * Delete on a pick (REN-3145): offers its removal. The pill takes remove mode with the pick kept; Loop's line follows
-   * the state and shows its Remove key, whose confirm alone sends the removal to the designer. Nothing leaves from here.
-   */
   function offerRemove() {
     if (!loopOwned() || LP.mode !== 'pick' || !S.el || !S.pick || LP.removing) return false;
     if (S.mode === 'working' || S.mode === 'ready') stop();
     LP.mode = 'remove'; LP.place = null; LP.offered = true;
-    S.line = '';
+    S.actionsOpen = false; S.line = '';
     set('asking');
     return true;
   }
 
-  /** Esc: one step back each time; in Loop-owned modes returns to browse, standalone closes. */
+  /** Esc: one step back each time (popover -> working/versions -> ask/kept -> picking -> browse -> passes through). */
   function back() {
-    // A removal offered by Delete goes back to the pick it was offered for.
+    if (S.actionsOpen) { S.actionsOpen = false; renderActionPop(); draw(); return; }
     if (LP?.offered && LP.mode === 'remove' && S.el && !LP.removing) { LP.mode = 'pick'; LP.offered = false; draw(); }
     else if (S.mode === 'working' || S.mode === 'ready') discard();
-    else if (S.mode === 'asking') {
-      S.el = null; S.pick = null; S.line = '';
+    else if (S.mode === 'asking' || S.mode === 'kept') {
+      L.render.restore();
+      S.versions = []; S.cur = 0; S.cmp = false;
+      S.el = null; S.pick = null; S.line = ''; S.keptMsg = ''; S.keepRefused = false; S.action = null; S.ask = '';
       if (LP) { LP.place = null; LP.removing = false; LP.offered = false; selGen++; }
-      set('picking');
+      set(currentTool() === 'browse' ? 'browsing' : 'picking');
     } else if (loopOwned()) {
       if (LP.mode !== 'browse') {
         LP.mode = 'browse'; LP.place = null; LP.removing = false; LP.offered = false;
         S.hover = null; S.line = '';
         set('browsing');
       }
+    } else if (S.tool !== 'browse') {
+      S.tool = 'browse'; S.hover = null; S.line = '';
+      set('browsing');
     } else close();
   }
 
   /* ------------------------------ page listeners ------------------------------ */
 
-  const picking = () => (!startedByLoop || loopOwned()) && (!LP || LP.mode !== 'browse') && (S.mode === 'picking' || S.mode === 'kept');
-  // Only the person's own input acts: an event the page made up (`isTrusted` false) is never Live's.
+  const picking = () => (!startedByLoop || loopOwned()) && currentTool() !== 'browse' && (S.mode === 'picking' || S.mode === 'kept');
+
   function onMove(e) {
     if (!e.isTrusted) return;
-    // Where the pointer is, in every mode: words spoken after a let-go take what is under it now (REN-2869).
     S.point = [e.clientX, e.clientY];
     if (!picking()) { if (S.hover) { S.hover = null; draw(); } return; }
     const el = ours(e) ? null : e.target;
     if (el !== S.hover) { S.hover = pickable(el) ? el : null; draw(); }
   }
-  // While picking, the page never hears the press that picks: no link opens, no button runs.
+
   function onPress(e) {
     if (!e.isTrusted || !picking() || ours(e) || !pickable(e.target)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     if (e.type === 'click') pick(e.target, { x: e.clientX, y: e.clientY });
   }
+
+  function onDocClick(e) {
+    if (!e.isTrusted || !S.actionsOpen || ours(e)) return;
+    S.actionsOpen = false;
+    renderActionPop();
+    draw();
+  }
+
   function onKey(e) {
-    // A notice, browse mode, or paused Loop ownership takes no keys of the page's: clicks and Escape stay the page's.
-    if (!e.isTrusted || S.mode === 'off' || S.mode === 'notice' || S.mode === 'browsing' || (startedByLoop && !loopOwned())) return;
-    // The root is closed, so the page's event path stops at the host: what has focus inside it says where the key went.
-    // In the page, the path's first node is the field inside any open shadow root of its own (a web component's input).
+    if (!e.isTrusted || S.mode === 'off' || S.mode === 'notice' || pausedLoop()) return;
     const inner = e.target === host ? $.root.activeElement : e.composedPath()[0];
-    // A focused custom element whose root is closed may hold a field we can't see: its keys are its own.
     const sealed = inner !== host && inner instanceof Element && inner.localName.includes('-') && !inner.shadowRoot && inner.getRootNode().activeElement === inner;
     const field = sealed || (inner instanceof Element && (inner.matches('input, textarea, select') || inner.isContentEditable));
+    // In Browse mode, Escape passes straight through to the host page untouched.
+    if (S.mode === 'browsing') {
+      if (field || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'p' || e.key === 'P') { e.preventDefault(); e.stopImmediatePropagation(); setTool('pick'); }
+      else if ((e.key === 'i' || e.key === 'I') && loopOwned()) { e.preventDefault(); e.stopImmediatePropagation(); setTool('insert'); }
+      return;
+    }
     let handled = true;
     if (e.key === 'Escape') back();
     else if ((e.key === 'Delete' || e.key === 'Backspace') && !field && !e.metaKey && !e.ctrlKey && !e.altKey) handled = offerRemove();
+    else if (!field && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'p' || e.key === 'P') && S.mode === 'picking') setTool('pick');
+    else if (!field && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'i' || e.key === 'I') && loopOwned() && S.mode === 'picking') setTool('insert');
     else if (S.mode === 'ready' && !field) {
       if (e.key === 'ArrowRight') flip(1);
       else if (e.key === 'ArrowLeft') flip(-1);
-      else if (e.key === 'c' || e.key === 'C') { if (!e.metaKey && !e.ctrlKey && S.snap) toggleCompare(); else handled = false; }
-      // Enter on a focused button presses that button instead.
-      else if (e.key === 'Enter' && !(inner instanceof Element && inner.closest('button'))) keep();
+      else if (e.key === 'c' || e.key === 'C') { if (!e.metaKey && !e.ctrlKey && S.snap && !inserting()) toggleCompare(); else handled = false; }
+      else if (e.key === 'Enter' && !(inner instanceof Element && inner.closest('button'))) void keep();
       else handled = false;
     } else handled = false;
     if (handled) { e.preventDefault(); e.stopImmediatePropagation(); }
@@ -516,56 +719,168 @@
   function set(mode) {
     S.mode = mode;
     if (mode !== 'ready') S.cmp = false;
+    if (mode !== 'asking') S.actionsOpen = false;
     draw();
   }
 
-  /** The pill's content for the mode; positions are `place`'s. */
+  function renderGbar() {
+    const { gbar } = $;
+    const show = S.mode !== 'off' && S.mode !== 'notice';
+    const hasLoop = Boolean(LP);
+    const tool = currentTool();
+    const eng = LP?.engine ?? 'instant';
+    const dotOn = Boolean(LP?.active);
+    const th = effectiveTheme();
+    const key = `${show}|${hasLoop}|${tool}|${eng}|${dotOn}|${th}`;
+    if (gbar.dataset.key === key) return;
+    gbar.dataset.key = key;
+    gbar.hidden = !show;
+    if (!show) { gbar.innerHTML = ''; return; }
+    const modes = hasLoop
+      ? [['pick', 'Pick', 'Pick element (P)'], ['insert', 'Insert', 'Insert element (I)'], ['remove', 'Remove', 'Remove element'], ['note', 'Note', 'Pin a note']]
+      : [['pick', 'Pick', 'Pick element (P)']];
+    const modeHtml = modes.map(([id, label, title]) => `<button type="button" class="g-mode" data-mode="${id}" aria-pressed="${tool === id}" title="${title}">${ICON[id]}<span class="ml">${label}</span></button>`).join('');
+    const nextTheme = th === 'dark' ? 'light' : 'dark';
+    const themeBtn = `<button type="button" class="ck icon quiet" data-a="theme" aria-label="Switch bar to ${nextTheme} mode" title="Switch bar to ${nextTheme} mode">${th === 'dark' ? ICON.sun : ICON.moon}</button>`;
+    const rightHtml = hasLoop
+      ? `<span class="g-sep" aria-hidden="true"></span><div class="eng-strip" role="group" aria-label="Engine">
+          <button type="button" class="eng-btn" data-engine="instant" aria-pressed="${eng === 'instant'}" title="Instant preview (~2s)"><span class="eng-led" aria-hidden="true"></span>Instant</button>
+          <button type="button" class="eng-btn" data-engine="designer" aria-pressed="${eng === 'designer'}" title="Your coding agent"><span class="eng-led" aria-hidden="true"></span>Designer</button>
+        </div>${themeBtn}`
+      : `<span class="g-sep" aria-hidden="true"></span>${themeBtn}<button type="button" class="ck icon quiet" data-a="close-live" aria-label="Close Live" title="Close Live">${ICON.x}</button>`;
+    gbar.innerHTML = `<span class="g-brand" title="${dotOn ? 'Impeccable Live · Designer connected' : 'Impeccable Live'}">${BRAND}<span class="g-dot ${dotOn ? '' : 'off'}" aria-hidden="true"></span></span>
+      <span class="g-sep" aria-hidden="true"></span>
+      <div class="g-modes" role="group" aria-label="Modes">${modeHtml}</div>${rightHtml}`;
+  }
+
+  function positionActionPop() {
+    if (!$ || $.actPop.hidden) return;
+    const { actPop, pa } = $;
+    const trig = pa.querySelector('[data-a="actions"]');
+    const tr = trig ? trig.getBoundingClientRect() : pa.getBoundingClientRect();
+    const cr = pa.getBoundingClientRect();
+    const pw = actPop.offsetWidth, ph = actPop.offsetHeight;
+    const top = cr.top - ph - 10 >= 8 ? cr.top - ph - 10 : Math.min(innerHeight - ph - 8, cr.bottom + 10);
+    const left = Math.max(8, Math.min(innerWidth - pw - 8, tr.right - pw));
+    box(actPop, left, Math.max(8, top));
+  }
+
+  function renderActionPop() {
+    if (!$) return;
+    const { actPop } = $;
+    const show = Boolean(S.actionsOpen && S.mode === 'asking' && currentTool() === 'pick' && !pausedLoop());
+    if (!show) { actPop.hidden = true; return; }
+    actPop.innerHTML = `<div class="act-head"><span>Impeccable action</span>${S.action ? '<button type="button" data-act="">Clear</button>' : ''}</div>
+      <div class="act-grid">${ACTIONS.map(([id, label, icon]) => `<button type="button" class="act-item" role="menuitemradio" aria-checked="${S.action === id}" data-act="${id}">${svg(icon)}<span>${esc(label)}</span></button>`).join('')}</div>`;
+    actPop.hidden = false;
+    positionActionPop();
+  }
+
+  /** Renders the global bar, contextual bar and popover; positions are `place`'s. */
   function draw() {
     if (!host) return;
+    $.ui.classList.toggle('blurred', pausedLoop());
+    if (S.theme) $.ui.setAttribute('data-bar-theme', S.theme);
+    else $.ui.removeAttribute('data-bar-theme');
+    renderGbar();
+
     const { pa } = $;
     const busy = S.streaming;
+    const tool = currentTool();
+    const eng = LP?.engine ?? 'instant';
+    const engWord = eng === 'instant' ? 'Instant' : 'Designer';
+    const label = S.pick?.label ?? (S.el ? labelOf(S.el) : 'Element');
     let h = '';
-    if (S.mode === 'asking') {
-      // The field and Go, then every action as a key in one recessed palette: a press draws at once with what is typed.
-      h = `<form class="card">${S.line ? `<div class="line" role="status">${esc(S.line)}</div>` : ''}<div class="top">
-        <input class="inp" placeholder="Describe a change" aria-label="Describe a change" autocomplete="off" value="${esc(S.ask ?? '')}">
-        <button class="k go" data-a="go" aria-label="Go">${ICON.go}</button></div>
-        <div class="palette" role="group" aria-label="Actions">${ACTIONS.map(([a, label, icon]) =>
-          `<button type="button" class="k tile" data-go="${esc(a)}">${svg(icon)}<span>${esc(label)}</span></button>`).join('')}</div></form>`;
+
+    if (S.mode === 'asking' && S.el) {
+      const err = S.line ? `<div class="c-err" role="status"><span>${esc(S.line)}</span></div>` : '';
+      if (tool === 'insert') {
+        const pl = LP?.place ?? 'after';
+        h = `<div class="cbar">${err}<form class="crow">
+          <button type="button" class="sel-pill" data-a="clear-pick" title="Clear anchor"><span class="sp-name">${esc(pl)} ${esc(label)}</span><span class="sp-clear">× Clear</span></button>
+          <div class="vstrip text-keys" role="group" aria-label="Placement">${['before', 'inside', 'after'].map((p) => `<button type="button" data-place="${p}" aria-pressed="${pl === p}">${p[0].toUpperCase() + p.slice(1)}</button>`).join('')}</div>
+          <input class="c-inp" placeholder="Describe what to add…" aria-label="Describe what to add" autocomplete="off" value="${esc(S.ask)}">
+          <button type="submit" class="ck gold" data-a="go" title="Create with ${engWord}">Create</button>
+        </form></div>`;
+      } else if (tool === 'remove') {
+        h = `<div class="cbar">${err}<div class="crow">
+          <span class="c-strong">Remove ${esc(label)}?</span>
+          <span class="c-meta">${LP?.removing ? 'Removing…' : 'via Designer'}</span>
+          <button type="button" class="ck quiet" data-a="clear-pick">Cancel</button>
+          <button type="button" class="ck danger" data-a="confirm-remove" ${LP?.removing ? 'disabled' : ''}>Remove</button>
+        </div></div>`;
+      } else if (tool === 'note') {
+        h = `<div class="cbar">${err}<div class="crow">
+          <button type="button" class="sel-pill" data-a="clear-pick" title="Clear selection"><span class="sp-name">Note · ${esc(label)}</span><span class="sp-clear">× Clear</span></button>
+          <span class="c-meta">Element captured for Loop</span>
+          <button type="button" class="ck quiet" data-a="done">Done</button>
+        </div></div>`;
+      } else {
+        const actText = actionLabel(S.action) || 'Action';
+        h = `<div class="cbar">${err}<form class="crow">
+          <button type="button" class="sel-pill" data-a="clear-pick" title="Clear selection"><span class="sp-name">${esc(label)}</span><span class="sp-clear">× Clear</span></button>
+          <input class="c-inp" placeholder="Describe a change…" aria-label="Describe a change" autocomplete="off" value="${esc(S.ask)}">
+          <button type="button" class="ck act-trig ${S.action ? 'chosen' : ''}" data-a="actions" aria-expanded="${S.actionsOpen}" aria-haspopup="menu"><span class="act-dot"></span><span>${esc(actText)}</span>${ICON.chev}</button>
+          <button type="submit" class="ck gold icon" data-a="go" aria-label="Draw with ${engWord}" title="Draw with ${engWord}">${ICON.go}</button>
+        </form></div>`;
+      }
     } else if (S.mode === 'working') {
-      h = `<div class="pill"><span class="txt" role="status">${esc(S.action ? `Making it ${S.action}` : 'Making your change')}</span><button type="button" class="k quiet word" data-a="stop">Stop</button></div>`;
+      const what = tool === 'insert' ? 'Inserting' : (actionLabel(S.action) || 'Drawing');
+      const who = LP?.drewWith === 'designer' ? 'Designer is drawing…' : 'Instant preview…';
+      h = `<div class="cbar"><div class="crow">
+        <span class="c-strong">${esc(what)}</span>
+        <span class="dots" aria-hidden="true"><i class="now"></i><i></i><i></i></span>
+        <span class="c-meta" role="status">${esc(who)}</span>
+        <button type="button" class="ck quiet" data-a="stop">Stop</button>
+      </div></div>`;
     } else if (S.mode === 'ready') {
-      const strip = ['Original', ...S.versions.map((_, i) => String(i + 1))].map((label, i) => `<button type="button" class="k" data-v="${i}"
-        aria-pressed="${S.cur === i}" aria-label="${esc(i ? `Version ${i}` : 'Original')}">${esc(label)}</button>`).join('');
-      h = `<div class="pill" aria-busy="${busy}">${S.line ? `<span class="txt" role="status">${esc(S.line)}</span>` : ''}
-        <div class="strip" role="group" aria-label="Versions">${strip}</div>
-        ${S.snap ? `<button type="button" class="k key" data-a="cmp" aria-pressed="${S.cmp}" aria-label="Compare">${ICON.cmp}<span class="label">Compare</span></button>` : ''}
-        <button type="button" class="k keep" data-a="keep" ${S.cur ? '' : 'disabled'}>${ICON.check}Keep</button>
-        <button type="button" class="k quiet" data-a="discard" aria-label="Discard">${ICON.x}</button></div>`;
+      const isIns = Boolean(inserting());
+      const strip = ['Original', ...S.versions.map((_, i) => String(i + 1))].map((lbl, i) => `<button type="button" data-v="${i}" aria-pressed="${S.cur === i}" aria-label="${esc(i ? `Version ${i}` : 'Original')}">${esc(lbl)}</button>`).join('');
+      const status = S.line ? `<div class="c-err" role="status"><span>${esc(S.line)}</span>${S.keepRefused && LP?.drewWith === 'instant' ? '<button type="button" class="ck key" data-a="copy-kept">Copy instead</button>' : ''}</div>` : '';
+      h = `<div class="cbar" aria-busy="${busy}">${status}<div class="crow">
+        <button type="button" class="ck icon quiet" data-a="prev" aria-label="Previous version">${ICON.prev}</button>
+        <div class="vstrip" role="group" aria-label="Versions">${strip}</div>
+        <button type="button" class="ck icon quiet" data-a="next" aria-label="Next version">${ICON.next}</button>
+        ${busy ? '<span class="c-meta">Drawing…</span>' : ''}
+        ${S.snap && !isIns ? `<button type="button" class="ck" data-a="cmp" aria-pressed="${S.cmp}" aria-label="Compare">${ICON.cmp}<span class="label">Compare</span></button>` : ''}
+        <button type="button" class="ck icon quiet" data-a="steer" aria-label="Steer" title="Steer">${ICON.edit}</button>
+        <button type="button" class="ck gold" data-a="keep" ${S.cur ? '' : 'disabled'}>${ICON.check}Keep</button>
+        <button type="button" class="ck icon quiet" data-a="discard" aria-label="Discard" title="Discard">${ICON.x}</button>
+      </div></div>`;
     } else if (S.mode === 'kept') {
-      h = `<div class="pill" role="status"><span class="mark">${ICON.check}</span><span class="txt">Copied for your coding agent</span></div>`;
+      const msg = S.keptMsg || 'Copied for your coding agent';
+      h = `<div class="cbar"><div class="crow" role="status">
+        <span class="c-check">${ICON.check}</span>
+        <span class="c-strong">${esc(msg)}</span>
+        <button type="button" class="ck quiet" data-a="done">Done</button>
+      </div></div>`;
     } else if (S.mode === 'notice') {
       const n = S.notice;
-      const acts = n.code ? `<code class="cmd">${esc(n.code)}</code><button type="button" class="k key" data-a="copy">${esc(S.copied || 'Copy')}</button>`
-        : n.act ? `<button type="button" class="k key" data-a="${esc(n.act[0])}">${esc(n.act[1])}</button>` : '';
-      h = `<div class="pill note"><span class="txt" role="status">${esc(n.line)}</span>${acts ? `<span class="acts">${acts}</span>` : ''}
-        <button type="button" class="k quiet" data-a="close" aria-label="Close">${ICON.x}</button></div>`;
+      const acts = n.code ? `<code class="cmd">${esc(n.code)}</code><button type="button" class="ck key" data-a="copy">${esc(S.copied || 'Copy')}</button>`
+        : n.act ? `<button type="button" class="ck key" data-a="${esc(n.act[0])}">${esc(n.act[1])}</button>` : '';
+      h = `<div class="note"><span class="txt" role="status">${esc(n.line)}</span>${acts ? `<span class="acts">${acts}</span>` : ''}
+        <button type="button" class="ck icon quiet" data-a="close" aria-label="Close">${ICON.x}</button></div>`;
     }
-    // Only a new mode or new versions refresh the pill: typing and focus stay where they are.
-    const loopBar = Boolean(LP) || startedByLoop;
-    const key = `${S.mode}|${S.line}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${S.action}|${Boolean(S.snap)}|${loopBar}|${S.notice?.line}|${S.copied}`;
+
+    const key = `${S.mode}|${tool}|${eng}|${LP?.place}|${LP?.removing}|${LP?.drewWith}|${S.action}|${S.line}|${S.keptMsg}|${S.keepRefused}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${Boolean(S.snap)}|${label}|${S.notice?.line}|${S.copied}`;
     if (pa.dataset.key !== key) {
       const focused = $.root.activeElement?.dataset?.v ?? $.root.activeElement?.dataset?.a;
       pa.dataset.key = key;
       pa.innerHTML = h;
-      pa.hidden = !h || (S.mode !== 'notice' && loopBar);
+      pa.hidden = !h;
       if (focused) pa.querySelector(`[data-v="${focused}"], [data-a="${focused}"]`)?.focus({ preventScroll: true });
       S.fresh = 0;
+    } else {
+      const trig = pa.querySelector('[data-a="actions"]');
+      if (trig) trig.setAttribute('aria-expanded', String(S.actionsOpen));
     }
     $.run.toggleAttribute('hidden', !(busy && (S.mode === 'working' || S.mode === 'ready')));
-    $.ring.classList.toggle('rm', Boolean(LP?.removing));
+    $.ring.classList.toggle('hover-only', picking());
+    $.ring.classList.toggle('rm', Boolean(LP?.removing) || (tool === 'remove' && Boolean(S.el) && !pausedLoop()));
+    $.ring.classList.toggle('note-ring', tool === 'note' && Boolean(S.el || S.hover));
     $.cmpL.textContent = `Version ${S.cur}`;
     place();
+    renderActionPop();
     if (loopOwned()) report();
   }
 
@@ -575,51 +890,57 @@
     if (width !== undefined) { node.style.width = px(width); node.style.height = px(height); }
   }
 
-  /** Puts the outline, the light, the tag, the pill and Compare where the element is now; every frame while Live is open. */
+  /** Puts the outline, insert rail, travelling light, tag, contextual bar and Compare where the element is now. */
   function place() {
     if (!host) return;
-    const { ring, run, tag, pa, was, cmpH, cmpO, cmpL } = $;
-    if (S.el && !S.el.isConnected && !document.querySelector('[data-live-variant]')) { S.el = null; S.pick = null; set(LP?.mode === 'browse' ? 'browsing' : 'picking'); }
+    const { ring, insRail, run, tag, pa, gbar, was, cmpH, cmpO, cmpL } = $;
+    if (S.el && !S.el.isConnected && !document.querySelector('[data-live-variant]')) {
+      S.el = null; S.pick = null; set(currentTool() === 'browse' ? 'browsing' : 'picking'); return;
+    }
+    const tool = currentTool();
     const anchor = picking() ? S.hover : shownRoot();
     const pinned = S.mode === 'kept' ? S.el : anchor;
     const r = anchor?.getBoundingClientRect();
-    // The light travels the outline while drawing; the outline itself steps aside for it and for Compare.
-    ring.hidden = !r || S.cmp || !run.hasAttribute('hidden');
-    tag.hidden = !r || S.cmp;
+    const showRun = Boolean(r && !run.hasAttribute('hidden'));
+    const showInsRail = Boolean(r && tool === 'insert' && S.mode !== 'ready' && S.mode !== 'kept' && !showRun);
+    ring.hidden = !r || S.cmp || showRun || showInsRail || S.mode === 'kept';
+    insRail.hidden = !showInsRail;
+    // Hover tag shows while picking in Pick/Remove/Note (not Browse, not when Insert rail or selection pill already names it).
+    tag.hidden = !r || !picking() || S.cmp || showInsRail;
     if (r) {
-      // The picked ring: 2px of ink just outside the element, with a paper halo so it reads on any page.
-      const w = r.width + 4, h = r.height + 4;
-      box(ring, r.left - 2, r.top - 2, w, h);
-      tag.textContent = picking() ? labelOf(anchor) : S.pick?.label ?? '';
-      box(run, r.left - 2, r.top - 2, w, h);
+      const w = r.width + 6, h = r.height + 6;
+      box(ring, r.left - 3, r.top - 3, w, h);
+      if (showInsRail) {
+        const pl = picking() ? placeOf(anchor, S.point ? { x: S.point[0], y: S.point[1] } : null) : (LP?.place ?? 'after');
+        const y = pl === 'before' ? r.top - 2 : pl === 'inside' ? r.top + 14 : r.bottom + 2;
+        const lbl = picking() ? labelOf(anchor) : (S.pick?.label ?? 'ELEMENT');
+        insRail.dataset.label = `INSERT ${pl.toUpperCase()} · ${lbl.toUpperCase()}`;
+        box(insRail, r.left, y, r.width, 3);
+      }
+      if (!tag.hidden) {
+        tag.textContent = labelOf(anchor);
+        const left = Math.max(r.left - 3, 4), th = tag.offsetHeight, above = r.top - 6 - th;
+        box(tag, left, above >= 4 ? above : Math.min(Math.max(r.top + 4, 4), r.bottom - th));
+      }
+      box(run, r.left - 3, r.top - 3, w, h);
       run.setAttribute('width', w); run.setAttribute('height', h);
       for (const rect of run.querySelectorAll('rect')) {
-        rect.setAttribute('x', 1); rect.setAttribute('y', 1); rect.setAttribute('width', Math.max(0, w - 2)); rect.setAttribute('height', Math.max(0, h - 2));
+        rect.setAttribute('x', 1.5); rect.setAttribute('y', 1.5);
+        rect.setAttribute('width', Math.max(0, w - 3)); rect.setAttribute('height', Math.max(0, h - 3));
       }
     }
-    // A notice belongs to no element: it sits centred at the foot of the window.
     if (S.mode === 'notice' && !pa.hidden) box(pa, Math.max(8, (innerWidth - pa.offsetWidth) / 2), innerHeight - pa.offsetHeight - 16);
     const p = pinned?.getBoundingClientRect();
-    if (p && !pa.hidden) {
-      // As the skill's bar: 8px under the element, else 8px over it, else held at the bottom of the window.
-      const pw = pa.offsetWidth, ph = pa.offsetHeight, gap = 8;
-      // Whichever side it takes, it stays inside the window: an element scrolled out of view never takes the bar with it.
-      const side = p.bottom + gap + ph <= innerHeight - gap ? p.bottom + gap : p.top - gap - ph >= gap ? p.top - gap - ph : innerHeight - ph - gap;
-      const top = Math.max(gap, Math.min(innerHeight - ph - gap, side));
-      box(pa, Math.max(gap, Math.min(innerWidth - pw - gap, p.left + p.width / 2 - pw / 2)), top);
+    if (p && !pa.hidden && S.mode !== 'notice') {
+      const pw = pa.offsetWidth, ph = pa.offsetHeight, gap = 12;
+      const reserveBottom = gbar.hidden ? 12 : (gbar.offsetHeight || 44) + 28;
+      const below = p.bottom + gap;
+      const above = p.top - gap - ph;
+      const side = below + ph <= innerHeight - reserveBottom ? below : above >= 12 ? above : innerHeight - ph - reserveBottom;
+      const top = Math.max(12, Math.min(innerHeight - ph - reserveBottom, side));
+      box(pa, Math.max(8, Math.min(innerWidth - pw - 8, p.left + p.width / 2 - pw / 2)), top);
+      positionActionPop();
     }
-    if (r) {
-      // Just above the outline's top-left corner, so it covers nothing; inside the corner when the window's top or the
-      // bar is in the way.
-      const left = Math.max(r.left - 2, 4), th = tag.offsetHeight, tw = tag.offsetWidth, above = r.top - 6 - th;
-      const bar = pa.hidden ? null : pa.getBoundingClientRect();
-      const blocked = bar && bar.bottom > above && bar.top < above + th && bar.right > left && bar.left < left + tw;
-      box(tag, left, above >= 4 && !blocked ? above : Math.min(Math.max(r.top + 4, 4), r.bottom - th));
-    }
-    // Compare: the original's pixels over the version, clipped at the handle, which stops above the pill. The picture
-    // stays inside the version's box: a version shorter or narrower than the original never has it hanging past its edge.
-    // A taller version gets the original's side filled to its full height with paper, so none of the version shows
-    // through where the original had nothing.
     const comparing = S.cmp && S.cur > 0 && S.snap && r;
     was.hidden = cmpH.hidden = cmpO.hidden = cmpL.hidden = !comparing;
     if (comparing) {
@@ -627,14 +948,15 @@
       const x = r.left + S.cx * r.width;
       const ww = Math.max(0, r.width - s.dx), wh = Math.max(0, r.height - s.dy);
       box(was, r.left + s.dx, r.top + s.dy, ww, wh);
-      // The tab's picture holds the whole page: paper is laid over all of it past the original's own box.
-      const paper = 'linear-gradient(var(--paper), var(--paper))';
+      const paper = 'linear-gradient(var(--i-paper), var(--i-paper))';
       was.style.backgroundImage = `${paper}, ${paper}, url("${s.url}")`;
       was.style.backgroundSize = `100% 100%, 100% 100%, ${s.vw}px ${s.vh}px`;
       was.style.backgroundPosition = `0 ${s.h}px, ${s.w}px 0, ${-s.x}px ${-s.y}px`;
       was.style.clipPath = `inset(0 ${Math.max(0, r.left + s.dx + ww - x)}px 0 0)`;
       const pillTop = pa.hidden ? Infinity : pa.getBoundingClientRect().top;
-      const bottom = Math.min(r.bottom, innerHeight, pillTop > r.top ? pillTop - 8 : Infinity);
+      const gbarTop = gbar.hidden ? Infinity : gbar.getBoundingClientRect().top;
+      const barTop = Math.min(pillTop, gbarTop);
+      const bottom = Math.min(r.bottom, innerHeight, barTop > r.top ? barTop - 8 : Infinity);
       const top = Math.max(r.top, 0);
       box(cmpH, x, top, 0, Math.max(0, bottom - top));
       box(cmpO, r.left + 12, Math.max(r.top, 0) + 12);
@@ -647,23 +969,18 @@
     loop = requestAnimationFrame(tick);
   }
 
-  /* ------------------------------- Loop (REN-2916) ------------------------------- */
+  /* ------------------------------- Loop bridge ------------------------------- */
 
-  // Loop's line stands in for the bar once Loop owns this tab, and only the worker says so (account/live/loop.js).
-  // Across blur or lease lapse, Loop pauses ownership without unhiding the standalone bar or wiping landed versions;
+  // Loop owns the designer bridge for this tab while Chrome is focused on a bound local app.
+  // Across blur or lease lapse, Loop pauses ownership while keeping the bar dimmed in place and preserving versions;
   // hard close (disconnect, account change, navigation) restores the DOM and unmounts cleanly.
-  let LP = null; // { active, ownerGen, until, drawId, ids: the designer's versions' ids, by number, last, rev, mode, engine, drewWith, place, removing, offered }
+  let LP = null; // { active, ownerGen, until, drawId, ids, last, rev, mode, engine, drewWith, place, removing, offered }
   let startedByLoop = false;
   const loopOwned = () => Boolean(LP?.active);
   let selGen = 0;
   let leaseTimer = 0;
   const O = () => L.outbound;
-  /** The picked element sits in a password, card or one-time-code field: nothing of it names the secret. */
   const inSecret = () => { for (let el = S.el; el; el = el.parentElement) if (O()?.isSecret(el)) return true; return false; };
-  /**
-   * Every id and class in a secret field the pick touches, read from the page itself (the capture's HTML may be cut
-   * short): the whole field the pick sits in, and every secret field inside the pick. CSS naming them doesn't leave.
-   */
   const secretNames = () => {
     const names = new Set();
     const add = (root) => {
@@ -684,15 +1001,15 @@
     return {
       selGen, mode: LP?.mode ?? (S.mode === 'off' || S.mode === 'notice' || S.mode === 'browsing' ? 'browse' : 'pick'),
       engine: LP?.engine ?? 'designer',
+      ...(LP?.drewWith ? { drewWith: LP.drewWith } : {}),
+      ...(S.action && ACTION_IDS.has(S.action) ? { action: S.action } : {}),
+      ...(S.snap ? { canCompare: true } : {}),
+      ...(S.cmp && S.cur > 0 && S.snap ? { comparing: true } : {}),
       pick: S.el && S.pick ? { name: inSecret() ? S.el.localName : S.pick.label, ...(S.pick.hash ? { hash: S.pick.hash } : {}), ...(r ? { rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } } : {}),
         ...(LP?.mode === 'insert' && LP.place ? { place: LP.place } : {}) } : null,
-      // For the worker's picture of a note: the screen the rect is measured in. Loop never sees it.
       viewport: { w: innerWidth, h: innerHeight },
-      // `dropped`: how many of a version's style rules didn't make it onto the page; Loop's line says some didn't apply.
       versions: LP ? ids().map((vid, i) => ({ id: vid, n: i + 1, ...(S.versions[i]?.dropped ? { dropped: S.versions[i].dropped } : {}) })) : [],
       shownVariantId: LP && S.cur ? ids()[S.cur - 1] ?? null : null,
-      // Instant draws here, in the pill: Loop's line shows it working as it shows the designer's, until the last version
-      // lands, with each landed one in `versions` meanwhile (REN-2868).
       ...(LP?.drewWith === 'instant' && S.streaming ? { working: `instant-${S.draw}` } : {}),
     };
   }
@@ -707,10 +1024,8 @@
     chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, state: { ...state, rev: LP.rev } } }).catch(() => undefined);
   }
 
-  /** The versions' ids as Loop knows them: the designer's own, or Instant's, named by its draw and number. */
   const ids = () => (LP?.drewWith === 'instant' ? S.versions.map((_, i) => `instant-${S.draw}-${i + 1}`) : LP?.ids ?? []);
 
-  /** Lets go of the designer's draw: Loop is told, and its versions leave the page. */
   function dropDraw() {
     if (!LP) return;
     if (LP.drawId && LP.active) chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, cancel: LP.drawId } }).catch(() => undefined);
@@ -720,10 +1035,8 @@
 
   function own(ownerGen, ms) {
     startedByLoop = true;
-    // The same active ownership again: only its deadline moves.
     if (LP?.active && LP.ownerGen === ownerGen) { LP.until = Date.now() + ms; return; }
     if (LP) {
-      // Refocus or new ownership on the same document: preserve pick, landed versions, mode and engine; cancel only an in-flight draw.
       if (S.mode === 'working') {
         dropDraw();
         if (port && S.streaming) send({ stop: true });
@@ -736,7 +1049,6 @@
       LP.until = Date.now() + ms;
       LP.last = '';
       LP.rev = 0;
-      // Any in-flight removal from a prior ownership had its keepAck dropped on release; never leave Remove wedged.
       LP.removing = false;
       if (S.el && !S.el.isConnected && !document.querySelector('[data-live-variant]')) {
         S.el = null; S.pick = null; S.versions = []; S.cur = 0; S.cmp = false;
@@ -750,7 +1062,6 @@
       draw();
       return;
     }
-    // Instant's own standalone versions aren't Loop's: they go when Loop first takes the tab.
     if (S.mode === 'working' || S.mode === 'ready') {
       stop();
       S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false;
@@ -761,12 +1072,10 @@
     leaseTimer = setInterval(() => { if (LP?.active && Date.now() > LP.until) pauseLoop(); }, 500);
     if (!host) mount();
     S.notice = null;
-    // A pick made while Loop didn't own the tab is pinned now, so its state carries the hash a press needs.
     if (S.el && S.pick) { pinPick(S.pick); LP.mode = 'pick'; set('asking'); return; }
     set('browsing');
   }
 
-  /** Blur / tab switch / lease lapse: drop active ownership without unhiding the standalone bar or wiping landed versions. */
   function pauseLoop() {
     if (!LP?.active) return;
     clearInterval(leaseTimer);
@@ -776,6 +1085,7 @@
     LP.last = '';
     LP.removing = false;
     S.hover = null;
+    S.actionsOpen = false;
     if (S.streaming) {
       if (port) send({ stop: true });
       S.streaming = false;
@@ -788,7 +1098,6 @@
     draw();
   }
 
-  /** Hard teardown (disconnect, account change, navigation): restore the DOM and unmount cleanly, never showing the standalone bar. */
   function teardownLoop() {
     if (!LP && !startedByLoop) return;
     clearInterval(leaseTimer);
@@ -797,11 +1106,14 @@
     close();
   }
 
-  /** A draw by the person's own designer, for the picked element, with Loop's steer: what leaves is serialized first. */
-  function loopDraw(steer) {
+  function loopDraw(steer, action = null) {
     if (!S.el || !S.pick) return 'stale';
     dropDraw();
+    const act = action && ACTION_IDS.has(action) ? action : null;
+    const trimmed = steer == null ? '' : String(steer).trim();
+    const effectiveSteer = act ? (trimmed ? `/${act}: ${trimmed}` : `/${act}`) : (steer == null ? null : String(steer));
     LP.drewWith = 'designer';
+    S.action = act; S.actionsOpen = false; S.keepRefused = false;
     S.draw++; S.streaming = true; S.versions = []; S.cur = 0; S.cmp = false; S.line = '';
     L.render.restore();
     set('working');
@@ -809,18 +1121,17 @@
     const element = { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css };
     const at = S.draw;
     const gen = LP.ownerGen;
-    chrome.runtime.sendMessage({ liveLoop: { ownerGen: gen, draw: { element, steer } } }).then((r) => {
+    void takeSnap().then((snap) => { if (S.draw === at && snap) { S.snap = snap; draw(); } });
+    chrome.runtime.sendMessage({ liveLoop: { ownerGen: gen, draw: { element, steer: effectiveSteer, ...(act ? { action: act } : {}) } } }).then((r) => {
       if (!LP?.active || LP.ownerGen !== gen || S.draw !== at) return;
       if (r?.ok) { LP.drawId = r.drawId; draw(); } else fail('failed');
     }, () => { if (LP?.active && S.draw === at) fail('failed'); });
     return 'done';
   }
 
-  /** The designer's versions, rendered as data through the sanitizer and wrapper, as Instant's are. */
   function loopVersions({ drawId, variants }) {
     if (drawId !== LP.drawId || S.mode !== 'working') return;
     const sorted = [...variants].sort((a, b) => a.n - b.n);
-    // Each version's dropped count now, not only when it's shown: Loop's line hears about every version at once.
     S.versions = sorted.map((v, i) => ({ index: i, html: v.html, css: v.css ?? '', raw: { html: v.html, css: v.css ?? '' },
       dropped: L.sanitize.scoped(v.css ?? '', `count-${i}`, S.pick.urls).dropped }));
     LP.ids = sorted.map((v) => v.id);
@@ -830,30 +1141,37 @@
     draw();
   }
 
-  /** The destination's answer to a removal: refused, the element stays as it was; else it collapses, and the line says where it went. */
   function removed(outcome, atGen) {
-    // Only for the pick it was sent for: an answer that comes after another pick changes nothing.
     if (!LP?.removing || LP.removing !== atGen || atGen !== selGen || !S.el) return;
     LP.removing = false;
-    // A removal Delete offered ends back in picking, as it started.
     if (LP.offered) { LP.mode = 'pick'; LP.offered = false; }
-    if (outcome !== 'refused') { S.el.style.setProperty('display', 'none', 'important'); S.el = null; S.pick = null; set(LP.mode === 'browse' ? 'browsing' : 'picking'); return; }
+    if (outcome !== 'refused') {
+      const name = S.pick?.label ?? 'element';
+      S.el.style.setProperty('display', 'none', 'important');
+      S.el = null; S.pick = null; S.keptMsg = `Removed ${name}`;
+      set(LP.mode === 'browse' ? 'browsing' : 'picking');
+      return;
+    }
+    S.line = 'Your agent didn’t take it';
     draw();
   }
 
-  /** A command from Loop's line, run only for the selection it was sent for. */
   function loopCmd(cmd, atGen) {
     if (atGen !== selGen) return { outcome: 'stale' };
     if (cmd.kind === 'mode') {
-      // A new mode starts from nothing picked (selGen moves on), and no draw carries over.
       if (S.mode === 'working' || S.mode === 'ready') stop();
       selGen++;
-      LP.mode = cmd.mode; LP.place = null; LP.removing = false; LP.offered = false;
-      S.el = null; S.pick = null; S.hover = null; S.line = '';
+      LP.mode = cmd.mode; LP.place = null; LP.removing = false; LP.offered = false; LP.drewWith = null;
+      S.el = null; S.pick = null; S.hover = null; S.action = null; S.actionsOpen = false; S.ask = ''; S.line = ''; S.snap = null;
       set(cmd.mode === 'browse' ? 'browsing' : 'picking');
       return { outcome: 'done' };
     }
     if (cmd.kind === 'engine') { LP.engine = cmd.engine; draw(); return { outcome: 'done' }; }
+    if (cmd.kind === 'compare') {
+      if (S.mode !== 'ready' || !S.snap || inserting()) return { outcome: 'stale' };
+      toggleCompare();
+      return { outcome: 'done' };
+    }
     if (cmd.kind === 'place') {
       if (LP.mode !== 'insert' || !S.el) return { outcome: 'stale' };
       LP.place = cmd.place;
@@ -862,7 +1180,6 @@
       return { outcome: 'done' };
     }
     if (cmd.kind === 'remove') {
-      // What leaves is the pick as pinned, checked again against the page's secret fields now (pinnedNow).
       if (LP.mode !== 'remove' || !S.el || !S.pick?.hash || LP.removing) return { outcome: 'stale' };
       const out = pinnedNow();
       if (!out) return { outcome: 'stale' };
@@ -870,23 +1187,24 @@
       draw();
       return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css }, hash: S.pick.hash };
     }
-    // Point and speak (REN-2869): words with nothing picked take the element under the pointer as they arrive (the page
-    // may have scrolled since the pointer last moved), as a click would, and draw once, with the words.
-    if (cmd.kind === 'steer' && !S.el && S.point && LP.mode === 'pick' && String(cmd.text ?? '').trim()) {
+    const steerAction = cmd.kind === 'steer' && cmd.action && ACTION_IDS.has(cmd.action) ? cmd.action : null;
+    const steerText = cmd.kind === 'steer' ? String(cmd.text ?? '').trim() : '';
+    if (cmd.kind === 'steer' && !S.el && S.point && LP.mode === 'pick' && (steerText || steerAction)) {
       const under = document.elementFromPoint(...S.point);
       if (pickable(under)) take(under);
     }
     if (cmd.kind === 'steer' && LP.engine === 'instant') {
-      if (!S.el || !S.pick || !String(cmd.text ?? '').trim()) return { outcome: 'stale' };
+      if (!S.el || !S.pick || (!steerText && !steerAction)) return { outcome: 'stale' };
       LP.drewWith = 'instant';
-      void go(null, String(cmd.text).trim());
+      void go(steerAction, steerText);
       return { outcome: 'done' };
     }
-    if (cmd.kind === 'steer') return { outcome: loopDraw(cmd.text) };
+    if (cmd.kind === 'steer') return { outcome: loopDraw(steerText || null, steerAction) };
     if (cmd.kind === 'letGo') {
       dropDraw();
       if (port) send({ stop: true });
-      S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = '';
+      LP.drewWith = null;
+      S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.action = null; S.actionsOpen = false; S.ask = ''; S.line = ''; S.snap = null;
       L.render.restore();
       set(LP.mode === 'browse' ? 'browsing' : 'picking');
       return { outcome: 'done' };
@@ -896,14 +1214,13 @@
     if (!original && at === 0) return { outcome: 'stale' };
     if (cmd.kind === 'version') {
       S.cur = at;
+      if (!at) S.cmp = false;
       if (at) showCurrent(); else L.render.restore();
       draw();
       return { outcome: 'done' };
     }
     if (cmd.kind === 'keep' && LP.drewWith === 'instant') {
-      // Instant's version goes to the designer to write: the version itself, serialized as a draw's element is.
       if (!at || S.mode !== 'ready' || !S.pick?.hash) return { outcome: 'stale' };
-      // The element as it was, as pinned and checked again (pinnedNow): what the agent finds in the source and replaces.
       const was = pinnedNow();
       if (!was) return { outcome: 'stale' };
       S.cur = at; showCurrent();
@@ -911,32 +1228,26 @@
       const kept = L.sanitize.source({ html: v.html, css: v.css }, S.pick.html, S.pick.urls);
       const out = O().element(kept.html, kept.css ?? '', { secret: inSecret(), hidden: secretNames() });
       const name = inSecret() ? S.el.localName : S.pick.label;
-      S.line = 'Sent to your agent';
+      S.line = 'Sent to your agent'; S.keepRefused = false;
       draw();
       return { outcome: 'done', element: { name, html: out.html, css: out.css }, original: { name, html: was.html, css: was.css }, hash: S.pick.hash };
     }
     if (cmd.kind === 'keep') {
-      // Only the draw the worker approved: a newer draw since is another Keep.
       if (!at || !LP.drawId || cmd.drawId !== LP.drawId) return { outcome: 'stale' };
       S.cur = at; showCurrent();
-      // The worker sends it to the designer; the version stays on the page until the designer says it applied it.
-      S.line = 'Sent to your agent';
+      S.line = 'Sent to your agent'; S.keepRefused = false;
       draw();
       return { outcome: 'done', drawId: LP.drawId };
     }
     return { outcome: 'refused' };
   }
 
-  // Only the worker reaches this listener (a page can't send to an extension's content world).
   globalThis.chrome?.runtime?.onMessage?.addListener((message, sender, reply) => {
     const m = message?.liveLoop;
     if (!m || sender.id !== chrome.runtime.id || sender.tab) return false;
-    // What's picked, for Loop's first snapshot: asked of any open pill, owned or not; it changes nothing.
     if (m.report) { reply({ state: stateNow() }); return false; }
-    // Why Live stays quiet here, or null to take it away (live/worker.js `notice`).
     if ('notice' in m) { notice(m.notice); reply({ ok: true }); return false; }
     if (m.own === true) { own(m.ownerGen, m.until); reply({ ok: true }); return false; }
-    // Past its own clock, the lease is over whatever arrives: nothing runs, and it isn't renewed back to life.
     if (LP?.active && Date.now() > LP.until) pauseLoop();
     if (m.own === false) {
       if (m.reason === 'close') {
@@ -953,8 +1264,14 @@
     else if (m.versions) { loopVersions(m.versions); reply({}); }
     else if (m.drawRefused) { if (m.drawRefused.drawId === LP.drawId) { LP.drawId = null; fail('failed'); } reply({}); }
     else if (m.keepAck?.op === 'remove') { removed(m.keepAck.outcome, m.keepAck.selGen); reply({}); }
-    else if (m.keepAck && m.keepAck.drawId !== LP.drawId) reply({});
-    else if (m.keepAck) { S.line = m.keepAck.outcome === 'applied' ? 'Applied' : m.keepAck.outcome === 'refused' ? 'Your agent didn’t take it' : 'Sent to your agent'; draw(); reply({}); }
+    else if (m.keepAck && m.keepAck.op !== 'apply' && m.keepAck.drawId !== LP.drawId) reply({});
+    else if (m.keepAck) {
+      if (m.keepAck.outcome === 'applied') { S.line = 'Applied'; S.keepRefused = false; S.keptMsg = 'Applied in your coding agent'; }
+      else if (m.keepAck.outcome === 'refused') { S.line = 'Your agent didn’t take it'; S.keepRefused = true; }
+      else { S.line = 'Sent to your agent'; S.keepRefused = false; }
+      draw();
+      reply({});
+    }
     else reply({});
     return false;
   });
@@ -964,32 +1281,65 @@
   function mount() {
     host = document.createElement('div');
     host.className = 'impeccable-live';
-    // Closed: the page can't read the pill, or the picture Compare holds of it.
     const root = host.attachShadow({ mode: 'closed' });
     root.innerHTML = `<style>${CSS}</style><div class="ui">
       <div class="was" hidden></div>
       <div class="ring" hidden></div>
-      <svg class="run" hidden aria-hidden="true"><rect class="b" rx="4"/><rect class="l" rx="4" pathLength="100"/></svg>
+      <div class="ins-rail" hidden></div>
+      <svg class="run" hidden aria-hidden="true"><rect class="b" rx="10"/><rect class="l" rx="10" pathLength="100"/></svg>
       <div class="cmp-h" hidden><span class="grip">${ICON.grip}</span></div>
       <span class="cmp-l o" hidden>Original</span><span class="cmp-l v" hidden></span>
       <div class="tag" hidden></div>
-      <div class="pa" hidden></div></div>`;
+      <div class="pa" hidden></div>
+      <div class="act-pop" role="menu" aria-label="Impeccable sub-commands" hidden></div>
+      <div class="gbar" role="toolbar" aria-label="Impeccable Live" hidden></div></div>`;
     const q = (s) => root.querySelector(s);
-    $ = { root, ring: q('.ring'), run: q('.run'), tag: q('.tag'), pa: q('.pa'), was: q('.was'), cmpH: q('.cmp-h'), cmpO: q('.cmp-l.o'), cmpL: q('.cmp-l.v') };
-    $.pa.addEventListener('click', (e) => {
-      if (!e.isTrusted) return;
-      const t = e.target.closest('button');
-      if (!t) return;
-      if (t.dataset.go) { e.preventDefault(); void go(t.dataset.go); }
-      else if (t.dataset.v) { S.cur = Number(t.dataset.v); if (!S.cur) S.cmp = false; S.fresh = 0; showCurrent(); draw(); }
-      else if (t.dataset.a === 'stop') discard();
-      else if (t.dataset.a === 'discard') discard();
-      else if (t.dataset.a === 'keep') keep();
-      else if (t.dataset.a === 'cmp') toggleCompare();
-      else if (S.mode === 'notice') pressNotice(t.dataset.a);
+    $ = {
+      root, ui: q('.ui'), ring: q('.ring'), insRail: q('.ins-rail'), run: q('.run'), tag: q('.tag'),
+      pa: q('.pa'), actPop: q('.act-pop'), gbar: q('.gbar'), was: q('.was'),
+      cmpH: q('.cmp-h'), cmpO: q('.cmp-l.o'), cmpL: q('.cmp-l.v'),
+    };
+    $.gbar.addEventListener('click', (e) => {
+      if (!e.isTrusted || pausedLoop()) return;
+      const modeBtn = e.target.closest('[data-mode]');
+      if (modeBtn) { setTool(modeBtn.dataset.mode); return; }
+      const engBtn = e.target.closest('[data-engine]');
+      if (engBtn && LP) { LP.engine = engBtn.dataset.engine; draw(); return; }
+      if (e.target.closest('[data-a="theme"]')) { setTheme(effectiveTheme() === 'dark' ? 'light' : 'dark'); return; }
+      if (e.target.closest('[data-a="close-live"]')) close();
     });
-    $.pa.addEventListener('submit', (e) => { e.preventDefault(); if (e.isTrusted) void go(null); });
-    $.pa.addEventListener('input', (e) => { if (e.target.matches('.inp')) S.ask = e.target.value; });
+    $.actPop.addEventListener('click', (e) => {
+      if (!e.isTrusted || pausedLoop()) return;
+      const item = e.target.closest('[data-act]');
+      if (!item) return;
+      S.action = item.dataset.act || null;
+      S.actionsOpen = false;
+      draw();
+      $.pa.querySelector('.c-inp')?.focus({ preventScroll: true });
+    });
+    $.pa.addEventListener('click', (e) => {
+      if (!e.isTrusted || pausedLoop()) return;
+      const t = e.target.closest('button');
+      if (S.actionsOpen && t?.dataset?.a !== 'actions') { S.actionsOpen = false; renderActionPop(); const trig = $.pa.querySelector('[data-a="actions"]'); if (trig) trig.setAttribute('aria-expanded', 'false'); }
+      if (!t) return;
+      if (t.dataset.place && LP) { LP.place = t.dataset.place; if (S.cur) showCurrent(); draw(); return; }
+      if (t.dataset.v !== undefined) { S.cur = Number(t.dataset.v); if (!S.cur) S.cmp = false; S.fresh = 0; showCurrent(); draw(); return; }
+      const a = t.dataset.a;
+      if (a === 'actions') { S.actionsOpen = !S.actionsOpen; renderActionPop(); const trig = $.pa.querySelector('[data-a="actions"]'); if (trig) trig.setAttribute('aria-expanded', String(S.actionsOpen)); }
+      else if (a === 'clear-pick') { L.render.restore(); S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = ''; S.action = null; S.ask = ''; S.actionsOpen = false; if (LP) { LP.place = null; LP.removing = false; LP.offered = false; selGen++; } set(currentTool() === 'browse' ? 'browsing' : 'picking'); }
+      else if (a === 'confirm-remove') confirmRemove();
+      else if (a === 'stop' || a === 'discard') discard();
+      else if (a === 'prev') flip(-1);
+      else if (a === 'next') flip(1);
+      else if (a === 'cmp') toggleCompare();
+      else if (a === 'steer') { S.cmp = false; S.line = ''; S.keepRefused = false; set('asking'); $.pa.querySelector('.c-inp')?.focus({ preventScroll: true }); }
+      else if (a === 'keep') void keep();
+      else if (a === 'copy-kept') void copyCurrent();
+      else if (a === 'done') { L.render.restore(); S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = ''; S.keptMsg = ''; if (LP) { LP.mode = 'browse'; LP.place = null; selGen++; } else S.tool = 'browse'; set('browsing'); }
+      else if (S.mode === 'notice') pressNotice(a);
+    });
+    $.pa.addEventListener('submit', (e) => { e.preventDefault(); if (e.isTrusted && !pausedLoop()) submitAsk(); });
+    $.pa.addEventListener('input', (e) => { if (e.target.matches('.c-inp')) S.ask = e.target.value; });
     $.cmpH.addEventListener('pointerdown', (e) => {
       if (!e.isTrusted) return;
       $.cmpH.setPointerCapture(e.pointerId);
@@ -997,18 +1347,18 @@
       $.cmpH.addEventListener('pointermove', move);
       $.cmpH.addEventListener('pointerup', () => $.cmpH.removeEventListener('pointermove', move), { once: true });
     });
-    // The page hears none of the pill's typing or presses.
     for (const type of ['keydown', 'keyup', 'keypress', 'input', 'beforeinput', ...PRESSES]) host.addEventListener(type, (e) => e.stopPropagation());
     document.documentElement.append(host);
     addEventListener('pointermove', onMove, true);
     for (const type of PRESSES) addEventListener(type, onPress, true);
+    addEventListener('click', onDocClick, true);
     addEventListener('keydown', onKey, true);
+    if (typeof matchMedia === 'function') { schemeMql = matchMedia('(prefers-color-scheme: dark)'); schemeMql.addEventListener?.('change', onScheme); }
     loop = requestAnimationFrame(tick);
   }
 
   function close() {
     if (LP) {
-      // Loop's ownership ends with the pill: the worker hears it, and the designer's draw is cancelled.
       dropDraw();
       if (LP.active) chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, closed: true } }).catch(() => undefined);
       clearInterval(leaseTimer);
@@ -1021,25 +1371,32 @@
     removeEventListener('pointermove', onMove, true);
     S.point = null;
     for (const type of PRESSES) removeEventListener(type, onPress, true);
+    removeEventListener('click', onDocClick, true);
     removeEventListener('keydown', onKey, true);
+    schemeMql?.removeEventListener?.('change', onScheme);
+    schemeMql = null;
     host?.remove();
     host = null;
     $ = null;
     port?.disconnect();
     port = null;
-    Object.assign(S, { mode: 'off', hover: null, el: null, pick: null, versions: [], cur: 0, cmp: false, streaming: false, line: '', snap: null, draw: S.draw + 1, notice: null, copied: false });
+    Object.assign(S, {
+      mode: 'off', tool: 'browse', hover: null, el: null, pick: null, action: null, actionsOpen: false, ask: '',
+      versions: [], cur: 0, cmp: false, streaming: false, line: '', keptMsg: '', keepRefused: false,
+      snap: null, draw: S.draw + 1, notice: null, copied: false,
+    });
   }
 
   function start() {
     if (!host) mount();
-    // A notice gives way the moment Live starts: what it asked for is done.
-    if (S.mode === 'off' || S.mode === 'notice') { S.notice = null; set('picking'); }
+    if (S.mode === 'off' || S.mode === 'notice') { S.notice = null; S.tool = 'pick'; set('picking'); }
   }
 
-  /**
-   * Says why Live stays quiet (the worker's `notice`, REN-3110), without picking: null takes it away. Never over a pill
-   * in use.
-   */
+  function setTheme(theme) {
+    S.theme = theme === 'light' || theme === 'dark' ? theme : null;
+    if (host) draw();
+  }
+
   function notice(why) {
     const n = noticeOf(why);
     if (!n) { if (S.mode === 'notice') close(); return; }
@@ -1050,11 +1407,9 @@
     set('notice');
   }
 
-  /** The notice's presses: Copy here, Settings and Sign in by the worker; Close, remembered on this app for the session. */
   function pressNotice(a) {
     const n = S.notice;
     if (a === 'copy') {
-      // The button says how it went for a moment: copied, or not, so the person selects the command themselves.
       void copy(n.code).then((how) => {
         if (S.notice !== n) return;
         S.copied = how === 'copied' ? 'Copied' : 'Couldn’t copy';
@@ -1065,9 +1420,7 @@
     else if (a === 'close') { send({ notice: 'closed', key: n.key }); close(); }
   }
 
-  /** `root()`: the pill's shadow root, for this world's own tests; the page never sees this object. */
-  L.pill = { start, close, notice, root: () => $?.root ?? null };
-  // Put there for a notice (live/worker.js `notice`), it waits for one rather than picking.
+  L.pill = { start, close, notice, setTheme, root: () => $?.root ?? null };
   if (L.quiet) delete L.quiet;
   else start();
 })();
