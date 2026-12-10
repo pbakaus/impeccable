@@ -166,15 +166,16 @@ describe('OpenAI plugin staging', () => {
     assert.equal(offerRes.status, 0, offerRes.stderr);
     assert.match(offerRes.stdout, /LOCAL_CODEX_SANDBOX/);
     assert.match(offerRes.stdout, /OPENAI_PLUGIN_LOCAL_HOOKS_OFFER/);
-    assert.match(offerRes.stdout, /npx -y impeccable@3\.9\.1 install --providers=codex --scope=global -y/);
+    assert.match(offerRes.stdout, /npx -y impeccable@3\.9\.1 hooks install-codex/);
     assert.match(offerRes.stdout, /hooks uninstall-codex/);
     assert.match(offerRes.stdout, /hooks decline-codex-offer/);
 
     // 2. Cached 0.1.41-style engine -> strips old .codex/hooks.json wiring hint and appends offer
     const stubDir = path.join(scriptsDir, 'bin', `darwin-${process.arch === 'arm64' ? 'arm64' : 'x64'}`);
     fs.mkdirSync(stubDir, { recursive: true });
+    const stubBin = path.join(stubDir, 'impeccable');
     fs.writeFileSync(
-      path.join(stubDir, 'impeccable'),
+      stubBin,
       '#!/bin/sh\nif [ "$1" = engine-probe ]; then echo "impeccable-engine 9.9.9"; exit 0; fi\necho "RESOLVED_CONTEXT: {}"\necho "MANUAL_DETECTOR_REQUIRED: No automatic Impeccable design hook is active this session. Check or repair .codex/hooks.json wiring with \\`impeccable hooks status\\` or \\`impeccable hooks on\\`. Once changed web UI edits finish, run detect."\n',
       { mode: 0o755 },
     );
@@ -184,7 +185,17 @@ describe('OpenAI plugin staging', () => {
     assert.match(wrappedRes.stdout, /OPENAI_PLUGIN_LOCAL_HOOKS_OFFER/);
     assert.doesNotMatch(wrappedRes.stdout, /Check or repair \.codex\/hooks\.json wiring/);
 
-    // 3. Dangling 4.3.1 hook path in hooks.json -> still offers repair
+    // 2b. IMPECCABLE_BIN pointing at a 0.1.41-style engine still goes through plugin wrapping (no bypass)
+    const envBinRes = spawnSync('sh', [launcherDst, 'context'], {
+      cwd: projectDir,
+      env: { ...localEnv, IMPECCABLE_BIN: stubBin },
+      encoding: 'utf8',
+    });
+    assert.equal(envBinRes.status, 0, envBinRes.stderr);
+    assert.match(envBinRes.stdout, /OPENAI_PLUGIN_LOCAL_HOOKS_OFFER/);
+    assert.doesNotMatch(envBinRes.stdout, /Check or repair \.codex\/hooks\.json wiring/);
+
+    // 3. Dangling 4.3.1 hook path with SPACES in hooks.json -> still offers repair (not falsely live)
     const hooksJson = path.join(codexHome, 'hooks.json');
     fs.writeFileSync(hooksJson, JSON.stringify({
       hooks: {
@@ -192,7 +203,7 @@ describe('OpenAI plugin staging', () => {
           { matcher: 'Edit', hooks: [{ type: 'command', command: 'echo user-hook' }] },
           {
             matcher: 'Edit|Write',
-            hooks: [{ type: 'command', command: `[ ! -f "${root}/deleted-4.3.1/skills/impeccable/scripts/impeccable" ] || "${root}/deleted-4.3.1/skills/impeccable/scripts/impeccable" hook` }],
+            hooks: [{ type: 'command', command: `[ ! -f "${root}/Paul Bakaus/deleted-4.3.1/skills/impeccable/scripts/impeccable" ] || "${root}/Paul Bakaus/deleted-4.3.1/skills/impeccable/scripts/impeccable" hook` }],
           },
         ],
       },
@@ -201,8 +212,12 @@ describe('OpenAI plugin staging', () => {
     assert.equal(danglingRes.status, 0, danglingRes.stderr);
     assert.match(danglingRes.stdout, /OPENAI_PLUGIN_LOCAL_HOOKS_OFFER/);
 
-    // 4. Decline remembers "no" and suppresses future offers
-    const decRes = spawnSync('sh', [launcherDst, 'hooks', 'decline-codex-offer'], { cwd: projectDir, env: localEnv, encoding: 'utf8' });
+    // 4. Decline remembers "no" and works even without npx on PATH
+    const noNpxDir = path.join(root, 'node-only-tools');
+    fs.mkdirSync(noNpxDir, { recursive: true });
+    fs.symlinkSync(process.execPath, path.join(noNpxDir, 'node'));
+    const noNpxEnv = { ...localEnv, PATH: `${noNpxDir}:/usr/bin:/bin` };
+    const decRes = spawnSync('sh', [launcherDst, 'hooks', 'decline-codex-offer'], { cwd: projectDir, env: noNpxEnv, encoding: 'utf8' });
     assert.equal(decRes.status, 0, decRes.stderr);
     assert.ok(fs.existsSync(path.join(impHome, 'codex-plugin-hooks.json')));
     const afterDecline = spawnSync('sh', [launcherDst, 'context'], { cwd: projectDir, env: localEnv, encoding: 'utf8' });
@@ -226,8 +241,8 @@ describe('OpenAI plugin staging', () => {
     assert.equal(wiredRes.status, 0, wiredRes.stderr);
     assert.doesNotMatch(wiredRes.stdout, /OPENAI_PLUGIN_LOCAL_HOOKS_OFFER/);
 
-    // 6. hooks uninstall-codex strips Impeccable hooks while preserving user hooks (and is idempotent)
-    const unRes = spawnSync('sh', [launcherDst, 'hooks', 'uninstall-codex'], { cwd: projectDir, env: localEnv, encoding: 'utf8' });
+    // 6. hooks uninstall-codex strips Impeccable hooks while preserving user hooks, even without npx on PATH
+    const unRes = spawnSync('sh', [launcherDst, 'hooks', 'uninstall-codex'], { cwd: projectDir, env: noNpxEnv, encoding: 'utf8' });
     assert.equal(unRes.status, 0, unRes.stderr);
     assert.match(unRes.stdout, /Removed Impeccable design hooks/);
     const remaining = JSON.parse(fs.readFileSync(hooksJson, 'utf8'));

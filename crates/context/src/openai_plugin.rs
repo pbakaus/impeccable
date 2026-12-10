@@ -260,23 +260,27 @@ pub fn detect_plugin_host_with(cwd: &str, env: &Env, probe: &dyn HostProbe) -> P
 }
 
 /// Extract an absolute launcher path ending in `skills/impeccable/scripts/impeccable`
-/// (or `.cmd`) from a Codex hook command string, if present.
+/// (or `.cmd`/`.exe`) from a Codex hook command string, if present.
+/// Handles quoted paths containing spaces (e.g. `"/Users/Paul Bakaus/.../impeccable"`).
 fn extract_absolute_launcher_path(command: &str) -> Option<String> {
     let norm = command.replace('\\', "/");
     let marker = "skills/impeccable/scripts/impeccable";
     let idx = norm.find(marker)?;
-    let start = norm[..idx]
-        .rfind(['"', '\'', ' '])
-        .map(|i| i + 1)
-        .unwrap_or(0);
     let end_base = idx + marker.len();
     let tail = &norm[end_base..];
-    let end = if tail.starts_with(".cmd") {
-        end_base + 4
-    } else if tail.starts_with(".exe") {
+    let end = if tail.starts_with(".cmd") || tail.starts_with(".exe") {
         end_base + 4
     } else {
         end_base
+    };
+    let after = &norm[end..];
+    let before = &norm[..idx];
+    // If immediately followed by a closing quote, scan back to the matching
+    // opening quote so spaces inside the path are preserved.
+    let start = if let Some(q) = after.chars().next().filter(|c| *c == '"' || *c == '\'') {
+        before.rfind(q).map(|i| i + 1).unwrap_or(0)
+    } else {
+        before.rfind(['"', '\'', ' ']).map(|i| i + 1).unwrap_or(0)
     };
     let candidate = &norm[start..end];
     let is_abs = candidate.starts_with('/')
@@ -473,13 +477,13 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let hooks_json = tmp.join("hooks.json");
 
-        // 1. Dangling absolute path to a deleted 4.3.1 folder -> NOT live!
-        let missing = tmp.join("4.3.1/skills/impeccable/scripts/impeccable");
+        // 1. Dangling absolute path to a deleted 4.3.1 folder (including spaces!) -> NOT live!
+        let missing = tmp.join("Paul Bakaus/4.3.1/skills/impeccable/scripts/impeccable");
         let stale_manifest = crate::hook_wiring::codex_manifest_for_launcher(&missing.to_string_lossy());
         std::fs::write(&hooks_json, serde_json::to_string_pretty(&stale_manifest).unwrap()).unwrap();
         assert!(!codex_hooks_manifest_has_live_hook(&hooks_json.to_string_lossy()));
 
-        // 2. Once the launcher file exists -> live!
+        // 2. Once the launcher file exists (with spaces in path) -> live!
         std::fs::create_dir_all(missing.parent().unwrap()).unwrap();
         std::fs::write(&missing, "#!/bin/sh\n").unwrap();
         assert!(codex_hooks_manifest_has_live_hook(&hooks_json.to_string_lossy()));

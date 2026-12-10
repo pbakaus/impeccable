@@ -122,11 +122,13 @@ if [ -z "$probing" ]; then
 fi
 
 if [ -n "${IMPECCABLE_BIN:-}" ]; then
-  if [ -f "${IMPECCABLE_BIN}" ] && [ -x "${IMPECCABLE_BIN}" ]; then
+  if [ ! -f "${IMPECCABLE_BIN}" ] || [ ! -x "${IMPECCABLE_BIN}" ]; then
+    echo "impeccable: IMPECCABLE_BIN is set to ${IMPECCABLE_BIN} but it is not executable; refusing to fall back" >&2
+    exit 127
+  fi
+  if [ -z "$openai_plugin_root" ]; then
     exec "${IMPECCABLE_BIN}" "$@"
   fi
-  echo "impeccable: IMPECCABLE_BIN is set to ${IMPECCABLE_BIN} but it is not executable; refusing to fall back" >&2
-  exit 127
 fi
 
 # Windows names itself in the environment, which saves a process there; one
@@ -182,7 +184,7 @@ openai_plugin_read_pkg() {
   done < "$mjson"
 }
 
-openai_plugin_is_local() {
+openai_plugin_has_local_codex_home() {
   case "$os" in
     darwin|windows) ;;
     *) return 1 ;;
@@ -205,6 +207,11 @@ openai_plugin_is_local() {
   fi
   # Stat config.toml only; never read its contents or credential files.
   [ -f "$openai_codex_home/config.toml" ] || return 1
+  return 0
+}
+
+openai_plugin_is_local() {
+  openai_plugin_has_local_codex_home || return 1
   command -v npx >/dev/null 2>&1 || return 1
   return 0
 }
@@ -235,10 +242,17 @@ openai_codex_hooks_live() {
         if (!re.test(norm) || norm.includes("${PLUGIN_ROOT}")) return false;
         const idx = norm.indexOf(marker);
         if (idx < 0) return false;
-        let start = idx;
-        while (start > 0 && !/["\x27 ]/.test(norm[start - 1])) start--;
         let end = idx + marker.length;
         if (norm.slice(end, end + 4) === ".cmd" || norm.slice(end, end + 4) === ".exe") end += 4;
+        const afterChar = norm[end];
+        let start;
+        if (afterChar === "\"" || afterChar === "\x27") {
+          const q = norm.lastIndexOf(afterChar, idx - 1);
+          start = q >= 0 ? q + 1 : 0;
+        } else {
+          start = idx;
+          while (start > 0 && !/["\x27 ]/.test(norm[start - 1])) start--;
+        }
         const cand = norm.slice(start, end);
         const isAbs = cand.startsWith("/") || /^[A-Za-z]:\//.test(cand);
         if (isAbs) {
@@ -269,9 +283,9 @@ openai_codex_hooks_live() {
 openai_print_local_hooks_offer() {
   openai_plugin_read_pkg
   printf 'OPENAI_PLUGIN_LOCAL_HOOKS_OFFER: Local Codex detected without Impeccable design hooks. Offer once, in one plain line, to install automatic per-edit and end-of-turn UI design checks; install only after the user says yes.\n'
-  printf -- '- Because Codex'\''s default sandbox is read-only with network disabled, ask to run this single pinned command with escalation (which is also the user'\''s approval): `npx -y %s install --providers=codex --scope=global -y` (checksummed as today; merges into existing Codex hooks, cleans up any stale/4.3.1 Impeccable entries, and leaves Codex'\''s own `/hooks` trust prompt to the user).\n' "$openai_pkg"
+  printf -- '- Because Codex'\''s default sandbox is read-only with network disabled, ask to run this single pinned command with escalation (which is also the user'\''s approval): `npx -y %s hooks install-codex` (checksummed as today; installs hooks only without duplicating the plugin skill, merges into existing Codex hooks, cleans up any stale/4.3.1 Impeccable entries, and leaves Codex'\''s own `/hooks` trust prompt to the user).\n' "$openai_pkg"
   printf -- '- After install, ask the user to approve Codex'\''s `/hooks` prompt and verify one real hook firing on the next UI edit (or state plainly that hooks will not fire until Codex trusts/reloads `/hooks`).\n'
-  printf -- '- Undo anytime in one command: `"%s" hooks uninstall-codex`.\n' "$IMPECCABLE_SELF"
+  printf -- '- Undo anytime in one command (removes everything installed and nothing else): `"%s" hooks uninstall-codex`.\n' "$IMPECCABLE_SELF"
   printf -- '- If no, remember the choice by running: `"%s" hooks decline-codex-offer`.\n' "$IMPECCABLE_SELF"
 }
 
@@ -283,7 +297,7 @@ openai_codex_hooks_decline() {
     exit 1
   fi
   openai_plugin_read_pkg
-  echo "Remembered: will not offer Codex design hooks again. You can install them anytime with \`npx -y $openai_pkg install --providers=codex --scope=global -y\`."
+  echo "Remembered: will not offer Codex design hooks again. You can install them anytime with \`npx -y $openai_pkg hooks install-codex\`."
   exit 0
 }
 
@@ -374,13 +388,16 @@ openai_print_web_directive() {
 }
 
 if [ -n "$openai_plugin_root" ]; then
-  if openai_plugin_is_local; then
-    openai_plugin_local=1
+  if openai_plugin_has_local_codex_home; then
     if [ "${1:-}" = hooks ] && [ "${2:-}" = decline-codex-offer ]; then
       openai_codex_hooks_decline
     elif [ "${1:-}" = hooks ] && [ "${2:-}" = uninstall-codex ]; then
       openai_codex_hooks_uninstall
-    elif [ "${1:-}" = context ]; then
+    fi
+  fi
+  if openai_plugin_is_local; then
+    openai_plugin_local=1
+    if [ "${1:-}" = context ]; then
       if ! openai_codex_hooks_live; then
         openai_plugin_wrap_context=1
       fi
@@ -441,6 +458,10 @@ run_engine() {
   exit "$out_rc"
 }
 
+if [ -n "${IMPECCABLE_BIN:-}" ]; then
+  run_engine "${IMPECCABLE_BIN}" "$@"
+fi
+
 version=""
 [ -f "$dir/VERSION" ] && { IFS="$ws" read -r version _ < "$dir/VERSION" || :; }
 bin="$dir/bin/$os-$arch/impeccable"
@@ -488,6 +509,15 @@ fi
 # Never the home engine skipped above for its version, when ~/.impeccable/bin is on PATH too.
 if [ -z "$probing" ] && command -v impeccable >/dev/null 2>&1 && ! [ "$(command -v impeccable)" -ef "$home_bin" ] && probe_ok impeccable; then
   run_engine impeccable "$@"
+fi
+# Hook-only Codex installs (`impeccable hooks install-codex`) stage the verified
+# engine under `<cache_root>/codex-hooks/bin/impeccable`; reuse it inside an
+# OpenAI plugin so read-only sandboxes get full engine context with zero extra files.
+if [ -n "$openai_plugin_root" ] && [ -z "$probing" ]; then
+  codex_hooks_bin="$cache_root/codex-hooks/bin/impeccable$exe"
+  if [ -x "$codex_hooks_bin" ] && probe_ok "$codex_hooks_bin" && { [ -z "$version" ] || [ "$probe_version" = "$version" ]; }; then
+    run_engine "$codex_hooks_bin" "$@"
+  fi
 fi
 
 # Last resort: fetch this version's binary for the current platform from the

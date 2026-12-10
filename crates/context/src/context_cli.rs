@@ -516,7 +516,7 @@ fn append_openai_plugin_directive(
                     .map(|v| format!("impeccable@{v}"))
                     .unwrap_or_else(|| "impeccable".to_string());
                 parts.push(format!(
-                    "OPENAI_PLUGIN_LOCAL_HOOKS_OFFER: Local Codex detected without Impeccable design hooks. Offer once, in one plain line, to install automatic per-edit and end-of-turn UI design checks; install only after the user says yes.\n- Because Codex's default sandbox is read-only with network disabled, ask to run this single pinned command with escalation (which is also the user's approval): `npx -y {pkg} install --providers=codex --scope=global -y` (checksummed as today; merges into existing Codex hooks, cleans up any stale/4.3.1 Impeccable entries, and leaves Codex's own `/hooks` trust prompt to the user).\n- After install, ask the user to approve Codex's `/hooks` prompt and verify one real hook firing on the next UI edit (or state plainly that hooks will not fire until Codex trusts/reloads `/hooks`).\n- Undo anytime in one command: `{}`.\n- If no, remember the choice by running: `{}`.",
+                    "OPENAI_PLUGIN_LOCAL_HOOKS_OFFER: Local Codex detected without Impeccable design hooks. Offer once, in one plain line, to install automatic per-edit and end-of-turn UI design checks; install only after the user says yes.\n- Because Codex's default sandbox is read-only with network disabled, ask to run this single pinned command with escalation (which is also the user's approval): `npx -y {pkg} hooks install-codex` (checksummed as today; installs hooks only without duplicating the plugin skill, merges into existing Codex hooks, cleans up any stale/4.3.1 Impeccable entries, and leaves Codex's own `/hooks` trust prompt to the user).\n- After install, ask the user to approve Codex's `/hooks` prompt and verify one real hook firing on the next UI edit (or state plainly that hooks will not fire until Codex trusts/reloads `/hooks`).\n- Undo anytime in one command (removes everything installed and nothing else): `{}`.\n- If no, remember the choice by running: `{}`.",
                     provider.verb_cmd("hooks uninstall-codex"),
                     provider.verb_cmd("hooks decline-codex-offer"),
                 ));
@@ -3051,7 +3051,7 @@ mod boot_directive_budget_tests {
         append_openai_plugin_directive(&mut parts, &ctx, &project.to_string_lossy(), &local_env, &provider, &local_host);
         let out = parts.render();
         assert!(out.contains("OPENAI_PLUGIN_LOCAL_HOOKS_OFFER"), "{out}");
-        assert!(out.contains("npx -y impeccable@4.13.7 install --providers=codex --scope=global -y"), "{out}");
+        assert!(out.contains("npx -y impeccable@4.13.7 hooks install-codex"), "{out}");
         assert!(out.contains("hooks uninstall-codex"), "{out}");
         assert!(out.contains("hooks decline-codex-offer"), "{out}");
         assert!(!out.contains("impeccable hooks on"), "{out}");
