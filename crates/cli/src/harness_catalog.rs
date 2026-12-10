@@ -253,6 +253,7 @@ mod tests {
         assert_eq!(claude["loop"]["offered"], true);
         let copilot = all.iter().find(|h| h["id"] == "copilot").unwrap();
         assert!(copilot["aliases"].as_array().unwrap().iter().any(|a| a == "github"));
-        assert_eq!(copilot["loop"]["wakes"]["since"], "0.2.0");
+        assert_eq!(copilot["loop"]["wakes"]["since"], "0.2.8");
+        assert_eq!(copilot["loop"]["offered"], true);
     }
 }
