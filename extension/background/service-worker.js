@@ -326,7 +326,16 @@ async function viewTab(tabId, kind, dataUrl) {
 
 // What the agent's own looks (walks/agent.js, Chrome only: it can't import this classic script) call directly, never
 // through a message any page or panel could send.
-globalThis.impeccableLooks = { align: (tabId) => measureTab(tabId, 'align'), measure: measureTab, view: viewTab, check: (...args) => checkTab(...args) };
+globalThis.impeccableLooks = { align: (tabId) => measureTab(tabId, 'align'), measure: measureTab, view: viewTab, check: (...args) => checkTab(...args),
+  // The tab's newest check, as a number: read just after starting one, it names that check.
+  checkTurn: (tabId) => checkTurns.get(tabId) ?? 0,
+  // Live letting go of the pick's check it started: its answer goes stale, and the page's quiet and marks go.
+  // A newer check (the side panel's) has taken the page over: it is left alone.
+  clearCheck: (tabId, turn) => {
+    if (checkTurns.get(tabId) !== turn) return null;
+    nextCheckTurn(tabId);
+    return alignMarks({ action: 'align-clear', tabId });
+  } };
 
 // The detector's scan of a tab, to its end: its findings, or why it stopped. A scan another one replaced, a failure, or one
 // that runs past DETECTOR_MS (a page far past the capture's caps) is not a result.

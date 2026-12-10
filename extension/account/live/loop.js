@@ -83,7 +83,12 @@ const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
  * While a `loop` reason stands, a look at the app tries again after RETRY_MS rather than the whole back-off: the person
  * may have just fixed it.
  */
-export function serveLoop({ session, chosen, issuer, live, start, notice = () => {}, probe = false, now = () => Date.now(), crop = cropShot }) {
+/** Check, as the side panel runs it (background/service-worker.js `checkTab`), in the same worker. */
+const checkTabPick = (tabId, options) => globalThis.impeccableLooks?.check?.(tabId, options) ?? { ok: false, why: 'page' };
+const clearTabPick = (tabId, turn) => globalThis.impeccableLooks?.clearCheck?.(tabId, turn);
+const turnOfTab = (tabId) => globalThis.impeccableLooks?.checkTurn?.(tabId) ?? 0;
+
+export function serveLoop({ session, chosen, issuer, live, start, notice = () => {}, probe = false, now = () => Date.now(), crop = cropShot, checkPick = checkTabPick, clearPick = clearTabPick, checkTurn = turnOfTab }) {
   // A browser without windows or native messaging (Firefox's build, a test's stub) has no Loop to reach.
   if (!chrome.windows?.onFocusChanged || typeof chrome.runtime?.connectNative !== 'function') return null;
 
@@ -119,6 +124,8 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
    * for that ownership, and only while the last focused Chrome window is the one it held.
    */
   let holding = null; // { ownerGen, windowId, until }: Loop resends holding with each heartbeat while it holds
+  /** The pick check Live started under this ownership, { tabId, turn }, so letting go clears it alone. */
+  let checked = null;
   /** Keeps sent and not yet answered, by txId. */
   const keeps = new Map();
   /**
@@ -148,6 +155,8 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     keeps.clear();
     note = null;
     if (!soft) engine = 'designer';
+    // A pick's check ran in this ownership's tab: its quiet and marks leave the page with it, and a late answer is stale.
+    if (checked) { void Promise.resolve(clearPick(checked.tabId, checked.turn)).catch(() => undefined); checked = null; }
     if (!owner) return;
     const { tabId, docId, ownerGen } = owner;
     owner = null;
@@ -536,6 +545,16 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       post({ type: 'keep', txId, drawId: nowDrawId, variantId: k.variantId });
       reply({ ok: true, txId });
       return false;
+    }
+    // Check on the pick: the detector, align and optical, scoped to what the pill names on its own page.
+    if (m.check) {
+      const selector = typeof m.check.selector === 'string' ? m.check.selector.slice(0, 2000) : '';
+      if (!selector) { reply({ ok: false, why: 'page' }); return false; }
+      const running = checkPick(tabId, { selector });
+      // The check takes its turn as it starts: read now, it names this check, so letting go clears only it.
+      checked = { tabId, turn: checkTurn(tabId) };
+      Promise.resolve(running).then((answer) => reply(answer ?? { ok: false, why: 'page' }), () => reply({ ok: false, why: 'page' }));
+      return true;
     }
     // The pill closed (Esc to the end): Loop's ownership ends with it.
     if (m.closed) { release('close'); sendState(); reply({ ok: true }); return false; }
