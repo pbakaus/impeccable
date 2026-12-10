@@ -18,6 +18,18 @@ use std::{
 const REQUEST_VERSION: u32 = 1;
 const RESPONSE_VERSION: u32 = 1;
 const JOURNAL_VERSION: u32 = 2;
+const KNOWN_HARNESSES: &[&str] = &[
+    "claude",
+    "codex",
+    "cursor",
+    "copilot",
+    "opencode",
+    "antigravity",
+];
+
+fn is_known_harness(harness: &str) -> bool {
+    KNOWN_HARNESSES.contains(&harness)
+}
 
 mod cli;
 mod fs_writer;
@@ -326,6 +338,11 @@ fn read_journal(path: &Path) -> Result<Option<Journal>, (&'static str, String, i
         .get("version")
         .and_then(Value::as_u64)
         .is_some_and(|v| v > JOURNAL_VERSION as u64)
+        || header
+            .get("spec")
+            .and_then(|s| s.get("harness"))
+            .and_then(Value::as_str)
+            .is_some_and(|h| !is_known_harness(h))
     {
         return Err((
             "newer_journal",
@@ -335,6 +352,13 @@ fn read_journal(path: &Path) -> Result<Option<Journal>, (&'static str, String, i
     }
     let j: Journal = serde_json::from_slice(&bytes)
         .map_err(|_| ("invalid_journal", "Journal is invalid".into(), 4))?;
+    if !is_known_harness(&j.spec.harness) {
+        return Err((
+            "newer_journal",
+            "Journal was written by a newer engine".into(),
+            4,
+        ));
+    }
     Ok(Some(j))
 }
 fn write_journal(path: &Path, j: &Journal) -> Result<(), (&'static str, String, i32)> {
@@ -380,6 +404,16 @@ fn recover(home: &Path, id: &str) -> Result<Value, (&'static str, String, i32)> 
         .get("version")
         .and_then(Value::as_u64)
         .is_some_and(|v| v > JOURNAL_VERSION as u64)
+        || header
+            .get("desired_spec")
+            .and_then(|s| s.get("harness"))
+            .and_then(Value::as_str)
+            .is_some_and(|h| !is_known_harness(h))
+        || header
+            .get("prior_spec")
+            .and_then(|s| s.get("harness"))
+            .and_then(Value::as_str)
+            .is_some_and(|h| !is_known_harness(h))
     {
         return Err((
             "newer_journal",
@@ -394,6 +428,18 @@ fn recover(home: &Path, id: &str) -> Result<Value, (&'static str, String, i32)> 
             4,
         )
     })?;
+    if !is_known_harness(&tx.desired_spec.harness)
+        || tx
+            .prior_spec
+            .as_ref()
+            .is_some_and(|p| !is_known_harness(&p.harness))
+    {
+        return Err((
+            "newer_journal",
+            "Pending transaction uses a newer format".into(),
+            4,
+        ));
+    }
     let mut conflicts = Vec::new();
     for target in tx.targets.iter().rev() {
         let current = fs::read(&target.path).ok();
@@ -592,7 +638,15 @@ pub fn installed_specs_in(home: &Path, owner: &str) -> Result<Installed, (String
         if name.ends_with(".pending.json") {
             let tx = fs::read(&path)
                 .ok()
-                .and_then(|b| serde_json::from_slice::<PendingTransaction>(&b).ok());
+                .and_then(|b| serde_json::from_slice::<PendingTransaction>(&b).ok())
+                .filter(|tx| {
+                    tx.version <= JOURNAL_VERSION
+                        && is_known_harness(&tx.desired_spec.harness)
+                        && tx
+                            .prior_spec
+                            .as_ref()
+                            .is_none_or(|p| is_known_harness(&p.harness))
+                });
             match tx {
                 Some(tx) if tx.desired_spec.owner == owner => found.pending.push(tx.desired_spec),
                 Some(_) => {}

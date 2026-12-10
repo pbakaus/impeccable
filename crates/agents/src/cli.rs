@@ -11,7 +11,7 @@ pub fn run(args: &[String], io: &mut impeccable_common::Io) -> i32 {
         );
     };
     if verb == "capabilities" {
-        io.out(&json!({"schemaVersion":RESPONSE_VERSION,"requestVersion":REQUEST_VERSION,"journalVersion":JOURNAL_VERSION,"harnesses":["claude","codex","cursor","copilot","opencode","antigravity"],"scopes":["user"],"verbs":["list","plan","apply","undo","status","recover"],"lockTimeoutSeconds":10}).to_string());
+        io.out(&json!({"schemaVersion":RESPONSE_VERSION,"requestVersion":REQUEST_VERSION,"journalVersion":JOURNAL_VERSION,"harnesses":KNOWN_HARNESSES,"scopes":["user"],"verbs":["list","plan","apply","undo","status","recover"],"lockTimeoutSeconds":10}).to_string());
         return 0;
     }
     if verb == "list" {
@@ -78,7 +78,7 @@ pub(super) fn validate(s: &Spec) -> Result<(), String> {
     {
         return Err("Invalid owner id".into());
     }
-    if !["claude", "codex", "cursor", "copilot", "opencode", "antigravity"].contains(&s.harness.as_str()) {
+    if !is_known_harness(&s.harness) {
         return Err("Only Claude Code, Codex, Grok Build, Copilot, opencode and Antigravity user installations are supported".into());
     }
     if !s.root.is_absolute() {
