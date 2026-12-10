@@ -501,6 +501,12 @@ fn append_openai_plugin_directive(
             parts.push(
                 "OPENAI_PLUGIN_WEB: Running without a local Codex desktop hook setup. Do not mention hooks. All design workflows, references, and code edits work normally; if the user explicitly asks for a feature that needs a local computer (live browser preview, screenshots, Loop, or automatic hooks) and it is unavailable here, explain in one plain line that it requires a local computer.".to_string(),
             );
+            if !current_hook_wiring(ctx, cwd, env, provider) && !is_native(ctx.platform.as_deref()) {
+                parts.push(format!(
+                    "MANUAL_DETECTOR_REQUIRED: Once changed web UI edits finish (never during concept selection), run {} once (without git, pass changed files instead of `--changed`).",
+                    changed_detect_command(ctx, cwd, provider),
+                ));
+            }
         }
         crate::openai_plugin::PluginHost::LocalCodex { codex_home } => {
             let user_manifest = jsp::join(&[codex_home, "hooks.json"]);
@@ -3084,7 +3090,8 @@ mod boot_directive_budget_tests {
         let out_wired = parts_wired.render();
         assert!(out_wired.trim().is_empty(), "{out_wired:?}");
 
-        // 5. Web / sandboxed environment -> emits OPENAI_PLUGIN_WEB and never mentions hooks repair.
+        // 5. Web / non-local host with native engine -> emits OPENAI_PLUGIN_WEB and keeps
+        //    hook-free MANUAL_DETECTOR_REQUIRED so real Linux desktops still run the design check.
         let mut parts_web = Parts::default();
         append_openai_plugin_directive(
             &mut parts_web,
@@ -3097,7 +3104,9 @@ mod boot_directive_budget_tests {
         let out_web = parts_web.render();
         assert!(out_web.contains("OPENAI_PLUGIN_WEB"), "{out_web}");
         assert!(!out_web.contains("OPENAI_PLUGIN_LOCAL_HOOKS_OFFER"), "{out_web}");
-        assert!(!out_web.contains("MANUAL_DETECTOR_REQUIRED"), "{out_web}");
+        assert!(out_web.contains("MANUAL_DETECTOR_REQUIRED"), "{out_web}");
+        assert!(!out_web.contains("design hook"), "{out_web}");
+        assert!(!out_web.contains("hooks on"), "{out_web}");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -383,6 +383,24 @@ openai_plugin_confirmed_web() {
   return 1
 }
 
+openai_plugin_is_web_sandbox() {
+  openai_plugin_confirmed_web && return 0
+  if [ -n "${container:-}" ] || [ -n "${KUBERNETES_SERVICE_HOST:-}" ] || [ -n "${CODESPACES:-}" ]; then
+    return 0
+  fi
+  if [ "$os" != windows ]; then
+    if [ -e "/.dockerenv" ] || [ -e "/run/.containerenv" ]; then
+      return 0
+    fi
+  fi
+  if [ -z "${CODEX_HOME:-}" ]; then
+    case "${HOME:-}" in
+      ''|'/'|'/root'|'/tmp'|'/var/tmp'|'/tmp/'*|'/var/tmp/'*|'/nonexistent') return 0 ;;
+    esac
+  fi
+  return 1
+}
+
 openai_print_web_directive() {
   echo "OPENAI_PLUGIN_WEB: Running without a local Codex desktop hook setup. Do not mention hooks. All design workflows, references, and code edits work normally; if the user explicitly asks for a feature that needs a local computer (live browser preview, screenshots, Loop, or automatic hooks) and it is unavailable here, explain in one plain line that it requires a local computer."
 }
@@ -611,8 +629,10 @@ openai_plugin_sandbox_fallback() {
       openai_print_web_directive
       exit 0 ;;
     live|generate|shot|loop|hooks)
-      echo "$1 requires a local computer and is not available in this environment."
-      exit 0 ;;
+      if openai_plugin_is_web_sandbox; then
+        echo "$1 requires a local computer and is not available in this environment."
+        exit 0
+      fi ;;
   esac
   return 1
 }

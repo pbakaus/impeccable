@@ -446,6 +446,13 @@ exit /b 0
 :openai_sandbox_fallback
 if defined openai_plugin_local goto openai_local_sandbox_fallback
 if /I "%~1"=="context" goto openai_web_fallback_context
+if defined CHATGPT_SANDBOX goto openai_web_fallback_check_verb
+if defined OPENAI_SANDBOX goto openai_web_fallback_check_verb
+if defined container goto openai_web_fallback_check_verb
+if defined KUBERNETES_SERVICE_HOST goto openai_web_fallback_check_verb
+if defined CODESPACES goto openai_web_fallback_check_verb
+exit /b 1
+:openai_web_fallback_check_verb
 if /I "%~1"=="live" goto openai_web_fallback_local_only
 if /I "%~1"=="generate" goto openai_web_fallback_local_only
 if /I "%~1"=="shot" goto openai_web_fallback_local_only

@@ -274,7 +274,8 @@ describe('OpenAI plugin staging', () => {
     assert.equal(liveWithEngine.status, 0, liveWithEngine.stderr);
     assert.doesNotMatch(liveWithEngine.stdout, /requires a local computer/);
 
-    // 8. Confirmed web sandbox WITHOUT an engine falls back without attempting network
+    // 8. Confirmed web sandbox WITHOUT an engine falls back without attempting network,
+    //    while a real computer whose download fails surfaces the real error on `live`.
     fs.rmSync(stubDir, { recursive: true, force: true });
     const webForced = spawnSync('sh', [launcherDst, 'context'], {
       cwd: projectDir,
@@ -284,6 +285,21 @@ describe('OpenAI plugin staging', () => {
     assert.equal(webForced.status, 0, webForced.stderr);
     assert.match(webForced.stdout, /OPENAI_PLUGIN_WEB/);
     assert.doesNotMatch(webForced.stdout, /OPENAI_PLUGIN_LOCAL_HOOKS_OFFER/);
+
+    const realMachineDownloadFail = spawnSync('sh', [launcherDst, 'live'], {
+      cwd: projectDir,
+      env: {
+        PATH: '/usr/bin:/bin',
+        HOME: fakeHome,
+        CODEX_HOME: codexHome,
+        IMPECCABLE_HOME: impHome,
+        IMPECCABLE_DOWNLOAD_BASE: 'http://127.0.0.1:1',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(realMachineDownloadFail.status, 127);
+    assert.doesNotMatch(realMachineDownloadFail.stdout, /requires a local computer/);
+    assert.match(realMachineDownloadFail.stderr, /no checksum|could not download|refusing/i);
   });
 });
 
