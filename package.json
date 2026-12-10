@@ -104,8 +104,5 @@
     "puppeteer": "^25.1.0",
     "svelte": "^5",
     "zod": "^4.3.6"
-  },
-  "publishConfig": {
-    "tag": "beta"
   }
 }
