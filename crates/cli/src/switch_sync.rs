@@ -124,12 +124,27 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
         let keeps = keeps_loop_line(agent, &loop_agents);
         let mut on = file_set(&refs, hook, keeps);
         // No Loop line where Loop isn't offered, whatever the page holds (REN-3045).
-        if !loop_line_allowed(agent, keeps) || rule_read_by_unoffered(io, harness, &root) {
+        if !loop_line_allowed(agent, keeps) {
             on.retain(|id| *id != "loop");
         }
         match agent_block::write_switches(&file, &on) {
             Ok(wrote) => changed |= wrote,
             Err(_) => return "skipped: a rule file couldn't be written",
+        }
+    }
+    // Claude Code is hook-only: ensure the user-level SessionStart hook is installed in every
+    // Claude config folder we touch, then strip any legacy Impeccable block from its CLAUDE.md.
+    for root in crate::claude_session::config_dirs(io) {
+        if !link.still_current() { return "skipped: not signed in"; }
+        crate::claude_session::install_for(io, &root);
+        if claude_user_hook_wired(io, &root) {
+            if crate::loop_connect::migrate_claude_taste_to_hook(io, &root).is_err() {
+                return "skipped: a rule file couldn't be written";
+            }
+            match agent_block::write_switches(&root.join("CLAUDE.md"), &[]) {
+                Ok(wrote) => changed |= wrote,
+                Err(_) => return "skipped: a rule file couldn't be written",
+            }
         }
     }
     if let Some(cursor) = agent_block::cursor_personal_file(io) {
@@ -158,14 +173,12 @@ pub(crate) enum Source {
 /// session hook (`agent_lines::for_session`). `root` is the harness's config folder
 /// (`~/.claude` or `$CLAUDE_CONFIG_DIR` for Claude Code).
 ///
-/// Claude Code and Codex have a session hook of ours; every other harness is `Block`.
-/// Claude Code is `Hook` only while its user-level hook is in place and will run: a hook in one
-/// project is not enough, since the block can only go user-wide. Not while hooks are switched
-/// off, and not while opencode reads `~/.claude/CLAUDE.md` as its fallback (it does when its own
-/// global AGENTS.md is missing), since dropping the block there would leave opencode with none.
+/// Claude Code is strictly hook-only (never writes a block to `CLAUDE.md`). Codex uses its
+/// SessionStart hook once wired and trusted, else its `AGENTS.md` block; every other harness
+/// uses its own rule file (`opencode` gets its own `~/.config/opencode/AGENTS.md`).
 pub(crate) fn source(io: &Io, harness: &str, root: &std::path::Path) -> Source {
     let hook = match harness {
-        "claude" => claude_user_hook_runs(io, root),
+        "claude" => true,
         "codex" => codex_hook_runs(io, root),
         _ => false,
     };
@@ -188,36 +201,21 @@ pub(crate) fn claude_root(io: &Io) -> Option<PathBuf> {
     }
 }
 
-/// Whether a harness Loop isn't offered for also reads `harness`'s rule file at `root`: opencode with no global
-/// AGENTS.md of its own falls back to `~/.claude/CLAUDE.md` (Greptile on #1882). Loop's line stays out of such a file,
-/// full or nothing (REN-3045); Claude Code's session hook prints that one line instead (`agent_lines::for_session`).
-pub(crate) fn rule_read_by_unoffered(io: &Io, harness: &str, root: &std::path::Path) -> bool {
-    if harness != "claude" || crate::loop_connect::offered("opencode") {
-        return false;
-    }
-    let Some(home) = io.home() else { return false };
-    let opencode = io.env.get("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".config")).join("opencode");
-    opencode.is_dir() && !opencode.join("AGENTS.md").exists() && same_dir(root, &home.join(".claude"))
-}
-
-fn claude_user_hook_runs(io: &Io, root: &std::path::Path) -> bool {
-    if let Some(home) = io.home() {
-        let opencode = io.env.get("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".config")).join("opencode");
-        let falls_back = opencode.is_dir() && !opencode.join("AGENTS.md").exists();
-        if falls_back && same_dir(root, &home.join(".claude")) { return false; }
-    }
-    claude_user_hook_wired(io, root)
-}
-
-/// Claude Code's user-level session hook is ours, its launcher is there, and hooks aren't switched off.
-pub(crate) fn claude_user_hook_wired(io: &Io, root: &std::path::Path) -> bool {
+/// Claude Code's user-level skill SessionStart hook is in `<root>/settings.json` and its launcher exists.
+pub(crate) fn claude_user_skill_hook_wired(root: &std::path::Path) -> bool {
     use impeccable_context::hook_wiring::{HOOK_MANIFEST_TARGETS, manifest_is_wired};
-    if impeccable_hook::hook_lib::truthy(io.env.get("IMPECCABLE_HOOK_DISABLED").map(String::as_str)) { return false; }
     let settings = root.join("settings.json");
     let target = HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == ".claude").unwrap();
     manifest_is_wired(&settings.to_string_lossy(), &(target.manifest)()) && user_launcher_exists(&settings)
+}
+
+/// Claude Code's user-level SessionStart hook (either our standalone `claude_session` hook or a
+/// user-scope skill hook) is wired with an existing launcher, and hooks aren't switched off.
+pub(crate) fn claude_user_hook_wired(io: &Io, root: &std::path::Path) -> bool {
+    if impeccable_hook::hook_lib::truthy(io.env.get("IMPECCABLE_HOOK_DISABLED").map(String::as_str)) {
+        return false;
+    }
+    crate::claude_session::wired(root) || claude_user_skill_hook_wired(root)
 }
 
 /// A command's first quoted word, unquoted: `'…'` with the shell's `'\''` for an apostrophe
@@ -238,11 +236,6 @@ pub(crate) fn first_quoted(command: &str) -> Option<String> {
     }
 }
 
-fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
-    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    canon(a) == canon(b)
-}
-
 /// The user-level hook is guarded on its launcher (`[ ! -f <launcher> ] || <launcher> hook`), so
 /// it runs only while that file is there. A project-relative command (`${CLAUDE_PROJECT_DIR}`)
 /// runs only in projects that have the skill, which is not every session.
@@ -252,7 +245,7 @@ fn user_launcher_exists(settings: &std::path::Path) -> bool {
         .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
         .filter_map(|h| h["command"].as_str());
     for command in commands {
-        if command.contains("CLAUDE_PROJECT_DIR") { continue; }
+        if command.contains("CLAUDE_PROJECT_DIR") || command.starts_with("IMPECCABLE_HOOK_HARNESS=claude") { continue; }
         if first_quoted(command).is_some_and(|p| std::path::Path::new(&p).is_file()) { return true; }
     }
     false

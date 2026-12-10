@@ -16,36 +16,31 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         return 1;
     }
     // Someone at a terminal gets told why nothing printed; an agent reading stdout doesn't.
-    print(io, json, !json && impeccable_common::prompt::stdout_is_tty(), false);
+    print(io, json, !json && impeccable_common::prompt::stdout_is_tty(), false, false);
     0
 }
 
-/// The session hook's call. It prints only where the hook is Claude Code's one source of these
-/// lines (`switch_sync::source`); otherwise the block in CLAUDE.md carries them and this stays
-/// silent, except for the Loop line where opencode's fallback keeps it out of the block. It never
-/// explains an empty result. The Loop line rides along while Claude Code is connected to Loop,
-/// whatever the page holds, since the block no longer carries it.
+/// The session hook's call. Claude Code is hook-only: its standalone user-level session hook
+/// prints once (silencing any skill SessionStart hook), else its user-scope skill hook prints
+/// once (silencing any project skill hook), else a project skill hook prints once. The Loop line
+/// rides along while the harness is connected to Loop, and the Taste line rides along when
+/// enabled via `loop connect --taste`, whatever the page holds.
 pub fn for_session(io: &mut Io, harness: &str) {
-    use crate::switch_sync::{Source, claude_root, source};
     match harness {
         "claude" => {
-            let Some(root) = claude_root(io) else { return };
-            if source(io, "claude", &root) == Source::Hook {
-                if !run_from_the_project(io) {
-                    let with_loop = crate::loop_connect::loop_enabled_for(io, "claude", &root);
-                    print(io, false, false, with_loop);
-                }
-                return;
-            }
-            // The block carries the lines, but not the Loop line where opencode reads CLAUDE.md as its
-            // fallback (Loop isn't offered there, REN-3045). Claude Code gets that one line from its hook:
-            // once, from the user-level run when there is one, so opencode never sees Loop.
-            let once = !run_from_the_project(io) || !crate::switch_sync::claude_user_hook_wired(io, &root);
-            if once
-                && crate::switch_sync::rule_read_by_unoffered(io, "claude", &root)
-                && crate::loop_connect::loop_enabled_for(io, "claude", &root)
-            {
-                io.out(&format!("{}\n", crate::agent_block::LOOP));
+            let Some(root) = crate::switch_sync::claude_root(io) else { return };
+            let from_skill = io.env.get("IMPECCABLE_SKILL_DIR").is_some_and(|v| !v.is_empty());
+            let should_print = if crate::claude_session::wired(&root) {
+                !from_skill
+            } else if crate::switch_sync::claude_user_skill_hook_wired(&root) {
+                !run_from_the_project(io)
+            } else {
+                true
+            };
+            if should_print {
+                let with_loop = crate::loop_connect::loop_enabled_for(io, "claude", &root);
+                let with_taste = crate::loop_connect::taste_enabled_for(io, "claude", &root);
+                print(io, false, false, with_loop, with_taste);
             }
         }
         // Codex: the hook ran, so say so for the refresh; then print only while no block in Codex's
@@ -57,7 +52,8 @@ pub fn for_session(io: &mut Io, harness: &str) {
                 return;
             }
             let with_loop = crate::loop_connect::loop_enabled_for(io, "codex", &root);
-            print(io, false, false, with_loop);
+            let with_taste = crate::loop_connect::taste_enabled_for(io, "codex", &root);
+            print(io, false, false, with_loop, with_taste);
         }
         _ => {}
     }
@@ -77,7 +73,7 @@ fn run_from_the_project(io: &Io) -> bool {
         .is_some_and(|dir| canon(std::path::Path::new(dir)) == canon(&project.join(".claude/skills/impeccable")))
 }
 
-fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool) {
+fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool, with_taste: bool) {
     // One budget for the whole read, the repository lookup included (an agent's session waits on it).
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
     let cwd = io.cwd.to_string_lossy().into_owned();
@@ -90,13 +86,21 @@ fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool) {
         if explain {
             io.err(&why_nothing(io, key.is_some(), false));
         }
-        if with_loop && !json {
-            io.out(&format!("{}\n", crate::agent_block::LOOP));
+        if !json {
+            if with_taste {
+                io.out(&format!("{}\n", crate::agent_block::TASTE));
+            }
+            if with_loop {
+                io.out(&format!("{}\n", crate::agent_block::LOOP));
+            }
         }
         return;
     };
     let rev = remote.rev;
     let (from, mut ids) = impeccable_account::switches::in_force(remote);
+    if with_taste && !ids.iter().any(|i| i == "taste") {
+        ids.push("taste".into());
+    }
     if with_loop && !ids.iter().any(|i| i == "loop") {
         ids.push("loop".into());
     }
@@ -172,14 +176,14 @@ mod tests {
         };
         offer(true);
         let (mut io, out) = io_at(&dir);
-        print(&mut io, false, true, false);
+        print(&mut io, false, true, false, false);
         drop(io);
         assert_eq!(text(&out.stdout), "");
         assert_eq!(text(&out.stderr), "Not signed in to Impeccable (api.staging.impeccable.style): run impeccable login\n");
         // Before launch: no word about signing in.
         offer(false);
         let (mut io, out) = io_at(&dir);
-        print(&mut io, false, true, false);
+        print(&mut io, false, true, false, false);
         drop(io);
         assert_eq!((text(&out.stdout), text(&out.stderr)), (String::new(), String::new()));
 
@@ -205,20 +209,20 @@ mod tests {
         impeccable_account::store::write_private(&account.dir().join("agent-lines-personal.json"), entry.to_string().as_bytes()).unwrap();
         let a11y = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "a11y").unwrap().2;
         let (mut io, out) = io_at(&dir);
-        print(&mut io, false, false, false);
+        print(&mut io, false, false, false, false);
         drop(io);
         assert_eq!(String::from_utf8(out.stdout.borrow().clone()).unwrap(), format!("{a11y}\n"));
         let (mut io, out) = io_at(&dir);
-        print(&mut io, true, false, false);
+        print(&mut io, true, false, false, false);
         drop(io);
         let v: serde_json::Value = serde_json::from_slice(&out.stdout.borrow()).unwrap();
         assert_eq!(v["ids"], serde_json::json!(["a11y"]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // Catches (Paul's #1862 try, "only do one"): Claude Code getting its How we build lines from
-    // both the CLAUDE.md block and the session hook, or twice from a user-level and a project's
-    // committed hook. Exactly one source in every state, through the real writers.
+    // Catches (Paul's #1862 try, "only do one", and hook-only Claude Code): Claude Code is strictly
+    // hook-only (never writes a block to CLAUDE.md) and prints its lines exactly once across
+    // standalone claude_session, user skill, and project skill hooks.
     #[test]
     fn claude_code_gets_its_lines_from_exactly_one_source() {
         use crate::switch_sync::{Source, file_set, source};
@@ -226,23 +230,17 @@ mod tests {
         let line = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "a11y").unwrap().2;
         let loop_line = crate::agent_block::LOOP;
         #[derive(Default)]
-        struct State { user: bool, user_launcher: bool, project: bool, disabled: bool, opencode_fallback: bool, loop_on: bool }
-        let states: Vec<(&str, State, Source)> = vec![
-            ("no hook", State { user_launcher: true, ..Default::default() }, Source::Block),
-            ("project hook only", State { project: true, user_launcher: true, ..Default::default() }, Source::Block),
-            ("user hook", State { user: true, user_launcher: true, ..Default::default() }, Source::Hook),
-            ("user and project hooks", State { user: true, user_launcher: true, project: true, ..Default::default() }, Source::Hook),
-            ("user hook, launcher gone", State { user: true, project: true, ..Default::default() }, Source::Block),
-            ("hooks switched off", State { user: true, user_launcher: true, project: true, disabled: true, ..Default::default() }, Source::Block),
-            ("opencode reads CLAUDE.md", State { user: true, user_launcher: true, project: true, opencode_fallback: true, ..Default::default() }, Source::Block),
-            ("Loop connected, hook", State { user: true, user_launcher: true, project: true, loop_on: true, ..Default::default() }, Source::Hook),
-            ("Loop connected, block", State { project: true, user_launcher: true, loop_on: true, ..Default::default() }, Source::Block),
-            // Catches (REN-3045, impeccable-lead's #1875 walk): opencode reading CLAUDE.md keeps Loop's line out of the
-            // block, and Claude Code then had it from nowhere. Its hook prints that one line, once.
-            ("Loop connected, opencode reads CLAUDE.md", State { user: true, user_launcher: true, project: true, opencode_fallback: true, loop_on: true, ..Default::default() }, Source::Block),
-            ("Loop connected, opencode reads CLAUDE.md, project hook only", State { project: true, user_launcher: true, opencode_fallback: true, loop_on: true, ..Default::default() }, Source::Block),
+        struct State { standalone: bool, user_skill: bool, project: bool, loop_on: bool }
+        let states: Vec<(&str, State)> = vec![
+            ("standalone hook only", State { standalone: true, ..Default::default() }),
+            ("standalone + user + project hooks", State { standalone: true, user_skill: true, project: true, ..Default::default() }),
+            ("user skill hook only", State { user_skill: true, ..Default::default() }),
+            ("user skill + project hooks", State { user_skill: true, project: true, ..Default::default() }),
+            ("project hook only", State { project: true, ..Default::default() }),
+            ("Loop connected, standalone + project hooks", State { standalone: true, project: true, loop_on: true, ..Default::default() }),
+            ("Loop connected, user skill + project hooks", State { user_skill: true, project: true, loop_on: true, ..Default::default() }),
         ];
-        for (n, (name, st, want)) in states.into_iter().enumerate() {
+        for (n, (name, st)) in states.into_iter().enumerate() {
             let root = std::env::temp_dir().join(format!("one-source-{}-{n}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             let (home, project) = (root.join("home"), root.join("project"));
@@ -252,22 +250,23 @@ mod tests {
             std::fs::create_dir_all(&claude).unwrap();
             std::fs::create_dir_all(project_skill.join("scripts")).unwrap();
             std::fs::write(project_skill.join("scripts/impeccable"), "").unwrap();
-            let launcher = user_skill.join("scripts/impeccable");
-            if st.user_launcher {
-                std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
-                std::fs::write(&launcher, "").unwrap();
-            }
-            if st.user {
-                let q = format!("'{}'", launcher.display());
+            let skill_launcher = user_skill.join("scripts/impeccable");
+            std::fs::create_dir_all(skill_launcher.parent().unwrap()).unwrap();
+            std::fs::write(&skill_launcher, "").unwrap();
+            if st.user_skill {
+                let q = format!("'{}'", skill_launcher.display());
                 let manifest = claude_manifest_for_command(&format!("[ ! -f {q} ] || {q} hook"));
                 std::fs::write(claude.join("settings.json"), manifest.to_string()).unwrap();
+            }
+            if st.standalone {
+                let bin = home.join(".impeccable/bin/mcp");
+                std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+                std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+                crate::claude_session::set(&claude, Some(&crate::claude_session::command(&bin))).unwrap();
             }
             if st.project {
                 let target = HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == ".claude").unwrap();
                 std::fs::write(project.join(".claude/settings.json"), (target.manifest)().to_string()).unwrap();
-            }
-            if st.opencode_fallback {
-                std::fs::create_dir_all(home.join(".config/opencode")).unwrap();
             }
             if st.loop_on {
                 let support = home.join("Library/Application Support/Impeccable Reviews/Loop");
@@ -278,29 +277,30 @@ mod tests {
             let (mut io, _) = io_at(&home);
             io.cwd = project.clone();
             io.env.insert("CLAUDE_PROJECT_DIR".into(), project.display().to_string());
-            if st.disabled {
-                io.env.insert("IMPECCABLE_HOOK_DISABLED".into(), "1".into());
-            }
-            // Lines the page has on, as the hook would read them (signed out, a fresh cached copy).
             let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
             impeccable_account::store::private_dir(&account.dir()).unwrap();
             let entry = serde_json::json!({"issuer": account.issuer, "fetchedAt": impeccable_account::session::now(),
                 "remote": {"rev": 1, "me": ["a11y"], "team": [], "teamSet": false}});
             impeccable_account::store::write_private(&account.dir().join("agent-lines-personal.json"), entry.to_string().as_bytes()).unwrap();
 
-            let got = source(&io, "claude", &claude);
-            assert_eq!(got, want, "{name}");
-            // As switches-refresh writes it: no Loop line where a harness Loop isn't offered for reads the file.
-            let mut block = file_set(&["a11y"], got == Source::Hook, st.loop_on);
-            if crate::switch_sync::rule_read_by_unoffered(&io, "claude", &claude) {
-                block.retain(|id| *id != "loop");
-            }
-            // Every SessionStart run Claude Code would start here: each wired hook whose launcher is there.
-            let mut runs = Vec::new();
-            if st.user && st.user_launcher { runs.push(user_skill.clone()); }
-            if st.project { runs.push(project_skill.clone()); }
+            assert_eq!(source(&io, "claude", &claude), Source::Hook, "{name}: Claude Code is always hook-only");
+            let block = file_set(&["a11y"], true, st.loop_on);
+            assert!(block.is_empty(), "{name}: no block ever written to CLAUDE.md");
+
             let mut printed = String::new();
-            for skill in runs {
+            if st.standalone {
+                let (mut run, out) = io_at(&home);
+                run.cwd = project.clone();
+                run.env = io.env.clone();
+                run.env.insert("IMPECCABLE_HOOK_HARNESS".into(), "claude".into());
+                for_session(&mut run, "claude");
+                drop(run);
+                printed.push_str(&String::from_utf8(out.stdout.borrow().clone()).unwrap());
+            }
+            let mut skill_runs = Vec::new();
+            if st.user_skill { skill_runs.push(user_skill.clone()); }
+            if st.project { skill_runs.push(project_skill.clone()); }
+            for skill in skill_runs {
                 let (mut run, out) = io_at(&home);
                 run.cwd = project.clone();
                 run.env = io.env.clone();
@@ -310,22 +310,8 @@ mod tests {
                 printed.push_str(&String::from_utf8(out.stdout.borrow().clone()).unwrap());
             }
             let hook_lines: Vec<&str> = printed.lines().collect();
-            match got {
-                Source::Hook => {
-                    assert!(block.is_empty(), "{name}: no block beside the hook");
-                    // In catalog order, where Loop comes before a11y.
-                    let want_lines = if st.loop_on { vec![loop_line, line] } else { vec![line] };
-                    assert_eq!(hook_lines, want_lines, "{name}: the hook prints each line once");
-                }
-                Source::Block => {
-                    assert!(block.contains(&"a11y"), "{name}");
-                    // Loop's line has exactly one source too: the block, or the hook where opencode reads the block.
-                    let from_hook = st.loop_on && st.opencode_fallback;
-                    assert_eq!(block.contains(&"loop"), st.loop_on && !from_hook, "{name}");
-                    let want_lines = if from_hook { vec![loop_line] } else { vec![] };
-                    assert_eq!(hook_lines, want_lines, "{name}: {printed}");
-                }
-            }
+            let want_lines = if st.loop_on { vec![loop_line, line] } else { vec![line] };
+            assert_eq!(hook_lines, want_lines, "{name}: printed exactly once");
             let _ = std::fs::remove_dir_all(&root);
         }
     }
