@@ -370,17 +370,34 @@ mod tests {
     }
 
     impl FakeProbe {
+        fn norm(path: &str) -> String {
+            path.replace('\\', "/")
+        }
+
+        fn insert_dir(&mut self, path: &str) {
+            self.dirs.insert(Self::norm(path));
+        }
+
+        fn insert_file(&mut self, path: &str) {
+            self.files.insert(Self::norm(path));
+        }
+
+        fn insert_exec(&mut self, path: &str) {
+            self.executables.insert(Self::norm(path));
+        }
+
         fn local_macos() -> (Env, Self) {
             let mut env = Env::new();
             env.insert("HOME".into(), "/Users/alice".into());
+            env.insert("USERPROFILE".into(), "/Users/alice".into());
             env.insert("PATH".into(), "/opt/homebrew/bin:/usr/bin".into());
             let mut p = Self {
                 macos: true,
                 ..Default::default()
             };
-            p.dirs.insert("/Users/alice/.codex".into());
-            p.files.insert("/Users/alice/.codex/config.toml".into());
-            p.executables.insert("/opt/homebrew/bin/npx".into());
+            p.insert_dir("/Users/alice/.codex");
+            p.insert_file("/Users/alice/.codex/config.toml");
+            p.insert_exec("/opt/homebrew/bin/npx");
             (env, p)
         }
     }
@@ -393,16 +410,18 @@ mod tests {
             self.macos
         }
         fn path_exists(&self, path: &str) -> bool {
-            self.dirs.contains(path) || self.files.contains(path) || self.executables.contains(path)
+            let n = Self::norm(path);
+            self.dirs.contains(&n) || self.files.contains(&n) || self.executables.contains(&n)
         }
         fn is_dir(&self, path: &str) -> bool {
-            self.dirs.contains(path)
+            self.dirs.contains(&Self::norm(path))
         }
         fn is_file(&self, path: &str) -> bool {
-            self.files.contains(path) || self.executables.contains(path)
+            let n = Self::norm(path);
+            self.files.contains(&n) || self.executables.contains(&n)
         }
         fn is_executable_file(&self, path: &str) -> bool {
-            self.executables.contains(path)
+            self.executables.contains(&Self::norm(path))
         }
     }
 
@@ -412,7 +431,26 @@ mod tests {
         assert_eq!(
             detect_plugin_host_with("/Users/alice/app", &env, &probe),
             PluginHost::LocalCodex {
-                codex_home: "/Users/alice/.codex".into()
+                codex_home: jsp::join(&["/Users/alice", ".codex"]),
+            }
+        );
+
+        // Windows desktop with config.toml + npx.cmd -> LocalCodex
+        let mut win_env = Env::new();
+        win_env.insert("HOME".into(), "C:/Users/alice".into());
+        win_env.insert("USERPROFILE".into(), "C:/Users/alice".into());
+        win_env.insert("PATH".into(), "C:/Program Files/nodejs;C:/Windows/System32".into());
+        let mut win_probe = FakeProbe {
+            windows: true,
+            ..Default::default()
+        };
+        win_probe.insert_dir("C:/Users/alice/.codex");
+        win_probe.insert_file("C:/Users/alice/.codex/config.toml");
+        win_probe.insert_exec("C:/Program Files/nodejs/npx.cmd");
+        assert_eq!(
+            detect_plugin_host_with("C:/Users/alice/app", &win_env, &win_probe),
+            PluginHost::LocalCodex {
+                codex_home: jsp::join(&["C:/Users/alice", ".codex"]),
             }
         );
 
@@ -453,7 +491,8 @@ mod tests {
         // Root / ephemeral HOME -> Web
         let (mut env, mut probe) = FakeProbe::local_macos();
         env.insert("HOME".into(), "/root".into());
-        probe.files.insert("/root/.codex/config.toml".into());
+        env.insert("USERPROFILE".into(), "/root".into());
+        probe.insert_file("/root/.codex/config.toml");
         assert_eq!(detect_plugin_host_with("/app", &env, &probe), PluginHost::Web);
     }
 
@@ -461,11 +500,12 @@ mod tests {
     fn custom_codex_home_is_honored() {
         let (mut env, mut probe) = FakeProbe::local_macos();
         env.insert("CODEX_HOME".into(), "/Users/alice/custom-codex".into());
-        probe.files.insert("/Users/alice/custom-codex/config.toml".into());
+        let resolved = jsp::resolve("/Users/alice/app", &["/Users/alice/custom-codex"]);
+        probe.insert_file(&jsp::join(&[&resolved, "config.toml"]));
         assert_eq!(
             detect_plugin_host_with("/Users/alice/app", &env, &probe),
             PluginHost::LocalCodex {
-                codex_home: "/Users/alice/custom-codex".into()
+                codex_home: resolved,
             }
         );
     }
