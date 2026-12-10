@@ -4,7 +4,7 @@ Discover what should be made and how it should work, then return a confirmed des
 
 ## Phase 1: Discovery interview
 
-Do not write code or choose visual direction yet.
+Do not write code or choose visual direction yet. When the app cannot run, inspect committed visual-regression goldens or screenshot fixtures against current code/tokens before planning.
 
 ### Cadence
 

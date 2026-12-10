@@ -2592,9 +2592,10 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   - `switches-refresh` first takes out what an earlier connect wrote there, signed in or not: the Loop line in its
     rule files, Loop's hooks and wake plugin, and Loop's record for that folder; its `impeccable` MCP server stays.
     No rule file those harnesses read (Copilot's, opencode's, `~/.gemini/GEMINI.md`, Cursor's personal rule) gets
-    the Loop line from the page's set. That includes `~/.claude/CLAUDE.md` while opencode is installed with no
-    AGENTS.md of its own (it falls back to that file): connect and refresh keep Claude Code's Loop line out of it
-    (Claude Code learns Loop from the MCP server's instructions), and status doesn't require it there.
+    the Loop line from the page's set. Claude Code is strictly hook-only: `login`, `loop connect` and
+    `switches-refresh` wire our user-level `SessionStart` hook in `<config-dir>/settings.json` for every Claude
+    config folder touched (`$CLAUDE_CONFIG_DIR`, `~/.claude`, and sibling `~/.claude*` folders), never write a
+    block to `CLAUDE.md`, and strip any legacy Impeccable block from `CLAUDE.md` once the hook is wired.
   - `loop connect --mcp-only` and login still give them the `impeccable` MCP server for Impeccable's other tools;
     `impeccable mcp` lists Loop's tools (`loop.*`, `needs_you.*`, `inbox.*`, either spelling) only to a client whose
     `clientInfo.name` is exactly `claude-code` or `codex-mcp-client` (`LOOP_CLIENTS`; a missing name fails closed),
@@ -2678,9 +2679,9 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   `client.session.promptAsync` when the helper returns a reason. Older Loop
   bundles get no plugin. The plugin is restored or removed on disconnect;
   edited plugins are preserved and reported as conflicts.
-  Connect writes Loop and optional taste lines to `AGENTS.md` only when it
-  already exists, preserving opencode's fallback to `~/.claude/CLAUDE.md`.
-  Status reports `instructionRequired: false` when that file is absent.
+  Connect writes Loop and optional taste lines to opencode's own `AGENTS.md`
+  (`$XDG_CONFIG_HOME/opencode/AGENTS.md`, else `~/.config/opencode/AGENTS.md`) instead of
+  falling back to `~/.claude/CLAUDE.md`. Status reports `instructionRequired: true`.
   No tool approval is written. `opencode-install.json` uses the Global record
   layout (`enabled`, `harness`, `executable`), without `configDir`.
 - After a successful `impeccable loop install`, the agents are connected only
@@ -2704,14 +2705,13 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   it goes to stderr, after the setup lines. A yes connects as `loop connect`
   does, taste block offer included. A failed connect is reported on stderr and login still exits 0. Without Loop,
   or with every agent connected, login prints nothing about Loop.
-- `impeccable switches` prints, for each agent installed here (its config folder
+- `impeccable switches` prints, for each block-backed agent installed here (its config folder
   exists), the user-level rule file it reads beside a repository's own and the
-  switches on in it (`none` when there is no block): Claude Code (`CLAUDE.md` in
-  `$CLAUDE_CONFIG_DIR`, else `~/.claude`), Codex (`AGENTS.override.md` in `$CODEX_HOME`
+  switches on in it (`none` when there is no block): Codex (`AGENTS.override.md` in `$CODEX_HOME`
   or `~/.codex` when it exists, else `AGENTS.md`), Gemini CLI (`~/.gemini/GEMINI.md`),
   GitHub Copilot (`copilot-instructions.md` in `$COPILOT_HOME`, else `~/.copilot`) and
-  opencode (`~/.config/opencode/AGENTS.md`, only when it already exists, since creating
-  it turns off opencode's fallback to `~/.claude/CLAUDE.md`). With none, it prints
+  opencode (`~/.config/opencode/AGENTS.md`). Claude Code is hook-only (its lines come from
+  its user-level `SessionStart` hook in `settings.json`, never a block in `CLAUDE.md`). With none, it prints
   `No agent's user-level rule file found.` Cursor keeps its user rules in its settings,
   so when it is installed (`~/.cursor`) and the working directory is in a git work tree,
   its line is `Grok Build (this repository's .cursor/rules/impeccable.mdc): ...`: an
@@ -2756,9 +2756,10 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   argument prints `Usage: impeccable harnesses --catalog` and exits 2.
 - **The Impeccable block** (REN-2056). Each switch that is on adds one fixed,
   compiled-in line, in catalog order (`use`, `taste`, `wide`, `browser`, `system`, `critique`, `loop`, `voice`, `a11y`; all nine together are 1,448 bytes, about 362 tokens at four bytes per token), between
-  `<!-- impeccable start -->` and `<!-- impeccable end -->` in the rule file the agent
-  reads: `CLAUDE.md` in the Claude config folder (`$CLAUDE_CONFIG_DIR` when set), and
-  for Codex `AGENTS.override.md` in `CODEX_HOME` when it exists, else `AGENTS.md`.
+  `<!-- impeccable start -->` and `<!-- impeccable end -->` in the rule file each
+  block-backed agent reads (for Codex `AGENTS.override.md` in `CODEX_HOME` when it
+  exists, else `AGENTS.md`; Claude Code is hook-only and never receives a `CLAUDE.md`
+  block).
   Earlier taste and Loop catalog wording reads as those switches being on and
   is replaced by the current wording on the next write through `ALIASES`.
   A line the engine doesn't know is kept, after the known ones. When no switch is

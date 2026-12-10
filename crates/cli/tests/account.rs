@@ -349,9 +349,9 @@ fn login_and_status_draw_the_services_setup_read_for_this_project() {
     ), "{err}");
 
     // An installed agent with the taste switch on, for status to name.
-    let claude_md = std::path::PathBuf::from(&env["HOME"]).join(".claude/CLAUDE.md");
-    std::fs::create_dir_all(claude_md.parent().unwrap()).unwrap();
-    std::fs::write(&claude_md, "<!-- impeccable start -->\nImpeccable Taste: before design or UI work, call the impeccable MCP's taste.get once per task (pass since: the rev it last returned, only while those rules are still in your context) and follow its rules; say \"Applied your taste: <rule>\" when one shaped a choice. When the person makes or corrects a design call, record it with taste.note and the lasting rule.\n<!-- impeccable end -->\n").unwrap();
+    let codex_md = std::path::PathBuf::from(&env["HOME"]).join(".codex/AGENTS.md");
+    std::fs::create_dir_all(codex_md.parent().unwrap()).unwrap();
+    std::fs::write(&codex_md, "<!-- impeccable start -->\nImpeccable Taste: before design or UI work, call the impeccable MCP's taste.get once per task (pass since: the rev it last returned, only while those rules are still in your context) and follow its rules; say \"Applied your taste: <rule>\" when one shaped a choice. When the person makes or corrects a design call, record it with taste.note and the lasting rule.\n<!-- impeccable end -->\n").unwrap();
     let status = impeccable(&env, &["status"]).current_dir(&repo).output().unwrap();
     assert!(status.status.success());
     let text = String::from_utf8_lossy(&status.stdout);
@@ -360,7 +360,7 @@ fn login_and_status_draw_the_services_setup_read_for_this_project() {
     let listed = text.replace('\\', "/");
     let (p, l, c) = (
         listed.find("This project: pristine.").unwrap(),
-        listed.find("Impeccable lines in your agents' rule files:\nClaude Code (~/.claude/CLAUDE.md): taste\n").expect(&listed),
+        listed.find("Impeccable lines in your agents' rule files:\nCodex (~/.codex/AGENTS.md): taste\n").expect(&listed),
         listed.find("Connected:").unwrap(),
     );
     assert!(p < l && l < c, "{listed}");
@@ -470,6 +470,8 @@ fn the_pages_switches_reach_rule_files_and_file_edits_never_go_back() {
     let mut env = fake.env("switch-sync");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
     let home = std::path::PathBuf::from(&env["HOME"]);
+    // Use the default ~/.impeccable home (Fake::env sets IMPECCABLE_HOME = HOME).
+    env.insert("IMPECCABLE_HOME".into(), home.join(".impeccable").display().to_string());
     let project = home.join("site");
     std::fs::create_dir_all(&project).unwrap();
     let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&project).output().unwrap().status.success());
@@ -480,39 +482,51 @@ fn the_pages_switches_reach_rule_files_and_file_edits_never_go_back() {
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
     browser(url.trim());
     assert!(child.wait().unwrap().success());
+    let taste_line = "Before UI work: taste.get with focus web, slides or motion (or impeccable taste --focus <kind>). Record the person's design calls with taste.note (or impeccable taste note).";
     let claude_md = home.join(".claude/CLAUDE.md");
     std::fs::create_dir_all(claude_md.parent().unwrap()).unwrap();
-    std::fs::write(&claude_md, "# mine\n").unwrap();
-    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::fs::write(&claude_md, format!("# mine\n\n<!-- impeccable start -->\n{taste_line}\n<!-- impeccable end -->\n")).unwrap();
+    let claude_b_md = home.join(".claude-b/CLAUDE.md");
+    std::fs::create_dir_all(claude_b_md.parent().unwrap()).unwrap();
+    std::fs::write(&claude_b_md, format!("# secondary\n\n<!-- impeccable start -->\n{taste_line}\n<!-- impeccable end -->\n")).unwrap();
+    let codex_md = home.join(".codex/AGENTS.md");
+    std::fs::create_dir_all(codex_md.parent().unwrap()).unwrap();
+    std::fs::write(&codex_md, "# mine\n").unwrap();
     let refresh = || assert!(impeccable(&env, &["switches-refresh"]).current_dir(&project).status().unwrap().success());
     let on = || {
         let out = impeccable(&env, &["switches"]).output().unwrap();
-        String::from_utf8_lossy(&out.stdout).lines().find(|l| l.starts_with("Claude Code")).unwrap_or_default().to_string()
+        String::from_utf8_lossy(&out.stdout).lines().find(|l| l.starts_with("Codex")).unwrap_or_default().to_string()
     };
     let agents = |me: &str| fake.route("GET", "/cli/v1/agents", 200, vec![], format!(r#"{{"rev":1,"team":null,"me":{me}}}"#));
     fake.route("POST", "/cli/v1/agents/me", 200, vec![], r#"{"outcome":"set","rev":2,"team":null,"me":[]}"#);
 
-    // Nothing set anywhere: nothing written, nothing sent.
+    // Nothing set anywhere: Codex keeps its bytes, and Claude Code's user-level SessionStart hook
+    // is wired across every touched config dir while legacy CLAUDE.md blocks are stripped.
     agents("null");
     refresh();
+    assert_eq!(std::fs::read_to_string(&codex_md).unwrap(), "# mine\n");
     assert_eq!(std::fs::read_to_string(&claude_md).unwrap(), "# mine\n");
+    assert_eq!(std::fs::read_to_string(&claude_b_md).unwrap(), "# secondary\n");
+    assert!(std::fs::read_to_string(home.join(".claude/settings.json")).unwrap().contains("IMPECCABLE_HOOK_HARNESS=claude"));
+    assert!(std::fs::read_to_string(home.join(".claude-b/settings.json")).unwrap().contains("IMPECCABLE_HOOK_HARNESS=claude"));
     assert_eq!(fake.hits("/cli/v1/agents/me"), 0);
-    // The page sets taste and a11y: they reach the file.
+    // The page sets taste and a11y: they reach Codex's file; Claude Code stays hook-only.
     agents(r#"["taste","a11y"]"#);
     refresh();
     assert!(on().ends_with(": taste, a11y"), "{}", on());
-    assert!(std::fs::read_to_string(&claude_md).unwrap().starts_with("# mine\n\n<!-- impeccable start -->\n"));
+    assert!(std::fs::read_to_string(&codex_md).unwrap().starts_with("# mine\n\n<!-- impeccable start -->\n"));
+    assert_eq!(std::fs::read_to_string(&claude_md).unwrap(), "# mine\n");
     // A line turned on here is restored from the page, never sent.
-    let t = std::fs::read_to_string(&claude_md).unwrap();
+    let t = std::fs::read_to_string(&codex_md).unwrap();
     let loop_line = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
-    std::fs::write(&claude_md, t.replace("<!-- impeccable end -->", &format!("{loop_line}\n<!-- impeccable end -->"))).unwrap();
+    std::fs::write(&codex_md, t.replace("<!-- impeccable end -->", &format!("{loop_line}\n<!-- impeccable end -->"))).unwrap();
     refresh();
     assert_eq!(fake.hits("/cli/v1/agents/me"), 0);
     assert!(on().ends_with(": taste, a11y"), "{}", on());
     // The page turns everything off: the block goes, the person's bytes stay.
     agents("[]");
     refresh();
-    assert_eq!(std::fs::read_to_string(&claude_md).unwrap(), "# mine\n");
+    assert_eq!(std::fs::read_to_string(&codex_md).unwrap(), "# mine\n");
     // A person who never set their own gets the set the page shows them (the service
     // falls back to the team's), written, not sent back.
     let sent = fake.hits("/cli/v1/agents/me");
@@ -541,19 +555,18 @@ fn the_pages_switches_reach_rule_files_and_file_edits_never_go_back() {
     // one or outside it, so refreshes from different repositories never disagree.
     let reads = fake.record.lock().unwrap().agents_reads.clone();
     assert!(!reads.is_empty() && reads.iter().all(String::is_empty), "{reads:?}");
-    // Only a verified user-level SessionStart hook removes Claude's fallback; Codex keeps it.
+    // Removing or emptying Claude's settings.json makes the next refresh reinstall the user-level
+    // SessionStart hook instead of ever falling back to CLAUDE.md.
     let manifest = home.join(".claude/settings.json");
-    wire_user_claude_hook(&home);
-    refresh();
-    assert_eq!(std::fs::read_to_string(&claude_md).unwrap(), "# mine\n");
-    assert!(std::fs::read_to_string(home.join(".codex/AGENTS.md")).unwrap().contains("PRODUCT.md"));
     std::fs::remove_file(&manifest).unwrap();
     refresh();
-    assert!(on().ends_with(": wide, voice"));
-    // An incomplete manifest cannot suppress the fallback.
+    assert_eq!(std::fs::read_to_string(&claude_md).unwrap(), "# mine\n");
+    assert!(std::fs::read_to_string(&manifest).unwrap().contains("IMPECCABLE_HOOK_HARNESS=claude"));
     std::fs::write(&manifest, "{\"hooks\":{}}").unwrap();
     refresh();
-    assert!(on().ends_with(": wide, voice"));
+    assert_eq!(std::fs::read_to_string(&claude_md).unwrap(), "# mine\n");
+    assert!(std::fs::read_to_string(&manifest).unwrap().contains("IMPECCABLE_HOOK_HARNESS=claude"));
+    assert!(std::fs::read_to_string(&codex_md).unwrap().contains("PRODUCT.md"));
     // A notice arriving while another refresh runs waits its turn and still fetches.
     let lock = std::path::PathBuf::from(&env["IMPECCABLE_HOME"]).join("switches.lock");
     std::fs::write(&lock, "").unwrap();
@@ -585,8 +598,8 @@ fn two_agents_follow_the_page_and_an_unreadable_file_sends_nothing() {
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
     browser(url.trim());
     assert!(child.wait().unwrap().success());
-    let (claude, codex) = (home.join(".claude/CLAUDE.md"), home.join(".codex/AGENTS.md"));
-    for f in [&claude, &codex] {
+    let (gemini, codex) = (home.join(".gemini/GEMINI.md"), home.join(".codex/AGENTS.md"));
+    for f in [&gemini, &codex] {
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
     }
     let refresh = || assert!(impeccable(&env, &["switches-refresh"]).current_dir(&project).status().unwrap().success());
@@ -598,13 +611,13 @@ fn two_agents_follow_the_page_and_an_unreadable_file_sends_nothing() {
     let taste_page = r#"{"rev":1,"team":null,"me":["taste"]}"#;
     fake.route("GET", "/cli/v1/agents", 200, vec![], taste_page);
     refresh();
-    assert!(lines(&claude).contains("taste.get with focus") && lines(&codex).contains("taste.get with focus"));
+    assert!(lines(&gemini).contains("taste.get with focus") && lines(&codex).contains("taste.get with focus"));
 
     // Local edits are replaced by the page, without any write to the service.
-    let t = lines(&claude).replace("<!-- impeccable end -->", &format!("{loop_line}\n<!-- impeccable end -->"));
-    std::fs::write(&claude, t).unwrap();
+    let t = lines(&gemini).replace("<!-- impeccable end -->", &format!("{loop_line}\n<!-- impeccable end -->"));
+    std::fs::write(&gemini, t).unwrap();
     refresh();
-    assert!(!lines(&claude).contains(loop_line));
+    assert!(!lines(&gemini).contains(loop_line));
     assert!(!lines(&codex).contains(loop_line));
     let before = fake.hits("/cli/v1/agents/me");
     assert_eq!(before, 0);
@@ -616,9 +629,9 @@ fn two_agents_follow_the_page_and_an_unreadable_file_sends_nothing() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&gemini, std::fs::Permissions::from_mode(0o000)).unwrap();
         refresh();
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&gemini, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(fake.hits("/cli/v1/agents/me"), before);
         assert!(lines(&codex).contains(loop_line));
     }
@@ -635,7 +648,7 @@ fn unchanged_switches_refresh_old_wording_without_posting() {
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
     browser(url.trim());
     assert!(child.wait().unwrap().success());
-    let file = home.join(".claude/CLAUDE.md");
+    let file = home.join(".codex/AGENTS.md");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "# mine\n").unwrap();
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":1,"team":null,"me":["loop","taste"]}"#);
@@ -662,9 +675,8 @@ fn unchanged_switches_refresh_old_wording_without_posting() {
 
 #[test]
 fn personal_switches_reach_gemini_copilot_and_an_existing_opencode_file_and_create_no_other() {
-    // Catches (REN-2056): switches reaching only Claude Code and Codex, and a sync that
-    // creates opencode's global AGENTS.md, which would turn off opencode's fallback to
-    // the person's ~/.claude/CLAUDE.md.
+    // Catches (REN-2056): switches reaching only Codex, and ensures opencode gets its own
+    // ~/.config/opencode/AGENTS.md instead of piggybacking on ~/.claude/CLAUDE.md.
     let fake = Fake::start();
     let mut env = fake.env("switch-harnesses");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
@@ -693,21 +705,21 @@ fn personal_switches_reach_gemini_copilot_and_an_existing_opencode_file_and_crea
     let read = |f: &std::path::Path| std::fs::read_to_string(f).unwrap_or_default();
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":1,"team":null,"me":["taste"]}"#);
     refresh();
-    for f in [&gemini, &copilot] {
+    for f in [&gemini, &copilot, &opencode] {
         assert!(read(f).contains("<!-- impeccable start -->\nBefore UI work: taste.get"), "{}: {}", f.display(), read(f));
     }
-    assert!(!opencode.exists(), "opencode's file is never created");
     assert!(!home.join(".claude/CLAUDE.md").exists() && !home.join(".codex").exists());
-    // Once the person has an opencode file, it gets the block too.
+    // When the person has their own notes in opencode's AGENTS.md, they are preserved above the block.
     std::fs::write(&opencode, "Mine.\n").unwrap();
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":2,"team":null,"me":["taste","a11y"]}"#);
     refresh();
     assert!(read(&opencode).starts_with("Mine.\n\n<!-- impeccable start -->\n"), "{}", read(&opencode));
-    // The person deletes their opencode file and a sync runs; a fresh one made later
-    // without a block gets the set, and nothing is sent.
+    // The person deletes their opencode file and a sync runs; opencode gets its own file again,
+    // and nothing is sent back to the page.
     let sent = fake.hits("/cli/v1/agents/me");
     std::fs::remove_file(&opencode).unwrap();
     refresh();
+    assert!(read(&opencode).contains("Before UI work: taste.get"), "{}", read(&opencode));
     std::fs::write(&opencode, "Fresh.\n").unwrap();
     refresh();
     assert_eq!(fake.hits("/cli/v1/agents/me"), sent, "nothing sent");
@@ -738,6 +750,7 @@ fn an_agent_installed_after_the_first_sync_gets_the_saved_set_and_sends_nothing(
     browser(url.trim());
     assert!(child.wait().unwrap().success());
     std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
     let refresh = || assert!(impeccable(&env, &["switches-refresh"]).current_dir(&project).status().unwrap().success());
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":1,"team":null,"me":["taste"]}"#);
     fake.route("POST", "/cli/v1/agents/me", 200, vec![], r#"{"outcome":"set","rev":2,"team":null,"me":[]}"#);
@@ -747,12 +760,13 @@ fn an_agent_installed_after_the_first_sync_gets_the_saved_set_and_sends_nothing(
     std::fs::write(home.join(".gemini/GEMINI.md"), "Mine.\n").unwrap();
     refresh();
     assert_eq!(fake.hits("/cli/v1/agents/me"), 0, "nothing sent");
-    let claude = std::fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
+    assert!(!home.join(".claude/CLAUDE.md").exists(), "Claude Code stays hook-only");
+    let codex = std::fs::read_to_string(home.join(".codex/AGENTS.md")).unwrap();
     let gemini = std::fs::read_to_string(home.join(".gemini/GEMINI.md")).unwrap();
-    assert!(claude.contains("taste.get with focus"), "{claude}");
+    assert!(codex.contains("taste.get with focus"), "{codex}");
     assert!(gemini.starts_with("Mine.\n\n<!-- impeccable start -->\nBefore UI work: taste.get"), "{gemini}");
     // Removing a synced block is restored from the page without a POST.
-    for f in [home.join(".claude/CLAUDE.md"), home.join(".gemini/GEMINI.md")] {
+    for f in [home.join(".codex/AGENTS.md"), home.join(".gemini/GEMINI.md")] {
         let t = std::fs::read_to_string(&f).unwrap();
         let a = t.find("<!-- impeccable start -->").unwrap();
         let e = t.find("<!-- impeccable end -->").unwrap() + "<!-- impeccable end -->".len();
@@ -760,7 +774,7 @@ fn an_agent_installed_after_the_first_sync_gets_the_saved_set_and_sends_nothing(
     }
     refresh();
     assert_eq!(fake.hits("/cli/v1/agents/me"), 0, "file edits never go back");
-    assert!(std::fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap().contains("taste.get with focus"));
+    assert!(std::fs::read_to_string(home.join(".codex/AGENTS.md")).unwrap().contains("taste.get with focus"));
     // Gemini removed, a sync without it, then installed again fresh: it gets the saved
     // set and nothing is sent.
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":3,"team":null,"me":["taste"]}"#);
@@ -771,18 +785,15 @@ fn an_agent_installed_after_the_first_sync_gets_the_saved_set_and_sends_nothing(
     refresh();
     assert_eq!(fake.hits("/cli/v1/agents/me"), 0, "nothing sent");
     assert!(std::fs::read_to_string(home.join(".gemini/GEMINI.md")).unwrap().contains("taste.get with focus"));
-    // Refreshes under another Claude profile never turn local edits into page writes.
+    // Refreshes under another Claude profile wire its hook without creating CLAUDE.md or posting.
     let mut other = env.clone();
     let profile_b = home.join("claude-b");
     std::fs::create_dir_all(&profile_b).unwrap();
     other.insert("CLAUDE_CONFIG_DIR".into(), profile_b.to_string_lossy().into_owned());
     assert!(impeccable(&other, &["switches-refresh"]).current_dir(&project).status().unwrap().success());
-    let a = home.join(".claude/CLAUDE.md");
-    let t = std::fs::read_to_string(&a).unwrap();
-    let (s0, e0) = (t.find("<!-- impeccable start -->").unwrap(), t.find("<!-- impeccable end -->").unwrap() + "<!-- impeccable end -->".len());
-    std::fs::write(&a, format!("{}{}", t[..s0].trim_end_matches('\n'), &t[e0..])).unwrap();
-    refresh();
-    assert_eq!(fake.hits("/cli/v1/agents/me"), 0, "profile edits never go back");
+    assert!(std::fs::read_to_string(profile_b.join("settings.json")).unwrap().contains("IMPECCABLE_HOOK_HARNESS=claude"));
+    assert!(!profile_b.join("CLAUDE.md").exists());
+    assert_eq!(fake.hits("/cli/v1/agents/me"), 0, "profile refresh never posts");
 }
 
 #[test]
@@ -842,17 +853,17 @@ fn cursor_gets_personal_switches_in_an_untracked_rule_git_ignores_and_never_in_a
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":4,"team":null,"me":["taste"]}"#);
     refresh();
     assert_eq!(std::fs::read_to_string(&rule).unwrap(), "---\nalwaysApply: false\n---\nMine.\n");
-    // ...and that refusal holds nothing else back: CLAUDE.md follows the page.
-    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    // ...and that refusal holds nothing else back: Codex's AGENTS.md still follows the page.
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
     refresh();
-    let claude = home.join(".claude/CLAUDE.md");
-    let c = std::fs::read_to_string(&claude).unwrap();
-    std::fs::write(&claude, c.replace("<!-- impeccable end -->", "Keep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls.\n<!-- impeccable end -->")).unwrap();
+    let codex = home.join(".codex/AGENTS.md");
+    let c = std::fs::read_to_string(&codex).unwrap();
+    std::fs::write(&codex, c.replace("<!-- impeccable end -->", "Keep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls.\n<!-- impeccable end -->")).unwrap();
     let before = fake.hits("/cli/v1/agents/me");
     refresh();
     assert_eq!(fake.hits("/cli/v1/agents/me"), before, "file edits never go back");
-    assert_eq!(std::fs::read_to_string(&claude).unwrap(), c);
-    std::fs::remove_dir_all(home.join(".claude")).unwrap();
+    assert_eq!(std::fs::read_to_string(&codex).unwrap(), c);
+    std::fs::remove_dir_all(home.join(".codex")).unwrap();
     std::fs::remove_file(&rule).unwrap();
     std::fs::write(project.join(".gitignore"), "!*.mdc\n").unwrap();
     refresh();

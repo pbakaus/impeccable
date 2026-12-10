@@ -52,6 +52,7 @@ on:
         default: true
 
 permissions:
+  actions: read
   contents: read
 
 # One release or promotion at a time: they share the release environment and the pointers.
@@ -108,6 +109,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           BRANCH: ${{ steps.inputs.outputs.branch }}
           SHA: ${{ steps.pin.outputs.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           node scripts/release-promote.mjs gates --version "$VERSION" --branch "$BRANCH" --root release-src --sha "$SHA" --json > gates.json
@@ -163,10 +165,38 @@ jobs:
       - name: Only pbakaus/impeccable promotes, and only from a protected environment
         env:
           PROTECTED: ${{ vars.RELEASE_ENVIRONMENT_PROTECTED }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           [ "$GITHUB_REPOSITORY" = "pbakaus/impeccable" ] || { echo "::error::${GITHUB_REPOSITORY} cannot promote"; exit 1; }
           [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::promote runs its tools from main only, not ${GITHUB_REF}"; exit 1; }
           [ "$PROTECTED" = "required-reviewers" ] || { echo "::error::the release environment is not set up (RELEASE_ENVIRONMENT_PROTECTED is not 'required-reviewers'), so it may have no required reviewer"; exit 1; }
+          # Verify the environment's real GitHub protection rules before checkout or secret use (REN-3447):
+          # a repo-level variable can still be set when the release environment has zero required reviewers.
+          node -e '
+            (async () => {
+              const repo = process.env.GITHUB_REPOSITORY;
+              const res = await fetch(`https://api.github.com/repos/${repo}/environments/release`, {
+                headers: {
+                  accept: "application/vnd.github+json",
+                  authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
+                  "cache-control": "no-cache",
+                  "user-agent": "impeccable-release",
+                },
+              });
+              if (!res.ok) {
+                console.error(`::error::GitHub API returned HTTP ${res.status} reading environment release on ${repo}`);
+                process.exit(1);
+              }
+              const doc = await res.json();
+              const rule = Array.isArray(doc.protection_rules) && doc.protection_rules.find((r) => r && r.type === "required_reviewers");
+              const reviewers = Array.isArray(rule?.reviewers) ? rule.reviewers.filter((e) => e?.reviewer?.login || e?.reviewer?.slug || e?.reviewer?.name) : [];
+              if (!rule || reviewers.length === 0) {
+                console.error(`::error::environment release on ${repo} has no required_reviewers protection rule configured; refusing to promote without reviewer approval`);
+                process.exit(1);
+              }
+            })().catch((err) => { console.error(`::error::${err.message}`); process.exit(1); });
+          '
       # The tools, from main at the dispatched commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -193,6 +223,7 @@ jobs:
           # Moving npm's latest tag needs a publish token: trusted publishing covers
           # only `npm publish`. Without one the run stops and names the one command.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set +e
           node scripts/release-promote.mjs run --version "$VERSION" --branch "$BRANCH" --root release-src --sha "$SHA" --notify "$NOTIFY" --ticket "$TICKET"
