@@ -4227,25 +4227,17 @@ fn connect_upgrade_refreshes_launcher_before_wiring_claude_session_hook() {
 
 #[test]
 fn mcp_only_warns_and_marks_json_when_loop_is_not_offered() {
-    let b = every_agent("mcp-only-unsupported", "0.2.6");
+    let b = every_agent("mcp-only-unsupported", "0.2.8");
 
     // Un-offered harnesses still get the MCP server added, plus an explicit Loop warning.
-    let copilot_text = b.run(&["loop", "connect", "--mcp-only", "--agent", "copilot"]);
-    assert!(copilot_text.status.success(), "{}", text(&copilot_text));
+    let opencode_text = b.run(&["loop", "connect", "--mcp-only", "--agent", "opencode"]);
+    assert!(opencode_text.status.success(), "{}", text(&opencode_text));
     assert!(
-        text(&copilot_text).contains("GitHub Copilot CLI: MCP server added. Loop doesn't support GitHub Copilot CLI yet."),
+        text(&opencode_text).contains("opencode: MCP server added. Loop doesn't support opencode yet."),
         "{}",
-        text(&copilot_text)
+        text(&opencode_text)
     );
-    assert!(read(&b.home().join(".copilot/mcp-config.json")).contains("\"impeccable\""));
-
-    let copilot_json = b.run(&["loop", "connect", "--mcp-only", "--agent", "copilot", "--json"]);
-    assert!(copilot_json.status.success(), "{}", text(&copilot_json));
-    let v: serde_json::Value = serde_json::from_slice(&copilot_json.stdout).unwrap();
-    assert_eq!(v["ok"], true, "{v}");
-    assert_eq!(v["agents"][0]["agent"], "copilot", "{v}");
-    assert_eq!(v["agents"][0]["result"], "connected", "{v}");
-    assert_eq!(v["agents"][0]["loop"], "unsupported", "{v}");
+    assert!(read(&b.home().join(".config/opencode/opencode.json")).contains("\"impeccable\""));
 
     let opencode_json = b.run(&["loop", "connect", "--mcp-only", "--agent", "opencode", "--json"]);
     assert!(opencode_json.status.success(), "{}", text(&opencode_json));
@@ -4255,7 +4247,25 @@ fn mcp_only_warns_and_marks_json_when_loop_is_not_offered() {
     assert_eq!(ov["agents"][0]["result"], "connected", "{ov}");
     assert_eq!(ov["agents"][0]["loop"], "unsupported", "{ov}");
 
-    // Offered harnesses stay clean without the unsupported warning or JSON field.
+    // Offered harnesses (including Copilot CLI) stay clean without the unsupported warning or JSON field.
+    let copilot_text = b.run(&["loop", "connect", "--mcp-only", "--agent", "copilot"]);
+    assert!(copilot_text.status.success(), "{}", text(&copilot_text));
+    assert!(
+        text(&copilot_text).contains("GitHub Copilot CLI: MCP server added."),
+        "{}",
+        text(&copilot_text)
+    );
+    assert!(!text(&copilot_text).contains("Loop doesn't support"), "{}", text(&copilot_text));
+    assert!(read(&b.home().join(".copilot/mcp-config.json")).contains("\"impeccable\""));
+
+    let copilot_json = b.run(&["loop", "connect", "--mcp-only", "--agent", "copilot", "--json"]);
+    assert!(copilot_json.status.success(), "{}", text(&copilot_json));
+    let v: serde_json::Value = serde_json::from_slice(&copilot_json.stdout).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["agents"][0]["agent"], "copilot", "{v}");
+    assert_eq!(v["agents"][0]["result"], "connected", "{v}");
+    assert!(v["agents"][0].get("loop").is_none(), "{v}");
+
     let codex_text = b.run(&["loop", "connect", "--mcp-only", "--agent", "codex"]);
     assert!(codex_text.status.success(), "{}", text(&codex_text));
     assert!(text(&codex_text).contains("Codex: MCP server added."), "{}", text(&codex_text));
