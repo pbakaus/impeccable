@@ -1929,3 +1929,76 @@ fn antigravity_symlinked_settings_to_other_name_checks_approval_status() {
     let final_doc: Value = serde_json::from_slice(&fs::read(&real_file).unwrap()).unwrap();
     assert_eq!(final_doc["permissions"]["allow"], json!(["command(ls)", "read_file(/tmp)"]));
 }
+#[test]
+fn unknown_harness_journal_is_refused_and_counted_unreadable_in_list() {
+    let root = temp();
+    let home = temp();
+    let mut s = spec("claude", root.clone());
+    s.owner = "impeccable-loop".into();
+    s.hooks.push(Hook {
+        event: "Stop".into(),
+        matcher: None,
+        command: "loop-hook future lifecycle".into(),
+        timeout: None,
+        run_async: None,
+        async_rewake: None,
+    });
+    let journal_path = home.join("impeccable-loop-future-0000000000000000.json");
+    let j = apply(&s, None, &home, &journal_path, None).unwrap();
+    let mut doc = serde_json::to_value(&j).unwrap();
+    doc["spec"]["harness"] = json!("future-harness");
+    fs::write(&journal_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+
+    assert_eq!(read_journal(&journal_path).unwrap_err().0, "newer_journal");
+
+    let listed = cli::list(&home).unwrap();
+    assert_eq!(listed["unreadableJournals"], 1, "{listed}");
+    assert_eq!(listed["installations"].as_array().unwrap().len(), 0, "{listed}");
+
+    let found = installed_specs_in(&home, "impeccable-loop").unwrap();
+    assert!(found.committed.is_empty());
+    assert_eq!(found.unreadable, vec![journal_path]);
+}
+#[test]
+fn unknown_harness_pending_transaction_is_refused_in_recover_and_installed_specs() {
+    let root = temp();
+    let home = temp();
+    let mut future = spec("future-harness", root.clone());
+    future.owner = "impeccable-loop".into();
+    let id = "impeccable-loop-future-1111111111111111";
+    let pending_path = home.join(format!("{id}.pending.json"));
+    let tx = PendingTransaction {
+        version: JOURNAL_VERSION,
+        journal_path: home.join(format!("{id}.json")),
+        prior_journal: None,
+        desired_spec: future,
+        prior_spec: None,
+        targets: vec![],
+        created_dirs: vec![],
+    };
+    persist_pending(&pending_path, &tx).unwrap();
+
+    assert_eq!(recover(&home, id).unwrap_err().0, "newer_journal");
+
+    let prior_id = "impeccable-loop-prior-2222222222222222";
+    let prior_path = home.join(format!("{prior_id}.pending.json"));
+    let mut known = spec("claude", root.clone());
+    known.owner = "impeccable-loop".into();
+    let mut prior_future = spec("future-harness", root);
+    prior_future.owner = "impeccable-loop".into();
+    let prior_tx = PendingTransaction {
+        version: JOURNAL_VERSION,
+        journal_path: home.join(format!("{prior_id}.json")),
+        prior_journal: None,
+        desired_spec: known,
+        prior_spec: Some(prior_future),
+        targets: vec![],
+        created_dirs: vec![],
+    };
+    persist_pending(&prior_path, &prior_tx).unwrap();
+    assert_eq!(recover(&home, prior_id).unwrap_err().0, "newer_journal");
+
+    let found = installed_specs_in(&home, "impeccable-loop").unwrap();
+    assert!(found.pending.is_empty());
+    assert_eq!(found.unreadable, vec![pending_path, prior_path]);
+}
