@@ -868,12 +868,6 @@ async function build() {
       console.log(`🪝 Synced provider plugins to: ${syncedPlugins.join(', ')}`);
     }
 
-    // Remove retired root harness directories so release sync cleans them from git.
-    for (const retiredDir of ['.grok']) {
-      const retiredPath = path.join(ROOT_DIR, retiredDir);
-      if (fs.existsSync(retiredPath)) fs.rmSync(retiredPath, { recursive: true, force: true });
-    }
-
     // Remove deprecated skill stubs from local harness dirs. They exist
     // in dist/ so the cleanup script can redirect users, but they should
     // not clutter the repo's own skill directories.
@@ -890,6 +884,69 @@ async function build() {
         const p = path.join(ROOT_DIR, configDir, skillsDirName, name);
         if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
       }
+    }
+
+    // Remove retired generated Impeccable files from retired root harness directories
+    // without touching any custom developer files, pruning parent dirs only when empty.
+    const removeIfEmptyDir = (dirPath) => {
+      try {
+        if (fs.lstatSync(dirPath).isDirectory() && fs.readdirSync(dirPath).length === 0) {
+          fs.rmdirSync(dirPath);
+        }
+      } catch {}
+    };
+    const isRealDir = (dirPath) => {
+      try {
+        const st = fs.lstatSync(dirPath);
+        return st.isDirectory() && !st.isSymbolicLink();
+      } catch {
+        return false;
+      }
+    };
+    for (const retiredDir of ['.grok']) {
+      const retiredPath = path.join(ROOT_DIR, retiredDir);
+      if (!isRealDir(retiredPath)) continue;
+      const skillsDir = path.join(retiredPath, 'skills');
+      if (isRealDir(skillsDir)) {
+        for (const name of ['impeccable', ...deprecatedLocalSkills]) {
+          const skillPath = path.join(skillsDir, name);
+          try {
+            const st = fs.lstatSync(skillPath);
+            if (st.isSymbolicLink()) fs.unlinkSync(skillPath);
+            else if (st.isDirectory()) fs.rmSync(skillPath, { recursive: true, force: true });
+          } catch {}
+        }
+        for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
+          if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+          const skillMd = path.join(skillsDir, entry.name, 'SKILL.md');
+          try {
+            const st = fs.lstatSync(skillMd);
+            if (st.isFile() && !st.isSymbolicLink() && fs.readFileSync(skillMd, 'utf8').includes('<!-- impeccable-pinned-skill -->')) {
+              fs.rmSync(path.join(skillsDir, entry.name), { recursive: true, force: true });
+            }
+          } catch {}
+        }
+        removeIfEmptyDir(skillsDir);
+      }
+      const agentsDir = path.join(retiredPath, 'agents');
+      if (isRealDir(agentsDir)) {
+        for (const entry of fs.readdirSync(agentsDir, { withFileTypes: true })) {
+          if (entry.isFile() && !entry.isSymbolicLink() && entry.name.startsWith('impeccable-') && entry.name.endsWith('.md')) {
+            fs.rmSync(path.join(agentsDir, entry.name), { force: true });
+          }
+        }
+        removeIfEmptyDir(agentsDir);
+      }
+      const hooksDir = path.join(retiredPath, 'hooks');
+      if (isRealDir(hooksDir)) {
+        const hookFile = path.join(hooksDir, 'impeccable.json');
+        try {
+          const st = fs.lstatSync(hookFile);
+          if (st.isFile() && !st.isSymbolicLink()) fs.rmSync(hookFile, { force: true });
+        } catch {}
+        removeIfEmptyDir(hooksDir);
+      }
+      removeIfEmptyDir(retiredPath);
     }
 
     console.log(`📋 Synced skills to: ${syncConfigs.map(p => p.configDir).join(', ')}`);

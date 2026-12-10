@@ -237,6 +237,10 @@ fn prune_retired_grok_install_removes_impeccable_files_and_keeps_user_files() {
     let dir = tmp_dir("retired-grok-prune");
     let root = dir.to_string_lossy().into_owned();
     write(&jsp::join(&[&root, ".grok", "skills", "impeccable", "SKILL.md"]), "# impeccable\n");
+    write(
+        &jsp::join(&[&root, ".grok", "skills", "audit", "SKILL.md"]),
+        "---\nname: audit\n---\n\n<!-- impeccable-pinned-skill -->\n",
+    );
     write(&jsp::join(&[&root, ".grok", "skills", "other-skill", "SKILL.md"]), "# user skill\n");
     write(&jsp::join(&[&root, ".grok", "agents", "impeccable-finish-reviewer.md"]), "# reviewer\n");
     write(&jsp::join(&[&root, ".grok", "agents", "custom-agent.md"]), "# mine\n");
@@ -248,6 +252,7 @@ fn prune_retired_grok_install_removes_impeccable_files_and_keeps_user_files() {
 
     assert!(prune_retired_grok_install(&root).unwrap());
     assert!(!exists(&jsp::join(&[&root, ".grok", "skills", "impeccable"])));
+    assert!(!exists(&jsp::join(&[&root, ".grok", "skills", "audit"])));
     assert!(exists(&jsp::join(&[&root, ".grok", "skills", "other-skill", "SKILL.md"])));
     assert!(!exists(&jsp::join(&[&root, ".grok", "agents", "impeccable-finish-reviewer.md"])));
     assert!(exists(&jsp::join(&[&root, ".grok", "agents", "custom-agent.md"])));
@@ -256,6 +261,36 @@ fn prune_retired_grok_install_removes_impeccable_files_and_keeps_user_files() {
     // Second call is a clean no-op.
     assert!(!prune_retired_grok_install(&root).unwrap());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn prune_retired_grok_install_never_follows_symlinked_dirs_outside_root() {
+    use std::os::unix::fs::symlink;
+    let base = tmp_dir("retired-grok-symlink");
+    let other_skills = base.join("other-project/.claude/skills");
+    let other_skill_md = other_skills.join("impeccable/SKILL.md");
+    write(&other_skill_md.to_string_lossy(), "# other project\n");
+
+    let proj = base.join("proj");
+    std::fs::create_dir_all(proj.join(".grok")).unwrap();
+    symlink(&other_skills, proj.join(".grok/skills")).unwrap();
+
+    assert!(!prune_retired_grok_install(&proj.to_string_lossy()).unwrap());
+    assert!(other_skill_md.is_file(), "symlinked .grok/skills must not delete outside project");
+
+    // Also guard against `.grok` itself being a symlink to another directory.
+    let proj2 = base.join("proj2");
+    let external_grok = base.join("external-grok");
+    let ext_skill_md = external_grok.join("skills/impeccable/SKILL.md");
+    write(&ext_skill_md.to_string_lossy(), "# external\n");
+    std::fs::create_dir_all(&proj2).unwrap();
+    symlink(&external_grok, proj2.join(".grok")).unwrap();
+
+    assert!(!prune_retired_grok_install(&proj2.to_string_lossy()).unwrap());
+    assert!(ext_skill_md.is_file(), "symlinked .grok dir must not delete external files");
+
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -356,18 +391,18 @@ fn windows_form_runs_the_shim_in_each_harness_shell() {
 
     // A space in the install root, which the absolute form has to survive.
     let root = std::env::temp_dir().join(format!("imp hook {}", std::process::id()));
-    let scripts = root.join(".agent").join("skills").join("impeccable").join("scripts");
+    let scripts = root.join(".agents").join("skills").join("impeccable").join("scripts");
     let seen = scripts.join("seen-hook.txt");
     std::fs::create_dir_all(&root).unwrap();
-    let bundle = json!({ "impeccable": { "Stop": [{ "type": "command", "command": "\".agent/skills/impeccable/scripts/impeccable\" hook" }] } });
+    let bundle = json!({ "hooks": { "Stop": [{ "type": "command", "command": "\".agents/skills/impeccable/scripts/impeccable\" hook" }] } });
     for present in [false, true] {
         if present {
             std::fs::create_dir_all(&scripts).unwrap();
             std::fs::write(scripts.join("impeccable.cmd"), "@echo off\r\nfindstr \"^\" > \"%~dp0seen-%1.txt\"\r\nexit /b 3\r\n").unwrap();
         }
         for absolute in [false, true] {
-            let out = rewrite_hook_commands_for_platform(&bundle, ".agent", root.to_str().unwrap(), absolute, true);
-            let line = out["impeccable"]["Stop"][0]["command"].as_str().unwrap();
+            let out = rewrite_hook_commands_for_platform(&bundle, ".agents", root.to_str().unwrap(), absolute, true);
+            let line = out["hooks"]["Stop"][0]["commandWindows"].as_str().unwrap();
             for shell in &shells {
                 let _ = std::fs::remove_file(&seen);
                 let at = format!("{} absolute={absolute} present={present}: {line}", shell.name);

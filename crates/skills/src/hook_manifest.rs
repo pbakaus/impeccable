@@ -1115,64 +1115,112 @@ pub fn get_hook_consent(root: &str) -> Option<String> {
     impeccable_detect::config::get_hook_consent(root)
 }
 
-/// Retired `.grok` (Grok Build TUI) cleanup: remove Impeccable's own skill folders,
-/// `impeccable-*.md` agent files, and Impeccable hook entries from `.grok` under `root`,
-/// pruning now-empty `.grok/{skills,agents,hooks}` and `.grok` directories while leaving
-/// any non-Impeccable user files intact. Returns `true` when anything was removed.
-pub fn prune_retired_grok_install(root: &str) -> Result<bool, String> {
-    let grok = jsp::join(&[root, ".grok"]);
-    if !util::exists(&grok) {
-        return Ok(false);
+const PINNED_SKILL_MARKER: &str = "<!-- impeccable-pinned-skill -->";
+
+fn is_contained_real_dir(path: &str, ancestor_canon: &std::path::Path) -> Option<std::path::PathBuf> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return None;
     }
+    let canon = std::fs::canonicalize(path).ok()?;
+    canon.starts_with(ancestor_canon).then_some(canon)
+}
+
+fn is_pinned_skill_dir(dir: &str) -> bool {
+    let md = jsp::join(&[dir, "SKILL.md"]);
+    std::fs::symlink_metadata(&md).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+        && std::fs::read_to_string(&md).is_ok_and(|content| content.contains(PINNED_SKILL_MARKER))
+}
+
+/// Retired `.grok` (Grok Build TUI) cleanup: remove Impeccable's own skill folders,
+/// marker-owned pinned shortcuts, `impeccable-*.md` agent files, and Impeccable hook
+/// entries from `.grok` under `root`, pruning now-empty `.grok/{skills,agents,hooks}`
+/// and `.grok` directories while leaving any non-Impeccable user files intact. Never
+/// descends into symlinked cleanup directories or deletes outside `root`. Returns
+/// `true` when anything was removed.
+pub fn prune_retired_grok_install(root: &str) -> Result<bool, String> {
+    let Ok(root_canon) = std::fs::canonicalize(root) else {
+        return Ok(false);
+    };
+    let grok = jsp::join(&[root, ".grok"]);
+    let Some(grok_canon) = is_contained_real_dir(&grok, &root_canon) else {
+        return Ok(false);
+    };
     let mut removed = false;
 
     let skills_dir = jsp::join(&[&grok, "skills"]);
-    if let Ok(entries) = std::fs::read_dir(&skills_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !crate::providers::is_impeccable_skill_name(&name) {
-                continue;
-            }
-            let full = jsp::join(&[&skills_dir, &name]);
-            let meta = match std::fs::symlink_metadata(&full) {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            if meta.file_type().is_symlink() {
-                if std::fs::remove_file(&full).is_ok() {
-                    removed = true;
+    if is_contained_real_dir(&skills_dir, &grok_canon).is_some() {
+        let mut removed_in_skills = false;
+        if let Ok(entries) = std::fs::read_dir(&skills_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let full = jsp::join(&[&skills_dir, &name]);
+                let meta = match std::fs::symlink_metadata(&full) {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+                if meta.file_type().is_symlink() {
+                    if crate::providers::is_impeccable_skill_name(&name)
+                        && std::fs::remove_file(&full).is_ok()
+                    {
+                        removed = true;
+                        removed_in_skills = true;
+                    }
+                    continue;
                 }
-            } else if crate::providers::is_skill_dir(&skills_dir, &name) {
-                util::rm_rf(&full);
-                removed = true;
+                if !meta.is_dir() {
+                    continue;
+                }
+                let is_impeccable = crate::providers::is_impeccable_skill_name(&name)
+                    && crate::providers::is_skill_dir(&skills_dir, &name);
+                let is_pinned = is_pinned_skill_dir(&full);
+                if (is_impeccable || is_pinned)
+                    && std::fs::canonicalize(&full).is_ok_and(|c| c.starts_with(&grok_canon))
+                {
+                    util::rm_rf(&full);
+                    removed = true;
+                    removed_in_skills = true;
+                }
             }
         }
-        let _ = std::fs::remove_dir(&skills_dir);
+        if removed_in_skills {
+            let _ = std::fs::remove_dir(&skills_dir);
+        }
     }
 
     let agents_dir = jsp::join(&[&grok, "agents"]);
-    if let Ok(entries) = std::fs::read_dir(&agents_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("impeccable-") && name.ends_with(".md") {
-                let full = jsp::join(&[&agents_dir, &name]);
-                if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_file() || m.file_type().is_symlink())
-                    && std::fs::remove_file(&full).is_ok()
-                {
-                    removed = true;
+    if is_contained_real_dir(&agents_dir, &grok_canon).is_some() {
+        let mut removed_in_agents = false;
+        if let Ok(entries) = std::fs::read_dir(&agents_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with("impeccable-") && name.ends_with(".md") {
+                    let full = jsp::join(&[&agents_dir, &name]);
+                    if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_file() || m.file_type().is_symlink())
+                        && std::fs::remove_file(&full).is_ok()
+                    {
+                        removed = true;
+                        removed_in_agents = true;
+                    }
                 }
             }
         }
-        let _ = std::fs::remove_dir(&agents_dir);
+        if removed_in_agents {
+            let _ = std::fs::remove_dir(&agents_dir);
+        }
     }
 
     let hooks_dir = jsp::join(&[&grok, "hooks"]);
-    let hook_file = jsp::join(&[&hooks_dir, "impeccable.json"]);
-    if prune_impeccable_hook_from_manifest(&hook_file)? {
-        removed = true;
+    if is_contained_real_dir(&hooks_dir, &grok_canon).is_some() {
+        let hook_file = jsp::join(&[&hooks_dir, "impeccable.json"]);
+        let hook_is_regular = std::fs::symlink_metadata(&hook_file)
+            .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink());
+        if hook_is_regular && prune_impeccable_hook_from_manifest(&hook_file)? {
+            removed = true;
+            let _ = std::fs::remove_dir(&hooks_dir);
+        }
     }
     if removed {
-        let _ = std::fs::remove_dir(&hooks_dir);
         let _ = std::fs::remove_dir(&grok);
     }
     Ok(removed)
