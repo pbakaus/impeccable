@@ -1228,18 +1228,7 @@ pub(crate) fn taste_enabled_for(io: &Io, harness: &str, root: &Path) -> bool {
     let Ok(home) = home(io) else { return false };
     let support = SUPPORT.iter().fold(home.join(SUPPORT_PARENT), |d, part| d.join(part));
     let Some(note) = read_json(&support.join(TARGETS)) else { return false };
-    let Some(answers) = note[TASTE_HOOKS_KEY].as_object() else { return false };
-    let key = taste_hook_key(harness, root);
-    if answers.get(&key).and_then(Value::as_str) == Some("on") {
-        return true;
-    }
-    let prefix = format!("{harness}:");
-    let canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    answers.iter().any(|(k, v)| {
-        v.as_str() == Some("on")
-            && k.strip_prefix(&prefix)
-                .is_some_and(|p| fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p)) == canon)
-    })
+    taste_hook_answer(&note, harness, root) == Some("on")
 }
 
 /// Whether a `status` agent row is connected all the way: Loop's record names it, and its
@@ -3009,8 +2998,54 @@ const TASTE_HOOKS_KEY: &str = "tasteHooks";
 /// through this one list; a pre-existing empty file stays.
 const TASTE_NEW_KEY: &str = "tasteCreated";
 
+fn canonical_hook_root(root: &Path) -> PathBuf {
+    fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+}
+
 fn taste_hook_key(harness: &str, root: &Path) -> String {
-    format!("{harness}:{}", root.display())
+    format!("{harness}:{}", canonical_hook_root(root).display())
+}
+
+fn taste_hook_matches(key: &str, harness: &str, root: &Path, canon: &Path) -> bool {
+    let Some(stored) = key.strip_prefix(harness).and_then(|rest| rest.strip_prefix(':')) else {
+        return false;
+    };
+    let stored_path = Path::new(stored);
+    stored_path == root || canonical_hook_root(stored_path) == canon
+}
+
+fn taste_hook_answer<'a>(note: &'a Value, harness: &str, root: &Path) -> Option<&'a str> {
+    let answers = note[TASTE_HOOKS_KEY].as_object()?;
+    let key = taste_hook_key(harness, root);
+    if let Some(ans) = answers.get(&key).and_then(Value::as_str) {
+        return Some(ans);
+    }
+    let canon = canonical_hook_root(root);
+    answers.iter().find_map(|(k, v)| {
+        taste_hook_matches(k, harness, root, &canon)
+            .then(|| v.as_str())
+            .flatten()
+    })
+}
+
+fn has_taste_hook_on(note: &Value, harness: &str, root: &Path) -> bool {
+    let Some(answers) = note[TASTE_HOOKS_KEY].as_object() else { return false };
+    let canon = canonical_hook_root(root);
+    answers.iter().any(|(k, v)| {
+        v.as_str() == Some("on") && taste_hook_matches(k, harness, root, &canon)
+    })
+}
+
+fn set_taste_hook(note: &mut Value, harness: &str, root: &Path, answer: &str) {
+    if !note[TASTE_HOOKS_KEY].is_object() {
+        note[TASTE_HOOKS_KEY] = json!({});
+    }
+    let canon = canonical_hook_root(root);
+    let key = format!("{harness}:{}", canon.display());
+    if let Some(map) = note[TASTE_HOOKS_KEY].as_object_mut() {
+        map.retain(|k, _| !taste_hook_matches(k, harness, root, &canon));
+        map.insert(key, json!(answer));
+    }
 }
 
 /// Before a connect writes to `file`: note it when it doesn't exist yet, returning
@@ -3089,6 +3124,18 @@ fn tilde(home: &Path, path: &Path) -> String {
         .map_or_else(|_| path.display().to_string(), |rest| format!("~/{}", rest.display()))
 }
 
+/// Connected agents in `agents` (holding a committed installation for their config folder).
+fn connected_taste_agents(io: &Io, home: &Path, agents: &[String]) -> Vec<(&'static str, &'static str, PathBuf)> {
+    let installed = installed_specs(OWNER).map(|f| f.committed).unwrap_or_default();
+    AGENTS
+        .iter()
+        .filter(|d| agents.iter().any(|a| a == d.harness))
+        .filter_map(|d| agent(io, home, d.harness))
+        .filter(|a| installed.iter().any(|s| s.harness == a.harness && s.root == a.root))
+        .map(|a| (a.harness, a.description.label, a.root))
+        .collect()
+}
+
 /// The rule files of `agents` that are connected: an agent counts when the engine
 /// holds a committed installation for its config folder.
 fn taste_targets(io: &Io, home: &Path, agents: &[String]) -> Vec<PathBuf> {
@@ -3107,14 +3154,9 @@ fn taste_targets(io: &Io, home: &Path, agents: &[String]) -> Vec<PathBuf> {
 /// Connected hook-only harnesses (Claude Code, or Codex when its session hook is active)
 /// whose `--taste` preference is recorded in connect's note and emitted by the session hook.
 fn taste_hook_targets(io: &Io, home: &Path, agents: &[String]) -> Vec<(&'static str, &'static str, PathBuf)> {
-    let installed = installed_specs(OWNER).map(|f| f.committed).unwrap_or_default();
-    AGENTS
-        .iter()
-        .filter(|d| agents.iter().any(|a| a == d.harness))
-        .filter_map(|d| agent(io, home, d.harness))
-        .filter(|a| installed.iter().any(|s| s.harness == a.harness && s.root == a.root))
-        .filter(|a| crate::switch_sync::source(io, a.harness, &a.root) == crate::switch_sync::Source::Hook)
-        .map(|a| (a.harness, a.description.label, a.root))
+    connected_taste_agents(io, home, agents)
+        .into_iter()
+        .filter(|(h, _, r)| crate::switch_sync::source(io, h, r) == crate::switch_sync::Source::Hook)
         .collect()
 }
 
@@ -3138,13 +3180,13 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
     }
     let note = read_json(&support.join(TARGETS)).unwrap_or_else(|| json!({}));
     let answered = |f: &Path| note[TASTE_KEY][f.display().to_string()].is_string();
-    let hook_answered = |k: &str| note[TASTE_HOOKS_KEY][k].is_string();
-    let hook_on = |k: &str| note[TASTE_HOOKS_KEY][k].as_str() == Some("on");
+    let hook_answered = |h: &str, r: &Path| taste_hook_answer(&note, h, r).is_some();
+    let hook_on = |h: &str, r: &Path| taste_hook_answer(&note, h, r) == Some("on");
     let (present, absent): (Vec<PathBuf>, Vec<PathBuf>) =
         targets.into_iter().partition(|f| agent_block::present(f, "taste"));
     let (present_hooks, absent_hooks): (Vec<_>, Vec<_>) = hook_targets
         .into_iter()
-        .partition(|(h, _, r)| hook_on(&taste_hook_key(h, r)));
+        .partition(|(h, _, r)| hook_on(h, r));
     // Asked about: targets with no answer yet, and with --taste every target not currently enabled.
     let ask: Vec<PathBuf> = absent
         .into_iter()
@@ -3152,8 +3194,12 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
         .collect();
     let ask_hooks: Vec<_> = absent_hooks
         .into_iter()
-        .filter(|(h, _, r)| choice == Taste::Yes || !hook_answered(&taste_hook_key(h, r)))
+        .filter(|(h, _, r)| choice == Taste::Yes || !hook_answered(h, r))
         .collect();
+    let stale_hook_on = choice == Taste::No
+        && connected_taste_agents(io, &home, agents)
+            .iter()
+            .any(|(h, _, r)| hook_on(h, r) || has_taste_hook_on(&note, h, r));
     let yes = match choice {
         _ if ask.is_empty() && ask_hooks.is_empty() => None,
         Taste::Yes => Some(true),
@@ -3182,7 +3228,7 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
     let _lock = match lock(&support) {
         Ok(l) => l,
         Err(e) => {
-            if yes.is_some() || !present.is_empty() || !present_hooks.is_empty() {
+            if yes.is_some() || !present.is_empty() || !present_hooks.is_empty() || stale_hook_on {
                 out.push_str(&format!("Taste: nothing changed: {e}\n"));
             }
             return (out, rows);
@@ -3196,14 +3242,14 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
     let asked_hooks: Vec<String> = ask_hooks.iter().map(|(h, _, r)| taste_hook_key(h, r)).collect();
     let mut note = read_json(&support.join(TARGETS)).unwrap_or_else(|| json!({}));
     let answered = |f: &Path| note[TASTE_KEY][f.display().to_string()].is_string();
-    let hook_answered = |k: &str| note[TASTE_HOOKS_KEY][k].is_string();
-    let hook_on = |k: &str| note[TASTE_HOOKS_KEY][k].as_str() == Some("on");
+    let hook_answered = |h: &str, r: &Path| taste_hook_answer(&note, h, r).is_some();
+    let hook_on = |h: &str, r: &Path| taste_hook_answer(&note, h, r) == Some("on");
     let (present, absent): (Vec<PathBuf>, Vec<PathBuf>) = taste_targets(io, &home, agents)
         .into_iter()
         .partition(|f| agent_block::present(f, "taste"));
     let (present_hooks, absent_hooks): (Vec<_>, Vec<_>) = taste_hook_targets(io, &home, agents)
         .into_iter()
-        .partition(|(h, _, r)| hook_on(&taste_hook_key(h, r)));
+        .partition(|(h, _, r)| hook_on(h, r));
     let ask: Vec<PathBuf> = absent
         .into_iter()
         .filter(|f| asked.contains(f) && (choice == Taste::Yes || !answered(f)))
@@ -3212,7 +3258,7 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
         .into_iter()
         .filter(|(h, _, r)| {
             let k = taste_hook_key(h, r);
-            asked_hooks.contains(&k) && (choice == Taste::Yes || !hook_answered(&k))
+            asked_hooks.contains(&k) && (choice == Taste::Yes || !hook_answered(h, r))
         })
         .collect();
     if !note[TASTE_KEY].is_object() {
@@ -3278,28 +3324,47 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
         }
     }
     for (harness, label, root) in &present_hooks {
-        let key = taste_hook_key(harness, root);
         let target = hook_file(harness, root).unwrap_or_else(|| root.clone());
         if choice == Taste::No {
-            note[TASTE_HOOKS_KEY][key] = json!("off");
+            set_taste_hook(&mut note, harness, root, "off");
             out.push_str(&format!("Taste: removed from {label} session hook.\n"));
             rows.push(row(&target, "removed"));
         }
     }
     for (harness, label, root) in &ask_hooks {
-        let key = taste_hook_key(harness, root);
         let target = hook_file(harness, root).unwrap_or_else(|| root.clone());
         match yes {
             Some(true) => {
-                note[TASTE_HOOKS_KEY][key] = json!("on");
+                set_taste_hook(&mut note, harness, root, "on");
                 out.push_str(&format!("Taste: enabled for {label} session hook.\n"));
                 rows.push(row(&target, "added"));
             }
             Some(false) => {
-                note[TASTE_HOOKS_KEY][key] = json!("off");
+                set_taste_hook(&mut note, harness, root, "off");
                 rows.push(row(&target, "declined"));
             }
             None => rows.push(row(&target, "skipped")),
+        }
+    }
+    // Disabling taste clears any saved hook answer regardless of which source currently carries
+    // the lines (for example, Codex temporarily in Block mode after a config.toml edit).
+    if choice == Taste::No || yes == Some(false) {
+        for (harness, label, root) in connected_taste_agents(io, &home, agents) {
+            let k = taste_hook_key(harness, &root);
+            let handled = present_hooks.iter().any(|(h, _, r)| taste_hook_key(h, r) == k)
+                || ask_hooks.iter().any(|(h, _, r)| taste_hook_key(h, r) == k);
+            if handled {
+                continue;
+            }
+            let was_on = taste_hook_answer(&note, harness, &root) == Some("on");
+            if was_on || has_taste_hook_on(&note, harness, &root) {
+                set_taste_hook(&mut note, harness, &root, "off");
+                if was_on && choice == Taste::No && !present.contains(&rule_file(harness, &root)) {
+                    let target = hook_file(harness, &root).unwrap_or_else(|| root.clone());
+                    out.push_str(&format!("Taste: removed from {label} session hook.\n"));
+                    rows.push(row(&target, "removed"));
+                }
+            }
         }
     }
     if yes.is_none() && (!ask.is_empty() || !ask_hooks.is_empty()) {

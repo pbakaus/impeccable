@@ -1602,6 +1602,147 @@ fn taste_goes_to_the_config_folder_claude_uses_and_json_reports_it() {
     b.env.remove("IMPECCABLE_HOOK_HARNESS");
 }
 
+#[cfg(unix)]
+#[test]
+fn taste_no_taste_through_real_path_turns_off_symlink_alias() {
+    // Enabling `--taste` through a symlinked CLAUDE_CONFIG_DIR and disabling it through the real
+    // path must share one folder identity and clear any saved alias entry so taste does not stay on.
+    let mut b = Box::new("taste-hook-alias");
+    b.install_loop();
+    let real_dir = b.root.join("claude-real");
+    let link_dir = b.root.join("claude-link");
+    fs::create_dir_all(&real_dir).unwrap();
+    std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), link_dir.display().to_string());
+    assert!(b.run(&["loop", "connect", "--agent", "claude", "--taste"]).status.success());
+
+    // Also plant a pre-existing symlink-keyed `"on"` entry to prove `--no-taste` clears aliases.
+    let targets = b.home().join("Library/Application Support/Impeccable Reviews/Loop/connect.json");
+    let mut note: serde_json::Value = serde_json::from_str(&read(&targets)).unwrap();
+    note["tasteHooks"][format!("claude:{}", link_dir.display())] = serde_json::json!("on");
+    fs::write(&targets, serde_json::to_string_pretty(&note).unwrap()).unwrap();
+
+    // Disable through the real path.
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), real_dir.display().to_string());
+    let off = b.run(&["loop", "connect", "--agent", "claude", "--no-taste", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&off.stdout).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["taste"][0]["result"], "removed", "{v}");
+
+    // Neither the real path nor the symlink emits taste, and no `"on"` alias remains in connect.json.
+    let saved: serde_json::Value = serde_json::from_str(&read(&targets)).unwrap();
+    assert!(
+        saved["tasteHooks"]
+            .as_object()
+            .is_none_or(|m| m.values().all(|val| val.as_str() != Some("on"))),
+        "{saved}"
+    );
+    b.env.insert("IMPECCABLE_HOOK_HARNESS".into(), "claude".into());
+    for dir in [&real_dir, &link_dir] {
+        b.env.insert("CLAUDE_CONFIG_DIR".into(), dir.display().to_string());
+        let hook = b.run_with_stdin(&["hook"], b"{\"hook_event_name\":\"SessionStart\"}");
+        assert!(hook.status.success(), "{}", text(&hook));
+        let out = String::from_utf8_lossy(&hook.stdout);
+        assert!(!out.contains(TASTE_LINE), "{}: {out}", dir.display());
+    }
+    b.env.remove("IMPECCABLE_HOOK_HARNESS");
+}
+
+#[test]
+fn codex_no_taste_while_in_block_mode_clears_saved_hook_answer() {
+    // If Codex switches from Hook to Block (stale stamp after a config.toml edit) and the user
+    // runs `--no-taste`, the saved `tasteHooks` answer must be cleared so taste does not return
+    // once the Codex SessionStart hook runs again.
+    let mut b = Box::new("taste-codex-stale-hook");
+    b.install_loop();
+    let codex = b.home().join(".codex");
+    fs::create_dir_all(&codex).unwrap();
+
+    // Connect Codex once so its launcher, config.toml, and Loop hooks exist, then merge our
+    // SessionStart hook into hooks.json so a subsequent `loop connect` leaves hooks.json untouched.
+    assert!(b.run(&["loop", "connect", "--agent", "codex", "--no-taste"]).status.success());
+    let launcher = PathBuf::from(b.launcher());
+    assert!(launcher.is_file(), "launcher missing at {}", launcher.display());
+    let hooks_path = codex.join("hooks.json");
+    let mut hooks: serde_json::Value = if hooks_path.exists() {
+        serde_json::from_str(&read(&hooks_path)).unwrap()
+    } else {
+        serde_json::json!({"hooks": {}})
+    };
+    hooks["hooks"]["SessionStart"]
+        .as_array_mut()
+        .expect("SessionStart array")
+        .push(serde_json::json!({
+            "hooks": [{
+                "type": "command",
+                "command": format!("IMPECCABLE_HOOK_HARNESS=codex '{}' hook", launcher.display()),
+                "timeout": 5
+            }]
+        }));
+    fs::write(&hooks_path, format!("{}\n", serde_json::to_string_pretty(&hooks).unwrap())).unwrap();
+    // Let connect normalize hooks.json once before we backdate and stamp, just as a real user's
+    // already-connected Codex has hooks.json untouched on subsequent connects.
+    assert!(b.run(&["loop", "connect", "--agent", "codex", "--no-taste"]).status.success());
+    let cfg = codex.join("config.toml");
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    for path in [&hooks_path, &cfg] {
+        if path.exists() {
+            fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(past).unwrap();
+        }
+    }
+
+    let run_codex_hook = |b: &mut Box| -> String {
+        b.env.insert("IMPECCABLE_HOOK_HARNESS".into(), "codex".into());
+        let out = b.run_with_stdin(
+            &["hook"],
+            br#"{"hook_event_name":"SessionStart","session_id":"s","source":"startup"}"#,
+        );
+        b.env.remove("IMPECCABLE_HOOK_HARNESS");
+        assert!(out.status.success(), "{}", text(&out));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    // Stamp the hook so Codex enters Hook mode, then enable `--taste`.
+    let _ = run_codex_hook(&mut b);
+    let on = b.run(&["loop", "connect", "--agent", "codex", "--taste", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&on.stdout).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["taste"][0]["result"], "added", "{v}");
+    assert_eq!(taste_blocks(&codex.join("AGENTS.md")), 0, "{v}");
+    assert!(run_codex_hook(&mut b).contains(TASTE_LINE));
+
+    // Edit config.toml with a newer timestamp so Codex's hook stamp becomes stale (Block mode).
+    let mut text_cfg = fs::read_to_string(&cfg).unwrap_or_default();
+    text_cfg.push_str("\n# edited\n");
+    fs::write(&cfg, text_cfg).unwrap();
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    fs::OpenOptions::new().write(true).open(&cfg).unwrap().set_modified(future).unwrap();
+
+    // Disabling taste while in Block mode must clear the saved `tasteHooks` answer too.
+    let off = b.run(&["loop", "connect", "--agent", "codex", "--no-taste", "--json"]);
+    let ov: serde_json::Value = serde_json::from_slice(&off.stdout).unwrap();
+    assert_eq!(ov["ok"], true, "{ov}");
+    assert!(
+        ov["taste"].as_array().is_some_and(|rows| rows.iter().any(|r| r["result"] == "removed")),
+        "{ov}"
+    );
+    assert_eq!(taste_blocks(&codex.join("AGENTS.md")), 0, "{ov}");
+
+    // Move config.toml back in time, re-stamp the hook, and reconnect so Codex returns to Hook
+    // mode and clears AGENTS.md; taste must stay off.
+    for path in [&hooks_path, &cfg] {
+        if path.exists() {
+            fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(past).unwrap();
+        }
+    }
+    let _ = run_codex_hook(&mut b);
+    assert!(b.run(&["loop", "connect", "--agent", "codex"]).status.success());
+    let after = run_codex_hook(&mut b);
+    assert!(!after.contains(TASTE_LINE), "{after}");
+    assert!(after.contains("Ask the person through Loop:"), "{after}");
+}
+
 #[test]
 fn an_empty_rule_file_the_person_had_stays_after_disconnect() {
     // Catches: disconnect deleting every rule file it emptied, not just ones connect made.
