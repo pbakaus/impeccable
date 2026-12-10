@@ -219,7 +219,9 @@ async function showOutlines({ windowId, tabId, visible }) {
  * `byHand`: Scan pressed in the side panel or the popup, which shows the outlines again on the tab. `outlined: false`: a
  * check that draws its own spotlight, so the scan's outlines stay off the page, after it too. `quiet`: the badge waits.
  */
-async function sendScanToTab(tabId, { byHand = false, outlined = true, quiet = false } = {}) {
+// `unfold`: a pick's check asks the core for every element of each rule (`unfoldRepeats`), never one finding that counts
+// the rest ("(and 3 more)"), so what is inside the pick is known, not guessed (Paul, Loop 01a25907).
+async function sendScanToTab(tabId, { byHand = false, outlined = true, quiet = false, unfold = false } = {}) {
   const away = new Set(putAway);
   const state = getState(tabId);
   const scanId = crypto.randomUUID();
@@ -251,7 +253,7 @@ async function sendScanToTab(tabId, { byHand = false, outlined = true, quiet = f
   }
   try {
     if (!isCurrent()) return;
-    const config = await buildScanConfig();
+    const config = { ...(await buildScanConfig()), ...(unfold ? { unfoldRepeats: true } : {}) };
     if (!isCurrent()) return;
     const outlines = outlined ? {} : { outlines: false };
     if (outlined && (away.size || putAway.size)) {
@@ -330,8 +332,8 @@ globalThis.impeccableLooks = { align: (tabId) => measureTab(tabId, 'align'), mea
 // that runs past DETECTOR_MS (a page far past the capture's caps) is not a result.
 const DETECTOR_MS = 60_000;
 // `quiet`: the badge holds still until the scan ends, then shows the page's count once.
-function scanToEnd(tabId, { quiet = false } = {}) {
-  const run = sendScanToTab(tabId, { quiet, outlined: false });
+function scanToEnd(tabId, { quiet = false, unfold = false } = {}) {
+  const run = sendScanToTab(tabId, { quiet, outlined: false, unfold });
   const { scanId } = getState(tabId);
   const settled = (answer) => {
     const state = tabState.get(tabId);
@@ -344,7 +346,8 @@ function scanToEnd(tabId, { quiet = false } = {}) {
       const state = tabState.get(tabId);
       if (state?.scanId !== scanId) resolve({ ok: false, why: 'replaced' });
       else if (state.scanError) resolve({ ok: false, why: state.scanError });
-      else if (state.scanComplete) resolve({ ok: true, findings: state.findings });
+      // `truncated`: the core stopped listing a rule's elements at its guard, so the list isn't whole.
+      else if (state.scanComplete) resolve({ ok: true, findings: state.findings, truncated: state.stats?.truncated === true });
       else if (Date.now() - started > DETECTOR_MS) resolve({ ok: false, why: 'timeout' });
       else setTimeout(look, 150);
     };
@@ -387,14 +390,15 @@ async function checkTab(tabId, { selector = '', design = true } = {}) {
       return chrome.tabs.sendMessage(tabId, { action: 'check-quiet' });
     });
   }
-  const scan = design ? await scanToEnd(tabId, { quiet: !!selector }) : { ok: false };
+  const scan = design ? await scanToEnd(tabId, { quiet: !!selector, unfold: !!selector }) : { ok: false };
   const align = await bounded(measureTab(tabId, 'align', selector));
   const optical = await bounded(measureTab(tabId, 'optical', selector));
-  const ran = { ...(design && { design: scan.ok }), alignment: align.ok, optical: optical.ok };
+  // A pick's design check is whole only on a whole list: one the core cut short is said as not checked, never as fine.
+  const ran = { ...(design && { design: scan.ok && !(selector && scan.truncated) }), alignment: align.ok, optical: optical.ok };
   const checked = Object.keys(ran).filter((kind) => ran[kind]);
   const missed = Object.keys(ran).filter((kind) => !ran[kind]);
   if (!checked.length) return fail({ ok: false, why: scan.why || align.why || optical.why || 'page', checked, missed });
-  const found = { detector: scan.ok ? scan.findings : [], align: align.measurement?.findings ?? [], optical: optical.measurement?.findings ?? [] };
+  const found = { detector: ran.design ? scan.findings : [], align: align.measurement?.findings ?? [], optical: optical.measurement?.findings ?? [] };
   if (checkTurns.get(tabId) !== turn) return { ok: false, why: 'replaced', checked, missed };
   const shown = await inLane(tabId, async () => {
     if (checkTurns.get(tabId) !== turn) return null;
@@ -404,13 +408,7 @@ async function checkTab(tabId, { selector = '', design = true } = {}) {
   if (checkTurns.get(tabId) !== turn) return { ok: false, why: 'replaced', checked, missed };
   if (shown?.gone) return fail({ ok: false, why: 'gone', checked: [], missed: Object.keys(ran) });
   if (!Array.isArray(shown?.rows)) return fail({ ok: false, why: 'page', checked, missed });
-  // A pick the detector can't fully vouch for (a counted finding outside it may speak for elements inside): its own
-  // design rows stand, `elsewhere` says a rule elsewhere may also apply, and design counts as checked only with rows of
-  // its own, so it never reads as fine.
-  const designRows = shown.rows.some((row) => row.kind === 'design');
-  const vouched = shown.unsure && !designRows ? { checked: checked.filter((kind) => kind !== 'design'), missed } : { checked, missed };
-  if (!vouched.checked.length) return fail({ ok: false, why: 'page', ...vouched, ...(shown.unsure ? { elsewhere: true } : {}) });
-  return { ok: true, rows: shown.rows.map(({ n, kind, what, fix, where, detail, box, miss }) => ({ n, kind, what, fix, where, detail, box: box ?? null, ...(miss ? { miss } : {}) })), ...vouched, ...(shown.unsure ? { elsewhere: true } : {}) };
+  return { ok: true, rows: shown.rows.map(({ n, kind, what, fix, where, detail, box, miss }) => ({ n, kind, what, fix, where, detail, box: box ?? null, ...(miss ? { miss } : {}) })), checked, missed };
 }
 
 // The Alignment lens's marks on a tab (REN-2750, content/align-overlay.js), asked for by the popup or side panel alone.
