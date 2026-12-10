@@ -260,6 +260,27 @@ fn logout_ends_the_grant_at_the_service() {
 }
 
 #[test]
+fn file_backed_logout_revokes_grant_under_empty_home() {
+    let fake = Fake::start();
+    let mut env = fake.env("logout-empty-home");
+    let empty_home = std::env::temp_dir().join(format!(
+        "impeccable-logout-empty-home-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&empty_home);
+    env.insert("HOME".into(), empty_home.display().to_string());
+    env.insert("IMPECCABLE_CREDENTIAL_STORE".into(), "file".into());
+    login(&env, &mut |url| browser(url), WAIT).expect("login");
+    let current = fake.record.lock().unwrap().live_refresh_tokens();
+    assert_eq!(current.len(), 1);
+    assert!(logout(&env).unwrap().is_some());
+    let r = fake.record.lock().unwrap();
+    assert_eq!(r.revoked, current);
+    assert!(r.live_refresh_tokens().is_empty());
+    let _ = std::fs::remove_dir_all(&empty_home);
+}
+
+#[test]
 fn a_grant_the_service_ended_signs_the_machine_out() {
     // Catches (review, Greptile): an invalid_grant on refresh leaving a dead sign-in stored.
     let fake = Fake::start();

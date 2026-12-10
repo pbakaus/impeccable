@@ -221,6 +221,11 @@ impl Session {
             self.secret = secret;
             return Ok(());
         }
+        // Check that a non-interactive caller can persist a rotated token before
+        // spending the single-use refresh token on the server.
+        if self.noninteractive && !self.store.can_save_noninteractive(&state) {
+            return Err(SessionError::NotSignedIn);
+        }
         match oauth::refresh(
             &self.client,
             self.account(),
@@ -248,9 +253,13 @@ impl Session {
                     access_token: tokens.access_token,
                     access_expires_at: now() + tokens.expires_in,
                 };
-                self.store
-                    .save(lock, &next_state, &next_secret)
-                    .map_err(SessionError::Local)?;
+                let saved = if self.noninteractive {
+                    self.store
+                        .save_noninteractive(lock, &next_state, &next_secret)
+                } else {
+                    self.store.save(lock, &next_state, &next_secret)
+                };
+                saved.map_err(SessionError::Local)?;
                 self.state = next_state;
                 self.secret = next_secret;
                 Ok(())
@@ -258,8 +267,11 @@ impl Session {
             Err(ApiError::Status { status: 400, code })
                 if code.as_deref() == Some("invalid_grant") =>
             {
+                // The service already ended this grant; write the tombstone and
+                // clean up locally without popping a keychain dialog or masking
+                // SessionError::Expired behind a keychain error.
                 self.store
-                    .sign_out(lock, Some(&state), Backend::File)
+                    .sign_out_noninteractive(lock, Some(&state), Backend::File)
                     .map_err(SessionError::Local)?;
                 Err(SessionError::Expired)
             }

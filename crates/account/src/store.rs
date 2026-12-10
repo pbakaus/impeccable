@@ -141,14 +141,32 @@ fn existing_ancestor(path: &Path) -> Option<PathBuf> {
 }
 
 fn requested_backend(env: &HashMap<String, String>) -> Result<Backend, String> {
-    requested_backend_for(env, keychain::AVAILABLE, os_keychain::AVAILABLE)
+    let probe = if keychain::AVAILABLE {
+        os_keychain::default_keychain_state()
+    } else {
+        DefaultKeychain::Unlocked
+    };
+    requested_backend_for(env, keychain::AVAILABLE, os_keychain::AVAILABLE, probe)
 }
 
-/// `keychain`: this build may use the OS keychain; `os`: the OS has one.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DefaultKeychain {
+    /// Default keychain is present and unlocked (or the OS backend doesn't use macOS keychains).
+    Unlocked,
+    /// Default keychain exists but is locked.
+    Locked,
+    /// No usable default keychain in this session (changed HOME, sandbox, SSH, deleted file).
+    Missing(i32),
+}
+
+/// `keychain`: this build may use the OS keychain; `os`: the OS has one;
+/// `probe`: live availability of the default keychain in this session.
 fn requested_backend_for(
     env: &HashMap<String, String>,
     keychain: bool,
     os: bool,
+    probe: DefaultKeychain,
 ) -> Result<Backend, String> {
     match env
         .get("IMPECCABLE_CREDENTIAL_STORE")
@@ -156,7 +174,10 @@ fn requested_backend_for(
         .as_deref()
     {
         Some("file") => Ok(Backend::File),
-        Some("keychain") if keychain => Ok(Backend::Keychain),
+        Some("keychain") if keychain => match probe {
+            DefaultKeychain::Unlocked | DefaultKeychain::Locked => Ok(Backend::Keychain),
+            DefaultKeychain::Missing(code) => Err(keychain_error("write", code)),
+        },
         Some("keychain") if os => Err(
             "This impeccable was built from source, so it never uses the keychain; set IMPECCABLE_CREDENTIAL_STORE=file and IMPECCABLE_HOME to a scratch folder"
                 .into(),
@@ -165,11 +186,13 @@ fn requested_backend_for(
             "This system has no keychain the CLI can use; set IMPECCABLE_CREDENTIAL_STORE=file"
                 .into(),
         ),
-        Some("") | None => Ok(if keychain {
-            Backend::Keychain
-        } else {
-            Backend::File
-        }),
+        Some("") | None => Ok(
+            if keychain && !matches!(probe, DefaultKeychain::Missing(_)) {
+                Backend::Keychain
+            } else {
+                Backend::File
+            },
+        ),
         Some(_) => Err("IMPECCABLE_CREDENTIAL_STORE must be file or keychain".into()),
     }
 }
@@ -407,6 +430,16 @@ impl Store {
         self.try_secret(state)
     }
 
+    /// Whether a non-interactive caller (MCP server, background worker) can
+    /// save a rotated token to `state.backend` without raising a keychain UI.
+    /// Checked before spending a single-use refresh token on the server.
+    pub(crate) fn can_save_noninteractive(&self, state: &State) -> bool {
+        match state.backend {
+            Backend::File => true,
+            Backend::Keychain => keychain::is_unlocked_noninteractive(),
+        }
+    }
+
     /// Write a secret and then the state naming it (caller holds the lock).
     /// The secret goes first: a rotated refresh token is never lost to a
     /// crash between the two writes.
@@ -418,13 +451,34 @@ impl Store {
             Backend::Keychain => keychain::set(SERVICE, &self.keychain_account(), &bytes)?,
         }
         self.write_state(state)?;
-        // A sign-in that moved to the other backend leaves nothing behind.
-        let _ = self.remove_secret(Some(state.backend));
+        // A sign-in that moved to the other backend leaves nothing behind,
+        // without prompting on a locked or missing keychain when saving to file.
+        let _ = self.remove_secret_noninteractive(Some(state.backend));
         Ok(())
     }
 
-    /// Delete the secret from every backend except `keep`.
-    fn remove_secret(&self, keep: Option<Backend>) -> Result<(), String> {
+    /// [`Store::save`] for a non-interactive caller (MCP server, background
+    /// worker): never triggers a macOS Keychain dialog.
+    pub(crate) fn save_noninteractive(
+        &self,
+        _lock: &Lock,
+        state: &State,
+        secret: &Secret,
+    ) -> Result<(), String> {
+        self.ensure_dir()?;
+        let bytes = serde_json::to_vec(secret).map_err(|e| e.to_string())?;
+        match state.backend {
+            Backend::File => write_private(&self.dir.join("credentials.json"), &bytes)?,
+            Backend::Keychain => {
+                keychain::set_noninteractive(SERVICE, &self.keychain_account(), &bytes)?
+            }
+        }
+        self.write_state(state)?;
+        let _ = self.remove_secret_noninteractive(Some(state.backend));
+        Ok(())
+    }
+
+    fn remove_secret_noninteractive(&self, keep: Option<Backend>) -> Result<(), String> {
         if keep != Some(Backend::File) {
             match fs::remove_file(self.dir.join("credentials.json")) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -434,7 +488,7 @@ impl Store {
             }
         }
         if keychain::AVAILABLE && keep != Some(Backend::Keychain) {
-            keychain::delete(SERVICE, &self.keychain_account())?;
+            keychain::delete_noninteractive(SERVICE, &self.keychain_account())?;
         }
         Ok(())
     }
@@ -490,8 +544,65 @@ impl Store {
     }
 
     /// The tombstone: signed out under a new generation, then the secret
-    /// removed from every backend (caller holds the lock).
+    /// removed (caller holds the lock). When the previous sign-in was in the
+    /// file store (or absent), never fail or prompt on a locked/missing OS
+    /// keychain.
     pub fn sign_out(
+        &self,
+        _lock: &Lock,
+        previous: Option<&State>,
+        fallback: Backend,
+    ) -> Result<(), String> {
+        self.write_tombstone(_lock, previous, fallback)?;
+        self.remove_secret_after_sign_out(
+            previous.map(|s| s.backend),
+            keychain::AVAILABLE,
+            || keychain::delete(SERVICE, &self.keychain_account()),
+            || keychain::delete_noninteractive(SERVICE, &self.keychain_account()),
+        )
+    }
+
+    fn remove_secret_after_sign_out(
+        &self,
+        previous_backend: Option<Backend>,
+        keychain_available: bool,
+        delete_interactive: impl FnOnce() -> Result<(), String>,
+        delete_noninteractive: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        match fs::remove_file(self.dir.join("credentials.json")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("could not delete the stored sign-in: {e}"))
+            }
+            _ => {}
+        }
+        if previous_backend == Some(Backend::Keychain) {
+            if keychain_available {
+                delete_interactive()?;
+            }
+        } else if keychain_available {
+            // Best-effort cleanup of any stale keychain entry when signing out
+            // of a file-backed or empty store; never fail or prompt on a
+            // missing/locked keychain.
+            let _ = delete_noninteractive();
+        }
+        Ok(())
+    }
+
+    /// [`Store::sign_out`] for a non-interactive caller (MCP server, background
+    /// worker): writes the tombstone and removes the stored secret without
+    /// ever triggering a macOS Keychain dialog.
+    pub(crate) fn sign_out_noninteractive(
+        &self,
+        _lock: &Lock,
+        previous: Option<&State>,
+        fallback: Backend,
+    ) -> Result<(), String> {
+        self.write_tombstone(_lock, previous, fallback)?;
+        let _ = self.remove_secret_noninteractive(None);
+        Ok(())
+    }
+
+    fn write_tombstone(
         &self,
         _lock: &Lock,
         previous: Option<&State>,
@@ -517,7 +628,7 @@ impl Store {
         // A signed-out person keeps no plan for `context` to name.
         crate::plan_hint::clear(&self.account);
         self.clear_taste(_lock);
-        self.remove_secret(None)
+        Ok(())
     }
 }
 
@@ -650,7 +761,7 @@ pub(crate) fn keychain_error(action: &str, code: i32) -> String {
     if action == "delete" {
         return match code {
             // No keychain in this session: no prompt can appear, so retrying here can't work.
-            -25307 | -60006 => format!(
+            -25307 | -25294 | -60006 => format!(
                 "this session has no macOS keychain to remove the sign-in from ({code}), as over SSH or with a changed HOME. Run impeccable logout from a terminal on the Mac itself"
             ),
             _ => format!(
@@ -659,9 +770,9 @@ pub(crate) fn keychain_error(action: &str, code: i32) -> String {
         };
     }
     match code {
-        // errSecNoDefaultKeychain; errAuthorizationCanceled, which is what a
-        // write returns when HOME has no keychain (measured on macOS 27)
-        -25307 | -60006 => format!(
+        // errSecNoDefaultKeychain; errSecNoSuchKeychain; errAuthorizationCanceled,
+        // which is what a write returns when HOME has no keychain (measured on macOS 27)
+        -25307 | -25294 | -60006 => format!(
             "macOS wouldn't let the CLI {action} its keychain here (no keychain in this session, as over SSH or with a changed HOME, or its prompt was declined). {FILE}"
         ),
         // errSecInteractionNotAllowed, errSecAuthFailed: locked, and no way to ask
@@ -680,10 +791,13 @@ pub(crate) fn keychain_error(action: &str, code: i32) -> String {
 /// The one way to the OS keychain: shut in every build but a release one, so
 /// a build from source never calls into it at all.
 mod keychain {
-    use super::os_keychain as os;
+    use super::{os_keychain as os, DefaultKeychain};
     pub const AVAILABLE: bool = super::RELEASE_BUILD && os::AVAILABLE;
     const SHUT: &str = "this impeccable was built from source, so it never uses the keychain";
 
+    pub fn is_unlocked_noninteractive() -> bool {
+        AVAILABLE && os::default_keychain_state() == DefaultKeychain::Unlocked
+    }
     pub fn get(service: &str, account: &str) -> Result<Option<Vec<u8>>, String> {
         if !AVAILABLE {
             return Err(SHUT.into());
@@ -703,65 +817,234 @@ mod keychain {
         }
         os::set(service, account, secret)
     }
+    pub fn set_noninteractive(service: &str, account: &str, secret: &[u8]) -> Result<(), String> {
+        if !AVAILABLE {
+            return Err(SHUT.into());
+        }
+        os::set_noninteractive(service, account, secret)
+    }
     pub fn delete(service: &str, account: &str) -> Result<(), String> {
         if !AVAILABLE {
             return Ok(());
         }
         os::delete(service, account)
     }
+    pub fn delete_noninteractive(service: &str, account: &str) -> Result<(), String> {
+        if !AVAILABLE {
+            return Ok(());
+        }
+        os::delete_noninteractive(service, account)
+    }
 }
 
 #[cfg(target_os = "macos")]
 mod os_keychain {
-    pub const AVAILABLE: bool = true;
+    use super::DefaultKeychain;
+    use security_framework::os::macos::keychain::SecKeychain;
     use security_framework::passwords;
+    use std::ffi::c_void;
+    use std::sync::Mutex;
+
+    pub const AVAILABLE: bool = true;
     // errSecItemNotFound
     const NOT_FOUND: i32 = -25300;
+    // errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled,
+    // errSecNoDefaultKeychain, errSecNoSuchKeychain
+    const INTERACTION_NOT_ALLOWED: i32 = -25308;
+    const AUTH_FAILED: i32 = -25293;
+    const USER_CANCELED: i32 = -128;
+    const NO_DEFAULT_KEYCHAIN: i32 = -25307;
+    const NO_SUCH_KEYCHAIN: i32 = -25294;
+    // <Security/SecKeychain.h>: kSecUnlockStateStatus
+    const K_SEC_UNLOCK_STATE_STATUS: u32 = 1;
+
+    /// `SecKeychainSetUserInteractionAllowed` is process-global; serialize
+    /// every guarded call so two threads cannot race enabling/disabling UI.
+    static KEYCHAIN_UI_LOCK: Mutex<()> = Mutex::new(());
+
+    #[link(name = "Security", kind = "framework")]
+    extern "C" {
+        fn SecKeychainCopyDefault(keychain: *mut *mut c_void) -> i32;
+        fn SecKeychainGetStatus(keychain: *mut c_void, status: *mut u32) -> i32;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const c_void);
+    }
+
+    fn probe_default_keychain_locked() -> DefaultKeychain {
+        let mut kc: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `kc` is an out-pointer; released with CFRelease on success.
+        let copy_status = unsafe { SecKeychainCopyDefault(&mut kc) };
+        if copy_status != 0 || kc.is_null() {
+            return DefaultKeychain::Missing(if copy_status != 0 {
+                copy_status
+            } else {
+                NO_DEFAULT_KEYCHAIN
+            });
+        }
+        let mut status: u32 = 0;
+        // SAFETY: `kc` is a valid SecKeychainRef returned by SecKeychainCopyDefault.
+        let get_status = unsafe {
+            let s = SecKeychainGetStatus(kc, &mut status);
+            CFRelease(kc);
+            s
+        };
+        if get_status != 0 {
+            return DefaultKeychain::Missing(get_status);
+        }
+        if status & K_SEC_UNLOCK_STATE_STATUS != 0 {
+            DefaultKeychain::Unlocked
+        } else {
+            DefaultKeychain::Locked
+        }
+    }
+
+    fn without_user_interaction<T>(f: impl FnOnce() -> Result<T, i32>) -> Result<T, i32> {
+        let _mutex = KEYCHAIN_UI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = SecKeychain::disable_user_interaction().map_err(|e| e.code())?;
+        f()
+    }
+
+    /// Check whether this session has an unlocked default login keychain
+    /// without ever showing a macOS dialog (including "Keychain 'login'
+    /// cannot be found … Reset To Defaults" when `HOME` has no login keychain).
+    pub(crate) fn default_keychain_state() -> DefaultKeychain {
+        without_user_interaction(|| Ok(probe_default_keychain_locked()))
+            .unwrap_or(DefaultKeychain::Missing(NO_DEFAULT_KEYCHAIN))
+    }
+
+    /// Serialize interactive keychain calls with `KEYCHAIN_UI_LOCK` so no
+    /// concurrent non-interactive call can leave `SecKeychainSetUserInteractionAllowed(0)`
+    /// active while an interactive call runs. Short-circuit only when no default
+    /// keychain exists (changed HOME, sandbox, deleted file); a locked real
+    /// keychain keeps its normal interactive behavior.
+    fn with_interactive_default<T>(
+        action: &str,
+        f: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _mutex = KEYCHAIN_UI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let state = {
+            let _guard = SecKeychain::disable_user_interaction()
+                .map_err(|e| super::keychain_error(action, e.code()))?;
+            probe_default_keychain_locked()
+        };
+        if let DefaultKeychain::Missing(code) = state {
+            return Err(super::keychain_error(action, code));
+        }
+        f()
+    }
 
     pub fn get(service: &str, account: &str) -> Result<Option<Vec<u8>>, String> {
-        match passwords::get_generic_password(service, account) {
+        with_interactive_default("read", || match passwords::get_generic_password(service, account) {
             Ok(v) => Ok(Some(v)),
             Err(e) if e.code() == NOT_FOUND => Ok(None),
             Err(e) => Err(super::keychain_error("read", e.code())),
-        }
+        })
     }
+
     pub fn get_noninteractive(service: &str, account: &str) -> Result<Option<Vec<u8>>, String> {
         use security_framework::item::{ItemClass, ItemSearchOptions, SearchResult};
-        let mut options = ItemSearchOptions::new();
-        options
-            .class(ItemClass::generic_password())
-            .service(service)
-            .account(account)
-            .load_data(true)
-            .skip_authenticated_items(true);
-        match options.search() {
-            Ok(items) => Ok(items.into_iter().find_map(|item| match item {
-                SearchResult::Data(bytes) => Some(bytes),
-                _ => None,
-            })),
-            Err(e) if e.code() == NOT_FOUND => Ok(None),
-            Err(e) => Err(super::keychain_error("read", e.code())),
-        }
+        let result = without_user_interaction(|| {
+            if probe_default_keychain_locked() != DefaultKeychain::Unlocked {
+                return Ok(None);
+            }
+            let mut options = ItemSearchOptions::new();
+            options
+                .class(ItemClass::generic_password())
+                .service(service)
+                .account(account)
+                .load_data(true)
+                .skip_authenticated_items(true);
+            match options.search() {
+                Ok(items) => Ok(items.into_iter().find_map(|item| match item {
+                    SearchResult::Data(bytes) => Some(bytes),
+                    _ => None,
+                })),
+                Err(e)
+                    if matches!(
+                        e.code(),
+                        NOT_FOUND
+                            | INTERACTION_NOT_ALLOWED
+                            | AUTH_FAILED
+                            | USER_CANCELED
+                            | NO_DEFAULT_KEYCHAIN
+                            | NO_SUCH_KEYCHAIN
+                    ) =>
+                {
+                    Ok(None)
+                }
+                Err(e) => Err(e.code()),
+            }
+        });
+        result.map_err(|code| super::keychain_error("read", code))
     }
 
     pub fn set(service: &str, account: &str, secret: &[u8]) -> Result<(), String> {
-        passwords::set_generic_password(service, account, secret)
-            .map_err(|e| super::keychain_error("write", e.code()))
+        with_interactive_default("write", || {
+            passwords::set_generic_password(service, account, secret)
+                .map_err(|e| super::keychain_error("write", e.code()))
+        })
     }
+
+    pub fn set_noninteractive(service: &str, account: &str, secret: &[u8]) -> Result<(), String> {
+        let result = without_user_interaction(|| match probe_default_keychain_locked() {
+            DefaultKeychain::Unlocked => {
+                passwords::set_generic_password(service, account, secret).map_err(|e| e.code())
+            }
+            DefaultKeychain::Locked => Err(INTERACTION_NOT_ALLOWED),
+            DefaultKeychain::Missing(code) => Err(code),
+        });
+        result.map_err(|code| super::keychain_error("write", code))
+    }
+
     pub fn delete(service: &str, account: &str) -> Result<(), String> {
-        match passwords::delete_generic_password(service, account) {
-            Ok(()) => Ok(()),
-            Err(e) if e.code() == NOT_FOUND => Ok(()),
-            Err(e) => Err(super::keychain_error("delete", e.code())),
-        }
+        with_interactive_default("delete", || {
+            match passwords::delete_generic_password(service, account) {
+                Ok(()) => Ok(()),
+                Err(e) if e.code() == NOT_FOUND => Ok(()),
+                Err(e) => Err(super::keychain_error("delete", e.code())),
+            }
+        })
+    }
+
+    pub fn delete_noninteractive(service: &str, account: &str) -> Result<(), String> {
+        let result = without_user_interaction(|| {
+            if probe_default_keychain_locked() != DefaultKeychain::Unlocked {
+                return Ok(());
+            }
+            match passwords::delete_generic_password(service, account) {
+                Ok(()) => Ok(()),
+                Err(e)
+                    if matches!(
+                        e.code(),
+                        NOT_FOUND
+                            | INTERACTION_NOT_ALLOWED
+                            | AUTH_FAILED
+                            | USER_CANCELED
+                            | NO_DEFAULT_KEYCHAIN
+                            | NO_SUCH_KEYCHAIN
+                    ) =>
+                {
+                    Ok(())
+                }
+                Err(e) => Err(e.code()),
+            }
+        });
+        result.map_err(|code| super::keychain_error("delete", code))
     }
 }
 
 /// Windows Credential Manager, generic credentials scoped to this user.
 #[cfg(windows)]
 mod os_keychain {
+    use super::DefaultKeychain;
     pub const AVAILABLE: bool = true;
     use std::ffi::c_void;
+
+    pub(crate) fn default_keychain_state() -> DefaultKeychain {
+        DefaultKeychain::Unlocked
+    }
 
     #[repr(C)]
     struct FileTime {
@@ -870,18 +1153,34 @@ mod os_keychain {
         }
         Ok(())
     }
+    pub fn set_noninteractive(service: &str, account: &str, secret: &[u8]) -> Result<(), String> {
+        set(service, account, secret)
+    }
+    pub fn delete_noninteractive(service: &str, account: &str) -> Result<(), String> {
+        delete(service, account)
+    }
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod os_keychain {
+    use super::DefaultKeychain;
     pub const AVAILABLE: bool = false;
+    pub(crate) fn default_keychain_state() -> DefaultKeychain {
+        DefaultKeychain::Missing(-25307)
+    }
     pub fn get(_: &str, _: &str) -> Result<Option<Vec<u8>>, String> {
         Err("no keychain".into())
     }
     pub fn set(_: &str, _: &str, _: &[u8]) -> Result<(), String> {
         Err("no keychain".into())
     }
+    pub fn set_noninteractive(_: &str, _: &str, _: &[u8]) -> Result<(), String> {
+        Err("no keychain".into())
+    }
     pub fn delete(_: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    pub fn delete_noninteractive(_: &str, _: &str) -> Result<(), String> {
         Ok(())
     }
 }
@@ -896,6 +1195,7 @@ mod keychain_error_tests {
             "macOS wouldn't let the CLI write its keychain here (no keychain in this session"
         ));
         assert_eq!(missing, keychain_error("write", -25307));
+        assert_eq!(missing, keychain_error("write", -25294));
         assert!(missing.ends_with("IMPECCABLE_CREDENTIAL_STORE=file npx impeccable login"));
         assert!(keychain_error("read", -25308).starts_with("the macOS keychain is locked"));
         assert!(keychain_error("read", -25308).contains("or to keep the sign-in in ~/.impeccable"));
@@ -903,12 +1203,12 @@ mod keychain_error_tests {
         let other = keychain_error("read", -1);
         assert!(other.starts_with("keychain read failed (-1). To keep"));
         // Sign-out advice must never be "sign in": a failed delete says how to finish signing out.
-        for code in [-25307, -60006, -25308, -128, -1] {
+        for code in [-25307, -25294, -60006, -25308, -128, -1] {
             let delete = keychain_error("delete", code);
             assert!(!delete.contains("impeccable login"), "{delete}");
             assert!(delete.contains("impeccable logout"), "{delete}");
             // With no keychain in the session no prompt can appear, so the advice is another terminal.
-            let missing = matches!(code, -25307 | -60006);
+            let missing = matches!(code, -25307 | -25294 | -60006);
             assert_eq!(delete.contains("choose Allow"), !missing, "{delete}");
             assert_eq!(
                 delete.contains("from a terminal on the Mac itself"),
@@ -995,14 +1295,164 @@ mod release_gate_tests {
 
     #[test]
     fn a_release_build_still_keeps_sign_ins_in_the_keychain() {
-        assert_eq!(requested_backend_for(&env(None), true, true), Ok(Backend::Keychain));
-        assert_eq!(requested_backend_for(&env(Some("keychain")), true, true), Ok(Backend::Keychain));
-        assert_eq!(requested_backend_for(&env(Some("file")), true, true), Ok(Backend::File));
+        assert_eq!(
+            requested_backend_for(&env(None), true, true, DefaultKeychain::Unlocked),
+            Ok(Backend::Keychain)
+        );
+        assert_eq!(
+            requested_backend_for(&env(Some("keychain")), true, true, DefaultKeychain::Unlocked),
+            Ok(Backend::Keychain)
+        );
+        assert_eq!(
+            requested_backend_for(&env(Some("file")), true, true, DefaultKeychain::Unlocked),
+            Ok(Backend::File)
+        );
+        // A locked real keychain keeps using the keychain on interactive login
+        // instead of silently downgrading refresh tokens into a file.
+        assert_eq!(
+            requested_backend_for(&env(None), true, true, DefaultKeychain::Locked),
+            Ok(Backend::Keychain)
+        );
+        assert_eq!(
+            requested_backend_for(&env(Some("keychain")), true, true, DefaultKeychain::Locked),
+            Ok(Backend::Keychain)
+        );
+        // Without a default keychain at all (changed HOME, sandbox, CI, deleted file),
+        // unset falls back quietly to the 0600 file store and explicit `keychain` explains why
+        // without ever calling into macOS's missing-keychain dialog.
+        for missing in [DefaultKeychain::Missing(-25307), DefaultKeychain::Missing(-25294)] {
+            assert_eq!(
+                requested_backend_for(&env(None), true, true, missing),
+                Ok(Backend::File)
+            );
+            let explicit = requested_backend_for(&env(Some("keychain")), true, true, missing)
+                .unwrap_err();
+            assert!(
+                explicit.contains("IMPECCABLE_CREDENTIAL_STORE=file"),
+                "{missing:?}: {explicit}"
+            );
+        }
         // A system with no keychain at all keeps its own answer.
-        assert_eq!(requested_backend_for(&env(None), false, false), Ok(Backend::File));
-        assert!(requested_backend_for(&env(Some("keychain")), false, false)
-            .unwrap_err()
-            .starts_with("This system has no keychain"));
+        assert_eq!(
+            requested_backend_for(&env(None), false, false, DefaultKeychain::Missing(-25307)),
+            Ok(Backend::File)
+        );
+        assert!(
+            requested_backend_for(&env(Some("keychain")), false, false, DefaultKeychain::Missing(-25307))
+                .unwrap_err()
+                .starts_with("This system has no keychain")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_keychain_probe_reports_missing_when_home_has_no_login_keychain() {
+        // Re-exec this single test under an empty throwaway HOME so macOS
+        // Security.framework sees no login keychain without touching the real
+        // user keychain or mutating process-wide env across parallel tests.
+        if std::env::var_os("IMPECCABLE_TEST_EMPTY_HOME_PROBE").is_some() {
+            assert!(
+                matches!(
+                    os_keychain::default_keychain_state(),
+                    DefaultKeychain::Missing(_)
+                ),
+                "expected missing default keychain under empty HOME, got {:?}",
+                os_keychain::default_keychain_state()
+            );
+            // Every macOS keychain operation must short-circuit with zero UI
+            // dialog and never create a keychain under the throwaway HOME.
+            assert_eq!(
+                os_keychain::get_noninteractive(SERVICE, "empty-home-probe"),
+                Ok(None)
+            );
+            assert_eq!(
+                os_keychain::delete_noninteractive(SERVICE, "empty-home-probe"),
+                Ok(())
+            );
+            assert!(os_keychain::get(SERVICE, "empty-home-probe")
+                .unwrap_err()
+                .contains("no keychain in this session"));
+            assert!(os_keychain::set(SERVICE, "empty-home-probe", b"x")
+                .unwrap_err()
+                .contains("no keychain in this session"));
+            assert!(
+                os_keychain::set_noninteractive(SERVICE, "empty-home-probe", b"x")
+                    .unwrap_err()
+                    .contains("no keychain in this session")
+            );
+            assert!(os_keychain::delete(SERVICE, "empty-home-probe")
+                .unwrap_err()
+                .contains("this session has no macOS keychain"));
+            return;
+        }
+        let empty_home = std::env::temp_dir().join(format!(
+            "impeccable-empty-home-probe-{}",
+            crate::oauth::random_b64(12)
+        ));
+        fs::create_dir_all(&empty_home).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "store::release_gate_tests::macos_keychain_probe_reports_missing_when_home_has_no_login_keychain",
+                "--nocapture",
+            ])
+            .env("HOME", &empty_home)
+            .env("IMPECCABLE_TEST_EMPTY_HOME_PROBE", "1")
+            .output()
+            .unwrap();
+        let created_anything = fs::read_dir(&empty_home).unwrap().next().is_some();
+        let _ = fs::remove_dir_all(&empty_home);
+        assert!(
+            !created_anything,
+            "keychain probe must never create files or keychains in an empty HOME"
+        );
+        assert!(
+            out.status.success(),
+            "child probe failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn file_backed_sign_out_never_fails_or_prompts_when_keychain_is_locked_or_missing() {
+        let home = std::env::temp_dir().join(format!(
+            "signout-file-{}",
+            crate::oauth::random_b64(12)
+        ));
+        let store = Store::new(&Account {
+            home: home.clone(),
+            issuer: "http://127.0.0.1:1".into(),
+        });
+        let _lock = store.lock().unwrap();
+        for (label, kc_err) in [
+            ("locked", keychain_error("delete", -25308)),
+            ("missing", keychain_error("delete", -25307)),
+        ] {
+            write_private(&store.dir().join("credentials.json"), b"{}").unwrap();
+            let mut noninteractive_called = false;
+            let res = store.remove_secret_after_sign_out(
+                Some(Backend::File),
+                true,
+                || panic!("file-backed sign_out must not call interactive keychain delete ({label})"),
+                || {
+                    noninteractive_called = true;
+                    Err(kc_err.clone())
+                },
+            );
+            assert!(res.is_ok(), "file-backed sign_out must succeed when keychain is {label}: {res:?}");
+            assert!(noninteractive_called, "best-effort noninteractive cleanup should run ({label})");
+            assert!(!store.dir().join("credentials.json").exists());
+        }
+        // Keychain-backed sign_out still propagates interactive delete failures.
+        let kc_res = store.remove_secret_after_sign_out(
+            Some(Backend::Keychain),
+            true,
+            || Err(keychain_error("delete", -25307)),
+            || panic!("keychain-backed sign_out should use interactive delete"),
+        );
+        assert!(kc_res.is_err());
+        let _ = fs::remove_dir_all(home);
     }
 
     #[test]
