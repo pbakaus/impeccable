@@ -182,7 +182,7 @@ describe('agent session', () => {
     },
     tabGroups: { async update() {}, async get() { return { title: 'Impeccable · Claude Code' }; } },
     windows: { async get() { return { focused: true, state: 'normal', width: 800, height: 600 }; }, async getLastFocused() { return { id: 7 }; } },
-    sidePanel: { async open({ windowId }) { panel.opened.push(windowId); }, async close({ windowId }) { panel.closed.push(windowId); }, async setPanelBehavior() {}, async setOptions() {} },
+    sidePanel: { async open({ tabId, windowId }) { panel.opened.push(tabId ?? windowId); }, async close({ tabId, windowId }) { panel.closed.push(tabId ?? windowId); }, async setPanelBehavior() {}, async setOptions() {} },
     offscreen: { async createDocument() {} },
     webNavigation: { frames: [{ frameId: 0, parentFrameId: -1 }], async getAllFrames() { return this.frames; } },
     scripting: { async executeScript({ func }) { return ['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name) ? [{ frameId: 0, result: 0 }] : []; } },
@@ -239,7 +239,7 @@ describe('agent session', () => {
     assert.equal(panel.opened.length, opens);
     for (const listener of listeners['notice-clicked']) listener('impeccable-agent-site');
     await until(() => panel.opened.length > opens, 'the panel to open');
-    assert.deepEqual([panel.opened.at(-1), shown.notices.size, current().ask?.kind], [1, 0, 'site']);
+    assert.deepEqual([panel.opened.at(-1), shown.notices.size, current().ask?.kind], [3, 0, 'site']);
     // A Yes isn't one of a site question's answers: nothing opens on it.
     assert.deepEqual(await press('yes'), { ok: false });
     assert.deepEqual(await press('no'), { ok: true });
@@ -528,7 +528,7 @@ describe('agent session', () => {
     panel.windows = [2];
     let [opens, closes] = [panel.opened.length, panel.closed.length];
     await session();
-    assert.deepEqual([panel.opened.slice(opens), panel.closed.slice(closes), current()], [[1], [1], empty]);
+    assert.deepEqual([panel.opened.slice(opens), panel.closed.slice(closes), current()], [[3], [3], empty]);
     // Open there when it began: neither opened nor closed, and back at its default view.
     panel.windows = [1];
     [opens, closes] = [panel.opened.length, panel.closed.length];

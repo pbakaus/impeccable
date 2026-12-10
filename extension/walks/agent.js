@@ -23,6 +23,7 @@ import { isConsentPage, isOwnPage, webOrigin } from './guard.js';
 import { current, dispatch, onView } from './store.js';
 import { isLive } from './view.js';
 import { COPY } from './panel/copy.js';
+import { closeTabPanel, openTabPanel } from './toolbar.js';
 import { BUILD } from '../shared/build.js';
 
 export const HOST = 'style.impeccable.browser';
@@ -229,23 +230,29 @@ function notice(host) {
     void Promise.resolve(chrome.action.setBadgeText({ text: '' })).catch(() => undefined);
   };
 }
-// The person's click on the notice is their press: the side panel opens where the agent works, with the question.
+// The person's click on the notice is their press: the side panel opens on the agent's tab, with the question.
 chrome.notifications?.onClicked.addListener((id) => {
   if (id !== NOTICE) return;
-  void chrome.windows?.getLastFocused?.().then((w) => chrome.sidePanel.open({ windowId: panelBefore?.windowId ?? w.id })).catch(() => undefined);
+  if (Number.isInteger(panelBefore?.tabId)) void openTabPanel(panelBefore.tabId);
+  else void chrome.tabs?.query?.({ active: true, lastFocusedWindow: true }).then(([front]) => { if (Number.isInteger(front?.id)) return openTabPanel(front.id); }).catch(() => undefined);
   void Promise.resolve(chrome.notifications.clear(NOTICE)).catch(() => undefined);
 });
 
-/** At the session's start: was the side panel open? If not, it opens for the run (where Chrome lets it). */
+/** At the session's start: was the side panel open? If not, it opens for the active tab during the run (where Chrome lets it). */
 async function notePanel() {
   if (panelBefore) return;
   const open = await Promise.resolve(chrome.runtime.getContexts?.({ contextTypes: ['SIDE_PANEL'] })).catch(() => null);
   const [front] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
   const windowId = front?.windowId ?? null;
-  // The panel of the agent's own window: one open in another window is that window's.
-  panelBefore = { open: Array.isArray(open) && open.some((context) => context.windowId === windowId), windowId };
+  const tabId = front?.id ?? null;
+  // The panel of the agent's own tab: one open in another window or another tab is that tab's.
+  panelBefore = {
+    open: Array.isArray(open) && open.some((context) => context.windowId === windowId && (context.tabId == null || context.tabId === -1 || context.tabId === tabId)),
+    windowId,
+    tabId,
+  };
   // Chrome may want a press of the person's for this: then the toolbar icon opens it, as for any question.
-  if (!panelBefore.open && panelBefore.windowId !== null) await Promise.resolve(chrome.sidePanel?.open?.({ windowId: panelBefore.windowId })).catch(() => undefined);
+  if (!panelBefore.open && tabId !== null) await openTabPanel(tabId);
 }
 
 /** At the session's end: the panel as it was before, its default view or closed. */
@@ -253,10 +260,8 @@ function leavePanel() {
   dispatch({ type: 'agent-over' });
   const was = panelBefore;
   panelBefore = null;
-  if (!was || was.open || was.windowId === null) return;
-  if (typeof chrome.sidePanel?.close === 'function') void Promise.resolve(chrome.sidePanel.close({ windowId: was.windowId })).catch(() => undefined);
-  // A Chrome without `sidePanel.close`: that window's panel closes itself (panel.js), and no other.
-  else void Promise.resolve(chrome.runtime.sendMessage({ agentPanel: 'close', windowId: was.windowId })).catch(() => undefined);
+  if (!was || was.open || (was.tabId === null && was.windowId === null)) return;
+  closeTabPanel(was.tabId, was.windowId);
 }
 
 async function go(url) {

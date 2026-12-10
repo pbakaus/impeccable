@@ -21,7 +21,7 @@ import { BUILD } from '../shared/build.js';
 import { command, rearm } from './control.js';
 import { DEVICES, adoptIn, grant, openIn, watchedFromTerminal } from './driver.js';
 import { SIGHTS } from './sight.js';
-import './toolbar.js';
+import { openTabPanel } from './toolbar.js';
 import { CARD_SIGHTS, isOutingPage, readAgentHandoff, readHandoff, readStartedHandoff } from './handoff.js';
 import { current, dispatch, ready } from './store.js';
 import { ON_TAB, isLive } from './view.js';
@@ -298,9 +298,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     void take(message.handoff, sender, message.sees).then(respond, () => respond({ ok: false, why: 'malformed' }));
     return true;
   }
-  // A click on one of those pages opens the panel: called here and now, while Chrome still counts the click.
+  // A click on one of those pages opens the panel for that tab only: called here and now, while Chrome still counts the click.
   if (message?.panel === 'open' && sender.id === chrome.runtime.id && sender.tab && panelPages.some((test) => test(sender.url ?? ''))) {
-    void chrome.sidePanel.open({ windowId: sender.tab.windowId }).catch(() => undefined);
+    void openTabPanel(sender.tab.id);
   }
   return false;
 });
