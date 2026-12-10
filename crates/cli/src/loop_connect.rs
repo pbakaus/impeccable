@@ -1224,7 +1224,7 @@ pub(crate) fn loop_enabled_for(io: &Io, harness: &str, root: &Path) -> bool {
 /// writing a block into `CLAUDE.md` or `AGENTS.md`.
 pub(crate) fn taste_enabled_for(io: &Io, harness: &str, root: &Path) -> bool {
     let Ok(home) = home(io) else { return false };
-    let support = SUPPORT.iter().fold(home.join(SUPPORT_PARENT), |d, part| d.join(part));
+    let support = support_path(io, &home);
     let Some(note) = read_json(&support.join(TARGETS)) else { return false };
     taste_hook_answer(&note, harness, root) == Some("on")
 }
