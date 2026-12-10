@@ -11,6 +11,9 @@ use serde_json::{json, Value};
 /// opt-out does not stop it; only its own switch does.
 /// A signed-in person with no plan asked for Taste (REN-3034: there is no free account).
 const TASTE_IS_PRO: &str = "Taste comes with Impeccable Pro and Team.";
+const TASTE_OUTCOMES_HEADER: &str = "X-Impeccable-Taste-Outcomes";
+const TASTE_OUTCOMES_VALUE: &str = "beta";
+const TASTE_BETA_FALLBACK: &str = "Taste is in beta: turn it on from your Taste page.";
 
 fn opted_out(io: &Io) -> bool {
     taste::disabled(&io.env)
@@ -288,11 +291,27 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             if args.iter().any(|a| a == "--json") {
                 io.out(&format!("{value}\n"));
             } else {
-                let line = match value["outcome"].as_str().unwrap_or_default() {
-                    "recorded" => "recorded",
-                    "duplicate" => "already recorded",
-                    "paused" => "paused (taste capture is paused for your account)",
-                    "full" => "full",
+                let line: std::borrow::Cow<'_, str> = match value["outcome"].as_str().unwrap_or_default() {
+                    "recorded" => "recorded".into(),
+                    "duplicate" => "already recorded".into(),
+                    "paused" => "paused (taste capture is paused for your account)".into(),
+                    "full" => "full".into(),
+                    "beta" => {
+                        let msg = value["beta"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .collect::<String>()
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        if msg.is_empty() {
+                            TASTE_BETA_FALLBACK.into()
+                        } else {
+                            msg.into()
+                        }
+                    }
                     _ => unreachable!(),
                 };
                 io.out(&format!("{line}\n"));
@@ -420,12 +439,21 @@ fn note(args: &[String], io: &Io) -> Result<Value, String> {
     })?;
     if !session.state.scopes.iter().any(|s| s == "taste:write") { return Err(login); }
     let url = format!("{}/cli/v1/taste/calls", account.issuer);
-    let value = session.call(|c, token| c.post_json(&url, token, body.clone())).map_err(|e| match e {
-        SessionError::Api(ref api) if api.not_entitled() => TASTE_IS_PRO.to_string(),
-        SessionError::NotSignedIn | SessionError::Expired | SessionError::Api(ApiError::Status { status: 401 | 403, .. }) => login.to_string(),
-        _ => e.to_string(),
-    })?;
-    if !matches!(value["outcome"].as_str(), Some("recorded" | "duplicate" | "paused" | "full")) {
+    let value = session
+        .call(|c, token| {
+            c.post_json_with(
+                &url,
+                token,
+                body.clone(),
+                &[(TASTE_OUTCOMES_HEADER, TASTE_OUTCOMES_VALUE)],
+            )
+        })
+        .map_err(|e| match e {
+            SessionError::Api(ref api) if api.not_entitled() => TASTE_IS_PRO.to_string(),
+            SessionError::NotSignedIn | SessionError::Expired | SessionError::Api(ApiError::Status { status: 401 | 403, .. }) => login.to_string(),
+            _ => e.to_string(),
+        })?;
+    if !matches!(value["outcome"].as_str(), Some("recorded" | "duplicate" | "paused" | "full" | "beta")) {
         return Err("The account service returned an invalid taste outcome.".into());
     }
     Ok(value)

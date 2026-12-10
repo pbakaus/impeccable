@@ -3480,7 +3480,7 @@ all of this issuer's slices on logout, sign-in or read-scope revocation.
 `impeccable taste note --chose <text> --rule <text> [--over <text>]
 [--repository owner/name] [--event <id>] [--json]` posts exactly `event`,
 `chose`, `rule`, and supplied optional `over` and `repository` fields to
-`POST /cli/v1/taste/calls`. Repository defaults to cwd's GitHub origin.
+`POST /cli/v1/taste/calls` with header `X-Impeccable-Taste-Outcomes: beta`. Repository defaults to cwd's GitHub origin.
 Without `--event`, the event is the hex SHA-256 of a JSON tuple of chose,
 rule, over (null if absent), and repository (null if absent), making reruns
 idempotent. Client limits are 120 characters for event, 200 for chose/over,
@@ -3489,7 +3489,9 @@ repository must be owner/name. Validation errors exit 1 before sending.
 This uses CLI sign-in with `taste:write` and the server's usual plan/TASTE
 gates. Missing sign-in/scope or a 403 directs the person to `impeccable login`.
 Successful outcomes print one line: `recorded`, `already recorded`,
-`paused (taste capture is paused for your account)`, or `full`. `--json`
+`paused (taste capture is paused for your account)`, `full`, or on `beta` the
+server's sanitized `beta` message (falling back to `Taste is in beta: turn it on
+from your Taste page.`). `--json`
 prints the server outcome object. `IMPECCABLE_NO_TASTE` disables notes too.
 
 The hidden taste-refresh verb accepts optional `--focus web|slides|motion`, prints nothing and exits
