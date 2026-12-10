@@ -881,6 +881,7 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
     let committed = installed_specs(OWNER).map(|f| f.committed).unwrap_or_default();
     let mut folders = Vec::new();
     let mut failed = 0usize;
+    let mut launcher: Option<Result<()>> = None;
     for d in AGENTS {
         if !offered(d.harness) || only.is_some_and(|h| h != d.harness) {
             continue;
@@ -923,6 +924,24 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
                     "skipped": false,
                 }));
                 continue;
+            }
+            if d.harness == "claude" {
+                let ready = launcher.get_or_insert_with(|| {
+                    let _mcp_lock = mcp_lock(io)?;
+                    write_launcher(io)
+                });
+                if let Err(e) = ready {
+                    failed += 1;
+                    folders.push(json!({
+                        "agent": d.harness,
+                        "path": path_str,
+                        "had": had,
+                        "added": [],
+                        "skipped": false,
+                        "error": format!("couldn't refresh the Impeccable launcher: {e}"),
+                    }));
+                    continue;
+                }
             }
             let root_canon = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
             let existing = committed.iter().find(|s| {

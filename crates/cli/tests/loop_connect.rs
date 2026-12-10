@@ -2816,6 +2816,76 @@ fn claude_connect_installs_dev_server_designer_hook_and_disconnect_removes_it() 
 }
 
 #[test]
+fn claude_connect_upgrade_refreshes_launcher_before_installing_designer_hook() {
+    use std::io::Write;
+    let b = Box::new("claude-upgrade-designer-launcher");
+    b.install_loop_version("0.2.6");
+    let claude = b.home().join(".claude");
+    fs::create_dir_all(&claude).unwrap();
+    let helper = b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
+    let existing = serde_json::json!({"hooks": {
+        "Stop": [{"hooks": [{"type": "command", "command": format!("'{}' 'claude' 'lifecycle'", helper.display())}]}]
+    }});
+    fs::write(claude.join("settings.json"), serde_json::to_string_pretty(&existing).unwrap()).unwrap();
+
+    // Start with a stale launcher that would fail if designer-hook ran before write_launcher refreshed it.
+    let bin = b.home().join(".impeccable/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let stale_launcher = "#!/bin/sh\nexit 42\n";
+    fs::write(bin.join("mcp"), stale_launcher).unwrap();
+
+    // --check must leave the stale launcher untouched.
+    let chk = b.run(&["loop", "connect", "--check", "--agent", "claude", "--json"]);
+    assert!(chk.status.success(), "{}", text(&chk));
+    assert_eq!(fs::read_to_string(bin.join("mcp")).unwrap(), stale_launcher);
+    assert!(!bin.join("mcp-engine").exists());
+
+    // --upgrade must refresh bin/mcp + bin/mcp-engine before installing designer-hook so the hook runs cleanly.
+    let up = b.run(&["loop", "connect", "--upgrade", "--agent", "claude", "--json"]);
+    assert!(up.status.success(), "{}", text(&up));
+    let up_v: serde_json::Value = serde_json::from_slice(&up.stdout).unwrap();
+    assert_eq!(up_v["ok"], true, "{up_v}");
+    assert_ne!(fs::read_to_string(bin.join("mcp")).unwrap(), stale_launcher);
+    assert!(bin.join("mcp-engine").is_file());
+
+    let raw = fs::read_to_string(claude.join("settings.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let hook_cmd = v["hooks"]["PostToolUse"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["matcher"] == "Bash")
+        .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
+        .filter_map(|h| h["command"].as_str())
+        .next()
+        .unwrap();
+    assert!(hook_cmd.ends_with(" designer-hook"), "{hook_cmd}");
+
+    let event = serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": "npm run dev" },
+        "cwd": b.root.display().to_string(),
+    })
+    .to_string();
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", hook_cmd])
+        .env_clear()
+        .envs(&b.env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(event.as_bytes()).unwrap();
+    let res = child.wait_with_output().unwrap();
+    assert!(res.status.success(), "{}", text(&res));
+    let out_json: serde_json::Value = serde_json::from_slice(&res.stdout).unwrap();
+    let ctx = out_json["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(ctx.contains("npx impeccable designer --wait"), "{ctx}");
+}
+
+#[test]
 fn connect_upgrade_json_reports_per_folder_had_added_skipped_and_cli_version() {
     let mut b = Box::new("claude-upgrade-json");
     // On a bare engine binary (no shim env, no installed skill), cliVersion is null (never 0.1.x).
