@@ -1,27 +1,62 @@
 //! A design round to Loop in one call (REN-3035): `loop.post` with `round` posts the looks as one card and sends
 //! their pictures from here; the agent reads the card and which letter is which look, never an upload address.
-use impeccable_mcp::{serve_session, Failure, Upstream};
+use impeccable_mcp::{serve_limited, serve_session, Failure, Limits, Upstream};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::io::{BufRead, Read, Write};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
-/// The account service: lists `loop.post` (or doesn't), takes a post and answers with a place for each picture, and
-/// records every call and upload.
+/// The account service: lists `loop.post` (with or without `_meta.latePictures`), takes a post and answers with a
+/// place for each picture, optionally refuses or blocks matching uploads or reports Loop closed, and records every
+/// call/upload.
 struct Service {
     loop_listed: bool,
+    late_pictures: bool,
+    closed: bool,
+    refuse_upload_containing: Option<String>,
+    block_upload_containing: Option<(String, Mutex<Option<mpsc::Receiver<()>>>)>,
     calls: Mutex<Vec<Value>>,
-    uploads: Mutex<Vec<(String, String, usize)>>,
+    uploads: Mutex<Vec<(String, String, Vec<u8>)>>,
+    upload_attempts: Mutex<Vec<(String, usize)>>,
 }
 impl Service {
     fn new(loop_listed: bool) -> Arc<Self> {
-        Arc::new(Service { loop_listed, calls: Mutex::new(Vec::new()), uploads: Mutex::new(Vec::new()) })
+        Arc::new(Service {
+            loop_listed,
+            late_pictures: false,
+            closed: false,
+            refuse_upload_containing: None,
+            block_upload_containing: None,
+            calls: Mutex::new(Vec::new()),
+            uploads: Mutex::new(Vec::new()),
+            upload_attempts: Mutex::new(Vec::new()),
+        })
+    }
+    fn with_late_pictures() -> Arc<Self> {
+        Arc::new(Service {
+            loop_listed: true,
+            late_pictures: true,
+            closed: false,
+            refuse_upload_containing: None,
+            block_upload_containing: None,
+            calls: Mutex::new(Vec::new()),
+            uploads: Mutex::new(Vec::new()),
+            upload_attempts: Mutex::new(Vec::new()),
+        })
     }
 }
 impl Upstream for Service {
     fn call(&self, r: &Value) -> Result<Value, Failure> {
         let result = match r["method"].as_str() {
-            Some("tools/list") if self.loop_listed => json!({ "tools": [{ "name": "loop.post", "inputSchema": { "type": "object", "properties": { "title": {} } } }, { "name": "taste.get" }] }),
+            Some("tools/list") if self.loop_listed => {
+                let mut post = json!({ "name": "loop.post", "inputSchema": { "type": "object", "properties": { "title": {} } } });
+                if self.late_pictures {
+                    post["_meta"] = json!({ "latePictures": true });
+                }
+                json!({ "tools": [post, { "name": "taste.get" }] })
+            }
             Some("tools/list") => json!({ "tools": [{ "name": "taste.get" }] }),
             Some("tools/call") => {
                 self.calls.lock().unwrap().push(r["params"].clone());
@@ -33,6 +68,9 @@ impl Upstream for Service {
                             .map(|a| json!({ "id": a["id"], "url": format!("https://api.example/api/needs-you/image?token={}", a["id"].as_str().unwrap()), "expiresAt": "t" }))
                             .collect();
                         let mut sent = json!({ "id": "card-1", "state": "open" });
+                        if self.closed {
+                            sent["loop"] = json!({ "connected": false, "next": "ask in your reply" });
+                        }
                         if !places.is_empty() {
                             sent["attachmentUploads"] = json!(places);
                         }
@@ -49,8 +87,100 @@ impl Upstream for Service {
         Ok(())
     }
     fn upload(&self, url: &str, content_type: &str, bytes: &[u8]) -> Result<(), String> {
-        self.uploads.lock().unwrap().push((url.to_string(), content_type.to_string(), bytes.len()));
+        self.upload_attempts.lock().unwrap().push((url.to_string(), bytes.len()));
+        if let Some((needle, gate)) = &self.block_upload_containing {
+            if url.contains(needle) {
+                if let Some(rx) = gate.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(Duration::from_secs(10));
+                }
+            }
+        }
+        if self.refuse_upload_containing.as_deref().is_some_and(|needle| url.contains(needle)) {
+            return Err("upload refused by upstream".into());
+        }
+        self.uploads.lock().unwrap().push((url.to_string(), content_type.to_string(), bytes.to_vec()));
         Ok(())
+    }
+}
+
+/// Line-by-line interactive reader/writer over channels so multi-turn tests wait for each reply before acting.
+struct PipeReader {
+    rx: mpsc::Receiver<String>,
+    buf: Vec<u8>,
+    pos: usize,
+}
+impl Read for PipeReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let data = self.fill_buf()?;
+        let n = data.len().min(out.len());
+        out[..n].copy_from_slice(&data[..n]);
+        self.consume(n);
+        Ok(n)
+    }
+}
+impl BufRead for PipeReader {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.pos >= self.buf.len() {
+            self.buf.clear();
+            self.pos = 0;
+            if let Ok(line) = self.rx.recv() {
+                self.buf.extend_from_slice(line.as_bytes());
+                self.buf.push(b'\n');
+            }
+        }
+        Ok(&self.buf[self.pos..])
+    }
+    fn consume(&mut self, amt: usize) {
+        self.pos = (self.pos + amt).min(self.buf.len());
+    }
+}
+struct PipeWriter {
+    tx: mpsc::Sender<Value>,
+    buf: Vec<u8>,
+}
+impl Write for PipeWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        while let Some(at) = self.buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.buf.drain(..=at).collect();
+            if let Ok(v) = serde_json::from_slice::<Value>(&line) {
+                let _ = self.tx.send(v);
+            }
+        }
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Interactive {
+    in_tx: Option<mpsc::Sender<String>>,
+    out_rx: mpsc::Receiver<Value>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Interactive {
+    fn start(service: Arc<Service>, dir: &Path, limits: Limits) -> Self {
+        let (in_tx, in_rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
+        let dir = dir.to_path_buf();
+        let thread = std::thread::spawn(move || {
+            let reader = PipeReader { rx: in_rx, buf: Vec::new(), pos: 0 };
+            let mut writer = PipeWriter { tx: out_tx, buf: Vec::new() };
+            let env = HashMap::new();
+            serve_limited(reader, &mut writer, &mut Vec::new(), service, None, Some((&env, &dir)), limits);
+        });
+        Interactive { in_tx: Some(in_tx), out_rx, thread: Some(thread) }
+    }
+    fn send(&self, msg: Value) -> Value {
+        self.in_tx.as_ref().unwrap().send(msg.to_string()).unwrap();
+        self.out_rx.recv_timeout(Duration::from_secs(15)).expect("session reply")
+    }
+    fn close(mut self) {
+        drop(self.in_tx.take());
+        if let Some(t) = self.thread.take() {
+            t.join().unwrap();
+        }
     }
 }
 
@@ -64,22 +194,39 @@ fn talk(service: &Arc<Service>, dir: &Path, lines: &[Value]) -> Vec<Value> {
     replies
 }
 
+fn tools_list(id: u32) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list" })
+}
+
 fn post(id: u32, args: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "loop.post", "arguments": args } })
+}
+
+fn answer_call(id: u32, args: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "loop.answer", "arguments": args } })
+}
+
+fn write_payload_older(decision: &Path, payload: Value) {
+    let file = decision.join("payload.json");
+    std::fs::write(&file, payload.to_string()).unwrap();
+    // Backdate the payload so pre-existing pictures written before it count as this round's shots.
+    let older = SystemTime::now() - Duration::from_secs(60);
+    std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(older).unwrap();
 }
 
 fn project(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("impeccable-round-e2e-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join(".impeccable/mocks/decision")).unwrap();
+    let decision = dir.join(".impeccable/mocks/decision");
+    std::fs::create_dir_all(&decision).unwrap();
     for (file, bytes) in [("assigned.png", 1000), ("zine.webp", 2000), ("canon.png", 3000)] {
-        std::fs::write(dir.join(".impeccable/mocks/decision").join(file), vec![7u8; bytes]).unwrap();
+        std::fs::write(decision.join(file), vec![7u8; bytes]).unwrap();
     }
     let look = |id: &str, label: &str, file: &str| json!({ "id": id, "label": label, "thesis": format!("{label} in one sentence."), "picture": format!(".impeccable/mocks/decision/{file}") });
     let payload = json!({ "title": "Pick a look for Cutting Board",
         "options": [look("assigned", "Tin label", "assigned.png"), look("zine", "Photocopied zine", "zine.webp")],
         "canonCard": { "label": "The usual", "thesis": "What most shops look like.", "picture": ".impeccable/mocks/decision/canon.png" } });
-    std::fs::write(dir.join(".impeccable/mocks/decision/payload.json"), payload.to_string()).unwrap();
+    write_payload_older(&decision, payload);
     dir
 }
 
@@ -90,13 +237,14 @@ fn one_post_sends_three_looks_and_their_pictures() {
     let dir = project("one");
     let service = Service::new(true);
     let replies = talk(&service, &dir, &[
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        tools_list(1),
         post(2, json!({ "round": ".impeccable/mocks/decision/payload.json", "from": "my-session", "question_key": "look", "priority": "normal", "wait_seconds": 20 })),
     ]);
 
-    // The listed loop.post takes a round.
+    // Without `_meta.latePictures`, the listed loop.post teaches the shoot-first flow.
     let listed = replies[0]["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "loop.post").unwrap().clone();
-    assert!(listed["inputSchema"]["properties"]["round"]["description"].as_str().unwrap().contains("payload"));
+    let desc = listed["inputSchema"]["properties"]["round"]["description"].as_str().unwrap();
+    assert!(desc.contains("payload") && desc.contains("First shoot each sketch") && !desc.contains("before any sketch is shot"), "{desc}");
 
     // One post, as a looks card of the three looks in the order drawn, under the agent's own fields; then the wait.
     let calls = service.calls.lock().unwrap().clone();
@@ -111,7 +259,7 @@ fn one_post_sends_three_looks_and_their_pictures() {
     assert_eq!(calls[1]["arguments"], json!({ "id": "card-1", "wait_seconds": 20, "from": "my-session" }));
 
     // Each picture went from here, with its type and exact length.
-    let uploads: Vec<(String, usize)> = service.uploads.lock().unwrap().iter().map(|u| (u.1.clone(), u.2)).collect();
+    let uploads: Vec<(String, usize)> = service.uploads.lock().unwrap().iter().map(|u| (u.1.clone(), u.2.len())).collect();
     assert_eq!(uploads, [("image/png".to_string(), 1000), ("image/webp".to_string(), 2000), ("image/png".to_string(), 3000)]);
 
     // The agent reads the card, each letter's card id and the answer; no address, no bytes.
@@ -131,7 +279,7 @@ fn one_post_sends_three_looks_and_their_pictures() {
 fn a_picture_from_outside_the_rounds_folder_posts_nothing() {
     let dir = project("outside");
     std::fs::write(dir.join("elsewhere.png"), vec![1u8; 10]).unwrap();
-    let service = Service::new(true);
+    let service = Service::with_late_pictures();
     let mut named = vec!["elsewhere.png".to_string(), ".impeccable/mocks/decision/../../../elsewhere.png".to_string(), dir.join("elsewhere.png").to_str().unwrap().to_string()];
     #[cfg(unix)]
     {
@@ -146,10 +294,10 @@ fn a_picture_from_outside_the_rounds_folder_posts_nothing() {
         let payload = json!({ "options": [
             { "id": "a", "label": "A", "picture": ".impeccable/mocks/decision/assigned.png" },
             { "id": "b", "label": "B", "picture": picture }] });
-        std::fs::write(dir.join(".impeccable/mocks/decision/payload.json"), payload.to_string()).unwrap();
-        let replies = talk(&service, &dir, &[post(at as u32 + 1, json!({ "round": ".impeccable/mocks/decision/payload.json" }))]);
-        assert_eq!(replies[0]["result"]["isError"], true, "{picture}");
-        assert!(replies[0]["result"]["content"][0]["text"].as_str().unwrap().contains("outside the payload's folder"), "{picture}: {}", replies[0]);
+        write_payload_older(&dir.join(".impeccable/mocks/decision"), payload);
+        let replies = talk(&service, &dir, &[tools_list(at as u32 * 2 + 1), post(at as u32 * 2 + 2, json!({ "round": ".impeccable/mocks/decision/payload.json" }))]);
+        assert_eq!(replies[1]["result"]["isError"], true, "{picture}");
+        assert!(replies[1]["result"]["content"][0]["text"].as_str().unwrap().contains("outside the payload's folder"), "{picture}: {}", replies[1]);
     }
     assert!(service.calls.lock().unwrap().is_empty());
     assert!(service.uploads.lock().unwrap().is_empty());
@@ -168,7 +316,395 @@ fn an_ordinary_post_is_untouched_and_no_loop_means_no_round() {
     assert!(service.uploads.lock().unwrap().is_empty());
 
     let without = Service::new(false);
-    let replies = talk(&without, &dir, &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })]);
+    let replies = talk(&without, &dir, &[tools_list(1)]);
     assert!(!replies[0].to_string().contains("round"), "{}", replies[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Catches posting late looks to a server that doesn't advertise `_meta.latePictures: true`: refused before posting,
+// while shoot-first rounds (pictures written before payload.json) still succeed.
+#[test]
+fn without_late_pictures_flag_missing_shots_are_refused_before_posting() {
+    let dir = project("gate-off");
+    let decision = dir.join(".impeccable/mocks/decision");
+    let payload = json!({ "title": "Pick a look", "options": [
+        { "id": "assigned", "label": "Tin label", "picture": ".impeccable/mocks/decision/assigned.png" },
+        { "id": "zine", "label": "Photocopied zine", "picture": "zine/1440x900.png" } ] });
+    write_payload_older(&decision, payload);
+    let service = Service::new(true);
+    let replies = talk(&service, &dir, &[
+        tools_list(1),
+        post(2, json!({ "round": ".impeccable/mocks/decision/payload.json", "from": "s", "question_key": "look" })),
+    ]);
+    assert_eq!(replies[1]["result"]["isError"], true);
+    let msg = replies[1]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(msg.contains("shoot each sketch first, then post") && msg.contains("zine/1440x900.png"), "{msg}");
+    assert!(service.calls.lock().unwrap().is_empty(), "must refuse before posting");
+
+    // Once shot (even if payload.json is written AFTER the pictures, as in shoot-first flow), it posts cleanly.
+    let earlier = SystemTime::now() - Duration::from_secs(60);
+    std::fs::create_dir_all(decision.join("zine")).unwrap();
+    std::fs::write(decision.join("zine/1440x900.png"), vec![5u8; 500]).unwrap();
+    std::fs::OpenOptions::new().write(true).open(decision.join("zine/1440x900.png")).unwrap().set_modified(earlier).unwrap();
+    std::fs::write(decision.join("payload.json"), json!({ "title": "Pick a look", "options": [
+        { "id": "assigned", "label": "Tin label", "picture": ".impeccable/mocks/decision/assigned.png" },
+        { "id": "zine", "label": "Photocopied zine", "picture": "zine/1440x900.png" } ] }).to_string()).unwrap();
+    let replies = talk(&service, &dir, &[
+        tools_list(3),
+        post(4, json!({ "round": ".impeccable/mocks/decision/payload.json", "from": "s", "question_key": "look" })),
+    ]);
+    assert!(replies[1]["result"].get("isError").is_none(), "{}", replies[1]);
+    assert_eq!(service.uploads.lock().unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Catches (REN-3105, measured on staging): the card posting only after every sketch is shot, about 130 s after the
+// local page shows its first picture; a late shot never reaching its slot; and the agent held in a wait while its
+// looks are still to be shot.
+#[test]
+fn the_card_posts_first_and_a_late_look_lands_when_its_shot_does() {
+    let dir = project("later");
+    let decision = dir.join(".impeccable/mocks/decision");
+    let payload = json!({ "title": "Pick a look", "options": [
+        { "id": "assigned", "label": "Tin label", "picture": ".impeccable/mocks/decision/assigned.png" },
+        { "id": "zine", "label": "Photocopied zine", "picture": "zine/1440x900.png" } ] });
+    write_payload_older(&decision, payload);
+    let service = Service::with_late_pictures();
+    let session = Interactive::start(service.clone(), &dir, Limits::default());
+
+    let listed = session.send(tools_list(1));
+    let tool = listed["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "loop.post").unwrap();
+    let desc = tool["inputSchema"]["properties"]["round"]["description"].as_str().unwrap();
+    assert!(desc.contains("before any sketch is shot"), "{desc}");
+
+    let posted = session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json", "from": "s", "question_key": "look", "wait_seconds": 20 })));
+
+    // Posted at once with the late look declared at the cap, watched path named, and no wait while it is drawing.
+    let calls = service.calls.lock().unwrap().clone();
+    assert_eq!(calls.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["loop.post"]);
+    assert_eq!(calls[0]["arguments"]["attachments"], json!([{ "id": "look-a", "format": "png", "bytes": 1000 }, { "id": "look-b", "format": "webp", "bytes": 1_500_000 }]));
+    let said: Vec<&str> = posted["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect();
+    assert!(said.iter().any(|t| t.contains("still drawing") && t.contains(".impeccable/mocks/decision/zine/1440x900.png") && t.contains("loop.answer")), "{said:?}");
+    assert_eq!(service.uploads.lock().unwrap().len(), 1, "only the look on disk goes up at once");
+
+    // The shot lands, wider than the card takes; it goes to its own slot as a webp, fitted.
+    std::fs::create_dir_all(decision.join("zine")).unwrap();
+    image::RgbImage::from_pixel(2600, 160, image::Rgb([20, 40, 60])).save(decision.join("zine/1440x900.png")).unwrap();
+
+    // Calling loop.answer right after shooting settles for the fresh upload and keeps wait_seconds intact.
+    let ans = session.send(answer_call(3, json!({ "id": "card-1", "wait_seconds": 30 })));
+    let uploads = service.uploads.lock().unwrap().clone();
+    assert_eq!(uploads.len(), 2, "the late look landed");
+    assert!(uploads[1].0.ends_with("token=look-b") && uploads[1].1 == "image/webp" && uploads[1].2.len() as u64 <= 1_500_000, "{:?}", uploads[1].0);
+    let calls = service.calls.lock().unwrap().clone();
+    assert_eq!(calls[1]["name"], "loop.answer");
+    assert_eq!(calls[1]["arguments"]["wait_seconds"], 30, "all looks landed so wait_seconds stays intact");
+    assert_eq!(ans["result"]["content"].as_array().unwrap().len(), 1, "no unlanded warning: {ans}");
+
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Catches (advisor item): a stale shot on disk from an earlier round uploaded immediately; instead it waits until
+// overwritten after payload.json and PUTs the new bytes.
+#[test]
+fn a_stale_shot_waits_for_overwrite_and_puts_the_new_bytes() {
+    let dir = project("stale-e2e");
+    let decision = dir.join(".impeccable/mocks/decision");
+    std::fs::create_dir_all(decision.join("canon")).unwrap();
+    let shot_path = decision.join("canon/1440x900.png");
+    image::RgbImage::from_pixel(100, 80, image::Rgb([10, 10, 10])).save(&shot_path).unwrap();
+    let earlier = SystemTime::now() - Duration::from_secs(60);
+    std::fs::OpenOptions::new().write(true).open(&shot_path).unwrap().set_modified(earlier).unwrap();
+    // Write payload.json NOW (newer than canon/1440x900.png), while assigned.png is fresh.
+    std::fs::write(decision.join("payload.json"), json!({ "title": "Round 2", "options": [
+        { "id": "assigned", "label": "Tin label", "picture": ".impeccable/mocks/decision/assigned.png" },
+        { "id": "canon", "label": "The usual", "picture": "canon/1440x900.png" } ] }).to_string()).unwrap();
+    // Ensure assigned.png is at least as new as payload.json so only canon is stale.
+    std::fs::write(decision.join("assigned.png"), vec![7u8; 1000]).unwrap();
+
+    let service = Service::with_late_pictures();
+    let session = Interactive::start(service.clone(), &dir, Limits::default());
+    session.send(tools_list(1));
+    let posted = session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json", "question_key": "look" })));
+    let text: String = posted["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("still drawing") && text.contains("canon/1440x900.png"), "{text}");
+    assert_eq!(service.uploads.lock().unwrap().len(), 1, "stale shot must not be uploaded");
+
+    // Wait past one poll tick to confirm the stale file on disk is still ignored.
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(service.uploads.lock().unwrap().len(), 1, "stale shot still ignored");
+
+    // Overwrite with a new shot (different dimensions/color); watcher PUTs the new bytes.
+    image::RgbImage::from_pixel(240, 150, image::Rgb([220, 60, 40])).save(&shot_path).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while service.uploads.lock().unwrap().len() < 2 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let uploads = service.uploads.lock().unwrap().clone();
+    assert_eq!(uploads.len(), 2, "overwritten shot uploaded");
+    let decoded = image::load_from_memory(&uploads[1].2).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (240, 150));
+
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Catches (advisor item): starting a 20-minute watcher when Loop is closed, or suggesting `--ready` while looks are
+// still drawing.
+#[test]
+fn closed_loop_starts_no_watcher_and_omits_ready_when_drawing() {
+    let dir = project("closed-late");
+    let decision = dir.join(".impeccable/mocks/decision");
+    write_payload_older(&decision, json!({ "title": "Pick a look", "options": [
+        { "id": "assigned", "label": "Tin label", "picture": ".impeccable/mocks/decision/assigned.png" },
+        { "id": "zine", "label": "Photocopied zine", "picture": "zine/1440x900.png" } ] }));
+    let service = Arc::new(Service {
+        loop_listed: true,
+        late_pictures: true,
+        closed: true,
+        refuse_upload_containing: None,
+        block_upload_containing: None,
+        calls: Mutex::new(Vec::new()),
+        uploads: Mutex::new(Vec::new()),
+        upload_attempts: Mutex::new(Vec::new()),
+    });
+    let session = Interactive::start(service.clone(), &dir, Limits::default());
+    session.send(tools_list(1));
+    let posted = session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json", "question_key": "look" })));
+    let content = posted["result"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 1, "no drawing line when Loop is closed: {posted}");
+    let text = content[0]["text"].as_str().unwrap();
+    assert!(text.contains("serve-question --start --payload") && !text.contains("--ready"), "{text}");
+
+    // Writing the late shot afterward must trigger zero uploads because no watcher started.
+    std::fs::create_dir_all(decision.join("zine")).unwrap();
+    image::RgbImage::from_pixel(40, 40, image::Rgb([1, 2, 3])).save(decision.join("zine/1440x900.png")).unwrap();
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(service.uploads.lock().unwrap().len(), 1, "late shot must not upload for closed Loop");
+
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Catches (impeccable-lead condition, Greptile P2): a refused PUT (including a server refusing a shot smaller than the
+// declared 1.5 MB cap) silently giving up after 3 retries and leaving the agent hanging on `loop.answer` without ever
+// knowing which look failed or how to recover.
+#[test]
+fn refused_late_upload_forces_wait_zero_and_reaches_agent_on_loop_answer() {
+    let dir = project("refuse-put");
+    let decision = dir.join(".impeccable/mocks/decision");
+    write_payload_older(&decision, json!({ "title": "Pick a look", "options": [
+        { "id": "assigned", "label": "Tin label", "picture": ".impeccable/mocks/decision/assigned.png" },
+        { "id": "zine", "label": "Photocopied zine", "picture": "zine/1440x900.png" } ] }));
+    let service = Arc::new(Service {
+        loop_listed: true,
+        late_pictures: true,
+        closed: false,
+        refuse_upload_containing: Some("token=look-b".into()),
+        block_upload_containing: None,
+        calls: Mutex::new(Vec::new()),
+        uploads: Mutex::new(Vec::new()),
+        upload_attempts: Mutex::new(Vec::new()),
+    });
+    let session = Interactive::start(service.clone(), &dir, Limits::default());
+    session.send(tools_list(1));
+    session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json", "question_key": "look-fail" })));
+
+    // Write the shot (much smaller than the declared 1_500_000 byte cap); upstream refuses look-b three times.
+    std::fs::create_dir_all(decision.join("zine")).unwrap();
+    image::RgbImage::from_pixel(80, 50, image::Rgb([90, 90, 90])).save(decision.join("zine/1440x900.png")).unwrap();
+
+    // Agent calls loop.answer with wait_seconds 120: must force wait_seconds 0 and report the failed look + fixes.
+    let reply = session.send(answer_call(3, json!({ "id": "card-1", "wait_seconds": 120 })));
+    let calls = service.calls.lock().unwrap().clone();
+    assert_eq!(calls[1]["name"], "loop.answer");
+    assert_eq!(calls[1]["arguments"]["wait_seconds"], 0, "must force wait_seconds 0 when a look failed");
+    let look_b_attempts: Vec<usize> = service.upload_attempts.lock().unwrap().iter().filter(|(u, _)| u.contains("token=look-b")).map(|(_, n)| *n).collect();
+    assert_eq!(look_b_attempts.len(), 3, "retried three times in all");
+    assert!(look_b_attempts.iter().all(|&n| n > 0 && (n as u64) < 1_500_000), "smaller-than-cap PUT refused: {look_b_attempts:?}");
+    let texts: Vec<&str> = reply["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect();
+    let note = texts.last().unwrap();
+    assert!(
+        note.contains(".impeccable/mocks/decision/zine/1440x900.png")
+            && note.contains("upload failed")
+            && note.contains("question_key (look-fail)")
+            && note.contains("serve-question --start --ready --payload"),
+        "{note}"
+    );
+
+    // A loop.answer for an unrelated card is untouched.
+    let other = session.send(answer_call(4, json!({ "id": "other-card", "wait_seconds": 90 })));
+    assert_eq!(service.calls.lock().unwrap()[2]["arguments"]["wait_seconds"], 90);
+    assert_eq!(other["result"]["content"].as_array().unwrap().len(), 1);
+
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Catches: calling loop.answer before shooting a look (still drawing) forces wait_seconds 0 immediately and tells the
+// agent where to shoot, without waiting out the settle window.
+#[test]
+fn unshot_late_look_forces_wait_zero_immediately_on_loop_answer() {
+    let dir = project("still-drawing");
+    let decision = dir.join(".impeccable/mocks/decision");
+    write_payload_older(&decision, json!({ "title": "Pick a look", "options": [
+        { "id": "assigned", "label": "Tin label", "picture": ".impeccable/mocks/decision/assigned.png" },
+        { "id": "zine", "label": "Photocopied zine", "picture": "zine/1440x900.png" } ] }));
+    let service = Service::with_late_pictures();
+    let session = Interactive::start(service.clone(), &dir, Limits::default());
+    session.send(tools_list(1));
+    session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json", "question_key": "look-open" })));
+
+    let started = Instant::now();
+    let reply = session.send(answer_call(3, json!({ "id": "card-1", "wait_seconds": 120 })));
+    assert!(started.elapsed() < Duration::from_secs(2), "must not wait when shot file is missing");
+    assert_eq!(service.calls.lock().unwrap()[1]["arguments"]["wait_seconds"], 0);
+    let note = reply["result"]["content"].as_array().unwrap().last().unwrap()["text"].as_str().unwrap();
+    assert!(
+        note.contains(".impeccable/mocks/decision/zine/1440x900.png")
+            && note.contains("still drawing")
+            && note.contains("serve-question --start --payload")
+            && !note.contains("--ready"),
+        "{note}"
+    );
+
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Catches (impeccable-lead condition): a shot that never lands within the watcher's budget silently hanging the agent.
+#[test]
+fn timed_out_late_shot_forces_wait_zero_and_reaches_agent_by_question_key() {
+    let dir = project("timeout-shot");
+    let decision = dir.join(".impeccable/mocks/decision");
+    write_payload_older(&decision, json!({ "title": "Pick a look", "options": [
+        { "id": "assigned", "label": "Tin label", "picture": ".impeccable/mocks/decision/assigned.png" },
+        { "id": "zine", "label": "Photocopied zine", "picture": "zine/1440x900.png" } ] }));
+    let service = Service::with_late_pictures();
+    let limits = Limits { late_shot: Duration::from_millis(120), ..Limits::default() };
+    let session = Interactive::start(service.clone(), &dir, limits);
+    session.send(tools_list(1));
+    session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json", "question_key": "look-timeout" })));
+
+    // Wait past the short watcher budget without writing zine/1440x900.png.
+    std::thread::sleep(Duration::from_millis(250));
+
+    let reply = session.send(answer_call(3, json!({ "question_key": "look-timeout", "wait_seconds": 60 })));
+    let calls = service.calls.lock().unwrap().clone();
+    assert_eq!(calls[1]["arguments"]["wait_seconds"], 0);
+    let note = reply["result"]["content"].as_array().unwrap().last().unwrap()["text"].as_str().unwrap();
+    assert!(
+        note.contains(".impeccable/mocks/decision/zine/1440x900.png")
+            && note.contains("shot never arrived")
+            && note.contains("serve-question --start --payload")
+            && !note.contains("--ready"),
+        "{note}"
+    );
+
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Catches: a corrupt/unreadable stable shot spinning the watcher forever, and a failed round poisoning later
+// unscoped `loop.answer()` calls for unrelated cards.
+#[test]
+fn unreadable_late_shot_fails_cleanly_and_unscoped_answer_reports_once() {
+    let dir = project("unreadable");
+    let decision = dir.join(".impeccable/mocks/decision");
+    write_payload_older(&decision, json!({ "title": "Pick a look", "options": [
+        { "id": "assigned", "label": "Tin label", "picture": ".impeccable/mocks/decision/assigned.png" },
+        { "id": "zine", "label": "Photocopied zine", "picture": "zine/1440x900.png" } ] }));
+    let service = Service::with_late_pictures();
+    let session = Interactive::start(service.clone(), &dir, Limits::default());
+    session.send(tools_list(1));
+    session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json", "question_key": "look-bad" })));
+
+    // Write invalid bytes where the PNG should land; after 3 stable ticks the watcher records failure.
+    std::fs::create_dir_all(decision.join("zine")).unwrap();
+    std::fs::write(decision.join("zine/1440x900.png"), b"not a valid png").unwrap();
+
+    // First unscoped loop.answer settles until the watcher marks failure, forces wait_seconds 0, and reports it.
+    let first = session.send(answer_call(3, json!({ "wait_seconds": 60 })));
+    assert_eq!(service.calls.lock().unwrap()[1]["arguments"]["wait_seconds"], 0);
+    let note = first["result"]["content"].as_array().unwrap().last().unwrap()["text"].as_str().unwrap();
+    assert!(
+        note.contains(".impeccable/mocks/decision/zine/1440x900.png")
+            && note.contains("couldn't read picture")
+            && note.contains("serve-question --start --payload")
+            && !note.contains("--ready"),
+        "{note}"
+    );
+
+    // A later unscoped loop.answer for unrelated cards is not poisoned forever; explicit id still reports the failure.
+    let second = session.send(answer_call(4, json!({ "wait_seconds": 60 })));
+    assert_eq!(service.calls.lock().unwrap()[2]["arguments"]["wait_seconds"], 60);
+    assert_eq!(second["result"]["content"].as_array().unwrap().len(), 1);
+
+    let explicit = session.send(answer_call(5, json!({ "id": "card-1", "wait_seconds": 60 })));
+    assert_eq!(service.calls.lock().unwrap()[3]["arguments"]["wait_seconds"], 0);
+    assert_eq!(explicit["result"]["content"].as_array().unwrap().len(), 2);
+
+    // Withdrawing the card clears it from tracking so even explicit loop.answer is untouched afterward.
+    session.send(json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "loop.withdraw", "arguments": { "id": "card-1" } } }));
+    let after = session.send(answer_call(7, json!({ "id": "card-1", "wait_seconds": 60 })));
+    assert_eq!(service.calls.lock().unwrap()[5]["arguments"]["wait_seconds"], 60);
+    assert_eq!(after["result"]["content"].as_array().unwrap().len(), 1);
+
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Catches (Greptile P2): one slow or stalled upload (up to the 600 s HTTP upload deadline) blocking other looks'
+// shots from landing on the card.
+#[test]
+fn a_slow_upload_on_one_look_never_blocks_another_look_from_landing() {
+    let dir = project("parallel-put");
+    let decision = dir.join(".impeccable/mocks/decision");
+    write_payload_older(&decision, json!({ "title": "Pick a look", "options": [
+        { "id": "alpha", "label": "Alpha", "picture": "alpha/1440x900.png" },
+        { "id": "beta", "label": "Beta", "picture": "beta/1440x900.png" } ] }));
+    let (release_tx, release_rx) = mpsc::channel();
+    let service = Arc::new(Service {
+        loop_listed: true,
+        late_pictures: true,
+        closed: false,
+        refuse_upload_containing: None,
+        block_upload_containing: Some(("token=look-a".into(), Mutex::new(Some(release_rx)))),
+        calls: Mutex::new(Vec::new()),
+        uploads: Mutex::new(Vec::new()),
+        upload_attempts: Mutex::new(Vec::new()),
+    });
+    let session = Interactive::start(service.clone(), &dir, Limits::default());
+    session.send(tools_list(1));
+    session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json", "question_key": "look-par" })));
+
+    // Write both shots; look-a's upload blocks on release_rx while look-b must still land immediately.
+    std::fs::create_dir_all(decision.join("alpha")).unwrap();
+    std::fs::create_dir_all(decision.join("beta")).unwrap();
+    image::RgbImage::from_pixel(60, 40, image::Rgb([10, 20, 30])).save(decision.join("alpha/1440x900.png")).unwrap();
+    image::RgbImage::from_pixel(60, 40, image::Rgb([40, 50, 60])).save(decision.join("beta/1440x900.png")).unwrap();
+
+    let until = Instant::now() + Duration::from_secs(5);
+    while !service.uploads.lock().unwrap().iter().any(|u| u.0.contains("token=look-b")) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        service.uploads.lock().unwrap().iter().any(|u| u.0.contains("token=look-b")),
+        "look-b must land while look-a's upload is blocked"
+    );
+    assert!(
+        !service.uploads.lock().unwrap().iter().any(|u| u.0.contains("token=look-a")),
+        "look-a is still blocked on release_rx"
+    );
+
+    // Release look-a; both uploads complete and loop.answer keeps wait_seconds intact.
+    let _ = release_tx.send(());
+    let ans = session.send(answer_call(3, json!({ "id": "card-1", "wait_seconds": 30 })));
+    assert_eq!(service.uploads.lock().unwrap().len(), 2);
+    assert_eq!(service.calls.lock().unwrap()[1]["arguments"]["wait_seconds"], 30);
+    assert_eq!(ans["result"]["content"].as_array().unwrap().len(), 1);
+
+    session.close();
     let _ = std::fs::remove_dir_all(&dir);
 }
