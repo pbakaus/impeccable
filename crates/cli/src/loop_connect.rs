@@ -1603,7 +1603,9 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
     // that won't start), the engine's own step stays: approve them in /hooks.
     if agent.harness == "codex" {
         if let Some(exe) = agent.executable.as_deref() {
-            if codex_trust::trust(exe, &agent.root, &commands(&spec)).is_ok() {
+            let mut written = commands(&spec);
+            written.extend(codex_trust::user_skill_hooks(io, &agent.root));
+            if codex_trust::trust(exe, &agent.root, &written).is_ok() {
                 manual.retain(|m| m != "Approve hooks via /hooks");
             }
         }
@@ -1737,6 +1739,18 @@ pub(crate) fn disconnect(io: &Io) -> Result<String> {
             Ok(result) => {
                 if spec.harness == "claude" && impeccable_account::sign_in_recorded(io) {
                     crate::claude_session::install_for(io, &spec.root);
+                }
+                if spec.harness == "codex" {
+                    // Removing Loop's groups can shift Impeccable's user-scope skill hooks
+                    // (appended after Loop by install/update) to lower indices, whose Codex
+                    // trust keys include the group index. Re-trust any remaining user skill
+                    // hooks at their new positions so Codex doesn't prompt for review again.
+                    let remaining_skill_hooks = codex_trust::user_skill_hooks(io, &spec.root);
+                    if !remaining_skill_hooks.is_empty() {
+                        if let Some(exe) = resolve(io, "codex") {
+                            let _ = codex_trust::trust(&exe, &spec.root, &remaining_skill_hooks);
+                        }
+                    }
                 }
                 match result["conflicts"].as_array().map_or(0, Vec::len) {
                     0 => out.push_str(&format!("{label}: disconnected.\n")),
@@ -2678,7 +2692,9 @@ fn upgrade_folder_hooks(
         let Some(exe) = resolve(io, "codex") else {
             return Err("couldn't find codex to trust its hooks; approve them in Codex with /hooks".into());
         };
-        if let Err(e) = codex_trust::trust(&exe, &target.root, &commands(&upgrade_spec)) {
+        let mut written = commands(&upgrade_spec);
+        written.extend(codex_trust::user_skill_hooks(io, &target.root));
+        if let Err(e) = codex_trust::trust(&exe, &target.root, &written) {
             return Err(format!("Codex didn't trust its hooks ({e}); approve them in Codex with /hooks"));
         }
     }
