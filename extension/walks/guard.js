@@ -198,7 +198,7 @@ export function isOwnPage(url, agent = false) {
 }
 
 /**
- * Where a click grants another app access beyond the page: OAuth consent and app installs (REN-2053, the captain, 17
+ * Where a click grants another app access beyond the page: OAuth consent and app installs (REN-2053, 17
  * Nov). The person's own agent never opens them, even on a site it is allowed on; the person can, once they take the
  * tab. By path: GitHub's OAuth authorize and device code, its app installs and their settings, and Google's OAuth
  * consent (all of accounts.google.com is a sign-in page already, signin.js).

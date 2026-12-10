@@ -81,7 +81,7 @@ pub fn harness_name(p: &Proc) -> Option<&'static str> {
     harness_of(p)
 }
 
-/// Cursor.app's two long-lived owning processes (each serving many chats):
+/// Cursor.app's (Grok Build desktop app) two long-lived owning processes (each serving many chats):
 /// (a) Agents window: `.../Cursor.app/Contents/Resources/app/resources/helpers/node` running
 ///     `.../cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs`
 /// (b) Editor windows: `.../Cursor.app/Contents/Frameworks/Cursor Helper (Plugin).app/Contents/MacOS/Cursor Helper (Plugin)`
@@ -89,11 +89,21 @@ const CURSOR_AGENT_HOST_NODE_SUFFIX: &str = "/Cursor.app/Contents/Resources/app/
 const CURSOR_AGENT_DAEMON_SUFFIX: &str = "cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs";
 const CURSOR_PLUGIN_HELPER_SUFFIX: &str =
     "/Cursor.app/Contents/Frameworks/Cursor Helper (Plugin).app/Contents/MacOS/Cursor Helper (Plugin)";
-/// Upper bound when reading Loop's `cursor-<session>.json` hook records.
+/// Antigravity.app's long-lived language server (serving every desktop app conversation).
+const ANTIGRAVITY_APP_SERVER_SUFFIX: &str = "/Antigravity.app/Contents/Resources/bin/language_server";
+/// Upper bound when reading Loop's `<harness>-<session>.json` hook records.
 const LOOP_RECORD_MAX: u64 = 64 * 1024;
 
-/// True when `args` (from `ps`, whitespace-split) is one of Cursor.app's two chat-owning
-/// processes: its agent-host daemon node or its Plugin extension host.
+fn valid_app_path_prefix(prefix: &str) -> bool {
+    prefix.is_empty() || (prefix.starts_with('/') && !prefix.contains(" /") && !prefix.contains(" -"))
+}
+
+fn at_arg_boundary(rest: &str) -> bool {
+    rest.is_empty() || rest.starts_with(' ')
+}
+
+/// True when `args` (from `ps`, whitespace-split) is one of Cursor.app's (Grok Build's) two
+/// chat-owning processes: its agent-host daemon node or its Plugin extension host.
 /// Matched by path suffix so any install location works; never matches plain `node`, other
 /// `helpers/node` scripts, Renderer/GPU helpers, or commands merely passing a Cursor path.
 pub(crate) fn is_cursor_app_process(args: &[String]) -> bool {
@@ -101,19 +111,15 @@ pub(crate) fn is_cursor_app_process(args: &[String]) -> bool {
         return false;
     }
     let cmd = args.join(" ");
-    let valid_path_prefix = |prefix: &str| {
-        prefix.is_empty() || (prefix.starts_with('/') && !prefix.contains(" /") && !prefix.contains(" -"))
-    };
-    let at_boundary = |rest: &str| rest.is_empty() || rest.starts_with(' ');
 
     if let Some(pos) = cmd.find(CURSOR_AGENT_HOST_NODE_SUFFIX) {
         let prefix = &cmd[..pos];
         let rest = &cmd[pos + CURSOR_AGENT_HOST_NODE_SUFFIX.len()..];
-        if valid_path_prefix(prefix) && rest.starts_with(' ') {
+        if valid_app_path_prefix(prefix) && rest.starts_with(' ') {
             if let Some(dpos) = rest.find(CURSOR_AGENT_DAEMON_SUFFIX) {
                 let before = &rest[..dpos];
                 let after = &rest[dpos + CURSOR_AGENT_DAEMON_SUFFIX.len()..];
-                if (before.ends_with('/') || before.ends_with(' ')) && at_boundary(after) {
+                if (before.ends_with('/') || before.ends_with(' ')) && at_arg_boundary(after) {
                     return true;
                 }
             }
@@ -122,11 +128,32 @@ pub(crate) fn is_cursor_app_process(args: &[String]) -> bool {
     if let Some(pos) = cmd.find(CURSOR_PLUGIN_HELPER_SUFFIX) {
         let prefix = &cmd[..pos];
         let rest = &cmd[pos + CURSOR_PLUGIN_HELPER_SUFFIX.len()..];
-        if valid_path_prefix(prefix) && at_boundary(rest) {
+        if valid_app_path_prefix(prefix) && at_arg_boundary(rest) {
             return true;
         }
     }
     false
+}
+
+/// True when `args` (from `ps`, whitespace-split) is Antigravity.app's shared `language_server`
+/// process. Matched by path suffix so any install location works; never matches plain
+/// `language_server`, the main GUI binary, or commands merely passing an Antigravity path.
+pub(crate) fn is_antigravity_app_process(args: &[String]) -> bool {
+    if args.is_empty() {
+        return false;
+    }
+    let cmd = args.join(" ");
+    if let Some(pos) = cmd.find(ANTIGRAVITY_APP_SERVER_SUFFIX) {
+        let prefix = &cmd[..pos];
+        let rest = &cmd[pos + ANTIGRAVITY_APP_SERVER_SUFFIX.len()..];
+        return valid_app_path_prefix(prefix) && at_arg_boundary(rest);
+    }
+    false
+}
+
+/// True when `args` is a desktop app's shared multi-chat host process (Cursor.app / Grok Build or Antigravity.app).
+pub(crate) fn is_shared_app_process(args: &[String]) -> bool {
+    is_cursor_app_process(args) || is_antigravity_app_process(args)
 }
 
 /// The harness a process is, from its program or (for `node <script>`) its script.
@@ -142,7 +169,7 @@ fn harness_of(p: &Proc) -> Option<&'static str> {
 pub fn harness_process(procs: &HashMap<u32, Proc>, pid: u32) -> Option<&Proc> {
     let mut at = procs.get(&procs.get(&pid)?.ppid)?;
     for _ in 0..8 {
-        if harness_of(at).is_some() || is_cursor_app_process(&at.args) || !LAUNCHERS.contains(&base(at.args.first()?)) {
+        if harness_of(at).is_some() || is_shared_app_process(&at.args) || !LAUNCHERS.contains(&base(at.args.first()?)) {
             return Some(at);
         }
         at = procs.get(&at.ppid)?;
@@ -155,14 +182,69 @@ pub fn harness_process(procs: &HashMap<u32, Proc>, pid: u32) -> Option<&Proc> {
 pub fn session_name(p: &Proc) -> Option<String> {
     let at = p.args.iter().position(|a| a == "--name" || a == "-n")?;
     let words: Vec<&str> = p.args[at + 1..].iter().map(String::as_str).take_while(|w| !w.starts_with('-')).collect();
-    clean(&words.join(" "))
+    clean_name(&words.join(" "))
+}
+
+fn is_path_like(s: &str) -> bool {
+    let t = s.trim();
+    if t == "~"
+        || t.starts_with("~/")
+        || t.starts_with('/')
+        || t.starts_with("./")
+        || t.starts_with("../")
+        || t.starts_with(".\\")
+        || t.starts_with("..\\")
+        || t.starts_with("\\\\")
+    {
+        return true;
+    }
+    let bytes = t.as_bytes();
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
+fn is_machine_title(s: &str) -> bool {
+    let lower = s.trim().to_ascii_lowercase().replace('\u{2019}', "'");
+    ["'s macbook", "'s imac", "'s mac studio", "'s mac mini", "'s mac pro"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+fn is_window_host_suffix(s: &str) -> bool {
+    let t = s.trim();
+    if is_machine_title(t) || t.ends_with(" (") {
+        return true;
+    }
+    t.split([' ', '('])
+        .next()
+        .is_some_and(|host| host.to_ascii_lowercase().ends_with(".local"))
+}
+
+/// True when a candidate session name is actually a raw filesystem path or a terminal/machine window title
+/// (such as `~/code/impeccable @ Paul's MacBook Pro (`) rather than a human session name.
+fn is_raw_path_or_window_title(name: &str) -> bool {
+    let t = name.trim();
+    if is_path_like(t) || is_machine_title(t) {
+        return true;
+    }
+    if let Some((left, right)) = t.split_once(" @ ") {
+        if is_path_like(left) || left.contains('/') || left.contains('\\') || is_window_host_suffix(right) {
+            return true;
+        }
+    }
+    false
 }
 
 /// A name as it may be saved and shown: no control characters (a newline or an escape would reach Loop and the
-/// terminal), at most 40 characters, never blank.
-fn clean(name: &str) -> Option<String> {
-    let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
-    (!name.trim().is_empty()).then_some(name)
+/// terminal), trimmed, at most 40 characters, never blank, and never a raw path or machine window title.
+fn clean_name(name: &str) -> Option<String> {
+    let stripped: String = name.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = stripped.trim();
+    if trimmed.is_empty() || is_raw_path_or_window_title(trimmed) {
+        return None;
+    }
+    let shortened: String = trimmed.chars().take(40).collect();
+    let final_name = shortened.trim_end();
+    (!final_name.is_empty()).then(|| final_name.to_string())
 }
 
 pub fn dir(env: &HashMap<String, String>) -> Option<PathBuf> {
@@ -200,9 +282,9 @@ impl Presence {
         presence.save(&dir).then_some(presence)
     }
 
-    /// The session's own name: the first a Needs-you call gives, which outranks every other and is kept.
+    /// The session's own name: the first clean name a Needs-you call gives, which outranks every other and is kept.
     pub fn named(&mut self, from: &str) {
-        let Some(from) = clean(from) else { return };
+        let Some(from) = clean_name(from) else { return };
         if !self.record["from"].is_null() {
             return;
         }
@@ -242,14 +324,28 @@ fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// The name Loop shows: the session's own (`from`), else the harness's session name, else the repository and harness.
+/// The name Loop shows: the session's own (`from`), else the harness's session name, else the harness id
+/// (never a synthesized `{repo} · {harness}`, so Loop recognizes unnamed sessions cleanly).
 fn display_name(r: &Value) -> String {
-    let text = |k: &str| r[k].as_str().and_then(clean);
+    let text = |k: &str| r[k].as_str().and_then(clean_name);
     let harness = r["harness"].as_str().unwrap_or("agent");
-    text("from").or_else(|| text("session")).unwrap_or_else(|| match r["repo"]["label"].as_str() {
-        Some(label) => format!("{label} · {harness}"),
-        None => harness.to_string(),
-    })
+    text("from").or_else(|| text("session")).unwrap_or_else(|| harness.to_string())
+}
+
+/// Customer-facing harness label for human CLI text (`impeccable agents running`). JSON output keeps raw wire ids.
+fn harness_display_label(harness: &str) -> &str {
+    match harness {
+        "cursor" | "cursor-vscode" | "cursor-agent" | "Cursor" => "Grok Build",
+        "grok" | "grok-build" => "Grok Build TUI",
+        "claude-code" | "claude" => "Claude Code",
+        "codex" | "codex-mcp-client" => "Codex",
+        "antigravity" | "antigravity-client" => "Antigravity",
+        "copilot" => "GitHub Copilot",
+        "gemini-cli" | "gemini-cli-mcp-client" => "Gemini CLI",
+        "opencode" => "OpenCode",
+        "pi" => "Pi",
+        _ => harness,
+    }
 }
 
 /// Format a Unix epoch second as `LC_ALL=C ps -o lstart=` in local time with spaces collapsed
@@ -275,9 +371,9 @@ fn format_lstart_local(_epoch_secs: i64) -> Option<String> {
     None
 }
 
-/// Read open Cursor.app chat records written by Loop (`cursor-<session>.json`, `host: "cursor-app"`).
+/// Read open desktop-app chat records written by Loop (`<prefix><session>.json`, matching `host` and `harness`).
 /// Read-only: Loop owns these files, so dead or closed records are ignored rather than removed.
-fn read_cursor_app_records(loop_dir: Option<&Path>) -> Vec<Value> {
+fn read_app_records(loop_dir: Option<&Path>, prefix: &str, host: &str, harness: &str) -> Vec<Value> {
     let mut entries: Vec<PathBuf> = loop_dir
         .and_then(|d| std::fs::read_dir(d).ok())
         .map(|it| {
@@ -286,7 +382,7 @@ fn read_cursor_app_records(loop_dir: Option<&Path>) -> Vec<Value> {
                 .filter(|p| {
                     p.file_name()
                         .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with("cursor-") && n.ends_with(".json"))
+                        .is_some_and(|n| n.starts_with(prefix) && n.ends_with(".json"))
                 })
                 .collect()
         })
@@ -307,24 +403,24 @@ fn read_cursor_app_records(loop_dir: Option<&Path>) -> Vec<Value> {
                 }
             }
             let r: Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
-            (r["host"].as_str() == Some("cursor-app")
-                && r["harness"].as_str() == Some("cursor")
+            (r["host"].as_str() == Some(host)
+                && r["harness"].as_str() == Some(harness)
                 && r["phase"].as_str() == Some("open"))
             .then_some(r)
         })
         .collect()
 }
 
-/// Every agent: each live record as connected, then each harness process with none as seen, not connected. Dead
-/// records are removed. The records are read before `procs` takes its snapshot, so a session that starts in between
-/// is in the snapshot and its record is never taken for a dead one.
+/// Every agent: each live record as connected, then each harness process with none as seen, not connected. Dead or
+/// orphaned records (missing/dead parent, or reparented to pid 1) are removed. The records are read before `procs`
+/// takes its snapshot, so a session that starts in between is in the snapshot and its record is never taken for dead.
 pub fn agents(dir: Option<&Path>, procs: impl FnOnce() -> HashMap<u32, Proc>) -> Vec<Value> {
     agents_with_loop(dir, None, &HashMap::new(), procs)
 }
 
-/// Like [`agents`], and also joins Cursor.app chats recorded by Loop (`cursor-<session>.json` with
-/// `host: "cursor-app"`, `phase: "open"`) against live Cursor.app host processes and Cursor.app's shared
-/// `cursor-vscode` MCP process.
+/// Like [`agents`], and also joins Cursor.app (Grok Build) and Antigravity.app chats recorded by Loop
+/// (`cursor-<session>.json` with `host: "cursor-app"` and `antigravity-<session>.json` with `host: "antigravity-app"`,
+/// `phase: "open"`) against their live desktop-app host processes and shared MCP processes.
 pub(crate) fn agents_with_loop(
     dir: Option<&Path>,
     loop_dir: Option<&Path>,
@@ -341,7 +437,8 @@ pub(crate) fn agents_with_loop(
         .into_iter()
         .filter_map(|path| std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map(|r| (path, r)))
         .collect();
-    let cursor_app_records = read_cursor_app_records(loop_dir);
+    let cursor_app_records = read_app_records(loop_dir, "cursor-", "cursor-app", "cursor");
+    let antigravity_app_records = read_app_records(loop_dir, "antigravity-", "antigravity-app", "antigravity");
     let procs = procs();
     // No process list (ps failed): nothing can be told dead, so nothing is removed or listed.
     if procs.is_empty() {
@@ -349,21 +446,39 @@ pub(crate) fn agents_with_loop(
     }
     let mut parents = Vec::new();
     let mut cursor_app_mcp_alive = false;
+    let mut antigravity_app_mcp_alive = false;
+    let mut antigravity_app_unnamed_mcp_keys = std::collections::HashSet::new();
     for (path, r) in records {
         let pid = r["pid"].as_u64().unwrap_or(0) as u32;
-        let alive = procs.get(&pid).is_some_and(|p| Some(p.start.as_str()) == r["start"].as_str());
-        if !alive {
+        let self_proc = procs.get(&pid).filter(|p| Some(p.start.as_str()) == r["start"].as_str());
+        let parent_proc = r["parent"]["pid"]
+            .as_u64()
+            .and_then(|p| u32::try_from(p).ok())
+            .filter(|&p| p > 0)
+            .and_then(|pp| procs.get(&pp))
+            .filter(|p| r["parent"]["start"].as_str().is_some_and(|s| !s.is_empty() && s == p.start));
+        let Some(self_proc) = self_proc else {
             let _ = std::fs::remove_file(&path);
             continue;
-        }
+        };
+        // Drop orphaned MCP servers whose owning harness exited (or whose process was reparented to init/launchd).
+        let Some(parent_proc) = parent_proc.filter(|_| self_proc.ppid > 1) else {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        };
+        let key = format!("{pid}@{}", r["start"].as_str().unwrap_or(""));
         if r["harness"].as_str() == Some("cursor-vscode") {
             cursor_app_mcp_alive = true;
         }
-        if let Some(p) = r["parent"]["pid"].as_u64() {
-            parents.push(p as u32);
+        if is_antigravity_app_process(&parent_proc.args) {
+            antigravity_app_mcp_alive = true;
+            if r["from"].as_str().and_then(clean_name).is_none() {
+                antigravity_app_unnamed_mcp_keys.insert(key.clone());
+            }
         }
+        parents.push(parent_proc.pid);
         out.push(json!({
-            "key": format!("{pid}@{}", r["start"].as_str().unwrap_or("")),
+            "key": key,
             "name": display_name(&r),
             "harness": r["harness"],
             "repo": r["repo"],
@@ -374,61 +489,76 @@ pub(crate) fn agents_with_loop(
             "connected": true,
         }));
     }
-    let mut cursor_app_emitted = false;
-    let mut seen_cursor_sessions = std::collections::HashSet::new();
     let mut repos_by_cwd: HashMap<String, Option<(String, Option<String>)>> = HashMap::new();
-    for r in cursor_app_records {
-        let Some(session) = r["session"].as_str().filter(|s| !s.is_empty() && !s.chars().any(char::is_control)) else {
-            continue;
-        };
-        let Some(pid) = r["pid"].as_u64().and_then(|p| u32::try_from(p).ok()).filter(|&p| p > 0) else {
-            continue;
-        };
-        let Some(start_sec) = r["startSec"].as_i64() else {
-            continue;
-        };
-        let Some(proc) = procs.get(&pid) else {
-            continue;
-        };
-        if !is_cursor_app_process(&proc.args) {
-            continue;
+    let mut emit_app_records = |app_records: Vec<Value>,
+                                harness: &str,
+                                is_host: fn(&[String]) -> bool,
+                                connected: bool|
+     -> bool {
+        let mut emitted = false;
+        let mut seen_sessions = std::collections::HashSet::new();
+        for r in app_records {
+            let Some(session) = r["session"].as_str().filter(|s| !s.is_empty() && !s.chars().any(char::is_control)) else {
+                continue;
+            };
+            let Some(pid) = r["pid"].as_u64().and_then(|p| u32::try_from(p).ok()).filter(|&p| p > 0) else {
+                continue;
+            };
+            let Some(start_sec) = r["startSec"].as_i64() else {
+                continue;
+            };
+            let Some(proc) = procs.get(&pid) else {
+                continue;
+            };
+            if !is_host(&proc.args) {
+                continue;
+            }
+            if format_lstart_local(start_sec).as_deref() != Some(proc.start.as_str()) {
+                continue;
+            }
+            if !seen_sessions.insert(session.to_string()) {
+                continue;
+            }
+            let cwd = r["cwd"].as_str().filter(|s| !s.is_empty());
+            let repo = cwd.and_then(|c| {
+                repos_by_cwd
+                    .entry(c.to_string())
+                    .or_insert_with(|| impeccable_account::repo::repo_key(c, env))
+                    .clone()
+            });
+            out.push(json!({
+                "key": format!("{harness}:{session}"),
+                "name": harness,
+                "harness": harness,
+                "repo": repo.map(|(key, label)| json!({ "key": key, "label": label })),
+                "cwd": cwd,
+                "pid": proc.pid,
+                "parent": { "pid": proc.pid, "start": proc.start },
+                "since": null,
+                "connected": connected,
+            }));
+            emitted = true;
         }
-        if format_lstart_local(start_sec).as_deref() != Some(proc.start.as_str()) {
-            continue;
-        }
-        if !seen_cursor_sessions.insert(session.to_string()) {
-            continue;
-        }
-        let cwd = r["cwd"].as_str().filter(|s| !s.is_empty());
-        let repo = cwd.and_then(|c| {
-            repos_by_cwd
-                .entry(c.to_string())
-                .or_insert_with(|| impeccable_account::repo::repo_key(c, env))
-                .clone()
-        });
-        let name = repo
-            .as_ref()
-            .and_then(|(_, label)| label.as_deref())
-            .and_then(|label| clean(&format!("{label} · cursor")))
-            .unwrap_or_else(|| "cursor".to_string());
-        out.push(json!({
-            "key": format!("cursor:{session}"),
-            "name": name,
-            "harness": "cursor",
-            "repo": repo.map(|(key, label)| json!({ "key": key, "label": label })),
-            "cwd": cwd,
-            "pid": proc.pid,
-            "parent": { "pid": proc.pid, "start": proc.start },
-            "since": null,
-            "connected": cursor_app_mcp_alive,
-        }));
-        cursor_app_emitted = true;
-    }
+        emitted
+    };
+    let cursor_app_emitted = emit_app_records(cursor_app_records, "cursor", is_cursor_app_process, cursor_app_mcp_alive);
+    let antigravity_app_emitted = emit_app_records(
+        antigravity_app_records,
+        "antigravity",
+        is_antigravity_app_process,
+        antigravity_app_mcp_alive,
+    );
     // Cursor.app runs one shared `impeccable mcp` (`cursor-vscode`) for every chat. Once open
     // `cursor-app` chat records are joined onto it, drop the raw shared MCP row so Loop and
-    // `--url` don't see a duplicate Cursor entry.
+    // `--url` don't see a duplicate Grok Build entry.
     if cursor_app_emitted {
         out.retain(|a| a["harness"].as_str() != Some("cursor-vscode"));
+    }
+    // Antigravity.app shares `language_server` across chats; once open `antigravity-app` records
+    // are joined, suppress only unnamed MCP rows whose parent is `language_server` (never `agy`
+    // CLI sessions or rows with a clean `from` name of their own).
+    if antigravity_app_emitted {
+        out.retain(|a| !a["key"].as_str().is_some_and(|k| antigravity_app_unnamed_mcp_keys.contains(k)));
     }
     let mut seen: Vec<&Proc> = procs.values().filter(|p| harness_of(p).is_some() && !parents.contains(&p.pid)).collect();
     // A harness's own helpers (a child of the same harness) are one agent, not two.
@@ -510,7 +640,11 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     }
     for a in &list {
         let state = if a["connected"] == true { "connected" } else { "seen, not connected" };
-        let _ = writeln!(io.stdout, "{}  ({}, {state})", a["name"].as_str().unwrap_or(""), a["harness"].as_str().unwrap_or(""));
+        let harness = a["harness"].as_str().unwrap_or("");
+        let harness_shown = harness_display_label(harness);
+        let raw_name = a["name"].as_str().unwrap_or("");
+        let name_shown = if raw_name == harness { harness_shown } else { raw_name };
+        let _ = writeln!(io.stdout, "{name_shown}  ({harness_shown}, {state})");
     }
     0
 }
@@ -568,16 +702,254 @@ mod tests {
         assert_eq!(shown, [("t1jp".to_string(), true), ("codex".to_string(), false)]);
         assert!(!dir.join("999.json").exists() && !dir.join("400.json").exists() && dir.join("201.json").exists());
 
-        // Its own name outranks the harness's; with neither, the repository and harness.
+        // Its own name outranks the harness's; with neither, the harness id (never `{repo} · {harness}`).
         let mut named = record(201, "x", json!("review bot"));
         assert_eq!(display_name(&named), "review bot");
         named["from"] = Value::Null;
         named["session"] = Value::Null;
-        assert_eq!(display_name(&named), "web · claude-code");
+        assert_eq!(display_name(&named), "claude-code");
         // A newline or an escape never reaches Loop or the terminal.
         named["from"] = json!("review\nbot\u{1b}[2J");
         assert_eq!(display_name(&named), "reviewbot[2J");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drops_orphaned_mcp_records_with_dead_parent_or_reparented_to_init() {
+        let dir = std::env::temp_dir().join(format!("impeccable-orphans-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ps = "\
+  100     1 Mon Nov 16 09:00:00 2026     /Applications/Antigravity.app/Contents/Resources/bin/language_server
+  201   100 Mon Nov 16 09:00:06 2026     /Users/u/.impeccable/bin/impeccable mcp
+  202     1 Mon Nov 16 09:00:07 2026     /Users/u/.impeccable/bin/impeccable mcp
+  203   300 Mon Nov 16 09:00:08 2026     /Users/u/.impeccable/bin/impeccable mcp
+  204   300 Mon Nov 16 09:00:09 2026     /Users/u/.impeccable/bin/impeccable mcp
+  205   300 Mon Nov 16 09:00:10 2026     /Users/u/.impeccable/bin/impeccable mcp
+  300     1 Mon Nov 16 10:00:00 2026     /bin/zsh
+";
+        let procs = parse_ps(ps);
+        let write = |pid: u32, start: &str, parent: Value| {
+            std::fs::write(
+                dir.join(format!("{pid}.json")),
+                json!({
+                    "v": 1, "pid": pid, "start": start, "parent": parent,
+                    "harness": "antigravity-client", "session": null, "from": null,
+                    "cwd": "/w", "repo": { "key": "k", "label": "pristine" }, "since": 1
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+        // Live MCP with live parent (pid 100) and ppid > 1: kept.
+        write(201, "Mon Nov 16 09:00:06 2026", json!({ "pid": 100, "start": "Mon Nov 16 09:00:00 2026" }));
+        // Live MCP reparented to init/launchd (ppid == 1), even though parent 100 is still alive: dropped.
+        write(202, "Mon Nov 16 09:00:07 2026", json!({ "pid": 100, "start": "Mon Nov 16 09:00:00 2026" }));
+        // Live MCP whose parent pid (999) is dead: dropped.
+        write(203, "Mon Nov 16 09:00:08 2026", json!({ "pid": 999, "start": "Mon Nov 16 08:00:00 2026" }));
+        // Live MCP whose parent pid (300) was reused at a different start time: dropped.
+        write(204, "Mon Nov 16 09:00:09 2026", json!({ "pid": 300, "start": "Sun Nov 15 08:00:00 2026" }));
+        // Live MCP with missing/null parent: dropped.
+        write(205, "Mon Nov 16 09:00:10 2026", Value::Null);
+
+        let list = agents(Some(&dir), || procs.clone());
+        assert_eq!(list.len(), 1, "{list:?}");
+        assert_eq!(list[0]["pid"], 201);
+        assert_eq!(list[0]["name"], "antigravity-client");
+        assert!(dir.join("201.json").exists());
+        for dead in [202, 203, 204, 205] {
+            assert!(!dir.join(format!("{dead}.json")).exists(), "orphan {dead}.json should be removed");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filters_raw_paths_and_machine_window_titles_from_names() {
+        for bogus in [
+            "~/code/impeccable @ Paul's MacBook Pro (",
+            "~/code/impeccable",
+            "~",
+            "/Users/paul/code/pristine",
+            "./src/app",
+            "../impeccable",
+            "C:\\Users\\paul\\code",
+            "D:/work/repo",
+            "\\\\server\\share",
+            "impeccable @ Paul's MacBook Pro",
+            "very-long-workspace-folder-name-past-forty-characters @ Paul's MacBook Pro",
+            "Paul's MacBook Pro",
+            "Paul\u{2019}s iMac",
+        ] {
+            assert_eq!(clean_name(bogus), None, "should filter bogus name {bogus:?}");
+            let r = json!({ "harness": "claude-code", "from": bogus, "session": null, "repo": { "key": "k", "label": "impeccable" } });
+            assert_eq!(display_name(&r), "claude-code", "bogus from {bogus:?} should fall back to harness");
+        }
+        for valid in ["t1jp", "t1jp review", "review bot", "ia-simplify", "impeccable-lead", "tab 2"] {
+            assert_eq!(clean_name(valid).as_deref(), Some(valid), "should keep valid name {valid:?}");
+        }
+        let procs = parse_ps("  100     1 Mon Nov 16 09:00:00 2026     /Applications/Claude.app/claude --name ~/code/impeccable @ Paul's MacBook Pro (\n");
+        assert_eq!(session_name(&procs[&100]), None);
+        assert_eq!(harness_display_label("cursor"), "Grok Build");
+        assert_eq!(harness_display_label("cursor-vscode"), "Grok Build");
+        assert_eq!(harness_display_label("cursor-agent"), "Grok Build");
+        assert_eq!(harness_display_label("grok"), "Grok Build TUI");
+        assert_eq!(harness_display_label("grok-build"), "Grok Build TUI");
+        assert_eq!(harness_display_label("antigravity-client"), "Antigravity");
+    }
+
+    #[test]
+    fn recognises_antigravity_app_language_server_only() {
+        let ps = "\
+  700     1 Tue Dec  8 10:00:00 2026     /Applications/Antigravity.app/Contents/MacOS/Antigravity
+  701   700 Tue Dec  8 10:00:01 2026     /Applications/Antigravity.app/Contents/Resources/bin/language_server --stdio
+  702   701 Tue Dec  8 10:00:02 2026     /bin/zsh -c impeccable mcp
+  703   702 Tue Dec  8 10:00:02 2026     /Users/u/.impeccable/bin/impeccable mcp
+  710     1 Tue Dec  8 10:00:03 2026     /Users/Jane Doe/Applications/Antigravity.app/Contents/Resources/bin/language_server
+  720     1 Tue Dec  8 10:00:04 2026     /usr/local/bin/language_server
+  721     1 Tue Dec  8 10:00:05 2026     /Applications/Antigravity.app/Contents/Resources/bin/language_server_other
+  722     1 Tue Dec  8 10:00:06 2026     /bin/cat /Applications/Antigravity.app/Contents/Resources/bin/language_server
+  723     1 Tue Dec  8 10:00:07 2026     /usr/bin/grep -f /Applications/Antigravity.app/Contents/Resources/bin/language_server
+";
+        let procs = parse_ps(ps);
+        for pid in [701, 710] {
+            assert!(is_antigravity_app_process(&procs[&pid].args), "pid {pid} should match Antigravity.app language_server");
+        }
+        assert_eq!(harness_process(&procs, 703).map(|p| p.pid), Some(701));
+        for pid in [700, 720, 721, 722, 723] {
+            assert!(!is_antigravity_app_process(&procs[&pid].args), "pid {pid} should not match Antigravity.app language_server");
+        }
+        assert!(agents_with_loop(None, None, &HashMap::new(), || procs.clone()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn joins_open_antigravity_app_loop_records_and_keeps_named_and_agy_cli() {
+        let root = std::env::temp_dir().join(format!("impeccable-antigravity-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let running_dir = root.join("running");
+        let loop_dir = root.join("loop");
+        let repo_a = root.join("repo-a");
+        let repo_b = root.join("repo-b");
+        std::fs::create_dir_all(&running_dir).unwrap();
+        std::fs::create_dir_all(&loop_dir).unwrap();
+        std::fs::create_dir_all(&repo_a).unwrap();
+        std::fs::create_dir_all(&repo_b).unwrap();
+
+        let server_sec: i64 = 1_796_725_001;
+        let mcp_sec: i64 = 1_796_725_005;
+        let agy_sec: i64 = 1_796_725_010;
+        let server_lstart = format_lstart_local(server_sec).unwrap();
+        let mcp_lstart = format_lstart_local(mcp_sec).unwrap();
+        let agy_lstart = format_lstart_local(agy_sec).unwrap();
+
+        let ps = format!(
+            "  700     1 {server_lstart}     /Applications/Antigravity.app/Contents/MacOS/Antigravity\n\
+               701   700 {server_lstart}     /Applications/Antigravity.app/Contents/Resources/bin/language_server --stdio\n\
+               702   701 {mcp_lstart}        /Users/u/.impeccable/bin/impeccable mcp\n\
+               703   701 {mcp_lstart}        /Users/u/.impeccable/bin/impeccable mcp\n\
+               800     1 {agy_lstart}        /usr/local/bin/agy\n\
+               801   800 {agy_lstart}        /Users/u/.impeccable/bin/impeccable mcp\n"
+        );
+        let procs = parse_ps(&ps);
+
+        let write_loop = |name: &str, v: Value| {
+            std::fs::write(loop_dir.join(name), v.to_string()).unwrap();
+        };
+        write_loop(
+            "antigravity-sess-1.json",
+            json!({
+                "harness": "antigravity", "session": "sess-1", "host": "antigravity-app",
+                "phase": "open", "pid": 701, "startSec": server_sec, "cwd": repo_a.display().to_string(),
+            }),
+        );
+        // Closed and stale records must not be listed (and must not be deleted).
+        write_loop(
+            "antigravity-sess-closed.json",
+            json!({
+                "harness": "antigravity", "session": "sess-closed", "host": "antigravity-app",
+                "phase": "closed", "pid": 701, "startSec": server_sec, "cwd": repo_a.display().to_string(),
+            }),
+        );
+        write_loop(
+            "antigravity-sess-stale.json",
+            json!({
+                "harness": "antigravity", "session": "sess-stale", "host": "antigravity-app",
+                "phase": "open", "pid": 701, "startSec": server_sec - 5, "cwd": repo_a.display().to_string(),
+            }),
+        );
+        // CLI hook record (no host: "antigravity-app"): ignored here.
+        write_loop(
+            "antigravity-sess-cli.json",
+            json!({ "harness": "antigravity", "session": "sess-cli", "phase": "open", "pid": 800, "startSec": agy_sec }),
+        );
+
+        let env = HashMap::new();
+        // With only agy CLI's MCP running (pid 801 under agy pid 800), Antigravity.app's chat is connected: false
+        // and the agy CLI MCP row is kept.
+        std::fs::write(
+            running_dir.join("801.json"),
+            json!({
+                "v": 1, "pid": 801, "start": agy_lstart,
+                "parent": { "pid": 800, "start": agy_lstart },
+                "harness": "antigravity-client", "session": null, "from": null,
+                "cwd": repo_b.display().to_string(), "repo": null, "since": agy_sec
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let agy_only = agents_with_loop(Some(&running_dir), Some(&loop_dir), &env, || procs.clone());
+        assert_eq!(agy_only.len(), 2, "{agy_only:?}");
+        let agy_row = agy_only.iter().find(|a| a["pid"] == 801).expect("agy CLI row kept");
+        assert_eq!(agy_row["name"], "antigravity-client");
+        assert_eq!(agy_row["connected"], true);
+        let app_row = agy_only.iter().find(|a| a["key"] == "antigravity:sess-1").expect("app chat emitted");
+        assert_eq!(app_row["name"], "antigravity");
+        assert_eq!(app_row["harness"], "antigravity");
+        assert_eq!(app_row["connected"], false);
+
+        // Add an unnamed Antigravity.app MCP (pid 702) and a named Antigravity.app MCP (pid 703, `from: "ia-simplify"`).
+        // The unnamed shared app MCP (702) is suppressed; the named app MCP (703), agy CLI (801), and joined chat stay.
+        std::fs::write(
+            running_dir.join("702.json"),
+            json!({
+                "v": 1, "pid": 702, "start": mcp_lstart,
+                "parent": { "pid": 701, "start": server_lstart },
+                "harness": "antigravity-client", "session": null, "from": null,
+                "cwd": "/", "repo": null, "since": mcp_sec
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            running_dir.join("703.json"),
+            json!({
+                "v": 1, "pid": 703, "start": mcp_lstart,
+                "parent": { "pid": 701, "start": server_lstart },
+                "harness": "antigravity-client", "session": null, "from": "ia-simplify",
+                "cwd": repo_a.display().to_string(), "repo": null, "since": mcp_sec
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let online = agents_with_loop(Some(&running_dir), Some(&loop_dir), &env, || procs.clone());
+        assert_eq!(online.len(), 3, "{online:?}");
+        assert!(online.iter().all(|a| a["pid"] != 702), "unnamed app MCP 702 should be suppressed: {online:?}");
+        assert!(online.iter().any(|a| a["pid"] == 703 && a["name"] == "ia-simplify"), "named app MCP 703 kept: {online:?}");
+        assert!(online.iter().any(|a| a["pid"] == 801), "agy CLI MCP 801 kept: {online:?}");
+        assert!(
+            online.iter().any(|a| a["key"] == "antigravity:sess-1" && a["name"] == "antigravity" && a["connected"] == true),
+            "joined antigravity-app chat connected: {online:?}"
+        );
+        assert!(loop_dir.join("antigravity-sess-closed.json").exists());
+        assert!(loop_dir.join("antigravity-sess-stale.json").exists());
+
+        // Without open `antigravity-app` Loop records, the unnamed app MCP (702) stays listed as fallback.
+        let empty_loop = root.join("loop-empty");
+        std::fs::create_dir_all(&empty_loop).unwrap();
+        let fallback = agents_with_loop(Some(&running_dir), Some(&empty_loop), &env, || procs.clone());
+        assert!(fallback.iter().any(|a| a["pid"] == 702 && a["connected"] == true), "{fallback:?}");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -705,6 +1077,7 @@ mod tests {
         let offline = agents_with_loop(Some(&running_dir), Some(&loop_dir), &env, || procs.clone());
         assert_eq!(offline.len(), 2, "{offline:?}");
         assert_eq!(offline[0]["key"], "cursor:sess-agents");
+        assert_eq!(offline[0]["name"], "cursor");
         assert_eq!(offline[0]["harness"], "cursor");
         assert_eq!(offline[0]["connected"], false);
         assert_eq!(offline[0]["parent"], json!({ "pid": 501, "start": agent_host_lstart }));
@@ -775,5 +1148,21 @@ mod tests {
         if let Some(self_proc) = procs.get(&pid) {
             assert_eq!(formatted, self_proc.start);
         }
+    }
+
+    #[test]
+    fn clean_name_keeps_human_at_names_and_trims_leading_spaces_before_truncating() {
+        // Human names containing ` @ ` or `.local` in task text are kept; path/machine window titles are dropped.
+        assert_eq!(clean_name("review @ checkout").as_deref(), Some("review @ checkout"));
+        assert_eq!(clean_name("fix .local discovery").as_deref(), Some("fix .local discovery"));
+        assert_eq!(clean_name("~/code/impeccable @ Paul's MacBook Pro ("), None);
+        assert_eq!(clean_name("code/impeccable @ devbox"), None);
+        assert_eq!(clean_name("project @ devbox.local"), None);
+        assert_eq!(clean_name("project @ Paul\u{2019}s MacBook Air"), None);
+
+        // Leading whitespace is trimmed before the 40-char cap so blank prefixes never truncate to spaces.
+        let padded = format!("{}review-session", " ".repeat(45));
+        assert_eq!(clean_name(&padded).as_deref(), Some("review-session"));
+        assert_eq!(clean_name(&" ".repeat(45)), None);
     }
 }

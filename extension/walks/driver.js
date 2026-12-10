@@ -1455,7 +1455,6 @@ function escaped(url) {
   void endWalk({ event: 'stopped', by: 'guard', url: String(url).slice(0, 500) }, 'left-site');
 }
 
-// A build without walks has no debugger to hear (shared/build.js `walks`).
 chrome.debugger?.onEvent.addListener((source, method, params) => {
   if (!walk || source.tabId !== walk.tabId) return;
   // A frame's own target: answered as a frame's (`frameEvent`).
