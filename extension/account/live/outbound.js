@@ -195,9 +195,9 @@
     return { html: out, css: css(cssSource, hidden, refs) };
   }
 
-  /** SHA-256 hex of a string's UTF-8 bytes, synchronous: crypto.subtle isn't on every page, and Loop's state wants it at once. */
+  /** SHA-256 hex of bytes (`Uint8Array`) or a string's UTF-8 bytes, synchronous: crypto.subtle isn't on every page, and Loop's state wants it at once. */
   function sha256(s) {
-    const m = new TextEncoder().encode(s);
+    const m = s instanceof Uint8Array ? s : new TextEncoder().encode(s);
     const n = ((m.length + 9 + 63) >> 6) << 6;
     const b = new Uint8Array(n);
     b.set(m); b[m.length] = 0x80;
@@ -222,8 +222,24 @@
   }
   const SHA_K = Uint32Array.from('428a2f98 71374491 b5c0fbcf e9b5dba5 3956c25b 59f111f1 923f82a4 ab1c5ed5 d807aa98 12835b01 243185be 550c7dc3 72be5d74 80deb1fe 9bdc06a7 c19bf174 e49b69c1 efbe4786 0fc19dc6 240ca1cc 2de92c6f 4a7484aa 5cb0a9dc 76f988da 983e5152 a831c66d b00327c8 bf597fc7 c6e00bf3 d5a79147 06ca6351 14292967 27b70a85 2e1b2138 4d2c6dfc 53380d13 650a7354 766a0abb 81c2c92e 92722c85 a2bfe8a1 a81a664b c24b8b70 c76c51a3 d192e819 d6990624 f40e3585 106aa070 19a4c116 1e376c08 2748774c 34b0bcb5 391c0cb3 4ed8aa4a 5b9cca4f 682e6ff3 748f82ee 78a5636f 84c87814 8cc70208 90befffa a4506ceb bef9a3f7 c67178f2'.split(' '), (x) => parseInt(x, 16));
 
-  /** What Loop pins for a pick and checks a keep against: sha256 hex of html + '\n' + css, as they leave. */
-  const hash = ({ html: h, css: c }) => sha256(`${h}\n${c}`);
+  /**
+   * What Loop pins for a pick and checks a keep against: legacy `sha256(html + "\n" + css)` for older Loop builds,
+   * or length-prefixed `sha256(len(html) ‖ html ‖ len(css) ‖ css)` (8-byte big-endian UTF-8 byte counts) when Loop
+   * acknowledges `pickHashV2` in `welcome.capabilities`.
+   */
+  function hash({ html: h, css: c }, v2 = false) {
+    if (!v2) return sha256(`${h ?? ''}\n${c ?? ''}`);
+    const enc = new TextEncoder();
+    const hb = enc.encode(String(h ?? '')), cb = enc.encode(String(c ?? ''));
+    const buf = new Uint8Array(16 + hb.length + cb.length);
+    const v = new DataView(buf.buffer);
+    v.setUint32(0, Math.floor(hb.length / 0x100000000)); v.setUint32(4, hb.length >>> 0);
+    buf.set(hb, 8);
+    const off = 8 + hb.length;
+    v.setUint32(off, Math.floor(cb.length / 0x100000000)); v.setUint32(off + 4, cb.length >>> 0);
+    buf.set(cb, off + 8);
+    return sha256(buf);
+  }
 
   (globalThis.ImpeccableLive ??= {}).outbound = { html, css, element, isSecret, hash };
 })();
