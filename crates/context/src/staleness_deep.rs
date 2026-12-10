@@ -375,7 +375,7 @@ pub fn check_hook_installation(
                 Some(ia.clone()),
                 "auto",
                 format!(
-                    "{} still runs the design hook as Cursor's `preToolUse` write gate, which is retired. Cursor now runs it after each edit on `postToolUse` and hands the findings to the agent as context.",
+                    "{} still runs the design hook as Grok Build's `preToolUse` write gate, which is retired. Grok Build now runs it after each edit on `postToolUse` and hands the findings to the agent as context.",
                     ia
                 ),
                 "Move the entry to `postToolUse`: `impeccable doctor --fix`, `impeccable hooks on`, or the next `impeccable update` does it.".to_string(),

@@ -71,7 +71,7 @@ let admitted = BUILD.devHosts;
 const CONSENT_LINE = 'That page grants an app access. Only the person can, in their own tab: ask them.';
 const text = (t) => ({ content: [{ type: 'text', text: t }] });
 const refused = (t) => ({ content: [{ type: 'text', text: t }], isError: true });
-const KNOWN = { 'claude-code': 'Claude Code', codex: 'Codex', 'codex-mcp-client': 'Codex', cursor: 'Cursor', 'cursor-vscode': 'Cursor', gemini: 'Gemini', 'gemini-cli-mcp-client': 'Gemini', windsurf: 'Windsurf', zed: 'Zed' };
+const KNOWN = { 'claude-code': 'Claude Code', codex: 'Codex', 'codex-mcp-client': 'Codex', cursor: 'Grok Build', 'cursor-vscode': 'Grok Build', gemini: 'Gemini', 'gemini-cli-mcp-client': 'Gemini', windsurf: 'Windsurf', zed: 'Zed' };
 /** The agent as the panel names it: its own client name, made plain. */
 export function agentName(raw) {
   const id = String(raw ?? '').toLowerCase().trim().slice(0, 60);

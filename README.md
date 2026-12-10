@@ -12,7 +12,7 @@ It installs the skills for your coding tools. No account needed.
 
 Reload your coding tool, then run `/impeccable init` in your agent (`$impeccable init` on Codex).
 
-Works with Claude Code, Cursor, Codex CLI, GitHub Copilot, Devin, Replit Agent, Gemini CLI, Grok Build, OpenCode, Google Antigravity, Kiro, Trae, Rovo Dev, Qoder, Mistral Vibe, Pi, Hermes Agent, DeepSeek Harness, Veto, and Muse. Full docs live at [impeccable.style/docs](https://impeccable.style/docs).
+Works with Claude Code, Grok Build, Codex CLI, GitHub Copilot, Devin, Replit Agent, Gemini CLI, OpenCode, Google Antigravity, Kiro, Trae, Rovo Dev, Qoder, Mistral Vibe, Pi, Hermes Agent, DeepSeek Harness, Veto, and Muse. Full docs live at [impeccable.style/docs](https://impeccable.style/docs).
 
 | Without Impeccable | With Impeccable |
 |---|---|
@@ -75,7 +75,7 @@ Apply sends staged copy edits only to the chat agent running live mode; it never
 
 ## Three ways to run the detector
 
-**In your agent.** The design hook scans every UI file your agent edits and hands the findings back before the agent calls the work done. This is where most slop gets caught: without the hook, the detector only runs when someone remembers to run it. It's available on Claude Code, Cursor, Codex, GitHub Copilot, Grok Build, and Hermes Agent, and the installer sets it up. Say yes. [Automatic design checks](https://impeccable.style/docs/hooks).
+**In your agent.** The design hook scans every UI file your agent edits and hands the findings back before the agent calls the work done. This is where most slop gets caught: without the hook, the detector only runs when someone remembers to run it. It's available on Claude Code, Grok Build, Codex, GitHub Copilot, and Hermes Agent, and the installer sets it up. Say yes. [Automatic design checks](https://impeccable.style/docs/hooks).
 
 **In CI or your terminal.** The CLI needs no agent:
 
@@ -120,7 +120,7 @@ npx impeccable install
 
 The installer detects your coding tools, asks whether to install for this project or globally, and offers the design hook where your tool supports one. Accept the hook. Reload your tool afterward. `npx impeccable update` refreshes an existing install. For scripts, pass `--providers=claude,codex,cursor` and `--scope=project|global`.
 
-Three tools need one more step before the hook runs. In Codex, open `/hooks` and approve the project hook (again after an update that changes it). In Grok Build, run `/hooks-trust` or launch with `--trust`. In Hermes Agent, the hook is a plugin: run `hermes plugins enable impeccable-design-hook` once. [Allow the hook in your harness](https://impeccable.style/docs/hooks#allow-the-hook-in-your-harness).
+Three tools need one more step before the hook runs. In Codex, open `/hooks` and approve the project hook (again after an update that changes it). In Grok Build TUI, run `/hooks-trust` or launch with `--trust`. In Hermes Agent, the hook is a plugin: run `hermes plugins enable impeccable-design-hook` once. [Allow the hook in your harness](https://impeccable.style/docs/hooks#allow-the-hook-in-your-harness).
 
 Node is only needed for `npx`. The skill itself runs a self-contained engine binary that ships next to it or downloads once into `~/.impeccable/bin/`.
 
@@ -131,7 +131,7 @@ Node is only needed for `npx`. The skill itself runs a self-contained engine bin
 
 **GitHub Copilot in VS Code:** install [Impeccable from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=renaissance-geek.impeccable) or run `code --install-extension renaissance-geek.impeccable`. Needs VS Code 1.109.3+, Copilot Chat, and a trusted workspace. It installs the skill without the hook. [Details](docs/VSCODE-EXTENSION.md).
 
-**Grok Build:** `grok plugin install pbakaus/impeccable#plugin --trust` installs the skill, agents, and hook.
+**Grok Build TUI:** `grok plugin install pbakaus/impeccable#plugin --trust` installs the skill, agents, and hook.
 
 </details>
 
@@ -155,14 +155,14 @@ Download the ZIP for your tool from [impeccable.style](https://impeccable.style)
 | Tool | Repo folder | Global skills folder |
 |---|---|---|
 | Claude Code | `.claude/` | `~/.claude/skills/` |
-| Cursor | `.cursor/` | |
+| Grok Build | `.cursor/` | |
 | Codex CLI, Replit Agent | `.agents/` | `~/.agents/skills/` |
 | Devin | `.devin/` | `${XDG_CONFIG_HOME:-$HOME/.config}/devin/skills/` |
 | GitHub Copilot | `.github/` | |
 | Gemini CLI | `.gemini/` | |
 | Google Antigravity | `.agent/` | `~/.gemini/config/skills/` |
 | OpenCode | `.opencode/` | |
-| Grok Build | `.grok/` | `~/.grok/skills/` |
+| Grok Build TUI | `.grok/` | `~/.grok/skills/` |
 | Hermes Agent | `.hermes/` | `${HERMES_HOME:-$HOME/.hermes}/skills/` |
 | DeepSeek Harness | `.dsh/` | `${DSH_HOME:-$HOME/.dsh}/skills/` |
 | Pi | `.pi/` | |
@@ -179,7 +179,7 @@ Notes:
 - A manual copy skips the design hook and subagents. Run `npx impeccable install` to get them; it writes each tool's hook pointing at the right skill path.
 - OpenCode also needs `.opencode/commands/impeccable.md` copied into your project's `.opencode/commands/` to provide `/impeccable`.
 - Hermes asks you to trust project-local skills once: run `hermes skills trust` from the project root. Global installs need no trust step.
-- Cursor and Gemini CLI may need Agent Skills enabled in settings. See the [Cursor](https://cursor.com/docs/context/skills) and [Gemini CLI](https://geminicli.com/docs/cli/skills/) skills docs.
+- Grok Build and Gemini CLI may need Agent Skills enabled in settings. See the [Grok Build](https://docs.x.ai/build/overview) and [Gemini CLI](https://geminicli.com/docs/cli/skills/) skills docs.
 - Restart Trae after copying.
 - `impeccable install` and `update` manage a DeepSeek Harness global copy only when `DSH_HOME` is inside your home directory.
 - Muse is user-scope only: copy `workspace/custom-skills/impeccable` into `~/workspace/custom-skills/`. Consumer Muse exposes no native lifecycle hooks or subagent files for installers to emit, so Muse installs ship the skill without the design hook or native subagents; the agent roles run inline from `reference/degraded/`. The layout's sources are community, not Meta; see the Muse note in `docs/HARNESSES.md`.

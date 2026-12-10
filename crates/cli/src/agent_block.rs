@@ -423,7 +423,7 @@ pub(crate) fn write_cursor(path: &Path, on: &[&str]) -> Result<bool> {
         }
         // A rule there that isn't ours (no header of ours) is left as it is.
         if before.as_ref().is_some_and(|b| !b.starts_with(CURSOR_HEAD)) {
-            return Err("a Cursor rule of that name is already there".into());
+            return Err("a Grok Build rule of that name is already there".into());
         }
         let start = before.clone().unwrap_or_else(|| CURSOR_HEAD.to_string());
         let after = with_switches(&start, on)?;
@@ -481,7 +481,7 @@ pub(crate) fn listing(io: &impeccable_common::Io) -> String {
     let mut files: Vec<(&str, PathBuf, Option<String>)> =
         user_rule_files(io).into_iter().map(|(n, f)| (n, f, None)).collect();
     if let Some(cursor) = cursor_personal_file(io) {
-        files.push(("Cursor", cursor, Some(format!("this repository's {CURSOR_RULE}"))));
+        files.push(("Grok Build", cursor, Some(format!("this repository's {CURSOR_RULE}"))));
     }
     if files.is_empty() {
         return "No agent's user-level rule file found.\n".into();

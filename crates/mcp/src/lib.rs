@@ -649,7 +649,7 @@ fn is_loop_only_tool(name: &str) -> bool {
 /// The harness a client is, as Loop's refusal names it.
 fn client_label(client: &str) -> String {
     let c = client.to_ascii_lowercase();
-    for (key, label) in [("antigravity", "Antigravity"), ("cursor", "Cursor"), ("copilot", "GitHub Copilot"), ("opencode", "opencode"), ("gemini", "Gemini CLI")] {
+    for (key, label) in [("antigravity", "Antigravity"), ("cursor", "Grok Build"), ("copilot", "GitHub Copilot"), ("opencode", "opencode"), ("gemini", "Gemini CLI")] {
         if c.contains(key) {
             return label.to_string();
         }

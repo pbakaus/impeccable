@@ -7703,6 +7703,10 @@ Then, on Paul's decision (Loop answer 01a2593c-b5bc-701e-a214-8b9b657009c6) that
 
 When a signed-in Pro or Team account runs `context` inside a folder without a GitHub repository, `context` emits `FOUNDATIONS_CONNECT: <app-home>/-/connect` right after `PLAN` so the world-builder guidance points at the account's own app origin (production or staging) with the one step to connect Foundations. `context-plan-pro` and `context-plan-team` both stage a signed-in paid account in a plain temporary folder, so both goldens were re-recorded from the binary and reviewed line by line: only the `FOUNDATIONS_CONNECT: https://app.impeccable.style/app/-/connect` paragraph was added between `PLAN` and `LOOP_ROUND`. `context-plan-free`, `context-plan-signed-out`, and all other `context-*` cases did not move (99 pass, 0 fail).
 
+## Recorded 2026-12-09: Cursor renamed to Grok Build (`.grok` to Grok Build TUI)
+
+Per Paul (Loop answer `01a259a1-5c32-7b0d-b099-79f73ec13238`), customer-facing mentions of Cursor now read Grok Build, and the `.grok` terminal companion reads Grok Build TUI (all `.cursor/` and `.grok/` detection, paths, CLI flags, and internal ids stay unchanged). Re-recorded from the binary and reviewed by hand: `harnesses-catalog` (`cursor.label` → `Grok Build`, `grok.label` → `Grok Build TUI`), `doctor-cursor-gate-json`, `doctor-cursor-gate-fix`, `live-generate-local-verdicts`, and `live-poll-help`. Nothing else moved.
+
 ## Recorded 2026-12-10: `loop connect --upgrade` wires Claude Code's user-level `SessionStart` hook
 
 Because Claude Code is now strictly hook-only for How we build and Loop lines, `spec(io, &target, helper)` includes the standalone `SessionStart` hook (`IMPECCABLE_HOOK_HARNESS=claude '<launcher>' hook`, timeout 5) in `settings.json` alongside Loop's hooks and `#2010`'s `PostToolUse` (`Bash`) `designer-hook`. `loop-connect-upgrade-json` was re-recorded from the binary and reviewed line by line: stdout, stderr, exit code, and `.oracle-home/.claude-other/settings.json` are byte-identical, and `.oracle-home/.claude/settings.json` adds only those two entries.

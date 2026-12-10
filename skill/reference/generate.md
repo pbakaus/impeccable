@@ -36,16 +36,16 @@ Done when you have a vocabulary action, a count from 1 to 8, and the element des
 
 Reuse the running dev server and existing browser tab rather than spawning a second server or window.
 
-1. **Find the dev server** (stop at the first hit): user message, an open browser tab (Claude Code: `tabs_context`), a harness-started server (Claude Code: `preview_list`), or terminal output. Use its origin as `--dev-url`. With no hit, omit `--dev-url` and run without waiting so boot probes and returns a verdict: on `browser_needed` open `devUrl` per step 2 and rerun with `--dev-url <devUrl> --wait-for-browser 60000`; on `no_dev_server` start the dev script as instructed (Claude Code: `preview_start`; Cursor: background terminal; Codex: yielded exec), wait for its URL, then rerun with `--dev-url <url>`.
+1. **Find the dev server** (stop at the first hit): user message, an open browser tab (Claude Code: `tabs_context`), a harness-started server (Claude Code: `preview_list`), or terminal output. Use its origin as `--dev-url`. With no hit, omit `--dev-url` and run without waiting so boot probes and returns a verdict: on `browser_needed` open `devUrl` per step 2 and rerun with `--dev-url <devUrl> --wait-for-browser 60000`; on `no_dev_server` start the dev script as instructed (Claude Code: `preview_start`; Grok Build: background terminal; Codex: yielded exec), wait for its URL, then rerun with `--dev-url <url>`.
 2. **Open the element's route, then start.** Use the route the request names or that `--target` serves (`--dev-url` takes only the origin):
-   - **Cursor** (`browser_navigate`) and **Claude Code** (`navigate`, reusing any matching `tabId` from `tabs_context`): open the URL, then run `live-generate` with `--dev-url <url> --wait-for-browser 60000` (these harnesses ignore `--open`).
+   - **Grok Build** (`browser_navigate`) and **Claude Code** (`navigate`, reusing any matching `tabId` from `tabs_context`): open the URL, then run `live-generate` with `--dev-url <url> --wait-for-browser 60000` (these harnesses ignore `--open`).
    - **No browser tool** (Codex, others): run with `--open --wait-for-browser 120000`. On `browser_open_failed`, print `url` in one line and rerun with `--wait-for-browser 120000`.
 
 ```bash
 {{scripts_path}}/impeccable live-generate --target src/App.jsx --dev-url http://127.0.0.1:5173/ --selector ".pricing-grid" --action bolder --count 3 --boot --wait-for-browser 60000
 ```
 
-Run in the foreground on Cursor and Claude Code, and in a yielded foreground exec on Codex. Flags: `--target` (obvious rendering file, optional), `--dev-url` (origin from step 1), `--selector` (prefer a unique class, then landmark + class, id last since variants duplicate the element; for plural repeated items like "the pricing cards", target their container; one source read or `--dry-run` is allowed if unsure), `--boot` (loads docs, tolerates missing files, hides bottom bar, reuses running helper), plus optional `--prompt`, `--text`, and 1-based `--index`.
+Run in the foreground on Grok Build and Claude Code, and in a yielded foreground exec on Codex. Flags: `--target` (obvious rendering file, optional), `--dev-url` (origin from step 1), `--selector` (prefer a unique class, then landmark + class, id last since variants duplicate the element; for plural repeated items like "the pricing cards", target their container; one source read or `--dry-run` is allowed if unsure), `--boot` (loads docs, tolerates missing files, hides bottom bar, reuses running helper), plus optional `--prompt`, `--text`, and 1-based `--index`.
 
 Read `boot` first, then `event`. Every verdict's `_instructions` win over this file; decisions you own:
 - `ambiguous`: target the listed candidates' common container, or rerun with `--text` or `--index`.
@@ -66,7 +66,7 @@ Reply and wait for the user's choice in one call:
 {{scripts_path}}/impeccable live-poll --reply EVENT_ID done --file src/App.jsx --then-poll
 ```
 
-Wait per harness (no short `--timeout=`, never sleep or poll on a timer): **Claude Code** foreground with 600000 ms timeout; **Codex** yielded foreground exec; **Cursor** background terminal notifying on `"type":"(accept|discard|variant_mount_failed|exit)"`. On `{"type":"timeout"}`, re-poll at most twice (~30 minutes total); after the third timeout, tell the user the variants stay live on the page to Accept or Discard and message you, then end your turn (one `live-poll` resumes into Step 4). On edit failure after GENERATING, run `--reply EVENT_ID error "Short reason"` without `--then-poll`.
+Wait per harness (no short `--timeout=`, never sleep or poll on a timer): **Claude Code** foreground with 600000 ms timeout; **Codex** yielded foreground exec; **Grok Build** background terminal notifying on `"type":"(accept|discard|variant_mount_failed|exit)"`. On `{"type":"timeout"}`, re-poll at most twice (~30 minutes total); after the third timeout, tell the user the variants stay live on the page to Accept or Discard and message you, then end your turn (one `live-poll` resumes into Step 4). On edit failure after GENERATING, run `--reply EVENT_ID error "Short reason"` without `--then-poll`.
 
 Tell the user in one line where their variants are: *"Three [bolder] variants are live on [the pricing cards]: cycle with the floating bar's arrows, adjust the Tune knobs, and Accept the keeper."*
 
