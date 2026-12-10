@@ -233,8 +233,17 @@ function notice(host) {
 // The person's click on the notice is their press: the side panel opens on the agent's tab, with the question.
 chrome.notifications?.onClicked.addListener((id) => {
   if (id !== NOTICE) return;
-  if (Number.isInteger(panelBefore?.tabId)) void openTabPanel(panelBefore.tabId);
-  else void chrome.tabs?.query?.({ active: true, lastFocusedWindow: true }).then(([front]) => { if (Number.isInteger(front?.id)) return openTabPanel(front.id); }).catch(() => undefined);
+  const targetTabId = (walk?.agent && Number.isInteger(walk.tabId)) ? walk.tabId : Number.isInteger(panelBefore?.tabId) ? panelBefore.tabId : null;
+  if (targetTabId !== null) {
+    if (panelBefore && !(panelBefore.open && targetTabId === panelBefore.tabId)) panelBefore.openedTabs.add(targetTabId);
+    void openTabPanel(targetTabId);
+  } else {
+    void chrome.tabs?.query?.({ active: true, lastFocusedWindow: true }).then(([front]) => {
+      if (!Number.isInteger(front?.id)) return;
+      if (panelBefore && !(panelBefore.open && front.id === panelBefore.tabId)) panelBefore.openedTabs.add(front.id);
+      return openTabPanel(front.id);
+    }).catch(() => undefined);
+  }
   void Promise.resolve(chrome.notifications.clear(NOTICE)).catch(() => undefined);
 });
 
@@ -250,9 +259,10 @@ async function notePanel() {
     open: Array.isArray(open) && open.some((context) => context.windowId === windowId && (context.tabId == null || context.tabId === -1 || context.tabId === tabId)),
     windowId,
     tabId,
+    openedTabs: new Set(),
   };
   // Chrome may want a press of the person's for this: then the toolbar icon opens it, as for any question.
-  if (!panelBefore.open && tabId !== null) await openTabPanel(tabId);
+  if (!panelBefore.open && tabId !== null && await openTabPanel(tabId)) panelBefore.openedTabs.add(tabId);
 }
 
 /** At the session's end: the panel as it was before, its default view or closed. */
@@ -260,8 +270,9 @@ function leavePanel() {
   dispatch({ type: 'agent-over' });
   const was = panelBefore;
   panelBefore = null;
-  if (!was || was.open || (was.tabId === null && was.windowId === null)) return;
-  closeTabPanel(was.tabId, was.windowId);
+  if (!was) return;
+  for (const tabId of was.openedTabs) closeTabPanel(tabId, was.windowId);
+  if (!was.open && was.openedTabs.size === 0 && was.tabId === null && was.windowId !== null) closeTabPanel(null, was.windowId);
 }
 
 async function go(url) {
