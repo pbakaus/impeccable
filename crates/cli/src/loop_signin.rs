@@ -94,7 +94,7 @@ fn handoff_for_account(account: &impeccable_account::config::Account, home: &Pat
 fn handoff_at(account: &impeccable_account::config::Account, sock: &Path) -> Outcome {
     use impeccable_account::http::ApiError;
     use impeccable_account::session::{Session, SessionError};
-    use serde_json::{json, Value};
+    use serde_json::Value;
     use std::io::{BufReader, Write};
     use std::time::{Duration, Instant};
 
@@ -137,12 +137,17 @@ fn handoff_at(account: &impeccable_account::config::Account, sock: &Path) -> Out
         send_refused(&mut stream, "invalid_authorize");
         return Outcome::Fallback;
     };
+    let mac_id = reply
+        .get("mac_id")
+        .and_then(Value::as_str)
+        .filter(|s| valid_mac_id(s));
 
     // Keep `stream` open through POST and the loopback GET: closing early tells
-    // Loop we gave up and opens the browser.
+    // Loop we gave up and opens the browser. Never put `mac_id` in any URL or log.
     let endpoint = format!("{}/cli/v1/loop/sign-in", account.issuer);
+    let body = sign_in_body(&query, mac_id);
     let post = session.call(|client, token| {
-        client.post_json(&endpoint, token, json!({ "query": query }))
+        client.post_json(&endpoint, token, body.clone())
     });
     let resp = match post {
         Ok(v) => v,
@@ -420,6 +425,19 @@ fn redirect_matches_expected(redirect: &str, expected: &url::Url) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+fn valid_mac_id(raw: &str) -> bool {
+    raw.len() == 64 && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[cfg(target_os = "macos")]
+fn sign_in_body(query: &str, mac_id: Option<&str>) -> serde_json::Value {
+    match mac_id {
+        Some(id) if valid_mac_id(id) => serde_json::json!({ "query": query, "mac_id": id }),
+        _ => serde_json::json!({ "query": query }),
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn clean_login(raw: &str) -> Option<String> {
     let s: String = raw
         .trim()
@@ -642,6 +660,7 @@ mod tests {
         assert!(head.to_ascii_lowercase().contains("authorization: bearer at_test_bearer_token"), "{head}");
         let body_json: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body_json["query"], expected_query);
+        assert!(body_json.get("mac_id").is_none(), "mac_id must be omitted when absent: {body_json}");
         assert!(cb_seen_path.lock().unwrap().starts_with("GET /callback?code=SECRET_ONE_USE_CODE&state=st1 "), "{:?}", cb_seen_path.lock().unwrap());
 
         let _ = std::fs::remove_dir_all(&root);
@@ -1006,5 +1025,117 @@ mod tests {
             elapsed < Duration::from_secs(1),
             "expected overall completion deadline, waited {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn mac_id_validation_and_sign_in_body_omit_missing_or_malformed() {
+        let valid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert!(valid_mac_id(valid));
+        assert_eq!(
+            sign_in_body("q=1", Some(valid)),
+            serde_json::json!({ "query": "q=1", "mac_id": valid })
+        );
+        assert_eq!(sign_in_body("q=1", None), serde_json::json!({ "query": "q=1" }));
+        for bad in [
+            "",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg",
+        ] {
+            assert!(!valid_mac_id(bad), "expected invalid mac_id: {bad}");
+            let body = sign_in_body("q=1", Some(bad));
+            assert_eq!(body, serde_json::json!({ "query": "q=1" }), "{bad}");
+            assert!(body.get("mac_id").is_none());
+        }
+    }
+
+    #[test]
+    fn handoff_forwards_valid_mac_id_in_post_body_only_and_drops_malformed() {
+        let valid_mac_id = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+        for (tag, sent_mac_id, expected_forwarded) in [
+            ("valid-mac-id", valid_mac_id, Some(valid_mac_id)),
+            ("raw-uuid-mac-id", "550e8400-e29b-41d4-a716-446655440000", None),
+        ] {
+            let cb_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let cb_port = cb_listener.local_addr().unwrap().port();
+            let cb_seen_path = Arc::new(Mutex::new(String::new()));
+            let (tx_done, rx_done) = std::sync::mpsc::channel::<()>();
+            let cb_seen_clone = cb_seen_path.clone();
+            let cb_thread = thread::spawn(move || {
+                let (mut s, _) = cb_listener.accept().unwrap();
+                let (first, _, _) = read_http_request(&mut s);
+                *cb_seen_clone.lock().unwrap() = first;
+                let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                s.write_all(resp.as_bytes()).unwrap();
+                let _ = tx_done.send(());
+            });
+
+            let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let api_port = api_listener.local_addr().unwrap().port();
+            let api_url = format!("http://127.0.0.1:{api_port}");
+            let posted = Arc::new(Mutex::new((String::new(), String::new(), String::new())));
+            let posted_clone = posted.clone();
+            let api_thread = thread::spawn(move || {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let (first, head, body) = read_http_request(&mut s);
+                *posted_clone.lock().unwrap() = (first, head, body);
+                let payload = serde_json::json!({
+                    "redirect": format!("http://127.0.0.1:{cb_port}/callback?code=c1&state=st1"),
+                    "login": "ada"
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                s.write_all(resp.as_bytes()).unwrap();
+            });
+
+            let (root, account) = make_signed_in_account(tag, &api_url);
+            let (_sock, sock_listener) = bind_signin_sock(&root, "dev");
+            let expected_query = format!(
+                "client_id=impeccable-mac&redirect_uri=http%3A%2F%2F127.0.0.1%3A{cb_port}%2Fcallback&state=st1"
+            );
+            let auth_url = format!("http://127.0.0.1:{api_port}/app/oauth/authorize?{expected_query}");
+            let mac_id_val = sent_mac_id.to_string();
+            let sock_thread = thread::spawn(move || {
+                let (mut s, _) = sock_listener.accept().unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                let reply = format!(
+                    "{}\n",
+                    serde_json::json!({ "authorize": auth_url, "mac_id": mac_id_val })
+                );
+                s.write_all(reply.as_bytes()).unwrap();
+                s.flush().unwrap();
+                rx_done.recv().unwrap();
+                s.write_all(b"{\"signedIn\":true}\n").unwrap();
+                s.flush().unwrap();
+            });
+
+            let outcome = handoff_for_account(&account, &root);
+            sock_thread.join().unwrap();
+            cb_thread.join().unwrap();
+            api_thread.join().unwrap();
+
+            assert_eq!(outcome, Outcome::SignedIn(Some("ada".into())), "{tag}");
+            let msg = message(&outcome).unwrap();
+            assert!(!msg.contains(sent_mac_id), "mac_id must never appear in user output: {msg}");
+
+            let (first, head, body) = posted.lock().unwrap().clone();
+            assert_eq!(first, "POST /cli/v1/loop/sign-in HTTP/1.1", "mac_id must never appear in URL: {first}");
+            assert!(!head.contains(sent_mac_id), "mac_id must never appear in headers: {head}");
+            assert!(!cb_seen_path.lock().unwrap().contains(sent_mac_id), "mac_id must never appear in callback URL");
+
+            let body_json: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(body_json["query"], expected_query);
+            assert_eq!(body_json.get("mac_id").and_then(serde_json::Value::as_str), expected_forwarded, "{tag}: {body_json}");
+
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 }
