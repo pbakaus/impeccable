@@ -258,6 +258,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         }
         "loop" => crate::loop_install::run(rest, io),
         "designer" => crate::designer::run(rest, io),
+        "designer-hook" => crate::designer_hook::run(io),
         "switches" => crate::agent_block::run(rest, io),
         // Hidden: the harness catalog Pristine mirrors (REN-3043).
         "harnesses" => crate::harness_catalog::run(rest, io),
@@ -615,6 +616,7 @@ const KNOWN_VERBS: &[&str] = &[
     "agents",
     "loop",
     "designer",
+    "designer-hook",
     "switches",
     "harnesses",
     "agent-lines",
