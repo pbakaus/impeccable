@@ -2654,13 +2654,60 @@ fn opencode_connect_upgrade_refreshes_plugin_and_preserves_config() {
     assert_eq!(folder["skipped"], false, "{check_json}");
     assert_eq!(folder["had"], serde_json::json!(["plugin:wake"]), "{check_json}");
 
-    // Upgrade succeeds, keeps the plugin intact, and preserves opencode.json untouched.
+    // Seed an older plugin and its matching journal snapshot so --upgrade performs a real
+    // plugin refresh rather than a no-op (while keeping the file engine-owned for disconnect).
+    let older_plugin = "// older impeccable loop wake plugin\nexport const ImpeccableLoop = async () => ({});\n";
+    let older_bytes: Vec<u8> = older_plugin.as_bytes().to_vec();
+    let older_hash: String = {
+        use sha2::Digest;
+        sha2::Sha256::digest(&older_bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let plugin_canon = fs::canonicalize(&plugin_file).unwrap();
+    let journal_path = journals(&b)
+        .into_iter()
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("impeccable-loop-opencode-")
+        })
+        .expect("an opencode journal");
+    let mut journal: serde_json::Value = serde_json::from_str(&read(&journal_path)).unwrap();
+    journal["spec"]["wakePlugin"] = serde_json::Value::String(older_plugin.to_string());
+    let mut updated_snap = false;
+    for snap in journal["snapshots"].as_array_mut().unwrap() {
+        if snap["path"].as_str().map(Path::new) == Some(plugin_canon.as_path()) {
+            snap["last_written_value"] = serde_json::json!(older_bytes);
+            snap["written_hash"] = serde_json::Value::String(older_hash.clone());
+            updated_snap = true;
+        }
+    }
+    assert!(updated_snap, "expected opencode plugin snapshot in {journal}");
+    for res in journal["resources"].as_array_mut().unwrap() {
+        if res["kind"] == "plugin" {
+            res["last_written_value"] = serde_json::Value::String(older_plugin.to_string());
+        }
+    }
+    fs::write(&journal_path, serde_json::to_string_pretty(&journal).unwrap()).unwrap();
+    fs::write(&plugin_file, older_plugin).unwrap();
+    assert_eq!(read(&plugin_file), older_plugin);
+
+    // Upgrade refreshes the older plugin to the current plugin and preserves opencode.json untouched.
     let upgrade = b.run(&["loop", "connect", "--upgrade", "--agent", "opencode", "--json"]);
     assert!(upgrade.status.success(), "{}", text(&upgrade));
     let up_json: serde_json::Value = serde_json::from_slice(&upgrade.stdout).unwrap();
     assert_eq!(up_json["ok"], true, "{up_json}");
     assert_eq!(read(&plugin_file), current_plugin);
     assert_eq!(read(&config_file), config_before);
+
+    // Disconnect still removes the upgraded plugin cleanly and restores opencode.json.
+    let disc = b.run(&["loop", "disconnect"]);
+    assert!(disc.status.success(), "{}", text(&disc));
+    assert!(!plugin_file.exists(), "disconnect should remove the upgraded plugin");
+    assert_eq!(read(&config_file), "{\"theme\":\"mine\"}\n");
 }
 
 #[test]
