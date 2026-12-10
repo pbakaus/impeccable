@@ -1998,16 +1998,27 @@ describe('Global bar labels', () => {
     };
     const sync = runInNewContext(`${fn}\nsyncPageChatSendButton`, ctx);
 
+    // Collapsed and empty (even while focused): Send stays hidden.
     sync();
     assert.equal(btn.style.display, 'none');
     assert.equal(btn.disabled, true);
 
-    input.value = 'tighter';
+    // Expanded while empty: Send is visible but disabled.
     ctx.pageChatExpanded = true;
+    input.value = '';
+    sync();
+    assert.equal(btn.style.display, 'inline-flex');
+    assert.equal(btn.disabled, true);
+
+    // Collapsed with text: Send is visible and enabled.
+    ctx.pageChatExpanded = false;
+    input.value = 'tighter';
     sync();
     assert.equal(btn.style.display, 'inline-flex');
     assert.equal(btn.disabled, false);
 
+    // Locked while a Steer run is in flight: Send stays hidden.
+    ctx.pageChatExpanded = true;
     ctx.steerLocked = true;
     sync();
     assert.equal(btn.style.display, 'none');
