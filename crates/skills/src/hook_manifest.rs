@@ -1160,9 +1160,10 @@ pub fn prune_retired_grok_install(root: &str) -> Result<bool, String> {
                     Err(_) => continue,
                 };
                 if meta.file_type().is_symlink() {
-                    if crate::providers::is_impeccable_skill_name(&name)
-                        && std::fs::remove_file(&full).is_ok()
-                    {
+                    if crate::providers::is_impeccable_skill_name(&name) {
+                        std::fs::remove_file(&full).map_err(|e| {
+                            format!("Failed to remove retired .grok skill {full}: {e}")
+                        })?;
                         removed = true;
                         removed_in_skills = true;
                     }
@@ -1177,7 +1178,9 @@ pub fn prune_retired_grok_install(root: &str) -> Result<bool, String> {
                 if (is_impeccable || is_pinned)
                     && std::fs::canonicalize(&full).is_ok_and(|c| c.starts_with(&grok_canon))
                 {
-                    util::rm_rf(&full);
+                    std::fs::remove_dir_all(&full).map_err(|e| {
+                        format!("Failed to remove retired .grok skill {full}: {e}")
+                    })?;
                     removed = true;
                     removed_in_skills = true;
                 }
@@ -1196,9 +1199,12 @@ pub fn prune_retired_grok_install(root: &str) -> Result<bool, String> {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if name.starts_with("impeccable-") && name.ends_with(".md") {
                     let full = jsp::join(&[&agents_dir, &name]);
-                    if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_file() || m.file_type().is_symlink())
-                        && std::fs::remove_file(&full).is_ok()
+                    if std::fs::symlink_metadata(&full)
+                        .is_ok_and(|m| m.is_file() || m.file_type().is_symlink())
                     {
+                        std::fs::remove_file(&full).map_err(|e| {
+                            format!("Failed to remove retired .grok agent {full}: {e}")
+                        })?;
                         removed = true;
                         removed_in_agents = true;
                     }
