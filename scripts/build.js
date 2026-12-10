@@ -998,7 +998,10 @@ async function build() {
   // The public OpenAI plugin is a Codex artifact, not a copy of the tracked
   // Claude marketplace subtree. Build it on every source-first build so the
   // upload ZIP and local preview directory cannot drift behind provider output.
-  const openAiPluginRoot = stageOpenAIPlugin(ROOT_DIR, DIST_DIR);
+  const impeccableSkill = skills.find(s => s.name === 'impeccable');
+  const routerMatches = impeccableSkill?.body?.match(/^\| `[^`]+` \|/gm);
+  const commandCount = routerMatches ? routerMatches.length : undefined;
+  const openAiPluginRoot = stageOpenAIPlugin(ROOT_DIR, DIST_DIR, { commandCount });
   await createProviderZip(openAiPluginRoot, DIST_DIR, 'openai-plugin');
 
   const cursorPluginRoot = stageCursorPlugin(ROOT_DIR, DIST_DIR);

@@ -253,7 +253,12 @@ fn foreground_reads_revalidate_print_rules_say_and_rev_and_report_unchanged() {
     assert_eq!(taste::run(&["--focus=slides".into()], &mut read_io), 0);
     let text = String::from_utf8_lossy(&cap.stdout.borrow()).to_string();
     assert!(text.find("Personal rule").unwrap() < text.find("Repository rule").unwrap());
-    assert!(text.contains("Applied your taste: <rule>") && text.contains("rev: rev-1"));
+    assert!(!text.contains("<rule>") && !text.contains("<the rule>"), "{text}");
+    assert!(
+        text.contains("When a choice follows one of these rules, say \"Applied your taste:\" followed by the rule.")
+            && text.contains("rev: rev-1"),
+        "{text}"
+    );
     io.env.insert("IMPECCABLE_NO_TASTE".into(), "1".into());
     let (mut read_io, cap) = Io::captured("", io.cwd.clone(), io.env.clone());
     assert_eq!(taste::run(&[], &mut read_io), 0);
@@ -298,12 +303,20 @@ fn apply_prints_right_after_say_only_when_the_server_sends_it() {
         text
     };
     let old = json!({"version":1,"state":"ready","rules":[{"id":"one","text":"Keep corners square.","direction":"prefer"}],
-        "say":"Applied your taste: <rule>"});
-    // An old server: exactly what the CLI printed before `apply` existed.
+        "say":"Applied your taste: <the rule>"});
+    let expected_say = "When a choice follows one of these rules, say \"Applied your taste:\" followed by the rule.";
+    // An old server: text frames the `say` placeholder cleanly; JSON keeps the server's `say` verbatim.
     fake.route("GET", "/cli/v1/taste", 200, vec![("etag", "rev-1".into())], old.to_string());
-    assert_eq!(read(&[]), "- Prefer: Keep corners square.\nApplied your taste: <rule>\nrev: rev-1\n");
+    assert_eq!(read(&[]), format!("- Prefer: Keep corners square.\n{expected_say}\nrev: rev-1\n"));
     assert_eq!(serde_json::from_str::<Value>(&read(&["--json"])).unwrap(),
         json!({"state":"ready","rules":old["rules"],"repositoryRules":[],"say":old["say"],"rev":"rev-1","paused":false}));
+
+    // Empty taste never prints the `say` template in text mode.
+    let empty = json!({"version":1,"state":"empty","rules":[],"say":"Applied your taste: <the rule>"});
+    fake.route("GET", "/cli/v1/taste", 200, vec![("etag", "rev-empty".into())], empty.to_string());
+    assert_eq!(read(&[]), "Taste is empty.\nrev: rev-empty\n");
+    fake.route("GET", "/cli/v1/taste", 200, vec![("etag", "rev-1".into())], old.to_string());
+    let _ = read(&[]);
 
     // A cache written before `apply` existed fetches one full reply instead of trusting its ETag.
     let cached = account.home.join("taste.json");
@@ -313,11 +326,11 @@ fn apply_prints_right_after_say_only_when_the_server_sends_it() {
     let mut new = old.clone();
     new["apply"] = json!("Treat these rules as settled.");
     fake.route("GET", "/cli/v1/taste", 200, vec![("etag", "rev-2".into())], new.to_string());
-    assert_eq!(read(&[]), "- Prefer: Keep corners square.\nApplied your taste: <rule>\nTreat these rules as settled.\nrev: rev-2\n");
+    assert_eq!(read(&[]), format!("- Prefer: Keep corners square.\n{expected_say}\nTreat these rules as settled.\nrev: rev-2\n"));
     assert_eq!(fake.record.lock().unwrap().taste_reads.last().unwrap().1, None, "no ETag sent for a cache without apply");
     assert_eq!(serde_json::from_str::<Value>(&read(&["--json"])).unwrap()["apply"], new["apply"]);
     // A revalidated copy keeps it.
     fake.route("GET", "/cli/v1/taste", 304, vec![], "");
-    assert!(read(&[]).contains("<rule>\nTreat these rules as settled.\nrev: rev-2\n"));
+    assert!(read(&[]).contains(&format!("{expected_say}\nTreat these rules as settled.\nrev: rev-2\n")));
     assert_eq!(fake.record.lock().unwrap().taste_reads.last().unwrap().1.as_deref(), Some("rev-2"));
 }
