@@ -1,0 +1,10 @@
+{
+  "stdout": "{\"ok\":true,\"cliVersion\":\"4.13.7\",\"loopVersion\":\"0.2.6\",\"folders\":[{\"agent\":\"claude\",\"path\":\"<WS>/.oracle-home/.claude\",\"had\":[\"Stop:lifecycle\"],\"added\":[\"SessionStart:lifecycle\",\"StopFailure:lifecycle\",\"PostToolUse:register\",\"PreToolUse:adoption\",\"SessionStart:context\",\"UserPromptSubmit:presence\"],\"skipped\":false},{\"agent\":\"claude\",\"path\":\"<WS>/.oracle-home/.claude-other\",\"had\":[],\"added\":[],\"skipped\":true,\"reason\":\"no_loop_hooks\"}]}\n",
+  "stderr": "",
+  "exit": 0,
+  "signal": null,
+  "files": {
+    ".oracle-home/.claude-other/settings.json": "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo other\"}]}]}}\n",
+    ".oracle-home/.claude/settings.json": "{\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"'<WS>/.oracle-home/Applications/Impeccable Loop.app/Contents/MacOS/loop-hook' 'claude' 'lifecycle'\"\n          }\n        ]\n      },\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"echo mine\"\n          }\n        ]\n      }\n    ]\n  }\n}\n"
+  }
+}

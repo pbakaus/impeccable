@@ -301,16 +301,13 @@
    * from 1. The detector gives one row per rule, at the first of its elements on the page; align and optical give one
    * row per miss. Rows carry words and selectors only, never markup or style. With `scope` (a pick's selector), a
    * detector rule counts only its elements that are the pick or inside it; align and optical were measured inside it.
-   * `unsure`: a counted finding outside the pick ("(and 3 more)") may speak for elements inside it that the list doesn't
-   * name. The pick's own design rows still stand; the caller says a rule elsewhere may also apply, and never that the
-   * pick's design is fine.
+   * A pick's scan lists every element of each rule (`unfoldRepeats`), so inside or outside is read from the list itself.
    * `gone`: the scope names nothing on the page any more, so nothing was checked.
    */
   function rowsOf({ detector = [], align = [], optical = [] }, scope = '') {
     const pick = scope ? query(scope)[0] ?? null : null;
-    if (scope && !pick) return { rows: [], unsure: false, gone: true };
+    if (scope && !pick) return { rows: [], gone: true };
     const inPick = (item) => !pick || (!item.isPageLevel && query(item.selector).some((node) => pick === node || pick.contains(node)));
-    const unsure = !!pick && detector.some((item) => !inPick(item) && (item.findings ?? []).some((f) => / \(and \d+ more\)$/.test(f.detail ?? '')));
     const rules = new Map();
     for (const item of detector) {
       if (!inPick(item)) continue;
@@ -335,7 +332,7 @@
         });
       }
     }
-    return { rows: rows.sort(before).map((row, i) => ({ ...row, n: i + 1 })), unsure };
+    return { rows: rows.sort(before).map((row, i) => ({ ...row, n: i + 1 })) };
   }
 
   /** How far off, in Align check's words, by the way it should move. */
@@ -365,9 +362,9 @@
    */
   function showCheck(found, scope = '', marked = false) {
     findings = [];
-    const { rows, unsure, gone } = rowsOf(found, scope);
+    const { rows, gone } = rowsOf(found, scope);
     if (marked) for (const row of rows) if (row.f) row.miss = missOf(row.f);
-    if (gone) return { rows, unsure, gone };
+    if (gone) return { rows, gone };
     mount();
     const { w, h } = size();
     svg.setAttribute('width', w);
@@ -380,7 +377,7 @@
     gold?.show(rows.flatMap((row, i) => (row.f ? [[i, { f: row.f, say: row.miss.say, node: query(row.f.subject?.selector)[0] }]] : [])), seen, { point: (i) => tell(i), pick: (i) => tell(i, true) });
     // A design rule is about a whole element: the spotlight shows it, and a loupe made for a few pixels would not.
     spots = rows.map((r) => (r.box ? { s: r.box, a: r.anchor ?? r.box, gap: r.gap ?? { x: r.box.x + r.box.w / 2, y: r.box.y + Math.min(r.box.h, 48) / 2 }, label: r.fix, zoom: r.kind !== 'design', k: r.k ?? ZOOM, gutter: false } : null));
-    return { rows: rows.map(({ f: _f, anchor: _anchor, gap: _gap, k: _k, ...row }) => row), unsure };
+    return { rows: rows.map(({ f: _f, anchor: _anchor, gap: _gap, k: _k, ...row }) => row) };
   }
 
   /** A capture's own pixel width, for its scale: the worker passes the image alone. */

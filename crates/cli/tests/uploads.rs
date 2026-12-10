@@ -140,3 +140,55 @@ fn one_kind_on_sends_only_that_kind() {
     run(&env, &root, &["detect", "."]);
     assert_eq!(uploads(&fake), vec!["/cli/v1/critiques".to_string(), "/cli/v1/design".to_string()]);
 }
+
+#[test]
+fn screenshots_migrate_with_critiques_for_signed_in_accounts_and_respect_explicit_off() {
+    let (_fake, env, root) = signed_in("uploads-screenshots-migration");
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    impeccable_account::store::private_dir(&account.dir()).unwrap();
+    // Pre-upgrade signed-in account with critiques on and screenshots never set.
+    impeccable_account::store::write_private(
+        &account.dir().join("uploads.json"),
+        br#"{"on":["critiques"],"healthMigrated":true}"#,
+    )
+    .unwrap();
+
+    // Turning critiques on via `impeccable critiques on` (and loading uploads) migrates screenshots on once.
+    assert!(run(&env, &root, &["critiques", "on"]).status.success());
+    let status = run(&env, &root, &["uploads", "--json"]);
+    assert!(status.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(v["uploads"]["critiques"], true, "{v}");
+    assert_eq!(v["uploads"]["screenshots"], true, "{v}");
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(account.dir().join("uploads.json")).unwrap()).unwrap();
+    assert_eq!(stored["screenshotsMigrated"], serde_json::json!(true), "{stored}");
+
+    // Turning screenshots off on its own records explicit `"off"` and sticks across reloads and `critiques off` / `on`.
+    assert!(run(&env, &root, &["uploads", "off", "screenshots"]).status.success());
+    let stored_off: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(account.dir().join("uploads.json")).unwrap()).unwrap();
+    assert_eq!(stored_off["off"], serde_json::json!(["screenshots"]), "{stored_off}");
+    assert!(run(&env, &root, &["critiques", "off"]).status.success());
+    assert!(run(&env, &root, &["critiques", "on"]).status.success());
+    let after_off = run(&env, &root, &["uploads", "--json"]);
+    assert!(after_off.status.success());
+    let v2: serde_json::Value = serde_json::from_slice(&after_off.stdout).unwrap();
+    assert_eq!(v2["uploads"]["critiques"], true, "{v2}");
+    assert_eq!(v2["uploads"]["screenshots"], false, "{v2}");
+
+    // Signed-out account: never migrates screenshots on, even with pre-upgrade critiques on.
+    assert!(run(&env, &root, &["logout"]).status.success());
+    impeccable_account::store::private_dir(&account.dir()).unwrap();
+    impeccable_account::store::write_private(
+        &account.dir().join("uploads.json"),
+        br#"{"on":["critiques"]}"#,
+    )
+    .unwrap();
+    assert!(run(&env, &root, &["critiques", "on"]).status.success());
+    let signed_out = run(&env, &root, &["uploads", "--json"]);
+    assert!(signed_out.status.success());
+    let v3: serde_json::Value = serde_json::from_slice(&signed_out.stdout).unwrap();
+    assert_eq!(v3["uploads"]["critiques"], true, "{v3}");
+    assert_eq!(v3["uploads"]["screenshots"], false, "{v3}");
+}
