@@ -33,6 +33,11 @@ const MANIFEST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '
 const STAMP = `${CACHED}.verified`;
 
 function exists(p) { try { return !!p && fs.statSync(p).isFile(); } catch { return false; } }
+function runnable(p) {
+  if (!exists(p)) return false;
+  if (OS === 'windows') return true;
+  try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; }
+}
 // A stamp counts only while it holds an accepted digest and the binary's size,
 // and the binary has not changed since it was written.
 function stampValid(accepted) {
@@ -95,7 +100,11 @@ async function download() {
 }
 async function locate() {
   const envBin = process.env.IMPECCABLE_BIN;
-  if (exists(envBin)) return envBin;
+  if (envBin) {
+    if (runnable(envBin)) return envBin;
+    process.stderr.write(`impeccable: IMPECCABLE_BIN is set to ${envBin} but it is not executable; refusing to fall back\n`);
+    process.exit(127);
+  }
   const fromPkg = fromPackage();
   if (exists(fromPkg)) return fromPkg;
   if (exists(CACHED)) {

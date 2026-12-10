@@ -288,6 +288,32 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
     assert.deepEqual(cacheEntries(dir), []);
   });
 
+  it('fails closed when IMPECCABLE_BIN is set but missing or not executable', async () => {
+    const { dir, shim } = stageShim();
+    const pkgDir = path.join(dir, 'node_modules', PLATFORM_PKG);
+    fs.mkdirSync(path.join(pkgDir, 'bin'), { recursive: true });
+    fs.writeFileSync(
+      path.join(pkgDir, 'package.json'),
+      `${JSON.stringify({ name: PLATFORM_PKG, version: VERSION }, null, 2)}\n`,
+    );
+    fs.writeFileSync(
+      path.join(pkgDir, 'bin', 'impeccable'),
+      '#!/bin/sh\necho "fallback-platform-ran"\n',
+      { mode: 0o755 },
+    );
+    const nonExec = path.join(dir, 'not-executable');
+    fs.writeFileSync(nonExec, '#!/bin/sh\necho nope\n', { mode: 0o644 });
+    for (const bad of [path.join(dir, 'missing-bin'), nonExec]) {
+      const res = await run(shim, ['hi'], {
+        ...process.env, IMPECCABLE_HOME: dir, IMPECCABLE_DOWNLOAD_BASE: base, IMPECCABLE_BIN: bad,
+      });
+      assert.equal(res.status, 127, `${bad}: ${res.stderr}`);
+      assert.equal(res.stdout, '', `${bad}: must not fall back to platform package`);
+      assert.match(res.stderr, /IMPECCABLE_BIN.*refusing to fall back/);
+      assert.deepEqual(requests, [], 'no download attempted');
+    }
+  });
+
   // The precedence the download cases above depend on being absent: with the
   // optional dependency installed, the shim never reaches the cache or the
   // download. Those packages ship with every engine release, so a shim run
