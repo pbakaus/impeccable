@@ -856,18 +856,19 @@ describe('Check list on the page', () => {
   });
 
   it('keeps only the rules with an element inside a pick', async () => {
-    const { rows, unsure } = await check.evaluate((f) => globalThis.__impeccableAlign.showCheck({ detector: f.detector }, '.cards'), found);
-    assert.deepEqual([rows.map((r) => [r.n, r.what, r.where]), unsure], [[[1, 'Label above a heading', '.cards .eyebrow:nth-child(2)']], false]);
-    assert.deepEqual(await check.evaluate(() => globalThis.__impeccableAlign.showCheck({}, '.missing')), { rows: [], unsure: false, gone: true }, 'a pick no longer on the page checks nothing');
+    const { rows } = await check.evaluate((f) => globalThis.__impeccableAlign.showCheck({ detector: f.detector }, '.cards'), found);
+    assert.deepEqual(rows.map((r) => [r.n, r.what, r.where]), [[1, 'Label above a heading', '.cards .eyebrow:nth-child(2)']]);
+    assert.deepEqual(await check.evaluate(() => globalThis.__impeccableAlign.showCheck({}, '.missing')), { rows: [], gone: true }, 'a pick no longer on the page checks nothing');
   });
 
-  // Catches (REN-3145) a pick's own design misses dropped because a counted finding elsewhere ("(and 2 more)") may also
-  // speak for it: the pick said "Design wasn't checked" and hid the misses inside it.
-  it('keeps a pick’s own design rows when a counted finding outside it may also speak for elements inside', async () => {
-    const counted = { detector: [{ selector: '.hero h1', findings: [{ type: 'low-contrast', name: 'Low contrast text', detail: '3.1:1 (and 2 more)' }] }] };
-    assert.deepEqual(await check.evaluate((f) => globalThis.__impeccableAlign.showCheck(f, '.cards'), counted), { rows: [], unsure: true });
-    const inside = { detector: [...counted.detector, { selector: '.cards .eyebrow:nth-child(2)', findings: [{ type: 'eyebrow', name: 'Label above a heading', detail: 'one' }] }] };
-    const { rows, unsure } = await check.evaluate((f) => globalThis.__impeccableAlign.showCheck(f, '.cards'), inside);
-    assert.deepEqual([rows.map((r) => [r.n, r.kind, r.what]), unsure], [[[1, 'design', 'Label above a heading']], true]);
+  // Catches (REN-3145, Paul's Loop answer 01a25907) a pick's design rows guessed from a folded list: with every element
+  // of a rule listed (the core's unfoldRepeats), the pick gets exactly the rule's elements inside it, and one outside
+  // speaks for nothing in it.
+  it('reads inside or outside the pick from every element of a rule', async () => {
+    const pair = (selector) => ({ selector, findings: [{ type: 'low-contrast', name: 'Low contrast text', detail: '3.1:1' }] });
+    const outside = { detector: [pair('.hero h1'), pair('.hero p')] };
+    assert.deepEqual(await check.evaluate((f) => globalThis.__impeccableAlign.showCheck(f, '.cards'), outside), { rows: [] });
+    const { rows } = await check.evaluate((f) => globalThis.__impeccableAlign.showCheck(f, '.cards'), { detector: [...outside.detector, pair('.cards .eyebrow:nth-child(2)')] });
+    assert.deepEqual(rows.map((r) => [r.n, r.kind, r.what, r.where]), [[1, 'design', 'Low contrast text', '.cards .eyebrow:nth-child(2)']]);
   });
 });

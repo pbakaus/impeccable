@@ -1,0 +1,7 @@
+{
+  "stdout": "{\"ok\":false,\"cliVersion\":\"4.13.7\",\"error\":\"--upgrade and --check go with loop connect [--agent claude|codex|antigravity|cursor] [--json], and nothing else.\\nUsage: impeccable loop install [--version X.Y.Z] [--no-open] [--connect|--no-connect] [--taste|--no-taste]\\n       impeccable loop update [--no-open]\\n       impeccable loop connect [--agent claude|codex|antigravity] [--taste|--no-taste] [--json]\\n       impeccable loop connect --upgrade|--check [--agent claude|codex|antigravity|cursor] [--json]\\n       impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]\\n       impeccable loop status [--json]\\n       impeccable loop disconnect\"}\n",
+  "stderr": "",
+  "exit": 1,
+  "signal": null,
+  "files": {}
+}

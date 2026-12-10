@@ -13,7 +13,7 @@
  */
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -704,72 +704,6 @@ describe('release.mjs guards', () => {
     assert.match(stale.stderr, /walk helpers bbbb2222, but pristine main has aaaa1111/);
     const fresh = release('aaaa1111');
     assert.match(fresh.stdout, /walk helpers aaaa1111 match pristine main/);
-  });
-
-  it('extension --no-walks: attaches only dist/extension-no-walks.zip and skips walk-helper checks', () => {
-    write('site/pages/changelog.astro', `${CHANGELOG}<article>\n  <div class="changelog-version-header"><span class="cf-version">Extension v2.0.0</span></div>\n  <ul class="cf-items">\n    <li><strong>Store build.</strong> Walks held.</li>\n  </ul>\n</article>\n`);
-    // Remove the full archives from the shared fixture so this test proves neither is required.
-    fs.rmSync(path.join(workDir, 'dist/extension.zip'));
-    fs.rmSync(path.join(workDir, 'dist/extension-firefox.zip'));
-    git(workDir, 'add', '-A');
-    git(workDir, 'commit', '-m', 'ext changelog without full zips');
-    git(workDir, 'push', 'origin', 'main');
-    // Refuses when scripts/build-extension.js does not build extension-no-walks.zip yet.
-    write('scripts/build-extension.js', '// builds only extension.zip\n');
-    git(workDir, 'add', 'scripts/build-extension.js');
-    git(workDir, 'commit', '-m', 'build script without no-walks');
-    git(workDir, 'push', 'origin', 'main');
-    const unsupported = runRelease(workDir, 'extension', '--no-walks');
-    assert.equal(unsupported.code, 1);
-    assert.match(unsupported.stderr, /scripts\/build-extension\.js does not produce dist\/extension-no-walks\.zip/);
-    // Once scripts/build-extension.js supports extension-no-walks.zip, refuses while the artifact is missing.
-    write('scripts/build-extension.js', '// builds extension-no-walks.zip\n');
-    git(workDir, 'add', 'scripts/build-extension.js');
-    git(workDir, 'commit', '-m', 'build script with no-walks');
-    git(workDir, 'push', 'origin', 'main');
-    const missing = runRelease(workDir, 'extension', '--no-walks');
-    assert.equal(missing.code, 1);
-    assert.match(missing.stderr, /Missing artifact: dist\/extension-no-walks\.zip/);
-    // With only dist/extension-no-walks.zip present (neither full zip and no PRISTINE_DIR), passes and attaches only it.
-    write('dist/extension-no-walks.zip', 'fake-no-walks-zip');
-    git(workDir, 'add', 'dist/extension-no-walks.zip');
-    git(workDir, 'commit', '-m', 'add no-walks zip');
-    git(workDir, 'push', 'origin', 'main');
-    const ok = runReleaseWith({ PRISTINE_DIR: path.join(root, 'does-not-exist') }, workDir, 'extension', '--no-walks');
-    assert.equal(ok.code, 0, ok.stdout + ok.stderr);
-    assert.match(ok.stdout, /gh release create ext-v2\.0\.0.*"dist\/extension-no-walks\.zip"/);
-    assert.doesNotMatch(ok.stdout, /dist\/extension\.zip/);
-    assert.doesNotMatch(ok.stdout, /dist\/extension-firefox\.zip/);
-    assert.match(ok.stdout, /Upload `dist\/extension-no-walks\.zip` to the Chrome Web Store/);
-    assert.doesNotMatch(ok.stdout, /addons\.mozilla\.org/);
-    // Refused on non-extension components.
-    for (const comp of ['skill', 'cli', 'engine']) {
-      const bad = runRelease(workDir, comp, '--no-walks');
-      assert.notEqual(bad.code, 0, comp);
-      assert.match(bad.stderr, /--no-walks applies to the extension release only/);
-    }
-  });
-
-  it('extension --no-walks: real run removes any stale archive before build and refuses if build does not recreate it', { skip: process.platform === 'win32' && 'fake bun is a sh script' }, () => {
-    write('site/pages/changelog.astro', `${CHANGELOG}<article>\n  <div class="changelog-version-header"><span class="cf-version">Extension v2.0.0</span></div>\n  <ul class="cf-items">\n    <li><strong>Store build.</strong> Walks held.</li>\n  </ul>\n</article>\n`);
-    write('scripts/build-extension.js', '// builds extension-no-walks.zip\n');
-    write('.gitignore', 'dist/extension-no-walks.zip\n');
-    git(workDir, 'add', '-A');
-    git(workDir, 'commit', '-m', 'setup stale no-walks test');
-    git(workDir, 'push', 'origin', 'main');
-    // Plant an untracked stale archive and a fake bun that succeeds without writing a new one.
-    write('dist/extension-no-walks.zip', 'stale-zip');
-    const fakeBin = path.join(root, 'fake-bun-bin');
-    fs.mkdirSync(fakeBin, { recursive: true });
-    fs.writeFileSync(path.join(fakeBin, 'bun'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    const res = spawnSync(process.execPath, [path.join(workDir, 'scripts/release.mjs'), 'extension', '--no-walks'], {
-      cwd: workDir,
-      encoding: 'utf-8',
-      env: { ...process.env, ...ENGINE_GUARDS_OFF, ...ACCOUNT_OFF, PATH: `${fakeBin}:${process.env.PATH}` },
-    });
-    assert.equal(res.status, 1, res.stdout + res.stderr);
-    assert.match(res.stderr, /did not produce dist\/extension-no-walks\.zip/);
-    assert.equal(fs.existsSync(path.join(workDir, 'dist/extension-no-walks.zip')), false);
   });
 
   it('refuses when a release artifact is missing', () => {

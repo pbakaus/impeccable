@@ -164,11 +164,6 @@ packZip(path.join(DIST, 'extension.zip'), chromeStageDir, ['*.DS_Store']);
 const reviewerTestDir = path.join(DIST, 'extension-reviewer-test');
 stageReviewerTest(EXT_DIR, reviewerTestDir);
 packZip(path.join(DIST, 'extension-reviewer-test.zip'), reviewerTestDir, ['*.DS_Store']);
-// The walks-held store build: sign-in and Live, no walks or their permissions. The fallback submission if the walk
-// guard isn't cleared for the store in time (REN-3192); walks come in a store update after.
-const heldStageDir = path.join(DIST, 'extension-chrome-no-walks');
-stageStore(EXT_DIR, heldStageDir, { walks: false });
-packZip(path.join(DIST, 'extension-no-walks.zip'), heldStageDir, ['*.DS_Store']);
 
 // --- 3b. Firefox: stage an unpacked build (consumed by `web-ext lint` in CI),
 // then zip it for AMO. ---
