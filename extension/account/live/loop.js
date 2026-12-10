@@ -205,7 +205,8 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     port.onMessage.addListener((message) => { if (conn === mine) { mine.heard = true; void heard(mine, message); } });
     setTimeout(() => { if (conn === mine && mine.phase !== 'welcomed') close(ABSENT_MS); }, HANDSHAKE_MS).unref?.();
     // keepEcho: a removal's or an apply's keep names the press it answers (cmdId, docId, selGen), so Loop may require it.
-    post({ type: 'hello', protoMin: PROTO, protoMax: PROTO, capabilities: ['keepEcho'] });
+    // pickHashV2: supports length-prefixed UTF-8 pick hashing when Loop acknowledges it in welcome.capabilities.
+    post({ type: 'hello', protoMin: PROTO, protoMax: PROTO, capabilities: ['keepEcho', 'pickHashV2'] });
   }
 
   /** No Loop for server `at`: said, with the Loop that is installed when this build may switch to its server. */
@@ -280,6 +281,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     if (m.type === 'welcome') {
       if (mine.phase !== 'asserted' || m.proto !== PROTO) { close(REFUSED_MS); return; }
       mine.phase = 'welcomed';
+      mine.pickHashV2 = Array.isArray(m.capabilities) && m.capabilities.includes('pickHashV2');
       say(null);
       sendFocus();
       sendState();
@@ -314,7 +316,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       const into = await start(tabId, docId).catch(() => null);
       if (conn !== mine || owner !== mineOwner) return;
       if (into !== docId || !owns(tabId, docId)) { release('close'); return; }
-      const took = await toPill(tabId, docId, ownerGen, { own: true, until: LEASE_MS });
+      const took = await toPill(tabId, docId, ownerGen, { own: true, until: LEASE_MS, ...(mine.pickHashV2 ? { hashV2: true } : {}) });
       if (conn === mine && owner === mineOwner && took?.ok !== true) release('close');
       return;
     }

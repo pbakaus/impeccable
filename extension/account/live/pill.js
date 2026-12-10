@@ -507,7 +507,7 @@
   function pinPick(at) {
     const out = O().element(at.html, at.css, { secret: inSecret(), hidden: secretNames() });
     at.out = { html: out.html, css: out.css };
-    at.hash = O().hash(at.out);
+    at.hash = O().hash(at.out, Boolean(LP?.hashV2));
   }
 
   function pinnedNow() {
@@ -1052,8 +1052,10 @@
     LP.ids = [];
   }
 
-  function own(ownerGen, ms) {
+  function own(ownerGen, ms, hashV2 = false) {
     startedByLoop = true;
+    const nextV2 = Boolean(hashV2);
+    // The same active ownership again: only its deadline moves.
     if (LP?.active && LP.ownerGen === ownerGen) { LP.until = Date.now() + ms; return; }
     if (LP) {
       if (S.mode === 'working') {
@@ -1063,16 +1065,18 @@
         L.render.restore();
         S.mode = S.el ? 'asking' : LP.mode === 'browse' ? 'browsing' : 'picking';
       }
+      const rehash = Boolean(LP.hashV2) !== nextV2;
       LP.active = true;
       LP.ownerGen = ownerGen;
       LP.until = Date.now() + ms;
       LP.last = '';
       LP.rev = 0;
       LP.removing = false;
+      LP.hashV2 = nextV2;
       if (S.el && !S.el.isConnected && !document.querySelector('[data-live-variant]')) {
         S.el = null; S.pick = null; S.versions = []; S.cur = 0; S.cmp = false;
         S.mode = LP.mode === 'browse' ? 'browsing' : 'picking';
-      } else if (S.el && S.pick && !S.pick.hash) {
+      } else if (S.el && S.pick && (!S.pick.hash || rehash)) {
         pinPick(S.pick);
       }
       clearInterval(leaseTimer);
@@ -1086,7 +1090,7 @@
       S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false;
       L.render.restore();
     }
-    LP = { active: true, ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0, mode: 'browse', engine: 'designer', drewWith: null, place: null, removing: false, offered: false };
+    LP = { active: true, ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0, mode: 'browse', engine: 'designer', drewWith: null, place: null, removing: false, offered: false, hashV2: nextV2 };
     clearInterval(leaseTimer);
     leaseTimer = setInterval(() => { if (LP?.active && Date.now() > LP.until) pauseLoop(); }, 500);
     if (!host) mount();
@@ -1273,7 +1277,8 @@
     if (!m || sender.id !== chrome.runtime.id || sender.tab) return false;
     if (m.report) { reply({ state: stateNow() }); return false; }
     if ('notice' in m) { notice(m.notice); reply({ ok: true }); return false; }
-    if (m.own === true) { own(m.ownerGen, m.until); reply({ ok: true }); return false; }
+    if (m.own === true) { own(m.ownerGen, m.until, m.hashV2); reply({ ok: true }); return false; }
+    // Past its own clock, the lease is over whatever arrives: nothing runs, and it isn't renewed back to life.
     if (LP?.active && Date.now() > LP.until) pauseLoop();
     if (m.own === false) {
       if (m.reason === 'close') {

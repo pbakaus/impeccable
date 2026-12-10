@@ -104,7 +104,7 @@ describe('Live via Loop: the extension’s end', () => {
     await serve(w);
     await w.focusTo();
     await w.focusTo();
-    assert.deepEqual(w.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1, capabilities: ['keepEcho'] }]);
+    assert.deepEqual(w.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1, capabilities: ['keepEcho', 'pickHashV2'] }]);
     assert.deepEqual([w.toPill.filter(([, , m]) => !m.report), w.started, w.assertions], [[], [], []]);
     assert.deepEqual(await w.fromPill({ ownerGen: 1, draw: { element: {}, steer: null } }), { ok: false });
   });
@@ -131,7 +131,7 @@ describe('Live via Loop: the extension’s end', () => {
     assert.deepEqual(other.whys, [{ loop: 'absent', found: 'staging' }]);
     const probes = other.ports.filter((p) => p.name !== 'style.impeccable.loop_live');
     assert.ok(probes.every((p) => p.name === 'style.impeccable.loop_live_staging' ? p.closed : true), 'a probe that answered is let go');
-    assert.deepEqual(other.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1, capabilities: ['keepEcho'] }], 'nothing is said on a probe');
+    assert.deepEqual(other.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1, capabilities: ['keepEcho', 'pickHashV2'] }], 'nothing is said on a probe');
     const closed = world({ loop: 'exits' });
     await serve(closed);
     assert.deepEqual(closed.whys, [{ loop: 'closed' }], 'installed, not running: its helper exits at once');
@@ -237,6 +237,15 @@ describe('Live via Loop: the extension’s end', () => {
     w.clock.pass(1000);
     await tick(600);
     assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 4, own: false, reason: 'lease' }], 'past the lease, ownership pauses');
+  });
+
+  it('forwards hashV2 to the pill only when Loop acknowledges pickHashV2 in welcome', async () => {
+    const v2 = world();
+    await serve(v2);
+    await v2.say({ type: 'challenge', nonce: NONCE });
+    await v2.say({ type: 'welcome', proto: 1, capabilities: ['pickHashV2'] });
+    await v2.say({ type: 'own', ownerGen: 5, rev: v2.lastState().rev });
+    assert.deepEqual(v2.toPill.filter(([, , m]) => m.own), [[7, 'doc-7', { ownerGen: 5, own: true, until: LEASE_MS, hashV2: true }]]);
   });
 
   it('drops the tab the moment Chrome loses focus, but not to Loop’s line holding it', async () => {
@@ -455,7 +464,7 @@ describe('Live via Loop: the extension’s end', () => {
     w.tab.url = 'http://localhost:5173/';
     for (const f of w.heard.updated) f(7, { url: w.tab.url }, { id: 7, active: true, url: w.tab.url });
     await tick(100);
-    assert.deepEqual(w.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1, capabilities: ['keepEcho'] }]);
+    assert.deepEqual(w.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1, capabilities: ['keepEcho', 'pickHashV2'] }]);
   });
 
   it('hears no page, no other site, no other document and no older ownership', async () => {
@@ -640,12 +649,33 @@ describe('Live via Loop: what leaves the extension', () => {
     assert.ok(!/title="t{201,}"/.test(html), 'values capped at 200');
   });
 
-  // The vector Loop's own tests hold too (CryptoKit agrees), so the two ends can't drift (REN-2916).
-  it('hashes a pick as Loop does: sha256 of html, a newline, then css', async () => {
-    const got = await page.evaluate(() => globalThis.ImpeccableLive.outbound.hash({ html: '<button>Café</button>', css: 'button{}' }));
-    assert.equal(got, 'e3673e91fade9c925e2a8e54d9f68809bfbbd8e7c0013fda80a1c9c2b871356d');
+  // The vectors Loop's own tests hold too (CryptoKit agrees), so the two ends can't drift.
+  it('hashes a pick as Loop does: legacy html + newline + css by default, length-prefixed UTF-8 when negotiated', async () => {
+    const refV2 = (h, c) => {
+      const hb = Buffer.from(h, 'utf8'), cb = Buffer.from(c, 'utf8');
+      const hl = Buffer.alloc(8), cl = Buffer.alloc(8);
+      hl.writeBigUInt64BE(BigInt(hb.length)); cl.writeBigUInt64BE(BigInt(cb.length));
+      return createHash('sha256').update(Buffer.concat([hl, hb, cl, cb])).digest('hex');
+    };
+    const legacy = await page.evaluate(() => globalThis.ImpeccableLive.outbound.hash({ html: '<button>Café</button>', css: 'button{}' }));
+    assert.equal(legacy, 'e3673e91fade9c925e2a8e54d9f68809bfbbd8e7c0013fda80a1c9c2b871356d');
+    const got = await page.evaluate(() => globalThis.ImpeccableLive.outbound.hash({ html: '<button>Café</button>', css: 'button{}' }, true));
+    assert.equal(got, '16e9351a8948b2ac70606535fb6eadc83e436a2ee6b2f435a6e7625995a30903');
+    assert.equal(got, refV2('<button>Café</button>', 'button{}'));
+    // Boundary collision pair: identical under legacy html + "\n" + css, distinct with length prefixes.
+    const [la, lb, a, b] = await page.evaluate(() => [
+      globalThis.ImpeccableLive.outbound.hash({ html: '<div>a</div>\nb{}', css: 'c{}' }),
+      globalThis.ImpeccableLive.outbound.hash({ html: '<div>a</div>', css: 'b{}\nc{}' }),
+      globalThis.ImpeccableLive.outbound.hash({ html: '<div>a</div>\nb{}', css: 'c{}' }, true),
+      globalThis.ImpeccableLive.outbound.hash({ html: '<div>a</div>', css: 'b{}\nc{}' }, true),
+    ]);
+    assert.equal(la, lb);
+    assert.equal(a, '10d5f8b16fe0b8e3097b106ee1895d6002b588fdd7f276e18a67d8973b6fe067');
+    assert.equal(b, '5d4d8fa5669459219a6cf8f22423ada37eb40ca619ede4d036abb17c7d545bf1');
+    assert.notEqual(a, b);
     const big = 'x'.repeat(256 * 1024);
     assert.equal(await page.evaluate((h) => globalThis.ImpeccableLive.outbound.hash({ html: h, css: 'é' }), big), createHash('sha256').update(`${big}\né`).digest('hex'));
+    assert.equal(await page.evaluate((h) => globalThis.ImpeccableLive.outbound.hash({ html: h, css: 'é' }, true), big), refV2(big, 'é'));
   });
 
   it('keeps CSS that styles, minus attribute-value tests and URL queries', async () => {
@@ -1184,5 +1214,47 @@ describe('Live via Loop: the worker and the pill together', () => {
     const draw = (await page.evaluate(() => window.__sent)).filter((m) => m.draw).at(-1).draw;
     assert.ok(!draw.element.css.includes('551177') && !draw.element.css.includes('otp-wrap'), draw.element.css);
     assert.equal(draw.element.name, 'b');
+  });
+
+  it('pins and removes with length-prefixed pick hashes under hashV2, and rehashes a preserved pick when format changes', async () => {
+    const refV2 = (h, c) => {
+      const hb = Buffer.from(h, 'utf8'), cb = Buffer.from(c, 'utf8');
+      const hl = Buffer.alloc(8), cl = Buffer.alloc(8);
+      hl.writeBigUInt64BE(BigInt(hb.length)); cl.writeBigUInt64BE(BigInt(cb.length));
+      return createHash('sha256').update(Buffer.concat([hl, hb, cl, cb])).digest('hex');
+    };
+    await direct({ ownerGen: 9, own: false, reason: 'close' });
+    // 1. Legacy ownership: pick #hero in remove mode and confirm reported + removed hashes match legacy html + "\n" + css.
+    await direct({ ownerGen: 95, own: true, until: 60_000 });
+    const s0 = (await direct({ report: true })).state;
+    await direct({ ownerGen: 95, cmd: { kind: 'mode', mode: 'remove' }, selGen: s0.selGen });
+    const hero = await (await page.$('#hero')).boundingBox();
+    await page.mouse.move(hero.x + 10, hero.y + 10);
+    await page.mouse.click(hero.x + 10, hero.y + 10);
+    await tick(50);
+    const legacyState = (await direct({ report: true })).state;
+    assert.equal(legacyState.pick?.name, 'Hero');
+    const legacyRes = await direct({ ownerGen: 95, cmd: { kind: 'remove' }, selGen: legacyState.selGen });
+    assert.equal(legacyRes.outcome, 'done');
+    assert.equal(legacyRes.hash, legacyState.pick.hash);
+    assert.equal(createHash('sha256').update(`${legacyRes.element.html}\n${legacyRes.element.css}`).digest('hex'), legacyState.pick.hash);
+    // 2. Blur pauses (clearing pending removal) and re-owning with hashV2: true rehashes the preserved pick to length-prefixed v2.
+    await direct({ ownerGen: 95, own: false, reason: 'blur' });
+    await direct({ ownerGen: 96, own: true, until: 60_000, hashV2: true });
+    const v2State = (await direct({ report: true })).state;
+    const expectedV2 = refV2(legacyRes.element.html, legacyRes.element.css);
+    assert.equal(v2State.pick?.hash, expectedV2, 'preserved pick is rehashed to v2 on hashV2 ownership');
+    assert.notEqual(v2State.pick?.hash, legacyState.pick.hash);
+    // 3. Remove under hashV2 reports the length-prefixed v2 hash matching its element bytes.
+    const v2Res = await direct({ ownerGen: 96, cmd: { kind: 'remove' }, selGen: v2State.selGen });
+    assert.equal(v2Res.outcome, 'done');
+    assert.equal(v2Res.hash, expectedV2);
+    assert.equal(refV2(v2Res.element.html, v2Res.element.css), v2Res.hash);
+    // 4. Switching back to legacy ownership rehashes the preserved pick back to legacy.
+    await direct({ ownerGen: 96, own: false, reason: 'blur' });
+    await direct({ ownerGen: 97, own: true, until: 60_000 });
+    const backState = (await direct({ report: true })).state;
+    assert.equal(backState.pick?.hash, legacyState.pick.hash, 'preserved pick rehashes back to legacy when hashV2 is absent');
+    await direct({ ownerGen: 97, own: false, reason: 'close' });
   });
 });
