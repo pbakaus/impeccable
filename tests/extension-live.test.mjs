@@ -439,18 +439,23 @@ describe('Live pill', () => {
     const pa = root?.querySelector('.pa');
     return {
       tag: root?.querySelector('.tag:not([hidden])')?.textContent ?? null,
+      picked: pa?.querySelector('.sel-pill .sp-name')?.textContent ?? null,
       pill: pa && !pa.hidden ? [...pa.querySelectorAll('input, button, span, div:not(:has(*))')].map((n) => n.textContent.trim() || n.getAttribute('aria-label') || n.placeholder).filter(Boolean).join(' ') : '',
-      versions: [...(pa?.querySelectorAll('.strip button') ?? [])].map((b) => `${b.textContent}${b.getAttribute('aria-pressed') === 'true' ? '*' : ''}`),
+      versions: [...(pa?.querySelectorAll('.vstrip button') ?? [])].map((b) => `${b.textContent}${b.getAttribute('aria-pressed') === 'true' ? '*' : ''}`),
     };
   });
   // A real click: the pill acts only on the person's own input.
   const press = async (selector) => (await pillPage.evaluateHandle((sel) => ImpeccableLive.pill.root().querySelector(sel), selector)).asElement().click();
-  // Every action is a key under the field; a press draws at once.
-  const drawWith = (action) => press(`[data-go="${action}"]`);
+  // Select a sub-command from the 3x3 action popover and submit with Go.
+  const drawWith = async (action) => {
+    await press('[data-a="actions"]');
+    await press(`.act-pop [data-act="${action}"]`);
+    await press('[data-a="go"]');
+  };
   const pageState = () => pill(() => [document.body.innerHTML, document.head.innerHTML]);
   const waitFor = (fn) => pillPage.waitForFunction(fn, { timeout: 5000 });
-  const versionsShown = (n) => waitFor(`ImpeccableLive.pill?.root().querySelectorAll('.strip button').length === ${n}
-    && !ImpeccableLive.pill.root().querySelector('.pill[aria-busy="true"]')`);
+  const versionsShown = (n) => waitFor(`ImpeccableLive.pill?.root().querySelectorAll('.vstrip button').length === ${n}
+    && !ImpeccableLive.pill.root().querySelector('.cbar[aria-busy="true"]')`);
 
   before(async () => {
     pillPage = await browser.newPage();
@@ -483,15 +488,17 @@ describe('Live pill', () => {
     await pillPage.mouse.move(cta.x + 8, cta.y + 8);
     assert.equal((await ui()).tag, 'a');
     await pillPage.mouse.click(cta.x + 8, cta.y + 8);
-    assert.match((await ui()).pill, /Describe a change Go Bolder/);
+    assert.match((await ui()).pill, /Describe a change.*Action/);
     // Esc lets go of the link, and the hero is picked instead.
     await pillPage.keyboard.press('Escape');
     const hero = await (await pillPage.$('#hero')).boundingBox();
     await pillPage.mouse.move(hero.x + hero.width - 10, hero.y + hero.height - 10);
     await pillPage.mouse.click(hero.x + hero.width - 10, hero.y + hero.height - 10);
-    assert.equal((await ui()).tag, 'Hero');
-    assert.deepEqual(await pill(() => [...ImpeccableLive.pill.root().querySelectorAll('[data-go]')].map((b) => b.textContent)),
+    assert.equal((await ui()).picked, 'Hero');
+    await press('[data-a="actions"]');
+    assert.deepEqual(await pill(() => [...ImpeccableLive.pill.root().querySelectorAll('.act-pop [data-act]')].map((b) => b.textContent)),
       ['Bolder', 'Quieter', 'Distill', 'Polish', 'Typeset', 'Colorize', 'Layout', 'Delight', 'Overdrive']);
+    await pillPage.keyboard.press('Escape'); // closes action popover
     assert.equal(navigated, false, 'a picking click opened the link');
   });
 
@@ -565,6 +572,17 @@ describe('Live pill', () => {
     await versionsShown(5);
     const frames = () => pill(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     try {
+      await pillPage.setViewport({ width: 390, height: 700 });
+      await frames();
+      // Quick theme toggle flips light/dark on the bar, and both bars stay inside a 390px viewport.
+      await press('.gbar [data-a="theme"]');
+      const firstTheme = await pill(() => ImpeccableLive.pill.root().querySelector('.ui').getAttribute('data-bar-theme'));
+      assert.ok(firstTheme === 'light' || firstTheme === 'dark', `theme toggle set ${firstTheme}`);
+      await press('.gbar [data-a="theme"]');
+      const secondTheme = await pill(() => ImpeccableLive.pill.root().querySelector('.ui').getAttribute('data-bar-theme'));
+      assert.equal(secondTheme, firstTheme === 'dark' ? 'light' : 'dark');
+      const gbarRect = await pill(() => { const r = ImpeccableLive.pill.root().querySelector('.gbar').getBoundingClientRect(); return { left: r.left, right: r.right, width: innerWidth }; });
+      assert.ok(gbarRect.left >= 0 && gbarRect.right <= gbarRect.width, `gbar sits at ${gbarRect.left}..${gbarRect.right} in ${gbarRect.width}`);
       await pillPage.setViewport({ width: 320, height: 700 });
       await frames();
       const outside = await pill(() => [...ImpeccableLive.pill.root().querySelectorAll('.pa button')]
@@ -572,8 +590,12 @@ describe('Live pill', () => {
       assert.deepEqual(outside, []);
       await pill(() => { document.body.style.height = '4000px'; scrollTo(0, 3000); });
       await frames();
-      const bar = await pill(() => { const r = ImpeccableLive.pill.root().querySelector('.pa').getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: innerHeight }; });
-      assert.ok(bar.top >= 0 && bar.bottom <= bar.height, `the bar sits at ${bar.top}..${bar.bottom} in a window ${bar.height} high`);
+      const bar = await pill(() => {
+        const r = ImpeccableLive.pill.root().querySelector('.pa').getBoundingClientRect();
+        const g = ImpeccableLive.pill.root().querySelector('.gbar').getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom, gbarTop: g.top, height: innerHeight };
+      });
+      assert.ok(bar.top >= 0 && bar.bottom <= bar.gbarTop, `the bar sits at ${bar.top}..${bar.bottom} above gbar at ${bar.gbarTop} in a window ${bar.height} high`);
     } finally {
       await pill(() => { scrollTo(0, 0); document.body.style.height = ''; });
       await pillPage.setViewport({ width: 1024, height: 700 });
