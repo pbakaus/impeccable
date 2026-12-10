@@ -649,15 +649,60 @@ pub(crate) fn connect(io: &Io) -> Result<String> {
 /// `loop connect [--agent claude|codex|antigravity]`: the full text report, sign-in and follow-up
 /// steps included, for every agent or just the one named.
 pub(crate) fn connect_only(io: &Io, only: Option<&str>) -> Result<String> {
-    connect_text(io, only).0
+    match connect_agents(io, only) {
+        Err(e) => Err(e),
+        Ok((out, connected, failed, _)) => connect_report(out, only, connected, failed),
+    }
 }
 
 /// [`connect_only`], plus the agents this run connected: when one agent fails, the
 /// others are still connected and the result is an error naming the failure.
-pub(crate) fn connect_text(io: &Io, only: Option<&str>) -> (Result<String>, Vec<String>) {
+/// When agents connected, also handles Loop's single sign-in handoff: if not
+/// signed in yet and Loop is running interactively, signs in with `loop=1` and
+/// hands off at once; if already signed in, skips the handoff (existing grants
+/// have no `loop=1` opt-in) and tells the person Loop will ask in the browser.
+pub(crate) fn connect_text(io: &mut Io, only: Option<&str>) -> (Result<String>, Vec<String>) {
     match connect_agents(io, only) {
         Err(e) => (Err(e), Vec::new()),
-        Ok((out, connected, failed, rows)) => {
+        Ok((mut out, connected, failed, rows)) => {
+            if connected > 0 {
+                if let Ok(home) = home(io) {
+                    let account_url = target().account;
+                    if impeccable_account::sign_in_offered_for(&target_env(io), &io.cwd) {
+                        if signed_in(io) {
+                            out.push_str("Loop will ask you to sign in once in the browser.\n");
+                        } else if (io.stdin_is_tty || io.env_truthy("IMPECCABLE_NO_BROWSER"))
+                            && crate::loop_signin::socket_ready(&home, account_url)
+                        {
+                            let before = io.env.insert(ACCOUNT_VAR.into(), account_url.into());
+                            let login = impeccable_account::login_for_loop(io);
+                            match before {
+                                Some(v) => { io.env.insert(ACCOUNT_VAR.into(), v); }
+                                None => { io.env.remove(ACCOUNT_VAR); }
+                            }
+                            match login {
+                                impeccable_account::LoginOutcome::SignedIn(_) => {
+                                    // Drop stale per-agent "Sign in: run impeccable login." hints now that connect just signed in.
+                                    out = out
+                                        .lines()
+                                        .filter(|l| !l.trim_start().starts_with("Sign in: "))
+                                        .map(|l| format!("{l}\n"))
+                                        .collect();
+                                    if let Some(line) = crate::loop_signin::message(
+                                        &crate::loop_signin::handoff(io, &home, account_url),
+                                    ) {
+                                        out.push_str(&line);
+                                    }
+                                }
+                                impeccable_account::LoginOutcome::Already
+                                | impeccable_account::LoginOutcome::Failed => {
+                                    out.push_str("Loop will ask you to sign in once in the browser.\n");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let agents = rows
                 .iter()
                 .filter(|r| r["result"] == "connected")
@@ -881,6 +926,7 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
     let committed = installed_specs(OWNER).map(|f| f.committed).unwrap_or_default();
     let mut folders = Vec::new();
     let mut failed = 0usize;
+    let mut launcher: Option<Result<()>> = None;
     for d in AGENTS {
         if !offered(d.harness) || only.is_some_and(|h| h != d.harness) {
             continue;
@@ -923,6 +969,24 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
                     "skipped": false,
                 }));
                 continue;
+            }
+            if d.harness == "claude" {
+                let ready = launcher.get_or_insert_with(|| {
+                    let _mcp_lock = mcp_lock(io)?;
+                    write_launcher(io)
+                });
+                if let Err(e) = ready {
+                    failed += 1;
+                    folders.push(json!({
+                        "agent": d.harness,
+                        "path": path_str,
+                        "had": had,
+                        "added": [],
+                        "skipped": false,
+                        "error": format!("couldn't refresh the Impeccable launcher: {e}"),
+                    }));
+                    continue;
+                }
             }
             let root_canon = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
             let existing = committed.iter().find(|s| {
@@ -2717,6 +2781,16 @@ fn spec(agent: &Agent, helper: &Path) -> Spec {
                 timeout: Some(h.timeout), run_async: h.background.then_some(true), async_rewake: h.background.then_some(true),
             }
         }).collect();
+    if agent.harness == "claude" {
+        spec.hooks.push(Hook {
+            event: "PostToolUse".into(),
+            matcher: Some("Bash".into()),
+            command: format!("{} designer-hook", quote(Path::new(&target().command))),
+            timeout: Some(5),
+            run_async: None,
+            async_rewake: None,
+        });
+    }
     if agent.description.approve_tools {
         spec.mcp_approvals.push(McpApproval { server: MCP_NAME.into(), mode: "approve".into() });
     }

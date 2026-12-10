@@ -241,6 +241,17 @@ fn setup_url(authorization_endpoint: &str) -> Option<String> {
 /// Bind the loopback listener and build the authorization URL.
 /// `retry`: the command a sign-in that didn't finish names on its page.
 pub fn start(account: &Account, meta: &Metadata, retry: &str) -> Result<Pending, String> {
+    start_with_loop(account, meta, retry, false)
+}
+
+/// [`start`], optionally adding `loop=1` so the browser consent page asks
+/// whether connecting also signs in Loop on this Mac.
+pub fn start_with_loop(
+    account: &Account,
+    meta: &Metadata,
+    retry: &str,
+    loop_opt_in: bool,
+) -> Result<Pending, String> {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|e| format!("could not open a local port for sign-in: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -248,15 +259,20 @@ pub fn start(account: &Account, meta: &Metadata, retry: &str) -> Result<Pending,
     let (verifier, challenge) = pkce();
     let state = random_b64(24);
     let mut url = url::Url::parse(&meta.authorization_endpoint).map_err(|e| e.to_string())?;
-    url.query_pairs_mut()
-        .append_pair("response_type", "code")
-        .append_pair("client_id", CLIENT_ID)
-        .append_pair("redirect_uri", &redirect_uri)
-        .append_pair("code_challenge", &challenge)
-        .append_pair("code_challenge_method", "S256")
-        .append_pair("resource", &account.resource())
-        .append_pair("scope", &scopes(meta))
-        .append_pair("state", &state);
+    {
+        let mut qp = url.query_pairs_mut();
+        qp.append_pair("response_type", "code")
+            .append_pair("client_id", CLIENT_ID)
+            .append_pair("redirect_uri", &redirect_uri)
+            .append_pair("code_challenge", &challenge)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("resource", &account.resource())
+            .append_pair("scope", &scopes(meta))
+            .append_pair("state", &state);
+        if loop_opt_in {
+            qp.append_pair("loop", "1");
+        }
+    }
     Ok(Pending {
         listener,
         redirect_uri,
@@ -725,5 +741,32 @@ mod omitted_scope_regressions {
             assert_eq!(narrowed.scopes, Some(vec![]));
             assert!(!narrowed.setup && !narrowed.taste);
         }
+    }
+
+    #[test]
+    fn start_with_loop_adds_loop_param_only_when_requested() {
+        let account = Account {
+            issuer: "https://api.impeccable.style".into(),
+            home: std::env::temp_dir(),
+        };
+        let meta = Metadata {
+            authorization_endpoint: "https://impeccable.style/app/oauth/authorize".into(),
+            token_endpoint: "https://api.impeccable.style/oauth/token".into(),
+            revocation_endpoint: None,
+            setup: false,
+            taste: false,
+            critiques: false,
+            design: false,
+            worlds: false,
+            journeys: false,
+            mcp: vec![],
+        };
+        let plain = start(&account, &meta, "impeccable login").unwrap();
+        let plain_url = url::Url::parse(&plain.url).unwrap();
+        assert!(!plain_url.query_pairs().any(|(k, _)| k == "loop"), "{}", plain.url);
+
+        let with_loop = start_with_loop(&account, &meta, "impeccable login", true).unwrap();
+        let loop_url = url::Url::parse(&with_loop.url).unwrap();
+        assert!(loop_url.query_pairs().any(|(k, v)| k == "loop" && v == "1"), "{}", with_loop.url);
     }
 }

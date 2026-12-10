@@ -2528,7 +2528,10 @@ fn sign_in_offered(home: &Path, offered: bool) {
 
 #[test]
 fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
-    let b = Box::new("sign-in-closed");
+    let mut b = Box::new("sign-in-closed");
+    // Keep best-effort switch sync offline so synthetic credentials never hit
+    // the live account service or get signed out with 400 invalid_grant.
+    b.env.insert("HTTPS_PROXY".into(), "http://127.0.0.1:9".into());
     b.install_loop();
     sign_in_offered(&b.home().join(".impeccable"), false);
     let out = b.run(&["loop", "connect"]);
@@ -2541,6 +2544,49 @@ fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
     let out = b.run(&["loop", "status", "--json"]);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["signedIn"], false, "{v}");
+
+    // Even with stored credentials, closed offers must not print a Loop sign-in prompt.
+    let account = impeccable_account::config::Account {
+        issuer: "https://api.impeccable.style".into(),
+        home: b.home().join(".impeccable"),
+    };
+    let store = impeccable_account::store::Store::new(&account);
+    let lock = store.lock().unwrap();
+    let state = impeccable_account::store::State {
+        taste: false,
+        schema: 1,
+        scopes: vec!["needs-you:write".into()],
+        issuer: account.issuer.clone(),
+        generation: 1,
+        signed_in: true,
+        backend: impeccable_account::store::Backend::File,
+        token_endpoint: "http://127.0.0.1:9/oauth/token".into(),
+        revocation_endpoint: None,
+        login: 1,
+        signed_out_at: 0,
+    };
+    let secret = impeccable_account::store::Secret {
+        generation: 1,
+        refresh_token: "rt_test".into(),
+        access_token: "at_test".into(),
+        access_expires_at: impeccable_account::session::now() + 3600,
+    };
+    store.save(&lock, &state, &secret).unwrap();
+    drop(lock);
+    let out = b.run(&["loop", "connect"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        !text(&out).contains("Loop will ask you to sign in")
+            && !text(&out).contains("Sign in")
+            && !text(&out).contains("impeccable login"),
+        "{}",
+        text(&out)
+    );
+    // Once offers reopen, the same stored credentials trigger the browser sign-in note.
+    sign_in_offered(&b.home().join(".impeccable"), true);
+    let out = b.run(&["loop", "connect"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("Loop will ask you to sign in once in the browser."), "{}", text(&out));
 }
 
 #[test]
@@ -2938,6 +2984,152 @@ fn isolated_impeccable_home_upgrades_other_recorded_scratch_claude_profiles_only
         legacy_hook,
         "real ~/.claude-other must remain untouched"
     );
+}
+
+#[test]
+fn claude_connect_installs_dev_server_designer_hook_and_disconnect_removes_it() {
+    use std::io::Write;
+    let b = Box::new("claude-designer-hook");
+    b.install_loop_version("0.2.6");
+    let out = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(out.status.success(), "{}", text(&out));
+
+    let raw = fs::read_to_string(b.home().join(".claude/settings.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let bash_hooks: Vec<&str> = v["hooks"]["PostToolUse"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["matcher"] == "Bash")
+        .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
+        .filter_map(|h| h["command"].as_str())
+        .collect();
+    assert_eq!(bash_hooks.len(), 1, "{raw}");
+    let hook_cmd = bash_hooks[0];
+    assert!(hook_cmd.ends_with(" designer-hook"), "{hook_cmd}");
+
+    // Running the installed hook command via sh with a dev-server Bash event emits `npx impeccable designer --wait`.
+    let event = serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": "npm run dev" },
+        "cwd": b.root.display().to_string(),
+    })
+    .to_string();
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", hook_cmd])
+        .env_clear()
+        .envs(&b.env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(event.as_bytes()).unwrap();
+    let res = child.wait_with_output().unwrap();
+    assert!(res.status.success(), "{}", text(&res));
+    let out_json: serde_json::Value = serde_json::from_slice(&res.stdout).unwrap();
+    let ctx = out_json["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(ctx.contains("npx impeccable designer --wait"), "{ctx}");
+    assert!(ctx.contains("background"), "{ctx}");
+
+    // Non-dev-server command stays silent.
+    let quiet_event = serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": "npm test" },
+        "cwd": b.root.display().to_string(),
+    })
+    .to_string();
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", hook_cmd])
+        .env_clear()
+        .envs(&b.env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(quiet_event.as_bytes()).unwrap();
+    let res = child.wait_with_output().unwrap();
+    assert!(res.status.success(), "{}", text(&res));
+    assert!(res.stdout.is_empty(), "{}", text(&res));
+
+    // Disconnect removes the designer-hook cleanly.
+    let disc = b.run(&["loop", "disconnect"]);
+    assert!(disc.status.success(), "{}", text(&disc));
+    let after = fs::read_to_string(b.home().join(".claude/settings.json")).unwrap_or_default();
+    assert!(!after.contains("designer-hook"), "{after}");
+}
+
+#[test]
+fn claude_connect_upgrade_refreshes_launcher_before_installing_designer_hook() {
+    use std::io::Write;
+    let b = Box::new("claude-upgrade-designer-launcher");
+    b.install_loop_version("0.2.6");
+    let claude = b.home().join(".claude");
+    fs::create_dir_all(&claude).unwrap();
+    let helper = b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
+    let existing = serde_json::json!({"hooks": {
+        "Stop": [{"hooks": [{"type": "command", "command": format!("'{}' 'claude' 'lifecycle'", helper.display())}]}]
+    }});
+    fs::write(claude.join("settings.json"), serde_json::to_string_pretty(&existing).unwrap()).unwrap();
+
+    // Start with a stale launcher that would fail if designer-hook ran before write_launcher refreshed it.
+    let bin = b.home().join(".impeccable/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let stale_launcher = "#!/bin/sh\nexit 42\n";
+    fs::write(bin.join("mcp"), stale_launcher).unwrap();
+
+    // --check must leave the stale launcher untouched.
+    let chk = b.run(&["loop", "connect", "--check", "--agent", "claude", "--json"]);
+    assert!(chk.status.success(), "{}", text(&chk));
+    assert_eq!(fs::read_to_string(bin.join("mcp")).unwrap(), stale_launcher);
+    assert!(!bin.join("mcp-engine").exists());
+
+    // --upgrade must refresh bin/mcp + bin/mcp-engine before installing designer-hook so the hook runs cleanly.
+    let up = b.run(&["loop", "connect", "--upgrade", "--agent", "claude", "--json"]);
+    assert!(up.status.success(), "{}", text(&up));
+    let up_v: serde_json::Value = serde_json::from_slice(&up.stdout).unwrap();
+    assert_eq!(up_v["ok"], true, "{up_v}");
+    assert_ne!(fs::read_to_string(bin.join("mcp")).unwrap(), stale_launcher);
+    assert!(bin.join("mcp-engine").is_file());
+
+    let raw = fs::read_to_string(claude.join("settings.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let hook_cmd = v["hooks"]["PostToolUse"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["matcher"] == "Bash")
+        .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
+        .filter_map(|h| h["command"].as_str())
+        .next()
+        .unwrap();
+    assert!(hook_cmd.ends_with(" designer-hook"), "{hook_cmd}");
+
+    let event = serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": "npm run dev" },
+        "cwd": b.root.display().to_string(),
+    })
+    .to_string();
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", hook_cmd])
+        .env_clear()
+        .envs(&b.env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(event.as_bytes()).unwrap();
+    let res = child.wait_with_output().unwrap();
+    assert!(res.status.success(), "{}", text(&res));
+    let out_json: serde_json::Value = serde_json::from_slice(&res.stdout).unwrap();
+    let ctx = out_json["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(ctx.contains("npx impeccable designer --wait"), "{ctx}");
 }
 
 #[test]

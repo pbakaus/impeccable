@@ -79,6 +79,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
     let rest = &args[1..];
     // Only this router names the plan for `context`: a value from outside never reaches it.
     io.env.remove(impeccable_account::plan_hint::ENV);
+    io.env.remove(impeccable_context::context_cli::FOUNDATIONS_CONNECT_ENV);
     // The same for its How we build choices.
     io.env.remove(impeccable_context::context_cli::HOW_WE_BUILD_ENV);
     // Chrome starts the binary as the Impeccable extension's native-messaging host, its origin first (REN-2053).
@@ -257,6 +258,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         }
         "loop" => crate::loop_install::run(rest, io),
         "designer" => crate::designer::run(rest, io),
+        "designer-hook" => crate::designer_hook::run(io),
         "switches" => crate::agent_block::run(rest, io),
         // Hidden: the harness catalog Pristine mirrors (REN-3043).
         "harnesses" => crate::harness_catalog::run(rest, io),
@@ -295,6 +297,12 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "context" => {
             if let Some(plan) = impeccable_account::plan_hint::at_boot(io) {
                 io.env.insert(impeccable_account::plan_hint::ENV.into(), plan.into());
+                if let Some(url) = foundations_connect_url(io) {
+                    io.env.insert(
+                        impeccable_context::context_cli::FOUNDATIONS_CONNECT_ENV.into(),
+                        url,
+                    );
+                }
             }
             // `HOW_WE_BUILD:` lines for the choices that change how the skill works, from the
             // cached How we build reply alone (never the network).
@@ -381,7 +389,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                     .map(|f| (f.selector, f.snippet))
                     .collect()
             };
-            match crate::capture_service::RemoteEntryRenderer::from_env(&io.env) {
+            let code = match crate::capture_service::RemoteEntryRenderer::from_env(&io.env) {
                 Ok(Some(renderer)) => impeccable_comp_verbs::build_phase::run_with_renderer(
                     rest,
                     io,
@@ -404,7 +412,13 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                     io.err(&format!("Native capture service: {e}\n"));
                     1
                 }
+            };
+            if code == 0 && is_build_finish_ship(rest) {
+                if let Some(hint) = foundations_connect_hint(io) {
+                    io.out(&hint);
+                }
             }
+            code
         }
         "hook" => impeccable_hook::run_hook_with_session_lines(io, engines.html, pack.rule_pack, &mut |io, harness| {
             crate::agent_lines::for_session(io, harness);
@@ -602,6 +616,7 @@ const KNOWN_VERBS: &[&str] = &[
     "agents",
     "loop",
     "designer",
+    "designer-hook",
     "switches",
     "harnesses",
     "agent-lines",
@@ -842,6 +857,116 @@ mod receipt_tests {
         assert_eq!(fake.hits("/cli/v1/critiques"), before + 2);
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn build_finish_foundations_hint_shows_only_for_pro_without_github_remote() {
+        let root = std::env::temp_dir().join(format!("impeccable-foundations-hint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let plain = root.join("plain");
+        let gh_repo = root.join("gh-repo");
+        let home = root.join("impeccable-home");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::create_dir_all(&gh_repo).unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&gh_repo)
+                    .status()
+                    .unwrap()
+                    .success(),
+                "{args:?}"
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "https://github.com/acme/demo.git"]);
+
+        let base_env = |issuer: Option<&str>| {
+            let mut env = std::collections::HashMap::from([
+                ("IMPECCABLE_HOME".into(), home.to_string_lossy().into_owned()),
+            ]);
+            if let Some(url) = issuer {
+                env.insert("IMPECCABLE_ACCOUNT_URL".into(), url.into());
+            }
+            env
+        };
+
+        // Signed out: never shows Foundations hint.
+        let (io_out, _) = Io::captured("", plain.clone(), base_env(None));
+        assert_eq!(foundations_connect_hint(&io_out), None);
+
+        // Seed a signed-in Pro account with sign-in offered for production and staging.
+        let seed_pro = |env: &std::collections::HashMap<String, String>| {
+            let account = impeccable_account::config::Account::from_env(env).unwrap();
+            let dir = account.dir();
+            impeccable_account::store::private_dir(&dir).unwrap();
+            let future = impeccable_account::session::now() + 3_600;
+            impeccable_account::store::write_private(&dir.join("plan"), format!("pro {future}\n").as_bytes()).unwrap();
+            let state = serde_json::json!({
+                "schema": 1,
+                "issuer": account.issuer,
+                "backend": "file",
+                "generation": 1,
+                "signed_in": true,
+                "token_endpoint": format!("{}/oauth/token", account.issuer),
+                "login": 1,
+            });
+            impeccable_account::store::write_private(&dir.join("state.json"), state.to_string().as_bytes()).unwrap();
+            impeccable_account::store::write_private(&dir.join("sign-in-open"), format!("1 {future}\n").as_bytes()).unwrap();
+        };
+
+        let prod_env = base_env(None);
+        seed_pro(&prod_env);
+        let (io_plain, _) = Io::captured("", plain.clone(), prod_env.clone());
+        let line = foundations_connect_hint(&io_plain).expect("plain folder with Pro gets hint");
+        assert!(line.contains("Foundations") && line.contains("https://app.impeccable.style/app/-/connect"), "{line}");
+
+        // GitHub-connected repo stays silent.
+        let (io_gh, _) = Io::captured("", gh_repo.clone(), prod_env);
+        assert_eq!(foundations_connect_hint(&io_gh), None);
+
+        // Staging account points to the staging connect URL.
+        let staging_env = base_env(Some("https://api.impeccable-staging.style"));
+        seed_pro(&staging_env);
+        let (io_staging, _) = Io::captured("", plain.clone(), staging_env);
+        let staging_line = foundations_connect_hint(&io_staging).expect("staging plain folder gets hint");
+        assert!(staging_line.contains("https://app.impeccable-staging.style/app/-/connect"), "{staging_line}");
+
+        // Only `finish --disposition ship` (non-JSON) triggers the hint.
+        assert!(is_build_finish_ship(&["finish".into(), "--disposition".into(), "ship".into()]));
+        assert!(is_build_finish_ship(&["finish".into(), "--disposition=ship".into()]));
+        assert!(!is_build_finish_ship(&["finish".into(), "--disposition".into(), "fix".into()]));
+        assert!(!is_build_finish_ship(&["status".into()]));
+        assert!(!is_build_finish_ship(&["finish".into(), "--disposition".into(), "ship".into(), "--json".into()]));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+fn is_build_finish_ship(rest: &[String]) -> bool {
+    rest.first().map(String::as_str) == Some("finish")
+        && !rest.iter().any(|a| a == "--json")
+        && (rest.windows(2).any(|w| w[0] == "--disposition" && w[1] == "ship")
+            || rest.iter().any(|a| a == "--disposition=ship"))
+}
+
+fn foundations_connect_url(io: &Io) -> Option<String> {
+    impeccable_account::plan_hint::at_boot(io)?;
+    if impeccable_account::repo::github_repository(&io.cwd.to_string_lossy()).is_some() {
+        return None;
+    }
+    let home = impeccable_account::config::Account::from_env(&io.env)
+        .ok()
+        .and_then(|a| a.home_url())
+        .unwrap_or("https://app.impeccable.style/app");
+    Some(format!("{home}/-/connect"))
+}
+
+fn foundations_connect_hint(io: &Io) -> Option<String> {
+    let url = foundations_connect_url(io)?;
+    Some(format!(
+        "Foundations checks your code for the basics every good app needs. To start yours, push this folder to GitHub and connect it at {url}.\n"
+    ))
 }
 
 /// `impeccable --help` lists only free commands (REN-3177): Pro's are explained by `impeccable pro`,

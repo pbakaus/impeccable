@@ -23,10 +23,12 @@ pub use router::{is_scan, run, InstalledPack};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 mod loop_connect;
+mod loop_signin;
 mod codex_trust;
 mod codex_session;
 mod loop_install;
 mod designer;
+mod designer_hook;
 mod agent_block;
 mod harness_catalog;
 mod agent_lines;
