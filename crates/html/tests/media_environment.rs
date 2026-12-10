@@ -335,6 +335,29 @@ fn no_preference_keeps_recording_dot_animation() {
             .any(|f| f.antipattern == "pulsing-dot" && f.snippet.contains(".rec-mark")),
         "{findings:?}"
     );
+    assert!(
+        findings
+            .iter()
+            .all(|f| f.antipattern != "pulsing-dot" || (!f.snippet.contains(".loader-dots") && !f.snippet.contains(".busy-dot"))),
+        "loader dots in pulsing-dot.html must not flag: {findings:?}"
+    );
+}
+
+#[test]
+fn pulsing_dot_skips_bare_three_dot_loader_but_keeps_lone_role_status_dot() {
+    let bare_loader = r#"<!doctype html><html><head><style>
+        .dots i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; animation: pulse 1.2s infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
+    </style></head><body><div class="mid"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></div></body></html>"#;
+    let f1 = detect_html_source(bare_loader, Path::new("loader.html"), &DetectHtmlOptions::default());
+    assert!(f1.iter().all(|f| f.antipattern != "pulsing-dot"), "{f1:?}");
+
+    let status_dot = r#"<!doctype html><html><head><style>
+        .live { display: inline-block; width: 8px; height: 8px; border-radius: 50%; animation: pulse 2s infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+    </style></head><body><div role="status"><span class="live"></span> All systems operational</div></body></html>"#;
+    let f2 = detect_html_source(status_dot, Path::new("status.html"), &DetectHtmlOptions::default());
+    assert!(f2.iter().any(|f| f.antipattern == "pulsing-dot"), "{f2:?}");
 }
 
 #[test]

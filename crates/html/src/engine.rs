@@ -436,6 +436,12 @@ pub fn detect_html_source(
                     {
                         continue;
                     }
+                    if f.id == "pulsing-dot"
+                        && !matches.is_empty()
+                        && matches.iter().all(|el| static_pulsing_dot_is_loader(el, &matches))
+                    {
+                        continue;
+                    }
                     hosts = matches;
                 }
             }
@@ -629,6 +635,46 @@ fn count_colour_pairs(
             keep
         });
     }
+}
+
+/// Whether a static-HTML `pulsing-dot` match belongs to an active loading or
+/// progress indicator (`aria-busy="true"`, `role="progressbar"`, or a dedicated
+/// 3+ empty identical-tag sibling dot group like `<span class="dots"><i></i><i></i><i></i></span>`).
+fn static_pulsing_dot_is_loader(el: &StaticElement<'_>, matches: &[StaticElement<'_>]) -> bool {
+    let mut cur = Some(*el);
+    while let Some(e) = cur {
+        if e.get_attribute("aria-busy").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")) {
+            return true;
+        }
+        if e.get_attribute("role")
+            .is_some_and(|v| v.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("progressbar")))
+        {
+            return true;
+        }
+        cur = e.parent_element();
+    }
+    if !el.direct_text().trim().is_empty() || !el.children().is_empty() {
+        return false;
+    }
+    let Some(parent) = el.parent_element() else { return false };
+    let parent_tag = parent.tag_lower();
+    if matches!(parent_tag.as_str(), "html" | "body" | "main") {
+        return false;
+    }
+    if !parent.direct_text().trim().is_empty() {
+        return false;
+    }
+    let kids = parent.children();
+    if kids.len() < 3 {
+        return false;
+    }
+    let el_tag = el.tag_lower();
+    kids.iter().all(|k| {
+        matches.iter().any(|m| m.id() == k.id())
+            && k.tag_lower() == el_tag
+            && k.direct_text().trim().is_empty()
+            && k.children().is_empty()
+    })
 }
 
 /// The selectors css-select would refuse that a scan of `html` hits (for the

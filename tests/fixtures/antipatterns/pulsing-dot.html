@@ -92,6 +92,26 @@
   @media (prefers-reduced-motion: reduce) {
     .rec-mark { animation: none; }
   }
+
+  /* PASS: three-dot active loader inside role="status" aria-busy="true". */
+  .loader-dots i {
+    display: inline-block;
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: #64748b;
+    animation: pulse 1.2s infinite;
+  }
+  .loader-dots i:nth-child(2) { animation-delay: 0.2s; }
+  .loader-dots i:nth-child(3) { animation-delay: 0.4s; }
+
+  /* PASS: single pulsing indicator inside role="progressbar". */
+  .busy-dot {
+    display: inline-block;
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: #3b82f6;
+    animation: pulse 1.2s infinite;
+  }
 </style>
 </head>
 <body>
@@ -110,5 +130,9 @@
   <span class="animate-ping w-2 h-2 rounded-full bg-emerald-500"></span>
   <!-- PASS: Tailwind pulse on a large skeleton block -->
   <div class="animate-pulse rounded-md w-48 h-6 bg-gray-200"></div>
+  <!-- PASS: three-dot staggered loader while work is in progress -->
+  <div role="status" aria-busy="true"><span class="loader-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Loading your personas</span></div>
+  <!-- PASS: progressbar pulsing indicator -->
+  <div role="progressbar" aria-label="Syncing"><span class="busy-dot"></span></div>
 </body>
 </html>
