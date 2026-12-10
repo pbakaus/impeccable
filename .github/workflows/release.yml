@@ -45,6 +45,7 @@ on:
         default: true
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -255,6 +256,7 @@ jobs:
     runs-on: windows-latest
     environment: release
     permissions:
+      actions: read # verify the release environment's required_reviewers rule
       contents: write # the engine-v tag and GitHub release
       id-token: write # Azure signing and npm trusted publishing, both OIDC
     defaults:

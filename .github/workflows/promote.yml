@@ -52,6 +52,7 @@ on:
         default: true
 
 permissions:
+  actions: read
   contents: read
 
 # One release or promotion at a time: they share the release environment and the pointers.
