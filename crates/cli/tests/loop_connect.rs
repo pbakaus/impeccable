@@ -4222,13 +4222,18 @@ fn mcp_only_warns_and_marks_json_when_loop_is_not_offered() {
     assert_eq!(v["agents"][0]["result"], "connected", "{v}");
     assert_eq!(v["agents"][0]["loop"], "unsupported", "{v}");
 
+    let opencode_text = b.run(&["loop", "connect", "--mcp-only", "--agent", "opencode"]);
+    assert!(opencode_text.status.success(), "{}", text(&opencode_text));
+    assert!(text(&opencode_text).contains("opencode: MCP server added."), "{}", text(&opencode_text));
+    assert!(!text(&opencode_text).contains("Loop doesn't support"), "{}", text(&opencode_text));
+
     let opencode_json = b.run(&["loop", "connect", "--mcp-only", "--agent", "opencode", "--json"]);
     assert!(opencode_json.status.success(), "{}", text(&opencode_json));
     let ov: serde_json::Value = serde_json::from_slice(&opencode_json.stdout).unwrap();
     assert_eq!(ov["ok"], true, "{ov}");
     assert_eq!(ov["agents"][0]["agent"], "opencode", "{ov}");
     assert_eq!(ov["agents"][0]["result"], "connected", "{ov}");
-    assert_eq!(ov["agents"][0]["loop"], "unsupported", "{ov}");
+    assert!(ov["agents"][0].get("loop").is_none(), "{ov}");
 
     // Offered harnesses stay clean without the unsupported warning or JSON field.
     let codex_text = b.run(&["loop", "connect", "--mcp-only", "--agent", "codex"]);
