@@ -1782,6 +1782,26 @@ fn cursor_app_present(app_roots: &[PathBuf], cursor_root: &Path) -> bool {
     cursor_root.is_dir() || app_roots.iter().any(|base| base.join(CURSOR_APP_BUNDLE).is_dir())
 }
 
+fn canonical_target(path: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return canon;
+    }
+    let mut tail = Vec::new();
+    let mut cursor = path;
+    while let (Some(name), Some(parent)) = (cursor.file_name(), cursor.parent()) {
+        tail.push(name.to_os_string());
+        if let Ok(canon) = fs::canonicalize(parent) {
+            let mut out = canon;
+            for part in tail.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        cursor = parent;
+    }
+    path.to_path_buf()
+}
+
 fn agent(io: &Io, home: &Path, harness: &'static str) -> Option<Agent> {
     let d = description(harness)?;
     // A relative folder means what it means to the agent started from here: resolved
@@ -1800,16 +1820,23 @@ fn agent(io: &Io, home: &Path, harness: &'static str) -> Option<Agent> {
     let custom = d.root_env.and_then(var);
     let root = custom.as_ref().map(|p| d.root_env_suffix.map_or_else(|| p.clone(), |suffix| p.join(suffix)))
         .unwrap_or_else(|| home.join(d.root));
+    let mcp_root = if d.mcp_in_home { custom.as_deref().unwrap_or(home) } else { &root };
+    let mcp_file = mcp_root.join(d.mcp_file);
     // Isolated IMPECCABLE_HOME: never touch unredirected or default-HOME agent config dirs
-    // (~/.cursor, ~/.gemini, ~/.claude, ~/.codex, etc.). Only harnesses explicitly redirected away from HOME are seen.
+    // (~/.cursor, ~/.gemini, ~/.claude, ~/.codex, etc.) or default MCP files (e.g. ~/.claude.json
+    // when CLAUDE_CONFIG_DIR=$HOME). Only harnesses explicitly redirected away from HOME are seen.
     if crate::install_sign_in::own_home(&io.env) {
         let default_root = home.join(d.root);
+        let default_mcp = if d.mcp_in_home {
+            home.join(d.mcp_file)
+        } else {
+            default_root.join(d.mcp_file)
+        };
         let same_as_default = custom.is_none()
             || root == default_root
-            || fs::canonicalize(&root)
-                .ok()
-                .zip(fs::canonicalize(&default_root).ok())
-                .is_some_and(|(a, b)| a == b);
+            || canonical_target(&root) == canonical_target(&default_root)
+            || mcp_file == default_mcp
+            || canonical_target(&mcp_file) == canonical_target(&default_mcp);
         if same_as_default {
             return None;
         }
@@ -1828,11 +1855,10 @@ fn agent(io: &Io, home: &Path, harness: &'static str) -> Option<Agent> {
         }
         None => return None,
     };
-    let mcp_root = if d.mcp_in_home { custom.as_deref().unwrap_or(home) } else { &root };
-    test_guard(io, &[&root, &mcp_root.join(d.mcp_file)]);
+    test_guard(io, &[&root, &mcp_file]);
     Some(Agent {
         description: d, harness: d.harness, executable,
-        mcp_file: mcp_root.join(d.mcp_file),
+        mcp_file,
         env: d.root_env.map(|name| (name, d.root_env_suffix.map_or_else(|| root.clone(), |_| root.parent().unwrap().to_path_buf()))).filter(|_| !d.mcp_in_home || custom.is_some()),
         root,
     })
@@ -2395,6 +2421,7 @@ fn upgrade_candidates(
         let canon = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         if isolated
             && (canon == default_canon
+                || (d.mcp_in_home && canon == home_canon)
                 || (d.harness == "claude"
                     && canon.parent() == Some(home_canon.as_path())
                     && canon

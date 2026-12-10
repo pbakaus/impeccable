@@ -2853,6 +2853,31 @@ fn isolated_impeccable_home_leaves_real_harnesses_support_and_agents_journal_unt
     let disc = b.run(&["loop", "disconnect"]);
     assert!(disc.status.success(), "isolated disconnect failed: {}", text(&disc));
     assert_real_untouched();
+
+    // 4. Setting CLAUDE_CONFIG_DIR=$HOME still resolves Claude's MCP file to $HOME/.claude.json
+    //    (the real account's file) and must be rejected under an isolated IMPECCABLE_HOME.
+    let real_claude_mcp = home.join(".claude.json");
+    let claude_mcp_before = "{\"mcpServers\":{\"existing\":{}}}\n";
+    fs::write(&real_claude_mcp, claude_mcp_before).unwrap();
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), home.display().to_string());
+    let home_redirect = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(
+        !home_redirect.status.success(),
+        "CLAUDE_CONFIG_DIR=$HOME must not connect under isolated IMPECCABLE_HOME: {}",
+        text(&home_redirect)
+    );
+    let home_mcp_only = b.run(&["loop", "connect", "--mcp-only", "--agent", "claude"]);
+    assert!(
+        !home_mcp_only.status.success(),
+        "CLAUDE_CONFIG_DIR=$HOME must not connect --mcp-only under isolated IMPECCABLE_HOME: {}",
+        text(&home_mcp_only)
+    );
+    assert_eq!(
+        fs::read_to_string(&real_claude_mcp).unwrap(),
+        claude_mcp_before,
+        "real ~/.claude.json must remain untouched when CLAUDE_CONFIG_DIR=$HOME"
+    );
+    assert!(!home.join("settings.json").exists(), "HOME/settings.json must not be created");
 }
 
 #[test]
