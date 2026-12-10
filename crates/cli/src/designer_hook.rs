@@ -141,7 +141,7 @@ pub(crate) fn is_dev_server_command(cmd: &str) -> bool {
 }
 
 fn is_dev_server_command_depth(cmd: &str, depth: u8) -> bool {
-    let stripped = strip_heredocs(cmd);
+    let stripped = strip_function_defs(&strip_heredocs(cmd, depth));
     if stripped.to_ascii_lowercase().contains("impeccable designer") {
         return false;
     }
@@ -154,13 +154,93 @@ fn is_dev_server_command_depth(cmd: &str, depth: u8) -> bool {
     false
 }
 
-/// Remove heredoc bodies (`<<EOF ... EOF`, `<<'EOF' ... EOF`, `<<-EOF ... \tEOF`)
-/// and shell `#` comments so file contents written via heredocs are never mistaken
-/// for executed commands.
-fn strip_heredocs(cmd: &str) -> String {
+fn is_shell_bin(name: &str) -> bool {
+    matches!(
+        basename(name),
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish"
+    )
+}
+
+/// Whether the command segment immediately preceding `<<` invokes a shell that
+/// will execute its stdin (e.g. `bash <<EOF`, `sh -e <<'EOF'`, `sh -s arg <<EOF`),
+/// as opposed to a data consumer like `cat > dev.sh <<EOF` or `bash script.sh <<EOF`.
+fn heredoc_feeds_shell(out_before_heredoc: &str) -> bool {
+    // Take the current command segment (reusing split_segments so redirections like 2>&1 stay intact).
+    let segments = split_segments(out_before_heredoc);
+    let Some(seg) = segments.last() else {
+        return false;
+    };
+    let words = shell_words(seg);
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i].as_str();
+        if w == "{" || is_env_assignment(w) {
+            i += 1;
+            continue;
+        }
+        match basename(w) {
+            "nohup" | "exec" | "command" | "time" | "caffeinate" | "env" => {
+                i += 1;
+                while i < words.len() && words[i].starts_with('-') {
+                    i += 1;
+                }
+            }
+            _ => break,
+        }
+    }
+    let Some(first) = words.get(i) else {
+        return false;
+    };
+    if !is_shell_bin(first) {
+        return false;
+    }
+    let mut j = i + 1;
+    let mut read_stdin_explicit = false;
+    while j < words.len() {
+        let arg = words[j].as_str();
+        // Skip standalone redirections like `> /tmp/log` or `2> err` or attached `>/tmp/log`, `2>&1`.
+        if matches!(arg, ">" | ">>" | "<" | "1>" | "1>>" | "2>" | "2>>" | "&>" | "&>>") {
+            j += 2;
+            continue;
+        }
+        if arg.contains('>') || arg.contains('<') {
+            j += 1;
+            continue;
+        }
+        if arg == "--" {
+            return read_stdin_explicit || j + 1 >= words.len();
+        }
+        if (arg.starts_with('-') || arg.starts_with('+')) && arg.len() > 1 {
+            if !arg.starts_with("--") {
+                let flags = &arg[1..];
+                if flags.contains('c') {
+                    return false;
+                }
+                if flags.contains('s') {
+                    read_stdin_explicit = true;
+                }
+                if flags.ends_with('o') {
+                    j += 2;
+                    continue;
+                }
+            }
+            j += 1;
+            continue;
+        }
+        // Positional argument: script file unless `-s` was passed.
+        return read_stdin_explicit;
+    }
+    true
+}
+
+/// Remove non-shell heredoc bodies (`cat > dev.sh <<EOF ... EOF`, `<<'EOF'`,
+/// `<<-EOF`) and shell `#` comments so file contents written via heredocs are
+/// never mistaken for executed commands, while keeping heredoc scripts fed
+/// directly to a shell (`bash <<EOF ... EOF`) so real starts are still noticed.
+fn strip_heredocs(cmd: &str, depth: u8) -> String {
     let mut out = String::with_capacity(cmd.len());
     let mut quote: Option<char> = None;
-    let mut pending: Vec<(String, bool)> = Vec::new();
+    let mut pending: Vec<(String, bool, bool)> = Vec::new();
     let bytes = cmd.as_bytes();
     let mut idx = 0;
 
@@ -215,6 +295,7 @@ fn strip_heredocs(cmd: &str) -> String {
                     idx += 3;
                 }
                 '<' if cmd[idx..].starts_with("<<") => {
+                    let feeds_shell = heredoc_feeds_shell(&out);
                     out.push_str("<<");
                     idx += 2;
                     let mut strip_tabs = false;
@@ -283,14 +364,15 @@ fn strip_heredocs(cmd: &str) -> String {
                         }
                     }
                     if !delim.is_empty() {
-                        pending.push((delim, strip_tabs));
+                        pending.push((delim, strip_tabs, feeds_shell));
                     }
                 }
                 '\n' => {
                     out.push('\n');
                     idx += 1;
                     if !pending.is_empty() {
-                        for (delim, strip_tabs) in std::mem::take(&mut pending) {
+                        for (delim, strip_tabs, feeds_shell) in std::mem::take(&mut pending) {
+                            let mut body = String::new();
                             while idx < cmd.len() {
                                 let line_end = cmd[idx..]
                                     .find('\n')
@@ -306,6 +388,13 @@ fn strip_heredocs(cmd: &str) -> String {
                                 if candidate == delim {
                                     break;
                                 }
+                                if feeds_shell {
+                                    body.push_str(candidate);
+                                    body.push('\n');
+                                }
+                            }
+                            if feeds_shell && !body.is_empty() && depth < 4 {
+                                out.push_str(&strip_heredocs(&body, depth + 1));
                             }
                         }
                     }
@@ -318,6 +407,188 @@ fn strip_heredocs(cmd: &str) -> String {
         }
     }
     out
+}
+
+/// Remove shell function definitions (`dev() { ... }`, `function dev { ... }`,
+/// `dev() ( ... )`) so defining a helper function without invoking it never
+/// triggers a dev-server reminder.
+fn strip_function_defs(cmd: &str) -> String {
+    let mut out = String::with_capacity(cmd.len());
+    let mut quote: Option<char> = None;
+    let mut at_cmd_start = true;
+    let mut idx = 0;
+
+    while idx < cmd.len() {
+        if quote.is_none() && at_cmd_start {
+            if let Some(after_fn) = match_function_def(&cmd[idx..]) {
+                idx += after_fn;
+                at_cmd_start = true;
+                continue;
+            }
+        }
+        let ch = cmd[idx..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        match quote {
+            Some(q) => {
+                if ch == '\\' && q == '"' {
+                    out.push(ch);
+                    idx += ch_len;
+                    if idx < cmd.len() {
+                        let next = cmd[idx..].chars().next().unwrap();
+                        out.push(next);
+                        idx += next.len_utf8();
+                    }
+                } else {
+                    if ch == q {
+                        quote = None;
+                    }
+                    out.push(ch);
+                    idx += ch_len;
+                }
+            }
+            None => {
+                match ch {
+                    '\'' | '"' => {
+                        quote = Some(ch);
+                        at_cmd_start = false;
+                    }
+                    '\\' => {
+                        out.push(ch);
+                        idx += ch_len;
+                        if idx < cmd.len() {
+                            let next = cmd[idx..].chars().next().unwrap();
+                            out.push(next);
+                            idx += next.len_utf8();
+                        }
+                        at_cmd_start = false;
+                        continue;
+                    }
+                    ';' | '&' | '|' | '\n' | '(' | '{' => at_cmd_start = true,
+                    c if c.is_whitespace() => {}
+                    _ => at_cmd_start = false,
+                }
+                out.push(ch);
+                idx += ch_len;
+            }
+        }
+    }
+    out
+}
+
+fn is_func_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+}
+
+/// If `s` starts with a shell function definition (`name() { ... }`,
+/// `function name { ... }`, `function name() { ... }`, or `name() ( ... )`),
+/// return the byte length through its closing `}` or `)`.
+fn match_function_def(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut pos = 0;
+    while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+        pos += 1;
+    }
+    let start = pos;
+    while pos < bytes.len()
+        && (bytes[pos].is_ascii_alphanumeric() || matches!(bytes[pos], b'_' | b'-'))
+    {
+        pos += 1;
+    }
+    let first = &s[start..pos];
+    if !is_func_name(first) {
+        return None;
+    }
+    let mut saw_function_kw = false;
+    if first == "function" {
+        let ws_start = pos;
+        while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+            pos += 1;
+        }
+        if pos > ws_start {
+            let name_start = pos;
+            while pos < bytes.len()
+                && (bytes[pos].is_ascii_alphanumeric() || matches!(bytes[pos], b'_' | b'-'))
+            {
+                pos += 1;
+            }
+            if is_func_name(&s[name_start..pos]) {
+                saw_function_kw = true;
+            } else {
+                pos = ws_start;
+            }
+        }
+    }
+    while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+        pos += 1;
+    }
+    let mut saw_parens = false;
+    if s[pos..].starts_with("()") {
+        saw_parens = true;
+        pos += 2;
+    } else if s[pos..].starts_with('(') {
+        let mut p = pos + 1;
+        while p < bytes.len() && matches!(bytes[p], b' ' | b'\t') {
+            p += 1;
+        }
+        if s[p..].starts_with(')') {
+            saw_parens = true;
+            pos = p + 1;
+        }
+    }
+    if !saw_function_kw && !saw_parens {
+        return None;
+    }
+    while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n') {
+        pos += 1;
+    }
+    let (open, close) = match bytes.get(pos) {
+        Some(b'{') => (b'{', b'}'),
+        Some(b'(') => (b'(', b')'),
+        _ => return None,
+    };
+    pos += 1;
+    let mut depth = 1usize;
+    let mut quote: Option<u8> = None;
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        match quote {
+            Some(q) => {
+                if b == b'\\' && q == b'"' {
+                    pos += 1 + s[pos + 1..].chars().next().map_or(0, char::len_utf8);
+                    continue;
+                }
+                if b == q {
+                    quote = None;
+                }
+                pos += 1;
+            }
+            None => {
+                match b {
+                    b'\'' | b'"' => quote = Some(b),
+                    b'\\' => {
+                        pos += 1 + s[pos + 1..].chars().next().map_or(0, char::len_utf8);
+                        continue;
+                    }
+                    x if x == open => depth += 1,
+                    x if x == close => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(pos + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                pos += 1;
+            }
+        }
+    }
+    // Unclosed function body: consume to end so it doesn't leak as top-level commands.
+    Some(bytes.len())
 }
 
 fn split_segments(cmd: &str) -> Vec<String> {
@@ -738,6 +1009,12 @@ mod tests {
             "cat <<EOF > .env\nPORT=3000\nEOF\nnpm run dev",
             "cat <<-EOF > .env\n\tPORT=3000\n\tEOF\nvite --port 5173",
             "cat <<< 'hello'\nnpm run dev",
+            "bash <<EOF\nnpm run dev\nEOF",
+            "bash >/tmp/dev.log 2>&1 <<EOF\nnpm run dev\nEOF",
+            "sh -e <<'EOF'\ncd web && vite --port 5173\nEOF",
+            "cd web && env PORT=3000 bash -l <<EOF\nnpm run dev\nEOF",
+            "sh -s -- arg1 <<EOF\npnpm dev\nEOF",
+            "dev() { npm run dev; }; vite",
         ] {
             assert!(is_dev_server_command(yes), "expected dev server: {yes}");
         }
@@ -747,6 +1024,15 @@ mod tests {
             "impeccable designer",
             "bash -lc 'npx impeccable designer --wait'",
             "bash -lc 'npm test'",
+            "bash <<EOF\nnpx impeccable designer --wait\nEOF",
+            "bash <<EOF\ncat > dev.sh <<INNER\nnpm run dev\nINNER\nEOF",
+            "bash <<EOF\ndev() { npm run dev; }\nEOF",
+            "bash script.sh <<EOF\nnpm run dev\nEOF",
+            "dev() { npm run dev; }",
+            "dev () {\n  cd web\n  npm run dev\n}",
+            "dev() ( npm run dev )",
+            "function dev { npm run dev; }",
+            "function start-dev() { vite --port 5173; }",
             "cat > dev.sh <<EOF\nnpm run dev\nEOF",
             "cat <<'EOF' > start.sh\n#!/bin/sh\nvite --port 5173\nEOF\necho done",
             "cat <<-EOF > dev.sh\n\tnpm run dev\n\tEOF",
