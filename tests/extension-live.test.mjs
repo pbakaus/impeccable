@@ -572,6 +572,17 @@ describe('Live pill', () => {
     await versionsShown(5);
     const frames = () => pill(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     try {
+      await pillPage.setViewport({ width: 390, height: 700 });
+      await frames();
+      // Quick theme toggle flips light/dark on the bar, and both bars stay inside a 390px viewport.
+      await press('.gbar [data-a="theme"]');
+      const firstTheme = await pill(() => ImpeccableLive.pill.root().querySelector('.ui').getAttribute('data-bar-theme'));
+      assert.ok(firstTheme === 'light' || firstTheme === 'dark', `theme toggle set ${firstTheme}`);
+      await press('.gbar [data-a="theme"]');
+      const secondTheme = await pill(() => ImpeccableLive.pill.root().querySelector('.ui').getAttribute('data-bar-theme'));
+      assert.equal(secondTheme, firstTheme === 'dark' ? 'light' : 'dark');
+      const gbarRect = await pill(() => { const r = ImpeccableLive.pill.root().querySelector('.gbar').getBoundingClientRect(); return { left: r.left, right: r.right, width: innerWidth }; });
+      assert.ok(gbarRect.left >= 0 && gbarRect.right <= gbarRect.width, `gbar sits at ${gbarRect.left}..${gbarRect.right} in ${gbarRect.width}`);
       await pillPage.setViewport({ width: 320, height: 700 });
       await frames();
       const outside = await pill(() => [...ImpeccableLive.pill.root().querySelectorAll('.pa button')]

@@ -270,8 +270,8 @@
     /* Compare wipe */
     .was { position: fixed; background-repeat: no-repeat; background-color: var(--i-paper); }
     .cmp-h { position: fixed; width: 0; cursor: ew-resize; pointer-events: auto; touch-action: none; }
-    .cmp-h::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--i-bg);
-      box-shadow: 0 0 0 1px oklch(100% 0 0 / .75); }
+    .cmp-h::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--i-text);
+      box-shadow: 0 0 0 1px var(--i-bg); }
     .cmp-h::after { content: ""; position: absolute; top: 0; bottom: 0; left: -14px; width: 28px; }
     .grip { position: absolute; top: 50%; left: 0; transform: translate(-50%, -50%); width: 34px; height: 34px; border-radius: 50%;
       background: var(--i-bg); color: var(--i-text); border: 1px solid var(--i-border); display: grid; place-items: center;
