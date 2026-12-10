@@ -1129,6 +1129,23 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
         out(io, &format!("Linked skills found in: {}", linked_providers.join(", ")));
         out(io, "Update the source checkout with `git submodule update --remote`, then rerun `npx impeccable link --source=.impeccable` if new skills are added.");
         if copy_providers.is_empty() {
+            if only.is_none() {
+                let cleanup: Result<bool, String> = (|| {
+                    let mut removed = hook_manifest::prune_retired_grok_install(&root)?;
+                    if hook_root != root {
+                        removed |= hook_manifest::prune_retired_grok_install(&hook_root)?;
+                    }
+                    Ok(removed)
+                })();
+                match cleanup {
+                    Ok(true) => out(io, "Removed retired .grok install (Grok Build TUI is no longer supported)."),
+                    Ok(false) => {}
+                    Err(e) => {
+                        err(io, &format!("Update failed: {}", util::with_write_denied_advice(&e)));
+                        return Err(Flow::Exit(1));
+                    }
+                }
+            }
             return Err(Flow::Exit(0));
         }
         out(io, &format!("Continuing with copied installs in: {}\n", copy_providers.join(", ")));
@@ -1479,5 +1496,42 @@ mod global_copy_tests {
         assert_eq!(global_copy_line(true, ".claude", v("4.9.1"), v("4.9.1")), None);
         assert_eq!(global_copy_line(false, ".claude", v("4.8.0"), v("4.9.1")), None);
         assert_eq!(global_copy_line(true, ".claude", None, v("4.9.1")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_only_update_still_prunes_retired_grok_when_unscoped() {
+        let base = std::env::temp_dir().join(format!("imp-linked-grok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let project = base.join("proj");
+        let home = base.join("home");
+        let source_skill = base.join("src/impeccable");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::create_dir_all(project.join(".claude/skills")).unwrap();
+        std::fs::create_dir_all(project.join(".grok/skills/impeccable")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&source_skill).unwrap();
+        std::fs::write(source_skill.join("SKILL.md"), "---\nname: impeccable\n---\n").unwrap();
+        std::fs::write(project.join(".grok/skills/impeccable/SKILL.md"), "---\nname: impeccable\n---\n").unwrap();
+        std::os::unix::fs::symlink(&source_skill, project.join(".claude/skills/impeccable")).unwrap();
+
+        let mut env = std::collections::HashMap::new();
+        env.insert("HOME".into(), home.to_string_lossy().into_owned());
+
+        // Scoped to --providers=claude keeps .grok untouched.
+        let (mut io_scoped, _) = impeccable_common::Io::captured("", project.clone(), env.clone());
+        let code_scoped = crate::run(&["update".into(), "--project".into(), "--providers=claude".into(), "-y".into()], &mut io_scoped);
+        assert_eq!(code_scoped, 0);
+        assert!(project.join(".grok/skills/impeccable").exists());
+
+        // Unscoped update on linked-only install still prunes retired .grok.
+        let (mut io, cap) = impeccable_common::Io::captured("", project.clone(), env);
+        let code = crate::run(&["update".into(), "--project".into(), "-y".into()], &mut io);
+        assert_eq!(code, 0);
+        let stdout = String::from_utf8_lossy(&cap.stdout.borrow()).into_owned();
+        assert!(stdout.contains("Removed retired .grok install"), "{stdout}");
+        assert!(!project.join(".grok/skills/impeccable").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
