@@ -211,8 +211,9 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "setup-report" => crate::setup_report::run(io),
         "logout" => {
             let code = impeccable_account::run_logout(rest, io);
-            // How we build needs a sign-in: Codex's session hook goes with it (REN-3028).
+            // How we build needs a sign-in: session hooks go with it (Claude keeps its hook while Loop is connected).
             if code == 0 && rest.is_empty() {
+                crate::claude_session::remove_unused(io);
                 crate::codex_session::remove(io);
             }
             code

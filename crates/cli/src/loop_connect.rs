@@ -398,7 +398,7 @@ const AGENTS: &[AgentDescription] = &[
         mcp_file: "opencode.json", mcp_in_home: false, mcp_manual_file: Some("opencode.jsonc"),
         mcp_format: McpFormat::Json { section: "mcp" },
         registration: Registration::Journal,
-        rule: "AGENTS.md", rule_override: None, rule_existing_only: true, post_add: &[], follow_up: None,
+        rule: "AGENTS.md", rule_override: None, rule_existing_only: false, post_add: &[], follow_up: None,
         record: RecordLayout::Global, approve_tools: false, wake_gate: Some(CLI_WAKE),
         hooks: &[], plugin: Some(include_str!("../assets/opencode-loop-plugin.ts")),
     },
@@ -800,7 +800,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
             continue;
         }
         let file = rule_file(harness, &agent.root);
-        let noted = d.writes_rule(&agent.root) && note_missing_rule_file(&support, &file);
+        let noted = harness != "claude" && d.writes_rule(&agent.root) && note_missing_rule_file(&support, &file);
         let result = connect_one(io, &agent, &helper, &support);
         if noted && result.is_err() && fs::symlink_metadata(&file).is_err() {
             forget_missing_rule_file(&support, &file);
@@ -921,6 +921,14 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
             Err(e) => return err(e),
         }
     };
+    let _mcp_lock = if check_only {
+        None
+    } else {
+        match mcp_lock(io) {
+            Ok(l) => Some(l),
+            Err(e) => return err(e),
+        }
+    };
     let version = bundle_version(&helper);
     let installed_loop = version.as_deref().and_then(loop_version);
     let committed = installed_specs(OWNER).map(|f| f.committed).unwrap_or_default();
@@ -971,10 +979,7 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
                 continue;
             }
             if d.harness == "claude" {
-                let ready = launcher.get_or_insert_with(|| {
-                    let _mcp_lock = mcp_lock(io)?;
-                    write_launcher(io)
-                });
+                let ready = launcher.get_or_insert_with(|| write_launcher(io));
                 if let Err(e) = ready {
                     failed += 1;
                     folders.push(json!({
@@ -1158,17 +1163,20 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
         // engine's folder at all.
         let resources_ok = loop_installed
             && installed.iter().any(|s| s.harness == harness && s.root == agent.root)
-            && run_spec("status", &spec(&agent, &helper)).is_ok_and(|s| {
+            && run_spec("status", &spec(io, &agent, &helper)).is_ok_and(|s| {
                 s["installed"] == true
                     && s["resources"]
                         .as_array()
                         .is_some_and(|r| r.iter().all(|x| x["state"] != "conflict"))
             });
-        // Present only where the agent reads it: under an override, the override must carry it.
-        // The Impeccable block's loop line, or an older CLI's engine block holding the same
-        // line until the next connect folds it in.
-        let instruction = agent_block::present(&rule_file(harness, &agent.root), "loop")
-            || fs::read_to_string(rule_file(harness, &agent.root)).is_ok_and(|t| t.contains(agent_block::LOOP));
+        // Present only where the agent reads it: Claude Code is hook-only (its user-level
+        // SessionStart hook delivers How we build and Loop lines); other agents use their rule file.
+        let instruction = if harness == "claude" {
+            crate::switch_sync::claude_user_hook_wired(io, &agent.root)
+        } else {
+            agent_block::present(&rule_file(harness, &agent.root), "loop")
+                || fs::read_to_string(rule_file(harness, &agent.root)).is_ok_and(|t| t.contains(agent_block::LOOP))
+        };
         // The wake record is shared per agent; it speaks for this folder only when it names it.
         let connected = record_enabled(&support, d, &agent.root);
         let hooks_required = d.hooks_required(loop_version.as_ref());
@@ -1177,7 +1185,7 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
             "agent": harness, "label": label, "detected": true, "supported": true,
             "update": update_step(d, loop_version.as_ref()),
             "signIn": sign_in, "hooksRequired": hooks_required,
-            "mcp": mcp, "hooks": hooks, "instruction": instruction, "instructionRequired": d.writes_rule(&agent.root) && crate::switch_sync::source(io, harness, &agent.root) == crate::switch_sync::Source::Block && !crate::switch_sync::rule_read_by_unoffered(io, harness, &agent.root),
+            "mcp": mcp, "hooks": hooks, "instruction": instruction, "instructionRequired": harness == "claude" || (d.writes_rule(&agent.root) && crate::switch_sync::source(io, harness, &agent.root) == crate::switch_sync::Source::Block),
             "manualMcp": manual_mcp(&agent),
             "connected": connected && (hooks_required || resources_ok),
         }));
@@ -1209,6 +1217,16 @@ pub(crate) fn loop_enabled_for(io: &Io, harness: &str, root: &Path) -> bool {
     let Ok(home) = home(io) else { return false };
     let support = support_path(io, &home);
     AGENTS.iter().find(|d| d.harness == harness).is_some_and(|d| record_enabled(&support, d, root))
+}
+
+/// Whether `--taste` was saved for this hook-only harness and config folder via `loop connect`.
+/// Session hooks (Claude Code, and Codex when its session hook is active) honor this without
+/// writing a block into `CLAUDE.md` or `AGENTS.md`.
+pub(crate) fn taste_enabled_for(io: &Io, harness: &str, root: &Path) -> bool {
+    let Ok(home) = home(io) else { return false };
+    let support = support_path(io, &home);
+    let Some(note) = read_json(&support.join(TARGETS)) else { return false };
+    taste_hook_answer(&note, harness, root) == Some("on")
 }
 
 /// Whether a `status` agent row is connected all the way: Loop's record names it, and its
@@ -1491,8 +1509,8 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
             return Err(with_mcp(format!("couldn't add the Loop line to {}: {e}", block_file.display())));
         }
     }
-    // 2. Loop's hooks, through the engine.
-    let spec = spec(agent, helper);
+    // 2. Hooks through the engine (including Claude Code's standalone SessionStart hook).
+    let spec = spec(io, agent, helper);
     // An installation whose state can't be read is never treated as absent: a failure
     // below would then undo hooks that were working.
     let was_installed = match run_spec("status", &spec) {
@@ -1500,13 +1518,14 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
         Err((_, msg)) => return Err(with_mcp(format!("couldn't read its hooks: {msg}"))),
     };
     if let Err((_, msg)) = run_spec("apply", &spec) {
-        return Err(with_mcp(match recover_spec(&spec) {
+        let err = match recover_spec(&spec) {
             Ok(r) if r["state"] == "conflict" => format!(
                 "{msg}; its half-applied hooks couldn't be rolled back because a file changed, see impeccable agents recover"
             ),
             Ok(_) => msg,
             Err((_, m)) => format!("{msg}; rolling back its hooks also failed: {m}"),
-        }));
+        };
+        return Err(with_mcp(err));
     }
     // The record as it was, so a failure puts it back: Loop keeps waking exactly what
     // it woke before, and nothing this connect only began.
@@ -1555,16 +1574,25 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
     if let Err(e) = drop_legacy_hooks(agent, helper, &spec, true) {
         return Err(rollback(format!("couldn't take out its older Loop hooks: {e}")));
     }
-    // 4. The "ask through Loop" line, in the agent's one source of How we build lines: its rule
-    // file, or nothing there when its session hook carries them (and the Loop line with them).
-    if agent.description.writes_rule(&agent.root) {
+    // 4. The "ask through Loop" line, in the agent's one source of How we build lines:
+    // Claude Code is hook-only (clear any legacy block from CLAUDE.md once its hook is wired);
+    // other harnesses use their rule file unless their hook carries it.
+    if agent.harness == "claude" {
+        if crate::switch_sync::claude_user_hook_wired(io, &agent.root) {
+            if let Err(e) = migrate_claude_taste_to_hook(io, &agent.root) {
+                return Err(rollback(format!("couldn't preserve its taste setting: {e}")));
+            }
+            let file = rule_file(agent.harness, &agent.root);
+            if let Err(e) = agent_block::write_switches(&file, &[]) {
+                return Err(rollback(format!("couldn't update its rule file: {e}")));
+            }
+        }
+    } else if agent.description.writes_rule(&agent.root) {
         let file = rule_file(agent.harness, &agent.root);
         let wrote = if crate::switch_sync::source(io, agent.harness, &agent.root) == crate::switch_sync::Source::Hook {
             agent_block::write_switches(&file, &[]).map(|_| ())
         } else {
-            // Not where a harness Loop isn't offered for reads it too (opencode's fallback to CLAUDE.md).
-            let on = !crate::switch_sync::rule_read_by_unoffered(io, agent.harness, &agent.root);
-            agent_block::set(&file, "loop", on).map(|_| ())
+            agent_block::set(&file, "loop", true).map(|_| ())
         };
         if let Err(e) = wrote {
             return Err(rollback(format!("couldn't add the Loop line to its rule file: {e}")));
@@ -1708,12 +1736,17 @@ pub(crate) fn disconnect(io: &Io) -> Result<String> {
             }
         }
         match run_spec("undo", spec) {
-            Ok(result) => match result["conflicts"].as_array().map_or(0, Vec::len) {
-                0 => out.push_str(&format!("{label}: disconnected.\n")),
-                kept => out.push_str(&format!(
-                    "{label}: disconnected; {kept} hooks you changed were left in place.\n"
-                )),
-            },
+            Ok(result) => {
+                if spec.harness == "claude" && impeccable_account::sign_in_recorded(io) {
+                    crate::claude_session::install_for(io, &spec.root);
+                }
+                match result["conflicts"].as_array().map_or(0, Vec::len) {
+                    0 => out.push_str(&format!("{label}: disconnected.\n")),
+                    kept => out.push_str(&format!(
+                        "{label}: disconnected; {kept} hooks you changed were left in place.\n"
+                    )),
+                }
+            }
             Err((_, msg)) => {
                 failed = true;
                 out.push_str(&format!("{label}: hooks not removed: {msg}\n"));
@@ -2562,7 +2595,7 @@ fn upgrade_folder_hooks(
         return Ok(false);
     };
     let before = fs::read(&settings).ok();
-    let fresh = spec(&target, helper);
+    let fresh = spec(io, &target, helper);
     let upgrade_spec = match existing_journal {
         Some(existing) => preserve_existing_non_hook_targets(existing, fresh.hooks),
         None => Spec {
@@ -2632,6 +2665,11 @@ fn upgrade_folder_hooks(
     }
     if target.harness == "claude" {
         record_extra_account(support, target.harness, &target.root)?;
+        if crate::switch_sync::claude_user_hook_wired(io, &target.root) {
+            if migrate_claude_taste_to_hook(io, &target.root).is_ok() {
+                let _ = agent_block::write_switches(&target.root.join("CLAUDE.md"), &[]);
+            }
+        }
     }
     let after = fs::read(&settings).ok();
     let changed = match (before.as_deref().and_then(|b| serde_json::from_slice::<Value>(b).ok()), after.as_deref().and_then(|b| serde_json::from_slice::<Value>(b).ok())) {
@@ -2765,7 +2803,7 @@ fn shell_words(line: &str) -> Vec<String> {
 }
 
 /// Loop's hooks and approvals, with journal-owned MCP entries in the same apply.
-fn spec(agent: &Agent, helper: &Path) -> Spec {
+fn spec(io: &Io, agent: &Agent, helper: &Path) -> Spec {
     let mut spec = mcp_spec(agent);
     let version = bundle_version(helper).as_deref().and_then(loop_version);
     let guarded = version.as_ref().is_some_and(|v| *v >= GUARDED_SINCE);
@@ -2787,6 +2825,16 @@ fn spec(agent: &Agent, helper: &Path) -> Spec {
             }
         }).collect();
     if agent.harness == "claude" {
+        if let Some(launcher) = launcher_path(io) {
+            spec.hooks.push(Hook {
+                event: "SessionStart".into(),
+                matcher: None,
+                command: crate::claude_session::command(&launcher),
+                timeout: Some(crate::claude_session::TIMEOUT),
+                run_async: None,
+                async_rewake: None,
+            });
+        }
         spec.hooks.push(Hook {
             event: "PostToolUse".into(),
             matcher: Some("Bash".into()),
@@ -2886,6 +2934,10 @@ fn lock(support: &Path) -> Result<fs::File> {
 /// One change to the agents' MCP servers at a time, with or without Loop: kept under
 /// the engine's own folder (IMPECCABLE_HOME, else ~/.impeccable) so `--mcp-only` makes
 /// no Loop folder on a machine without Loop.
+pub(crate) fn mcp_guard(io: &Io) -> Result<fs::File> {
+    mcp_lock(io)
+}
+
 fn mcp_lock(io: &Io) -> Result<fs::File> {
     let dir = impeccable_account::config::impeccable_home(&io.env)
         .ok_or("HOME is not set to an absolute path.")?;
@@ -2933,10 +2985,19 @@ pub(crate) fn codex(io: &Io) -> Option<(PathBuf, PathBuf)> {
     agent(io, &home, "codex").and_then(|a| Some((a.executable?, a.root)))
 }
 
-/// The stable launcher `write_launcher` keeps (`<impeccable home>/bin/mcp`), which runs the
-/// newest verified engine with whatever arguments it is given.
+/// The stable launcher `write_launcher` keeps (`<impeccable home>/bin/mcp` on Unix), or the
+/// installed engine binary on Windows (`<impeccable home>/bin/<version>/impeccable.exe` when
+/// present, else the running binary).
 pub(crate) fn launcher_path(io: &Io) -> Option<PathBuf> {
-    impeccable_account::config::impeccable_home(&io.env).map(|h| h.join("bin").join("mcp"))
+    let home = impeccable_account::config::impeccable_home(&io.env)?;
+    if cfg!(unix) {
+        return Some(home.join("bin").join("mcp"));
+    }
+    let cached = home.join("bin").join(env!("CARGO_PKG_VERSION")).join("impeccable.exe");
+    if cached.is_file() {
+        return Some(cached);
+    }
+    std::env::current_exe().ok()
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -3063,10 +3124,99 @@ pub(crate) enum Taste {
 /// The person's answer for each rule file, in connect's note: `"on"` (added) or
 /// `"off"` (declined). The rule file itself never carries it.
 const TASTE_KEY: &str = "taste";
+/// The person's `--taste` answer for each hook-only harness folder (`"<harness>:<root>"` ->
+/// `"on"` or `"off"`), honored by the session hook without writing a rule file.
+const TASTE_HOOKS_KEY: &str = "tasteHooks";
 /// Paths connect created (files and directories), plus empty-file baselines as
 /// `{path, before: ""}`. Cleanup removes created empty paths and restores baselines
 /// through this one list; a pre-existing empty file stays.
 const TASTE_NEW_KEY: &str = "tasteCreated";
+
+fn canonical_hook_root(root: &Path) -> PathBuf {
+    fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+}
+
+fn taste_hook_key(harness: &str, root: &Path) -> String {
+    format!("{harness}:{}", canonical_hook_root(root).display())
+}
+
+fn taste_hook_matches(key: &str, harness: &str, root: &Path, canon: &Path) -> bool {
+    let Some(stored) = key.strip_prefix(harness).and_then(|rest| rest.strip_prefix(':')) else {
+        return false;
+    };
+    let stored_path = Path::new(stored);
+    stored_path == root || canonical_hook_root(stored_path) == canon
+}
+
+fn taste_hook_answer<'a>(note: &'a Value, harness: &str, root: &Path) -> Option<&'a str> {
+    let answers = note[TASTE_HOOKS_KEY].as_object()?;
+    let key = taste_hook_key(harness, root);
+    if let Some(ans) = answers.get(&key).and_then(Value::as_str) {
+        return Some(ans);
+    }
+    let canon = canonical_hook_root(root);
+    answers.iter().find_map(|(k, v)| {
+        taste_hook_matches(k, harness, root, &canon)
+            .then(|| v.as_str())
+            .flatten()
+    })
+}
+
+fn has_taste_hook_on(note: &Value, harness: &str, root: &Path) -> bool {
+    let Some(answers) = note[TASTE_HOOKS_KEY].as_object() else { return false };
+    let canon = canonical_hook_root(root);
+    answers.iter().any(|(k, v)| {
+        v.as_str() == Some("on") && taste_hook_matches(k, harness, root, &canon)
+    })
+}
+
+fn set_taste_hook(note: &mut Value, harness: &str, root: &Path, answer: &str) {
+    if !note[TASTE_HOOKS_KEY].is_object() {
+        note[TASTE_HOOKS_KEY] = json!({});
+    }
+    let canon = canonical_hook_root(root);
+    let key = format!("{harness}:{}", canon.display());
+    if let Some(map) = note[TASTE_HOOKS_KEY].as_object_mut() {
+        map.retain(|k, _| !taste_hook_matches(k, harness, root, &canon));
+        map.insert(key, json!(answer));
+    }
+}
+
+fn rule_taste_answer<'a>(note: &'a Value, file: &Path) -> Option<&'a str> {
+    let answers = note[TASTE_KEY].as_object()?;
+    let exact = file.display().to_string();
+    if let Some(ans) = answers.get(&exact).and_then(Value::as_str) {
+        return Some(ans);
+    }
+    let canon = canonical_hook_root(file);
+    answers.iter().find_map(|(k, v)| {
+        (canonical_hook_root(Path::new(k)) == canon)
+            .then(|| v.as_str())
+            .flatten()
+    })
+}
+
+/// Before stripping a legacy Impeccable block from Claude Code's `CLAUDE.md`: copy any prior
+/// `loop connect` taste answer from `note["taste"]` into `tasteHooks` so upgrades never drop a
+/// saved `--taste` preference (or re-prompt after a decline or hand deletion). Caller holds the
+/// connect lock.
+pub(crate) fn migrate_claude_taste_to_hook(io: &Io, root: &Path) -> Result<()> {
+    let Ok(home) = home(io) else { return Ok(()) };
+    let support = support_path(io, &home);
+    let Some(mut note) = read_json(&support.join(TARGETS)) else { return Ok(()) };
+    if taste_hook_answer(&note, "claude", root).is_some() {
+        return Ok(());
+    }
+    let claude_md = root.join("CLAUDE.md");
+    let Some(prior) = rule_taste_answer(&note, &claude_md) else { return Ok(()) };
+    let migrated = if prior == "on" && agent_block::present(&claude_md, "taste") {
+        "on"
+    } else {
+        "off"
+    };
+    set_taste_hook(&mut note, "claude", root, migrated);
+    publish(&support, TARGETS, &note)
+}
 
 /// Before a connect writes to `file`: note it when it doesn't exist yet, returning
 /// whether this call noted it. Called with the connect lock held. A failure only means
@@ -3144,6 +3294,18 @@ fn tilde(home: &Path, path: &Path) -> String {
         .map_or_else(|_| path.display().to_string(), |rest| format!("~/{}", rest.display()))
 }
 
+/// Connected agents in `agents` (holding a committed installation for their config folder).
+fn connected_taste_agents(io: &Io, home: &Path, agents: &[String]) -> Vec<(&'static str, &'static str, PathBuf)> {
+    let installed = installed_specs(OWNER).map(|f| f.committed).unwrap_or_default();
+    AGENTS
+        .iter()
+        .filter(|d| agents.iter().any(|a| a == d.harness))
+        .filter_map(|d| agent(io, home, d.harness))
+        .filter(|a| installed.iter().any(|s| s.harness == a.harness && s.root == a.root))
+        .map(|a| (a.harness, a.description.label, a.root))
+        .collect()
+}
+
 /// The rule files of `agents` that are connected: an agent counts when the engine
 /// holds a committed installation for its config folder.
 fn taste_targets(io: &Io, home: &Path, agents: &[String]) -> Vec<PathBuf> {
@@ -3154,7 +3316,17 @@ fn taste_targets(io: &Io, home: &Path, agents: &[String]) -> Vec<PathBuf> {
         .filter_map(|d| agent(io, home, d.harness))
         .filter(|a| installed.iter().any(|s| s.harness == a.harness && s.root == a.root))
         .filter(|a| a.description.writes_rule(&a.root))
+        .filter(|a| crate::switch_sync::source(io, a.harness, &a.root) == crate::switch_sync::Source::Block)
         .map(|a| rule_file(a.harness, &a.root))
+        .collect()
+}
+
+/// Connected hook-only harnesses (Claude Code, or Codex when its session hook is active)
+/// whose `--taste` preference is recorded in connect's note and emitted by the session hook.
+fn taste_hook_targets(io: &Io, home: &Path, agents: &[String]) -> Vec<(&'static str, &'static str, PathBuf)> {
+    connected_taste_agents(io, home, agents)
+        .into_iter()
+        .filter(|(h, _, r)| crate::switch_sync::source(io, h, r) == crate::switch_sync::Source::Hook)
         .collect()
 }
 
@@ -3163,37 +3335,55 @@ fn row(file: &Path, result: &str) -> Value {
 }
 
 /// After a connect: keep the taste block where the person said yes, and ask once (or
-/// follow the flag) for the rule files never asked about. A block the person deleted by
-/// hand is not put back unless they pass `--taste`; `--no-taste` takes it out. Returns
-/// the report lines and one JSON row per rule file changed or asked about.
+/// follow the flag) for the rule files (and hook-only harnesses) never asked about. A block
+/// the person deleted by hand is not put back unless they pass `--taste`; `--no-taste` takes
+/// it out. Returns the report lines and one JSON row per target changed or asked about.
 pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (String, Vec<Value>) {
     use std::io::IsTerminal;
     let (mut out, mut rows) = (String::new(), Vec::new());
     let Ok(home) = home(io) else { return (out, rows) };
     let Ok(support) = support_dir(io, &home) else { return (out, rows) };
     let targets = taste_targets(io, &home, agents);
-    if targets.is_empty() {
+    let hook_targets = taste_hook_targets(io, &home, agents);
+    if targets.is_empty() && hook_targets.is_empty() {
         return (out, rows);
     }
     let note = read_json(&support.join(TARGETS)).unwrap_or_else(|| json!({}));
     let answered = |f: &Path| note[TASTE_KEY][f.display().to_string()].is_string();
+    let hook_answered = |h: &str, r: &Path| taste_hook_answer(&note, h, r).is_some();
+    let hook_on = |h: &str, r: &Path| taste_hook_answer(&note, h, r) == Some("on");
     let (present, absent): (Vec<PathBuf>, Vec<PathBuf>) =
         targets.into_iter().partition(|f| agent_block::present(f, "taste"));
-    // Asked about: files with no answer yet, and with --taste every file without the block.
+    let (present_hooks, absent_hooks): (Vec<_>, Vec<_>) = hook_targets
+        .into_iter()
+        .partition(|(h, _, r)| hook_on(h, r));
+    // Asked about: targets with no answer yet, and with --taste every target not currently enabled.
     let ask: Vec<PathBuf> = absent
         .into_iter()
         .filter(|f| choice == Taste::Yes || !answered(f))
         .collect();
+    let ask_hooks: Vec<_> = absent_hooks
+        .into_iter()
+        .filter(|(h, _, r)| choice == Taste::Yes || !hook_answered(h, r))
+        .collect();
+    let stale_hook_on = choice == Taste::No
+        && connected_taste_agents(io, &home, agents)
+            .iter()
+            .any(|(h, _, r)| hook_on(h, r) || has_taste_hook_on(&note, h, r));
     let yes = match choice {
-        _ if ask.is_empty() => None,
+        _ if ask.is_empty() && ask_hooks.is_empty() => None,
         Taste::Yes => Some(true),
         Taste::No => Some(false),
         Taste::Ask if io.stdin_is_tty && std::io::stdout().is_terminal() => {
-            let files: Vec<String> = ask.iter().map(|f| tilde(&home, f)).collect();
-            io.out(&format!(
-                "Let your agents use your Impeccable taste? This adds a line to {}. [Y/n] ",
-                files.join(" and ")
-            ));
+            if !ask.is_empty() {
+                let files: Vec<String> = ask.iter().map(|f| tilde(&home, f)).collect();
+                io.out(&format!(
+                    "Let your agents use your Impeccable taste? This adds a line to {}. [Y/n] ",
+                    files.join(" and ")
+                ));
+            } else {
+                io.out("Let your agents use your Impeccable taste? [Y/n] ");
+            }
             let _ = std::io::Write::flush(&mut io.stdout);
             let mut line = String::new();
             Some(
@@ -3208,7 +3398,7 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
     let _lock = match lock(&support) {
         Ok(l) => l,
         Err(e) => {
-            if yes.is_some() || !present.is_empty() {
+            if yes.is_some() || !present.is_empty() || !present_hooks.is_empty() || stale_hook_on {
                 out.push_str(&format!("Taste: nothing changed: {e}\n"));
             }
             return (out, rows);
@@ -3216,22 +3406,39 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
     };
     // A disconnect or another connect may have run while the person was answering, so
     // the files are looked at again now: only agents still connected are touched, a
-    // block taken out meanwhile is not put back, and the answer covers only the files
+    // block taken out meanwhile is not put back, and the answer covers only the targets
     // it was asked about.
     let asked = ask;
+    let asked_hooks: Vec<String> = ask_hooks.iter().map(|(h, _, r)| taste_hook_key(h, r)).collect();
     let mut note = read_json(&support.join(TARGETS)).unwrap_or_else(|| json!({}));
     let answered = |f: &Path| note[TASTE_KEY][f.display().to_string()].is_string();
+    let hook_answered = |h: &str, r: &Path| taste_hook_answer(&note, h, r).is_some();
+    let hook_on = |h: &str, r: &Path| taste_hook_answer(&note, h, r) == Some("on");
     let (present, absent): (Vec<PathBuf>, Vec<PathBuf>) = taste_targets(io, &home, agents)
         .into_iter()
         .partition(|f| agent_block::present(f, "taste"));
+    let (present_hooks, absent_hooks): (Vec<_>, Vec<_>) = taste_hook_targets(io, &home, agents)
+        .into_iter()
+        .partition(|(h, _, r)| hook_on(h, r));
     let ask: Vec<PathBuf> = absent
         .into_iter()
         .filter(|f| asked.contains(f) && (choice == Taste::Yes || !answered(f)))
         .collect();
+    let ask_hooks: Vec<_> = absent_hooks
+        .into_iter()
+        .filter(|(h, _, r)| {
+            let k = taste_hook_key(h, r);
+            asked_hooks.contains(&k) && (choice == Taste::Yes || !hook_answered(h, r))
+        })
+        .collect();
     if !note[TASTE_KEY].is_object() {
         note[TASTE_KEY] = json!({});
     }
+    if !note[TASTE_HOOKS_KEY].is_object() {
+        note[TASTE_HOOKS_KEY] = json!({});
+    }
     let before = note[TASTE_KEY].clone();
+    let before_hooks = note[TASTE_HOOKS_KEY].clone();
     let mut record = |file: &Path, answer: &str| {
         note[TASTE_KEY][file.display().to_string()] = json!(answer);
     };
@@ -3286,10 +3493,54 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
             None => rows.push(row(file, "skipped")),
         }
     }
-    if yes.is_none() && !ask.is_empty() {
+    for (harness, label, root) in &present_hooks {
+        let target = hook_file(harness, root).unwrap_or_else(|| root.clone());
+        if choice == Taste::No {
+            set_taste_hook(&mut note, harness, root, "off");
+            out.push_str(&format!("Taste: removed from {label} session hook.\n"));
+            rows.push(row(&target, "removed"));
+        }
+    }
+    for (harness, label, root) in &ask_hooks {
+        let target = hook_file(harness, root).unwrap_or_else(|| root.clone());
+        match yes {
+            Some(true) => {
+                set_taste_hook(&mut note, harness, root, "on");
+                out.push_str(&format!("Taste: enabled for {label} session hook.\n"));
+                rows.push(row(&target, "added"));
+            }
+            Some(false) => {
+                set_taste_hook(&mut note, harness, root, "off");
+                rows.push(row(&target, "declined"));
+            }
+            None => rows.push(row(&target, "skipped")),
+        }
+    }
+    // Disabling taste clears any saved hook answer regardless of which source currently carries
+    // the lines (for example, Codex temporarily in Block mode after a config.toml edit).
+    if choice == Taste::No || yes == Some(false) {
+        for (harness, label, root) in connected_taste_agents(io, &home, agents) {
+            let k = taste_hook_key(harness, &root);
+            let handled = present_hooks.iter().any(|(h, _, r)| taste_hook_key(h, r) == k)
+                || ask_hooks.iter().any(|(h, _, r)| taste_hook_key(h, r) == k);
+            if handled {
+                continue;
+            }
+            let was_on = taste_hook_answer(&note, harness, &root) == Some("on");
+            if was_on || has_taste_hook_on(&note, harness, &root) {
+                set_taste_hook(&mut note, harness, &root, "off");
+                if was_on && choice == Taste::No && !present.contains(&rule_file(harness, &root)) {
+                    let target = hook_file(harness, &root).unwrap_or_else(|| root.clone());
+                    out.push_str(&format!("Taste: removed from {label} session hook.\n"));
+                    rows.push(row(&target, "removed"));
+                }
+            }
+        }
+    }
+    if yes.is_none() && (!ask.is_empty() || !ask_hooks.is_empty()) {
         out.push_str("To let your agents use your Impeccable taste: impeccable loop connect --taste\n");
     }
-    if note[TASTE_KEY] != before {
+    if note[TASTE_KEY] != before || note[TASTE_HOOKS_KEY] != before_hooks {
         if let Err(e) = publish(&support, TARGETS, &note) {
             out.push_str(&format!("Taste: couldn't record your answer: {e}\n"));
             rows.push(json!({
@@ -3348,8 +3599,10 @@ fn remove_taste(
             }
         }
     }
-    if kept != answers {
+    let had_hook_answers = note[TASTE_HOOKS_KEY].as_object().is_some_and(|m| !m.is_empty());
+    if kept != answers || had_hook_answers {
         note[TASTE_KEY] = Value::Object(kept);
+        note[TASTE_HOOKS_KEY] = json!({});
         if let Err(e) = publish(support, TARGETS, &note) {
             ok = false;
             out.push_str(&format!("  Couldn't forget the taste answers: {e}\n"));
