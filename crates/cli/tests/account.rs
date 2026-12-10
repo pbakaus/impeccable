@@ -824,7 +824,7 @@ fn cursor_gets_personal_switches_in_an_untracked_rule_git_ignores_and_never_in_a
     let kept = std::fs::read(&exclude).unwrap();
     assert!(kept.starts_with(b"caf\xe9\n") && kept.ends_with(b"/.cursor/rules/impeccable.mdc\n"), "{kept:?}");
     let out = impeccable(&env, &["switches"]).current_dir(&project).output().unwrap();
-    assert!(String::from_utf8_lossy(&out.stdout).replace('\\', "/").contains("Cursor (this repository's .cursor/rules/impeccable.mdc): taste"), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(String::from_utf8_lossy(&out.stdout).replace('\\', "/").contains("Grok Build (this repository's .cursor/rules/impeccable.mdc): taste"), "{}", String::from_utf8_lossy(&out.stdout));
     // An edit in the repository's copy is never sent: the page's set wins there.
     let sent = fake.hits("/cli/v1/agents/me");
     std::fs::write(&rule, t.replace("<!-- impeccable end -->", "Keep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls.\n<!-- impeccable end -->")).unwrap();
@@ -1577,7 +1577,7 @@ exit 0
         let id = h["id"].as_str().unwrap();
         // Loop's own names for the harnesses it knows (the catalog's label is the skill's: "Codex CLI").
         let label = match id {
-            "claude" => "Claude Code", "codex" => "Codex", "cursor" => "Cursor", "copilot" => "GitHub Copilot CLI",
+            "claude" => "Claude Code", "codex" => "Codex", "cursor" => "Grok Build", "copilot" => "GitHub Copilot CLI",
             "opencode" => "opencode", "antigravity" => "Antigravity",
             _ => h["label"].as_str().unwrap(),
         };

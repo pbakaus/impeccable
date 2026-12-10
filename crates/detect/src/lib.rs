@@ -107,4 +107,4 @@ More: https://impeccable.style/pro
 ";
 
 /// The `impeccable init` mistake message (`cli.js`).
-pub const INIT_MESSAGE: &str = "\"init\" is not a CLI command. Type /impeccable init in your AI coding agent's chat (Claude Code, Cursor, Codex, ...), not in this terminal.\n";
+pub const INIT_MESSAGE: &str = "\"init\" is not a CLI command. Type /impeccable init in your AI coding agent's chat (Claude Code, Grok Build, Codex, ...), not in this terminal.\n";

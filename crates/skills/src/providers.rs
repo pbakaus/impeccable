@@ -51,12 +51,12 @@ const PROVIDER_DISPLAY: &[(&str, &str, &str)] = &[
     (".agent", "Antigravity", "antigravity"),
     (".agents", "Codex CLI", "codex"),
     (".claude", "Claude Code", "claude"),
-    (".cursor", "Cursor", "cursor"),
+    (".cursor", "Grok Build", "cursor"),
     (".devin", "Devin", "devin"),
     (".dsh", "DeepSeek Harness", "dsh"),
     (".gemini", "Gemini CLI", "gemini"),
     (".github", "GitHub Copilot", "github"),
-    (".grok", "Grok Build", "grok"),
+    (".grok", "Grok Build TUI", "grok"),
     (".hermes", "Hermes Agent", "hermes"),
     (".kiro", "Kiro", "kiro"),
     (".opencode", "OpenCode", "opencode"),
@@ -1033,6 +1033,19 @@ mod tests {
         assert_eq!(harness_display_name("replit"), Some((".agents", "Replit Agent")));
         assert_eq!(harness_display_name("codex"), Some((".agents", "Codex CLI")));
         assert_eq!(provider_harness(".agents"), "codex");
+    }
+
+    #[test]
+    fn grok_build_and_tui_keep_separate_dirs_and_distinct_labels() {
+        assert_eq!(normalize_provider_name("cursor"), Some(".cursor"));
+        assert_eq!(provider_display_name(".cursor"), "Grok Build");
+        assert_eq!(provider_input_name(".cursor"), "cursor");
+        assert_eq!(harness_display_name("cursor"), Some((".cursor", "Grok Build")));
+        assert_eq!(normalize_provider_name("grok"), Some(".grok"));
+        assert_eq!(normalize_provider_name("grok-build"), Some(".grok"));
+        assert_eq!(provider_display_name(".grok"), "Grok Build TUI");
+        assert_eq!(provider_input_name(".grok"), "grok");
+        assert_eq!(harness_display_name("grok"), Some((".grok", "Grok Build TUI")));
     }
 
     #[test]

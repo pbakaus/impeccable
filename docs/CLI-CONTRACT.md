@@ -98,7 +98,7 @@ resolution; those frozen vectors are not regenerated.
   5. `skills` → `./commands/skills.mjs` `run(args.slice(1))` (legacy namespace).
   6. `command ∈ SKILL_COMMANDS = {'help','install','link','update','check'}` → `skills.mjs run(args)` (note: whole `args`, so `run` sees the verb as `args[0]`).
   7. `looksLikeDetectTarget(command)` → detect shorthand: `process.argv = [argv0, argv1, ...args]` then `detectCli()`. Predicate: `arg.startsWith('-') || /^https?:\/\//i.test(arg) || arg.includes('/') || arg.includes('\\') || arg.includes('.') || existsSync(resolve(arg))`.
-  8. `init` → `console.error('"init" is not a CLI command. Type /impeccable init in your AI coding agent\'s chat (Claude Code, Cursor, Codex, ...), not in this terminal.')`, `exit 1`. (Note: a real path literally named `init` hits rule 7 first — tested: "a real path named init still routes to detect".)
+  8. `init` → `console.error('"init" is not a CLI command. Type /impeccable init in your AI coding agent\'s chat (Claude Code, Grok Build, Codex, ...), not in this terminal.')`, `exit 1`. (Note: a real path literally named `init` hits rule 7 first — tested: "a real path named init still routes to detect".)
   9. otherwise → `console.error(\`Unknown command: "${command}"\n\nTo see a list of supported commands, run:\n  impeccable --help\`)`, `exit 1`.
 - **Top-level catch**: `main().catch(error => { if (error?.code === 'IMPECCABLE_PROMPT_ABORT') { console.log('\nAborted.'); exit 130 } console.error(error?.message || error); exit 1 })`.
 - **No `live` subcommand exists in the CLI** (README/CLAUDE.md mentions of `npx impeccable live` are aspirational; live mode is driven by `skill/scripts/live*.mjs`, out of scope here).
@@ -2716,7 +2716,7 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   it turns off opencode's fallback to `~/.claude/CLAUDE.md`). With none, it prints
   `No agent's user-level rule file found.` Cursor keeps its user rules in its settings,
   so when it is installed (`~/.cursor`) and the working directory is in a git work tree,
-  its line is `Cursor (this repository's .cursor/rules/impeccable.mdc): ...`: an
+  its line is `Grok Build (this repository's .cursor/rules/impeccable.mdc): ...`: an
   always-applied rule (`alwaysApply: true` front matter) holding the block, named in the
   repository's `info/exclude` so git never shows or commits it, removed when no switch is
   on, and never written when that path is tracked (then it is the team's), when `.cursor`,

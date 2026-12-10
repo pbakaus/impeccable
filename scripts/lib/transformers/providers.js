@@ -20,7 +20,7 @@ export const PROVIDERS = {
     provider: 'cursor',
     providerTags: ['cursor'],
     configDir: '.cursor',
-    displayName: 'Cursor',
+    displayName: 'Grok Build',
     frontmatterFields: ['license', 'compatibility', 'metadata'],
     // Cursor subagents: `.cursor/agents/<name>.md` at repo level,
     // `~/.cursor/agents/` at user level. Project agents take precedence over
@@ -188,7 +188,7 @@ export const PROVIDERS = {
     provider: 'grok',
     providerTags: ['grok'],
     configDir: '.grok',
-    displayName: 'Grok Build',
+    displayName: 'Grok Build TUI',
     // Grok's skill frontmatter matches the Agent Skills spec plus Claude-style
     // extensions (user-invocable, argument-hint, allowed-tools, model, effort).
     // See https://docs.x.ai/build/features/skills-plugins-marketplaces and
