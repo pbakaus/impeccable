@@ -101,7 +101,8 @@ if errorlevel 1 goto openai_uninstall_no_node
 set "IMPECCABLE_UNINSTALL_HOOKS=%openai_codex_home%\hooks.json"
 set "IMPECCABLE_UNINSTALL_STAGED=%IMPECCABLE_HOME%\codex-hooks"
 node -e "const fs=require('fs'),d=process.env.IMPECCABLE_UNINSTALL_HOOKS,st=process.env.IMPECCABLE_UNINSTALL_STAGED,leg=['skills/impeccable/scripts/hook-probe.mjs','skills/impeccable/scripts/hook.mjs','skills/impeccable/scripts/hook-before-edit.mjs','skills/impeccable/scripts/hook-after-edit.mjs','skills/impeccable/scripts/hook-stop.mjs'],re=/skills\/impeccable\/scripts\/impeccable(?:\.cmd|\.exe)?[\x22']?\s+hook(?:-before-edit|-probe|-after-edit|-stop)?(?:\s|$|[\x22'\x26\x7c;)])/,isI=c=>typeof c==='string'&&(leg.some(m=>c.replace(/\\+/g,'/').includes(m))||re.test(c.replace(/\\+/g,'/')));let rh=false;if(d&&fs.existsSync(d)){const p=JSON.parse(fs.readFileSync(d,'utf8'));if(p&&p.hooks&&typeof p.hooks==='object'&&!Array.isArray(p.hooks)){for(const[e,l]of Object.entries(p.hooks)){if(!Array.isArray(l))continue;const nl=[];for(const x of l){if(x&&Array.isArray(x.hooks)){const k=x.hooks.filter(h=>!(h&&(isI(h.command)||isI(h.commandWindows))));if(k.length!==x.hooks.length)rh=true;if(k.length)nl.push({...x,hooks:k});}else if(x&&(isI(x.command)||isI(x.commandWindows))){rh=true;}else nl.push(x);}if(nl.length)p.hooks[e]=nl;else delete p.hooks[e];}if(rh){if(!Object.keys(p.hooks).length&&!Object.keys(p).filter(k=>k!=='hooks').length)fs.unlinkSync(d);else fs.writeFileSync(d,JSON.stringify(p,null,2)+'\n');}}}let rs=false;if(st&&fs.existsSync(st)){fs.rmSync(st,{recursive:true,force:true});rs=true;}console.log((rh||rs)?('Removed Impeccable design hooks from '+d+'.'):('No Impeccable design hooks found in '+d+'.'));"
-exit /b %errorlevel%
+set "uninstall_rc=%errorlevel%"
+exit /b %uninstall_rc%
 :openai_uninstall_help
 echo Usage: "%IMPECCABLE_SELF%" hooks uninstall-codex
 echo.
@@ -469,7 +470,8 @@ if errorlevel 1 exit /b 1
 set "IMPECCABLE_CHECK_H1=%openai_codex_home%\hooks.json"
 set "IMPECCABLE_CHECK_H2=.codex\hooks.json"
 node -e "const fs=require('fs'),re=/skills\/impeccable\/scripts\/impeccable(?:\.cmd|\.exe)?[\x22']?\s+hook(?:-before-edit|-after-edit|-stop)?(?:\s|$|[\x22'\x26\x7c;)])/,m='skills/impeccable/scripts/impeccable';function ok(s){if(typeof s!=='string')return false;const n=s.replace(/\\+/g,'/');if(!re.test(n)||n.includes('${PLUGIN_ROOT}'))return false;const i=n.indexOf(m);if(i<0)return false;let b=i+m.length;if(n.slice(b,b+4)==='.cmd'||n.slice(b,b+4)==='.exe')b+=4;const ac=n[b];let a;if(ac==='\x22'||ac==='\x27'){const q=n.lastIndexOf(ac,i-1);a=q>=0?q+1:0;}else{a=i;while(a>0&&!/[\x22' ]/.test(n[a-1]))a--;}const c=n.slice(a,b);if(c.startsWith('/')||/^[A-Za-z]:\//.test(c)){if(c.includes('${'))return false;try{return fs.statSync(c).isFile();}catch{return false;}}return true;}function w(v){return typeof v==='string'?ok(v):Array.isArray(v)?v.some(w):v&&typeof v==='object'?Object.values(v).some(w):false;}for(const p of [process.env.IMPECCABLE_CHECK_H1,process.env.IMPECCABLE_CHECK_H2]){if(!p||!fs.existsSync(p))continue;try{const j=JSON.parse(fs.readFileSync(p,'utf8'));if(j&&j.hooks&&w(j.hooks))process.exit(0);}catch{}}process.exit(1);" >nul 2>nul
-exit /b %errorlevel%
+set "live_rc=%errorlevel%"
+exit /b %live_rc%
 
 :openai_maybe_print_offer
 if exist "%IMPECCABLE_HOME%\codex-plugin-hooks.json" findstr /i "\"declined\"" "%IMPECCABLE_HOME%\codex-plugin-hooks.json" >nul 2>nul
