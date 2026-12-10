@@ -496,7 +496,7 @@ run_engine() {
         ;;
     esac
     case "$out_text" in
-      *MANUAL_DETECTOR_REQUIRED*|*'"platform":"ios"'*|*'"platform":"android"'*) ;;
+      *MANUAL_DETECTOR_REQUIRED*|*'"platform":"ios"'*|*'"platform":"android"'*|*'"platform":"adaptive"'*) ;;
       *)
         printf '\n'
         openai_print_manual_detector

@@ -438,6 +438,8 @@ findstr /c:"\"platform\":\"ios\"" "%ctx_tmp%" >nul 2>nul
 if not errorlevel 1 set "ctx_has_manual=1"
 findstr /c:"\"platform\":\"android\"" "%ctx_tmp%" >nul 2>nul
 if not errorlevel 1 set "ctx_has_manual=1"
+findstr /c:"\"platform\":\"adaptive\"" "%ctx_tmp%" >nul 2>nul
+if not errorlevel 1 set "ctx_has_manual=1"
 del "%ctx_tmp%" >nul 2>nul
 if "%openai_plugin_wrap_context%"=="1" if "%run_rc%"=="0" if not defined ctx_has_offer call :openai_maybe_print_offer
 if "%openai_plugin_wrap_context%"=="1" if "%run_rc%"=="0" if not defined ctx_has_manual call :openai_print_manual_detector
