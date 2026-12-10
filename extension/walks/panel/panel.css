@@ -59,8 +59,6 @@ b { font-weight: 500; }
 .err { font-size: 13px; line-height: 18px; color: var(--vermilion); text-wrap: balance; }
 @keyframes ring { 0%, 100% { box-shadow: 0 0 0 4px var(--paper-raised), 0 0 0 6px var(--gold); } 50% { box-shadow: 0 0 0 4px var(--paper-raised), 0 0 0 6px var(--gold-pale); } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
-.pro { width: 100%; height: 44px; display: grid; grid-template-columns: 18px 1fr 15px; align-items: center; gap: 12px; padding: 0 18px; border-radius: 10px; background: var(--lacquer); border: 1px solid var(--lacquer-edge); color: var(--inst-text); font-size: 14px; font-weight: 500; text-align: center; }
-.pro .mark, .pro .arrow { color: var(--gold); }
 
 /* ---------- opening: the mark alone, its two halves sliding a little along their cut and back (panel.js `wait`) ---------- */
 .opening { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; animation: opening .35s cubic-bezier(.333, 1, .667, 1) .45s backwards; }
@@ -474,8 +472,6 @@ button.hist-row:focus-visible { outline-offset: -2px; }
 .out-look { flex: none; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 176px 176px; gap: 10px; margin-bottom: 22px; }
 /* The feel is as tall as The look's tiles (176 + 10 + 176), so the two groups weigh the same. */
 .out-feel { flex: none; height: 362px; display: grid; grid-template-columns: minmax(0, 200fr) minmax(198px, 288fr); gap: 10px; }
-/* Heat map alone (the walks-held build has no Journeys): the whole row, not half of it beside an empty column. */
-.out-feel.solo { grid-template-columns: minmax(0, 1fr); }
 .out-line { margin-top: 12px; }
 
 /* Tiles: white with a thin edge at rest, vivid gold on hover; gold inside a picture turns white on hover so it still shows. */

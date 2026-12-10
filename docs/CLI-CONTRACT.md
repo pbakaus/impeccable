@@ -2836,6 +2836,28 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   `{ok, agents:[{agent, label, result: connected|not_found|failed, signIn, then,
   error}]}`, or `{ok:false, error}` when nothing could be tried (no Loop, an
   unknown agent). It exits 0 only when every agent asked for connected.
+- `impeccable loop connect --upgrade|--check [--agent claude|codex|antigravity|cursor] [--json]`
+  runs an upgrade-only pass (`--upgrade`) or a read-only dry run (`--check`, or
+  `--upgrade --check`, which writes nothing and takes no lock) over every config
+  folder for offered agents (including `~/.claude`, `~/.claude-*`,
+  `CLAUDE_CONFIG_DIR`, committed journals, and Loop's install records) that
+  already carries Loop hooks, adding any hook it is missing. Folders without Loop
+  hooks are skipped untouched; `mcpServers`, tool approvals, and rule files are
+  never rewritten. `--json` prints one object on stdout:
+  `{ok, cliVersion, loopVersion, folders:[{agent, path, had, added, skipped, reason?, error?}]}`,
+  where each hook name in `had` and `added` (the hooks added by `--upgrade`, or
+  that `--upgrade` would add under `--check`) is `<Event>:<kind>` (for example
+  `UserPromptSubmit:presence`). `cliVersion` is the plain semver of the CLI
+  release (for example `4.13.7`, from `IMPECCABLE_CLI_VERSION` exported by the
+  npm shim or the installed skill's `SKILL.md`, and `null` on a bare engine
+  binary invoked outside both — never the engine crate version), present even on
+  errors (missing Loop, non-macOS, invalid flags) so Loop can compare it to its
+  minimum before acting. When `skipped` is true, `reason` is:
+  - `no_loop_hooks`: the folder has no Loop hooks and is left untouched.
+  - `loop_update_required`: the installed Loop app is too old to wake this agent; tell the person to update Loop (`impeccable loop update`) before upgrading its hooks.
+  Exits 0 iff `ok` is true. `impeccable loop update` reruns this same
+  upgrade-only pass after updating Loop so new hooks reach every already-hooked
+  folder with no extra step.
 - `impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]` gives each
   detected agent (or the one named) the `impeccable` MCP server and nothing else:
   no hooks, no instruction or taste block, no Loop records, and no platform check,
@@ -3117,7 +3139,7 @@ With the plan part, and only with it, `context` prints one more part right after
 it, fixed text:
 
 ```
-LOOP_ROUND: with loop.post among your tools, a direction or layout round whose cards are all HTML sketches goes to Loop, not the decision page. Write the payload and every sketch first, then follow the round field of loop.post in place of serve-question --start. Serve the decision page only when that field says to.
+LOOP_ROUND: with loop.post among your tools, a direction or layout round whose cards are all HTML sketches goes to Loop, not the decision page. Write the payload first, then follow the round field of loop.post in place of serve-question --start. Serve the decision page only when that field says to.
 ```
 
 The skill's steps name only the decision page, and a walked agent that follows
@@ -3564,17 +3586,29 @@ and every 30 s). macOS and Linux; on Windows the list is empty for now.
   up to the next option, since `ps` splits a quoted name), `from`
   (the session's own name, once a Needs-you call gives one), `cwd`, `repo`
   (`{key, label}`: the uploads' repository key) and `since` (Unix seconds).
-- **Dead records:** a record whose `pid` is gone, or now has another start time, is a
-  crashed session. The reader removes it, so a killed session is gone at the next read.
-  When `ps` itself fails, nothing is removed and the list is empty.
+- **Dead and orphaned records:** a record whose `pid` is gone or now has another
+  start time, whose `parent` is missing/gone/reused, or whose process was reparented
+  to init/launchd (`ppid <= 1`) is dropped and removed on the next read. When `ps`
+  itself fails, nothing is removed and the list is empty.
+- **Desktop app chats:** open `cursor-<session>.json` (`host: "cursor-app"`) and
+  `antigravity-<session>.json` (`host: "antigravity-app"`) Loop hook records are
+  joined against live desktop-app host processes (`Cursor.app` agent-host/plugin
+  helper and `Antigravity.app` `language_server`) and emitted as `<harness>:<session>`
+  with `name` set to the harness id. Once joined, raw shared desktop MCP rows are
+  suppressed (for `antigravity-app`, only unnamed rows whose parent is
+  `language_server`, never `agy` CLI rows or rows with a clean `from`).
 - **Seen, not connected:** a running `claude`, `codex`, `pi`, `cursor-agent`,
-  `antigravity`, `gemini` or `opencode` process (by program, or the script `node`
-  runs) that no record names as its parent, and whose own parent isn't one.
+  `antigravity`, `agy`, `gemini` or `opencode` process (by program, or the script
+  `node` runs) that no record names as its parent, and whose own parent isn't one.
 - **`--json`** prints one array: `[{key, name, harness, repo, cwd, pid, parent, since, connected}]`.
-  `key` is `<pid>@<start>`. `name` is `from`, else `session`, else
-  `<repo label> · <harness>`, else the harness. Seen agents have `repo`, `cwd` and
+  `key` is `<pid>@<start>` (or `<harness>:<session>` for joined desktop-app chats).
+  `name` is a clean `from`, else a clean `session`, else the harness id (never a
+  synthesized `<repo> · <harness>`, and raw filesystem paths or `<dir> @ <host>`
+  machine window titles are filtered out). Seen agents have `repo`, `cwd` and
   `since` null and `parent` set to themselves.
-- **Text** prints one line per agent: `<name>  (<harness>, connected|seen, not connected)`,
+- **Text** prints one line per agent using product labels (for example `Grok Build`
+  for `cursor`/`cursor-vscode`, `Grok Build TUI` for `grok`, `Antigravity` for
+  `antigravity-client`): `<name>  (<harness>, connected|seen, not connected)`,
   or `No agents running.`
 - Any argument other than `--json` prints `Usage: impeccable agents running [--json]`
   on stderr and exits 2.
@@ -3716,10 +3750,17 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   once links are followed is refused before anything is read. A
   list without `loop.post` gains nothing. The property's description is the
   whole instruction for when to send a round here (a direction or layout round
-  whose cards are HTML sketches with no generated comp: shoot each sketch with
-  `impeccable shot`, set the png it writes as the card's `picture`, post once;
-  serve the round on the decision page when the reply names it, and fix any
-  other refusal and post again); the skill carries none of it, so a free or signed-out
+  whose cards are HTML sketches with no generated comp; serve the round on the
+  decision page when the reply names it, and fix any other refusal and post
+  again): when the service's `loop.post` entry advertises
+  `_meta.latePictures: true` (REN-3105), the description tells the agent to set
+  each card's `picture` to `<card id>/<W>x<H>.png` in the payload's folder,
+  post once before any sketch is shot, then write and shoot each sketch with
+  `impeccable shot --out <the payload's folder>/<card id>` and wait with
+  `loop.answer` once all are shot; without that flag, it tells the agent to
+  shoot each sketch first and then post with `round` and `wait_seconds`, and a
+  round with unshot pictures is refused before posting. The skill carries none
+  of it, so a free or signed-out
   session never reads it. `context`'s `LOOP_ROUND` part, printed only beside
   `PLAN:`, points the agent at it. With no `notes` from the agent the card says
   `None of these? Say what you'd like instead and you'll get three more.`
@@ -3739,7 +3780,15 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
     2048 x 1280, 1600 x 1000, 1280 x 800, 1024 x 640, 800 x 500 or 640 x 400
     that does. One that can't be read as a picture or fits in none is refused,
     naming the decision page command. One within both caps is sent byte for
-    byte. Nothing is inferred
+    byte. When `_meta.latePictures: true` is advertised, a picture with no file
+    there yet — or an existing regular file inside the payload's folder older
+    than the payload file (an earlier round's shot, REN-3105) — must be named
+    with no way up (no `..`, not absolute); it is declared at the cap (`format`
+    `webp`, `bytes` 1500000, an upper bound the service accepts a smaller
+    picture under) and lands later, below. Without `_meta.latePictures: true`,
+    a missing picture is refused before posting ("shoot each sketch first, then
+    post") and an existing file on disk is read as ready regardless of its
+    timestamp. Nothing is inferred
     from `comp` or `html`. The payload is a regular file of at most 512 KB.
   - `round` with `interaction`, `attachments`, `screenshot` or `options` is
     refused. Any refusal is the tool's error text, naming the field or path, and
@@ -3758,8 +3807,31 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   follows the uploads, and its content is appended (its `structuredContent`
   items too); the deliveries it hands over are receipted once the reply is
   written, as a `loop.answer`'s are. A wait that fails leaves the post's answer.
+  A round with looks still to be shot posts at once: the card shows a drawing
+  slot for each. When Loop is open (`loop.connected` not false), the process
+  records the round (by card id and `question_key`) and watches each such
+  picture's path on its own thread for up to 20 minutes (so a slow or stalled
+  upload on one look never blocks the others); once its file is no older than the
+  payload, has the same non-zero size and modification time on two reads 0.4 s
+  apart, still resolves inside the payload's folder, is a regular file and reads
+  as a whole picture, it PUTs it to its own address as a lossless webp within
+  the caps above, in whatever order the shots finish (a failed PUT is tried
+  three times in all, and a stable file that still cannot be read as a picture
+  after three ticks fails; failures and 20-minute timeouts are recorded per look,
+  and `loop.withdraw` stops watching that card).
+  Such a post never waits, whatever `wait_seconds` says, and its reply adds a
+  line naming every watched path and telling the agent to shoot each sketch now
+  and wait with `loop.answer` once all are shot. When the agent calls
+  `loop.answer` for that card while any look is still drawing, failed, or timed
+  out (after briefly letting an already-written fresh shot finish uploading),
+  the process forces `wait_seconds` to `0` and appends a line naming each
+  unlanded look's path and the fix: shoot any missing sketch to that path, or
+  post again with the same `question_key`, or serve the decision page without
+  `--ready`. When Loop is closed, no watcher starts.
   A round Loop can't show goes to the decision page, named with its command
-  (`<this engine> serve-question --start --ready --payload <the round's path>`, the running engine's own path and the payload path each quoted when needed,
+  (`<this engine> serve-question --start --ready --payload <the round's path>`,
+  dropping `--ready` while looks are still to be shot, the running engine's own
+  path and the payload path each quoted when needed,
   where `--ready` tells `serve-question --start` not to fingerprint sketches
   or comps already on disk as stale from an earlier round), in three cases.
   The service's answer says `loop.connected` false: its `loop.next` is

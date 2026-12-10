@@ -264,6 +264,8 @@ fn login_offers_loop_connect_only_when_loop_is_installed_and_an_agent_is_not_con
     let fake = Fake::start();
     let mut env = fake.env("cli-login-loop");
     let home = std::path::PathBuf::from(&env["HOME"]);
+    // Use the default ~/.impeccable home first (Fake::env sets IMPECCABLE_HOME = HOME).
+    env.insert("IMPECCABLE_HOME".into(), home.join(".impeccable").display().to_string());
     // A `claude` on PATH is all status needs to see the agent; it is never run.
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -290,6 +292,15 @@ fn login_offers_loop_connect_only_when_loop_is_installed_and_an_agent_is_not_con
     );
     assert_eq!(out, "");
     // Not a terminal: nothing was connected.
+    assert!(!home.join(".claude.json").exists());
+
+    // Own IMPECCABLE_HOME (a walk or rehearsal): neither offers nor connects Loop, and prints the own-home notice once.
+    env.insert("IMPECCABLE_HOME".into(), home.join(".impeccable-scratch").display().to_string());
+    let (out, err) = login_output(&env, &home);
+    assert_eq!(err.matches("This sign-in has its own Impeccable home").count(), 1, "{err}");
+    assert!(!err.contains("Loop is installed"), "own home must not offer Loop: {err}");
+    assert!(!err.contains("Connect Claude Code"), "own home must not offer Loop: {err}");
+    assert_eq!(out, "");
     assert!(!home.join(".claude.json").exists());
 }
 

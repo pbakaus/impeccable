@@ -80,8 +80,27 @@ fn off_macos_points_at_the_mcp_server_only_while_sign_in_is_offered() {
         assert_eq!(out["ok"], false, "{verb:?}");
         out["error"].as_str().unwrap().to_string()
     };
-    for verb in [vec!["connect", "--json"], vec!["connect", "--agent", "codex", "--json"], vec!["status", "--json"]] {
+    for verb in [vec!["connect", "--json"], vec!["connect", "--agent", "codex", "--json"], vec!["connect", "--upgrade", "--json"], vec!["connect", "--check", "--json"], vec!["status", "--json"]] {
         assert!(json_error(&io, &home, &verb).contains("loop connect --mcp-only"), "{verb:?}");
+    }
+    // `loop connect --upgrade|--check --json` carries the plain CLI release `cliVersion` when
+    // set by the npm shim (never the engine crate version) and `null` on a bare binary.
+    for flag in ["--upgrade", "--check"] {
+        let mut env = io.env.clone();
+        env.insert("IMPECCABLE_CLI_VERSION".into(), "4.13.7".into());
+        let (mut up_io, up_cap) = Io::captured("", home.clone(), env);
+        assert_eq!(run_on(&["connect".into(), flag.into(), "--json".into()], &mut up_io, "linux"), 1);
+        drop(up_io);
+        let up_out: serde_json::Value = serde_json::from_slice(&up_cap.stdout.borrow()).unwrap();
+        assert_eq!(up_out["ok"], false);
+        assert_eq!(up_out["cliVersion"], "4.13.7");
+
+        let (mut bare_io, bare_cap) = Io::captured("", home.clone(), io.env.clone());
+        assert_eq!(run_on(&["connect".into(), flag.into(), "--json".into()], &mut bare_io, "linux"), 1);
+        drop(bare_io);
+        let bare_out: serde_json::Value = serde_json::from_slice(&bare_cap.stdout.borrow()).unwrap();
+        assert_eq!(bare_out["ok"], false);
+        assert!(bare_out["cliVersion"].is_null(), "{bare_out}");
     }
     let _ = fs::remove_dir_all(&home);
     // Before sign-in opens, the --json form names the command too, and nothing about the account.
@@ -550,4 +569,36 @@ fn after_install_never_connects_unasked_when_no_person_is_there() {
     assert_eq!(after_install(&mut io, true, crate::loop_connect::Taste::Ask), 1);
     let err = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
     assert!(err.ends_with("Loop is installed. Run impeccable loop connect again once that is sorted.\n"), "{err}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn after_login_skips_loop_offer_in_own_impeccable_home() {
+    // Catches: a sign-in in a scratch IMPECCABLE_HOME offering to connect this machine's
+    // real agents to Loop using the scratch home's binary.
+    let home = std::env::temp_dir().join(format!("impeccable-loop-own-home-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let macos = home.join("Applications/Impeccable Loop.app/Contents/MacOS");
+    let bin = home.join("bin");
+    fs::create_dir_all(&macos).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::write(macos.join("loop-hook"), "#!/bin/sh\nexit 0\n").unwrap();
+    let claude = bin.join("claude");
+    fs::write(&claude, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let env = std::collections::HashMap::from([
+        ("HOME".to_string(), home.to_string_lossy().into_owned()),
+        ("IMPECCABLE_HOME".to_string(), home.join(".impeccable-scratch").to_string_lossy().into_owned()),
+        ("PATH".to_string(), format!("{}:/usr/bin:/bin", bin.display())),
+        ("IMPECCABLE_ANTIGRAVITY_BIN".to_string(), home.join("no-antigravity").display().to_string()),
+    ]);
+
+    // Isolated IMPECCABLE_HOME: returns before inspecting or offering Loop connect.
+    let (mut io, cap) = Io::captured("", home.clone(), env);
+    after_login(&mut io);
+    assert_eq!(String::from_utf8_lossy(&cap.stderr.borrow()), "");
+    assert!(!home.join(".claude.json").exists());
+    let _ = fs::remove_dir_all(&home);
 }
