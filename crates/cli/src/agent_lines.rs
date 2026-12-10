@@ -16,14 +16,15 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         return 1;
     }
     // Someone at a terminal gets told why nothing printed; an agent reading stdout doesn't.
-    print(io, json, !json && impeccable_common::prompt::stdout_is_tty(), false);
+    print(io, json, !json && impeccable_common::prompt::stdout_is_tty(), false, false);
     0
 }
 
 /// The session hook's call. Claude Code is hook-only: its standalone user-level session hook
 /// prints once (silencing any skill SessionStart hook), else its user-scope skill hook prints
 /// once (silencing any project skill hook), else a project skill hook prints once. The Loop line
-/// rides along while the harness is connected to Loop, whatever the page holds.
+/// rides along while the harness is connected to Loop, and the Taste line rides along when
+/// enabled via `loop connect --taste`, whatever the page holds.
 pub fn for_session(io: &mut Io, harness: &str) {
     match harness {
         "claude" => {
@@ -38,7 +39,8 @@ pub fn for_session(io: &mut Io, harness: &str) {
             };
             if should_print {
                 let with_loop = crate::loop_connect::loop_enabled_for(io, "claude", &root);
-                print(io, false, false, with_loop);
+                let with_taste = crate::loop_connect::taste_enabled_for(io, "claude", &root);
+                print(io, false, false, with_loop, with_taste);
             }
         }
         // Codex: the hook ran, so say so for the refresh; then print only while no block in Codex's
@@ -50,7 +52,8 @@ pub fn for_session(io: &mut Io, harness: &str) {
                 return;
             }
             let with_loop = crate::loop_connect::loop_enabled_for(io, "codex", &root);
-            print(io, false, false, with_loop);
+            let with_taste = crate::loop_connect::taste_enabled_for(io, "codex", &root);
+            print(io, false, false, with_loop, with_taste);
         }
         _ => {}
     }
@@ -70,7 +73,7 @@ fn run_from_the_project(io: &Io) -> bool {
         .is_some_and(|dir| canon(std::path::Path::new(dir)) == canon(&project.join(".claude/skills/impeccable")))
 }
 
-fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool) {
+fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool, with_taste: bool) {
     // One budget for the whole read, the repository lookup included (an agent's session waits on it).
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
     let cwd = io.cwd.to_string_lossy().into_owned();
@@ -83,13 +86,21 @@ fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool) {
         if explain {
             io.err(&why_nothing(io, key.is_some(), false));
         }
-        if with_loop && !json {
-            io.out(&format!("{}\n", crate::agent_block::LOOP));
+        if !json {
+            if with_taste {
+                io.out(&format!("{}\n", crate::agent_block::TASTE));
+            }
+            if with_loop {
+                io.out(&format!("{}\n", crate::agent_block::LOOP));
+            }
         }
         return;
     };
     let rev = remote.rev;
     let (from, mut ids) = impeccable_account::switches::in_force(remote);
+    if with_taste && !ids.iter().any(|i| i == "taste") {
+        ids.push("taste".into());
+    }
     if with_loop && !ids.iter().any(|i| i == "loop") {
         ids.push("loop".into());
     }
@@ -165,14 +176,14 @@ mod tests {
         };
         offer(true);
         let (mut io, out) = io_at(&dir);
-        print(&mut io, false, true, false);
+        print(&mut io, false, true, false, false);
         drop(io);
         assert_eq!(text(&out.stdout), "");
         assert_eq!(text(&out.stderr), "Not signed in to Impeccable (api.staging.impeccable.style): run impeccable login\n");
         // Before launch: no word about signing in.
         offer(false);
         let (mut io, out) = io_at(&dir);
-        print(&mut io, false, true, false);
+        print(&mut io, false, true, false, false);
         drop(io);
         assert_eq!((text(&out.stdout), text(&out.stderr)), (String::new(), String::new()));
 
@@ -198,11 +209,11 @@ mod tests {
         impeccable_account::store::write_private(&account.dir().join("agent-lines-personal.json"), entry.to_string().as_bytes()).unwrap();
         let a11y = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "a11y").unwrap().2;
         let (mut io, out) = io_at(&dir);
-        print(&mut io, false, false, false);
+        print(&mut io, false, false, false, false);
         drop(io);
         assert_eq!(String::from_utf8(out.stdout.borrow().clone()).unwrap(), format!("{a11y}\n"));
         let (mut io, out) = io_at(&dir);
-        print(&mut io, true, false, false);
+        print(&mut io, true, false, false, false);
         drop(io);
         let v: serde_json::Value = serde_json::from_slice(&out.stdout.borrow()).unwrap();
         assert_eq!(v["ids"], serde_json::json!(["a11y"]));

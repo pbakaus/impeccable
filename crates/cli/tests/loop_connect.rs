@@ -135,6 +135,20 @@ exit 0
             .output()
             .unwrap()
     }
+    fn run_with_stdin(&self, args: &[&str], input: &[u8]) -> Output {
+        use std::io::Write;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_impeccable"))
+            .args(args)
+            .env_clear()
+            .envs(&self.env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    }
     /// Whether Claude Code's settings hold Loop's hooks.
     fn claude_hooks_present(&self) -> bool {
         fs::read_to_string(self.home().join(".claude/settings.json")).is_ok_and(|t| t.contains("loop-hook"))
@@ -1542,19 +1556,50 @@ fn taste_goes_to_the_config_folder_claude_uses_and_json_reports_it() {
     b.env.remove("CODEX_HOME");
 
     // Claude Code honors CLAUDE_CONFIG_DIR by wiring its SessionStart hook in that folder
-    // without creating CLAUDE.md.
+    // without creating CLAUDE.md, and records `--taste` so the SessionStart hook emits the
+    // taste line (and `--no-taste` / `disconnect` turns it back off).
     let dir = b.root.join("claude-work");
     fs::create_dir_all(&dir).unwrap();
     b.env.insert("CLAUDE_CONFIG_DIR".into(), dir.display().to_string());
     let out = b.run(&["loop", "connect", "--agent", "claude", "--taste", "--json"]);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["ok"], true, "{v}");
-    assert!(v.get("taste").is_none(), "{v}");
+    assert_eq!(v["taste"][0]["result"], "added", "{v}");
+    assert_eq!(v["taste"][0]["file"], dir.join("settings.json").display().to_string());
     assert!(read(&dir.join("settings.json")).contains("IMPECCABLE_HOOK_HARNESS=claude"));
     assert!(!dir.join("CLAUDE.md").exists());
     assert!(!b.home().join(".claude/CLAUDE.md").exists());
+
+    // Running Claude's standalone SessionStart hook emits both Taste and Loop lines.
+    b.env.insert("IMPECCABLE_HOOK_HARNESS".into(), "claude".into());
+    let hook = b.run_with_stdin(&["hook"], b"{\"hook_event_name\":\"SessionStart\"}");
+    assert!(hook.status.success(), "{}", text(&hook));
+    let hook_out = String::from_utf8_lossy(&hook.stdout);
+    assert!(hook_out.contains(TASTE_LINE), "{hook_out}");
+    assert!(hook_out.contains("Ask the person through Loop:"), "{hook_out}");
+    b.env.remove("IMPECCABLE_HOOK_HARNESS");
+
+    // `--no-taste` disables taste for the session hook without touching CLAUDE.md.
+    let no_taste = b.run(&["loop", "connect", "--agent", "claude", "--no-taste", "--json"]);
+    let nv: serde_json::Value = serde_json::from_slice(&no_taste.stdout).unwrap();
+    assert_eq!(nv["ok"], true, "{nv}");
+    assert_eq!(nv["taste"][0]["result"], "removed", "{nv}");
+    b.env.insert("IMPECCABLE_HOOK_HARNESS".into(), "claude".into());
+    let hook_after = b.run_with_stdin(&["hook"], b"{\"hook_event_name\":\"SessionStart\"}");
+    assert!(hook_after.status.success(), "{}", text(&hook_after));
+    let hook_after_out = String::from_utf8_lossy(&hook_after.stdout);
+    assert!(!hook_after_out.contains(TASTE_LINE), "{hook_after_out}");
+    assert!(hook_after_out.contains("Ask the person through Loop:"), "{hook_after_out}");
+    b.env.remove("IMPECCABLE_HOOK_HARNESS");
+
+    // Re-enabling `--taste` then disconnecting clears both the SessionStart hook and saved taste.
+    assert!(b.run(&["loop", "connect", "--agent", "claude", "--taste"]).status.success());
     assert!(b.run(&["loop", "disconnect"]).status.success());
     assert!(!read(&dir.join("settings.json")).contains("IMPECCABLE_HOOK_HARNESS=claude"));
+    b.env.insert("IMPECCABLE_HOOK_HARNESS".into(), "claude".into());
+    let hook_disc = b.run_with_stdin(&["hook"], b"{\"hook_event_name\":\"SessionStart\"}");
+    assert!(!String::from_utf8_lossy(&hook_disc.stdout).contains(TASTE_LINE));
+    b.env.remove("IMPECCABLE_HOOK_HARNESS");
 }
 
 #[test]
