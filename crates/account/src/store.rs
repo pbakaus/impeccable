@@ -715,6 +715,7 @@ impl Store {
         self.write_state(&tomb)?;
         // A signed-out person keeps no plan for `context` to name.
         crate::plan_hint::clear(&self.account);
+        crate::design_file::clear(&self.account);
         self.clear_taste(_lock);
         Ok(())
     }

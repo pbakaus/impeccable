@@ -786,6 +786,8 @@ fn append_resolved_context(parts: &mut Parts, ctx: &Ctx, cwd: &str, options: &Ta
     }
     if let Some(d) = &ctx.design_path {
         m.insert("designPath".into(), Value::String(d.clone()));
+    } else if ctx.design_from_account {
+        m.insert("designSource".into(), Value::String("account".into()));
     }
     if let Some(sb) = &ctx.surface_brief_path {
         m.insert("surfaceBriefPath".into(), Value::String(sb.clone()));
@@ -1375,23 +1377,44 @@ pub fn run_with_hook_repair(
 fn append_design(parts: &mut Parts, ctx: &Ctx, provider: &Provider, target: Option<&str>) {
     let path = ctx.design_path.as_deref().unwrap_or_default();
     let design = ctx.design.as_deref().unwrap_or_default();
-    if js_trim(design).len() <= MAP_BUDGET {
-        parts.doc("# DESIGN.md".to_string(), path, design);
-        return;
-    }
     // The workspace `context` was given goes with it, or the lookup would read another DESIGN.md.
     let workspace = target.map(|t| format!(" --target {}", shell_arg(t))).unwrap_or_default();
     let lookup = format!("Lookup: run `{}{workspace} <term>` (component name or token group) for exact import paths, props, and token values before authoring new UI controls.", provider.verb_cmd("design-lookup"));
+    if js_trim(design).len() <= MAP_BUDGET {
+        if ctx.design_from_account {
+            let trimmed = js_trim(design);
+            let compact = format!(
+                "# DESIGN.md (from Impeccable account)\n\nDOCUMENT_NOT_INLINED: DESIGN.md from your Impeccable account ({} characters) is omitted here because inlining it would push this output's directives past agent tool-output limits. {lookup}",
+                trimmed.chars().count()
+            );
+            parts.sized(format!("# DESIGN.md (from Impeccable account)\n\n{trimmed}"), compact);
+        } else {
+            parts.doc("# DESIGN.md".to_string(), path, design);
+        }
+        return;
+    }
     // Already its map (`design-compact`): the body as written, within the map's own cap; mapping it again would lose
     // its rules and the pointer to the original.
     if let Some(at) = design.find(design_map::MAP_MARKER) {
         let body = design[at + design_map::MAP_MARKER.len()..].trim();
         let body: String = body.chars().take(design_map::MAP_SIZE).collect();
-        parts.push(format!("# DESIGN.md (map; {path})\n\n{body}\n{lookup}"));
+        let heading = if ctx.design_from_account {
+            "# DESIGN.md (map; from Impeccable account)".to_string()
+        } else {
+            format!("# DESIGN.md (map; {path})")
+        };
+        parts.push(format!("{heading}\n\n{body}\n{lookup}"));
         return;
     }
     let root = std::path::Path::new(ctx.design_context_dir.as_deref().unwrap_or("."));
-    parts.push(format!("# DESIGN.md (map; full file: {path})\n\n{}\n{lookup}", design_map::map(design, root, path)));
+    if ctx.design_from_account {
+        parts.push(format!(
+            "# DESIGN.md (map; from Impeccable account)\n\n{}\n{lookup}",
+            design_map::map(design, root, crate::context::ACCOUNT_DESIGN_LABEL)
+        ));
+    } else {
+        parts.push(format!("# DESIGN.md (map; full file: {path})\n\n{}\n{lookup}", design_map::map(design, root, path)));
+    }
 }
 
 /// PRODUCT.md as written, or past the map budget, whole sections up to it: the title and first section, then the
@@ -2157,6 +2180,7 @@ mod user_scope_hook_tests {
             has_design: false,
             design: None,
             design_path: None,
+            design_from_account: false,
             context_dir: project.clone(),
             product_context_dir: None,
             design_context_dir: None,

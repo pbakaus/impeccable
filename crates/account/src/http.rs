@@ -132,11 +132,26 @@ impl Client {
     pub fn get_taste(
         &self, url: &str, bearer: &str, etag: Option<&str>,
     ) -> Result<(u16, Option<String>, serde_json::Value), ApiError> {
+        self.get_conditional(url, bearer, etag, &[])
+    }
+
+    /// Conditional authenticated GET with optional `If-None-Match` and extra
+    /// headers. A 304 has no JSON body.
+    pub fn get_conditional(
+        &self,
+        url: &str,
+        bearer: &str,
+        etag: Option<&str>,
+        headers: &[(&str, &str)],
+    ) -> Result<(u16, Option<String>, serde_json::Value), ApiError> {
         self.checked(url)?;
         let mut req = self.agent.get(url)
             .set("accept", "application/json")
             .set("authorization", &bearer_header(bearer)?);
         if let Some(etag) = etag { req = req.set("if-none-match", etag); }
+        for (name, value) in headers {
+            req = req.set(name, value);
+        }
         let resp = req.call().map_err(classify)?;
         let status = resp.status();
         let etag = resp.header("etag").map(str::to_string);

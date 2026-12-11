@@ -12,6 +12,7 @@ mod test_fake;
 
 pub mod config;
 pub mod critiques;
+pub mod design_file;
 mod design_read;
 pub mod design_sync;
 pub mod http;
@@ -170,6 +171,7 @@ pub fn login_with_loop(
         // sign-in current, with its Pro state intact. Still under the lock.
         pro::reset_holding(&lock, &account);
         plan_hint::clear(&account);
+        design_file::clear(&account);
         (replaced, heir, generation)
     };
     callback.signed_in();
