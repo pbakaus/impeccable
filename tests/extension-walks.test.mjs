@@ -2379,7 +2379,7 @@ describe('walk worker', () => {
           const expr = String(p?.expression ?? '');
           const tok = expr.match(/\)\("([^"]+)"/)?.[1];
           if (expr.includes('verifyClosedGuardInExtWorld') && tok) return { result: { value: { ok: true, docToken: `${tok}:0` } } };
-          if (expr.includes('armTreeGuardInWorld') || expr.includes('finishTreeGuardInWorld') || expr.includes('sealTreeGuardInWorld') || expr.includes('cancelTreeGuardInWorld')) {
+          if (expr.includes('armTreeGuardInWorld') || expr.includes('rearmTreeGuardInWorld') || expr.includes('finishTreeGuardInWorld') || expr.includes('sealTreeGuardInWorld') || expr.includes('cancelTreeGuardInWorld')) {
             return { result: { value: vm.runInContext(expr, cleanSb) } };
           }
           return { result: { value: page.seen } };
@@ -2548,8 +2548,46 @@ describe('walk worker', () => {
         // Round 13 P1-4: IDL ariaDescribedByElements tracked pre-snapshot; custom text-like element conservatively redacted while non-text custom element stays plain!
         assert.equal(r13St.secret.has(r13IdlInput), true, 'ariaDescribedByElements hint flagged pre-snapshot (Round 13 P1-4)');
         const r13Cls = vm.runInContext(`(${classifySrc})`, r13Sb);
-        assert.equal(r13Cls.call(r13CustomBox, 'r13-p1', 'Entry', true, '').secret, true, 'custom text-like element conservatively redacted for unobservable ElementInternals (Round 13 P1-4)');
+        assert.equal(r13Cls.call(r13CustomBox, 'r13-p1', 'Entry', true, '').secret, true, 'ElementInternals-only custom textbox (no DOM role) conservatively redacted (Round 13 P1-4, Round 14 P2-3)');
         assert.equal(r13Cls.call(r13CustomCard, 'r13-p1', 'Public card', false, '').secret, false, 'non-text custom element stays intact (Round 13 P1-4)');
+        // Round 14 P2-3: ordinary custom ARIA textbox with observable DOM attributes is preserved, while ElementInternals-sourced AX description is redacted!
+        const r14PostalCustom = makeEl('x-postal-box', { role: 'textbox', 'aria-label': 'Postal code' });
+        const r14EiDescCustom = makeEl('x-ei-desc', { role: 'textbox', 'aria-label': 'Entry' });
+        const r14GenLbl = makeEl('label', { for: 'r14-gen-in' }, []);
+        const r14GenIn = makeEl('input', { type: 'text', id: 'r14-gen-in', 'aria-label': 'Entry' });
+        r14GenIn.labels = [r14GenLbl];
+        const r14Doc = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [makeEl('body', {}, [r14PostalCustom, r14EiDescCustom, r14GenLbl, r14GenIn])]),
+          getElementById: (id) => (id === 'r14-gen-in' ? r14GenIn : null),
+        };
+        for (const n of [r14PostalCustom, r14EiDescCustom, r14GenLbl, r14GenIn]) n.getRootNode = () => r14Doc;
+        const r14Sb = vm.createContext({
+          globalThis: null, document: r14Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: (el, pseudo) => (el === r14GenLbl && pseudo === '::before' ? { content: '"Card number"' } : { content: 'none' }),
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r14Sb.globalThis = r14Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r14", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r14Sb).armed, true);
+        const r14St = r14Sb.__impeccableTreeGuards.get('r14');
+        const r14Cls = vm.runInContext(`(${classifySrc})`, r14Sb);
+        assert.equal(r14Cls.call(r14PostalCustom, 'r14', 'Postal code', true, '').secret, false, 'ordinary custom ARIA textbox with observable DOM attributes is preserved (Round 14 P2-3)');
+        assert.equal(r14Cls.call(r14EiDescCustom, 'r14', 'Entry', true, 'Ordinary hint from internals').secret, true, 'custom textbox with unobservable ElementInternals AX description is conservatively redacted (Round 14 P2-3)');
+        assert.equal(r14St.secret.has(r14GenIn), true, 'CSS ::before generated native label text flags overridden input pre-snapshot (Round 14 P1-2)');
+        // Round 14 P1-1: continuous observation across retry catches sensitive mutation arriving between benign childList invalidation and rearmTreeGuardInWorld!
+        const rearmSrc = extractFn('rearmTreeGuardInWorld');
+        assert.equal(vm.runInContext(`(${armSrc})("r14-cont", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, cleanSb).armed, true);
+        const contSt = cleanSb.__impeccableTreeGuards.get('r14-cont');
+        contSt.onMutation([{ type: 'childList', target: cleanStatus, addedNodes: [makeEl('span', {}, [makeText('Tick')])], removedNodes: [] }]);
+        const contFin = vm.runInContext(`(${finSrc})("r14-cont", 1000)`, cleanSb);
+        assert.equal(contFin.retryable, true);
+        assert.equal(contFin.keptArmed, true, 'retryable invalidation keeps guard armed continuously (Round 14 P1-1)');
+        assert.equal(cleanSb.__impeccableTreeGuards.has('r14-cont'), true, 'guard stays live between retry attempts (Round 14 P1-1)');
+        // Sensitive mutation arrives during the retry turnaround before rearm!
+        contSt.onMutation([{ type: 'attributes', target: cleanStatus, attributeName: 'data-impeccable-secret-field' }]);
+        const contRearm = vm.runInContext(`(${rearmSrc})("r14-cont")`, cleanSb);
+        assert.equal(contRearm.armed, false, 'sensitive mutation during retry turnaround aborts rearmTreeGuardInWorld (Round 14 P1-1)');
+        assert.equal(contRearm.retryable, false);
         // Round 13 P1-1: test on a secret-free doc where benign childList invalidates FIRST, then ordinary input mutates autocomplete="cc-number"!
         const r13CleanDoc = {
           nodeType: 9,
@@ -2639,10 +2677,11 @@ describe('walk worker', () => {
           const tok = expr.match(/\)\("([^"]+)"/)?.[1];
           if (expr.includes('verifyClosedGuardInExtWorld') && tok) return { result: { value: { ok: true, docToken: `${tok}:0` } } };
           if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok } } };
+          if (expr.includes('rearmTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok } } };
           if (expr.includes('finishTreeGuardInWorld') && tok) {
             finishAttempts++;
             if (alwaysFailInvalidated || finishAttempts < 3) {
-              return { result: { value: { status: 'failed', token: tok, checkAll: false, rootTitleSecret: true, invalidated: true, retryable: true } } };
+              return { result: { value: { status: 'failed', token: tok, checkAll: false, rootTitleSecret: true, invalidated: true, retryable: true, keptArmed: true } } };
             }
             return { result: { value: { status: 'empty', token: tok, checkAll: false, rootTitleSecret: false } } };
           }
