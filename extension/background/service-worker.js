@@ -62,7 +62,18 @@ function cancelTabScans(tabId) {
   return chrome.runtime.sendMessage({ target: 'impeccable-offscreen', action: 'scan-cancel-tab', tabId }).catch(() => {});
 }
 
+let askBadge = null;
+
 function updateBadge(tabId) {
+  if (askBadge) {
+    chrome.action.setBadgeText({ text: askBadge.text, tabId }).catch(() => {});
+    chrome.action.setBadgeBackgroundColor({ color: askBadge.color, tabId }).catch(() => {});
+    if (typeof chrome.action.setBadgeTextColor === 'function') {
+      const pending = chrome.action.setBadgeTextColor({ color: askBadge.textColor, tabId });
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+    }
+    return;
+  }
   const state = tabState.get(tabId);
   // A pick's check (REN-3145) scans the page again under the person's eyes: the badge waits for its end.
   if (state?.quietBadge) return;
@@ -88,6 +99,21 @@ function updateBadge(tabId) {
     if (pending && typeof pending.catch === 'function') pending.catch(() => {});
   }
 }
+
+// Lets walks/toolbar.js give a waiting Yes/No question priority over per-tab scan badges and restore them afterward
+// without coupling service-worker.js (which also runs standalone in Firefox) to walks/.
+globalThis.impeccableBadges = {
+  setAsk(badge) {
+    askBadge = badge || null;
+    for (const [id, state] of tabState) {
+      if (!askBadge && state.quietBadge) chrome.action.setBadgeText({ text: '', tabId: id }).catch(() => {});
+      else updateBadge(id);
+    }
+  },
+  hasTab(tabId) {
+    return tabState.has(tabId);
+  },
+};
 
 // The detector's Settings write these (popup/popup.js, the same defaults).
 async function getSettings() {

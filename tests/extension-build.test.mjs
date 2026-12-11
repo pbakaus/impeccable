@@ -17,6 +17,8 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
   const runtimeMessages = [];
   const tabMessages = [];
   const frames = [];
+  const badgeState = new Map();
+  const patchBadge = (tabId, patch) => badgeState.set(tabId, { ...(badgeState.get(tabId) ?? {}), ...patch });
   let creates = 0;
   let ready = existingHost;
   const listeners = {};
@@ -36,7 +38,11 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
         if (message.action === 'ping') return ping ? ping() : { ok: ready };
       },
     },
-    action: { async setBadgeText() {}, async setBadgeBackgroundColor() {} },
+    action: {
+      async setBadgeText({ text, tabId }) { patchBadge(tabId, { text }); },
+      async setBadgeBackgroundColor({ color, tabId }) { patchBadge(tabId, { color }); },
+      async setBadgeTextColor({ color, tabId }) { patchBadge(tabId, { textColor: color }); },
+    },
     webNavigation: { onCompleted: event('navigation') },
     scripting: { async executeScript() { if (inject) await inject(); } },
     storage: { sync: { async get(defaults) { return defaults; } } },
@@ -65,8 +71,42 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
   if (!firefox) chrome.offscreen = { async createDocument() { create(); } };
   const context = vm.createContext({ chrome, document, setTimeout, clearTimeout, crypto: webcrypto });
   vm.runInContext(readFileSync(path.join(ROOT, 'extension/background/service-worker.js'), 'utf8'), context);
-  return { context, frames, runtimeMessages, tabMessages, listeners, creates: () => creates };
+  return { context, frames, runtimeMessages, tabMessages, listeners, badgeState, creates: () => creates };
 }
+
+describe('ask badge priority over scan badges', () => {
+  it('overrides per-tab scan badges (counts, empty clean scans, and quiet scans) while asking and restores them afterward', () => {
+    const h = scannerHarness({});
+    vm.runInContext(`
+      getState(7).findings = [{ findings: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] }];
+      updateBadge(7);
+      getState(8).findings = [];
+      updateBadge(8);
+      getState(9).quietBadge = true;
+    `, h.context);
+    assert.deepEqual(h.badgeState.get(7), { text: '3', color: '#ffba00', textColor: '#0b0903' });
+    assert.deepEqual(h.badgeState.get(8), { text: '', color: '#ffba00', textColor: '#0b0903' });
+
+    const ask = { text: '!', color: '#f59e0b', textColor: '#0b0903' };
+    h.context.impeccableBadges.setAsk(ask);
+    assert.deepEqual(h.badgeState.get(7), ask);
+    assert.deepEqual(h.badgeState.get(8), ask);
+    assert.deepEqual(h.badgeState.get(9), ask);
+
+    // A scan completing mid-ask must not overwrite the waiting question badge.
+    vm.runInContext(`
+      getState(7).findings = [{ findings: [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, { id: 'e' }] }];
+      updateBadge(7);
+    `, h.context);
+    assert.deepEqual(h.badgeState.get(7), ask);
+
+    // Once answered, each scanned tab restores its current scan badge and quiet tabs clear '!'.
+    h.context.impeccableBadges.setAsk(null);
+    assert.deepEqual(h.badgeState.get(7), { text: '5', color: '#ffba00', textColor: '#0b0903' });
+    assert.deepEqual(h.badgeState.get(8), { text: '', color: '#ffba00', textColor: '#0b0903' });
+    assert.equal(h.badgeState.get(9).text, '');
+  });
+});
 
 describe('extension settings rescans', () => {
   it('scans the tab a settings change names, even when a restarted worker remembers no tabs', async () => {
