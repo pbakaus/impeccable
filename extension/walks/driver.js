@@ -1861,6 +1861,7 @@ function normalizeSecretText(s) {
   return String(s ?? '')
     .normalize('NFKC')
     .replace(/[\u00C0-\u024F\u1E00-\u1EFF]/g, (c) => c.normalize('NFD').replace(/[\u0300-\u036f]/g, ''))
+    .replace(/(?<![\p{L}\p{N}])(?:[a-zA-Z0-9]\.){2,}[a-zA-Z0-9]?\.?(?![\p{L}\p{N}])/gu, (m) => m.replace(/\./g, ''))
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/([a-zA-Z])(\d)/g, '$1 $2')
@@ -1877,7 +1878,7 @@ function normalizeSecretText(s) {
  * Passive card-mention phrases sit at the end so `STRONG_SECRET_DESC` (used for contextual descriptions on unambiguous ordinary fields)
  * still catches every explicit secret instruction (verification code, PIN, card number, password, CVV, etc.) while allowing passive billing guidance (Round 22 P1-3).
  */
-const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|code\s+(?:zur|fur)\s+(?:bestatigung|verifizierung|anmeldung|authentifizierung)|numero\s+de\s+tarjeta|codigo\s+(?:de\s+(?:seguridad|verificacion|confirmacion|acceso|autenticacion|inicio\s+de\s+sesion)|para\s+(?:verificar|confirmar|autenticar))|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+(?:de\s+(?:securite|verification|confirmation|connexion|validation|acces)|d\s*(?:authentification|acces|activation))|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica|conferma|accesso|autenticazione)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao|confirmacao|acesso|autenticacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode|bevestigingscode|toegangscode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|account(?:\s+(?:num(?:ber)?|no))?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder|owner(?:\s+name)?)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|account(?:num(?:ber)?)?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder|owner(?:name)?)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|owner(?:\s+name)?|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|secure|3\s*d\s*s?(?:\s+secure)?|authenticator|recovery|backup|one\s*time|single\s*use|one\s*use|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|activation|validation|challenge|sms|text\s+message|e\s*mail|temp(?:orary)?|access|unlock|reset|transaction|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:two|2|multi|second)\s*(?:step|factor)\s*(?:verif(?:y|ication)|auth(?:entication)?|code|login|sign\s+in|check|challenge)\b|\b(?:two|2|multi|second)\s*factor\b|\bcode\s+(?:sent\s+(?:by|via|to)\s+(?:(?:your|the)\s+)?(?:sms|text|phone|mobile|e\s*mail|mail|inbox|device|app|number|authenticator|account)|from\s+(?:(?:your|the)\s+)?(?:sms|text|phone|e\s*mail|mail|inbox|authenticator|app|device)|we\s+(?:just\s+)?sent|you\s+received|to\s+(?:confirm|verify|sign\s+in|log\s+in|continue|authenticate|unlock)|for\s+(?:(?:the|your|this|my)\s+)?(?:verif(?:y|ication)|auth(?:entication|enticator)?|confirm(?:ation)?|activation|validation|challenge|security|login|log\s+in|sign\s+in|signin|2\s*fa|mfa|two\s*(?:step|factor)|access|unlock|reset|recovery|account|payment|transaction|checkout|identity|device|session))\b|\b(?:pin|passcode|otp|token)\s+for\s+(?:(?:the|your|this|my)\s+)?(?:verif(?:y|ication)|auth(?:entication|enticator)?|confirm(?:ation)?|security|login|log\s+in|sign\s+in|access|unlock)\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b(?:\d+|four|five|six|seven|eight|nine|ten)\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:mpin|tpin|epin|ipin)\b|\b(?:security|card|atm|debit|credit|bank(?:ing)?|upi|transaction|wire|payout|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm(?:ation)?|re\s*enter|re\s*type|repeat|verify|verification|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|e\s*mail|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|(?:\d+|four|five|six|seven|eight)\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed|confirm(?:ation)?|verif(?:y|ication)|repeat|again|re\s*enter|re\s*type|check|match)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|upi|transaction|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
+const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|code\s+(?:zur|fur)\s+(?:bestatigung|verifizierung|anmeldung|authentifizierung)|numero\s+de\s+tarjeta|codigo\s+(?:de\s+(?:seguridad|verificacion|confirmacion|acceso|autenticacion|inicio\s+de\s+sesion)|para\s+(?:verificar|confirmar|autenticar))|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+(?:de\s+(?:securite|verification|confirmation|connexion|validation|acces)|d\s*(?:authentification|acces|activation))|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica|conferma|accesso|autenticazione)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao|confirmacao|acesso|autenticacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode|bevestigingscode|toegangscode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|account(?:\s+(?:num(?:ber)?|no))?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder|owner(?:\s+name)?)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|account(?:num(?:ber)?)?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder|owner(?:name)?)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|owner(?:\s+name)?|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:c\s+v\s+[vcn](?:\s*2)?|c\s+s\s+c|o\s+t\s+p|s\s+s\s+n|m\s+f\s+a|t\s+o\s+t\s+p|p\s+i\s+n|c\s+i\s+d|p\s+a\s+n|2\s+f\s+a)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|secure|3\s*d\s*s?(?:\s+secure)?|authenticator|recovery|backup|one\s*time|single\s*use|one\s*use|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|activation|validation|challenge|sms|text\s+message|e\s*mail|temp(?:orary)?|access|unlock|reset|transaction|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:two|2|multi|second)\s*(?:step|factor)\s*(?:verif(?:y|ication)|auth(?:entication)?|code|login|sign\s+in|check|challenge)\b|\b(?:two|2|multi|second)\s*factor\b|\bcode\s+(?:sent\s+(?:by|via|to)\s+(?:(?:your|the)\s+)?(?:sms|text|phone|mobile|e\s*mail|mail|inbox|device|app|number|authenticator|account)|from\s+(?:(?:your|the)\s+)?(?:sms|text|phone|e\s*mail|mail|inbox|authenticator|app|device)|we\s+(?:just\s+)?sent|you\s+received|to\s+(?:confirm|verify|sign\s+in|log\s+in|continue|authenticate|unlock)|for\s+(?:(?:the|your|this|my)\s+)?(?:verif(?:y|ication)|auth(?:entication|enticator)?|confirm(?:ation)?|activation|validation|challenge|security|login|log\s+in|sign\s+in|signin|2\s*fa|mfa|two\s*(?:step|factor)|access|unlock|reset|recovery|account|payment|transaction|checkout|identity|device|session))\b|\b(?:pin|passcode|otp|token)\s+for\s+(?:(?:the|your|this|my)\s+)?(?:verif(?:y|ication)|auth(?:entication|enticator)?|confirm(?:ation)?|security|login|log\s+in|sign\s+in|access|unlock)\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b(?:\d+|four|five|six|seven|eight|nine|ten)\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:mpin|tpin|epin|ipin)\b|\b(?:security|card|atm|debit|credit|bank(?:ing)?|upi|transaction|wire|payout|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm(?:ation)?|re\s*enter|re\s*type|repeat|verify|verification|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|e\s*mail|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|(?:\d+|four|five|six|seven|eight)\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed|confirm(?:ation)?|verif(?:y|ication)|repeat|again|re\s*enter|re\s*type|check|match)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|upi|transaction|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
 /** Deterministic O(n) ordinary-field recognizer (no backtracking regex): returns true ONLY when a short normalized label consists solely of ordinary non-person address/contact/neutral field terms with at least one core field term. Person-name fields (`Full name`, `First name`, `Last name`) are NEVER exempted so cardholder inputs with payment descriptions, groups, or identifiers always redact (Round 20 P2-3, Round 29 P1-2, Round 34 P1-1). */
 function isOrdinaryFieldName(normText) {
   const raw = String(normText ?? '').trim();
@@ -1946,8 +1947,14 @@ function matchesSecretText(text, matcher = SECRET_NAME) {
   if (raw.length > WORKER_TEXT_MAX) return true;
   return matcher.test(normalizeSecretText(raw));
 }
-/** Explicit secret-entry instructions that ALWAYS redact a field's contextual description even when its primary name is ordinary (omits only passive credit/debit/payment card mentions, Round 22 P1-3). */
-const STRONG_SECRET_DESC = new RegExp(SECRET_NAME.source.replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, ''), 'iu');
+/** Explicit secret-entry instructions that ALWAYS redact a field's contextual description even when its primary name is ordinary (omits passive payment-card mentions plus ambiguous expiry and generic N-digit code guidance that routinely appear on ordinary promo/postal/card-title fields, Round 22 P1-3, Round 37 P2-4). */
+const STRONG_SECRET_DESC = new RegExp(
+  SECRET_NAME.source
+    .replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, '')
+    .replace('|\\b(?:valid|good)\\s+(?:thru|through)\\b|\\bexp(?:ir(?:es|y|ation))?\\s*(?:date|month|year|mm|yy|yyyy)\\b|^exp(?:ir(?:es|y|ation))?(?:\\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\\s*yy(?:yy)?$', '')
+    .replace('\\s*digit\\s*(?:code|pin|otp|token)\\b', '\\s*digit\\s*(?:pin|otp|token)\\b'),
+  'iu',
+);
 /** Passive payment-card context phrases allowed inside an otherwise strictly ordinary address/postal primary label (never person names, never explicit secret terms or extra digits, Round 31 P2-4, Round 33 P2-4). */
 const PASSIVE_CARD_PHRASE_RE = /\b(?:(?:as\s+)?(?:(?:shown|listed|printed|registered|used|linked|associated)\s+)?(?:on|for|of|from|with|to)\s+|matching\s+)(?:(?:the|your|this|a)\s+)?(?:(?:credit|debit|payment)\s+)?card\b|\b(?:(?:the|your|this|a)\s+)?(?:(?:credit|debit|payment)\s+card|kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/giu;
 function isPassiveCardDecoratedOrdinary(normText, strongDescRe = STRONG_SECRET_DESC, isOrdinaryNorm = isOrdinaryFieldName) {
@@ -2225,7 +2232,13 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     };
     const strongDescRe = typeof strongDescPattern === 'string' && strongDescPattern
       ? new RegExp(strongDescPattern, 'iu')
-      : new RegExp(namePattern.replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, ''), 'iu');
+      : new RegExp(
+        namePattern
+          .replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, '')
+          .replace('|\\b(?:valid|good)\\s+(?:thru|through)\\b|\\bexp(?:ir(?:es|y|ation))?\\s*(?:date|month|year|mm|yy|yyyy)\\b|^exp(?:ir(?:es|y|ation))?(?:\\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\\s*yy(?:yy)?$', '')
+          .replace('\\s*digit\\s*(?:code|pin|otp|token)\\b', '\\s*digit\\s*(?:pin|otp|token)\\b'),
+        'iu',
+      );
     const norm = typeof normFn === 'function' ? normFn : (s) => String(s ?? '');
     const hash32 = (str) => {
       let h = 0x811c9dc5;
@@ -2409,6 +2422,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     };
     state.phaseDeadlineAt = now + 1_500;
     state.cssMatchCount = 0;
+    state.genContentCache = new Map();
     const step = () => {
       if (++state.budget > maxNodes || ((state.budget & 63) === 0 && Date.now() > state.phaseDeadlineAt)) { state.overflow = true; return false; }
       return true;
@@ -2589,7 +2603,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     const CSS_WORK_MAX = 20_000;
     const CSS_DYN_SEL_MAX = 64;
     const CSS_DYN_SEL_CHARS_MAX = 4_096;
-    const CSS_MATCH_MAX = 2_000;
+    const CSS_MATCH_MAX = 10_000;
     const cssDeadlineAt = Date.now() + 250;
     let cssRuleCount = 0;
     let cssWorkCount = 0;
@@ -2736,63 +2750,98 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         for (const rule of s.condStaticRules) rootCondStatic.push(rule);
       }
     };
-    // Classify verified static pseudo-element text (both unconditional and bounded conditional literals like `@media { label.req::after { content: " (required)"; } }`) through normal label matching while conservatively redacting dynamic/unobservable generated content (Round 18 P1-3, Round 19 P2-2, Round 24 P2-5, Round 36 P2-3).
+    // Check whether an element or pseudo-element style actually applies an unsafe `@keyframes` animation (never tainting unrelated labels merely because an unused `@keyframes` declaration exists elsewhere in the stylesheet, Round 37 P2-3).
+    const hasUnsafeAnimName = (styleObj) => {
+      const names = String(styleObj?.animationName ?? '').trim();
+      if (!names || names === 'none') return false;
+      for (const rawName of names.split(',')) {
+        const nm = rawName.trim();
+        if (!nm || nm === 'none') continue;
+        if (state.unsafeKeyframes.has(nm) || !state.benignKeyframes.has(nm)) return true;
+      }
+      return false;
+    };
+    // Classify verified static pseudo-element text with per-phase caching and branch-contained CSS match limits (Round 18 P1-3, Round 19 P2-2, Round 24 P2-5, Round 36 P2-3, Round 37 P2-2, P2-3).
     const inspectGeneratedContent = (el, hashFn = null, onStaticText = null, onAfterStaticText = null) => {
       if (!el || el.nodeType !== 1) return false;
       if (Date.now() > state.phaseDeadlineAt) { state.overflow = true; return true; }
       if (state.dynamicSelsTruncated) { state.cssOpaque = true; return true; }
-      const root = el.getRootNode?.() ?? document;
-      const dynSels = state.dynamicContentSelectors.get(root);
-      let matchesDynamic = false;
-      if (dynSels && dynSels.length > 0 && typeof el.matches === 'function') {
-        for (const sel of dynSels) {
-          if (++state.cssMatchCount > CSS_MATCH_MAX || ((state.cssMatchCount & 63) === 0 && Date.now() > state.phaseDeadlineAt)) {
-            state.overflow = true;
-            return true;
-          }
-          try { if (el.matches(sel)) { matchesDynamic = true; break; } } catch { matchesDynamic = true; break; }
-        }
-      }
-      if (matchesDynamic) return true;
-      const seenStatic = new Set();
-      const emitStatic = (pos, text) => {
-        if (!text) return true;
-        const key = `${pos}:${text}`;
-        if (seenStatic.has(key)) return true;
-        seenStatic.add(key);
-        if (pos === 'after' && typeof onAfterStaticText === 'function') return onAfterStaticText(text) !== false;
-        if (typeof onStaticText === 'function') return onStaticText(text) !== false;
-        return true;
-      };
-      const condStatic = state.conditionalStaticRules.get(root);
-      if (condStatic && condStatic.length > 0 && typeof el.matches === 'function') {
-        for (const rule of condStatic) {
-          if (++state.cssMatchCount > CSS_MATCH_MAX || ((state.cssMatchCount & 63) === 0 && Date.now() > state.phaseDeadlineAt)) {
-            state.overflow = true;
-            return true;
-          }
-          let matchedRule = false;
-          try { matchedRule = Boolean(el.matches(rule.sel)); } catch { return true; }
-          if (matchedRule) {
-            if (hashFn) hashFn(`\x1econd:${rule.pos}=${rule.text}`);
-            if (state.cssOpaque || state.unsafeKeyframes.size > 0) return true;
-            if (!emitStatic(rule.pos, rule.text)) return true;
+      let entry = state.genContentCache?.get(el);
+      if (!entry) {
+        entry = { tainted: false, hashPart: '', beforeTexts: [], afterTexts: [] };
+        const root = el.getRootNode?.() ?? document;
+        const dynSels = state.dynamicContentSelectors.get(root);
+        if (dynSels && dynSels.length > 0 && typeof el.matches === 'function') {
+          for (const sel of dynSels) {
+            if (++state.cssMatchCount > CSS_MATCH_MAX) { entry.tainted = true; break; }
+            if ((state.cssMatchCount & 63) === 0 && Date.now() > state.phaseDeadlineAt) { state.overflow = true; return true; }
+            try { if (el.matches(sel)) { entry.tainted = true; break; } } catch { entry.tainted = true; break; }
           }
         }
-      }
-      if (typeof globalThis.getComputedStyle === 'function') {
-        for (const pseudo of ['::before', '::after', '::marker']) {
-          try {
-            const raw = globalThis.getComputedStyle(el, pseudo)?.content;
-            if (typeof raw !== 'string' || !raw || raw === 'none' || raw === 'normal') continue;
-            if (hashFn) hashFn(`\x1e${pseudo}=${raw}`);
-            // When stylesheets are opaque, unsafe `@keyframes` exist, or `content:` is dynamic (`var()`/`attr()`/`counter()`), fail closed.
-            if (state.cssOpaque || state.unsafeKeyframes.size > 0 || isDynamicCssContent(raw)) return true;
-            const staticText = extractStaticCssText(raw);
-            if (!emitStatic(pseudo === '::after' ? 'after' : 'before', staticText)) return true;
-          } catch {
-            return true;
+        if (!entry.tainted) {
+          const seenStatic = new Set();
+          const recordStatic = (pos, text) => {
+            if (!text) return;
+            const key = `${pos}:${text}`;
+            if (seenStatic.has(key)) return;
+            seenStatic.add(key);
+            if (pos === 'after') entry.afterTexts.push(text);
+            else entry.beforeTexts.push(text);
+          };
+          const condStatic = state.conditionalStaticRules.get(root);
+          let elAnimChecked = false;
+          let elAnimUnsafe = false;
+          const checkElAnim = () => {
+            if (elAnimChecked) return elAnimUnsafe;
+            elAnimChecked = true;
+            if (typeof globalThis.getComputedStyle !== 'function') return false;
+            try { elAnimUnsafe = hasUnsafeAnimName(globalThis.getComputedStyle(el)); } catch { elAnimUnsafe = true; }
+            return elAnimUnsafe;
+          };
+          if (condStatic && condStatic.length > 0 && typeof el.matches === 'function') {
+            for (const rule of condStatic) {
+              if (++state.cssMatchCount > CSS_MATCH_MAX) { entry.tainted = true; break; }
+              if ((state.cssMatchCount & 63) === 0 && Date.now() > state.phaseDeadlineAt) { state.overflow = true; return true; }
+              let matchedRule = false;
+              try { matchedRule = Boolean(el.matches(rule.sel)); } catch { entry.tainted = true; break; }
+              if (matchedRule) {
+                entry.hashPart += `\x1econd:${rule.pos}=${rule.text}`;
+                if (state.cssOpaque || checkElAnim()) { entry.tainted = true; break; }
+                recordStatic(rule.pos, rule.text);
+              }
+            }
           }
+          if (!entry.tainted && typeof globalThis.getComputedStyle === 'function') {
+            for (const pseudo of ['::before', '::after', '::marker']) {
+              try {
+                const pStyle = globalThis.getComputedStyle(el, pseudo);
+                const raw = pStyle?.content;
+                if (typeof raw !== 'string' || !raw || raw === 'none' || raw === 'normal') continue;
+                entry.hashPart += `\x1e${pseudo}=${raw}`;
+                if (state.cssOpaque || checkElAnim() || hasUnsafeAnimName(pStyle) || isDynamicCssContent(raw)) {
+                  entry.tainted = true;
+                  break;
+                }
+                recordStatic(pseudo === '::after' ? 'after' : 'before', extractStaticCssText(raw));
+              } catch {
+                entry.tainted = true;
+                break;
+              }
+            }
+          }
+        }
+        state.genContentCache?.set(el, entry);
+      }
+      if (hashFn && entry.hashPart) hashFn(entry.hashPart);
+      if (entry.tainted) return true;
+      for (const txt of entry.beforeTexts) {
+        if (typeof onStaticText === 'function' && onStaticText(txt) === false) return true;
+      }
+      for (const txt of entry.afterTexts) {
+        if (typeof onAfterStaticText === 'function') {
+          if (onAfterStaticText(txt) === false) return true;
+        } else if (typeof onStaticText === 'function') {
+          if (onStaticText(txt) === false) return true;
         }
       }
       return false;
@@ -3591,6 +3640,7 @@ function finishTreeGuardInWorld(token, maxFlagged) {
     const scanDeadlineAt = Date.now() + 1_500;
     state.phaseDeadlineAt = scanDeadlineAt;
     state.cssMatchCount = 0;
+    state.genContentCache = new Map();
     let enqueuedNodes = 0;
     const rootStack = [[document, false]];
     while (rootStack.length && !state.overflow && !state.invalidated) {
@@ -3860,6 +3910,7 @@ function rearmTreeGuardInWorld(token) {
     const rearmDeadlineAt = Date.now() + 1_500;
     state.phaseDeadlineAt = rearmDeadlineAt;
     state.cssMatchCount = 0;
+    state.genContentCache = new Map();
     let rearmEnqueued = 0;
     const rootStack = [[document, false]];
     while (rootStack.length && !state.overflow && !state.invalidated) {
@@ -3923,6 +3974,7 @@ function sealTreeGuardInWorld(token) {
   try {
     state.phaseDeadlineAt = Date.now() + 1_500;
     state.cssMatchCount = 0;
+    state.genContentCache = new Map();
     for (const mo of state.observers ?? []) {
       const recs = mo.takeRecords();
       if (recs.length) state.onMutation(recs);
@@ -4000,6 +4052,7 @@ function classifyNodeInWorld(token, label, textLike, description, checkGroup = f
   if (!st || st.token !== token || !this || this.nodeType !== 1) return null;
   st.phaseDeadlineAt = Date.now() + 1_500;
   st.cssMatchCount = 0;
+  st.genContentCache = new Map();
   const marked = Boolean(st.isMarked?.(this) || st.hasMarkedAncestor?.(this));
   if (marked) return { secret: true, marked: true };
   if (checkGroup) {
@@ -4171,8 +4224,14 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     };
     const strongDescRe = typeof strongDescPattern === 'string' && strongDescPattern
       ? new RegExp(strongDescPattern, 'iu')
-      : (re ? new RegExp(namePattern.replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, ''), 'iu') : null);
-    const norm = (s) => String(s ?? '').normalize('NFKC').replace(/[\u00C0-\u024F\u1E00-\u1EFF]/g, (c) => c.normalize('NFD').replace(/[\u0300-\u036f]/g, '')).replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([a-zA-Z])(\d)/g, '$1 $2').replace(/(\d)([a-zA-Z])/g, '$1 $2').replace(/#/g, ' # ').replace(/[^\p{L}\p{N}#]+/gu, ' ').trim();
+      : (re ? new RegExp(
+        namePattern
+          .replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, '')
+          .replace('|\\b(?:valid|good)\\s+(?:thru|through)\\b|\\bexp(?:ir(?:es|y|ation))?\\s*(?:date|month|year|mm|yy|yyyy)\\b|^exp(?:ir(?:es|y|ation))?(?:\\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\\s*yy(?:yy)?$', '')
+          .replace('\\s*digit\\s*(?:code|pin|otp|token)\\b', '\\s*digit\\s*(?:pin|otp|token)\\b'),
+        'iu',
+      ) : null);
+    const norm = (s) => String(s ?? '').normalize('NFKC').replace(/[\u00C0-\u024F\u1E00-\u1EFF]/g, (c) => c.normalize('NFD').replace(/[\u0300-\u036f]/g, '')).replace(/(?<![\p{L}\p{N}])(?:[a-zA-Z0-9]\.){2,}[a-zA-Z0-9]?\.?(?![\p{L}\p{N}])/gu, (m) => m.replace(/\./g, '')).replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([a-zA-Z])(\d)/g, '$1 $2').replace(/(\d)([a-zA-Z])/g, '$1 $2').replace(/#/g, ' # ').replace(/[^\p{L}\p{N}#]+/gu, ' ').trim();
     const nonText = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|time)$/;
     const fieldRoles = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
     const textRoles = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'listbox']);
@@ -4390,10 +4449,11 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     const CSS_CLOSED_WORK_MAX = 20_000;
     const CSS_CLOSED_DYN_SEL_MAX = 64;
     const CSS_CLOSED_DYN_SEL_CHARS_MAX = 4_096;
-    const CSS_CLOSED_MATCH_MAX = 2_000;
+    const CSS_CLOSED_MATCH_MAX = 10_000;
     const closedCssDeadlineAt = Date.now() + 250;
     state.phaseDeadlineAt = now + 1_500;
     state.closedCssMatchCount = 0;
+    state.closedGenCache = new Map();
     let closedCssRuleCount = 0;
     let closedCssWorkCount = 0;
     let closedCssDynSelCount = 0;
@@ -4531,57 +4591,92 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         for (const rule of s.condStaticRules) condStatic.push(rule);
       }
     };
+    const hasClosedUnsafeAnimName = (styleObj) => {
+      const names = String(styleObj?.animationName ?? '').trim();
+      if (!names || names === 'none') return false;
+      for (const rawName of names.split(',')) {
+        const nm = rawName.trim();
+        if (!nm || nm === 'none') continue;
+        if (state.unsafeKeyframes.has(nm) || !state.benignKeyframes.has(nm)) return true;
+      }
+      return false;
+    };
     const inspectClosedGeneratedContent = (el, onStaticText = null, onAfterStaticText = null) => {
       if (!el || el.nodeType !== 1) return false;
       if (Date.now() > state.phaseDeadlineAt) { state.overflow = true; return true; }
       if (state.dynamicSelsTruncated) { state.cssOpaque = true; return true; }
-      const rn = el.getRootNode?.() ?? document;
-      collectClosedContentRules(rn);
-      if (state.dynamicSelsTruncated) return true;
-      const sels = state.dynamicContentSelectors.get(rn);
-      if (sels && sels.length > 0 && typeof el.matches === 'function') {
-        for (const sel of sels) {
-          if (++state.closedCssMatchCount > CSS_CLOSED_MATCH_MAX || ((state.closedCssMatchCount & 63) === 0 && Date.now() > state.phaseDeadlineAt)) {
-            state.overflow = true;
-            return true;
-          }
-          try { if (el.matches(sel)) return true; } catch { return true; }
-        }
-      }
-      const seenStatic = new Set();
-      const emitStatic = (pos, text) => {
-        if (!text) return true;
-        const key = `${pos}:${text}`;
-        if (seenStatic.has(key)) return true;
-        seenStatic.add(key);
-        if (pos === 'after' && typeof onAfterStaticText === 'function') return onAfterStaticText(text) !== false;
-        if (typeof onStaticText === 'function') return onStaticText(text) !== false;
-        return true;
-      };
-      const condStatic = state.conditionalStaticRules.get(rn);
-      if (condStatic && condStatic.length > 0 && typeof el.matches === 'function') {
-        for (const rule of condStatic) {
-          if (++state.closedCssMatchCount > CSS_CLOSED_MATCH_MAX || ((state.closedCssMatchCount & 63) === 0 && Date.now() > state.phaseDeadlineAt)) {
-            state.overflow = true;
-            return true;
-          }
-          let matchedRule = false;
-          try { matchedRule = Boolean(el.matches(rule.sel)); } catch { return true; }
-          if (matchedRule) {
-            if (state.cssOpaque || state.hasUnsafeKeyframes) return true;
-            if (!emitStatic(rule.pos, rule.text)) return true;
+      let entry = state.closedGenCache?.get(el);
+      if (!entry) {
+        entry = { tainted: false, beforeTexts: [], afterTexts: [] };
+        const rn = el.getRootNode?.() ?? document;
+        collectClosedContentRules(rn);
+        if (state.dynamicSelsTruncated) { entry.tainted = true; }
+        const sels = state.dynamicContentSelectors.get(rn);
+        if (!entry.tainted && sels && sels.length > 0 && typeof el.matches === 'function') {
+          for (const sel of sels) {
+            if (++state.closedCssMatchCount > CSS_CLOSED_MATCH_MAX) { entry.tainted = true; break; }
+            if ((state.closedCssMatchCount & 63) === 0 && Date.now() > state.phaseDeadlineAt) { state.overflow = true; return true; }
+            try { if (el.matches(sel)) { entry.tainted = true; break; } } catch { entry.tainted = true; break; }
           }
         }
+        if (!entry.tainted) {
+          const seenStatic = new Set();
+          const recordStatic = (pos, text) => {
+            if (!text) return;
+            const key = `${pos}:${text}`;
+            if (seenStatic.has(key)) return;
+            seenStatic.add(key);
+            if (pos === 'after') entry.afterTexts.push(text);
+            else entry.beforeTexts.push(text);
+          };
+          let elAnimChecked = false;
+          let elAnimUnsafe = false;
+          const checkElAnim = () => {
+            if (elAnimChecked) return elAnimUnsafe;
+            elAnimChecked = true;
+            if (typeof globalThis.getComputedStyle !== 'function') return false;
+            try { elAnimUnsafe = hasClosedUnsafeAnimName(globalThis.getComputedStyle(el)); } catch { elAnimUnsafe = true; }
+            return elAnimUnsafe;
+          };
+          const condStatic = state.conditionalStaticRules.get(rn);
+          if (condStatic && condStatic.length > 0 && typeof el.matches === 'function') {
+            for (const rule of condStatic) {
+              if (++state.closedCssMatchCount > CSS_CLOSED_MATCH_MAX) { entry.tainted = true; break; }
+              if ((state.closedCssMatchCount & 63) === 0 && Date.now() > state.phaseDeadlineAt) { state.overflow = true; return true; }
+              let matchedRule = false;
+              try { matchedRule = Boolean(el.matches(rule.sel)); } catch { entry.tainted = true; break; }
+              if (matchedRule) {
+                if (state.cssOpaque || checkElAnim()) { entry.tainted = true; break; }
+                recordStatic(rule.pos, rule.text);
+              }
+            }
+          }
+          if (!entry.tainted && typeof globalThis.getComputedStyle === 'function') {
+            for (const pseudo of ['::before', '::after', '::marker']) {
+              try {
+                const pStyle = globalThis.getComputedStyle(el, pseudo);
+                const raw = pStyle?.content;
+                if (typeof raw !== 'string' || !raw || raw === 'none' || raw === 'normal') continue;
+                if (state.cssOpaque || checkElAnim() || hasClosedUnsafeAnimName(pStyle) || isClosedDynamicCssContent(raw)) {
+                  entry.tainted = true;
+                  break;
+                }
+                recordStatic(pseudo === '::after' ? 'after' : 'before', extractClosedStaticCssText(raw));
+              } catch { entry.tainted = true; break; }
+            }
+          }
+        }
+        state.closedGenCache?.set(el, entry);
       }
-      if (typeof globalThis.getComputedStyle === 'function') {
-        for (const pseudo of ['::before', '::after', '::marker']) {
-          try {
-            const raw = globalThis.getComputedStyle(el, pseudo)?.content;
-            if (typeof raw !== 'string' || !raw || raw === 'none' || raw === 'normal') continue;
-            if (state.cssOpaque || state.hasUnsafeKeyframes || isClosedDynamicCssContent(raw)) return true;
-            const staticText = extractClosedStaticCssText(raw);
-            if (!emitStatic(pseudo === '::after' ? 'after' : 'before', staticText)) return true;
-          } catch { return true; }
+      if (entry.tainted) return true;
+      for (const txt of entry.beforeTexts) {
+        if (typeof onStaticText === 'function' && onStaticText(txt) === false) return true;
+      }
+      for (const txt of entry.afterTexts) {
+        if (typeof onAfterStaticText === 'function') {
+          if (onAfterStaticText(txt) === false) return true;
+        } else if (typeof onStaticText === 'function') {
+          if (onStaticText(txt) === false) return true;
         }
       }
       return false;
@@ -5530,6 +5625,7 @@ function finishClosedRootGuard(token, maxNodes) {
     const finDeadlineAt = Date.now() + 1_500;
     state.phaseDeadlineAt = finDeadlineAt;
     state.closedCssMatchCount = 0;
+    state.closedGenCache = new Map();
     let finEnqueued = 0;
     const stack = [];
     for (let c = document.firstElementChild; c; c = c.nextElementSibling) {

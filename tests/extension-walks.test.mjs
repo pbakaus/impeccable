@@ -4258,6 +4258,101 @@ describe('walk worker', () => {
         assert.deepEqual(r36HugeRefsRes.value.nodes, [], 'oversized AX reference edges (>200,000) fail closed (Round 36 P2-4)');
         assert.equal(r36ResolveCalled, false, 'oversized AX reference edges abort before DOM.resolveNode preprocessing (Round 36 P2-4)');
 
+        // Round 37 regressions:
+        // P1-1: Punctuated & spaced credential acronyms (`C.V.V.`, `C.V.C.`, `C.S.C.`, `C-V-V`, `P.I.N.`, `O.T.P.`, `S.S.N.`) across attribute, native label, and `aria-labelledby` redact while `U.S. Postal code` stays readable.
+        // P2-3: Unused `@keyframes` declaration with `visibility` does NOT taint static `label.req::after { content: " *"; }` on Postal code, while an element actually applying an unsafe animation STILL redacts.
+        // P2-4: Ordinary fields with routine help text (`Promo code` + `Valid through December 31`, `Postal code` + `Enter the six digit code`, `Card title` + `Expiration date for this task`) stay readable while explicit card-expiry / OTP / verification-code descriptions still redact.
+        const r37CvvAttr = makeEl('input', { type: 'text', 'aria-label': 'C.V.V.' });
+        const r37CvcLbl = makeEl('label', { for: 'in-r37-cvc' }, [makeText('C.V.C.')]);
+        const r37CvcIn = makeEl('input', { type: 'text', id: 'in-r37-cvc' });
+        r37CvcIn.labels = [r37CvcLbl];
+        const r37CscRef = makeEl('span', { id: 'lbl-r37-csc' }, [makeText('C.S.C.')]);
+        const r37CscIn = makeEl('input', { type: 'text', 'aria-labelledby': 'lbl-r37-csc' });
+        const r37DashCvv = makeEl('input', { type: 'text', 'aria-label': 'C-V-V' });
+        const r37PinDots = makeEl('input', { type: 'text', 'aria-label': 'P.I.N.' });
+        const r37OtpDots = makeEl('input', { type: 'text', 'aria-label': 'O.T.P.' });
+        const r37UsZip = makeEl('input', { type: 'text', 'aria-label': 'U.S. Postal code' });
+        const r37ReqLbl = makeEl('label', { class: 'req37', for: 'in-r37-req' }, [makeText('Postal code')]);
+        const r37ReqIn = makeEl('input', { type: 'text', id: 'in-r37-req' });
+        r37ReqIn.labels = [r37ReqLbl];
+        const r37AnimLbl = makeEl('label', { class: 'anim37', for: 'in-r37-anim' }, [makeText('City')]);
+        const r37AnimIn = makeEl('input', { type: 'text', id: 'in-r37-anim' });
+        r37AnimIn.labels = [r37AnimLbl];
+        const r37PromoValid = makeEl('input', { type: 'text', 'aria-label': 'Promo code', 'aria-description': 'Valid through December 31' });
+        const r37ZipSix = makeEl('input', { type: 'text', 'aria-label': 'Postal code', 'aria-description': 'Enter the six digit code' });
+        const r37CardTaskExp = makeEl('input', { type: 'text', 'aria-label': 'Card title', 'aria-description': 'Expiration date for this task' });
+        const r37ZipCardExp = makeEl('input', { type: 'text', 'aria-label': 'Postal code', 'aria-description': 'Enter your card expiration date' });
+        const r37ZipSixOtp = makeEl('input', { type: 'text', 'aria-label': 'Postal code', 'aria-description': 'Enter the six digit OTP' });
+        const r37Sheet = {
+          cssRules: [
+            { type: 7, name: 'unusedFade37', cssRules: [{ style: ['visibility'] }] },
+            { type: 7, name: 'swap37', cssRules: [{ style: ['content'] }] },
+            { type: 1, selectorText: 'label.req37::after', style: Object.assign(['content'], { getPropertyValue: () => '" *"' }) },
+          ],
+        };
+        const r37Body = makeEl('body', {}, [r37CvvAttr, r37CvcLbl, r37CvcIn, r37CscRef, r37CscIn, r37DashCvv, r37PinDots, r37OtpDots, r37UsZip, r37ReqLbl, r37ReqIn, r37AnimLbl, r37AnimIn, r37PromoValid, r37ZipSix, r37CardTaskExp, r37ZipCardExp, r37ZipSixOtp]);
+        const r37Doc = {
+          firstElementChild: r37Body, documentElement: r37Body, body: r37Body, styleSheets: [r37Sheet],
+          getElementById: (id) => ({ 'in-r37-cvc': r37CvcIn, 'lbl-r37-csc': r37CscRef, 'in-r37-req': r37ReqIn, 'in-r37-anim': r37AnimIn }[id] ?? null),
+        };
+        for (const n of [r37Body, r37CvvAttr, r37CvcLbl, r37CvcIn, r37CscRef, r37CscIn, r37DashCvv, r37PinDots, r37OtpDots, r37UsZip, r37ReqLbl, r37ReqIn, r37AnimLbl, r37AnimIn, r37PromoValid, r37ZipSix, r37CardTaskExp, r37ZipCardExp, r37ZipSixOtp]) n.getRootNode = () => r37Doc;
+        const r37Sb = vm.createContext({
+          globalThis: null, document: r37Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: (el, pseudo) => {
+            if (el === r37ReqLbl && pseudo === '::after') return { content: '" *"', animationName: 'none' };
+            if (el === r37AnimLbl && pseudo === '::after') return { content: '"Note"', animationName: 'swap37' };
+            return { content: 'none', animationName: 'none' };
+          },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r37Sb.globalThis = r37Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r37", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r37Sb).armed, true);
+        const r37St = r37Sb.__impeccableTreeGuards.get('r37');
+        assert.equal(r37St.secret.has(r37CvvAttr), true, 'C.V.V. attribute label redacts (Round 37 P1-1)');
+        assert.equal(r37St.secret.has(r37CvcIn), true, 'C.V.C. native label redacts (Round 37 P1-1)');
+        assert.equal(r37St.secret.has(r37CscIn), true, 'C.S.C. aria-labelledby redacts (Round 37 P1-1)');
+        assert.equal(r37St.secret.has(r37DashCvv), true, 'C-V-V redacts (Round 37 P1-1)');
+        assert.equal(r37St.secret.has(r37PinDots), true, 'P.I.N. redacts (Round 37 P1-1)');
+        assert.equal(r37St.secret.has(r37OtpDots), true, 'O.T.P. redacts (Round 37 P1-1)');
+        assert.equal(r37St.secret.has(r37UsZip), false, 'U.S. Postal code stays readable (Round 37 P1-1)');
+        assert.equal(r37St.secret.has(r37ReqIn), false, 'unused @keyframes visibility declaration does not taint Postal code with static * (Round 37 P2-3)');
+        assert.equal(r37St.secret.has(r37AnimIn), true, 'label actually applying unsafe @keyframes animation still redacts (Round 37 P2-3)');
+        assert.equal(r37St.secret.has(r37PromoValid), false, 'Promo code + Valid through December 31 stays readable (Round 37 P2-4)');
+        assert.equal(r37St.secret.has(r37ZipSix), false, 'Postal code + Enter the six digit code stays readable (Round 37 P2-4)');
+        assert.equal(r37St.secret.has(r37CardTaskExp), false, 'Card title + Expiration date for this task stays readable (Round 37 P2-4)');
+        assert.equal(r37St.secret.has(r37ZipCardExp), true, 'Postal code + card expiration date still redacts (Round 37 P2-4)');
+        assert.equal(r37St.secret.has(r37ZipSixOtp), true, 'Postal code + six digit OTP still redacts (Round 37 P2-4)');
+        vm.runInContext(`(${sealSrc})("r37")`, r37Sb);
+
+        // P2-2: 100 ordinary inputs + 10 unrelated conditional generated-content rules succeed across arm -> finish -> seal via per-phase caching (distinct work = 1,000, NOT 3,000!).
+        let r37MatchCalls = 0;
+        const r37ManyInputs = Array.from({ length: 100 }, (_, i) => {
+          const inp = makeEl('input', { type: 'text', 'aria-label': `City ${i}` });
+          inp.matches = () => { r37MatchCalls++; return false; };
+          return inp;
+        });
+        const r37ManyRules = Array.from({ length: 10 }, (_, i) => ({
+          type: 4,
+          cssText: `@media (min-width: ${500 + i}px) { .u${i}::after { content: "x"; } }`,
+          cssRules: [{ type: 1, selectorText: `.u${i}::after`, style: Object.assign(['content'], { getPropertyValue: () => '"x"' }) }],
+        }));
+        const r37ManyBody = makeEl('body', {}, r37ManyInputs);
+        const r37ManyDoc = { firstElementChild: r37ManyBody, documentElement: r37ManyBody, body: r37ManyBody, styleSheets: [{ cssRules: r37ManyRules }], getElementById: () => null };
+        r37ManyBody.getRootNode = () => r37ManyDoc;
+        for (const inp of r37ManyInputs) inp.getRootNode = () => r37ManyDoc;
+        const r37ManySb = vm.createContext({
+          globalThis: null, document: r37ManyDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: () => ({ content: 'none', animationName: 'none' }),
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r37ManySb.globalThis = r37ManySb;
+        assert.equal(vm.runInContext(`(${armSrc})("r37many", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r37ManySb).overflow, false, '100 inputs + 10 conditional rules arm without overflow (Round 37 P2-2)');
+        assert.equal(r37MatchCalls, 1000, 'per-phase cache eliminates repeated el.matches() calls between isSecretEl and sigOf (Round 37 P2-2)');
+        const r37ManyFin = vm.runInContext(`(${finSrc})("r37many", 512)`, r37ManySb);
+        assert.equal(r37ManyFin.status, 'empty', '100 inputs + 10 conditional rules finish cleanly with status empty (Round 37 P2-2)');
+        const r37ManySeal = vm.runInContext(`(${sealSrc})("r37many")`, r37ManySb);
+        assert.equal(r37ManySeal.ok, true, '100 inputs + 10 conditional rules seal cleanly (Round 37 P2-2)');
+
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
         const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });
