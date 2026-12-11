@@ -36,6 +36,7 @@ pub(crate) fn command(launcher: &Path) -> String {
 /// person's file with a typo is never rewritten without their other hooks.
 fn read(path: &Path) -> Result<Value, String> {
     match std::fs::read(path) {
+        Ok(bytes) if impeccable_common::jsonc::is_blank_bytes(&bytes) => Ok(json!({})),
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "Codex's hooks.json isn't valid JSON".to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
         Err(e) => Err(e.to_string()),

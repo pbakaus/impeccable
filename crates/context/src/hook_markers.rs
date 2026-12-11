@@ -667,11 +667,15 @@ pub fn strip_json_comments(text: &str) -> (String, bool) {
     (out, stripped)
 }
 
-/// Parses a hook manifest that may carry comments. `None` when it is not JSON
-/// even after the comments are removed.
+/// Parses a hook manifest that may be empty/whitespace or carry JSONC comments
+/// and trailing commas (the dialect Gemini CLI reads its `settings.json` in).
+/// `None` when it is not valid JSON even after JSONC normalization.
 pub fn parse_manifest_jsonc(text: &str) -> Option<(serde_json::Value, bool)> {
-    let (stripped, had_comments) = strip_json_comments(text);
-    serde_json::from_str(&stripped).ok().map(|v| (v, had_comments))
+    let (stripped, had_jsonc) = impeccable_common::jsonc::strip_jsonc(text).ok()?;
+    if stripped.trim().is_empty() {
+        return Some((serde_json::json!({}), had_jsonc));
+    }
+    serde_json::from_str(&stripped).ok().map(|v| (v, had_jsonc))
 }
 
 #[cfg(test)]

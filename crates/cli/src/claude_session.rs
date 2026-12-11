@@ -33,6 +33,7 @@ fn command_for(launcher: &str, windows: bool) -> String {
 /// error so a person's file with a typo is never overwritten without their other hooks.
 fn read(path: &Path) -> Result<Value, String> {
     match std::fs::read(path) {
+        Ok(bytes) if impeccable_common::jsonc::is_blank_bytes(&bytes) => Ok(json!({})),
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "Claude Code's settings.json isn't valid JSON".to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
         Err(e) => Err(e.to_string()),

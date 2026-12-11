@@ -4150,3 +4150,182 @@ fn mcp_only_warns_and_marks_json_when_loop_is_not_offered() {
     assert_eq!(cv["ok"], true, "{cv}");
     assert!(cv["agents"][0].get("loop").is_none(), "{cv}");
 }
+
+#[test]
+fn empty_and_jsonc_mcp_configs_connect_cleanly_across_agents() {
+    let b = every_agent("mcp-empty-and-jsonc", "0.2.6");
+    // Empty and whitespace-only MCP files (such as a freshly-created Antigravity mcp_config.json)
+    // must be treated as empty rather than reported as another `impeccable` server.
+    for (rel, content) in [
+        (".gemini/config/mcp_config.json", ""),
+        (".cursor/mcp.json", "   \n\t\n"),
+        (".config/opencode/opencode.json", "\u{feff}\n"),
+        (".copilot/mcp-config.json", " \n"),
+        (".claude.json", ""),
+        (".codex/config.toml", "  \n"),
+    ] {
+        let p = b.home().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, content).unwrap();
+    }
+    for agent in ["antigravity", "cursor", "opencode", "copilot", "claude", "codex"] {
+        let out = b.run(&["loop", "connect", "--mcp-only", "--agent", agent]);
+        assert!(out.status.success(), "{agent} failed on empty file: {}", text(&out));
+        assert!(
+            !text(&out).contains("already has an MCP server called impeccable"),
+            "{agent}: {}",
+            text(&out)
+        );
+    }
+
+    // Comments and trailing commas in JSONC-capable agents (Antigravity, Cursor, opencode)
+    // must be read cleanly while preserving the user's other servers.
+    let b2 = every_agent("mcp-jsonc-comments", "0.2.6");
+    for (agent, rel, section) in [
+        ("antigravity", ".gemini/config/mcp_config.json", "mcpServers"),
+        ("cursor", ".cursor/mcp.json", "mcpServers"),
+        ("opencode", ".config/opencode/opencode.json", "mcp"),
+    ] {
+        let p = b2.home().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(
+            &p,
+            format!("// my servers\n{{\n  /* keep */\n  \"{section}\": {{\n    \"mine\": {{\"command\": \"mine\",}},\n  }},\n}}\n"),
+        )
+        .unwrap();
+        let out = b2.run(&["loop", "connect", "--mcp-only", "--agent", agent]);
+        assert!(out.status.success(), "{agent} failed on JSONC: {}", text(&out));
+        let raw = read(&p);
+        assert!(raw.contains("// my servers"), "{agent} lost // comment:\n{raw}");
+        assert!(raw.contains("/* keep */"), "{agent} lost /* */ comment:\n{raw}");
+        let (stripped, _) = impeccable_common::jsonc::strip_jsonc(&raw).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&stripped).unwrap();
+        assert_eq!(v[section]["mine"]["command"], serde_json::json!("mine"));
+        assert!(v[section]["impeccable"].is_object());
+    }
+}
+
+#[test]
+fn broken_mcp_config_reports_file_reason_backup_command_and_never_overwrites() {
+    let b = every_agent("mcp-broken-configs", "0.2.6");
+    let cases = [
+        ("antigravity", ".gemini/config/mcp_config.json", "{broken", "isn't valid JSON"),
+        ("cursor", ".cursor/mcp.json", "{broken", "isn't valid JSON"),
+        ("claude", ".claude.json", "{broken", "isn't valid JSON"),
+        ("opencode", ".config/opencode/opencode.json", "{broken", "isn't valid JSON"),
+        ("codex", ".codex/config.toml", "mcp_servers = [bad", "isn't valid TOML"),
+    ];
+    for (agent, rel, bad, expected_reason) in cases {
+        let p = b.home().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, bad).unwrap();
+        let out = b.run(&["loop", "connect", "--mcp-only", "--agent", agent]);
+        assert!(!out.status.success(), "{agent} should refuse broken file");
+        let msg = text(&out);
+        assert!(
+            !msg.contains("already has an MCP server called impeccable"),
+            "{agent} must not misreport broken file as conflicting server:\n{msg}"
+        );
+        assert!(msg.contains(&p.display().to_string()), "{agent} missing file path:\n{msg}");
+        assert!(msg.contains(expected_reason), "{agent} missing reason:\n{msg}");
+        assert!(msg.contains(".bak"), "{agent} missing backup copy in command:\n{msg}");
+        assert!(
+            msg.contains(&format!("impeccable loop connect --mcp-only --agent {agent}")),
+            "{agent} missing reconnect command:\n{msg}"
+        );
+        // Never overwrite what we cannot read.
+        assert_eq!(read(&p), bad, "{agent} overwrote broken file!");
+    }
+
+    // If `<file>.bak` already exists, suggest `<file>.bak.1` so the user's earlier backup is never overwritten.
+    let agy_p = b.home().join(".gemini/config/mcp_config.json");
+    fs::write(format!("{}.bak", agy_p.display()), "earlier backup").unwrap();
+    let out_bak = b.run(&["loop", "connect", "--mcp-only", "--agent", "antigravity"]);
+    assert!(!out_bak.status.success());
+    assert!(
+        text(&out_bak).contains(".bak.1"),
+        "expected non-clobbering .bak.1 when .bak already exists:\n{}",
+        text(&out_bak)
+    );
+
+    // One broken agent (Antigravity) must not stop healthy agents (Claude Code, Codex) from connecting.
+    let partial = every_agent("mcp-partial-failure", "0.2.6");
+    let agy_cfg = partial.home().join(".gemini/config/mcp_config.json");
+    fs::create_dir_all(agy_cfg.parent().unwrap()).unwrap();
+    fs::write(&agy_cfg, "{broken").unwrap();
+    let out = partial.run(&["loop", "connect", "--mcp-only", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let rows = v["agents"].as_array().unwrap();
+    assert_eq!(
+        rows.iter().find(|r| r["agent"] == "claude").unwrap()["result"],
+        "connected",
+        "healthy Claude Code should still connect: {v}"
+    );
+    assert_eq!(
+        rows.iter().find(|r| r["agent"] == "codex").unwrap()["result"],
+        "connected",
+        "healthy Codex should still connect: {v}"
+    );
+    let agy_row = rows.iter().find(|r| r["agent"] == "antigravity").unwrap();
+    assert_eq!(agy_row["result"], "failed", "{v}");
+    assert!(
+        agy_row["error"].as_str().unwrap().contains("isn't valid JSON"),
+        "{agy_row}"
+    );
+    assert_eq!(read(&agy_cfg), "{broken");
+}
+
+#[test]
+fn antigravity_zero_byte_migrated_mcp_config_works_end_to_end() {
+    // Reproduces the exact Antigravity migration layout seen on customer machines:
+    // ~/.gemini/config/mcp_config.json (0 bytes) alongside ~/.gemini/config/.migrated (0 bytes).
+    let b = every_agent("agy-zero-byte-migrated", "0.2.8");
+    let cfg_dir = b.home().join(".gemini/config");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    let mcp_cfg = cfg_dir.join("mcp_config.json");
+    let migrated = cfg_dir.join(".migrated");
+    fs::write(&mcp_cfg, b"").unwrap();
+    fs::write(&migrated, b"").unwrap();
+
+    // 1. `login` MCP step (`loop connect --mcp-only`) connects Antigravity cleanly.
+    let mcp_only = b.run(&["loop", "connect", "--mcp-only", "--agent", "antigravity"]);
+    assert!(mcp_only.status.success(), "mcp-only failed: {}", text(&mcp_only));
+    let v: serde_json::Value = serde_json::from_str(&read(&mcp_cfg)).unwrap();
+    assert!(v["mcpServers"]["impeccable"].is_object(), "{v}");
+    assert!(migrated.exists(), ".migrated marker must stay intact");
+
+    // 2. Full `loop connect --agent antigravity` (including re-running from a fresh 0-byte file).
+    let b2 = every_agent("agy-zero-byte-full-loop", "0.2.8");
+    let cfg_dir2 = b2.home().join(".gemini/config");
+    fs::create_dir_all(&cfg_dir2).unwrap();
+    let mcp_cfg2 = cfg_dir2.join("mcp_config.json");
+    let migrated2 = cfg_dir2.join(".migrated");
+    fs::write(&mcp_cfg2, b"").unwrap();
+    fs::write(&migrated2, b"").unwrap();
+
+    let full = b2.run(&["loop", "connect", "--agent", "antigravity"]);
+    assert!(full.status.success(), "full loop connect failed: {}", text(&full));
+    let v2: serde_json::Value = serde_json::from_str(&read(&mcp_cfg2)).unwrap();
+    assert!(v2["mcpServers"]["impeccable"].is_object(), "{v2}");
+    assert!(migrated2.exists());
+
+    // 3. `loop status --json` shows Antigravity fully connected.
+    let st = b2.run(&["loop", "status", "--json"]);
+    assert!(st.status.success(), "loop status failed: {}", text(&st));
+    let sv: serde_json::Value = serde_json::from_slice(&st.stdout).unwrap();
+    let agy = sv["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent"] == "antigravity")
+        .unwrap();
+    assert_eq!(agy["connected"], true, "{agy}");
+    assert_eq!(agy["mcp"], "registered", "{agy}");
+    assert_eq!(agy["hooks"], true, "{agy}");
+    assert_eq!(agy["instruction"], true, "{agy}");
+
+    // 4. `loop disconnect` undoes cleanly without failing on the 0-byte original baseline.
+    let disc = b2.run(&["loop", "disconnect"]);
+    assert!(disc.status.success(), "loop disconnect failed: {}", text(&disc));
+    assert!(migrated2.exists());
+}

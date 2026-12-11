@@ -800,7 +800,38 @@ pub fn copy_provider_hooks(sys: &crate::providers::Sys, bundle_dir: &str, root: 
                         next = merge_hook_manifests(&existing, &fresh);
                     }
                     None if manifest_is_user_settings(provider, user_scope) => {
-                        return Err(format!("Existing settings file is not valid JSON: {}. It holds your other settings too, so it is never replaced; fix it and re-run.", artifact.dest));
+                        let bak = {
+                            let first = format!("{}.bak", artifact.dest);
+                            if !util::exists(&first) {
+                                first
+                            } else {
+                                (1..=999)
+                                    .map(|n| format!("{}.bak.{n}", artifact.dest))
+                                    .find(|p| !util::exists(p))
+                                    .unwrap_or(first)
+                            }
+                        };
+                        let cmd = if cfg!(windows) {
+                            format!("move \"{}\" \"{bak}\" && impeccable install", artifact.dest)
+                        } else {
+                            let q = |s: &str| {
+                                if !s.is_empty()
+                                    && s.bytes().all(|b| {
+                                        b.is_ascii_alphanumeric()
+                                            || matches!(b, b'/' | b'.' | b'_' | b'-' | b'~' | b':')
+                                    })
+                                {
+                                    s.to_string()
+                                } else {
+                                    format!("'{}'", s.replace('\'', r"'\''"))
+                                }
+                            };
+                            format!("mv {} {} && impeccable install", q(&artifact.dest), q(&bak))
+                        };
+                        return Err(format!(
+                            "{} isn't valid JSON, so it was left alone. To keep a backup and reinstall: {cmd}",
+                            artifact.dest
+                        ));
                     }
                     None => {
                         if !force {
