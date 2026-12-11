@@ -88,9 +88,10 @@ describe('OpenAI plugin staging', () => {
     assert.equal(manifest.interface.supportURL, 'https://github.com/pbakaus/impeccable/issues');
     assert.equal(manifest.interface.brandColorDark, '#E2AE38');
     assert.match(manifest.interface.longDescription, /24 focused design commands/);
-    // OpenAI's review no longer accepts plugins that bundle hooks.
+    // OpenAI's review no longer accepts plugins that bundle hooks or declare interface.screenshots.
     assert.equal(fs.existsSync(path.join(pluginRoot, 'hooks')), false);
     assert.equal('hooks' in manifest, false);
+    assert.equal('screenshots' in manifest.interface, false);
     assert.doesNotMatch(manifest.interface.longDescription, /as you work/);
   });
 
