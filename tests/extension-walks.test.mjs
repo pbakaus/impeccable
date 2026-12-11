@@ -2036,9 +2036,35 @@ describe('walk worker', () => {
       closedMap.set(refCompHost, { nodeType: 11, host: refCompHost, childNodes: [makeEl('span', {}, [{ nodeType: 3, nodeValue: 'Card number' }])], firstElementChild: makeEl('span', {}, [{ nodeType: 3, nodeValue: 'Card number' }]) });
       const refDiv = makeEl('div', { id: 'pay-lbl' }, [refCompHost]);
       const refInput = makeEl('input', { 'aria-labelledby': 'pay-lbl', 'aria-label': 'Details' });
-      closedCtx.document = { firstElementChild: makeEl('body', {}, [refDiv, refInput]) };
+      const refDoc = { firstElementChild: makeEl('body', {}, [refDiv, refInput]), getElementById: (id) => (id === 'pay-lbl' ? refDiv : null) };
+      refDiv.getRootNode = () => refDoc;
+      refInput.getRootNode = () => refDoc;
+      closedCtx.document = refDoc;
       assert.equal(runClosedArm('c-ref-lbl', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000).closedTainted, true, 'aria-labelledby-referenced container with closed-root "Card number" taints frame (Round 9 P2-3)');
       runClosedFin('c-ref-lbl', 50_000);
+      // Round 18 P1-1: Reflected `ariaLabelledByElements` and indirect `aria-labelledby` chain reaching a node inside a closed shadow root registers closed-root text in `state.labelDeps` so characterData mutations taint the guard!
+      const closedLblText = { nodeType: 3, nodeValue: 'Note', parentElement: null, parentNode: null, nextSibling: null };
+      const closedLblSpan = makeEl('span', { id: 'inner-lbl' }, [closedLblText]);
+      const reflHost = makeEl('x-refl-lbl', {});
+      const reflClosedRoot = { nodeType: 11, host: reflHost, childNodes: [closedLblSpan], firstElementChild: closedLblSpan };
+      closedLblSpan.parentNode = reflClosedRoot;
+      closedLblSpan.getRootNode = () => reflClosedRoot;
+      closedLblText.getRootNode = () => reflClosedRoot;
+      closedMap.set(reflHost, reflClosedRoot);
+      const midSpan = makeEl('span', { id: 'mid-ref' }, []);
+      midSpan.ariaLabelledByElements = [closedLblSpan];
+      const indirectRefInput = makeEl('input', { 'aria-labelledby': 'mid-ref' });
+      const reflDoc = { firstElementChild: makeEl('body', {}, [reflHost, midSpan, indirectRefInput]), getElementById: (id) => (id === 'mid-ref' ? midSpan : null) };
+      reflHost.getRootNode = () => reflDoc;
+      midSpan.getRootNode = () => reflDoc;
+      indirectRefInput.getRootNode = () => reflDoc;
+      closedCtx.document = reflDoc;
+      const preRefl = runClosedArm('c-refl-lbl', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
+      assert.equal(preRefl.closedTainted, false, 'ordinary indirect closed-root label starts untainted');
+      const reflGuard = closedCtx.__impeccableClosedGuards.get('c-refl-lbl');
+      assert.equal(reflGuard.labelDeps.has(closedLblSpan), true, 'closed-root span reached via indirect aria-labelledby + ariaLabelledByElements enters state.labelDeps (Round 18 P1-1)');
+      reflGuard.onClosedMutation([{ type: 'characterData', target: closedLblText }]);
+      assert.equal(runClosedFin('c-refl-lbl', 50_000).closedTainted, true, 'characterData inside indirectly referenced closed-root label taints guard (Round 18 P1-1)');
       closedCtx.document = closedDoc;
 
       // Inherited-origin about:srcdoc (origin === 'null') stays guarded rather than excluded (Round 4 P2-4).
@@ -2260,7 +2286,8 @@ describe('walk worker', () => {
         // P2-3: implicit `<label>Card number <textarea>4242...</textarea></label>` flags textarea WITHOUT EVER reading textarea value text node or trailing text after match!
         assert.equal(st.secret.has(wrappedTextarea), true, 'wrapped textarea inside implicit Card number label is flagged');
         assert.equal(textareaValueReads, 0, 'label traversal NEVER reads the wrapped subject textarea value text node (Round 10 P2-3)');
-        assert.equal(trailingLabelReads, 0, 'label traversal stops reading further text nodes once SECRET_NAME matches (Round 10 P2-3)');
+        // Whole-label matching (Round 18 P2-5) reads the bounded complete label before evaluating anchored alternatives, while still never reading control values.
+        assert.ok(trailingLabelReads > 0, 'bounded complete label is collected before matching whole-label alternatives (Round 18 P2-5)');
         // Also verify armClosedRootGuard does not read wrapped textarea value and recognizes fallback role + fragmented label!
         const closedSb = vm.createContext({
           globalThis: null,
@@ -2518,6 +2545,99 @@ describe('walk worker', () => {
         assert.equal(eiCls.call(unobservedDiv, 'r12-ei', 'Entry', true, '').secret, true, 'unobserved AX-only control fails closed in classifyNodeInWorld (Round 12 P1-2)');
         // AX description alone triggers secret classification even when name is neutral!
         assert.equal(eiCls.call(eiCustom, 'r12-ei', 'Entry', true, 'Enter your 6-digit code').secret, true, 'AX description classified in classifyNodeInWorld (Round 12 P1-2)');
+
+        // Round 18 P1-2: Sibling class mutation is NON-RETRYABLE when a stylesheet has cross-element CSS selectors (`:has()`, `~`, `+`), and RETRYABLE only when stylesheet analysis excludes cross-element rules!
+        const makeStyleRule = (selectorText, props) => {
+          const keys = Object.keys(props);
+          const style = Object.assign([...keys], { getPropertyValue: (p) => props[p] ?? '' });
+          return { selectorText, style };
+        };
+        const sibBtn = makeEl('div', { id: 'sib' });
+        const sibIn = makeEl('input', { id: 'sib-in', 'aria-label': 'Note' });
+        const sibDocWithHas = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [makeEl('body', {}, [sibBtn, sibIn])]),
+          getElementById: () => null,
+          styleSheets: [{ cssRules: [makeStyleRule('body:has(#sib.on) #lbl::before', { content: '"Password"' })] }],
+        };
+        sibBtn.getRootNode = () => sibDocWithHas;
+        sibIn.getRootNode = () => sibDocWithHas;
+        const sibHasSb = vm.createContext({
+          globalThis: null, document: sibDocWithHas, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        sibHasSb.globalThis = sibHasSb;
+        assert.equal(vm.runInContext(`(${armSrc})("r18-has", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, sibHasSb).armed, true);
+        sibHasSb.__impeccableTreeGuards.get('r18-has').onMutation([{ type: 'attributes', attributeName: 'class', target: sibBtn }]);
+        const sibHasFin = vm.runInContext(`(${finSrc})("r18-has", 1000)`, sibHasSb);
+        assert.equal(sibHasFin.status, 'failed');
+        assert.equal(sibHasFin.retryable, false, 'sibling class mutation with :has() stylesheet rule is non-retryable (Round 18 P1-2)');
+
+        const sibDocSafe = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [makeEl('body', {}, [sibBtn, sibIn])]),
+          getElementById: () => null,
+          styleSheets: [{ cssRules: [makeStyleRule('.bar', { width: '50%' })] }],
+        };
+        sibBtn.getRootNode = () => sibDocSafe;
+        sibIn.getRootNode = () => sibDocSafe;
+        const sibSafeSb = vm.createContext({
+          globalThis: null, document: sibDocSafe, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        sibSafeSb.globalThis = sibSafeSb;
+        assert.equal(vm.runInContext(`(${armSrc})("r18-safe", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, sibSafeSb).armed, true);
+        sibSafeSb.__impeccableTreeGuards.get('r18-safe').onMutation([{ type: 'attributes', attributeName: 'style', target: sibBtn }]);
+        const sibSafeFin = vm.runInContext(`(${finSrc})("r18-safe", 1000)`, sibSafeSb);
+        assert.equal(sibSafeFin.status, 'failed');
+        assert.equal(sibSafeFin.retryable, true, 'unrelated sibling style mutation with no cross-element CSS rules stays retryable (Round 18 P1-2)');
+
+        // Round 18 P1-3 & P2-5: Generated-content-dependent labels (`::after` or `content: var(--missing)` rule) are conservatively redacted, while multi-span ordinary `"Pin" + "to top"` is NOT false-positived by incremental matching!
+        const splitPinLbl = makeEl('label', { for: 'pin-top' }, [
+          makeEl('span', {}, [makeText('Pin')]),
+          makeText(' '),
+          makeEl('span', {}, [makeText('to top')]),
+        ]);
+        const splitPinIn = makeEl('input', { id: 'pin-top', type: 'text' });
+        splitPinIn.labels = [splitPinLbl];
+        const varLbl = makeEl('label', { id: 'var-lbl', for: 'var-in' }, [makeText('Note')]);
+        varLbl.matches = (sel) => sel === '#var-lbl';
+        const varIn = makeEl('input', { id: 'var-in', type: 'text' });
+        varIn.labels = [varLbl];
+        varIn.matches = () => false;
+        splitPinLbl.matches = () => false;
+        splitPinIn.matches = () => false;
+        const r18Doc = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [makeEl('body', {}, [splitPinLbl, splitPinIn, varLbl, varIn])]),
+          getElementById: () => null,
+          styleSheets: [{ cssRules: [makeStyleRule('#var-lbl::before', { content: 'var(--missing)' })] }],
+        };
+        for (const n of [splitPinLbl, splitPinIn, varLbl, varIn]) n.getRootNode = () => r18Doc;
+        const r18Sb = vm.createContext({
+          globalThis: null, document: r18Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r18Sb.globalThis = r18Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r18-lbl", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r18Sb).armed, true);
+        const r18St = r18Sb.__impeccableTreeGuards.get('r18-lbl');
+        assert.equal(r18St.secret.has(splitPinIn), false, 'multi-span "Pin" + "to top" label is NOT false-positived as bare PIN (Round 18 P2-5)');
+        assert.equal(r18St.secret.has(varIn), true, 'label matching CSS `content: var(--missing)` rule is conservatively redacted (Round 18 P1-3)');
+
+        // Round 18 P2-4: Failed `CSS.disable` finalization barrier withholds the tree, revokes retryability, and leaves cleanup enabled for `finally`!
+        let cssDisableCalls = 0;
+        const prevCssDisable = answers['CSS.disable'];
+        answers['CSS.disable'] = () => {
+          cssDisableCalls++;
+          return Promise.reject(new Error('css disable failed'));
+        };
+        answers['Accessibility.getFullAXTree'] = () => ({
+          nodes: [{ nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Clean' }, childIds: ['2'] }, text('2', 'Visible')],
+        });
+        const cssFailRes = await ops.hear({ what: 'tree' });
+        answers['CSS.disable'] = prevCssDisable;
+        assert.deepEqual(cssFailRes.value, { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable: false }, 'failed CSS.disable barrier withholds tree and revokes retryability (Round 18 P2-4)');
+        assert.equal(cssDisableCalls, 2, 'failed CSS.disable keeps cssEnabled set so finally retries cleanup (Round 18 P2-4)');
 
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
