@@ -10852,16 +10852,15 @@ void main() {
   }
 
   /**
-   * Send is visible once the pill is open for typing and enabled once there is
-   * something to send. It disappears entirely while a steer is in flight, the
-   * same way the mic does: a second submit during the lock has nowhere to go.
+   * Send is visible once the pill expands (or has text) so the collapsed 104px
+   * pill keeps room for the full "Steer…" placeholder while auto-focused. It
+   * disappears while a steer is in flight, the same way the mic does.
    */
   function syncPageChatSendButton() {
     if (!pageChatSendBtn) return;
     const P = pageChatPalette();
     const hasText = !!pageChatInput?.value.trim();
-    const focused = pageChatInput && activeElementDeep() === pageChatInput;
-    const visible = !steerLocked && (pageChatExpanded || hasText || focused);
+    const visible = !steerLocked && (pageChatExpanded || hasText);
     pageChatSendBtn.style.display = visible ? 'inline-flex' : 'none';
     pageChatSendBtn.disabled = !visible || !hasText;
     pageChatSendBtn.style.background = P.accent;

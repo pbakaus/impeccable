@@ -1979,4 +1979,48 @@ describe('Global bar labels', () => {
     const unlock = SOURCE.match(/function unlockSteerChat\(opts\) \{[\s\S]*?\n  \}/)?.[0] || '';
     assert.match(unlock, /syncGlobalBarExpandedLabels\(\)/);
   });
+
+  // Auto-focusing the collapsed 104px Steer pill must not show the 28px Send
+  // button while empty, or the "Steer…" placeholder clips to "St".
+  it('keeps Steer Send hidden while collapsed and empty, and shows it once expanded or typed', () => {
+    const fn = SOURCE.match(/function syncPageChatSendButton\(\) \{[\s\S]*?\n  \}/)?.[0];
+    assert.ok(fn);
+    const input = { value: '' };
+    const btn = { style: {}, disabled: false, title: '' };
+    const ctx = {
+      pageChatSendBtn: btn,
+      pageChatInput: input,
+      steerLocked: false,
+      pageChatExpanded: false,
+      pageChatPalette: () => ({ accent: '#f4b41a', hairline: '#333' }),
+      C: { ink: '#111' },
+      activeElementDeep: () => input,
+    };
+    const sync = runInNewContext(`${fn}\nsyncPageChatSendButton`, ctx);
+
+    // Collapsed and empty (even while focused): Send stays hidden.
+    sync();
+    assert.equal(btn.style.display, 'none');
+    assert.equal(btn.disabled, true);
+
+    // Expanded while empty: Send is visible but disabled.
+    ctx.pageChatExpanded = true;
+    input.value = '';
+    sync();
+    assert.equal(btn.style.display, 'inline-flex');
+    assert.equal(btn.disabled, true);
+
+    // Collapsed with text: Send is visible and enabled.
+    ctx.pageChatExpanded = false;
+    input.value = 'tighter';
+    sync();
+    assert.equal(btn.style.display, 'inline-flex');
+    assert.equal(btn.disabled, false);
+
+    // Locked while a Steer run is in flight: Send stays hidden.
+    ctx.pageChatExpanded = true;
+    ctx.steerLocked = true;
+    sync();
+    assert.equal(btn.style.display, 'none');
+  });
 });
