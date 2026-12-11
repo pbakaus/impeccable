@@ -2802,12 +2802,12 @@ fn loop_hooks_in(b: &Box, harness: &str) -> Vec<String> {
 }
 
 #[test]
-fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
+fn loop_is_full_or_nothing_claude_code_codex_antigravity_cursor_and_opencode_only() {
     // Catches (REN-3045, Paul: "the loop should either work, or not"): Loop's hooks, line and record written into a
-    // harness whose lifecycle doesn't work (Copilot, opencode), and status or connect silent about why.
-    // Claude Code, Codex, Antigravity (back under REN-3139) and Cursor (back under REN-2916) connect.
+    // harness whose lifecycle doesn't work (Copilot), and status or connect silent about why.
+    // Claude Code, Codex, Antigravity, Grok Build (Cursor), and OpenCode connect.
     let b = every_agent("full-or-nothing", "0.2.6");
-    let unsupported = [("copilot", "GitHub Copilot CLI"), ("opencode", "opencode")];
+    let unsupported = [("copilot", "GitHub Copilot CLI")];
     for (harness, label) in unsupported {
         let out = b.run(&["loop", "connect", "--agent", harness, "--no-taste"]);
         assert!(!out.status.success(), "{harness}");
@@ -2819,11 +2819,19 @@ fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
     let out = b.run(&["loop", "connect", "--no-taste"]);
     assert!(out.status.success(), "{}", text(&out));
     let said = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(said.contains("Claude Code: connected.") && said.contains("Codex: connected.") && said.contains("Antigravity: connected.") && said.contains("Grok Build: connected."), "{said}");
-    // The hook files themselves, not the install records: 0.2.6 is the first Loop that wakes Antigravity and Cursor.
+    assert!(
+        said.contains("Claude Code: connected.")
+            && said.contains("Codex: connected.")
+            && said.contains("Antigravity: connected.")
+            && said.contains("Grok Build: connected.")
+            && said.contains("opencode: connected."),
+        "{said}"
+    );
+    // The hook/plugin files themselves, not the install records.
     assert!(read(&b.home().join(".gemini/config/hooks.json")).contains("loop-hook"));
     assert!(read(&b.home().join(".cursor/hooks.json")).contains("loop-hook"));
     assert!(read(&b.home().join(".cursor/rules/impeccable.mdc")).contains(INSTRUCTION));
+    assert!(b.home().join(".config/opencode/plugin/impeccable-loop.ts").is_file());
     for (harness, label) in unsupported {
         assert!(said.contains(&format!("{label}: Loop doesn't support {label} yet.")), "{said}");
         assert!(loop_hooks_in(&b, harness).is_empty(), "{harness}: {:?}", loop_hooks_in(&b, harness));
@@ -2836,14 +2844,98 @@ fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
     }
     let rows: serde_json::Value = serde_json::from_slice(&b.run(&["loop", "status", "--json"]).stdout).unwrap();
     for row in rows["agents"].as_array().unwrap() {
-        let full = ["claude", "codex", "antigravity", "cursor"].iter().any(|a| row["agent"] == *a);
+        let full = ["claude", "codex", "antigravity", "cursor", "opencode"].iter().any(|a| row["agent"] == *a);
         assert_eq!(row["supported"], full, "{row}");
     }
-    // Impeccable's MCP server (its other tools) still reaches them through --mcp-only, as login gives it.
+    // Impeccable's MCP server (its other tools) still reaches unsupported harnesses through --mcp-only.
     let mcp = b.run(&["loop", "connect", "--mcp-only", "--agent", "copilot"]);
     assert!(mcp.status.success(), "{}", text(&mcp));
     assert!(read(&b.home().join(".copilot/mcp-config.json")).contains("\"impeccable\""));
     assert!(loop_hooks_in(&b, "copilot").is_empty());
+}
+
+#[test]
+fn opencode_connect_upgrade_refreshes_plugin_and_preserves_config() {
+    let mut b = Box::new("opencode-upgrade");
+    b.env.remove("IMPECCABLE_TEST_LOOP_AS_BEFORE");
+    script(&b.root.join("bin/opencode"), "#!/bin/sh\nexit 99\n");
+    b.install_loop_version("0.2.6");
+    let root = b.home().join(".config/opencode");
+    fs::create_dir_all(&root).unwrap();
+    let config_file = root.join("opencode.json");
+    fs::write(&config_file, "{\"theme\":\"mine\"}\n").unwrap();
+
+    let out = b.run(&["loop", "connect", "--agent", "opencode", "--no-taste"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let plugin_file = root.join("plugin/impeccable-loop.ts");
+    let current_plugin = read(&plugin_file);
+    assert!(current_plugin.contains("(?:needs_you|loop)_"), "{current_plugin}");
+    let config_before = read(&config_file);
+
+    // Check reports opencode folder with plugin:wake present and not skipped.
+    let check = b.run(&["loop", "connect", "--check", "--agent", "opencode", "--json"]);
+    assert!(check.status.success(), "{}", text(&check));
+    let check_json: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(check_json["ok"], true, "{check_json}");
+    let folder = &check_json["folders"][0];
+    assert_eq!(folder["agent"], "opencode", "{check_json}");
+    assert_eq!(folder["skipped"], false, "{check_json}");
+    assert_eq!(folder["had"], serde_json::json!(["plugin:wake"]), "{check_json}");
+
+    // Seed an older plugin and its matching journal snapshot so --upgrade performs a real
+    // plugin refresh rather than a no-op (while keeping the file engine-owned for disconnect).
+    let older_plugin = "// older impeccable loop wake plugin\nexport const ImpeccableLoop = async () => ({});\n";
+    let older_bytes: Vec<u8> = older_plugin.as_bytes().to_vec();
+    let older_hash: String = {
+        use sha2::Digest;
+        sha2::Sha256::digest(&older_bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let plugin_canon = fs::canonicalize(&plugin_file).unwrap();
+    let journal_path = journals(&b)
+        .into_iter()
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("impeccable-loop-opencode-")
+        })
+        .expect("an opencode journal");
+    let mut journal: serde_json::Value = serde_json::from_str(&read(&journal_path)).unwrap();
+    journal["spec"]["wakePlugin"] = serde_json::Value::String(older_plugin.to_string());
+    let mut updated_snap = false;
+    for snap in journal["snapshots"].as_array_mut().unwrap() {
+        if snap["path"].as_str().map(Path::new) == Some(plugin_canon.as_path()) {
+            snap["last_written_value"] = serde_json::json!(older_bytes);
+            snap["written_hash"] = serde_json::Value::String(older_hash.clone());
+            updated_snap = true;
+        }
+    }
+    assert!(updated_snap, "expected opencode plugin snapshot in {journal}");
+    for res in journal["resources"].as_array_mut().unwrap() {
+        if res["kind"] == "plugin" {
+            res["last_written_value"] = serde_json::Value::String(older_plugin.to_string());
+        }
+    }
+    fs::write(&journal_path, serde_json::to_string_pretty(&journal).unwrap()).unwrap();
+    fs::write(&plugin_file, older_plugin).unwrap();
+    assert_eq!(read(&plugin_file), older_plugin);
+
+    // Upgrade refreshes the older plugin to the current plugin and preserves opencode.json untouched.
+    let upgrade = b.run(&["loop", "connect", "--upgrade", "--agent", "opencode", "--json"]);
+    assert!(upgrade.status.success(), "{}", text(&upgrade));
+    let up_json: serde_json::Value = serde_json::from_slice(&upgrade.stdout).unwrap();
+    assert_eq!(up_json["ok"], true, "{up_json}");
+    assert_eq!(read(&plugin_file), current_plugin);
+    assert_eq!(read(&config_file), config_before);
+
+    // Disconnect still removes the upgraded plugin cleanly and restores opencode.json.
+    let disc = b.run(&["loop", "disconnect"]);
+    assert!(disc.status.success(), "{}", text(&disc));
+    assert!(!plugin_file.exists(), "disconnect should remove the upgraded plugin");
+    assert_eq!(read(&config_file), "{\"theme\":\"mine\"}\n");
 }
 
 #[test]
@@ -4131,13 +4223,18 @@ fn mcp_only_warns_and_marks_json_when_loop_is_not_offered() {
     assert_eq!(v["agents"][0]["result"], "connected", "{v}");
     assert_eq!(v["agents"][0]["loop"], "unsupported", "{v}");
 
+    let opencode_text = b.run(&["loop", "connect", "--mcp-only", "--agent", "opencode"]);
+    assert!(opencode_text.status.success(), "{}", text(&opencode_text));
+    assert!(text(&opencode_text).contains("opencode: MCP server added."), "{}", text(&opencode_text));
+    assert!(!text(&opencode_text).contains("Loop doesn't support"), "{}", text(&opencode_text));
+
     let opencode_json = b.run(&["loop", "connect", "--mcp-only", "--agent", "opencode", "--json"]);
     assert!(opencode_json.status.success(), "{}", text(&opencode_json));
     let ov: serde_json::Value = serde_json::from_slice(&opencode_json.stdout).unwrap();
     assert_eq!(ov["ok"], true, "{ov}");
     assert_eq!(ov["agents"][0]["agent"], "opencode", "{ov}");
     assert_eq!(ov["agents"][0]["result"], "connected", "{ov}");
-    assert_eq!(ov["agents"][0]["loop"], "unsupported", "{ov}");
+    assert!(ov["agents"][0].get("loop").is_none(), "{ov}");
 
     // Offered harnesses stay clean without the unsupported warning or JSON field.
     let codex_text = b.run(&["loop", "connect", "--mcp-only", "--agent", "codex"]);

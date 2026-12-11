@@ -2582,10 +2582,11 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   alone and is an error naming the file. `loop status` reports an entry that isn't exactly the
   local server for today's account as `different`, so Loop shows the agent as not connected,
   and adds `account` and `signedIn` to its object.
-- **Loop is full or nothing** (REN-3045): it is offered only where its whole lifecycle works, Claude Code, Codex and
-  Antigravity (`FULL_LIFECYCLE` in `loop_connect.rs`; the catalog's `loop.offered`). Antigravity is back under
-  REN-3139: Loop's helper waits in the background and wakes agy through its permission prompt, so Stop no longer holds
-  its TUI. Cursor, GitHub Copilot CLI and opencode get none of Loop:
+- **Loop is full or nothing**: it is offered only where its whole lifecycle works, Claude Code, Codex,
+  Antigravity, Grok Build (`.cursor`), and OpenCode (`FULL_LIFECYCLE` in `loop_connect.rs`; the catalog's `loop.offered`).
+  Antigravity's helper waits in the background and wakes agy through its permission prompt, so Stop no longer holds
+  its TUI. Grok Build's `stop` hook holds and wakes via `followup_message`. OpenCode's wake plugin
+  (`plugin/impeccable-loop.ts`) registers cards and wakes idle sessions once the answer lands. GitHub Copilot CLI gets none of Loop yet:
   - `loop connect --agent <one of them>` prints `Loop doesn't support <label> yet.` (the `--json` form as its
     `error`), exits 1 and writes nothing; connecting every agent prints that line for each one installed and writes
     none of Loop's hooks, line or record there (`result: "unsupported"` in `--json`).
@@ -2593,14 +2594,14 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
     `supported` (false for these, with no other fields), and login's Loop offer never names them.
   - `switches-refresh` first takes out what an earlier connect wrote there, signed in or not: the Loop line in its
     rule files, Loop's hooks and wake plugin, and Loop's record for that folder; its `impeccable` MCP server stays.
-    No rule file those harnesses read (Copilot's, opencode's, `~/.gemini/GEMINI.md`, Cursor's personal rule) gets
+    No rule file an unoffered harness reads (Copilot's, or `~/.gemini/GEMINI.md` without Antigravity connected) gets
     the Loop line from the page's set. Claude Code is strictly hook-only: `login`, `loop connect` and
     `switches-refresh` wire our user-level `SessionStart` hook in `<config-dir>/settings.json` for every Claude
     config folder touched (`$CLAUDE_CONFIG_DIR`, `~/.claude`, and sibling `~/.claude*` folders), never write a
     block to `CLAUDE.md`, and strip any legacy Impeccable block from `CLAUDE.md` once the hook is wired.
   - `loop connect --mcp-only` and login still give them the `impeccable` MCP server for Impeccable's other tools;
     `impeccable mcp` lists Loop's tools (`loop.*`, `needs_you.*`, `inbox.*`, either spelling) only to a client whose
-    `clientInfo.name` is exactly `claude-code` or `codex-mcp-client` (`LOOP_CLIENTS`; a missing name fails closed),
+    `clientInfo.name` is in `LOOP_CLIENTS` (`claude-code`, `codex-mcp-client`, `antigravity-client`, `cursor-vscode`, `Cursor`, `opencode`, plus Antigravity aliases `agy`/`Google Antigravity`; a missing name fails closed),
     and answers any other client's call to one with the tool error
     `Loop doesn't support <harness> yet.` without reaching the service.
   - A supported agent on a Loop too old to wake it (Codex below 0.1.4, Antigravity and Cursor below 0.2.6) is
@@ -2837,7 +2838,7 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   `{ok, agents:[{agent, label, result: connected|not_found|failed, signIn, then,
   error}]}`, or `{ok:false, error}` when nothing could be tried (no Loop, an
   unknown agent). It exits 0 only when every agent asked for connected.
-- `impeccable loop connect --upgrade|--check [--agent claude|codex|antigravity|cursor] [--json]`
+- `impeccable loop connect --upgrade|--check [--agent claude|codex|antigravity|cursor|opencode] [--json]`
   runs an upgrade-only pass (`--upgrade`) or a read-only dry run (`--check`, or
   `--upgrade --check`, which writes nothing and takes no lock) over every config
   folder for offered agents (including `~/.claude`, `~/.claude-*`,

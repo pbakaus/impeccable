@@ -521,7 +521,41 @@ fn loop_tools_match_in_either_form() {
     for client in ["antigravity-client", "Google Antigravity", "agy"] {
         assert!(wants_underscores(client), "{client}");
     }
-    for client in ["claude-code", "codex-mcp-client", "cursor-vscode", "gemini-cli-mcp-client"] {
+    for client in ["claude-code", "codex-mcp-client", "cursor-vscode", "gemini-cli-mcp-client", "opencode"] {
         assert!(!wants_underscores(client), "{client}");
     }
+}
+
+#[test]
+fn opencode_client_sees_loop_tools_while_unoffered_clients_do_not() {
+    assert!(loop_supported("opencode"));
+    assert!(!loop_supported("github-copilot-developer"));
+    assert!(!loop_supported(""));
+    let reply = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+            "tools": [
+                { "name": "loop.post" },
+                { "name": "inbox.read" },
+                { "name": "taste.get" }
+            ]
+        }
+    });
+    let opencode_reply = without_loop(reply.clone(), Some("opencode"));
+    let opencode_tools: Vec<&str> = opencode_reply["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(opencode_tools, vec!["loop.post", "inbox.read", "taste.get"]);
+    let copilot_reply = without_loop(reply, Some("github-copilot-developer"));
+    let copilot_tools: Vec<&str> = copilot_reply["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(copilot_tools, vec!["taste.get"]);
 }
