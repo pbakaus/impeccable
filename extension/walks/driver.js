@@ -1878,7 +1878,7 @@ function normalizeSecretText(s) {
  * Passive card-mention phrases sit at the end so `STRONG_SECRET_DESC` (used for contextual descriptions on unambiguous ordinary fields)
  * still catches every explicit secret instruction (verification code, PIN, card number, password, CVV, etc.) while allowing passive billing guidance (Round 22 P1-3).
  */
-const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|code\s+(?:zur|fur)\s+(?:bestatigung|verifizierung|anmeldung|authentifizierung)|numero\s+de\s+tarjeta|codigo\s+(?:de\s+(?:seguridad|verificacion|confirmacion|acceso|autenticacion|inicio\s+de\s+sesion)|para\s+(?:verificar|confirmar|autenticar))|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+(?:de\s+(?:securite|verification|confirmation|connexion|validation|acces)|d\s*(?:authentification|acces|activation))|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica|conferma|accesso|autenticazione)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao|confirmacao|acesso|autenticacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode|bevestigingscode|toegangscode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|account(?:\s+(?:num(?:ber)?|no))?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder|owner(?:\s+name)?)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|account(?:num(?:ber)?)?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder|owner(?:name)?)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|owner(?:\s+name)?|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:c\s+v\s+[vcn](?:\s*2)?|c\s+s\s+c|o\s+t\s+p|s\s+s\s+n|m\s+f\s+a|t\s+o\s+t\s+p|p\s+i\s+n|c\s+i\s+d|p\s+a\s+n|2\s+f\s+a)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|secure|3\s*d\s*s?(?:\s+secure)?|authenticator|recovery|backup|one\s*time|single\s*use|one\s*use|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|activation|validation|challenge|sms|text\s+message|e\s*mail|temp(?:orary)?|access|unlock|reset|transaction|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:two|2|multi|second)\s*(?:step|factor)\s*(?:verif(?:y|ication)|auth(?:entication)?|code|login|sign\s+in|check|challenge)\b|\b(?:two|2|multi|second)\s*factor\b|\bcode\s+(?:sent\s+(?:by|via|to)\s+(?:(?:your|the)\s+)?(?:sms|text|phone|mobile|e\s*mail|mail|inbox|device|app|number|authenticator|account)|from\s+(?:(?:your|the)\s+)?(?:sms|text|phone|e\s*mail|mail|inbox|authenticator|app|device)|we\s+(?:just\s+)?sent|you\s+received|to\s+(?:confirm|verify|sign\s+in|log\s+in|continue|authenticate|unlock)|for\s+(?:(?:the|your|this|my)\s+)?(?:verif(?:y|ication)|auth(?:entication|enticator)?|confirm(?:ation)?|activation|validation|challenge|security|login|log\s+in|sign\s+in|signin|2\s*fa|mfa|two\s*(?:step|factor)|access|unlock|reset|recovery|account|payment|transaction|checkout|identity|device|session))\b|\b(?:pin|passcode|otp|token)\s+for\s+(?:(?:the|your|this|my)\s+)?(?:verif(?:y|ication)|auth(?:entication|enticator)?|confirm(?:ation)?|security|login|log\s+in|sign\s+in|access|unlock)\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b(?:\d+|four|five|six|seven|eight|nine|ten)\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:mpin|tpin|epin|ipin)\b|\b(?:security|card|atm|debit|credit|bank(?:ing)?|upi|transaction|wire|payout|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm(?:ation)?|re\s*enter|re\s*type|repeat|verify|verification|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|e\s*mail|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|(?:\d+|four|five|six|seven|eight)\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed|confirm(?:ation)?|verif(?:y|ication)|repeat|again|re\s*enter|re\s*type|check|match)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|upi|transaction|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
+const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|code\s+(?:zur|fur)\s+(?:bestatigung|verifizierung|anmeldung|authentifizierung)|numero\s+de\s+tarjeta|codigo\s+(?:de\s+(?:seguridad|verificacion|confirmacion|acceso|autenticacion|inicio\s+de\s+sesion)|para\s+(?:verificar|confirmar|autenticar))|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+(?:de\s+(?:securite|verification|confirmation|connexion|validation|acces)|d\s*(?:authentification|acces|activation))|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica|conferma|accesso|autenticazione)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao|confirmacao|acesso|autenticacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode|bevestigingscode|toegangscode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|account(?:\s+(?:num(?:ber)?|no))?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder|owner(?:\s+name)?)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|account(?:num(?:ber)?)?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder|owner(?:name)?)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|owner(?:\s+name)?|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:c\s+v\s+[vcn](?:\s*2)?|c\s+s\s+c|o\s+t\s+p|s\s+s\s+n|m\s+f\s+a|t\s+o\s+t\s+p|p\s+i\s+n|c\s+i\s+d|p\s+a\s+n|2\s+f\s+a)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|secure|3\s*d\s*s?(?:\s+secure)?|authenticator|recovery|backup|one\s*time|single\s*use|one\s*use|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:enticat(?:e|ion)|oriz(?:e|ation))?|log\s*in|sign\s*in|confirm(?:ation)?|activation|validation|challenge|sms|text\s+message|e\s*mail|temp(?:orary)?|access|unlock|reset|transaction|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:two|2|multi|second)\s*(?:step|factor)\s*(?:verif(?:y|ication)|auth(?:enticat(?:e|ion)|oriz(?:e|ation))?|code|log\s*in|sign\s+in|check|challenge)\b|\b(?:two|2|multi|second)\s*factor\b|\bcode\s+(?:sent\s+(?:by|via|to)\s+(?:(?:your|the)\s+)?(?:sms|text|phone|mobile|e\s*mail|mail|inbox|device|app|number|authenticator|account)|from\s+(?:(?:your|the)\s+)?(?:sms|text|phone|e\s*mail|mail|inbox|authenticator|app|device)|we\s+(?:just\s+)?sent|you\s+received|to\s+(?:confirm|verify|sign\s+in|log\s+in|continue|authenticate|authorize|unlock)|for\s+(?:(?:the|your|this|my)\s+)?(?:verif(?:y|ication)|auth(?:entication|enticator|orization)?|confirm(?:ation)?|activation|validation|challenge|security|log\s*in|sign\s+in|signin|2\s*fa|mfa|two\s*(?:step|factor)|access|unlock|reset|recovery|account|payment|transaction|checkout|identity|device|session))\b|\b(?:pin|passcode|otp|token)\s+for\s+(?:(?:the|your|this|my)\s+)?(?:verif(?:y|ication)|auth(?:entication|enticator)?|confirm(?:ation)?|security|login|log\s+in|sign\s+in|access|unlock)\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b(?:\d+|four|five|six|seven|eight|nine|ten)\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:mpin|tpin|epin|ipin)\b|\b(?:security|card|atm|debit|credit|bank(?:ing)?|upi|transaction|wire|payout|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm(?:ation)?|re\s*enter|re\s*type|repeat|verify|verification|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|e\s*mail|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|(?:\d+|four|five|six|seven|eight)\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed|confirm(?:ation)?|verif(?:y|ication)|repeat|again|re\s*enter|re\s*type|check|match)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|upi|transaction|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
 /** Deterministic O(n) ordinary-field recognizer (no backtracking regex): returns true ONLY when a short normalized label consists solely of ordinary non-person address/contact/neutral field terms with at least one core field term. Person-name fields (`Full name`, `First name`, `Last name`) are NEVER exempted so cardholder inputs with payment descriptions, groups, or identifiers always redact (Round 20 P2-3, Round 29 P1-2, Round 34 P1-1). */
 function isOrdinaryFieldName(normText) {
   const raw = String(normText ?? '').trim();
@@ -2414,7 +2414,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       token, armedAt: now, timer: null, secret: new Set(), markedWrappers: new Set(), markedAncestors: new Set(),
       mutated: new Set(), sigs: new Map(), fields: new Set(), customCandidates: new Set(), observedControls: new Set(),
       hadOpenShadow: new Set(), labelDeps: new Map(), groupDeps: new Map(), forLabels: new Map(), labelAncestors: new Set(), depAncestors: new Map(), idDeps: new Map(),
-      observedRoots: new Set(), animatedAnims: new Set(), dynamicContentSelectors: new Map(), conditionalStaticRules: new Map(), benignKeyframes: new Set(), unsafeKeyframes: new Set(), ownsIds: new Set(), ownsTargets: new Map(), cssMayCrossElements: false, cssOpaque: false,
+      observedRoots: new Set(), opaqueRoots: new Set(), animatedAnims: new Set(), dynamicContentSelectors: new Map(), conditionalStaticRules: new Map(), benignKeyframes: new Set(), unsafeKeyframes: new Set(), ownsIds: new Set(), ownsTargets: new Map(), cssMayCrossElements: false, cssOpaque: false,
       observers, listeners, overflow: false, invalidated: false, unsafeToRetry: false, checking: false, rootTitleSecret: false,
       hasNonFieldFlag: false, budget: 0, maxNodes, maxFlagged, flagged: null, enclosingSources: null,
       isMarked, hasMarkedAncestor, recordMarkedAncestors: null, isField, isTextLike, isDefinedCustomEl, hasObservableCustomGroupName, hasObservableCustomSemantics, matchesBoundedText, isPrimaryTextSecret, isOrdinaryText, strongDescRe, isSecretEl: null, sigOf: null, onMutation: null,
@@ -2597,8 +2597,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     const CSS_AFFECTING_PROPS = new Set(['content', 'display', 'visibility', 'content-visibility', 'all', 'counter-reset', 'counter-increment', 'counter-set', 'quotes', 'animation', 'animation-name', 'transition', 'transition-property']);
     const CSS_COUNTER_PROPS = new Set(['counter-reset', 'counter-increment', 'counter-set', 'quotes']);
     const CSS_CROSS_SEL_RE = /[+~]|:has\b|:nth-/i;
-    const CSS_STATE_PSEUDO_RE = /:(?:hover|focus|focus-within|focus-visible|active|checked|indeterminate|valid|invalid|user-valid|user-invalid|in-range|out-of-range|placeholder-shown|autofill|-webkit-autofill|target|visited|empty|blank|open|popover-open|modal|fullscreen|playing|paused|seeking|buffering|stalled|muted|volume-locked|picture-in-picture|current|past|future)\b|:state\s*\(/i;
-    const CSS_STATE_PSEUDO_STRIP_RE = /:(?:hover|focus|focus-within|focus-visible|active|checked|indeterminate|valid|invalid|user-valid|user-invalid|in-range|out-of-range|placeholder-shown|autofill|-webkit-autofill|target|visited|empty|blank|open|popover-open|modal|fullscreen|playing|paused|seeking|buffering|stalled|muted|volume-locked|picture-in-picture|current|past|future)\b|:state\s*\([^)]*\)/gi;
+    const CSS_STATE_PSEUDO_RE = /:(?:focus-within|focus-visible|focus|hover|active|checked|indeterminate|user-valid|user-invalid|valid|invalid|in-range|out-of-range|placeholder-shown|-webkit-autofill|autofill|target|visited|empty|blank|popover-open|open|modal|fullscreen|playing|paused|seeking|buffering|stalled|muted|volume-locked|picture-in-picture|current|past|future)(?![a-zA-Z0-9_-])|:state\s*\(/i;
+    const CSS_STATE_PSEUDO_STRIP_RE = /:(?:focus-within|focus-visible|focus|hover|active|checked|indeterminate|user-valid|user-invalid|valid|invalid|in-range|out-of-range|placeholder-shown|-webkit-autofill|autofill|target|visited|empty|blank|popover-open|open|modal|fullscreen|playing|paused|seeking|buffering|stalled|muted|volume-locked|picture-in-picture|current|past|future)(?![a-zA-Z0-9_-])|:state\s*\([^)]*\)/gi;
     const CSS_RULE_MAX = 5_000;
     const CSS_WORK_MAX = 20_000;
     const CSS_DYN_SEL_MAX = 64;
@@ -2627,8 +2627,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       state.dynamicContentSelectors.set(root, rootDynamicSels);
       state.conditionalStaticRules.set(root, rootCondStatic);
       const sheets = [];
-      try { if (root.styleSheets) for (let i = 0; i < root.styleSheets.length; i++) if (root.styleSheets[i]) sheets.push(root.styleSheets[i]); } catch { state.cssMayCrossElements = true; state.cssOpaque = true; }
-      try { if (root.adoptedStyleSheets) for (let i = 0; i < root.adoptedStyleSheets.length; i++) if (root.adoptedStyleSheets[i]) sheets.push(root.adoptedStyleSheets[i]); } catch { state.cssMayCrossElements = true; state.cssOpaque = true; }
+      try { if (root.styleSheets) for (let i = 0; i < root.styleSheets.length; i++) if (root.styleSheets[i]) sheets.push(root.styleSheets[i]); } catch { state.cssMayCrossElements = true; state.cssOpaque = true; state.opaqueRoots.add(root); }
+      try { if (root.adoptedStyleSheets) for (let i = 0; i < root.adoptedStyleSheets.length; i++) if (root.adoptedStyleSheets[i]) sheets.push(root.adoptedStyleSheets[i]); } catch { state.cssMayCrossElements = true; state.cssOpaque = true; state.opaqueRoots.add(root); }
       const analyzeSheet = (sheet) => {
         const cached = cssSheetCache.get(sheet);
         if (cached) return cached;
@@ -2742,7 +2742,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       };
       for (const sheet of sheets) {
         const s = analyzeSheet(sheet);
-        if (s.opaque) state.cssOpaque = true;
+        if (s.opaque) { state.cssOpaque = true; state.opaqueRoots.add(root); }
         if (s.cross) state.cssMayCrossElements = true;
         for (const name of s.unsafeKeyframes) { state.unsafeKeyframes.add(name); state.benignKeyframes.delete(name); }
         for (const name of s.benignKeyframes) { if (!state.unsafeKeyframes.has(name)) state.benignKeyframes.add(name); }
@@ -2766,10 +2766,12 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       if (!el || el.nodeType !== 1) return false;
       if (Date.now() > state.phaseDeadlineAt) { state.overflow = true; return true; }
       if (state.dynamicSelsTruncated) { state.cssOpaque = true; return true; }
+      const root = el.getRootNode?.() ?? document;
+      // Treat incomplete CSS inspection (opaque cross-origin sheets, `@import`, or exhausted CSS rule/work/time budgets) as an unresolved classification dependency on text controls inside that root even when `content` is currently `none` (Round 38 P1-3).
+      if (state.opaqueRoots.has(root)) return true;
       let entry = state.genContentCache?.get(el);
       if (!entry) {
         entry = { tainted: false, hashPart: '', beforeTexts: [], afterTexts: [] };
-        const root = el.getRootNode?.() ?? document;
         const dynSels = state.dynamicContentSelectors.get(root);
         if (dynSels && dynSels.length > 0 && typeof el.matches === 'function') {
           for (const sel of dynSels) {
@@ -2805,8 +2807,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
               let matchedRule = false;
               try { matchedRule = Boolean(el.matches(rule.sel)); } catch { entry.tainted = true; break; }
               if (matchedRule) {
+                if (checkElAnim() || rule.text.length > 128) { entry.tainted = true; break; }
                 entry.hashPart += `\x1econd:${rule.pos}=${rule.text}`;
-                if (state.cssOpaque || checkElAnim()) { entry.tainted = true; break; }
                 recordStatic(rule.pos, rule.text);
               }
             }
@@ -2817,11 +2819,12 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
                 const pStyle = globalThis.getComputedStyle(el, pseudo);
                 const raw = pStyle?.content;
                 if (typeof raw !== 'string' || !raw || raw === 'none' || raw === 'normal') continue;
-                entry.hashPart += `\x1e${pseudo}=${raw}`;
-                if (state.cssOpaque || checkElAnim() || hasUnsafeAnimName(pStyle) || isDynamicCssContent(raw)) {
+                // Reject oversized, animated, or dynamic generated content BEFORE retaining or hashing customer text (Round 38 P2-5).
+                if (raw.length > 128 || checkElAnim() || hasUnsafeAnimName(pStyle) || isDynamicCssContent(raw)) {
                   entry.tainted = true;
                   break;
                 }
+                entry.hashPart += `\x1e${pseudo}=${raw}`;
                 recordStatic(pseudo === '::after' ? 'after' : 'before', extractStaticCssText(raw));
               } catch {
                 entry.tainted = true;
@@ -2830,10 +2833,15 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
             }
           }
         }
+        if (entry.tainted) {
+          entry.hashPart = '';
+          entry.beforeTexts.length = 0;
+          entry.afterTexts.length = 0;
+        }
         state.genContentCache?.set(el, entry);
       }
-      if (hashFn && entry.hashPart) hashFn(entry.hashPart);
       if (entry.tainted) return true;
+      if (hashFn && entry.hashPart) hashFn(entry.hashPart);
       for (const txt of entry.beforeTexts) {
         if (typeof onStaticText === 'function' && onStaticText(txt) === false) return true;
       }
@@ -2854,10 +2862,11 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       const hashPiece = (piece) => {
         for (let i = 0; i < piece.length; i++) { h ^= piece.charCodeAt(i); h = Math.imul(h, 0x01000193); }
       };
-      let matched = inspectGeneratedContent(el, needHash ? hashPiece : null, (txt) => {
+      let matched = false;
+      if (inspectGeneratedContent(el, needHash ? hashPiece : null, (txt) => {
         if (isPrimaryTextSecret(txt)) matched = true;
         return true;
-      });
+      })) matched = true;
       const walkGroup = (groupTargets, matcher, allowPassiveCardOrdinary = false) => {
         const inlineMatcher = allowPassiveCardOrdinary ? strongDescRe : matcher;
         let totalChars = 0;
@@ -4388,7 +4397,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       preReaderLabelNodes: new Set(), preReaderLabelAncestors: new Set(), hasOpenFields: false,
       closedHostAncestors: new Set(), closedHostAncestorIds: new Set(), closedLabelAncestors: new Set(), lightMarked: new Set(),
       closedFields: [], closedLabelTargets: new Set(), closedPrimaryTargets: new Set(), closedOrdinaryDescTargets: new Set(),
-      dynamicContentSelectors: new Map(), conditionalStaticRules: new Map(), benignKeyframes: new Set(), unsafeKeyframes: new Set(), cssOpaque: false, labelCssMayCrossElements: false, hasUnsafeKeyframes: false, observers, listeners, tainted: false, hasClosedRoots: false,
+      dynamicContentSelectors: new Map(), conditionalStaticRules: new Map(), opaqueRoots: new Set(), benignKeyframes: new Set(), unsafeKeyframes: new Set(), cssOpaque: false, labelCssMayCrossElements: false, hasUnsafeKeyframes: false, observers, listeners, tainted: false, hasClosedRoots: false,
       overflow: false, budget: 0, onHostChange: null, onLightMarkerChange: null, onPreReaderMutation: null, onLabelDepMutation: null, isSecretClosedField: null, readClosedLabelTargets: null, strongDescRe, re,
     };
     const composedParent = (node) => node?.assignedSlot ?? node?.parentNode ?? node?.host ?? null;
@@ -4433,8 +4442,8 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     };
     const onClosedSlotChange = () => { state.tainted = true; };
     const CSS_CLOSED_CROSS_SEL_RE = /[+~]|:has\(|:nth-(?:child|last-child|of-type|last-of-type)\b/i;
-    const CSS_CLOSED_STATE_PSEUDO_RE = /:(?:hover|focus|focus-within|focus-visible|active|checked|indeterminate|valid|invalid|user-valid|user-invalid|in-range|out-of-range|placeholder-shown|autofill|-webkit-autofill|target|visited|empty|blank|open|popover-open|modal|fullscreen|playing|paused|seeking|buffering|stalled|muted|volume-locked|picture-in-picture|current|past|future)\b|:state\s*\(/i;
-    const CSS_CLOSED_STATE_STRIP_RE = /:(?:hover|focus|focus-within|focus-visible|active|checked|indeterminate|valid|invalid|user-valid|user-invalid|in-range|out-of-range|placeholder-shown|autofill|-webkit-autofill|target|visited|empty|blank|open|popover-open|modal|fullscreen|playing|paused|seeking|buffering|stalled|muted|volume-locked|picture-in-picture|current|past|future)\b|:state\s*\([^)]*\)/gi;
+    const CSS_CLOSED_STATE_PSEUDO_RE = /:(?:focus-within|focus-visible|focus|hover|active|checked|indeterminate|user-valid|user-invalid|valid|invalid|in-range|out-of-range|placeholder-shown|-webkit-autofill|autofill|target|visited|empty|blank|popover-open|open|modal|fullscreen|playing|paused|seeking|buffering|stalled|muted|volume-locked|picture-in-picture|current|past|future)(?![a-zA-Z0-9_-])|:state\s*\(/i;
+    const CSS_CLOSED_STATE_STRIP_RE = /:(?:focus-within|focus-visible|focus|hover|active|checked|indeterminate|user-valid|user-invalid|valid|invalid|in-range|out-of-range|placeholder-shown|-webkit-autofill|autofill|target|visited|empty|blank|popover-open|open|modal|fullscreen|playing|paused|seeking|buffering|stalled|muted|volume-locked|picture-in-picture|current|past|future)(?![a-zA-Z0-9_-])|:state\s*\([^)]*\)/gi;
     const CSS_CLOSED_DYNAMIC_RE = /\b(?:var|attr|counter|counters|open-quote|close-quote|no-open-quote|no-close-quote)\s*\(?/i;
     const CSS_CLOSED_PURE_STATIC_RE = /^(?:\s*(?:\x22(?:[^\x22\\]|\\.)*\x22|\x27(?:[^\x27\\]|\\.)*\x27))+\s*$/;
     const isClosedDynamicCssContent = (raw) => {
@@ -4466,8 +4475,8 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       state.dynamicContentSelectors.set(root, sels);
       state.conditionalStaticRules.set(root, condStatic);
       const sheets = [];
-      try { if (root.styleSheets) for (let i = 0; i < root.styleSheets.length; i++) if (root.styleSheets[i]) sheets.push(root.styleSheets[i]); } catch { state.cssOpaque = true; state.labelCssMayCrossElements = true; }
-      try { if (root.adoptedStyleSheets) for (let i = 0; i < root.adoptedStyleSheets.length; i++) if (root.adoptedStyleSheets[i]) sheets.push(root.adoptedStyleSheets[i]); } catch { state.cssOpaque = true; state.labelCssMayCrossElements = true; }
+      try { if (root.styleSheets) for (let i = 0; i < root.styleSheets.length; i++) if (root.styleSheets[i]) sheets.push(root.styleSheets[i]); } catch { state.cssOpaque = true; state.labelCssMayCrossElements = true; state.opaqueRoots.add(root); }
+      try { if (root.adoptedStyleSheets) for (let i = 0; i < root.adoptedStyleSheets.length; i++) if (root.adoptedStyleSheets[i]) sheets.push(root.adoptedStyleSheets[i]); } catch { state.cssOpaque = true; state.labelCssMayCrossElements = true; state.opaqueRoots.add(root); }
       const analyzeSheet = (sheet) => {
         const cached = closedCssSheetCache.get(sheet);
         if (cached) return cached;
@@ -4582,7 +4591,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       };
       for (const sheet of sheets) {
         const s = analyzeSheet(sheet);
-        if (s.opaque) state.cssOpaque = true;
+        if (s.opaque) { state.cssOpaque = true; state.opaqueRoots.add(root); }
         if (s.cross) state.labelCssMayCrossElements = true;
         if (s.unsafeKeyframes) state.hasUnsafeKeyframes = true;
         for (const name of s.unsafeKfNames) { state.unsafeKeyframes.add(name); state.benignKeyframes.delete(name); }
@@ -4605,14 +4614,14 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       if (!el || el.nodeType !== 1) return false;
       if (Date.now() > state.phaseDeadlineAt) { state.overflow = true; return true; }
       if (state.dynamicSelsTruncated) { state.cssOpaque = true; return true; }
+      const rn = el.getRootNode?.() ?? document;
+      collectClosedContentRules(rn);
+      if (state.opaqueRoots.has(rn) || state.dynamicSelsTruncated) return true;
       let entry = state.closedGenCache?.get(el);
       if (!entry) {
         entry = { tainted: false, beforeTexts: [], afterTexts: [] };
-        const rn = el.getRootNode?.() ?? document;
-        collectClosedContentRules(rn);
-        if (state.dynamicSelsTruncated) { entry.tainted = true; }
         const sels = state.dynamicContentSelectors.get(rn);
-        if (!entry.tainted && sels && sels.length > 0 && typeof el.matches === 'function') {
+        if (sels && sels.length > 0 && typeof el.matches === 'function') {
           for (const sel of sels) {
             if (++state.closedCssMatchCount > CSS_CLOSED_MATCH_MAX) { entry.tainted = true; break; }
             if ((state.closedCssMatchCount & 63) === 0 && Date.now() > state.phaseDeadlineAt) { state.overflow = true; return true; }
@@ -4646,7 +4655,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
               let matchedRule = false;
               try { matchedRule = Boolean(el.matches(rule.sel)); } catch { entry.tainted = true; break; }
               if (matchedRule) {
-                if (state.cssOpaque || checkElAnim()) { entry.tainted = true; break; }
+                if (checkElAnim() || rule.text.length > 128) { entry.tainted = true; break; }
                 recordStatic(rule.pos, rule.text);
               }
             }
@@ -4657,7 +4666,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
                 const pStyle = globalThis.getComputedStyle(el, pseudo);
                 const raw = pStyle?.content;
                 if (typeof raw !== 'string' || !raw || raw === 'none' || raw === 'normal') continue;
-                if (state.cssOpaque || checkElAnim() || hasClosedUnsafeAnimName(pStyle) || isClosedDynamicCssContent(raw)) {
+                if (raw.length > 128 || checkElAnim() || hasClosedUnsafeAnimName(pStyle) || isClosedDynamicCssContent(raw)) {
                   entry.tainted = true;
                   break;
                 }
@@ -4665,6 +4674,10 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
               } catch { entry.tainted = true; break; }
             }
           }
+        }
+        if (entry.tainted) {
+          entry.beforeTexts.length = 0;
+          entry.afterTexts.length = 0;
         }
         state.closedGenCache?.set(el, entry);
       }
@@ -4835,10 +4848,11 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       let totalChars = 0;
       let buf = '';
       let sepBuf = '';
-      let matched = Boolean(textLike && subjectEl && inspectClosedGeneratedContent(subjectEl, (txt) => {
+      let matched = false;
+      if (textLike && subjectEl && inspectClosedGeneratedContent(subjectEl, (txt) => {
         if (allowPassiveCardOrdinary ? isPrimaryTextSecret(txt) : matchesBoundedText(txt, matcher)) matched = true;
         return true;
-      }));
+      })) matched = true;
       let collectText = Boolean(textLike && !matched);
       const feed = (piece, sep = false) => {
         if (!piece || !collectText) return true;

@@ -4353,6 +4353,87 @@ describe('walk worker', () => {
         const r37ManySeal = vm.runInContext(`(${sealSrc})("r37many")`, r37ManySb);
         assert.equal(r37ManySeal.ok, true, '100 inputs + 10 conditional rules seal cleanly (Round 37 P2-2)');
 
+        // Round 38 regressions:
+        // P1-1: "Log-in code", "Log in code", and "Authorization code" redact across attribute, native label, and aria-labelledby.
+        // P1-2: `:focus-within` and `:focus-visible` strip completely (not to `-within`/`-visible`) and redact even with an overriding neutral `aria-label`.
+        // P2-4: Generated secret label on the control itself does not hit TDZ ReferenceError and redacts only that control.
+        // P2-5: Oversized generated content (> 128 chars) is rejected before caching/hashing `hashPart`.
+        const r38LogInAttr = makeEl('input', { type: 'text', 'aria-label': 'Log-in code' });
+        const r38LogInLbl = makeEl('label', { for: 'in-r38-login' }, [makeText('Log in code')]);
+        const r38LogInIn = makeEl('input', { type: 'text', id: 'in-r38-login' });
+        r38LogInIn.labels = [r38LogInLbl];
+        const r38AuthSpan = makeEl('span', { id: 'lbl-r38-auth' }, [makeText('Authorization code')]);
+        const r38AuthIn = makeEl('input', { type: 'text', 'aria-labelledby': 'lbl-r38-auth' });
+        const r38FwLbl = makeEl('label', { class: 'fw38', for: 'in-r38-fw' }, [makeText('Entry')]);
+        const r38FwIn = makeEl('input', { type: 'text', id: 'in-r38-fw', 'aria-label': 'Entry' });
+        r38FwIn.labels = [r38FwLbl];
+        r38FwLbl.matches = (sel) => sel === 'label.fw38';
+        const r38FvLbl = makeEl('label', { class: 'fv38', for: 'in-r38-fv' }, [makeText('Entry')]);
+        const r38FvIn = makeEl('input', { type: 'text', id: 'in-r38-fv', 'aria-label': 'Entry' });
+        r38FvIn.labels = [r38FvLbl];
+        r38FvLbl.matches = (sel) => sel === 'label.fv38';
+        const r38SelfGen = makeEl('div', { role: 'textbox', contenteditable: 'true' });
+        const r38BigGenLbl = makeEl('label', { for: 'in-r38-big' }, [makeText('Note')]);
+        const r38BigGenIn = makeEl('input', { type: 'text', id: 'in-r38-big' });
+        r38BigGenIn.labels = [r38BigGenLbl];
+        const r38OkCity = makeEl('input', { type: 'text', 'aria-label': 'City' });
+        const r38Sheet = {
+          cssRules: [
+            { type: 1, selectorText: 'label.fw38:focus-within::after', style: Object.assign(['content'], { getPropertyValue: () => '"Verification code"' }) },
+            { type: 1, selectorText: 'label.fv38:focus-visible::after', style: Object.assign(['content'], { getPropertyValue: () => '"PIN"' }) },
+          ],
+        };
+        const r38Body = makeEl('body', {}, [r38LogInAttr, r38LogInLbl, r38LogInIn, r38AuthSpan, r38AuthIn, r38FwLbl, r38FwIn, r38FvLbl, r38FvIn, r38SelfGen, r38BigGenLbl, r38BigGenIn, r38OkCity]);
+        const r38Doc = {
+          firstElementChild: r38Body, documentElement: r38Body, body: r38Body, styleSheets: [r38Sheet],
+          getElementById: (id) => ({ 'in-r38-login': r38LogInIn, 'lbl-r38-auth': r38AuthSpan, 'in-r38-fw': r38FwIn, 'in-r38-fv': r38FvIn, 'in-r38-big': r38BigGenIn }[id] ?? null),
+        };
+        for (const n of [r38Body, r38LogInAttr, r38LogInLbl, r38LogInIn, r38AuthSpan, r38AuthIn, r38FwLbl, r38FwIn, r38FvLbl, r38FvIn, r38SelfGen, r38BigGenLbl, r38BigGenIn, r38OkCity]) n.getRootNode = () => r38Doc;
+        const r38Sb = vm.createContext({
+          globalThis: null, document: r38Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: (el, pseudo) => {
+            if (el === r38SelfGen && pseudo === '::after') return { content: '"Password"', animationName: 'none' };
+            if (el === r38BigGenLbl && pseudo === '::after') return { content: `"${'X'.repeat(200)}"`, animationName: 'none' };
+            return { content: 'none', animationName: 'none' };
+          },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r38Sb.globalThis = r38Sb;
+        const r38Arm = vm.runInContext(`(${armSrc})("r38", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r38Sb);
+        assert.equal(r38Arm.armed, true, 'self-pseudo secret control does not throw TDZ ReferenceError during arm (Round 38 P2-4)');
+        assert.equal(r38Arm.overflow, false);
+        const r38St = r38Sb.__impeccableTreeGuards.get('r38');
+        assert.equal(r38St.secret.has(r38LogInAttr), true, 'Log-in code redacts (Round 38 P1-1)');
+        assert.equal(r38St.secret.has(r38LogInIn), true, 'Log in code native label redacts (Round 38 P1-1)');
+        assert.equal(r38St.secret.has(r38AuthIn), true, 'Authorization code aria-labelledby redacts (Round 38 P1-1)');
+        assert.equal(r38St.secret.has(r38FwIn), true, ':focus-within::after strips cleanly to label.fw38 and redacts even with neutral aria-label (Round 38 P1-2)');
+        assert.equal(r38St.secret.has(r38FvIn), true, ':focus-visible::after strips cleanly to label.fv38 and redacts even with neutral aria-label (Round 38 P1-2)');
+        assert.equal(r38St.secret.has(r38SelfGen), true, 'control with own ::after Password redacts cleanly (Round 38 P2-4)');
+        assert.equal(r38St.secret.has(r38OkCity), false, 'sibling City input stays readable (Round 38 P2-4)');
+        assert.equal(r38St.secret.has(r38BigGenIn), true, 'oversized generated label redacts control (Round 38 P2-5)');
+        assert.equal(r38St.genContentCache.get(r38BigGenLbl)?.hashPart, '', 'oversized generated content is NOT retained in genContentCache.hashPart (Round 38 P2-5)');
+        vm.runInContext(`(${sealSrc})("r38")`, r38Sb);
+
+        // P1-3: Opaque stylesheet (cross-origin SecurityError or >5,000 rules) fails closed on text fields inside that root even when `content` is currently `none`!
+        const r38OpIn = makeEl('input', { type: 'text', 'aria-label': 'Entry' });
+        const r38OpBody = makeEl('body', {}, [r38OpIn]);
+        const r38OpDoc = {
+          firstElementChild: r38OpBody, documentElement: r38OpBody, body: r38OpBody,
+          styleSheets: [{ get cssRules() { throw new Error('SecurityError'); } }],
+          getElementById: () => null,
+        };
+        r38OpBody.getRootNode = () => r38OpDoc;
+        r38OpIn.getRootNode = () => r38OpDoc;
+        const r38OpSb = vm.createContext({
+          globalThis: null, document: r38OpDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: () => ({ content: 'none', animationName: 'none' }),
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r38OpSb.globalThis = r38OpSb;
+        assert.equal(vm.runInContext(`(${armSrc})("r38op", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r38OpSb).armed, true);
+        assert.equal(r38OpSb.__impeccableTreeGuards.get('r38op').secret.has(r38OpIn), true, 'opaque root stylesheet withholds text control even when content is currently none (Round 38 P1-3)');
+        vm.runInContext(`(${sealSrc})("r38op")`, r38OpSb);
+
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
         const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });
