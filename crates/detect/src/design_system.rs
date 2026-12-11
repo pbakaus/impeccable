@@ -1942,68 +1942,95 @@ fn check_font_size_value(
     )]
 }
 
-/// If `before` (the portion of a line preceding a CSS declaration) opens an inline HTML
-/// `style="..."`, `style='...'`, `style=\"...\"`, or `style=\'...'` attribute that has not yet
-/// closed, returns that attribute's closing delimiter bytes.
-fn active_inline_style_delim(before: &str) -> Option<&'static [u8]> {
-    let bytes = before.as_bytes();
-    let mut i = 0;
-    let mut active: Option<&'static [u8]> = None;
-    while i < bytes.len() {
-        if let Some(delim) = active {
-            if delim.len() == 1 && bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] < 0x80 {
-                i += 2;
-                continue;
-            }
-            if bytes[i..].starts_with(delim) {
-                active = None;
-                i += delim.len();
-                continue;
-            }
-            if bytes[i] == b'>' {
-                active = None;
-            }
-            i += 1;
-            continue;
+/// Tracks whether the current byte offset on a line sits inside an open inline HTML
+/// `style="..."`, `style='...'`, `style=\"...\"`, or `style=\'...'` attribute. Advances
+/// monotonically so scanning many declarations on one line stays linear in line length.
+struct InlineStyleTracker<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    active: Option<&'static [u8]>,
+}
+
+impl<'a> InlineStyleTracker<'a> {
+    fn new(line: &'a str) -> Self {
+        Self {
+            bytes: line.as_bytes(),
+            pos: 0,
+            active: None,
         }
-        let boundary_ok = i == 0
-            || !(bytes[i - 1].is_ascii_alphanumeric()
-                || bytes[i - 1] == b'_'
-                || bytes[i - 1] == b'-');
-        if boundary_ok
-            && i + 5 <= bytes.len()
-            && bytes[i..i + 5].eq_ignore_ascii_case(b"style")
-        {
-            let mut j = i + 5;
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == b'=' {
-                j += 1;
-                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                let delim: Option<&'static [u8]> = if bytes[j..].starts_with(b"\\\"") {
-                    Some(b"\\\"")
-                } else if bytes[j..].starts_with(b"\\'") {
-                    Some(b"\\'")
-                } else if bytes[j..].starts_with(b"\"") {
-                    Some(b"\"")
-                } else if bytes[j..].starts_with(b"'") {
-                    Some(b"'")
-                } else {
-                    None
-                };
-                if let Some(d) = delim {
-                    active = Some(d);
-                    i = j + d.len();
+    }
+
+    fn delim_at(&mut self, target: usize) -> Option<&'static [u8]> {
+        let limit = target.min(self.bytes.len());
+        while self.pos < limit {
+            if let Some(delim) = self.active {
+                if delim.len() == 1
+                    && self.bytes[self.pos] == b'\\'
+                    && self.pos + 1 < limit
+                    && self.bytes[self.pos + 1] < 0x80
+                {
+                    self.pos += 2;
                     continue;
                 }
+                if self.bytes[self.pos..limit].starts_with(delim) {
+                    self.active = None;
+                    self.pos += delim.len();
+                    continue;
+                }
+                if self.bytes[self.pos] == b'>' {
+                    self.active = None;
+                }
+                self.pos += 1;
+                continue;
             }
+            let i = self.pos;
+            let boundary_ok = i == 0
+                || !(self.bytes[i - 1].is_ascii_alphanumeric()
+                    || self.bytes[i - 1] == b'_'
+                    || self.bytes[i - 1] == b'-');
+            if boundary_ok
+                && i + 5 <= limit
+                && self.bytes[i..i + 5].eq_ignore_ascii_case(b"style")
+            {
+                let mut j = i + 5;
+                while j < limit && self.bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < limit && self.bytes[j] == b'=' {
+                    j += 1;
+                    while j < limit && self.bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    let delim: Option<&'static [u8]> = if self.bytes[j..limit].starts_with(b"\\\"") {
+                        Some(b"\\\"")
+                    } else if self.bytes[j..limit].starts_with(b"\\'") {
+                        Some(b"\\'")
+                    } else if self.bytes[j..limit].starts_with(b"\"") {
+                        Some(b"\"")
+                    } else if self.bytes[j..limit].starts_with(b"'") {
+                        Some(b"'")
+                    } else {
+                        None
+                    };
+                    if let Some(d) = delim {
+                        self.active = Some(d);
+                        self.pos = j + d.len();
+                        continue;
+                    }
+                }
+            }
+            self.pos += 1;
         }
-        i += 1;
+        self.active
     }
-    active
+}
+
+fn continues_dynamically_after_quote(after_quote: &[u8]) -> bool {
+    let mut k = 0;
+    while k < after_quote.len() && after_quote[k].is_ascii_whitespace() {
+        k += 1;
+    }
+    after_quote.get(k) == Some(&b'+') || after_quote[k..].starts_with(b"||")
 }
 
 fn has_closing_css_quote(after_open: &[u8], quote: u8, style_delim: Option<&[u8]>) -> bool {
@@ -2037,16 +2064,16 @@ fn has_closing_css_quote(after_open: &[u8], quote: u8, style_delim: Option<&[u8]
 /// Extract a CSS declaration value starting at `value_start` on `line`, stopping at CSS
 /// terminators (`;`, `}`, `\n`), HTML/template boundaries (`<`, `>`, `` ` ``), and enclosing
 /// inline `style="..."` / `style='...'` attribute or string quotes, while preserving quoted
-/// `font-family` names when `allow_quotes` is true.
-fn extract_css_decl_value(
-    line: &str,
-    decl_start: usize,
+/// `font-family` names when `allow_quotes` is true. Returns `""` if a closing quote is
+/// immediately followed by JS string concatenation (`+`) or fallback (`||`).
+fn extract_css_decl_value<'a>(
+    line: &'a str,
+    style_delim: Option<&[u8]>,
     value_start: usize,
     allow_quotes: bool,
-) -> &str {
+) -> &'a str {
     let rest = &line[value_start..];
     let bytes = rest.as_bytes();
-    let style_delim = active_inline_style_delim(&line[..decl_start]);
     let mut in_quote: Option<u8> = None;
     let mut at_item_start = true;
     let mut i = 0;
@@ -2070,6 +2097,9 @@ fn extract_css_decl_value(
                 continue;
             }
             if bytes[i..].starts_with(delim) {
+                if continues_dynamically_after_quote(&bytes[i + delim.len()..]) {
+                    return "";
+                }
                 break;
             }
         }
@@ -2077,10 +2107,17 @@ fn extract_css_decl_value(
             break;
         }
         if !allow_quotes {
-            if matches!(b, b'"' | b'\'')
-                || bytes[i..].starts_with(b"\\\"")
-                || bytes[i..].starts_with(b"\\'")
-            {
+            let quote_len = if bytes[i..].starts_with(b"\\\"") || bytes[i..].starts_with(b"\\'") {
+                2
+            } else if matches!(b, b'"' | b'\'') {
+                1
+            } else {
+                0
+            };
+            if quote_len > 0 {
+                if continues_dynamically_after_quote(&bytes[i + quote_len..]) {
+                    return "";
+                }
                 break;
             }
             i += 1;
@@ -2088,6 +2125,9 @@ fn extract_css_decl_value(
         }
         if bytes[i..].starts_with(b"\\\"") || bytes[i..].starts_with(b"\\'") {
             if !at_item_start {
+                if continues_dynamically_after_quote(&bytes[i + 2..]) {
+                    return "";
+                }
                 break;
             }
             let esc = &bytes[i..i + 2];
@@ -2102,6 +2142,9 @@ fn extract_css_decl_value(
                     continue;
                 }
             }
+            if continues_dynamically_after_quote(&bytes[i + 2..]) {
+                return "";
+            }
             break;
         }
         if b == b'"' || b == b'\'' {
@@ -2109,6 +2152,9 @@ fn extract_css_decl_value(
                 in_quote = Some(b);
                 i += 1;
                 continue;
+            }
+            if continues_dynamically_after_quote(&bytes[i + 1..]) {
+                return "";
             }
             break;
         }
@@ -2138,8 +2184,10 @@ pub fn check_source_design_system(
             continue;
         }
         if ds.has_fonts {
+            let mut tracker = InlineStyleTracker::new(line);
             for m in FONT_DECL_RE.find_iter(line) {
-                let value = extract_css_decl_value(line, m.start(), m.end(), true);
+                let delim = tracker.delim_at(m.start());
+                let value = extract_css_decl_value(line, delim, m.end(), true);
                 findings.extend(check_font_stack(
                     value,
                     file_path,
@@ -2199,8 +2247,10 @@ pub fn check_source_design_system(
             }
         }
         if ds.has_radii {
+            let mut tracker = InlineStyleTracker::new(line);
             for m in BORDER_RADIUS_RE.find_iter(line) {
-                let value = extract_css_decl_value(line, m.start(), m.end(), false);
+                let delim = tracker.delim_at(m.start());
+                let value = extract_css_decl_value(line, delim, m.end(), false);
                 findings.extend(check_radius_value(
                     value,
                     file_path,
@@ -2220,8 +2270,10 @@ pub fn check_source_design_system(
             }
         }
         if ds.has_font_sizes {
+            let mut tracker = InlineStyleTracker::new(line);
             for m in FONT_SIZE_DECL_RE.find_iter(line) {
-                let value = extract_css_decl_value(line, m.start(), m.end(), false);
+                let delim = tracker.delim_at(m.start());
+                let value = extract_css_decl_value(line, delim, m.end(), false);
                 findings.extend(check_font_size_value(
                     value,
                     file_path,
@@ -2958,6 +3010,14 @@ const b = `<div style='font-family:"Roboto",sans-serif'><div style='height:10px'
                 ("design-system-font-size".to_string(), "15px".to_string()),
                 ("design-system-font".to_string(), "Roboto".to_string()),
             ]
+        );
+        // Dynamic string concatenations must still be skipped rather than checking a partial prefix.
+        let dynamic = r##"const f = 'font-family: Brand ' + variant + ';';
+const r = "border-radius: 12" + unit;
+const s = 'font-size: 14' + unit;"##;
+        assert!(
+            check_source_design_system(dynamic, "src/dynamic.ts", Some(&ds)).is_empty(),
+            "dynamic string concatenations should not produce partial-value findings"
         );
     }
 
