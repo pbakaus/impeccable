@@ -4498,13 +4498,59 @@ exit 0
     assert!(text(&up_txt).contains("/hooks"), "expected /hooks reminder in upgrade text: {}", text(&up_txt));
     assert!(!trusted_list.exists(), "upgrade text touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
 
-    // 5. Default behavior (IMPECCABLE_NO_CODEX_TRUST unset) still trusts user-scope skill hooks and Loop hooks.
+    // 5. Default non-interactive install/update (IMPECCABLE_NO_CODEX_TRUST unset)
+    // NEVER silently trusts Codex hooks: it leaves trust untouched and tells an
+    // agent to ask the user once (naming `hooks trust`, `--trust-hooks`, `/hooks`).
     b.env.remove("IMPECCABLE_NO_CODEX_TRUST");
     let out = b.run_in(&project, &["update", "-y", "--user", "--providers=codex"]);
     assert!(out.status.success(), "default update failed: {}", text(&out));
+    let out_text = text(&out);
+    assert!(
+        !trusted_list.exists() || fs::read_to_string(&trusted_list).unwrap_or_default().trim().is_empty(),
+        "default non-interactive update must not silently trust Codex hooks"
+    );
+    assert!(
+        out_text.contains("Ask the user once")
+            && out_text.contains("npx impeccable hooks trust")
+            && out_text.contains("--trust-hooks")
+            && out_text.contains("/hooks"),
+        "expected ask-once hook guidance: {out_text}"
+    );
+
+    // 5b. Explicit `impeccable hooks trust` respects IMPECCABLE_NO_CODEX_TRUST=1,
+    // and when unset trusts Impeccable's user-scope hooks cleanly.
+    b.env.insert("IMPECCABLE_NO_CODEX_TRUST".into(), "1".into());
+    let skipped = b.run_in(&project, &["hooks", "trust"]);
+    assert!(skipped.status.success(), "hooks trust under opt-out failed: {}", text(&skipped));
+    assert!(text(&skipped).contains("IMPECCABLE_NO_CODEX_TRUST"), "{}", text(&skipped));
+    assert!(
+        !trusted_list.exists() || fs::read_to_string(&trusted_list).unwrap_or_default().trim().is_empty(),
+        "hooks trust must honor IMPECCABLE_NO_CODEX_TRUST=1"
+    );
+
+    b.env.remove("IMPECCABLE_NO_CODEX_TRUST");
+    let trusted_cmd = b.run_in(&project, &["hooks", "trust"]);
+    assert!(trusted_cmd.status.success(), "hooks trust failed: {}", text(&trusted_cmd));
+    assert!(text(&trusted_cmd).contains("Codex: trusted"), "{}", text(&trusted_cmd));
+    let trusted_after_cmd = fs::read_to_string(&trusted_list).expect("hooks trust should trust Codex hooks");
+    assert!(trusted_after_cmd.contains(":post_tool_use:") && trusted_after_cmd.contains(":stop:"), "{trusted_after_cmd}");
+
+    // Once hooks are already trusted, a repeat update prints no redundant ask-once prompt.
+    let repeat = b.run_in(&project, &["update", "-y", "--user", "--providers=codex"]);
+    assert!(repeat.status.success(), "repeat update failed: {}", text(&repeat));
+    assert!(!text(&repeat).contains("Ask the user once"), "already-trusted hooks should not prompt again: {}", text(&repeat));
+
+    // Clearing trust and passing `--trust-hooks` explicitly trusts user-scope hooks on update.
+    fs::remove_file(&trusted_list).unwrap();
+    let explicit_flag = b.run_in(&project, &["update", "-y", "--user", "--providers=codex", "--trust-hooks"]);
+    assert!(explicit_flag.status.success(), "explicit --trust-hooks failed: {}", text(&explicit_flag));
+    let trusted_after_flag = fs::read_to_string(&trusted_list).expect("--trust-hooks should trust Codex hooks");
+    assert!(trusted_after_flag.contains(":post_tool_use:") && trusted_after_flag.contains(":stop:"), "{trusted_after_flag}");
+
+    // `loop connect --upgrade` still trusts Loop + user skill hooks when IMPECCABLE_NO_CODEX_TRUST is unset.
     let up_default = b.run_in(&project, &["loop", "connect", "--upgrade", "--agent", "codex"]);
     assert!(up_default.status.success(), "default upgrade failed: {}", text(&up_default));
-    let trusted_before = fs::read(&trusted_list).expect("default update/upgrade should trust Codex hooks");
+    let trusted_before = fs::read(&trusted_list).expect("default upgrade should trust Codex hooks");
     let trusted_str = String::from_utf8_lossy(&trusted_before);
     assert!(trusted_str.contains(":post_tool_use:") && trusted_str.contains(":stop:"), "{trusted_str}");
 
@@ -4549,6 +4595,7 @@ exit 0
         revocation_endpoint: None,
         login: 1,
         signed_out_at: 0,
+        file_until_signed: false,
     };
     let secret = impeccable_account::store::Secret {
         generation: 1,
@@ -4570,5 +4617,44 @@ exit 0
     assert!(
         !after_lo.contains("IMPECCABLE_HOOK_HARNESS=codex"),
         "SessionStart hook should be removed on logout: {after_lo}"
+    );
+}
+
+#[test]
+fn hooks_trust_enables_pending_hermes_plugin_on_explicit_opt_in() {
+    let mut b = Box::new("hermes-hooks-trust");
+    let hermes_home = b.home().join(".hermes");
+    let plugin_dir = hermes_home.join("plugins/impeccable-design-hook");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    for file in ["plugin.yaml", "__init__.py"] {
+        fs::write(plugin_dir.join(file), "# test plugin\n").unwrap();
+    }
+    let enabled_log = b.root.join("hermes-enabled.log");
+    script(
+        &b.root.join("bin/hermes"),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nif [ \"$1\" = plugins ] && [ \"$2\" = enable ]; then\n  printf 'plugins:\\n  enabled:\\n    - %s\\n' \"$3\" > '{}/config.yaml'\nfi\nexit 0\n",
+            enabled_log.display(),
+            hermes_home.display(),
+        ),
+    );
+    b.env.insert("HERMES_HOME".into(), hermes_home.display().to_string());
+
+    // Explicit `impeccable hooks trust` enables the pending Hermes plugin.
+    let out = b.run_in(b.root.as_path(), &["hooks", "trust"]);
+    assert!(out.status.success(), "hooks trust failed: {}", text(&out));
+    assert!(text(&out).contains("Hermes: enabled"), "{}", text(&out));
+    assert_eq!(
+        fs::read_to_string(&enabled_log).unwrap().trim(),
+        "plugins enable impeccable-design-hook"
+    );
+
+    // Running `impeccable hooks trust` a second time reports nothing pending.
+    let again = b.run_in(b.root.as_path(), &["hooks", "trust"]);
+    assert!(again.status.success(), "second hooks trust failed: {}", text(&again));
+    assert!(
+        text(&again).contains("No pending Impeccable hooks need approval"),
+        "{}",
+        text(&again)
     );
 }

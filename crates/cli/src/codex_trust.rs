@@ -54,6 +54,21 @@ pub(crate) fn trust(exe: &Path, home: &Path, written: &[Written]) -> Result<(), 
     Ok(())
 }
 
+/// Read-only check via `codex app-server` (`hooks/list` only; never writes
+/// `config.toml`): returns `Ok(true)` if any of Impeccable's `written` hooks
+/// in `home/hooks.json` are not yet trusted by Codex.
+pub(crate) fn has_untrusted(exe: &Path, home: &Path, written: &[Written]) -> Result<bool, String> {
+    if written.is_empty() {
+        return Ok(false);
+    }
+    let mut server = Server::start(exe, home)?;
+    let hooks = server.ours(home, written)?;
+    if hooks.is_empty() {
+        return Ok(true);
+    }
+    Ok(hooks.iter().any(|h| h["trustStatus"] != "trusted"))
+}
+
 /// Impeccable's own user-scope skill hooks (`PostToolUse` + `Stop`) currently present in
 /// `codex_home/hooks.json`, matched strictly against the exact absolute launcher command
 /// Impeccable writes into the user's home directory. Never matches project-scope or third-party
@@ -105,11 +120,20 @@ pub(crate) fn opted_out(io: &Io) -> bool {
         .is_some_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
 }
 
-/// Best-effort trust for Impeccable's user-scope Codex skill hooks (`$CODEX_HOME/hooks.json`)
-/// after `install` or `update`, so Codex doesn't greet the person with a "Hooks need review"
-/// dialog. Strictly user-scope only: never trusts repository `.codex/hooks.json` or third-party
-/// hooks, and skips when no Impeccable user-scope skill hooks are present or when
+/// Locate `$CODEX_HOME` (or `~/.codex`) without spawning any subprocess.
+pub(crate) fn codex_home_dir(io: &Io) -> Option<std::path::PathBuf> {
+    match io.env("CODEX_HOME").filter(|v| !v.is_empty()) {
+        Some(dir) => Some(io.cwd.join(dir)),
+        None => io.home().map(|h| h.join(".codex")),
+    }
+}
+
+/// Trust Impeccable's user-scope Codex skill hooks (`$CODEX_HOME/hooks.json`)
+/// after explicit user consent (`--trust-hooks`, interactive confirmation, or
+/// `impeccable hooks trust`). Strictly user-scope only: never trusts repository
+/// `.codex/hooks.json` or third-party hooks, and skips when
 /// `IMPECCABLE_NO_CODEX_TRUST` opts out.
+#[cfg(test)]
 pub(crate) fn trust_user_skill_hooks(args: &[String], io: &Io) {
     if !cfg!(unix)
         || opted_out(io)
@@ -119,13 +143,7 @@ pub(crate) fn trust_user_skill_hooks(args: &[String], io: &Io) {
     {
         return;
     }
-    let codex_root = match io.env("CODEX_HOME").filter(|v| !v.is_empty()) {
-        Some(dir) => io.cwd.join(dir),
-        None => match io.home() {
-            Some(h) => h.join(".codex"),
-            None => return,
-        },
-    };
+    let Some(codex_root) = codex_home_dir(io) else { return };
     let user = user_skill_hooks(io, &codex_root);
     if user.is_empty() {
         return;
