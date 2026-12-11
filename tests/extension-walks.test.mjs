@@ -1641,6 +1641,7 @@ describe('walk worker', () => {
 
       // Per-frame closed-root containment (Round 8 P2-5): an unread hidden iframe is never armed, and a failing child frame fails ONLY its branch without suppressing the top-level tree.
       const armedClosedFrameIds = [];
+      const cancelledClosedFrameIds = [];
       chrome.webNavigation.frames = [
         { frameId: 0, parentFrameId: -1, cdpFrameId: 'main', url: 'http://localhost:3000/' },
         { frameId: 1, parentFrameId: 0, cdpFrameId: 'open-frame', url: 'http://localhost:3000/open' },
@@ -1658,6 +1659,10 @@ describe('walk worker', () => {
         if (func?.name === 'finishClosedRootGuard') {
           // Child frame 1 disappears before finish; top frame 0 stays clean.
           return [{ frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } }];
+        }
+        if (func?.name === 'cancelClosedRootGuard') {
+          for (const fid of target?.frameIds ?? []) cancelledClosedFrameIds.push(fid);
+          return [];
         }
         return [];
       };
@@ -1678,6 +1683,8 @@ describe('walk worker', () => {
       assert.equal(armedClosedFrameIds.includes(9), false, 'unread hidden same-origin iframe is never armed or scanned (Round 8 P2-5)');
       assert.ok(contained.value.nodes.length > 0, 'child-frame closed-guard failure does not suppress the top-level tree (Round 8 P2-5)');
       assert.deepEqual(contained.value.frames, [[226, []]], 'missing child frame in finishClosedRootGuard is contained to its own branch (Round 8 P2-5)');
+      assert.equal(cancelledClosedFrameIds.includes(1), true, 'unacknowledged child frame from partial closed-guard finalization is explicitly cancelled in finally (Round 34 P3-3)');
+      assert.equal(cancelledClosedFrameIds.includes(0), false, 'acknowledged frame 0 does not need duplicate cancellation (Round 34 P3-3)');
       chrome.webNavigation.frames = [{ frameId: 0, parentFrameId: -1, cdpFrameId: 'main' }, { frameId: 1, parentFrameId: 0, cdpFrameId: 'open-frame' }];
 
       // Real VM execution of tree guard (`isNodeFlaggedInWorld`, `sealTreeGuardInWorld`, marked-label non-read,
@@ -3982,6 +3989,75 @@ describe('walk worker', () => {
         for (const fn of r33ClListeners.get('transitionend') ?? []) fn({ type: 'transitionend', propertyName: 'visibility', target: r33ClCity, pseudoElement: '' });
         assert.equal(r33ClSb.__impeccableClosedGuards.get('r33anim').tainted, true, 'visibility transition inside closed root still taints (Round 33 P2-3)');
         vm.runInContext(`(${closedFinSrc})("r33anim", 5000)`, r33ClSb);
+
+        // Round 34 regressions:
+        // - P1-1: Person-name fields ("Full name") with payment context in `title`, `aria-description`, or `aria-describedby` redact across open DOM and closed shadow roots, while plain "Full name" and "Postal code" with passive card help stay readable.
+        // - P2-2: Expanded dynamic-content selector cap (> 64 selectors) sets `dynamicSelsTruncated = true` and wide sibling queue cap (`> maxNodes`) overflows immediately.
+        const r34CardDesc = makeEl('p', { id: 'r34-card-desc' }, [makeText('As shown on your credit card')]);
+        const r34FnDescribed = makeEl('input', { type: 'text', 'aria-label': 'Full name', 'aria-describedby': 'r34-card-desc' });
+        const r34FnTitle = makeEl('input', { type: 'text', 'aria-label': 'Full name', title: 'As shown on your credit card' });
+        const r34FnAriaDesc = makeEl('input', { type: 'text', 'aria-label': 'Full name', 'aria-description': 'As shown on your credit card' });
+        const r34FnPlain = makeEl('input', { type: 'text', 'aria-label': 'Full name' });
+        const r34ZipDescribed = makeEl('input', { type: 'text', 'aria-label': 'Postal code', 'aria-describedby': 'r34-card-desc' });
+        const r34Body = makeEl('body', {}, [r34CardDesc, r34FnDescribed, r34FnTitle, r34FnAriaDesc, r34FnPlain, r34ZipDescribed]);
+        const r34Doc = { firstElementChild: r34Body, documentElement: r34Body, body: r34Body, getElementById: (id) => (id === 'r34-card-desc' ? r34CardDesc : null) };
+        for (const n of [r34CardDesc, r34FnDescribed, r34FnTitle, r34FnAriaDesc, r34FnPlain, r34ZipDescribed, r34Body]) n.getRootNode = () => r34Doc;
+        const r34Sb = vm.createContext({
+          globalThis: null, document: r34Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r34Sb.globalThis = r34Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r34", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r34Sb).armed, true);
+        const r34St = r34Sb.__impeccableTreeGuards.get('r34');
+        assert.equal(r34St.secret.has(r34FnDescribed), true, 'Full name with credit-card aria-describedby redacts (Round 34 P1-1)');
+        assert.equal(r34St.secret.has(r34FnTitle), true, 'Full name with credit-card title redacts (Round 34 P1-1)');
+        assert.equal(r34St.secret.has(r34FnAriaDesc), true, 'Full name with credit-card aria-description redacts (Round 34 P1-1)');
+        assert.equal(r34St.secret.has(r34FnPlain), false, 'plain Full name without payment context stays readable (Round 34 P1-1)');
+        assert.equal(r34St.secret.has(r34ZipDescribed), false, 'Postal code with credit-card aria-describedby stays readable (Round 34 P1-1)');
+        vm.runInContext(`(${finSrc})("r34", 512)`, r34Sb);
+        vm.runInContext(`(${sealSrc})("r34")`, r34Sb);
+        // Closed-root parity for Round 34 P1-1: closed-shadow Full name with credit-card description taints!
+        const r34ClHost = makeEl('div', {});
+        const r34ClFn = makeEl('input', { type: 'text', 'aria-label': 'Full name', 'aria-description': 'As shown on your credit card' });
+        const r34ClRoot = { nodeType: 11, host: r34ClHost, firstElementChild: r34ClFn, childNodes: [r34ClFn], getElementById: () => null };
+        r34ClFn.getRootNode = () => r34ClRoot;
+        const r34ClBody = makeEl('body', {}, [r34ClHost]);
+        const r34ClDoc = { firstElementChild: r34ClBody, documentElement: r34ClBody, body: r34ClBody, getElementById: () => null };
+        r34ClHost.getRootNode = () => r34ClDoc;
+        r34ClBody.getRootNode = () => r34ClDoc;
+        const r34ClSb = vm.createContext({
+          globalThis: null, document: r34ClDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          chrome: { dom: { openOrClosedShadowRoot: (el) => (el === r34ClHost ? r34ClRoot : null) } },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r34ClSb.globalThis = r34ClSb;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r34cl", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r34ClSb).closedTainted, true, 'closed-root Full name with credit-card description taints (Round 34 P1-1)');
+        vm.runInContext(`(${closedFinSrc})("r34cl", 5000)`, r34ClSb);
+        // P2-2: Oversized dynamic selector list (> 64 selectors) sets `dynamicSelsTruncated = true` and wide sibling list overflows cleanly at `maxNodes`.
+        const r34HugeSel = Array.from({ length: 80 }, (_, i) => `.s${i}::after`).join(', ');
+        const r34DynSheet = { cssRules: [{ selectorText: r34HugeSel, style: Object.assign(['content'], { getPropertyValue: () => 'var(--lbl)' }) }] };
+        const r34DynBody = makeEl('body', {}, [makeEl('input', { type: 'text', 'aria-label': 'City' })]);
+        const r34DynDoc = { firstElementChild: r34DynBody, documentElement: r34DynBody, body: r34DynBody, styleSheets: [r34DynSheet], getElementById: () => null };
+        r34DynBody.getRootNode = () => r34DynDoc;
+        r34DynBody.firstElementChild.getRootNode = () => r34DynDoc;
+        const r34DynSb = vm.createContext({
+          globalThis: null, document: r34DynDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r34DynSb.globalThis = r34DynSb;
+        vm.runInContext(`(${armSrc})("r34dyn", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r34DynSb);
+        assert.equal(r34DynSb.__impeccableTreeGuards.get('r34dyn').dynamicSelsTruncated, true, 'expanded dynamic selector list > 64 sets dynamicSelsTruncated (Round 34 P2-2)');
+        vm.runInContext(`(${sealSrc})("r34dyn")`, r34DynSb);
+        const r34WideChildren = Array.from({ length: 200 }, () => makeEl('span', {}));
+        const r34WideBody = makeEl('body', {}, r34WideChildren);
+        const r34WideDoc = { firstElementChild: r34WideBody, documentElement: r34WideBody, body: r34WideBody, getElementById: () => null };
+        r34WideBody.getRootNode = () => r34WideDoc;
+        const r34WideSb = vm.createContext({
+          globalThis: null, document: r34WideDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r34WideSb.globalThis = r34WideSb;
+        assert.equal(vm.runInContext(`(${armSrc})("r34wide", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 50, 512, 16, 5000)`, r34WideSb).overflow, true, 'wide sibling list exceeding maxNodes overflows during enqueue (Round 34 P2-2)');
 
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;

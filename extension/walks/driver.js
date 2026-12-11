@@ -1878,8 +1878,8 @@ function normalizeSecretText(s) {
  * still catches every explicit secret instruction (verification code, PIN, card number, password, CVV, etc.) while allowing passive billing guidance (Round 22 P1-3).
  */
 const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|code\s+(?:zur|fur)\s+(?:bestatigung|verifizierung|anmeldung|authentifizierung)|numero\s+de\s+tarjeta|codigo\s+(?:de\s+(?:seguridad|verificacion|confirmacion|acceso|autenticacion|inicio\s+de\s+sesion)|para\s+(?:verificar|confirmar|autenticar))|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+(?:de\s+(?:securite|verification|confirmation|connexion|validation|acces)|d\s*(?:authentification|acces|activation))|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica|conferma|accesso|autenticazione)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao|confirmacao|acesso|autenticacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode|bevestigingscode|toegangscode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|account(?:\s+(?:num(?:ber)?|no))?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder|owner(?:\s+name)?)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|account(?:num(?:ber)?)?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder|owner(?:name)?)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|owner(?:\s+name)?|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|secure|3\s*d\s*s?(?:\s+secure)?|authenticator|recovery|backup|one\s*time|single\s*use|one\s*use|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|text\s+message|e\s*mail|temp(?:orary)?|access|unlock|reset|transaction|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:two|2|multi|second)\s*(?:step|factor)\s*(?:verif(?:y|ication)|auth(?:entication)?|code|login|sign\s+in|check|challenge)\b|\b(?:two|2|multi|second)\s*factor\b|\bcode\s+(?:sent\s+(?:by|via|to)\s+(?:(?:your|the)\s+)?(?:sms|text|phone|mobile|e\s*mail|mail|inbox|device|app|number|authenticator|account)|from\s+(?:(?:your|the)\s+)?(?:sms|text|phone|e\s*mail|mail|inbox|authenticator|app|device)|we\s+(?:just\s+)?sent|you\s+received|to\s+(?:confirm|verify|sign\s+in|log\s+in|continue|authenticate|unlock)|for\s+(?:(?:the|your|this|my)\s+)?(?:verif(?:y|ication)|auth(?:entication|enticator)?|confirm(?:ation)?|security|login|log\s+in|sign\s+in|signin|2\s*fa|mfa|two\s*(?:step|factor)|access|unlock|reset|recovery|account|payment|transaction|checkout|identity|device|session))\b|\b(?:pin|passcode|otp|token)\s+for\s+(?:(?:the|your|this|my)\s+)?(?:verif(?:y|ication)|auth(?:entication|enticator)?|confirm(?:ation)?|security|login|log\s+in|sign\s+in|access|unlock)\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b(?:\d+|four|five|six|seven|eight|nine|ten)\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:mpin|tpin|epin|ipin)\b|\b(?:security|card|atm|debit|credit|bank(?:ing)?|upi|transaction|wire|payout|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm(?:ation)?|re\s*enter|re\s*type|repeat|verify|verification|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|e\s*mail|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|(?:\d+|four|five|six|seven|eight)\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed|confirm(?:ation)?|verif(?:y|ication)|repeat|again|re\s*enter|re\s*type|check|match)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|upi|transaction|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
-/** Deterministic O(n) ordinary-field recognizer (no backtracking regex): returns true ONLY when a short normalized label consists solely of ordinary field terms and neutral qualifiers with at least one core field term. When `allowPersonName` is false (payment-group context or payment-prefixed `name`/`id` resolution), person-name fields (`Full name`, `First name`, `Last name`) are NOT exempted so cardholder inputs still redact (Round 20 P2-3, Round 27 P2-3, Round 28 P1-2, Round 29 P1-2, P2-3). */
-function isOrdinaryFieldName(normText, allowPersonName = true) {
+/** Deterministic O(n) ordinary-field recognizer (no backtracking regex): returns true ONLY when a short normalized label consists solely of ordinary non-person address/contact/neutral field terms with at least one core field term. Person-name fields (`Full name`, `First name`, `Last name`) are NEVER exempted so cardholder inputs with payment descriptions, groups, or identifiers always redact (Round 20 P2-3, Round 29 P1-2, Round 34 P1-1). */
+function isOrdinaryFieldName(normText) {
   const raw = String(normText ?? '').trim();
   if (!raw || raw.length > 160) return false;
   const tokens = raw.toLowerCase().split(/\s+/);
@@ -1894,14 +1894,12 @@ function isOrdinaryFieldName(normText, allowPersonName = true) {
     '邮政编码', '郵政編碼', '邮编', '郵編', '地址', '账单地址', '賬單地址', '城市', '搜索',
     '우편번호', '주소', '검색', 'адрес', 'город', 'поиск',
   ]);
-  const personOne = new Set(['お名前']);
   const twoWord = new Set([
     'postal code', 'post code', 'zip code', 'street address', 'address line', 'promo code', 'coupon code',
     'discount code', 'voucher code', 'referral code', 'e mail', 'email address', 'phone number',
     'company name', 'card title', 'map pin', 'pin note',
     'postcard number', 'codigo postal', 'code postal', 'codice postale', '청구 주소', 'почтовый индекс',
   ]);
-  const personTwo = new Set(['first name', 'last name', 'full name']);
   const threeWord = new Set([
     'e mail address', 'pin to top', 'direccion de facturacion', 'direccion de envio',
     'adresse de facturation', 'adresse de livraison',
@@ -1921,13 +1919,13 @@ function isOrdinaryFieldName(normText, allowPersonName = true) {
     }
     if (i + 1 < tokens.length) {
       const pair = `${tokens[i]} ${tokens[i + 1]}`;
-      if (twoWord.has(pair) || (allowPersonName && personTwo.has(pair))) {
+      if (twoWord.has(pair)) {
         hasCore = true;
         i += 2;
         continue;
       }
     }
-    if (oneWord.has(tokens[i]) || (allowPersonName && personOne.has(tokens[i]))) {
+    if (oneWord.has(tokens[i])) {
       hasCore = true;
       i += 1;
       continue;
@@ -2190,16 +2188,14 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       guards.delete(oldest);
     }
     const re = new RegExp(namePattern, 'iu');
-    const isOrdinaryNorm = typeof ordinaryFn === 'function' ? ordinaryFn : (normText, allowPersonName = true) => {
+    const isOrdinaryNorm = typeof ordinaryFn === 'function' ? ordinaryFn : (normText) => {
       const raw = String(normText ?? '').trim();
       if (!raw || raw.length > 160) return false;
       const tokens = raw.toLowerCase().split(/\s+/);
       if (tokens.length === 0 || tokens.length > 16) return false;
       const quals = new Set(['billing', 'shipping', 'mailing', 'home', 'work', 'delivery', 'residential', 'business', 'contact', 'recipient', 'optional', 'required', 'or', 'and']);
       const oneWord = new Set(['postal', 'postcode', 'zip', 'zipcode', 'city', 'town', 'state', 'province', 'region', 'country', 'county', 'street', 'address', 'apt', 'apartment', 'suite', 'unit', 'email', 'phone', 'company', 'postleitzahl', 'rechnungsadresse', 'lieferadresse', 'strasse', 'stadt', 'land', 'ciudad', 'pais', 'ville', 'pays', 'indirizzo', 'citta', 'cep', 'endereco', '郵便番号', '住所', '請求先住所', '市区町村', 'メール', 'メールアドレス', '電話番号', '検索', 'クーポンコード', '邮政编码', '郵政編碼', '邮编', '郵編', '地址', '账单地址', '賬單地址', '城市', '搜索', '우편번호', '주소', '검색', 'адрес', 'город', 'поиск']);
-      const personOne = new Set(['お名前']);
       const twoWord = new Set(['postal code', 'post code', 'zip code', 'street address', 'address line', 'promo code', 'coupon code', 'discount code', 'voucher code', 'referral code', 'e mail', 'email address', 'phone number', 'company name', 'card title', 'map pin', 'pin note', 'postcard number', 'codigo postal', 'code postal', 'codice postale', '청구 주소', 'почтовый индекс']);
-      const personTwo = new Set(['first name', 'last name', 'full name']);
       const threeWord = new Set(['e mail address', 'pin to top', 'direccion de facturacion', 'direccion de envio', 'adresse de facturation', 'adresse de livraison']);
       let hasCore = false;
       let i = 0;
@@ -2208,9 +2204,9 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         if (i + 2 < tokens.length && tokens[i] === 'address' && tokens[i + 1] === 'line' && /^\d+$/.test(tokens[i + 2])) { hasCore = true; i += 3; continue; }
         if (i + 1 < tokens.length) {
           const pair = `${tokens[i]} ${tokens[i + 1]}`;
-          if (twoWord.has(pair) || (allowPersonName && personTwo.has(pair))) { hasCore = true; i += 2; continue; }
+          if (twoWord.has(pair)) { hasCore = true; i += 2; continue; }
         }
-        if (oneWord.has(tokens[i]) || (allowPersonName && personOne.has(tokens[i]))) { hasCore = true; i += 1; continue; }
+        if (oneWord.has(tokens[i])) { hasCore = true; i += 1; continue; }
         if (quals.has(tokens[i])) { i += 1; continue; }
         return false;
       }
@@ -2400,7 +2396,11 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       isMarked, hasMarkedAncestor, recordMarkedAncestors: null, isField, isTextLike, isDefinedCustomEl, hasObservableCustomGroupName, hasObservableCustomSemantics, matchesBoundedText, isPrimaryTextSecret, isOrdinaryText, strongDescRe, isSecretEl: null, sigOf: null, onMutation: null,
       observeRoot: null, labelTargetsOf: null, registerLabelDep: null, addFlag: null, checkAnimations: null,
     };
-    const step = () => { if (++state.budget > maxNodes) { state.overflow = true; return false; } return true; };
+    const scanDeadlineAt = now + 1_500;
+    const step = () => {
+      if (++state.budget > maxNodes || ((state.budget & 63) === 0 && Date.now() > scanDeadlineAt)) { state.overflow = true; return false; }
+      return true;
+    };
     const recordMarkedAncestors = (el, into = state.markedAncestors, ownerMap = null) => {
       const work = [el];
       const visited = new Set();
@@ -2573,9 +2573,15 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     const CSS_CROSS_SEL_RE = /[+~]|:has\b|:nth-/i;
     const CSS_RULE_MAX = 5_000;
     const CSS_WORK_MAX = 20_000;
+    const CSS_DYN_SEL_MAX = 64;
+    const CSS_DYN_SEL_CHARS_MAX = 4_096;
+    const CSS_MATCH_MAX = 2_000;
     const cssDeadlineAt = Date.now() + 250;
     let cssRuleCount = 0;
     let cssWorkCount = 0;
+    let cssDynSelCount = 0;
+    let cssDynSelChars = 0;
+    let cssMatchCount = 0;
     const cssSheetCache = new Map();
     const CSS_DYNAMIC_CONTENT_RE = /\b(?:var|attr|counter|counters|open-quote|close-quote|no-open-quote|no-close-quote)\s*\(?/i;
     const isDynamicCssContent = (raw) => {
@@ -2661,8 +2667,16 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
               if (touchesAffecting && (touchesCounter || !fullSel || CSS_CROSS_SEL_RE.test(fullSel))) summary.cross = true;
               if (touchesDynamicContent && fullSel) {
                 for (const part of fullSel.split(',')) {
-                  const base = part.replace(/::?(?:before|after|marker)\b/gi, '').trim();
-                  summary.dynamicSels.push(base || '*');
+                  const base = part.replace(/::?(?:before|after|marker)\b/gi, '').trim() || '*';
+                  cssDynSelCount += 1;
+                  cssDynSelChars += base.length;
+                  if (cssDynSelCount > CSS_DYN_SEL_MAX || cssDynSelChars > CSS_DYN_SEL_CHARS_MAX) {
+                    summary.opaque = true;
+                    summary.cross = true;
+                    state.dynamicSelsTruncated = true;
+                    return;
+                  }
+                  summary.dynamicSels.push(base);
                 }
               }
             }
@@ -2685,11 +2699,17 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     // Classify verified static pseudo-element text (e.g. `label.req::after { content: " (required)"; }` or `content: "Password"`) through normal label matching while conservatively redacting dynamic/unobservable generated content (Round 18 P1-3, Round 19 P2-2, Round 24 P2-5).
     const inspectGeneratedContent = (el, hashFn = null, onStaticText = null) => {
       if (!el || el.nodeType !== 1) return false;
+      if (state.dynamicSelsTruncated || Date.now() > scanDeadlineAt) { state.cssOpaque = true; return true; }
       const root = el.getRootNode?.() ?? document;
       const dynSels = state.dynamicContentSelectors.get(root);
       let matchesDynamic = false;
       if (dynSels && dynSels.length > 0 && typeof el.matches === 'function') {
         for (const sel of dynSels) {
+          if (++cssMatchCount > CSS_MATCH_MAX || ((cssMatchCount & 63) === 0 && Date.now() > scanDeadlineAt)) {
+            state.cssOpaque = true;
+            state.dynamicSelsTruncated = true;
+            return true;
+          }
           try { if (el.matches(sel)) { matchesDynamic = true; break; } } catch { matchesDynamic = true; break; }
         }
       }
@@ -3317,13 +3337,17 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     const OWNS_IDS_MAX = 1_024;
     const OWNS_CHARS_MAX = 16_384;
     let ownsIdChars = 0;
+    let enqueuedNodes = 0;
     const rootStack = [[document, false]];
     while (rootStack.length && !state.overflow && !state.invalidated) {
       const [root, rootMarked] = rootStack.pop();
       if (!root) continue;
       observe(root);
       const elStack = [];
-      for (let c = root.firstElementChild; c; c = c.nextElementSibling) elStack.push([c, rootMarked]);
+      for (let c = root.firstElementChild; c; c = c.nextElementSibling) {
+        if (++enqueuedNodes > maxNodes || ((enqueuedNodes & 63) === 0 && Date.now() > scanDeadlineAt)) { state.overflow = true; break; }
+        elStack.push([c, rootMarked]);
+      }
       while (elStack.length && !state.overflow && !state.invalidated) {
         const [el, markedNow] = elStack.pop();
         if (!el || !step()) break;
@@ -3388,7 +3412,10 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
           }
           rootStack.push([el.shadowRoot, nextMarked]);
         }
-        for (let c = el.firstElementChild; c; c = c.nextElementSibling) elStack.push([c, nextMarked]);
+        for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
+          if (++enqueuedNodes > maxNodes || ((enqueuedNodes & 63) === 0 && Date.now() > scanDeadlineAt)) { state.overflow = true; break; }
+          elStack.push([c, nextMarked]);
+        }
       }
     }
     // Pass 2: classify uncovered fields once `markedAncestors` is complete; skip descendants covered via slot/shadow marked ancestry without reading their attributes (Round 5 P1-2, P1-3, Round 6 P2-3, Round 7 P1-3, P1-4).
@@ -3484,15 +3511,20 @@ function finishTreeGuardInWorld(token, maxFlagged) {
     const ownerMap = new Map();
     const postOwnsTargets = new Map();
     const postForLabels = new Map();
+    const scanDeadlineAt = Date.now() + 1_500;
+    let enqueuedNodes = 0;
     const rootStack = [[document, false]];
     while (rootStack.length && !state.overflow && !state.invalidated) {
       const [root, rootMarked] = rootStack.pop();
       if (!root) continue;
       const elStack = [];
-      for (let c = root.firstElementChild; c; c = c.nextElementSibling) elStack.push([c, rootMarked]);
+      for (let c = root.firstElementChild; c; c = c.nextElementSibling) {
+        if (++enqueuedNodes > state.maxNodes || ((enqueuedNodes & 63) === 0 && Date.now() > scanDeadlineAt)) { state.overflow = true; break; }
+        elStack.push([c, rootMarked]);
+      }
       while (elStack.length && !state.overflow && !state.invalidated) {
         const [el, markedNow] = elStack.pop();
-        if (!el || ++state.budget > state.maxNodes) { state.overflow = true; break; }
+        if (!el || ++state.budget > state.maxNodes || ((state.budget & 63) === 0 && Date.now() > scanDeadlineAt)) { state.overflow = true; break; }
         if (el.tagName === 'LABEL') {
           const forRaw = el.getAttribute?.('for');
           if (forRaw != null) {
@@ -3561,7 +3593,10 @@ function finishTreeGuardInWorld(token, maxFlagged) {
           if (el.shadowRoot.slotAssignment === 'manual') addOut(el);
           rootStack.push([el.shadowRoot, nextMarked]);
         }
-        for (let c = el.firstElementChild; c; c = c.nextElementSibling) elStack.push([c, nextMarked]);
+        for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
+          if (++enqueuedNodes > state.maxNodes || ((enqueuedNodes & 63) === 0 && Date.now() > scanDeadlineAt)) { state.overflow = true; break; }
+          elStack.push([c, nextMarked]);
+        }
       }
     }
     // Verify pre-snapshot AX ownership (`aria-owns` and `ariaOwnsElements`) did not change during the snapshot window (Round 19 P1-1).
@@ -3718,15 +3753,20 @@ function rearmTreeGuardInWorld(token) {
     state.checking = false;
     state.flagged = null;
     state.budget = 0;
+    const rearmDeadlineAt = Date.now() + 1_500;
+    let rearmEnqueued = 0;
     const rootStack = [[document, false]];
     while (rootStack.length && !state.overflow && !state.invalidated) {
       const [root, rootMarked] = rootStack.pop();
       if (!root) continue;
       const elStack = [];
-      for (let c = root.firstElementChild; c; c = c.nextElementSibling) elStack.push([c, rootMarked]);
+      for (let c = root.firstElementChild; c; c = c.nextElementSibling) {
+        if (++rearmEnqueued > state.maxNodes || ((rearmEnqueued & 63) === 0 && Date.now() > rearmDeadlineAt)) { state.overflow = true; break; }
+        elStack.push([c, rootMarked]);
+      }
       while (elStack.length && !state.overflow && !state.invalidated) {
         const [el, markedNow] = elStack.pop();
-        if (!el || ++state.budget > state.maxNodes) { state.overflow = true; break; }
+        if (!el || ++state.budget > state.maxNodes || ((state.budget & 63) === 0 && Date.now() > rearmDeadlineAt)) { state.overflow = true; break; }
         const ownMarked = state.isMarked(el);
         if (ownMarked || state.hasMarkedAncestor(el)) { state.unsafeToRetry = true; state.invalidated = true; break; }
         if (el.shadowRoot) {
@@ -3741,7 +3781,10 @@ function rearmTreeGuardInWorld(token) {
             break;
           }
         }
-        for (let c = el.firstElementChild; c; c = c.nextElementSibling) elStack.push([c, markedNow]);
+        for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
+          if (++rearmEnqueued > state.maxNodes || ((rearmEnqueued & 63) === 0 && Date.now() > rearmDeadlineAt)) { state.overflow = true; break; }
+          elStack.push([c, markedNow]);
+        }
       }
     }
     if (state.overflow || state.invalidated || state.unsafeToRetry) {
@@ -3984,16 +4027,14 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     }
     const html = 'http://www.w3.org/1999/xhtml';
     const re = typeof namePattern === 'string' && namePattern ? new RegExp(namePattern, 'iu') : null;
-    const isOrdinaryNorm = (normText, allowPersonName = true) => {
+    const isOrdinaryNorm = (normText) => {
       const raw = String(normText ?? '').trim();
       if (!raw || raw.length > 160) return false;
       const tokens = raw.toLowerCase().split(/\s+/);
       if (tokens.length === 0 || tokens.length > 16) return false;
       const quals = new Set(['billing', 'shipping', 'mailing', 'home', 'work', 'delivery', 'residential', 'business', 'contact', 'recipient', 'optional', 'required', 'or', 'and']);
       const oneWord = new Set(['postal', 'postcode', 'zip', 'zipcode', 'city', 'town', 'state', 'province', 'region', 'country', 'county', 'street', 'address', 'apt', 'apartment', 'suite', 'unit', 'email', 'phone', 'company', 'postleitzahl', 'rechnungsadresse', 'lieferadresse', 'strasse', 'stadt', 'land', 'ciudad', 'pais', 'ville', 'pays', 'indirizzo', 'citta', 'cep', 'endereco', '郵便番号', '住所', '請求先住所', '市区町村', 'メール', 'メールアドレス', '電話番号', '検索', 'クーポンコード', '邮政编码', '郵政編碼', '邮编', '郵編', '地址', '账单地址', '賬單地址', '城市', '搜索', '우편번호', '주소', '검색', 'адрес', 'город', 'поиск']);
-      const personOne = new Set(['お名前']);
       const twoWord = new Set(['postal code', 'post code', 'zip code', 'street address', 'address line', 'promo code', 'coupon code', 'discount code', 'voucher code', 'referral code', 'e mail', 'email address', 'phone number', 'company name', 'card title', 'map pin', 'pin note', 'postcard number', 'codigo postal', 'code postal', 'codice postale', '청구 주소', 'почтовый индекс']);
-      const personTwo = new Set(['first name', 'last name', 'full name']);
       const threeWord = new Set(['e mail address', 'pin to top', 'direccion de facturacion', 'direccion de envio', 'adresse de facturation', 'adresse de livraison']);
       let hasCore = false;
       let i = 0;
@@ -4002,9 +4043,9 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         if (i + 2 < tokens.length && tokens[i] === 'address' && tokens[i + 1] === 'line' && /^\d+$/.test(tokens[i + 2])) { hasCore = true; i += 3; continue; }
         if (i + 1 < tokens.length) {
           const pair = `${tokens[i]} ${tokens[i + 1]}`;
-          if (twoWord.has(pair) || (allowPersonName && personTwo.has(pair))) { hasCore = true; i += 2; continue; }
+          if (twoWord.has(pair)) { hasCore = true; i += 2; continue; }
         }
-        if (oneWord.has(tokens[i]) || (allowPersonName && personOne.has(tokens[i]))) { hasCore = true; i += 1; continue; }
+        if (oneWord.has(tokens[i])) { hasCore = true; i += 1; continue; }
         if (quals.has(tokens[i])) { i += 1; continue; }
         return false;
       }
@@ -4226,9 +4267,16 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     const extractClosedStaticCssText = (raw) => String(raw ?? '').replace(/\\([\x22\x27\\])/g, '$1').replace(/[\x22\x27]/g, ' ').replace(/\s+/g, ' ').trim();
     const CSS_CLOSED_RULE_MAX = 5_000;
     const CSS_CLOSED_WORK_MAX = 20_000;
+    const CSS_CLOSED_DYN_SEL_MAX = 64;
+    const CSS_CLOSED_DYN_SEL_CHARS_MAX = 4_096;
+    const CSS_CLOSED_MATCH_MAX = 2_000;
     const closedCssDeadlineAt = Date.now() + 250;
+    const closedScanDeadlineAt = now + 1_500;
     let closedCssRuleCount = 0;
     let closedCssWorkCount = 0;
+    let closedCssDynSelCount = 0;
+    let closedCssDynSelChars = 0;
+    let closedCssMatchCount = 0;
     const closedCssSheetCache = new Map();
     const collectClosedContentRules = (root) => {
       if (!root || state.dynamicContentSelectors.has(root)) return;
@@ -4304,8 +4352,16 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
               if (touchesAffecting && (touchesCounter || !fullSel || CSS_CLOSED_CROSS_SEL_RE.test(fullSel))) summary.cross = true;
               if (touchesDynamicContent && fullSel) {
                 for (const part of fullSel.split(',')) {
-                  const base = part.replace(/::?(?:before|after|marker)\b/gi, '').trim();
-                  summary.dynamicSels.push(base || '*');
+                  const base = part.replace(/::?(?:before|after|marker)\b/gi, '').trim() || '*';
+                  closedCssDynSelCount += 1;
+                  closedCssDynSelChars += base.length;
+                  if (closedCssDynSelCount > CSS_CLOSED_DYN_SEL_MAX || closedCssDynSelChars > CSS_CLOSED_DYN_SEL_CHARS_MAX) {
+                    summary.opaque = true;
+                    summary.cross = true;
+                    state.dynamicSelsTruncated = true;
+                    return;
+                  }
+                  summary.dynamicSels.push(base);
                 }
               }
             }
@@ -4328,11 +4384,18 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     };
     const inspectClosedGeneratedContent = (el, onStaticText = null) => {
       if (!el || el.nodeType !== 1) return false;
+      if (state.dynamicSelsTruncated || Date.now() > closedScanDeadlineAt) { state.cssOpaque = true; return true; }
       const rn = el.getRootNode?.() ?? document;
       collectClosedContentRules(rn);
+      if (state.dynamicSelsTruncated) return true;
       const sels = state.dynamicContentSelectors.get(rn);
       if (sels && sels.length > 0 && typeof el.matches === 'function') {
         for (const sel of sels) {
+          if (++closedCssMatchCount > CSS_CLOSED_MATCH_MAX || ((closedCssMatchCount & 63) === 0 && Date.now() > closedScanDeadlineAt)) {
+            state.cssOpaque = true;
+            state.dynamicSelsTruncated = true;
+            return true;
+          }
           try { if (el.matches(sel)) return true; } catch { return true; }
         }
       }
@@ -4533,7 +4596,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           const cur = tStack.pop();
           if (!cur || seen.has(cur)) continue;
           seen.add(cur);
-          if (++state.budget > maxNodes) { state.overflow = true; return true; }
+          if (++state.budget > maxNodes || ((state.budget & 63) === 0 && Date.now() > closedScanDeadlineAt)) { state.overflow = true; return true; }
           if (isMarked(cur) || hasMarkedAncestor(cur)) return true;
           if (cur === subjectEl) continue;
           if (isValueBearingControl(cur)) {
@@ -4864,11 +4927,15 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     observeStructure(document);
     const allFields = [];
     const closedHosts = [];
+    let closedEnqueued = 0;
     const stack = [];
-    for (let c = document.firstElementChild; c; c = c.nextElementSibling) stack.push([c, false, false]);
+    for (let c = document.firstElementChild; c; c = c.nextElementSibling) {
+      if (++closedEnqueued > maxNodes || ((closedEnqueued & 63) === 0 && Date.now() > closedScanDeadlineAt)) { state.overflow = true; break; }
+      stack.push([c, false, false]);
+    }
     while (stack.length && !state.overflow) {
       const [el, closedNow, markedNow] = stack.pop();
-      if (++state.budget > maxNodes) { state.overflow = true; break; }
+      if (++state.budget > maxNodes || ((state.budget & 63) === 0 && Date.now() > closedScanDeadlineAt)) { state.overflow = true; break; }
       if (el.tagName === 'LABEL') {
         const forAttr = readAttr(el, 'for');
         if (forAttr.overflow) { state.overflow = true; break; }
@@ -4896,7 +4963,10 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         } else {
           observeStructure(el.shadowRoot);
         }
-        for (let c = el.shadowRoot.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow, nextMarked]);
+        for (let c = el.shadowRoot.firstElementChild; c; c = c.nextElementSibling) {
+          if (++closedEnqueued > maxNodes || ((closedEnqueued & 63) === 0 && Date.now() > closedScanDeadlineAt)) { state.overflow = true; break; }
+          stack.push([c, closedNow, nextMarked]);
+        }
       } else {
         const closed = openClosed(el);
         if (closed === 'error') { state.tainted = true; break; }
@@ -4908,10 +4978,16 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           const hostRoot = el.getRootNode?.();
           if (hostRoot && (hostRoot === document || hostRoot.nodeType === 11)) observeLabelRoot(hostRoot);
           observeClosed(closed);
-          for (let c = closed.firstElementChild; c; c = c.nextElementSibling) stack.push([c, true, nextMarked]);
+          for (let c = closed.firstElementChild; c; c = c.nextElementSibling) {
+            if (++closedEnqueued > maxNodes || ((closedEnqueued & 63) === 0 && Date.now() > closedScanDeadlineAt)) { state.overflow = true; break; }
+            stack.push([c, true, nextMarked]);
+          }
         }
       }
-      for (let c = el.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow, nextMarked]);
+      for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
+        if (++closedEnqueued > maxNodes || ((closedEnqueued & 63) === 0 && Date.now() > closedScanDeadlineAt)) { state.overflow = true; break; }
+        stack.push([c, closedNow, nextMarked]);
+      }
     }
     // Build one bounded, transitive label/description dependency graph for ALL controls in the initial synchronous scan so both `pre-reader` ARIA text/attribute observation (Round 26 P1-1) and closed-root label participation (Round 9 P2-3, Round 18 P1-1, Round 25 P2-4) share complete coverage.
     if (!state.overflow && !state.tainted && (allFields.length > 0 || closedHosts.length > 0)) {
@@ -5266,26 +5342,40 @@ function finishClosedRootGuard(token, maxNodes) {
       if (el.nodeType !== 1 || el.shadowRoot || (el.namespaceURI && el.namespaceURI !== html)) return null;
       try { return getClosed.call(globalThis.chrome.dom, el) ?? null; } catch { return 'error'; }
     };
+    const finDeadlineAt = Date.now() + 1_500;
+    let finEnqueued = 0;
     const stack = [];
-    for (let c = document.firstElementChild; c; c = c.nextElementSibling) stack.push([c, false, false]);
+    for (let c = document.firstElementChild; c; c = c.nextElementSibling) {
+      if (++finEnqueued > maxNodes || ((finEnqueued & 63) === 0 && Date.now() > finDeadlineAt)) { state.overflow = true; break; }
+      stack.push([c, false, false]);
+    }
     while (stack.length && !state.overflow && !state.tainted) {
       const [el, closedNow, markedNow] = stack.pop();
-      if (++state.budget > maxNodes) { state.overflow = true; break; }
+      if (++state.budget > maxNodes || ((state.budget & 63) === 0 && Date.now() > finDeadlineAt)) { state.overflow = true; break; }
       const nextMarked = markedNow || isMarked(el);
       if (closedNow && nextMarked) { state.tainted = true; break; }
       if (el.shadowRoot) {
         if (closedNow ? !state.hadOpenInClosed.has(el) : !state.observedOpen.has(el.shadowRoot)) { state.tainted = true; break; }
-        for (let c = el.shadowRoot.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow, nextMarked]);
+        for (let c = el.shadowRoot.firstElementChild; c; c = c.nextElementSibling) {
+          if (++finEnqueued > maxNodes || ((finEnqueued & 63) === 0 && Date.now() > finDeadlineAt)) { state.overflow = true; break; }
+          stack.push([c, closedNow, nextMarked]);
+        }
       } else {
         const closed = openClosed(el);
         if (closed === 'error') { state.tainted = true; break; }
         if (closed) {
           state.hasClosedRoots = true;
           if (nextMarked || !state.hadClosed.has(el)) { state.tainted = true; break; }
-          for (let c = closed.firstElementChild; c; c = c.nextElementSibling) stack.push([c, true, nextMarked]);
+          for (let c = closed.firstElementChild; c; c = c.nextElementSibling) {
+            if (++finEnqueued > maxNodes || ((finEnqueued & 63) === 0 && Date.now() > finDeadlineAt)) { state.overflow = true; break; }
+            stack.push([c, true, nextMarked]);
+          }
         }
       }
-      for (let c = el.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow, nextMarked]);
+      for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
+        if (++finEnqueued > maxNodes || ((finEnqueued & 63) === 0 && Date.now() > finDeadlineAt)) { state.overflow = true; break; }
+        stack.push([c, closedNow, nextMarked]);
+      }
     }
     if (!state.overflow && !state.tainted && state.lightMarked instanceof Set) {
       for (const el of state.lightMarked) {
@@ -6123,6 +6213,7 @@ function hearTree() {
     const usedDocTokens = new Set();
     let topEntry = null;
     const postOkDocTokens = new Set();
+    const finalizedClosedFrameIds = new Set();
     let closedFinished = false;
     let lastUnstable = false;
     let lastRetryable = false;
@@ -6144,17 +6235,13 @@ function hearTree() {
           const expected = armedClosedFrames.get(r.frameId);
           if (!expected) continue;
           seenPost.add(r.frameId);
-          if (r.result?.ok && r.result.token === closedToken && r.result.excluded !== true && r.result.closedTainted !== true && r.result.docToken === expected.docToken && (r.documentId ?? null) === expected.documentId) {
-            postOkDocTokens.add(expected.docToken);
+          if (r.result && typeof r.result === 'object' && r.result.token === closedToken) {
+            finalizedClosedFrameIds.add(r.frameId);
+            if (r.result.ok && r.result.excluded !== true && r.result.closedTainted !== true && r.result.docToken === expected.docToken && (r.documentId ?? null) === expected.documentId) {
+              postOkDocTokens.add(expected.docToken);
+            }
           }
         }
-      } else {
-        await withTimeout(chrome.scripting.executeScript({
-          target: { tabId, frameIds: armedClosedIds },
-          injectImmediately: true,
-          func: cancelClosedRootGuard,
-          args: [closedToken],
-        }), GUARD_CLEANUP_MS, undefined);
       }
     };
     const ownerTab = walk;
@@ -6521,20 +6608,11 @@ function hearTree() {
         contextId: e.contextId,
         returnByValue: true,
       }).catch(() => undefined))), GUARD_CLEANUP_MS, undefined);
-      const armedClosedIds = Array.from(armedClosedFrames.keys());
-      const unconfirmedClosedIds = Array.from(attemptedClosedFrameIds).filter((fid) => !armedClosedFrames.has(fid));
-      if (!closedFinished && armedClosedIds.length > 0) {
+      // Cancel every attempted closed-root guard (timed-out arming, unreached finalization, or partial finalization response) lacking confirmed cleanup (Round 12 P3-5, Round 34 P3-3).
+      const uncleanedClosedIds = Array.from(attemptedClosedFrameIds).filter((fid) => !finalizedClosedFrameIds.has(fid));
+      if (uncleanedClosedIds.length > 0) {
         await withTimeout(chrome.scripting.executeScript({
-          target: { tabId, frameIds: armedClosedIds },
-          injectImmediately: true,
-          func: cancelClosedRootGuard,
-          args: [closedToken],
-        }), GUARD_CLEANUP_MS, undefined);
-      }
-      // Cancel any attempted closed-root arms whose initial executeScript timed out before confirming (Round 12 P3-5).
-      if (unconfirmedClosedIds.length > 0) {
-        await withTimeout(chrome.scripting.executeScript({
-          target: { tabId, frameIds: unconfirmedClosedIds },
+          target: { tabId, frameIds: uncleanedClosedIds },
           injectImmediately: true,
           func: cancelClosedRootGuard,
           args: [closedToken],
