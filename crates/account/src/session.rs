@@ -148,6 +148,20 @@ impl Session {
     pub fn load(account: &Account) -> Result<Session, SessionError> {
         Self::load_with(
             account,
+            None,
+            MigrationPolicy::current(),
+            crate::store::env_credential_store_override(),
+            &mut RealOps,
+        )
+    }
+
+    /// [`Session::load`] for a caller that already holds the lifecycle lock
+    /// (such as `setup forget`), avoiding self-deadlock during one-time
+    /// credential backend migration.
+    pub(crate) fn load_holding(account: &Account, lock: &Lock) -> Result<Session, SessionError> {
+        Self::load_with(
+            account,
+            Some(lock),
             MigrationPolicy::current(),
             crate::store::env_credential_store_override(),
             &mut RealOps,
@@ -156,6 +170,7 @@ impl Session {
 
     fn load_with(
         account: &Account,
+        held_lock: Option<&Lock>,
         policy: MigrationPolicy,
         store_override: Option<Backend>,
         ops: &mut dyn SecretOps,
@@ -171,7 +186,12 @@ impl Session {
             && store_override != Some(Backend::Keychain)
             && state.backend == Backend::Keychain
         {
-            let lock = store.lock().map_err(SessionError::Local)?;
+            let owned_lock = if held_lock.is_none() {
+                Some(store.lock().map_err(SessionError::Local)?)
+            } else {
+                None
+            };
+            let lock = held_lock.or(owned_lock.as_ref()).unwrap();
             let state = ops
                 .try_state(&store)
                 .map_err(SessionError::Local)?
@@ -217,7 +237,7 @@ impl Session {
                 generation: next_gen,
                 ..secret
             };
-            ops.save_interactive(&store, &lock, &next_state, &next_secret)
+            ops.save_interactive(&store, lock, &next_state, &next_secret)
                 .map_err(SessionError::Local)?;
             return Ok(Session {
                 client: Client::new(account),
@@ -234,7 +254,12 @@ impl Session {
             && state.file_until_signed
             && ops.keychain_unlocked()
         {
-            let lock = store.lock().map_err(SessionError::Local)?;
+            let owned_lock = if held_lock.is_none() {
+                Some(store.lock().map_err(SessionError::Local)?)
+            } else {
+                None
+            };
+            let lock = held_lock.or(owned_lock.as_ref()).unwrap();
             let state = ops
                 .try_state(&store)
                 .map_err(SessionError::Local)?
@@ -261,7 +286,7 @@ impl Session {
                     ..secret.clone()
                 };
                 if ops
-                    .save_noninteractive(&store, &lock, &next_state, &next_secret)
+                    .save_noninteractive(&store, lock, &next_state, &next_secret)
                     .is_ok()
                 {
                     return Ok(Session {
@@ -1241,6 +1266,7 @@ mod migration_tests {
         let mut ops = FakeOps::new(Some(secret.clone()));
         let session = Session::load_with(
             &account,
+            None,
             MigrationPolicy::MoveKeychainToFile,
             None,
             &mut ops,
@@ -1271,6 +1297,7 @@ mod migration_tests {
         let mut ops2 = FakeOps::new(None);
         let session2 = Session::load_with(
             &account,
+            None,
             MigrationPolicy::MoveKeychainToFile,
             None,
             &mut ops2,
@@ -1303,6 +1330,7 @@ mod migration_tests {
         }));
         let session = Session::load_with(
             &account,
+            None,
             MigrationPolicy::MoveKeychainToFile,
             None,
             &mut ops,
@@ -1322,6 +1350,7 @@ mod migration_tests {
         }));
         let err = Session::load_with(
             &account,
+            None,
             MigrationPolicy::MoveKeychainToFile,
             None,
             &mut ops,
@@ -1342,6 +1371,7 @@ mod migration_tests {
         ops.keychain_read_err = Some("the keychain prompt was declined".into());
         let err = Session::load_with(
             &account,
+            None,
             MigrationPolicy::MoveKeychainToFile,
             None,
             &mut ops,
@@ -1363,6 +1393,7 @@ mod migration_tests {
         let mut ops = FakeOps::new(Some(secret));
         let err = Session::load_with(
             &account,
+            None,
             MigrationPolicy::MoveKeychainToFile,
             None,
             &mut ops,
@@ -1381,6 +1412,7 @@ mod migration_tests {
         let mut ops = FakeOps::new(Some(secret));
         let session = Session::load_with(
             &account,
+            None,
             MigrationPolicy::MoveKeychainToFile,
             Some(Backend::Keychain),
             &mut ops,
@@ -1474,6 +1506,7 @@ mod migration_tests {
         let mut ops = FakeOps::new(None);
         let session = Session::load_with(
             &account,
+            None,
             MigrationPolicy::ReturnFileToKeychain,
             None,
             &mut ops,
@@ -1497,6 +1530,7 @@ mod migration_tests {
         let mut ops = FakeOps::new(None);
         let session = Session::load_with(
             &account,
+            None,
             MigrationPolicy::ReturnFileToKeychain,
             None,
             &mut ops,
@@ -1512,6 +1546,7 @@ mod migration_tests {
         let mut ops = FakeOps::new(None);
         let session = Session::load_with(
             &account,
+            None,
             MigrationPolicy::ReturnFileToKeychain,
             Some(Backend::File),
             &mut ops,
@@ -1528,6 +1563,7 @@ mod migration_tests {
         ops.keychain_unlocked = false;
         let session = Session::load_with(
             &account,
+            None,
             MigrationPolicy::ReturnFileToKeychain,
             None,
             &mut ops,
@@ -1544,6 +1580,7 @@ mod migration_tests {
         ops.keychain_write_err = Some("keychain write failed (-25308)".into());
         let session = Session::load_with(
             &account,
+            None,
             MigrationPolicy::ReturnFileToKeychain,
             None,
             &mut ops,
@@ -1570,6 +1607,45 @@ mod migration_tests {
         assert_eq!(ops.noninteractive_keychain_writes, 0);
         assert_eq!(session.state.backend, Backend::File);
         assert!(store.dir().join("credentials.json").exists());
+        let _ = std::fs::remove_dir_all(account.home);
+    }
+
+    #[test]
+    fn load_holding_migrates_without_deadlocking_in_either_direction() {
+        // 1. Keychain -> File while caller already holds store.lock() (e.g. `setup forget`).
+        let (account, store, _state, secret) = setup_state(Backend::Keychain, false, 2);
+        let lock = store.lock().unwrap();
+        let mut ops = FakeOps::new(Some(secret));
+        let session = Session::load_with(
+            &account,
+            Some(&lock),
+            MigrationPolicy::MoveKeychainToFile,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert_eq!(session.state.backend, Backend::File);
+        assert!(session.state.file_until_signed);
+        assert_eq!(session.state.generation, 3);
+        drop(lock);
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // 2. File -> Keychain while caller already holds store.lock().
+        let (account, store, _state, _secret) = setup_state(Backend::File, true, 4);
+        let lock = store.lock().unwrap();
+        let mut ops = FakeOps::new(None);
+        let session = Session::load_with(
+            &account,
+            Some(&lock),
+            MigrationPolicy::ReturnFileToKeychain,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert_eq!(session.state.backend, Backend::Keychain);
+        assert!(!session.state.file_until_signed);
+        assert_eq!(session.state.generation, 5);
+        drop(lock);
         let _ = std::fs::remove_dir_all(account.home);
     }
 }

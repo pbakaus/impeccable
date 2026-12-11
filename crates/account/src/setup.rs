@@ -350,7 +350,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         let url = format!("{}/cli/v1/setup/forget", a.issuer);
         let store = Store::new(&a);
         let account_lock = store.lock().ok()?;
-        Session::load(&a)
+        Session::load_holding(&a, &account_lock)
             .ok()?
             .call_locked(&account_lock, |c, t| c.post_json(&url, t, json!({})))
             .ok()

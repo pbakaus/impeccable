@@ -296,9 +296,10 @@ pub fn login_for_loop(io: &mut Io) -> LoginOutcome {
 }
 
 /// Whether a sign-in is stored here, read offline and silently: `install` asks this
-/// before it offers one.
+/// before it offers one. Uses `load_quietly` so a locked or denied Keychain item
+/// never triggers an interactive prompt during install or login pre-checks.
 pub fn has_sign_in(io: &Io) -> bool {
-    Account::from_env(&io.env).ok().is_some_and(|account| Session::load(&account).is_ok())
+    Account::from_env(&io.env).ok().is_some_and(|account| Session::load_quietly(&account).is_ok())
 }
 
 /// Whether a sign-in is recorded, from the stored state alone: the credential isn't
@@ -428,7 +429,11 @@ fn already_signed_in(io: &mut Io, unless_stale: bool) -> bool {
 
 fn already_signed_in_inner(io: &mut Io, unless_stale: bool) -> Option<()> {
     let account = Account::from_env(&io.env).ok()?;
-    let mut session = Session::load(&account).ok()?;
+    // Non-interactive read: if an existing Keychain entry would prompt (for example
+    // after a person declined the migration prompt and ran `npx impeccable login`
+    // as advised), skip straight to the fresh browser sign-in instead of repeating
+    // the Keychain dialog.
+    let mut session = Session::load_quietly(&account).ok()?;
     // A sign-in missing a scope the service now offers is the one the "needs a fresh
     // sign-in" notices send here: that one signs in again.
     if unless_stale && stale_grant::fresh_sign_in_adds(&account, &session.state) {
