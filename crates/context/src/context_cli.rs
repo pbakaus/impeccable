@@ -1093,14 +1093,71 @@ fn beta_cache_path(stable: &str) -> String {
     }
 }
 
+fn same_path(a: &str, b: &str) -> bool {
+    a == b
+        || std::path::Path::new(a) == std::path::Path::new(b)
+        || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(ca), Ok(cb)) if ca == cb)
+}
+
+fn user_override_skill_dirs(cwd: &str, env: &Env, home: &str) -> Vec<String> {
+    let opencode_cfg = if let Some(v) = env.get("OPENCODE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        v.clone()
+    } else if let Some(v) = env.get("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        jsp::join(&[v, "opencode"])
+    } else {
+        jsp::join(&[home, ".config", "opencode"])
+    };
+    let devin_cfg = if cfg!(windows) {
+        if let Some(v) = env.get("APPDATA").filter(|v| !v.is_empty()) {
+            jsp::join(&[v, "devin"])
+        } else if let Some(v) = env.get("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+            jsp::join(&[v, "devin"])
+        } else {
+            jsp::join(&[home, ".config", "devin"])
+        }
+    } else if let Some(v) = env.get("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        jsp::join(&[v, "devin"])
+    } else {
+        jsp::join(&[home, ".config", "devin"])
+    };
+    let dsh_home = env
+        .get("DSH_HOME")
+        .filter(|v| !v.is_empty())
+        .map(|v| jsp::resolve(cwd, &[v]))
+        .filter(|resolved| {
+            let resolved_home = jsp::resolve(cwd, &[home]);
+            let rel = jsp::relative(cwd, &resolved_home, resolved);
+            !jsp::is_absolute(&rel) && rel != ".." && !rel.starts_with(&format!("..{}", jsp::SEP))
+        })
+        .unwrap_or_else(|| jsp::join(&[home, ".dsh"]));
+    let hermes_home = crate::hermes::hermes_global_home(env, cwd, home);
+
+    vec![
+        jsp::join(&[home, ".gemini", "config", "skills", "impeccable"]),
+        jsp::join(&[&opencode_cfg, "skills", "impeccable"]),
+        jsp::join(&[&devin_cfg, "skills", "impeccable"]),
+        jsp::join(&[&dsh_home, "skills", "impeccable"]),
+        jsp::join(&[&hermes_home, "skills", "impeccable"]),
+        jsp::join(&[home, ".pi", "agent", "skills", "impeccable"]),
+        jsp::join(&[home, ".omp", "agent", "skills", "impeccable"]),
+        jsp::join(&[home, "workspace", "custom-skills", "impeccable"]),
+    ]
+}
+
 /// Detect whether the running skill comes from a user-level (`--user`) or
 /// project-level (`--project`) installation so `UPDATE_AVAILABLE` can print an
 /// explicit, non-interactive command for that scope. Returns `None` for source
 /// checkouts or layouts whose root is neither home nor an ancestor of `cwd`.
 fn skill_install_scope(cwd: &str, env: &Env, provider: &Provider) -> Option<&'static str> {
     let skill_dir = provider.skill_dir.as_deref()?;
-    let install_root = crate::provider::install_root_from_skill_dir(skill_dir)?;
     let home = homedir(env);
+    if user_override_skill_dirs(cwd, env, &home)
+        .iter()
+        .any(|candidate| same_path(skill_dir, candidate))
+    {
+        return Some("--user");
+    }
+    let install_root = crate::provider::install_root_from_skill_dir(skill_dir)?;
     if crate::util::is_home_dir(&install_root, &home) {
         return Some("--user");
     }
@@ -1123,7 +1180,7 @@ fn skill_install_scope(cwd: &str, env: &Env, provider: &Provider) -> Option<&'st
 /// `@beta` is named only once a beta pointer exists.
 fn build_update_directive(local: &str, latest: &str, cmd: &str) -> String {
     format!(
-        "UPDATE_AVAILABLE: A newer Impeccable skill is available (installed v{}, latest v{}). Mention it once, in this form: \"A newer Impeccable (v{}) is available. Update now? It runs `{cmd}`, which updates installed skills, bundled agent files, the engine, and hook manifests for detected harnesses (add `--no-hooks` to leave hook manifests untouched).\" Do not run `{cmd}` in this turn, whatever the user answers: it rewrites the skill files this session is reading, and the update only takes effect in the next session, so there is nothing to gain now. Run it in a later turn with stdin closed (for example `{cmd} < /dev/null`), only after the user has asked for it in their own words. Continue the current task now without waiting, and do not raise this again.",
+        "UPDATE_AVAILABLE: A newer Impeccable skill is available (installed v{}, latest v{}). Mention it once, in this form: \"A newer Impeccable (v{}) is available. Update now? It runs `{cmd}`, which updates installed skills, bundled agent files, the engine, and hook manifests for detected harnesses (add `--no-hooks` to skip installing new hooks; existing legacy hook entries may still be repaired).\" Do not run `{cmd}` in this turn, whatever the user answers: it rewrites the skill files this session is reading, and the update only takes effect in the next session, so there is nothing to gain now. Run it in a later turn with stdin closed (for example `{cmd} < /dev/null`), only after the user has asked for it in their own words. Continue the current task now without waiting, and do not raise this again.",
         local, latest, latest
     )
 }
@@ -2869,12 +2926,14 @@ mod update_check_tests {
         let sub = repo.join("apps/web");
         let user_skill = home.join(".claude/skills/impeccable");
         let agy_skill = home.join(".gemini/config/skills/impeccable");
+        let opencode_skill = home.join(".config/opencode/skills/impeccable");
+        let pi_skill = home.join(".pi/agent/skills/impeccable");
         let proj_skill = repo.join(".claude/skills/impeccable");
-        for d in [&user_skill, &agy_skill, &proj_skill, &sub] {
+        for d in [&user_skill, &agy_skill, &opencode_skill, &pi_skill, &proj_skill, &sub] {
             std::fs::create_dir_all(d).unwrap();
         }
         std::fs::create_dir_all(repo.join(".git")).unwrap();
-        for d in [&user_skill, &agy_skill, &proj_skill] {
+        for d in [&user_skill, &agy_skill, &opencode_skill, &pi_skill, &proj_skill] {
             std::fs::write(d.join("SKILL.md"), "---\nversion: 4.13.0\n---\n").unwrap();
         }
 
@@ -2899,11 +2958,17 @@ mod update_check_tests {
 
         let user_out = boot_for(&user_skill, &sub, "cache-user.json");
         assert!(user_out.contains("It runs `npx impeccable update --user --yes`"), "{user_out}");
-        assert!(user_out.contains("hook manifests for detected harnesses (add `--no-hooks`"), "{user_out}");
+        assert!(user_out.contains("hook manifests for detected harnesses (add `--no-hooks` to skip installing new hooks"), "{user_out}");
         assert!(user_out.contains("with stdin closed (for example `npx impeccable update --user --yes < /dev/null`)"), "{user_out}");
 
         let agy_out = boot_for(&agy_skill, &sub, "cache-agy.json");
         assert!(agy_out.contains("It runs `npx impeccable update --user --yes`"), "{agy_out}");
+
+        let opencode_out = boot_for(&opencode_skill, &sub, "cache-opencode.json");
+        assert!(opencode_out.contains("It runs `npx impeccable update --user --yes`"), "{opencode_out}");
+
+        let pi_out = boot_for(&pi_skill, &sub, "cache-pi.json");
+        assert!(pi_out.contains("It runs `npx impeccable update --user --yes`"), "{pi_out}");
 
         let proj_out = boot_for(&proj_skill, &sub, "cache-proj.json");
         assert!(proj_out.contains("It runs `npx impeccable update --project --yes`"), "{proj_out}");

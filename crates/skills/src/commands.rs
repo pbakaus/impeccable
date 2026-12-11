@@ -1186,15 +1186,26 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
     if !yes {
         if !prompt.stdin_tty {
             util::rm_rf(&tmp_dir);
-            let scope_flag = match scope {
-                Some(Scope::User) => " --user",
-                Some(Scope::Project) => " --project",
-                None => "",
-            };
+            let mut retry = String::from("npx impeccable update");
+            match scope {
+                Some(Scope::User) => retry.push_str(" --user"),
+                Some(Scope::Project) => retry.push_str(" --project"),
+                None => {}
+            }
+            if let Some(p) = get_flag_value(flags, "--providers") {
+                retry.push_str(&format!(" --providers={p}"));
+            }
+            if let Some(c) = get_flag_value(flags, "--channel") {
+                retry.push_str(&format!(" --channel={c}"));
+            }
+            if !install_hooks {
+                retry.push_str(" --no-hooks");
+            }
+            retry.push_str(" --yes");
             err(
                 io,
                 &format!(
-                    "Cannot prompt for confirmation because stdin is not a TTY. Re-run with `npx impeccable update{scope_flag} --yes` (add `--no-hooks` to leave hook manifests untouched)."
+                    "Cannot prompt for confirmation because stdin is not a TTY. Re-run with `{retry}`."
                 ),
             );
             return Err(Flow::Exit(1));
@@ -1454,12 +1465,15 @@ mod offline_install_tests {
 
         let (code, stdout, stderr) = run_args(
             &fx,
-            &["update", "--project", "--no-hooks"],
+            &["update", "--project", "--providers=claude", "--no-hooks"],
             &[("IMPECCABLE_BUNDLE_PATH", &bundle)],
         );
         assert_eq!(code, 1, "stdout:\n{stdout}\nstderr:\n{stderr}");
         assert!(stderr.contains("stdin is not a TTY"), "{stderr}");
-        assert!(stderr.contains("npx impeccable update --project --yes"), "{stderr}");
+        assert!(
+            stderr.contains("npx impeccable update --project --providers=claude --no-hooks --yes"),
+            "{stderr}"
+        );
         assert!(!stdout.contains("Update skills in"), "must not print confirmation prompt when non-TTY:\n{stdout}");
         assert_eq!(std::fs::read(&skill_md).unwrap(), before, "existing skill must remain untouched");
         assert!(!std::path::Path::new(&format!("{}/.claude/skills/impeccable/NEW.md", fx.project)).exists());
