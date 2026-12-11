@@ -155,7 +155,7 @@ describe('agent session', () => {
   globalThis.WebSocket = class { static OPEN = 1; close() {} };
   globalThis.createImageBitmap = async () => ({ close() {} });
   globalThis.OffscreenCanvas = class { getContext() { return { drawImage() {} }; } async convertToBlob() { return new Blob(['x']); } };
-  const tabs = { created: 0, removed: [] };
+  const tabs = { created: 0, removed: [], got: 0 };
   /** What Chrome shows outside the panel: the toolbar badge and the notices. */
   const shown = { badge: '', notices: new Map() };
   const panel = { windows: [], opened: [], closed: [] };
@@ -194,7 +194,7 @@ describe('agent session', () => {
       onRemoved: event('removed'), onReplaced: event('replaced'), onCreated: event('created'), onUpdated: event('updated'), async query({ active }) { return active ? [{ id: 3, windowId: 1 }] : []; },
       async sendMessage(tabId, msg) { page.asked.push([tabId, msg]); return page.answer(msg); },
       async captureVisibleTab() { visibleCaptures += 1; return 'data:image/png;base64,'; },
-      async create() { tabs.created += 1; return { id: 11, windowId: 1 }; }, async get() { return { id: 11, windowId: 1, width: 800, height: 600, active: true, title: 'Issues' }; },
+      async create() { tabs.created += 1; return { id: 11, windowId: 1 }; }, async get() { tabs.got += 1; return { id: 11, windowId: 1, width: 800, height: 600, active: true, title: 'UNSAFE_TAB_TITLE_SECRET' }; },
       async group() { return 5; }, async remove(id) { tabs.removed.push(id); }, async update() {},
     },
     tabGroups: { async update() {}, async get() { return { title: 'Impeccable · Claude Code' }; } },
@@ -288,6 +288,8 @@ describe('agent session', () => {
     const result = await opened;
     const tree = said(result);
     assert.equal(result.isError, undefined, tree);
+    assert.match(tree, /^Issues\nhttps:\/\/linear\.app\/acme/, 'title comes from the guarded AX snapshot, never chrome.tabs.get');
+    assert.doesNotMatch(tree, /UNSAFE_TAB_TITLE_SECRET/, 'chrome.tabs.get title is never leaked into page()');
     assert.match(tree, /heading "Active issues"/);
     assert.match(tree, /button "New issue" \[40\]/);
     assert.doesNotMatch(tree, /hunter22|918273|4242|5555 5555|847291/);

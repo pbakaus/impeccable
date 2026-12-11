@@ -160,14 +160,15 @@ async function treeText() {
   visit(root, 0, '');
   if (cut) lines.push('… (cut here: scroll, or look at a screenshot)');
   const titleRedacted = Boolean(value?.titleRedacted || !(value?.nodes?.length));
-  return { tree: lines.join('\n'), titleRedacted };
+  // Use only the sanitized title from the same guarded AX snapshot — never a fresh unguarded `chrome.tabs.get` (P1-4).
+  const title = !titleRedacted && root?.name?.value ? String(root.name.value).replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+  return { tree: lines.join('\n'), title };
 }
 
 /** What the agent reads after a step: where the tab is now, and its tree. */
 async function page(note = '') {
-  const { tree, titleRedacted } = await treeText();
-  const tab = titleRedacted ? null : await chrome.tabs.get(walk.tabId).catch(() => null);
-  const head = `${tab?.title ? `${tab.title.slice(0, 200)}\n` : ''}${walk.url}`;
+  const { tree, title } = await treeText();
+  const head = `${title ? `${title}\n` : ''}${walk.url}`;
   return text(`${note ? `${note}\n` : ''}${head}\n\n${tree}`);
 }
 

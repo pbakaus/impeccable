@@ -1843,7 +1843,7 @@ function normalizeSecretText(s) {
     .trim();
 }
 /** Broad name heuristic for unmarked password, payment card, PIN and one-time/verification code fields (REN-3303). */
-const SECRET_NAME = /passw|pwd|\bpasscode\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\b(?:credit|debit|payment)\s+card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\bexp(?:ir(?:y|ation))?\s*(?:date|month|year|mm|yy)\b|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|pin)\s*(?:code|token|key)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|new|current|enter|your|\d+\s*digit)\s*pin\b|\bpin\s*(?:(?:code|num(?:ber)?|no)\b|#)|^pin(?:\s+\d+\s*digits?)?$|\b(?:otp|2fa|mfa|totp)\b/i;
+const SECRET_NAME = /passw|pwd|\bpasscode\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\b(?:credit|debit|payment)\s+card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\bexp(?:ir(?:y|ation))?\s*(?:date|month|year|mm|yy)\b|^expir(?:y|ation)(?:\s+(?:optional|required|date|mm|yy|yyyy))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|pin)\s*(?:code|num(?:ber)?|token|key|digits?)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|new|current|enter|your|\d+\s*digit)\s*pin\b|\bpin\s*(?:(?:code|num(?:ber)?|no)\b|#)|^pin(?:\s+(?:optional|required|\d+\s*digits?))*$|\b(?:otp|2fa|mfa|totp)\b/i;
 /** Maximum DOM nodes walked across one guarded tree read before failing closed. */
 const GUARD_NODES_MAX = 50_000;
 /** Maximum flagged elements tracked per frame before failing closed. */
@@ -1852,12 +1852,21 @@ const GUARD_FLAGGED_MAX = 500;
 const GUARD_RAW_NODES_MAX = 4_000;
 /** Maximum concurrent CDP calls per in-world membership batch (P2-6). */
 const GUARD_RESOLVE_CONCURRENCY = 32;
-/** Maximum wall-clock duration (ms) for one guarded tree read before failing closed (P2-6). */
+/** Maximum wall-clock duration (ms) for one guarded tree read before failing closed (P2-7). */
 const GUARD_DEADLINE_MS = 5_000;
+/** Maximum wall-clock duration (ms) for guard cleanup in `finally` so a stalled renderer cannot block the queue (P2-7). */
+const GUARD_CLEANUP_MS = 1_000;
 /** Maximum live guard entries kept per world before pruning stale/oldest entries. */
 const GUARD_ENTRIES_MAX = 16;
 /** Maximum age (ms) of an unconsumed guard entry before automatic expiry cleanup (P2-7). */
 const GUARD_TTL_MS = 30_000;
+/** Race a promise against a real timeout, always clearing the timer so stalled CDP/scripting calls settle cleanly (P2-7). */
+function withTimeout(promise, ms, fallback = null) {
+  const wait = Math.max(1, ms);
+  let timer;
+  const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(fallback), wait); });
+  return Promise.race([Promise.resolve(promise).catch(() => fallback), timeout]).finally(() => clearTimeout(timer));
+}
 /** Per-worker monotonic token and serialization queue so overlapping `hear` reads never clobber each other. */
 let guardTokenSeq = 0;
 let hearTreeQueue = Promise.resolve();
@@ -1964,13 +1973,26 @@ function armTreeGuardInWorld(token, namePattern, normFn, maxNodes, maxFlagged, m
       return textRoles.has(get(el, 'role'));
     };
     const state = {
-      token, armedAt: now, timer: null, secret: new Set(), markedWrappers: new Set(), mutated: new Set(),
-      sigs: new Map(), fields: new Set(), hadOpenShadow: new Set(), labelDeps: new Map(), idDeps: new Map(),
+      token, armedAt: now, timer: null, secret: new Set(), markedWrappers: new Set(), markedAncestors: new Set(),
+      mutated: new Set(), sigs: new Map(), fields: new Set(), hadOpenShadow: new Set(), labelDeps: new Map(), idDeps: new Map(),
       observers, listeners, overflow: false, invalidated: false, checking: false, rootTitleSecret: false,
       hasNonFieldFlag: false, budget: 0, maxNodes, maxFlagged, flagged: null,
-      isMarked, hasMarkedAncestor, isField, isSecretEl: null, sigOf: null, flagSubtree: null, onMutation: null,
+      isMarked, hasMarkedAncestor, recordMarkedAncestors: null, isField, isSecretEl: null, sigOf: null, flagSubtree: null, onMutation: null,
     };
     const step = () => { if (++state.budget > maxNodes) { state.overflow = true; return false; } return true; };
+    const recordMarkedAncestors = (el, into = state.markedAncestors) => {
+      let cur = el;
+      let hops = 0;
+      while (cur && ++hops <= 200) {
+        if (cur.nodeType === 1) into.add(cur);
+        if (cur.assignedSlot) { cur = cur.assignedSlot; continue; }
+        if (cur.parentNode) { cur = cur.parentNode; continue; }
+        if (cur.host) { cur = cur.host; continue; }
+        break;
+      }
+      if (hops > 200) state.invalidated = true;
+    };
+    state.recordMarkedAncestors = recordMarkedAncestors;
     const addFlag = (into, node) => {
       if (state.overflow || state.invalidated || !node) return false;
       into.add(node);
@@ -1978,31 +2000,39 @@ function armTreeGuardInWorld(token, namePattern, normFn, maxNodes, maxFlagged, m
       if (into.size > maxFlagged) { state.overflow = true; return false; }
       return true;
     };
+    // Separate text-sampling budget (300 chars) from structural taint inspection so long intros never hide a trailing marked span (Round 5 P1-3).
     const boundedText = (el, limit = 300) => {
-      if (hasMarkedAncestor(el)) return { tainted: true, text: '' };
+      if (state.markedAncestors.has(el) || hasMarkedAncestor(el) || isMarked(el)) return { tainted: true, text: '' };
       let out = '';
       const stack = [el];
-      while (stack.length && out.length < limit && !state.overflow) {
+      while (stack.length && !state.overflow) {
         const cur = stack.pop();
         if (!cur || !step()) break;
-        if (isMarked(cur)) return { tainted: true, text: '' };
+        if (isMarked(cur) || state.markedAncestors.has(cur)) return { tainted: true, text: '' };
         if (cur.nodeType === 3) {
-          const rem = limit - out.length;
-          const piece = typeof cur.substringData === 'function'
-            ? cur.substringData(0, rem)
-            : String(cur.nodeValue ?? '').slice(0, rem);
-          if (piece) out += piece;
+          if (out.length < limit) {
+            const rem = limit - out.length;
+            const piece = typeof cur.substringData === 'function'
+              ? cur.substringData(0, rem)
+              : String(cur.nodeValue ?? '').slice(0, rem);
+            if (piece) out += piece;
+          }
         } else if (cur.nodeType === 1 && cur.childNodes) {
           for (let i = cur.childNodes.length - 1; i >= 0; i--) stack.push(cur.childNodes[i]);
         }
       }
+      if (state.overflow) return { tainted: true, text: '' };
       return { tainted: false, text: out };
     };
     const labelTargetsOf = (el) => {
       const targets = [];
+      let truncated = false;
       const root = el.getRootNode?.() ?? document;
       for (const attr of ['aria-labelledby', 'aria-describedby']) {
-        const ids = getRaw(el, attr).split(/\s+/).filter(Boolean);
+        const full = String(el.getAttribute?.(attr) ?? '');
+        if (full.length > 4_096) { truncated = true; continue; }
+        const ids = full.split(/\s+/).filter(Boolean);
+        if (ids.length > 64) { truncated = true; continue; }
         for (const id of ids) {
           let dep = state.idDeps.get(id);
           if (!dep) { dep = new Set(); state.idDeps.set(id, dep); }
@@ -2014,16 +2044,18 @@ function armTreeGuardInWorld(token, namePattern, normFn, maxNodes, maxFlagged, m
       if (el.labels) {
         for (let i = 0; i < el.labels.length; i++) if (el.labels[i]) targets.push(el.labels[i]);
       }
-      return targets;
+      return { targets, truncated };
     };
     const labelInfo = (el) => {
+      const { targets, truncated } = labelTargetsOf(el);
+      if (truncated) return { tainted: true, text: '' };
       let out = '';
-      for (const t of labelTargetsOf(el)) {
-        if (state.overflow) break;
+      for (const t of targets) {
+        if (state.overflow) return { tainted: true, text: '' };
+        if (state.markedAncestors.has(t) || hasMarkedAncestor(t) || isMarked(t)) return { tainted: true, text: '' };
         const piece = boundedText(t, Math.max(0, 300 - out.length));
         if (piece.tainted) return { tainted: true, text: '' };
-        if (piece.text) out = out ? `${out} ${piece.text}` : piece.text;
-        if (out.length >= 300) break;
+        if (piece.text && out.length < 300) out = out ? `${out} ${piece.text}` : piece.text;
       }
       return { tainted: false, text: out.slice(0, 300) };
     };
@@ -2055,8 +2087,10 @@ function armTreeGuardInWorld(token, namePattern, normFn, maxNodes, maxFlagged, m
         if (!cur || seen.has(cur) || !step()) continue;
         seen.add(cur);
         if (cur.nodeType !== 1) continue;
-        if (cur.tagName === 'SLOT' || cur.tagName === 'IFRAME' || cur.tagName === 'TITLE' || (isMarked(cur) && !isField(cur))) { state.invalidated = true; return; }
+        // Any unfamiliar shadow root in an added subtree lacks continuous observation coverage (Round 5 P1-1).
+        if (cur.shadowRoot || cur.tagName === 'SLOT' || cur.tagName === 'IFRAME' || cur.tagName === 'TITLE' || (isMarked(cur) && !isField(cur))) { state.invalidated = true; return; }
         if (isMarked(cur)) {
+          recordMarkedAncestors(cur);
           addFlag(state.markedWrappers, cur);
           if (!addFlag(into, cur)) return;
           continue;
@@ -2067,9 +2101,6 @@ function armTreeGuardInWorld(token, namePattern, normFn, maxNodes, maxFlagged, m
         if (cur.tagName === 'LABEL') {
           if (cur.control) addFlag(into, cur.control);
           else for (const f of state.fields) if (!addFlag(into, f)) return;
-        }
-        if (cur.shadowRoot) {
-          for (let c = cur.shadowRoot.firstElementChild; c; c = c.nextElementSibling) stack.push(c);
         }
         for (let c = cur.firstElementChild; c; c = c.nextElementSibling) stack.push(c);
       }
@@ -2083,16 +2114,14 @@ function armTreeGuardInWorld(token, namePattern, normFn, maxNodes, maxFlagged, m
         if (!cur || seen.has(cur) || !step()) continue;
         seen.add(cur);
         if (cur.nodeType !== 1) continue;
+        // Any open shadow root (observed or newly acquired) in a removed subtree invalidates the read (Round 5 P1-1).
         if (
-          isMarked(cur) || cur.tagName === 'SLOT' || cur.tagName === 'IFRAME' || cur.tagName === 'LABEL' || cur.tagName === 'TITLE'
-          || state.labelDeps.has(cur) || state.secret.has(cur) || state.markedWrappers.has(cur)
+          cur.shadowRoot || isMarked(cur) || cur.tagName === 'SLOT' || cur.tagName === 'IFRAME' || cur.tagName === 'LABEL' || cur.tagName === 'TITLE'
+          || state.labelDeps.has(cur) || state.secret.has(cur) || state.markedWrappers.has(cur) || state.markedAncestors.has(cur)
           || state.fields.has(cur) || state.hadOpenShadow.has(cur) || isSecretEl(cur)
         ) {
           state.invalidated = true;
           return;
-        }
-        if (cur.shadowRoot) {
-          for (let c = cur.shadowRoot.firstElementChild; c; c = c.nextElementSibling) stack.push(c);
         }
         for (let c = cur.firstElementChild; c; c = c.nextElementSibling) stack.push(c);
       }
@@ -2113,7 +2142,7 @@ function armTreeGuardInWorld(token, namePattern, normFn, maxNodes, maxFlagged, m
       if (state.checking) {
         for (const rec of records) {
           if (state.overflow || state.invalidated) return;
-          if (rec.type === 'attributes' && rec.target?.nodeType === 1 && isField(rec.target) && state.flagged?.has(rec.target)) continue;
+          if (rec.type === 'attributes' && rec.target?.nodeType === 1 && rec.attributeName !== 'slot' && rec.attributeName !== 'id' && rec.attributeName !== 'for' && isField(rec.target) && state.flagged?.has(rec.target)) continue;
           if (rec.type === 'characterData') {
             let cur = rec.target?.parentElement;
             let matched = false;
@@ -2181,37 +2210,25 @@ function armTreeGuardInWorld(token, namePattern, normFn, maxNodes, maxFlagged, m
         listeners.push({ target: root, fn: onSlotChange });
       }
     };
+    // Pass 1: observe all roots, collect marked wrappers + their full ancestor closure (`markedAncestors`), and collect fields.
     const rootStack = [document];
-    while (rootStack.length && !state.overflow) {
+    while (rootStack.length && !state.overflow && !state.invalidated) {
       const root = rootStack.pop();
       if (!root) continue;
       observe(root);
       const elStack = [];
       for (let c = root.firstElementChild; c; c = c.nextElementSibling) elStack.push(c);
-      while (elStack.length && !state.overflow) {
+      while (elStack.length && !state.overflow && !state.invalidated) {
         const el = elStack.pop();
         if (!el || !step()) break;
         if (el.tagName === 'TITLE' && hasMarkedAncestor(el)) state.rootTitleSecret = true;
         if (isMarked(el)) {
           if (el.tagName === 'HTML' || el.tagName === 'HEAD' || el.tagName === 'TITLE') state.rootTitleSecret = true;
+          recordMarkedAncestors(el);
           addFlag(state.markedWrappers, el);
           addFlag(state.secret, el);
-        } else if (isSecretEl(el)) {
-          addFlag(state.secret, el);
         }
-        if (isField(el)) {
-          state.fields.add(el);
-          for (const t of labelTargetsOf(el)) {
-            let deps = state.labelDeps.get(t);
-            if (!deps) { deps = new Set(); state.labelDeps.set(t, deps); }
-            deps.add(el);
-          }
-          if (!state.secret.has(el)) {
-            const sig = sigOf(el);
-            if (sig === 'tainted') addFlag(state.secret, el);
-            else state.sigs.set(el, sig);
-          }
-        }
+        if (isField(el)) state.fields.add(el);
         if (el.shadowRoot) {
           state.hadOpenShadow.add(el);
           rootStack.push(el.shadowRoot);
@@ -2219,7 +2236,24 @@ function armTreeGuardInWorld(token, namePattern, normFn, maxNodes, maxFlagged, m
         for (let c = el.firstElementChild; c; c = c.nextElementSibling) elStack.push(c);
       }
     }
-    if (state.overflow) {
+    // Pass 2: classify fields once `markedAncestors` is complete so forward `aria-describedby` references into marked subtrees are caught in O(1) (Round 5 P1-2, P1-3).
+    for (const el of state.fields) {
+      if (state.overflow || state.invalidated) break;
+      const { targets, truncated } = labelTargetsOf(el);
+      if (truncated) { addFlag(state.secret, el); continue; }
+      for (const t of targets) {
+        let deps = state.labelDeps.get(t);
+        if (!deps) { deps = new Set(); state.labelDeps.set(t, deps); }
+        deps.add(el);
+      }
+      if (!state.secret.has(el) && isSecretEl(el)) addFlag(state.secret, el);
+      if (!state.secret.has(el)) {
+        const sig = sigOf(el);
+        if (sig === 'tainted') addFlag(state.secret, el);
+        else state.sigs.set(el, sig);
+      }
+    }
+    if (state.overflow || state.invalidated) {
       disconnectAll();
       return { armed: true, token, overflow: true };
     }
@@ -2258,6 +2292,7 @@ function finishTreeGuardInWorld(token, maxFlagged) {
     }
     const flagged = new Set();
     const markedWrappers = new Set();
+    const markedAncestors = new Set();
     const addOut = (node) => {
       if (state.overflow || state.invalidated || !node) return false;
       if (node.isConnected === false) { state.invalidated = true; return false; }
@@ -2269,9 +2304,11 @@ function finishTreeGuardInWorld(token, maxFlagged) {
     for (const n of state.markedWrappers) {
       if (n.isConnected === false) { state.invalidated = true; break; }
       markedWrappers.add(n);
+      state.recordMarkedAncestors(n, markedAncestors);
     }
     for (const n of state.secret) if (!addOut(n)) break;
     for (const n of state.mutated) if (!addOut(n)) break;
+    const postFields = [];
     const rootStack = [document];
     while (rootStack.length && !state.overflow && !state.invalidated) {
       const root = rootStack.pop();
@@ -2285,12 +2322,10 @@ function finishTreeGuardInWorld(token, maxFlagged) {
         if (state.isMarked(el)) {
           if (el.tagName === 'HTML' || el.tagName === 'HEAD' || el.tagName === 'TITLE') state.rootTitleSecret = true;
           markedWrappers.add(el);
+          state.recordMarkedAncestors(el, markedAncestors);
           addOut(el);
-        } else if (state.isSecretEl(el)) {
-          addOut(el);
-        }
-        if (state.sigs.has(el) && state.sigs.get(el) !== state.sigOf(el)) {
-          addOut(el);
+        } else if (state.isField(el)) {
+          postFields.push(el);
         }
         if (el.shadowRoot) {
           if (!state.hadOpenShadow.has(el)) {
@@ -2302,6 +2337,12 @@ function finishTreeGuardInWorld(token, maxFlagged) {
         for (let c = el.firstElementChild; c; c = c.nextElementSibling) elStack.push(c);
       }
     }
+    state.markedAncestors = markedAncestors;
+    for (const el of postFields) {
+      if (state.overflow || state.invalidated) break;
+      if (state.isSecretEl(el)) addOut(el);
+      if (state.sigs.has(el) && state.sigs.get(el) !== state.sigOf(el)) addOut(el);
+    }
     for (const [el, prevSig] of state.sigs) {
       if (state.overflow || state.invalidated) break;
       if (!el.isConnected) { state.invalidated = true; break; }
@@ -2311,8 +2352,19 @@ function finishTreeGuardInWorld(token, maxFlagged) {
       cleanupAll();
       return { status: 'failed', token, checkAll: false, rootTitleSecret: true };
     }
+    const flaggedAncestors = new Set(markedAncestors);
+    for (const n of flagged) {
+      if (state.overflow || state.invalidated) break;
+      state.recordMarkedAncestors(n, flaggedAncestors);
+    }
+    if (state.overflow || state.invalidated) {
+      cleanupAll();
+      return { status: 'failed', token, checkAll: false, rootTitleSecret: true };
+    }
     state.flagged = flagged;
     state.markedWrappers = markedWrappers;
+    state.markedAncestors = markedAncestors;
+    state.flaggedAncestors = flaggedAncestors;
     // Keep observers armed (`checking = true`) through membership resolution & DOM descriptions until `sealTreeGuardInWorld` (P1-1).
     state.checking = true;
     const checkAll = markedWrappers.size > 0 || state.hasNonFieldFlag;
@@ -2356,9 +2408,8 @@ function sealTreeGuardInWorld(token) {
 }
 
 /**
- * In-world boolean predicate invoked via `Runtime.callFunctionOn` on resolved AX nodes (`this`), walking up
- * through light DOM, `<slot>` assignment (`assignedSlot`), and open shadow hosts (`ShadowRoot.host`) without
- * ever copying secret text or element attributes across CDP (P2-4).
+ * In-world predicate invoked via `Runtime.callFunctionOn` on resolved AX nodes (`this`), returning
+ * `{ direct, containsFlagged }` without ever copying secret text or attributes across CDP (P2-4, Round 5 P1-2).
  */
 function isNodeFlaggedInWorld(token) {
   const guards = globalThis.__impeccableTreeGuards;
@@ -2366,16 +2417,17 @@ function isNodeFlaggedInWorld(token) {
   if (!st || st.token !== token) return null;
   const set = st.flagged instanceof Set ? st.flagged : st.secret;
   if (!(set instanceof Set)) return null;
+  const containsFlagged = Boolean(st.flaggedAncestors?.has(this) || st.markedAncestors?.has(this));
   let cur = this;
   let hops = 0;
   while (cur && ++hops <= 200) {
-    if (set.has(cur) || st.markedWrappers?.has(cur)) return true;
+    if (set.has(cur) || st.markedWrappers?.has(cur)) return { direct: true, containsFlagged: true };
     if (cur.assignedSlot) { cur = cur.assignedSlot; continue; }
     if (cur.parentNode) { cur = cur.parentNode; continue; }
     if (cur.host) { cur = cur.host; continue; }
     break;
   }
-  return hops > 200 ? null : false;
+  return hops > 200 ? null : { direct: false, containsFlagged };
 }
 
 /** Idempotent cleanup invoked from `finally` to release guard state, timers and observers (P2-7, P2-9). */
@@ -2465,7 +2517,8 @@ function armClosedRootGuard(token, homeOrigin, maxNodes, maxEntries, ttlMs) {
         if (!cur || cur.nodeType !== 1) continue;
         if (++state.budget > maxNodes) { state.overflow = true; return; }
         if (cur.shadowRoot) {
-          observeStructure(cur.shadowRoot);
+          // Any added or removed subtree containing an unobserved open shadow root lacks continuous history (Round 5 P1-1).
+          if (!state.observedOpen.has(cur.shadowRoot)) { state.tainted = true; return; }
           for (let c = cur.shadowRoot.firstElementChild; c; c = c.nextElementSibling) stack.push(c);
         } else {
           const closed = openClosed(cur);
@@ -2558,7 +2611,7 @@ function finishClosedRootGuard(token, maxNodes) {
       const nextMarked = markedNow || isMarked(el);
       if (closedNow && nextMarked) { state.tainted = true; break; }
       if (el.shadowRoot) {
-        if (closedNow && !state.hadOpenInClosed.has(el)) { state.tainted = true; break; }
+        if (closedNow ? !state.hadOpenInClosed.has(el) : !state.observedOpen.has(el.shadowRoot)) { state.tainted = true; break; }
         for (let c = el.shadowRoot.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow, nextMarked]);
       } else {
         const closed = openClosed(el);
@@ -2595,21 +2648,23 @@ function cancelClosedRootGuard(token) {
  * When no marked wrappers or non-field flags exist (`!val.checkAll`), only field/iframe/relatedNodes candidates are queried.
  */
 async function resolveGuardResult(contextId, token, rawNodes, deadlineAt) {
-  if (Date.now() > deadlineAt) return { flaggedIds: new Set(), failed: true, rootTitleSecret: true, sealed: false };
-  const res = await cmd('Runtime.evaluate', {
+  if (Date.now() > deadlineAt) return { flaggedIds: new Set(), taintedOnlyIds: new Set(), failed: true, rootTitleSecret: true, sealed: false };
+  const res = await withTimeout(cmd('Runtime.evaluate', {
     expression: `(${finishTreeGuardInWorld})(${JSON.stringify(token)}, ${GUARD_FLAGGED_MAX})`,
     contextId,
     returnByValue: true,
-  }).catch(() => null);
+  }), deadlineAt - Date.now(), null);
   const val = res && !res.exceptionDetails ? res.result?.value : null;
   if (!val || typeof val !== 'object' || val.token !== token) {
-    return { flaggedIds: new Set(), failed: true, rootTitleSecret: true, sealed: false };
+    return { flaggedIds: new Set(), taintedOnlyIds: new Set(), failed: true, rootTitleSecret: true, sealed: false };
   }
   const rootTitleSecret = val.rootTitleSecret === true;
-  if (val.status === 'empty') return { flaggedIds: new Set(), failed: false, rootTitleSecret, sealed: false };
-  if (val.status !== 'check') return { flaggedIds: new Set(), failed: true, rootTitleSecret: true, sealed: val.status === 'failed' };
+  if (val.status === 'empty') return { flaggedIds: new Set(), taintedOnlyIds: new Set(), failed: false, rootTitleSecret, sealed: false };
+  if (val.status !== 'check') return { flaggedIds: new Set(), taintedOnlyIds: new Set(), failed: true, rootTitleSecret: true, sealed: val.status === 'failed' };
   const ids = new Set();
+  const taintedOnlyIds = new Set();
   const candidates = new Set();
+  const relatedTargets = new Set();
   const checkAll = val.checkAll === true;
   const isEditableAx = (n) => n.properties?.some((p) => p.name === 'editable') && n.properties?.some((p) => p.name === 'focusable' && p.value?.value === true);
   for (const n of rawNodes ?? []) {
@@ -2622,35 +2677,45 @@ async function resolveGuardResult(contextId, token, rawNodes, deadlineAt) {
     for (const p of n.properties ?? []) {
       if (!Array.isArray(p?.value?.relatedNodes)) continue;
       for (const rn of p.value.relatedNodes) {
-        if (Number.isInteger(rn?.backendDOMNodeId)) candidates.add(rn.backendDOMNodeId);
+        if (Number.isInteger(rn?.backendDOMNodeId)) {
+          candidates.add(rn.backendDOMNodeId);
+          relatedTargets.add(rn.backendDOMNodeId);
+        }
       }
     }
   }
-  if (candidates.size > GUARD_RAW_NODES_MAX) return { flaggedIds: new Set(), failed: true, rootTitleSecret: true, sealed: false };
+  if (candidates.size > GUARD_RAW_NODES_MAX) return { flaggedIds: new Set(), taintedOnlyIds: new Set(), failed: true, rootTitleSecret: true, sealed: false };
   const list = Array.from(candidates);
   let failed = false;
   for (let i = 0; i < list.length && !failed; i += GUARD_RESOLVE_CONCURRENCY) {
     if (Date.now() > deadlineAt) { failed = true; break; }
     const batch = list.slice(i, i + GUARD_RESOLVE_CONCURRENCY);
     await Promise.all(batch.map(async (backendNodeId) => {
-      const resolved = await cmd('DOM.resolveNode', { backendNodeId, executionContextId: contextId }).catch(() => null);
+      const resolved = await withTimeout(cmd('DOM.resolveNode', { backendNodeId, executionContextId: contextId }), deadlineAt - Date.now(), null);
       const objectId = resolved?.object?.objectId;
       if (!objectId) { failed = true; return; }
       try {
-        const hit = await cmd('Runtime.callFunctionOn', {
+        const hit = await withTimeout(cmd('Runtime.callFunctionOn', {
           objectId,
           functionDeclaration: isNodeFlaggedInWorld.toString(),
           arguments: [{ value: token }],
           returnByValue: true,
-        }).catch(() => null);
-        if (!hit || hit.exceptionDetails || typeof hit.result?.value !== 'boolean') failed = true;
-        else if (hit.result.value) ids.add(backendNodeId);
+        }), deadlineAt - Date.now(), null);
+        const hv = hit && !hit.exceptionDetails ? hit.result?.value : null;
+        if (typeof hv === 'boolean') {
+          if (hv) ids.add(backendNodeId);
+        } else if (hv && typeof hv === 'object' && typeof hv.direct === 'boolean' && typeof hv.containsFlagged === 'boolean') {
+          if (hv.direct) ids.add(backendNodeId);
+          else if (hv.containsFlagged && relatedTargets.has(backendNodeId)) taintedOnlyIds.add(backendNodeId);
+        } else {
+          failed = true;
+        }
       } finally {
-        await cmd('Runtime.releaseObject', { objectId }).catch(() => undefined);
+        await withTimeout(cmd('Runtime.releaseObject', { objectId }), GUARD_CLEANUP_MS, undefined);
       }
     }));
   }
-  return { flaggedIds: ids, failed, rootTitleSecret, sealed: false };
+  return { flaggedIds: ids, taintedOnlyIds, failed, rootTitleSecret, sealed: false };
 }
 
 /**
@@ -2660,7 +2725,7 @@ async function resolveGuardResult(contextId, token, rawNodes, deadlineAt) {
  * transitively depends on secret or DOM-flagged nodes are scrubbed to a fixed point (P1-1, P1-2). Root metadata
  * (`RootWebArea.name`/`description`) is scrubbed whenever `html`/`head`/`title` is marked or referenced (Round 4 P1-2).
  */
-async function withoutSecrets(nodes, { flaggedIds = null, failed = false, rootTitleSecret = false } = {}) {
+async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null, failed = false, rootTitleSecret = false, deadlineAt = null } = {}) {
   if (failed) return [];
   const editable = (n) => n.properties?.some((p) => p.name === 'editable') && n.properties?.some((p) => p.name === 'focusable' && p.value?.value === true);
   const isFieldNode = (n) => FIELD_ROLES.has(n.role?.value) || editable(n);
@@ -2691,13 +2756,17 @@ async function withoutSecrets(nodes, { flaggedIds = null, failed = false, rootTi
   if (flaggedIds?.size) {
     for (const id of flaggedIds) markBackend(id);
   }
+  if (taintedOnlyIds?.size) {
+    for (const id of taintedOnlyIds) if (Number.isInteger(id)) taintedBackends.add(id);
+  }
   if (rootTitleSecret) {
     for (const n of nodes) if (ROOT_ROLES.has(n.role?.value)) scrubRoot.add(n.nodeId);
   }
   const described = new Map();
   const describeOnce = (backendNodeId) => {
     if (!described.has(backendNodeId)) {
-      described.set(backendNodeId, cmd('DOM.describeNode', { backendNodeId, depth: 0 }).then((r) => r?.node ?? null, () => null));
+      const p = cmd('DOM.describeNode', { backendNodeId, depth: 0 }).then((r) => r?.node ?? null, () => null);
+      described.set(backendNodeId, deadlineAt ? withTimeout(p, deadlineAt - Date.now(), null) : p);
     }
     return described.get(backendNodeId);
   };
@@ -2827,50 +2896,52 @@ async function withoutSecrets(nodes, { flaggedIds = null, failed = false, rootTi
  * Arms the isolated-world guard and captures one frame's raw AXTree WITHOUT disconnecting its observers yet,
  * so parent-frame guards remain active across all descendant-frame snapshots and final DOM checks.
  */
-async function armAndReadFrame(frameId, targetFrameId) {
-  if (!targetFrameId) return { failed: true, contextId: null, token: null, raw: null, sealed: true };
+async function armAndReadFrame(frameId, targetFrameId, deadlineAt) {
+  if (!targetFrameId || Date.now() > deadlineAt) return { failed: true, contextId: null, token: null, raw: null, cleaned: null, sealed: true };
   const token = `g${++guardTokenSeq}`;
-  const created = await cmd('Page.createIsolatedWorld', { frameId: targetFrameId, worldName: READER }).catch(() => null);
+  const created = await withTimeout(cmd('Page.createIsolatedWorld', { frameId: targetFrameId, worldName: READER }), deadlineAt - Date.now(), null);
   const contextId = Number.isInteger(created?.executionContextId) ? created.executionContextId : null;
-  if (contextId === null) return { failed: true, contextId: null, token, raw: null, sealed: true };
-  const pre = await cmd('Runtime.evaluate', {
+  if (contextId === null) return { failed: true, contextId: null, token, raw: null, cleaned: null, sealed: true };
+  const pre = await withTimeout(cmd('Runtime.evaluate', {
     expression: `(${armTreeGuardInWorld})(${JSON.stringify(token)}, ${JSON.stringify(SECRET_NAME.source)}, (${normalizeSecretText}), ${GUARD_NODES_MAX}, ${GUARD_FLAGGED_MAX}, ${GUARD_ENTRIES_MAX}, ${GUARD_TTL_MS})`,
     contextId,
     returnByValue: true,
-  }).catch(() => null);
+  }), deadlineAt - Date.now(), null);
   const preVal = pre && !pre.exceptionDetails ? pre.result?.value : null;
   if (preVal?.armed !== true || preVal.token !== token || preVal.overflow === true) {
-    return { failed: true, contextId, token, raw: null, sealed: true };
+    return { failed: true, contextId, token, raw: null, cleaned: null, sealed: true };
   }
-  const raw = (await cmd('Accessibility.getFullAXTree', frameId ? { frameId } : undefined).catch(() => null))?.nodes ?? null;
-  return { failed: false, contextId, token, raw, sealed: false };
+  const raw = (await withTimeout(cmd('Accessibility.getFullAXTree', frameId ? { frameId } : undefined), deadlineAt - Date.now(), null))?.nodes ?? null;
+  return { failed: false, contextId, token, raw, cleaned: null, sealed: false };
 }
 
 /**
  * The walked tab's accessibility tree, as a screen reader starts from it: the top document's, and each frame's of the
  * same site by its frame element (another site's is listed as null, never read), with each secret field by its role only.
- * Serialized per worker; captures `tabId` up front so Stop/teardown never breaks cleanup (P2-7), keeps tree and
- * closed-root guards armed through membership checks AND `withoutSecrets` DOM descriptions before sealing (P1-1),
- * enforces a read deadline (P2-6), and reports `titleRedacted` so `agent.js` never bypasses root title redaction (P1-2).
+ * Serialized per worker; enforces a real end-to-end timeout and bounded cleanup (P2-7), resolves parent-frame taint
+ * before selecting child frames while keeping parent observers armed until final seal (P1-1, P2-6), and reports
+ * `titleRedacted` so `agent.js` uses only the sanitized snapshot title (P1-4).
  */
 function hearTree() {
   const run = async () => {
     const tabId = walk?.tabId;
     if (!tabId || typeof chrome?.scripting?.executeScript !== 'function') return { nodes: [], frames: [], titleRedacted: true };
     const deadlineAt = Date.now() + GUARD_DEADLINE_MS;
-    const { frameTree } = await cmd('Page.getFrameTree');
+    const frameRes = await withTimeout(cmd('Page.getFrameTree'), deadlineAt - Date.now(), null);
+    if (!frameRes?.frameTree) return { nodes: [], frames: [], titleRedacted: true };
+    const { frameTree } = frameRes;
     const urls = new Map();
     const list = (t) => { urls.set(t.frame.id, t.frame.url); for (const c of t.childFrames ?? []) list(c); };
     list(frameTree);
     const home = webOrigin(frameTree.frame.url);
     const ours = (url) => typeof url === 'string' && (url === 'about:blank' || url === 'about:srcdoc' || (home !== null && webOrigin(url) === home));
     const closedToken = `c${++guardTokenSeq}`;
-    const closedPre = await chrome.scripting.executeScript({
+    const closedPre = await withTimeout(chrome.scripting.executeScript({
       target: { tabId, allFrames: true },
       injectImmediately: true,
       func: armClosedRootGuard,
       args: [closedToken, home, GUARD_NODES_MAX, GUARD_ENTRIES_MAX, GUARD_TTL_MS],
-    }).catch(() => null);
+    }), deadlineAt - Date.now(), null);
     const preFrames = new Map();
     const closedState = { failed: false };
     if (!Array.isArray(closedPre) || closedPre.length === 0) {
@@ -2893,79 +2964,57 @@ function hearTree() {
     const armedEntries = [];
     const childSpecs = [];
     let topEntry = null;
-    let topNodes = [];
-    const frames = [];
     let closedFinished = false;
     try {
+      // Read, resolve taint, and sanitize one frame ONCE while keeping its observers ARMED (`checking = true`) through all descendant reads (P2-6, P1-1).
+      const readAndSanitize = async (frameId, targetFrameId) => {
+        const entry = await armAndReadFrame(frameId, targetFrameId, deadlineAt);
+        armedEntries.push(entry);
+        if (entry.failed || !entry.token || entry.contextId === null) return entry;
+        const post = await resolveGuardResult(entry.contextId, entry.token, entry.raw, deadlineAt);
+        entry.sealed = post.sealed;
+        entry.post = post;
+        if (!post.failed && entry.raw && Date.now() <= deadlineAt) {
+          entry.cleaned = await withTimeout(withoutSecrets(entry.raw, {
+            flaggedIds: post.flaggedIds,
+            taintedOnlyIds: post.taintedOnlyIds,
+            failed: false,
+            rootTitleSecret: post.rootTitleSecret,
+            deadlineAt,
+          }), deadlineAt - Date.now(), null);
+          if (!entry.cleaned) entry.failed = true;
+        }
+        return entry;
+      };
       if (!closedState.failed && Date.now() <= deadlineAt) {
-        const readableFramesOf = async (entry) => {
-          if (!entry || entry.failed || !entry.raw) return [];
-          const prelim = await withoutSecrets(entry.raw, { flaggedIds: null, failed: false });
-          return prelim.filter(isFrameNode).map((n) => ({ parent: entry, el: n.backendDOMNodeId }));
-        };
-        topEntry = await armAndReadFrame(undefined, frameTree.frame.id);
-        armedEntries.push(topEntry);
-        const queue = await readableFramesOf(topEntry);
+        topEntry = await readAndSanitize(undefined, frameTree.frame.id);
+        const queue = (!topEntry.failed && !topEntry.post?.failed && topEntry.cleaned
+          ? topEntry.cleaned.filter(isFrameNode).map((n) => ({ parent: topEntry, el: n.backendDOMNodeId }))
+          : []);
         while (queue.length && childSpecs.length < FRAMES_MAX && Date.now() <= deadlineAt) {
           const { parent, el } = queue.shift();
-          const desc = (await cmd('DOM.describeNode', { backendNodeId: el, depth: 0 }).catch(() => null))?.node;
+          const desc = (await withTimeout(cmd('DOM.describeNode', { backendNodeId: el, depth: 0 }), deadlineAt - Date.now(), null))?.node;
           if (!desc || secretMarker(desc)) continue;
           const frameId = desc.frameId;
           if (frameId && ours(urls.get(frameId))) {
-            const childEntry = await armAndReadFrame(frameId, frameId);
-            armedEntries.push(childEntry);
+            const childEntry = await readAndSanitize(frameId, frameId);
             childSpecs.push({ parent, el, entry: childEntry });
-            for (const next of await readableFramesOf(childEntry)) queue.push(next);
+            if (!childEntry.failed && !childEntry.post?.failed && childEntry.cleaned) {
+              for (const n of childEntry.cleaned) if (isFrameNode(n)) queue.push({ parent: childEntry, el: n.backendDOMNodeId });
+            }
           } else {
             childSpecs.push({ parent, el, entry: null });
           }
         }
       }
-      // Check all frame guards AFTER every descendant frame's AXTree has been read, keeping observers ARMED (P1-1).
-      for (const entry of armedEntries) {
-        if (entry.failed || !entry.token || entry.contextId === null) continue;
-        const post = await resolveGuardResult(entry.contextId, entry.token, entry.raw, deadlineAt);
-        entry.sealed = post.sealed;
-        entry.post = post;
-      }
-      // Run `withoutSecrets` while BOTH tree guards and closed-root guards are still armed (P1-1).
-      if (!closedState.failed && Date.now() <= deadlineAt && topEntry && !topEntry.failed && !topEntry.post?.failed && topEntry.raw) {
-        const cleanedByEntry = new Map();
-        topNodes = await withoutSecrets(topEntry.raw, {
-          flaggedIds: topEntry.post.flaggedIds,
-          failed: false,
-          rootTitleSecret: topEntry.post.rootTitleSecret,
-        });
-        cleanedByEntry.set(topEntry, topNodes);
-        for (const spec of childSpecs) {
-          const parentNodes = cleanedByEntry.get(spec.parent);
-          if (!parentNodes || !parentNodes.some((n) => isFrameNode(n) && n.backendDOMNodeId === spec.el)) continue;
-          if (!spec.entry) {
-            frames.push([spec.el, null]);
-            continue;
-          }
-          if (spec.entry.failed || spec.entry.post?.failed) {
-            frames.push([spec.el, []]);
-            cleanedByEntry.set(spec.entry, []);
-            continue;
-          }
-          const inner = spec.entry.raw ? await withoutSecrets(spec.entry.raw, {
-            flaggedIds: spec.entry.post.flaggedIds,
-            failed: false,
-            rootTitleSecret: spec.entry.post.rootTitleSecret,
-          }) : null;
-          cleanedByEntry.set(spec.entry, inner ?? []);
-          frames.push([spec.el, inner]);
-        }
-      }
-      // Final seal: verify zero reparenting or unflagged mutations occurred during membership checks & DOM descriptions (P1-1).
+      // Final seal on every armed frame AFTER all descendant reads and `withoutSecrets` complete (P1-1, P1-2).
       for (const entry of armedEntries) {
         if (entry.sealed || entry.failed || entry.post?.failed || !entry.token || entry.contextId === null) continue;
-        const sealedRes = await cmd('Runtime.evaluate', {
+        const sealedRes = await withTimeout(cmd('Runtime.evaluate', {
           expression: `(${sealTreeGuardInWorld})(${JSON.stringify(entry.token)})`,
           contextId: entry.contextId,
           returnByValue: true,
-        }).catch(() => null);
+        }), deadlineAt - Date.now(), null);
         const sealVal = sealedRes && !sealedRes.exceptionDetails ? sealedRes.result?.value : null;
         if (sealVal && sealVal.token === entry.token) {
           entry.sealed = true;
@@ -2975,17 +3024,17 @@ function hearTree() {
         }
       }
     } finally {
-      await Promise.all(armedEntries.filter((e) => !e.sealed && e.contextId !== null && e.token).map((e) => cmd('Runtime.evaluate', {
+      await withTimeout(Promise.all(armedEntries.filter((e) => !e.sealed && e.contextId !== null && e.token).map((e) => cmd('Runtime.evaluate', {
         expression: `(${cancelTreeGuardInWorld})(${JSON.stringify(e.token)})`,
         contextId: e.contextId,
         returnByValue: true,
-      }).catch(() => undefined)));
-      const closedPost = await chrome.scripting.executeScript({
+      }).catch(() => undefined))), GUARD_CLEANUP_MS, undefined);
+      const closedPost = await withTimeout(chrome.scripting.executeScript({
         target: { tabId, allFrames: true },
         injectImmediately: true,
         func: finishClosedRootGuard,
         args: [closedToken, GUARD_NODES_MAX],
-      }).catch(() => null);
+      }), GUARD_CLEANUP_MS, null);
       if (!Array.isArray(closedPost)) {
         closedState.failed = true;
       } else {
@@ -3007,27 +3056,31 @@ function hearTree() {
         if (seenPost.size !== preFrames.size) closedState.failed = true;
       }
       if (!closedFinished) {
-        await chrome.scripting.executeScript({
+        await withTimeout(chrome.scripting.executeScript({
           target: { tabId, allFrames: true },
           injectImmediately: true,
           func: cancelClosedRootGuard,
           args: [closedToken],
-        }).catch(() => undefined);
+        }), GUARD_CLEANUP_MS, undefined);
       }
     }
-    if (Date.now() > deadlineAt || closedState.failed || !topEntry || topEntry.failed || topEntry.post?.failed || !topEntry.raw) {
+    if (Date.now() > deadlineAt || closedState.failed || !topEntry || topEntry.failed || topEntry.post?.failed || !topEntry.cleaned) {
       return { nodes: [], frames: [], titleRedacted: true };
     }
-    const validFrames = frames.map(([el, inner]) => {
-      const spec = childSpecs.find((s) => s.el === el);
-      if (spec?.entry && (spec.entry.failed || spec.entry.post?.failed)) return [el, []];
-      return [el, inner];
-    });
+    const validFrames = [];
+    const okEntries = new Set([topEntry]);
+    for (const spec of childSpecs) {
+      if (!okEntries.has(spec.parent)) continue;
+      if (!spec.entry) { validFrames.push([spec.el, null]); continue; }
+      if (spec.entry.failed || spec.entry.post?.failed) { validFrames.push([spec.el, []]); continue; }
+      okEntries.add(spec.entry);
+      validFrames.push([spec.el, spec.entry.cleaned ?? null]);
+    }
     const sameOriginRead = 1 + validFrames.filter(([, inner]) => inner !== null).length;
     if (sameOriginRead > preFrames.size) return { nodes: [], frames: [], titleRedacted: true };
-    const topRoot = topNodes.find((n) => ROOT_ROLES.has(n.role?.value));
-    const titleRedacted = Boolean(topEntry.post?.rootTitleSecret || (topRoot && topRoot.name === undefined && topEntry.raw.some((n) => ROOT_ROLES.has(n.role?.value) && n.name !== undefined)));
-    return { nodes: topNodes, frames: validFrames, titleRedacted };
+    const topRoot = topEntry.cleaned.find((n) => ROOT_ROLES.has(n.role?.value));
+    const titleRedacted = Boolean(topEntry.post?.rootTitleSecret || (topRoot && topRoot.name === undefined && topEntry.raw?.some((n) => ROOT_ROLES.has(n.role?.value) && n.name !== undefined)));
+    return { nodes: topEntry.cleaned, frames: validFrames, titleRedacted };
   };
   const next = hearTreeQueue.then(run, run);
   hearTreeQueue = next.then(() => undefined, () => undefined);
