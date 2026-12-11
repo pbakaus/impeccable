@@ -594,7 +594,15 @@ describe('walk worker', () => {
     // The walked tab's frames: the top document alone, unless a test gives it more.
     webNavigation: { frames: [{ frameId: 0, parentFrameId: -1 }], async getAllFrames() { return this.frames; }, onCommitted: event('committed') },
     // The extension's own cover, and its blank fields for a sign-in's still, run in the top document (frame 0); nothing else answers.
-    scripting: { async executeScript({ func }) { return ['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name) ? [{ frameId: 0, result: 0 }] : []; } },
+    scripting: {
+      async executeScript({ func, args: callArgs }) {
+        if (['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name)) return [{ frameId: 0, result: 0 }];
+        if (['armClosedRootGuard', 'finishClosedRootGuard'].includes(func?.name)) {
+          return [{ frameId: 0, result: { ok: true, token: callArgs?.[0], closedTainted: false, hasClosedRoots: false } }];
+        }
+        return [];
+      },
+    },
     // Chrome's session rules (net-hold.js), with the two a walk left before this worker restarted.
     declarativeNetRequest: {
       rules: [{ id: 20541 }, { id: 20542 }],
@@ -750,7 +758,13 @@ describe('walk worker', () => {
     'Page.captureScreenshot': () => new Promise((resolve) => setTimeout(() => resolve({ data: btoa(String(sent.length)) }), 5)),
     // One context a world: the walk's lookout is 9, any other world its own.
     'Page.createIsolatedWorld': ({ worldName }) => ({ executionContextId: worlds[worldName] ??= 9 + Object.keys(worlds).length }),
-    'Runtime.evaluate': () => ({ result: { value: page.seen } }),
+    'Runtime.evaluate': (params) => {
+      const expr = String(params?.expression ?? '');
+      const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+      if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
+      if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: `empty:${tok}` } };
+      return { result: { value: page.seen } };
+    },
     // Chrome commits a new document on the same address, then loads it.
     'Page.reload': () => {
       const loaderId = `reload-${(reloads += 1)}`;
@@ -1109,30 +1123,38 @@ describe('walk worker', () => {
     }
   });
 
-  // REN-3303 & REN-3304: marked wrappers/shadow hosts, unmarked card/verification-code fields, and attribute-toggle races
-  // between `Accessibility.getFullAXTree` and `DOM.describeNode` never leak text, names, or values into the tree.
-  it('redacts marked secret wrappers, unmarked card or code fields, and fields mutated during the tree read', async () => {
+  // REN-3303 & REN-3304: marked wrappers/shadow hosts, unmarked card/verification-code fields, derived ancestor/reference
+  // names, attribute/label mutations, fail-closed guard errors, and per-read token isolation.
+  it('redacts marked secret wrappers, unmarked card or code fields, derived names, and fails closed on guard errors', async () => {
     const { ops } = await walked();
     page.seen = {};
     const text = (id, name) => ({ nodeId: id, role: { value: 'StaticText' }, name: { value: name }, childIds: [] });
     const tree = [
-      { nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2', '4', '6', '7', '8', '9', '10', '11', '12'] },
+      { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Checkout' }, childIds: ['2', '4', '6', '7', '8', '9', '10', '11', '12', '13', '15', '16', '17', '18'] },
       // Marked non-field wrapper around card digits (`<div data-impeccable-secret-field><span>4242 ...</span></div>`).
       { nodeId: '2', role: { value: 'generic' }, name: { value: '4242 4242 4242 4242' }, backendDOMNodeId: 200, childIds: ['3'] },
       text('3', '4242 4242 4242 4242'),
       // Marked shadow host wrapping a plain unmarked `<input>`.
       { nodeId: '4', role: { value: 'generic' }, backendDOMNodeId: 201, childIds: ['5'] },
       { nodeId: '5', role: { value: 'textbox' }, name: { value: 'Account' }, value: { value: '5555 5555' }, backendDOMNodeId: 202, childIds: [] },
-      // Unmarked verification-code input, card-number label-only input, and custom ARIA security-code textbox.
+      // Unmarked verification-code, card-number, CVV2, Exp date, Cardholder, and Security PIN fields.
       { nodeId: '6', role: { value: 'textbox' }, name: { value: 'Verification code' }, value: { value: '918273' }, backendDOMNodeId: 203, childIds: [] },
       { nodeId: '7', role: { value: 'textbox' }, name: { value: 'Card number' }, value: { value: '4111 1111' }, backendDOMNodeId: 204, childIds: [] },
-      { nodeId: '8', role: { value: 'textbox' }, name: { value: 'Security code' }, value: { value: '739' }, backendDOMNodeId: 205, childIds: [] },
+      { nodeId: '8', role: { value: 'textbox' }, name: { value: 'CVV2' }, value: { value: '739' }, backendDOMNodeId: 205, childIds: [] },
+      { nodeId: '16', role: { value: 'textbox' }, name: { value: 'Exp date' }, value: { value: '09/29' }, backendDOMNodeId: 213, childIds: [] },
+      { nodeId: '17', role: { value: 'textbox' }, name: { value: 'Cardholder' }, value: { value: 'ADA LOVELACE' }, backendDOMNodeId: 214, childIds: [] },
+      { nodeId: '18', role: { value: 'textbox' }, name: { value: 'Security PIN' }, value: { value: '4821' }, backendDOMNodeId: 215, childIds: [] },
       // Ordinary non-secret fields that must NOT be redacted.
       { nodeId: '9', role: { value: 'textbox' }, name: { value: 'Postal code' }, value: { value: '94107' }, backendDOMNodeId: 206, childIds: [] },
       { nodeId: '10', role: { value: 'textbox' }, name: { value: 'Promo code' }, value: { value: 'SAVE10' }, backendDOMNodeId: 207, childIds: [] },
       { nodeId: '11', role: { value: 'textbox' }, name: { value: 'Card title' }, value: { value: 'Q4 roadmap' }, backendDOMNodeId: 208, childIds: [] },
       // Race case (REN-3304): autocomplete="cc-number" stripped right after getFullAXTree so DOM.describeNode sees plain INPUT.
       { nodeId: '12', role: { value: 'textbox' }, name: { value: '4000 0000 0000 0002' }, value: { value: '4000 0000 0000 0002' }, backendDOMNodeId: 209, childIds: [] },
+      // Derived ancestor name (P1-5): button wrapping a marked span whose text Chrome copied into the button's name.
+      { nodeId: '13', role: { value: 'button' }, name: { value: 'Use card 6011 9999' }, backendDOMNodeId: 210, childIds: ['14'] },
+      { nodeId: '14', role: { value: 'StaticText' }, name: { value: '6011 9999' }, backendDOMNodeId: 211, childIds: [] },
+      // Outside control referencing a secret node via labelledby relatedNodes (P1-5).
+      { nodeId: '15', role: { value: 'button' }, name: { value: 'Pay 4242 4242 4242 4242' }, properties: [{ name: 'labelledby', value: { type: 'idrefList', relatedNodes: [{ backendDOMNodeId: 200 }] } }], backendDOMNodeId: 212, childIds: [] },
     ];
     const elements = {
       200: { nodeName: 'DIV', attributes: ['data-impeccable-secret-field', ''] },
@@ -1140,55 +1162,168 @@ describe('walk worker', () => {
       202: { nodeName: 'INPUT', attributes: ['type', 'text'] },
       203: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'Verification code'] },
       204: { nodeName: 'INPUT', attributes: ['type', 'text', 'id', 'x'] },
-      205: { nodeName: 'DIV', attributes: ['role', 'textbox', 'aria-label', 'Security code'] },
+      205: { nodeName: 'DIV', attributes: ['role', 'textbox', 'aria-label', 'CVV2'] },
       206: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'postal_code'] },
       207: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'promo_code'] },
       208: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'Card title'] },
       209: { nodeName: 'INPUT', attributes: ['type', 'text'] },
+      210: { nodeName: 'BUTTON', attributes: [] },
+      211: { nodeName: 'SPAN', attributes: ['data-impeccable-secret-field', ''] },
+      212: { nodeName: 'BUTTON', attributes: [] },
+      213: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'Exp date'] },
+      214: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'Cardholder'] },
+      215: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'Security PIN'] },
     };
     const was = { ...answers };
-    let guardPhase = 0;
+    const seenTokens = [];
     Object.assign(answers, {
       'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' } } }),
       'Accessibility.getFullAXTree': () => ({ nodes: tree }),
       'Runtime.evaluate': (params) => {
-        if (String(params?.expression).includes('armTreeGuardInWorld')) {
-          guardPhase = 1;
-          return { result: { value: { armed: true, overflow: false } } };
+        const expr = String(params?.expression ?? '');
+        const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+        if (expr.includes('armTreeGuardInWorld')) {
+          seenTokens.push(`arm:${tok}`);
+          return { result: { value: { armed: true, token: tok, overflow: false } } };
         }
-        if (String(params?.expression).includes('finishTreeGuardInWorld')) {
-          guardPhase = 2;
+        if (expr.includes('finishTreeGuardInWorld')) {
+          seenTokens.push(`fin:${tok}`);
           return { result: { objectId: 'guard-arr' } };
         }
         return { result: { value: page.seen } };
       },
       'Runtime.getProperties': ({ objectId }) => (objectId === 'guard-arr'
-        ? { result: [{ name: '0', value: { objectId: 'el-200' } }, { name: '1', value: { objectId: 'el-209' } }] }
+        ? { result: [{ name: '0', value: { objectId: 'el-200' } }, { name: '1', value: { objectId: 'el-209' } }, { name: '2', value: { objectId: 'el-211' } }] }
         : { result: [] }),
       'Runtime.releaseObject': () => ({}),
       'DOM.describeNode': (params) => {
         if (params?.objectId === 'el-200') return { node: { backendNodeId: 200 } };
         if (params?.objectId === 'el-209') return { node: { backendNodeId: 209 } };
+        if (params?.objectId === 'el-211') return { node: { backendNodeId: 211 } };
         return { node: elements[params.backendNodeId] };
       },
     });
     try {
       const { value } = await ops.hear({ what: 'tree' });
-      assert.equal(guardPhase, 2, 'tree read runs both pre- and post-snapshot guard phases');
+      assert.equal(seenTokens.length, 2);
+      assert.equal(seenTokens[0].slice(4), seenTokens[1].slice(4), 'pre and post guard share one per-read token');
       const byId = new Map(value.nodes.map((n) => [n.nodeId, n]));
-      assert.doesNotMatch(JSON.stringify(value), /4242|5555|918273|4111|739|4000 0000/);
+      assert.doesNotMatch(JSON.stringify(value), /4242|5555|918273|4111|739|09\/29|ADA LOVELACE|4821|4000 0000|6011 9999/);
       assert.deepEqual([byId.get('2').secret, byId.has('3'), byId.get('4').secret, byId.has('5')], [true, false, true, false]);
-      assert.deepEqual([byId.get('6').secret, byId.get('7').secret, byId.get('8').secret, byId.get('12').secret], [true, true, true, true]);
+      assert.deepEqual([byId.get('6').secret, byId.get('7').secret, byId.get('8').secret, byId.get('12').secret, byId.get('16').secret, byId.get('17').secret, byId.get('18').secret], [true, true, true, true, true, true, true]);
+      // Ancestor button and labelledby-referencing button have derived names scrubbed (P1-5).
+      assert.deepEqual([byId.get('13').name, byId.get('15').name], [undefined, undefined]);
+      // Document root keeps its title and ordinary fields stay intact.
+      assert.equal(byId.get('1').name.value, 'Checkout');
       assert.deepEqual([byId.get('9').value.value, byId.get('10').value.value, byId.get('11').value.value], ['94107', 'SAVE10', 'Q4 roadmap']);
 
-      // Guard overflow fails closed to an empty tree rather than leaking unchecked nodes.
-      answers['Runtime.evaluate'] = (params) => {
-        if (String(params?.expression).includes('armTreeGuardInWorld')) return { result: { value: { armed: true, overflow: false } } };
-        if (String(params?.expression).includes('finishTreeGuardInWorld')) return { result: { value: 'overflow' } };
+      // Fail-closed checks (P1-1): overflow, exceptionDetails, missing state (null), failed getProperties, and failed createIsolatedWorld all withhold the tree.
+      const guardEval = (onFinish) => (p) => {
+        const expr = String(p?.expression ?? '');
+        const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+        if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
+        if (expr.includes('finishTreeGuardInWorld')) return onFinish(tok);
         return { result: { value: page.seen } };
       };
-      const overflowed = await ops.hear({ what: 'tree' });
-      assert.deepEqual(overflowed.value.nodes, []);
+      for (const breakGuard of [
+        () => { answers['Runtime.evaluate'] = guardEval(() => ({ result: { value: 'overflow' } })); },
+        () => { answers['Runtime.evaluate'] = guardEval(() => ({ exceptionDetails: { text: 'boom' }, result: { value: null } })); },
+        () => { answers['Runtime.evaluate'] = guardEval(() => ({ result: { value: null } })); },
+        () => {
+          answers['Runtime.evaluate'] = guardEval(() => ({ result: { objectId: 'guard-arr' } }));
+          answers['Runtime.getProperties'] = () => { throw new Error('cdp lost'); };
+        },
+        () => {
+          answers['Page.createIsolatedWorld'] = ({ worldName }) => {
+            if (worldName === 'impeccable-walk-read') throw new Error('no world');
+            return was['Page.createIsolatedWorld']({ worldName });
+          };
+        },
+      ]) {
+        answers['Page.createIsolatedWorld'] = was['Page.createIsolatedWorld'];
+        answers['Runtime.evaluate'] = was['Runtime.evaluate'];
+        answers['Runtime.getProperties'] = () => ({ result: [] });
+        breakGuard();
+        const withheld = await ops.hear({ what: 'tree' });
+        assert.deepEqual(withheld.value.nodes, []);
+      }
+
+      // Real guard execution test (in VM): verifies label characterData mutation, slot expansion, newly attached shadow root, and concurrent token isolation.
+      let armSrc = null;
+      let finSrc = null;
+      answers['Page.createIsolatedWorld'] = was['Page.createIsolatedWorld'];
+      answers['Runtime.evaluate'] = (p) => {
+        const expr = String(p?.expression ?? '');
+        const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+        if (expr.includes('armTreeGuardInWorld')) { armSrc = expr.slice(1, expr.lastIndexOf(')(')); return { result: { value: { armed: true, token: tok, overflow: false } } }; }
+        if (expr.includes('finishTreeGuardInWorld')) { finSrc = expr.slice(1, expr.lastIndexOf(')(')); return { result: { value: `empty:${tok}` } }; }
+        return { result: { value: page.seen } };
+      };
+      await ops.hear({ what: 'tree' });
+      assert.ok(armSrc && finSrc);
+      const makeEl = (tag, attrs = {}, children = []) => {
+        const map = new Map(Object.entries(attrs));
+        const el = {
+          nodeType: 1, tagName: tag.toUpperCase(), isConnected: true, childNodes: [], firstChild: null, nextSibling: null,
+          firstElementChild: null, nextElementSibling: null, parentElement: null, shadowRoot: null, labels: [],
+          hasAttribute: (k) => map.has(k), getAttribute: (k) => map.get(k) ?? null,
+          setAttribute: (k, v) => map.set(k, String(v)), removeAttribute: (k) => map.delete(k),
+          getRootNode: () => doc,
+        };
+        let prev = null;
+        let prevEl = null;
+        for (const c of children) {
+          c.parentElement = el;
+          el.childNodes.push(c);
+          if (!el.firstChild) el.firstChild = c;
+          if (prev) prev.nextSibling = c;
+          prev = c;
+          if (c.nodeType === 1) {
+            if (!el.firstElementChild) el.firstElementChild = c;
+            if (prevEl) prevEl.nextElementSibling = c;
+            prevEl = c;
+          }
+        }
+        return el;
+      };
+      const labelTextNode = { nodeType: 3, nodeValue: 'Notes', parentElement: null, nextSibling: null };
+      const labelEl = makeEl('label', { id: 'lbl1' }, [labelTextNode]);
+      const inputEl = makeEl('input', { type: 'text', 'aria-labelledby': 'lbl1' });
+      const slottedText = { nodeType: 3, nodeValue: '9999 8888', parentElement: null, nextSibling: null };
+      const slotEl = makeEl('slot', {});
+      slotEl.assignedNodes = () => [slottedText];
+      const markedWrap = makeEl('div', { 'data-impeccable-secret-field': '' }, [slotEl]);
+      const hostEl = makeEl('x-host', {});
+      const rootEl = makeEl('body', {}, [labelEl, inputEl, markedWrap, hostEl]);
+      const doc = { firstElementChild: rootEl, getElementById: (id) => (id === 'lbl1' ? labelEl : null) };
+      const activeObservers = [];
+      class FakeMO {
+        constructor(cb) { this.cb = cb; this.queue = []; this.disconnected = false; activeObservers.push(this); }
+        observe() {}
+        takeRecords() { const q = this.queue; this.queue = []; return q; }
+        disconnect() { this.disconnected = true; }
+      }
+      const guardCtx = vm.createContext({ document: doc, MutationObserver: FakeMO, Map, Set, RegExp, Array, String, globalThis: {} });
+      guardCtx.globalThis = guardCtx;
+      const armFn = vm.runInContext(`(${armSrc})`, guardCtx);
+      const finFn = vm.runInContext(`(${finSrc})`, guardCtx);
+      // Concurrent tokens t1 and t2 coexist without clobbering.
+      assert.equal(armFn('t1', 'passw|card', 50_000, 500).armed, true);
+      assert.equal(armFn('t2', 'passw|card', 50_000, 500).armed, true);
+      // Simulate characterData mutation on label text node + newly attached open shadow root on hostEl before t1 finishes.
+      activeObservers[0].queue.push({ type: 'characterData', target: labelTextNode, addedNodes: [], removedNodes: [] });
+      const newSecretInput = makeEl('input', { type: 'text' });
+      hostEl.shadowRoot = { firstChild: newSecretInput, firstElementChild: newSecretInput };
+      const flagged1 = finFn('t1', 500);
+      assert.ok(Array.isArray(flagged1));
+      assert.ok(flagged1.includes(inputEl), 'label characterData mutation flags dependent field');
+      assert.ok(flagged1.includes(slottedText), 'marked wrapper expands <slot> assigned light-DOM text');
+      assert.ok(flagged1.includes(newSecretInput), 'newly attached open shadow root is flagged');
+      // Token t2 is still alive and independent.
+      const flagged2 = finFn('t2', 500);
+      assert.ok(Array.isArray(flagged2) && flagged2.includes(slottedText));
+      assert.equal(finFn('t2', 500), null, 'reusing consumed token returns null (fail closed)');
+      assert.ok(activeObservers.every((mo) => mo.disconnected), 'every MutationObserver disconnected');
     } finally {
       Object.assign(answers, was);
       for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'Runtime.getProperties', 'Runtime.releaseObject']) if (!(key in was)) delete answers[key];

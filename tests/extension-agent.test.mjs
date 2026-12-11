@@ -126,9 +126,20 @@ describe('agent session', () => {
       return { loaderId };
     },
     'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
-    'Runtime.evaluate': () => ({ result: { value: {} } }),
+    'Runtime.evaluate': (params) => {
+      const expr = String(params?.expression ?? '');
+      const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+      if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
+      if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { objectId: `guard-${tok}` } };
+      return { result: { value: {} } };
+    },
+    'Runtime.getProperties': ({ objectId }) => (String(objectId).startsWith('guard-') ? { result: [{ name: '0', value: { objectId: 'el-90' } }] } : { result: [] }),
+    'Runtime.releaseObject': () => ({}),
     'Accessibility.getFullAXTree': () => ({ nodes: TREE }),
-    'DOM.describeNode': ({ backendNodeId }) => ({ node: ELEMENTS[backendNodeId] ?? { nodeName: 'BUTTON', attributes: [] } }),
+    'DOM.describeNode': ({ backendNodeId, objectId }) => {
+      if (objectId === 'el-90') return { node: { backendNodeId: 90, ...ELEMENTS[90] } };
+      return { node: ELEMENTS[backendNodeId] ?? { nodeName: 'BUTTON', attributes: [] } };
+    },
     'DOM.getBoxModel': () => ({ model: { border: [100, 200, 180, 200, 180, 240, 100, 240] } }),
     'Page.captureScreenshot': () => ({ data: btoa('still') }),
     'Page.getLayoutMetrics': () => metrics,
@@ -191,7 +202,15 @@ describe('agent session', () => {
     sidePanel: { async open({ windowId }) { panel.opened.push(windowId); }, async close({ windowId }) { panel.closed.push(windowId); }, async setPanelBehavior() {}, async setOptions() {} },
     offscreen: { async createDocument() {} },
     webNavigation: { frames: [{ frameId: 0, parentFrameId: -1 }], async getAllFrames() { return this.frames; } },
-    scripting: { async executeScript({ func }) { return ['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name) ? [{ frameId: 0, result: 0 }] : []; } },
+    scripting: {
+      async executeScript({ func, args: callArgs }) {
+        if (['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name)) return [{ frameId: 0, result: 0 }];
+        if (['armClosedRootGuard', 'finishClosedRootGuard'].includes(func?.name)) {
+          return [{ frameId: 0, result: { ok: true, token: callArgs?.[0], closedTainted: false, hasClosedRoots: false } }];
+        }
+        return [];
+      },
+    },
     declarativeNetRequest: { rules: [], async getSessionRules() { return this.rules; }, async updateSessionRules({ removeRuleIds = [], addRules = [] }) { this.rules = [...this.rules.filter((r) => !removeRuleIds.includes(r.id)), ...addRules]; } },
   };
   const loaded = (async () => {
