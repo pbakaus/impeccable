@@ -63,7 +63,7 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
     body: { appendChild(frame) { create(); frames.push(frame); } },
   } : undefined;
   if (!firefox) chrome.offscreen = { async createDocument() { create(); } };
-  const context = vm.createContext({ chrome, document, setTimeout, clearTimeout, crypto: webcrypto });
+  const context = vm.createContext({ chrome, document, setTimeout, clearTimeout, crypto: webcrypto, URL });
   vm.runInContext(readFileSync(path.join(ROOT, 'extension/background/service-worker.js'), 'utf8'), context);
   return { context, frames, runtimeMessages, tabMessages, listeners, creates: () => creates };
 }
@@ -323,6 +323,38 @@ describe('extension popup scan state', () => {
     assert.equal(message.url, url);
     assert.equal(message.tabId, 7);
     assert.equal(message.findings.length, 0);
+  });
+
+  it('tracks live SPA sub-page URLs when Chrome keeps sender.url at the initial document URL', () => {
+    const h = scannerHarness();
+    const scanId = vm.runInContext("getState(7).scanId ||= 'spa-scan'", h.context);
+
+    // Chrome MV3 keeps sender.url at '/' after history.pushState('/pricing') while sender.tab.url updates.
+    h.listeners.message(
+      { action: 'findings', findings: [], scanComplete: true, scanId },
+      { url: 'https://example.test/', tab: { id: 7, url: 'https://example.test/pricing' } },
+      () => {},
+    );
+    assert.equal(state(h).url, 'https://example.test/pricing');
+    assert.equal(h.runtimeMessages.at(-1).url, 'https://example.test/pricing');
+
+    // A same-origin snapshot URL from the content script is preserved if the SPA moves mid-scan.
+    h.listeners.message(
+      { action: 'findings', findings: [], scanComplete: true, scanId, url: 'https://example.test/page-a?tab=1' },
+      { url: 'https://example.test/', tab: { id: 7, url: 'https://example.test/page-b' } },
+      () => {},
+    );
+    assert.equal(state(h).url, 'https://example.test/page-a?tab=1');
+
+    // Cross-origin or non-HTTP(S) reported URLs are ignored in favor of the browser-supplied tab URL.
+    for (const bad of ['https://evil.test/spoof', 'javascript:alert(1)', 'file:///etc/passwd']) {
+      h.listeners.message(
+        { action: 'findings', findings: [], scanComplete: true, scanId, url: bad },
+        { url: 'https://example.test/', tab: { id: 7, url: 'https://example.test/pricing' } },
+        () => {},
+      );
+      assert.equal(state(h).url, 'https://example.test/pricing', `rejects ${bad}`);
+    }
   });
 
   it('invalidates cached copy data while scanning and after failure', async () => {
