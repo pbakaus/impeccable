@@ -2178,6 +2178,7 @@ describe('walk worker', () => {
         const armSrc = extractFn('armTreeGuardInWorld');
         const finSrc = extractFn('finishTreeGuardInWorld');
         const sealSrc = extractFn('sealTreeGuardInWorld');
+        const batchSrc = extractFn('classifyFlaggedBatchInWorld');
         const classifySrc = extractFn('classifyNodeInWorld');
         const closedArmSrc = extractFn('armClosedRootGuard');
         const closedFinSrc = extractFn('finishClosedRootGuard');
@@ -4156,6 +4157,106 @@ describe('walk worker', () => {
         const r35HugeRes = await ops.hear({ what: 'tree' });
         assert.deepEqual(r35HugeRes.value.nodes, [], 'oversized AX snapshot (> 50,000 nodes) fails closed immediately (Round 35 P2-3)');
         answers['Accessibility.getFullAXTree'] = prevAxR35;
+
+        // Round 36 regressions:
+        // P1-1: Enclosing `<label>` around custom control inside an intervening `<div role="group">` is recorded in `state.enclosingSources`, returns code `3` in `classifyFlaggedBatchInWorld`, and scrubs sibling text in `withoutSecrets` even without Blink AX `relatedNodes` or `LabelText` role!
+        const r36CustomBox = makeEl('div', { role: 'textbox', contenteditable: 'true' }, [makeText('918273-CUSTOM-VAL')]);
+        const r36Group = makeEl('div', { role: 'group' }, [r36CustomBox]);
+        const r36EncLbl = makeEl('label', {}, [makeText('Verification code: 918273-ENC-TEXT '), r36Group]);
+        const r36ActIn = makeEl('input', { type: 'text', name: 'code', 'aria-label': 'Activation code' });
+        const r36ValIn = makeEl('input', { type: 'text', name: 'code', 'aria-label': 'Validation code' });
+        const r36ChgIn = makeEl('input', { type: 'text', name: 'code', 'aria-label': 'Challenge code' });
+        const r36PromoIn = makeEl('input', { type: 'text', name: 'code', 'aria-label': 'Promo code' });
+        const r36RefIn = makeEl('input', { type: 'text', name: 'code', 'aria-label': 'Referral code' });
+        const r36MediaReqLbl = makeEl('label', { class: 'mreq36', for: 'in-mreq36' }, [makeText('Postal code')]);
+        const r36MediaReqIn = makeEl('input', { type: 'text', id: 'in-mreq36' });
+        r36MediaReqIn.labels = [r36MediaReqLbl];
+        r36MediaReqLbl.matches = (sel) => sel === 'label.mreq36';
+        const r36SplitLbl = makeEl('label', { class: 'split36', for: 'in-split36' }, [makeText('Pass')]);
+        const r36SplitIn = makeEl('input', { type: 'text', id: 'in-split36' });
+        r36SplitIn.labels = [r36SplitLbl];
+        r36SplitLbl.matches = (sel) => sel === '.split36';
+        const r36Sheet = {
+          cssRules: [
+            { type: 4, cssText: '@media (min-width: 600px) { label.mreq36::after { content: " (required)"; } }', cssRules: [{ type: 1, selectorText: 'label.mreq36::after', style: Object.assign(['content'], { getPropertyValue: () => '" (required)"' }) }] },
+            { type: 1, selectorText: '.split36:hover::after', style: Object.assign(['content'], { getPropertyValue: () => '"word"' }) },
+          ],
+        };
+        const r36Body = makeEl('body', {}, [r36EncLbl, r36ActIn, r36ValIn, r36ChgIn, r36PromoIn, r36RefIn, r36MediaReqLbl, r36MediaReqIn, r36SplitLbl, r36SplitIn]);
+        const r36Doc = {
+          firstElementChild: r36Body, documentElement: r36Body, body: r36Body, styleSheets: [r36Sheet],
+          getElementById: (id) => ({ 'in-mreq36': r36MediaReqIn, 'in-split36': r36SplitIn }[id] ?? null),
+        };
+        for (const n of [r36Body, r36EncLbl, r36Group, r36CustomBox, r36ActIn, r36ValIn, r36ChgIn, r36PromoIn, r36RefIn, r36MediaReqLbl, r36MediaReqIn, r36SplitLbl, r36SplitIn]) n.getRootNode = () => r36Doc;
+        const r36Sb = vm.createContext({
+          globalThis: null, document: r36Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: () => ({ content: 'none' }),
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r36Sb.globalThis = r36Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r36", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r36Sb).armed, true);
+        const r36St = r36Sb.__impeccableTreeGuards.get('r36');
+        assert.equal(r36St.secret.has(r36CustomBox), true, 'custom textbox inside <label><div role="group">...</div></label> flagged (Round 36 P1-1)');
+        assert.equal(r36St.secret.has(r36ActIn), true, 'Activation code redacts (Round 36 P1-2)');
+        assert.equal(r36St.secret.has(r36ValIn), true, 'Validation code redacts (Round 36 P1-2)');
+        assert.equal(r36St.secret.has(r36ChgIn), true, 'Challenge code redacts (Round 36 P1-2)');
+        assert.equal(r36St.secret.has(r36PromoIn), false, 'Promo code stays readable (Round 36 P1-2)');
+        assert.equal(r36St.secret.has(r36RefIn), false, 'Referral code stays readable (Round 36 P1-2)');
+        assert.equal(r36St.secret.has(r36MediaReqIn), false, '@media static "(required)" on Postal code stays readable (Round 36 P2-3)');
+        assert.equal(r36St.secret.has(r36SplitIn), true, 'split-word "Pass" + :hover::after "word" still redacts when inactive (Round 36 P2-3)');
+        const r36Fin = vm.runInContext(`(${finSrc})("r36", 512)`, r36Sb);
+        assert.equal(r36Fin.status, 'check');
+        assert.equal(r36St.enclosingSources.has(r36EncLbl), true, 'finishTreeGuardInWorld records enclosing <label> in state.enclosingSources (Round 36 P1-1)');
+        const r36BatchFn = vm.runInContext(`(${batchSrc})`, r36Sb);
+        assert.deepEqual(Array.from(r36BatchFn.call(r36EncLbl, 'r36', r36Group, r36CustomBox)), [3, 1, 2], 'classifyFlaggedBatchInWorld returns code 3 for enclosing <label>, 1 for group, 2 for custom textbox (Round 36 P1-1)');
+        vm.runInContext(`(${sealSrc})("r36")`, r36Sb);
+
+        // Closed-root parity for Round 36 P2-3: `@media { label.req::after { content: " (required)"; } }` on Postal code inside closed root does NOT taint!
+        const r36ClLbl = makeEl('label', { class: 'mreq36', for: 'cl-zip36' }, [makeText('Postal code')]);
+        const r36ClIn = makeEl('input', { type: 'text', id: 'cl-zip36' });
+        r36ClIn.labels = [r36ClLbl];
+        r36ClLbl.matches = (sel) => sel === 'label.mreq36';
+        const r36ClHost = makeEl('x-cl-r36', {});
+        const r36ClRoot = {
+          nodeType: 11, host: r36ClHost, firstElementChild: r36ClLbl, childNodes: [r36ClLbl, r36ClIn],
+          styleSheets: [{ cssRules: [{ type: 4, cssText: '@media (min-width: 600px) { label.mreq36::after { content: " (required)"; } }', cssRules: [{ type: 1, selectorText: 'label.mreq36::after', style: Object.assign(['content'], { getPropertyValue: () => '" (required)"' }) }] }] }],
+          getElementById: (id) => (id === 'cl-zip36' ? r36ClIn : null),
+        };
+        r36ClLbl.nextElementSibling = r36ClIn;
+        r36ClLbl.parentNode = r36ClRoot;
+        r36ClIn.parentNode = r36ClRoot;
+        r36ClLbl.getRootNode = () => r36ClRoot;
+        r36ClIn.getRootNode = () => r36ClRoot;
+        const r36ClBody = makeEl('body', {}, [r36ClHost]);
+        const r36ClDoc = { firstElementChild: r36ClBody, documentElement: r36ClBody, body: r36ClBody, styleSheets: [], getElementById: () => null };
+        r36ClBody.getRootNode = () => r36ClDoc;
+        r36ClHost.getRootNode = () => r36ClDoc;
+        const r36ClSb = vm.createContext({
+          globalThis: null, document: r36ClDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: () => ({ content: 'none' }),
+          chrome: { dom: { openOrClosedShadowRoot: (el) => (el === r36ClHost ? r36ClRoot : null) } },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r36ClSb.globalThis = r36ClSb;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r36cl", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r36ClSb).closedTainted, false, 'closed-root @media static "(required)" on Postal code stays untainted (Round 36 P2-3)');
+        vm.runInContext(`(${closedFinSrc})("r36cl", 5000)`, r36ClSb);
+
+        // P2-4: Single node with >200,000 `relatedNodes` aborts inside `collectAxValueRefs` before `DOM.resolveNode`!
+        let r36ResolveCalled = false;
+        const prevResolveR36 = answers['DOM.resolveNode'];
+        answers['DOM.resolveNode'] = (p) => { r36ResolveCalled = true; return prevResolveR36(p); };
+        const hugeRefs = Array.from({ length: 200_005 }, (_, idx) => ({ backendDOMNodeId: idx + 1 }));
+        answers['Accessibility.getFullAXTree'] = () => ({
+          nodes: [
+            { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'BigRefs' }, childIds: ['2'] },
+            { nodeId: '2', role: { value: 'textbox' }, name: { value: 'Password', relatedNodes: hugeRefs }, backendDOMNodeId: 999, childIds: [] },
+          ],
+        });
+        const r36HugeRefsRes = await ops.hear({ what: 'tree' });
+        answers['DOM.resolveNode'] = prevResolveR36;
+        answers['Accessibility.getFullAXTree'] = prevAxR35;
+        assert.deepEqual(r36HugeRefsRes.value.nodes, [], 'oversized AX reference edges (>200,000) fail closed (Round 36 P2-4)');
+        assert.equal(r36ResolveCalled, false, 'oversized AX reference edges abort before DOM.resolveNode preprocessing (Round 36 P2-4)');
 
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
