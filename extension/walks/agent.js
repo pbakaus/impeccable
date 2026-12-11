@@ -130,9 +130,17 @@ function logged(did) {
 
 /** The page's accessibility tree as the agent reads it: one line a node, a [ref] on each control, cut at its size. */
 async function treeText() {
-  const { value } = await ops.hear({ what: 'tree' });
-  const nodes = new Map((value?.nodes ?? []).map((n) => [n.nodeId, n]));
-  const root = value?.nodes?.find((n) => !n.parentId && n.role?.value === 'RootWebArea') ?? value?.nodes?.[0];
+  let { value } = await ops.hear({ what: 'tree' });
+  if (value?.unavailable || !Array.isArray(value?.nodes) || !value.nodes.length) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    ({ value } = await ops.hear({ what: 'tree' }));
+  }
+  if (value?.unavailable || !Array.isArray(value?.nodes) || !value.nodes.length) {
+    refs = new Map();
+    return null;
+  }
+  const nodes = new Map(value.nodes.map((n) => [n.nodeId, n]));
+  const root = value.nodes.find((n) => !n.parentId && n.role?.value === 'RootWebArea') ?? value.nodes[0];
   const CONTROLS = new Set(['link', 'button', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'listbox', 'option', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'switch', 'slider', 'spinbutton', 'treeitem']);
   const QUIET = new Set(['generic', 'none', 'InlineTextBox', 'LineBreak', 'presentation']);
   refs = new Map();
@@ -149,7 +157,8 @@ async function treeText() {
       const ref = CONTROLS.has(role) && Number.isInteger(node.backendDOMNodeId) ? node.backendDOMNodeId : null;
       if (ref !== null) refs.set(ref, name || role);
       const val = node.value?.value;
-      const line = `${'  '.repeat(depth)}${role}${name ? ` "${name}"` : ''}${node.secret ? ' (may hold a password, card or code: not read)' : ''}${val !== undefined && val !== '' ? ` = "${String(val).slice(0, 80)}"` : ''}${ref !== null ? ` [${ref}]` : ''}`;
+      const hidden = node.secret ? ' (may hold a password, card or code: not read)' : node.withheld ? ' (name hidden)' : '';
+      const line = `${'  '.repeat(depth)}${role}${name ? ` "${name}"` : ''}${hidden}${val !== undefined && val !== '' ? ` = "${String(val).slice(0, 80)}"` : ''}${ref !== null ? ` [${ref}]` : ''}`;
       size += line.length + 1;
       if (size > TREE_CHARS) { cut = true; return; }
       lines.push(line);
@@ -166,7 +175,9 @@ async function treeText() {
 async function page(note = '') {
   const tab = await chrome.tabs.get(walk.tabId).catch(() => null);
   const head = `${tab?.title ? `${tab.title.slice(0, 200)}\n` : ''}${walk.url}`;
-  return text(`${note ? `${note}\n` : ''}${head}\n\n${await treeText()}`);
+  const tree = await treeText();
+  if (tree === null) return refused(`${note ? `${note}\n` : ''}${head}\n\nThe accessibility tree could not be read right now. Try again in a moment, or take a screenshot.`);
+  return text(`${note ? `${note}\n` : ''}${head}\n\n${tree}`);
 }
 
 /** Where a control by its ref is, at its middle, once scrolled into view. */

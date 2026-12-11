@@ -1829,46 +1829,257 @@ const FRAMES_MAX = 5;
 /** Fields checked for a secret one: past it, every field's value and the text inside it are left out. */
 const FIELDS_CHECKED = 200;
 const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
+const TEXT_ROLES = new Set(['textbox', 'searchbox', 'spinbutton']);
+const TREE_ROOTS = new Set(['RootWebArea', 'WebArea']);
+const NON_TEXT_INPUT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/;
+const SECRET_MARKERS = new Set(['data-impeccable-secret-field', 'data-impeccable-secret-maybe']);
+const TEXT_ATTRS = ['name', 'id', 'placeholder', 'aria-label', 'title', 'aria-description'];
+const SIG_ATTRS = ['type', 'autocomplete', 'name', 'id', 'placeholder', 'aria-label', 'title', 'aria-description', 'data-impeccable-secret-field', 'data-impeccable-secret-maybe'];
+const SECRET_TEXT_RE = /\b(?:pass\s*word|pass\s*phrase|pass\s*code|passwd|pwd|card\s*(?:number|num|no)|cc\s*(?:num(?:ber)?|no|code|exp(?:ir(?:y|ation))?|cvv|cvc|csc)|credit\s*card|debit\s*card|payment\s*card|card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|card\s*security|security\s*code|cvv2?|cvc2?|csc|cardholder|one\s*time\s*(?:code|pass(?:word|code)?)|otp|2fa|mfa|totp|verification\s*code|auth(?:entication|orization)?\s*code|login\s*code|sign\s*in\s*code|confirmation\s*code|recovery\s*code|backup\s*code|pin\s*(?:code|number)|security\s*pin|enter\s*(?:your\s*)?pin|api\s*key|secret\s*key|access\s*token|auth\s*token|bearer\s*token|private\s*key|client\s*secret|webhook\s*secret|signing\s*secret|recovery\s*key|seed\s*phrase|social\s*security|ssn|tax\s*id|routing\s*number|bank\s*account(?:\s*number)?|iban)\b|passw/;
+const SECRET_EXACT = new Set(['pin', 'cc', 'ccv', 'cid', 'cvn', 'pan', 'cvv', 'cvc', 'otp', 'ssn', 'iban']);
+const CARD_EXPIRY_RE = /\b(?:card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|cc\s*exp)\b/;
+const MARKED_EXPR = "(() => { const out = []; const walk = (r) => { if (!r || !r.querySelectorAll) return; for (const el of r.querySelectorAll('[data-impeccable-secret-field],[data-impeccable-secret-maybe]')) out.push(el); for (const el of r.querySelectorAll('*')) if (el.shadowRoot) walk(el.shadowRoot); }; walk(document); return out.length ? out : null; })()";
 /**
  * The states a secret field keeps: Chrome's own booleans and tokens, none the page's text. A field counted as one
  * unread (past the fields checked, or not described) still says whether it is checked, pressed, open or chosen.
  */
 const SECRET_STATES = new Set(['focusable', 'focused', 'disabled', 'required', 'invalid', 'editable', 'readonly', 'hidden', 'multiline', 'checked', 'pressed', 'expanded', 'selected']);
 const isFrameNode = (n) => (n.role?.value === 'Iframe' || n.role?.value === 'IframePresentational') && Number.isInteger(n.backendDOMNodeId);
+const axStr = (v) => (typeof v?.value === 'string' ? v.value.replace(/\s+/g, ' ').trim() : '');
+const axProp = (n, name) => n.properties?.find((p) => p.name === name)?.value?.value;
+const isFieldNode = (n) => FIELD_ROLES.has(axStr(n.role)) || (axProp(n, 'editable') !== undefined && axProp(n, 'focusable') === true);
+const isTextLikeRole = (n) => {
+  const role = axStr(n.role);
+  return TEXT_ROLES.has(role) || (role === 'combobox' && axProp(n, 'editable') !== undefined) || (axProp(n, 'editable') !== undefined && axProp(n, 'focusable') === true);
+};
 
-/** A field that may hold a password, payment card or one-time code, by its element's own attributes: the broad rule the picture cover keeps (`coverSecrets`). */
-function secretField(node) {
+function normalizeSecretText(raw) {
+  return String(raw ?? '')
+    .normalize('NFKC')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+function matchesSecretText(raw) {
+  const norm = normalizeSecretText(raw);
+  return Boolean(norm) && (SECRET_EXACT.has(norm) || SECRET_TEXT_RE.test(norm));
+}
+
+function secretMarker(attrs) {
+  for (let i = 0; i < attrs.length; i += 2) {
+    if (SECRET_MARKERS.has(String(attrs[i]).toLowerCase())) return true;
+  }
+  return false;
+}
+
+function fieldSignature(node) {
   const attrs = node?.attributes ?? [];
-  const attr = (name) => { for (let i = 0; i + 1 < attrs.length; i += 2) if (String(attrs[i]).toLowerCase() === name) return String(attrs[i + 1]).toLowerCase(); return ''; };
-  const tokens = attr('autocomplete').split(/\s+/);
-  const input = String(node?.nodeName ?? '').toUpperCase() === 'INPUT';
-  return (input && attr('type') === 'password') || attrs.some((name, i) => i % 2 === 0 && ['data-impeccable-secret-field', 'data-impeccable-secret-maybe'].includes(String(name).toLowerCase())) || tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-')) || (input && !/^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/.test(attr('type')) && ['name', 'id', 'placeholder', 'aria-label'].some((name) => /passw|pwd/.test(attr(name))));
+  const map = new Map();
+  for (let i = 0; i + 1 < attrs.length; i += 2) {
+    const k = String(attrs[i]).toLowerCase();
+    if (SIG_ATTRS.includes(k)) map.set(k, String(attrs[i + 1]));
+  }
+  return `${String(node?.nodeName ?? '').toUpperCase()}|${SIG_ATTRS.map((k) => `${k}=${map.has(k) ? map.get(k) : '\x00'}`).join('\x01')}`;
+}
+
+/** A field that may hold a password, payment card or one-time code, by its DOM attributes and Chrome's computed accessible name/description. */
+function secretField(node, axName = '', axDescription = '', textLike = false) {
+  const attrs = node?.attributes ?? [];
+  const attr = (name) => { for (let i = 0; i + 1 < attrs.length; i += 2) if (String(attrs[i]).toLowerCase() === name) return String(attrs[i + 1]); return ''; };
+  if (secretMarker(attrs)) return true;
+  const tag = String(node?.nodeName ?? '').toUpperCase();
+  const type = attr('type').toLowerCase();
+  if (tag === 'INPUT' && type === 'password') return true;
+  const tokens = attr('autocomplete').toLowerCase().split(/\s+/);
+  if (tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return true;
+  const isTextInput = (tag === 'INPUT' && !NON_TEXT_INPUT.test(type)) || tag === 'TEXTAREA' || (textLike && tag !== 'SELECT' && !NON_TEXT_INPUT.test(type));
+  if (isTextInput) {
+    if (TEXT_ATTRS.some((name) => matchesSecretText(attr(name)))) return true;
+    if (matchesSecretText(axName) || matchesSecretText(axDescription)) return true;
+  } else if (tag === 'SELECT') {
+    if ([...TEXT_ATTRS.map((name) => attr(name)), axName, axDescription].some((v) => CARD_EXPIRY_RE.test(normalizeSecretText(v)))) return true;
+  }
+  return false;
+}
+
+function parentMapOf(nodes) {
+  const parentOf = new Map();
+  for (const n of nodes) for (const c of n.childIds ?? []) parentOf.set(c, n.nodeId);
+  return parentOf;
+}
+
+function fieldContext(n, byId, parentOf) {
+  const groups = [];
+  let cur = parentOf.get(n.nodeId);
+  for (let depth = 0; cur && depth < 6; depth++) {
+    const p = byId.get(cur);
+    if (!p) break;
+    const role = axStr(p.role);
+    if (TREE_ROOTS.has(role)) break;
+    if (role === 'group' || role === 'fieldset') {
+      const gn = axStr(p.name);
+      if (gn) groups.push(gn);
+    }
+    cur = parentOf.get(cur);
+  }
+  return { name: axStr(n.name), desc: [axStr(n.description), ...groups].filter(Boolean).join(' '), textLike: isTextLikeRole(n) };
+}
+
+function valueRefsSecret(v, secretBackends) {
+  if (!v) return false;
+  if (v.relatedNodes?.some((r) => Number.isInteger(r.backendDOMNodeId) && secretBackends.has(r.backendDOMNodeId))) return true;
+  if (v.sources?.some((s) => s.relatedNodes?.some((r) => Number.isInteger(r.backendDOMNodeId) && secretBackends.has(r.backendDOMNodeId)))) return true;
+  return false;
+}
+
+const nodeLabelRefsSecret = (n, secretBackends) => valueRefsSecret(n.name, secretBackends) || valueRefsSecret(n.description, secretBackends) || valueRefsSecret(n.value, secretBackends);
+const safeProperties = (properties) => properties?.filter((p) => SECRET_STATES.has(p.name) && !p.value?.relatedNodes && typeof p.value?.value !== 'number');
+
+function roleOnly({ nodeId, ignored, role, backendDOMNodeId, properties }) {
+  return { nodeId, ...(ignored !== undefined ? { ignored } : {}), ...(role !== undefined ? { role } : {}), ...(backendDOMNodeId !== undefined ? { backendDOMNodeId } : {}), properties: safeProperties(properties), childIds: [], secret: true };
+}
+
+function scrubWithheld({ nodeId, ignored, role, backendDOMNodeId, properties }, childIds) {
+  return { nodeId, ...(ignored !== undefined ? { ignored } : {}), ...(role !== undefined ? { role } : {}), ...(backendDOMNodeId !== undefined ? { backendDOMNodeId } : {}), properties: safeProperties(properties), ...(childIds !== undefined ? { childIds } : {}), withheld: true };
 }
 
 /**
  * A tree without what a secret field holds: it keeps its role and its states alone. Its name and description go too, as
- * a page may set either from the secret (an aria-label holding a one-time code, REN-2935), and so does the text inside
- * it. Each is marked `secret`, so a reader can say its name was left out rather than that it has none. One that can't
- * be described, or past the fields checked, counts as one: so each is said as one that may hold a secret.
+ * a page may set either from the secret, and so does the text inside it. A field whose element can't be described, or
+ * whose classification changed across the read, counts as secret — hiding that field alone, never the rest of the page.
  */
-async function withoutSecrets(nodes) {
-  // An editable region by its focusable root only: what is inside a rich-text editor is editable too, and no field.
-  const editable = (n) => n.properties?.some((p) => p.name === 'editable') && n.properties?.some((p) => p.name === 'focusable' && p.value?.value === true);
-  const fields = nodes.filter((n) => FIELD_ROLES.has(n.role?.value) || editable(n));
-  const secret = new Set();
-  await Promise.all(fields.map(async (n, i) => {
-    const node = i < FIELDS_CHECKED && Number.isInteger(n.backendDOMNodeId) ? (await cmd('DOM.describeNode', { backendNodeId: n.backendDOMNodeId }).catch(() => null))?.node : null;
-    if (!node || secretField(node)) secret.add(n.nodeId);
-  }));
-  if (!secret.size) return nodes;
+async function withoutSecrets(nodes, { preCheck, markedIds } = {}) {
   const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+  const parentOf = parentMapOf(nodes);
+  const described = new Map();
+  const describe = (backendNodeId) => {
+    let pending = described.get(backendNodeId);
+    if (!pending) {
+      pending = cmd('DOM.describeNode', { backendNodeId }).then((r) => (r?.node?.nodeName ? r.node : null), () => null);
+      described.set(backendNodeId, pending);
+    }
+    return pending;
+  };
+  const secret = new Set();
+  if (markedIds?.size) {
+    for (const n of nodes) if (Number.isInteger(n.backendDOMNodeId) && markedIds.has(n.backendDOMNodeId)) secret.add(n.nodeId);
+  }
+  const fields = nodes.filter(isFieldNode);
+  const ancestorBackends = new Set();
+  await Promise.all(fields.map(async (n, i) => {
+    let cur = parentOf.get(n.nodeId);
+    for (let depth = 0; cur && depth < 12 && ancestorBackends.size < FIELDS_CHECKED; depth++) {
+      const p = byId.get(cur);
+      if (!p || TREE_ROOTS.has(axStr(p.role))) break;
+      if (Number.isInteger(p.backendDOMNodeId)) ancestorBackends.add(p.backendDOMNodeId);
+      cur = parentOf.get(cur);
+    }
+    if (i >= FIELDS_CHECKED || !Number.isInteger(n.backendDOMNodeId)) { secret.add(n.nodeId); return; }
+    const pre = preCheck?.get(n.backendDOMNodeId);
+    const node = await describe(n.backendDOMNodeId);
+    const ctx = fieldContext(n, byId, parentOf);
+    if (!node || pre?.secret || (pre !== undefined && fieldSignature(node) !== pre.sig) || secretField(node, ctx.name, ctx.desc, ctx.textLike)) {
+      secret.add(n.nodeId);
+    }
+  }));
+  if (ancestorBackends.size) {
+    const markedAncestors = new Set();
+    await Promise.all([...ancestorBackends].map(async (backendId) => {
+      const node = await describe(backendId);
+      if (node && secretMarker(node.attributes ?? [])) markedAncestors.add(backendId);
+    }));
+    if (markedAncestors.size) {
+      for (const n of nodes) if (Number.isInteger(n.backendDOMNodeId) && markedAncestors.has(n.backendDOMNodeId)) secret.add(n.nodeId);
+    }
+  }
+  if (!secret.size) return nodes;
   const drop = new Set();
   const under = (id) => { for (const c of byId.get(id)?.childIds ?? []) if (!drop.has(c)) { drop.add(c); under(c); } };
   for (const id of secret) under(id);
-  // Only states named here stay, by name: any other property may carry the page's text, a number (a bound) or other
-  // nodes and their text (Codex on #2002).
-  const roleOnly = ({ name: _name, description: _description, value: _value, properties, ...n }) => ({ ...n, properties: properties?.filter((p) => SECRET_STATES.has(p.name) && !p.value?.relatedNodes && typeof p.value?.value !== 'number'), childIds: [], secret: true });
-  return nodes.filter((n) => !drop.has(n.nodeId)).map((n) => (secret.has(n.nodeId) ? roleOnly(n) : n));
+  const secretBackends = new Set();
+  for (const id of [...secret, ...drop]) {
+    const backend = byId.get(id)?.backendDOMNodeId;
+    if (Number.isInteger(backend)) secretBackends.add(backend);
+  }
+  return nodes
+    .filter((n) => !drop.has(n.nodeId))
+    .map((n) => {
+      if (secret.has(n.nodeId)) return roleOnly(n);
+      const childIds = n.childIds?.some((c) => drop.has(c)) ? n.childIds.filter((c) => !drop.has(c)) : n.childIds;
+      if (secretBackends.size && nodeLabelRefsSecret(n, secretBackends)) return scrubWithheld(n, childIds);
+      const hasSecretProp = secretBackends.size > 0 && Boolean(n.properties?.some((p) => valueRefsSecret(p.value, secretBackends)));
+      if (!hasSecretProp && childIds === n.childIds) return n;
+      return {
+        ...n,
+        ...(childIds !== n.childIds ? { childIds } : {}),
+        ...(hasSecretProp ? { properties: n.properties?.filter((p) => !valueRefsSecret(p.value, secretBackends)) } : {}),
+      };
+    });
+}
+
+async function findMarkedBackends(frameId) {
+  const out = new Set();
+  const tab = walk;
+  let contextId;
+  if (frameId) {
+    contextId = (await cmd('Page.createIsolatedWorld', { frameId, worldName: READER }).catch(() => null))?.executionContextId;
+    if (contextId === undefined) return out;
+  } else if (tab?.mainFrame) {
+    if (tab.reader?.loader !== tab.loader) {
+      const created = await cmd('Page.createIsolatedWorld', { frameId: tab.mainFrame, worldName: READER }).catch(() => null);
+      if (created?.executionContextId !== undefined) tab.reader = { loader: tab.loader, context: created.executionContextId };
+    }
+    contextId = tab.reader?.context;
+  }
+  const evalRes = await cmd('Runtime.evaluate', { expression: MARKED_EXPR, ...(contextId !== undefined ? { contextId } : {}), returnByValue: false }).catch(() => null);
+  const res = evalRes?.result;
+  if (!res?.objectId || res.subtype !== 'array') return out;
+  try {
+    const props = (await cmd('Runtime.getProperties', { objectId: res.objectId, ownProperties: true }).catch(() => null))?.result ?? [];
+    const ids = props.filter((p) => /^\d+$/.test(p.name ?? '') && p.value?.objectId).slice(0, FIELDS_CHECKED).map((p) => p.value.objectId);
+    await Promise.all(ids.map(async (objectId) => {
+      try {
+        const backend = (await cmd('DOM.describeNode', { objectId }).catch(() => null))?.node?.backendNodeId;
+        if (Number.isInteger(backend)) out.add(backend);
+      } finally {
+        await cmd('Runtime.releaseObject', { objectId }).catch(() => undefined);
+      }
+    }));
+  } finally {
+    await cmd('Runtime.releaseObject', { objectId: res.objectId }).catch(() => undefined);
+  }
+  return out;
+}
+
+async function cleanHearFrame(frameId) {
+  const params = frameId ? { frameId } : undefined;
+  const nodesOf = (r) => (Array.isArray(r?.nodes) && r.nodes.length > 0 ? r.nodes : null);
+  const snap1 = nodesOf(await cmd('Accessibility.getFullAXTree', params).catch(() => null));
+  if (!snap1) return null;
+  const marked1 = await findMarkedBackends(frameId);
+  const fields1 = snap1.filter(isFieldNode);
+  if (!fields1.length && !marked1.size) return snap1;
+  const preCheck = new Map();
+  if (fields1.length) {
+    const byId1 = new Map(snap1.map((n) => [n.nodeId, n]));
+    const parentOf1 = parentMapOf(snap1);
+    await Promise.all(fields1.slice(0, FIELDS_CHECKED).map(async (n) => {
+      if (!Number.isInteger(n.backendDOMNodeId)) return;
+      const node = await cmd('DOM.describeNode', { backendNodeId: n.backendDOMNodeId }).then((r) => (r?.node?.nodeName ? r.node : null), () => null);
+      const ctx = fieldContext(n, byId1, parentOf1);
+      preCheck.set(n.backendDOMNodeId, {
+        secret: !node || secretField(node, ctx.name, ctx.desc, ctx.textLike),
+        sig: node ? fieldSignature(node) : '',
+      });
+    }));
+  }
+  const snap2 = nodesOf(await cmd('Accessibility.getFullAXTree', params).catch(() => null));
+  if (!snap2) return null;
+  const marked2 = await findMarkedBackends(frameId);
+  return withoutSecrets(snap2, { preCheck, markedIds: new Set([...marked1, ...marked2]) });
 }
 
 /**
@@ -1882,15 +2093,15 @@ async function hearTree() {
   list(frameTree);
   const home = webOrigin(frameTree.frame.url);
   const ours = (url) => typeof url === 'string' && (url === 'about:blank' || url === 'about:srcdoc' || (home !== null && webOrigin(url) === home));
-  // Frames are found in the tree once it is without secrets: a frame inside a secret field goes with the field (Codex on #2002).
-  const nodes = await withoutSecrets((await cmd('Accessibility.getFullAXTree'))?.nodes ?? []);
+  // Frames are found in the tree once it is without secrets: a frame inside a secret field goes with the field.
+  const nodes = await cleanHearFrame();
+  if (!nodes) return { nodes: [], frames: [], unavailable: true };
   const frames = [];
   const queue = nodes.filter(isFrameNode);
   while (queue.length && frames.length < FRAMES_MAX) {
     const el = queue.shift().backendDOMNodeId;
     const frameId = (await cmd('DOM.describeNode', { backendNodeId: el }).catch(() => null))?.node?.frameId;
-    const read = frameId && ours(urls.get(frameId)) ? (await cmd('Accessibility.getFullAXTree', { frameId }).catch(() => null))?.nodes ?? null : null;
-    const inner = read && (await withoutSecrets(read));
+    const inner = frameId && ours(urls.get(frameId)) ? await cleanHearFrame(frameId) : null;
     frames.push([el, inner]);
     for (const n of inner ?? []) if (isFrameNode(n)) queue.push(n);
   }
