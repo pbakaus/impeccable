@@ -2300,7 +2300,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     const fieldRoles = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
     const textRoles = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'listbox']);
     const idWatchAttrs = ['id', 'for'];
-    const mainWatchAttrs = ['type', 'autocomplete', 'name', 'slot', 'placeholder', 'alt', 'title', 'aria-label', 'aria-description', 'aria-labelledby', 'aria-describedby', 'aria-owns', 'data-impeccable-secret-field', 'data-impeccable-secret-maybe', 'contenteditable', 'role'];
+    const mainWatchAttrs = ['type', 'autocomplete', 'name', 'slot', 'part', 'exportparts', 'placeholder', 'alt', 'title', 'aria-label', 'aria-description', 'aria-labelledby', 'aria-describedby', 'aria-owns', 'data-impeccable-secret-field', 'data-impeccable-secret-maybe', 'contenteditable', 'role'];
     const watchAttrs = [...idWatchAttrs, ...mainWatchAttrs];
     const LABEL_TEXT_MAX = 4_096;
     const ATTR_MAX = 4_096;
@@ -2474,7 +2474,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       token, armedAt: now, timer: null, secret: new Set(), markedWrappers: new Set(), markedAncestors: new Set(),
       mutated: new Set(), sigs: new Map(), fields: new Set(), customCandidates: new Set(), observedControls: new Set(),
       hadOpenShadow: new Set(), labelDeps: new Map(), groupDeps: new Map(), forLabels: new Map(), labelAncestors: new Set(), depAncestors: new Map(), idDeps: new Map(),
-      observedRoots: new Set(), opaqueRoots: new Set(), animatedAnims: new Set(), dynamicContentSelectors: new Map(), conditionalStaticRules: new Map(), benignKeyframes: new Set(), unsafeKeyframes: new Set(), ownsIds: new Set(), ownsTargets: new Map(), cssMayCrossElements: false, cssOpaque: false,
+      observedRoots: new Set(), opaqueRoots: new Set(), partDynamicRoots: new Set(), slottedDynamicRoots: new Set(), animatedAnims: new Set(), dynamicContentSelectors: new Map(), conditionalStaticRules: new Map(), benignKeyframes: new Set(), unsafeKeyframes: new Set(), ownsIds: new Set(), ownsTargets: new Map(), cssMayCrossElements: false, cssOpaque: false,
       observers, listeners, overflow: false, invalidated: false, unsafeToRetry: false, checking: false, rootTitleSecret: false,
       hasNonFieldFlag: false, budget: 0, maxNodes, maxFlagged, flagged: null, enclosingSources: null,
       isMarked, hasMarkedAncestor, recordMarkedAncestors: null, isField, isTextLike, isDefinedCustomEl, hasObservableCustomGroupName, hasObservableCustomSemantics, matchesBoundedText, isPrimaryTextSecret, isOrdinaryText, strongDescRe, isSecretEl: null, sigOf: null, onMutation: null,
@@ -2677,6 +2677,9 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     const CSS_AFFECTING_PROPS = new Set(['content', 'display', 'visibility', 'content-visibility', 'all', 'counter-reset', 'counter-increment', 'counter-set', 'quotes', 'animation', 'animation-name', 'transition', 'transition-property']);
     const CSS_COUNTER_PROPS = new Set(['counter-reset', 'counter-increment', 'counter-set', 'quotes']);
     const CSS_CROSS_SEL_RE = /[+~]|:has\b|:nth-/i;
+    const CSS_PART_SEL_RE = /::part\s*\(/i;
+    const CSS_SLOTTED_SEL_RE = /::slotted\s*\(/i;
+    const CSS_HOST_SEL_RE = /:host(?:-context)?\b/i;
     const CSS_STATE_PSEUDO_RE = /:(?:focus-within|focus-visible|focus|hover|active|checked|indeterminate|user-valid|user-invalid|valid|invalid|in-range|out-of-range|placeholder-shown|-webkit-autofill|autofill|target|visited|empty|blank|popover-open|open|modal|fullscreen|playing|paused|seeking|buffering|stalled|muted|volume-locked|picture-in-picture|current|past|future)(?![a-zA-Z0-9_-])|:state\s*\(/i;
     const CSS_STATE_PSEUDO_STRIP_RE = /:(?:focus-within|focus-visible|focus|hover|active|checked|indeterminate|user-valid|user-invalid|valid|invalid|in-range|out-of-range|placeholder-shown|-webkit-autofill|autofill|target|visited|empty|blank|popover-open|open|modal|fullscreen|playing|paused|seeking|buffering|stalled|muted|volume-locked|picture-in-picture|current|past|future)(?![a-zA-Z0-9_-])|:state\s*\([^)]*\)/gi;
     const CSS_RULE_MAX = 5_000;
@@ -2717,7 +2720,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       const analyzeSheet = (sheet, importDepth = 0) => {
         const cached = cssSheetCache.get(sheet);
         if (cached) return cached;
-        const summary = { opaque: false, cross: false, unsafeKeyframes: [], benignKeyframes: [], dynamicSels: [], condStaticRules: [] };
+        const summary = { opaque: false, cross: false, partDynamic: false, slottedDynamic: false, unsafeKeyframes: [], benignKeyframes: [], dynamicSels: [], condStaticRules: [] };
         if (importDepth > 4 || visitedSheets.has(sheet)) {
           summary.opaque = true;
           summary.cross = true;
@@ -2763,6 +2766,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
                 const sub = analyzeSheet(impSheet, importDepth + 1);
                 if (sub.opaque) summary.opaque = true;
                 if (sub.cross) summary.cross = true;
+                if (sub.partDynamic) summary.partDynamic = true;
+                if (sub.slottedDynamic) summary.slottedDynamic = true;
                 for (const nm of sub.unsafeKeyframes) summary.unsafeKeyframes.push(nm);
                 for (const nm of sub.benignKeyframes) summary.benignKeyframes.push(nm);
                 for (const sel of sub.dynamicSels) summary.dynamicSels.push(sel);
@@ -2834,14 +2839,26 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
                   }
                 }
               }
-              if (touchesAffecting && (touchesCounter || !fullSel || CSS_CROSS_SEL_RE.test(fullSel))) summary.cross = true;
+              if (touchesAffecting && (touchesCounter || !fullSel || CSS_CROSS_SEL_RE.test(fullSel) || CSS_PART_SEL_RE.test(fullSel) || CSS_SLOTTED_SEL_RE.test(fullSel) || CSS_HOST_SEL_RE.test(fullSel))) summary.cross = true;
               if ((touchesDynamicContent || condStaticText) && fullSel) {
                 for (const part of fullSel.split(',')) {
+                  // Cross-boundary `::part(...)` and `::slotted(...)` selectors style elements in another tree scope where `Element.matches()` cannot evaluate them: record per-root cross-boundary taint so affected parts/slotted nodes fail closed (Round 42 P1-1).
+                  if (CSS_PART_SEL_RE.test(part)) {
+                    summary.partDynamic = true;
+                    summary.cross = true;
+                    continue;
+                  }
+                  if (CSS_SLOTTED_SEL_RE.test(part)) {
+                    summary.slottedDynamic = true;
+                    summary.cross = true;
+                    continue;
+                  }
                   const pos = /::?before\b/i.test(part) ? 'before' : 'after';
                   let base = part.replace(/::?(?:before|after|marker)\b/gi, '').trim();
                   if (CSS_STATE_PSEUDO_RE.test(base)) {
                     base = /:(?:not|is|where|has)\s*\(/i.test(base) ? '*' : base.replace(CSS_STATE_PSEUDO_STRIP_RE, '').replace(/\s+/g, ' ').trim();
                   }
+                  if (CSS_HOST_SEL_RE.test(base)) base = '*';
                   base = base || '*';
                   cssDynSelCount += 1;
                   cssDynSelChars += base.length + (touchesDynamicContent ? 0 : condStaticText.length);
@@ -2870,6 +2887,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         const s = analyzeSheet(sheet);
         if (s.opaque) { state.cssOpaque = true; state.opaqueRoots.add(root); }
         if (s.cross) state.cssMayCrossElements = true;
+        if (s.partDynamic) state.partDynamicRoots.add(root);
+        if (s.slottedDynamic) state.slottedDynamicRoots.add(root);
         for (const name of s.unsafeKeyframes) { state.unsafeKeyframes.add(name); state.benignKeyframes.delete(name); }
         for (const name of s.benignKeyframes) { if (!state.unsafeKeyframes.has(name)) state.benignKeyframes.add(name); }
         for (const sel of s.dynamicSels) rootDynamicSels.push(sel);
@@ -2893,12 +2912,43 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       if (Date.now() > state.phaseDeadlineAt) { state.overflow = true; return true; }
       if (state.dynamicSelsTruncated) { state.cssOpaque = true; return true; }
       const root = el.getRootNode?.() ?? document;
+      analyzeRootCss(root);
       // Treat incomplete CSS inspection (opaque cross-origin sheets, `@import`, or exhausted CSS rule/work/time budgets) as an unresolved classification dependency on text controls inside that root even when `content` is currently `none` (Round 38 P1-3).
       if (state.opaqueRoots.has(root)) return true;
       let entry = state.genContentCache?.get(el);
       if (!entry) {
         entry = { tainted: false, hashPart: '', beforeTexts: [], afterTexts: [] };
-        const dynSels = state.dynamicContentSelectors.get(root);
+        // Account explicitly for cross-boundary CSS dependencies: ancestor `::part(...)` / opaque sheets styling shadow parts, and shadow-root `::slotted(...)` / opaque sheets styling slotted nodes (Round 42 P1-1).
+        if (root !== document && root.nodeType === 11 && el.hasAttribute?.('part')) {
+          let ancRoot = root.host?.getRootNode?.() ?? null;
+          let ancHops = 0;
+          while (ancRoot && ++ancHops <= 64) {
+            analyzeRootCss(ancRoot);
+            if (state.opaqueRoots.has(ancRoot) || state.partDynamicRoots.has(ancRoot)) {
+              entry.tainted = true;
+              break;
+            }
+            ancRoot = ancRoot.host?.getRootNode?.() ?? null;
+          }
+          if (ancHops > 64) entry.tainted = true;
+        }
+        if (!entry.tainted && el.assignedSlot) {
+          let slotCur = el.assignedSlot;
+          let slotHops = 0;
+          while (slotCur && ++slotHops <= 64) {
+            const slotRoot = slotCur.getRootNode?.();
+            if (slotRoot) {
+              analyzeRootCss(slotRoot);
+              if (state.opaqueRoots.has(slotRoot) || state.slottedDynamicRoots.has(slotRoot)) {
+                entry.tainted = true;
+                break;
+              }
+            }
+            slotCur = slotCur.assignedSlot;
+          }
+          if (slotHops > 64) entry.tainted = true;
+        }
+        const dynSels = !entry.tainted ? state.dynamicContentSelectors.get(root) : null;
         if (dynSels && dynSels.length > 0 && typeof el.matches === 'function') {
           for (const sel of dynSels) {
             if (++state.cssMatchCount > CSS_MATCH_MAX) { entry.tainted = true; break; }
@@ -3664,7 +3714,9 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
           if (state.ownsTargets.size >= OWNS_IDS_MAX) { state.overflow = true; break; }
           state.ownsTargets.set(el, targetsSet);
         }
-        if (el.tagName === 'LABEL') {
+        const ownMarked = isMarked(el);
+        const nextMarked = markedNow || ownMarked;
+        if (!nextMarked && el.tagName === 'LABEL') {
           const forAttr = readAttr(el, 'for');
           if (forAttr.overflow) { state.overflow = true; break; }
           if (forAttr.value) {
@@ -3675,8 +3727,6 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
             lblSet.add(el);
           }
         }
-        const ownMarked = isMarked(el);
-        const nextMarked = markedNow || ownMarked;
         if (el.tagName === 'TITLE' && (nextMarked || hasMarkedAncestor(el))) state.rootTitleSecret = true;
         if (ownMarked) {
           if (el.tagName === 'HTML' || el.tagName === 'HEAD' || el.tagName === 'TITLE') state.rootTitleSecret = true;
@@ -4432,7 +4482,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     const nonText = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|time)$/;
     const fieldRoles = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
     const textRoles = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'listbox']);
-    const labelWatchAttrs = ['id', 'for', 'slot', 'title', 'aria-label', 'aria-description', 'aria-labelledby', 'aria-describedby', 'aria-owns', 'alt', 'data-impeccable-secret-field', 'data-impeccable-secret-maybe'];
+    const labelWatchAttrs = ['id', 'for', 'slot', 'part', 'exportparts', 'title', 'aria-label', 'aria-description', 'aria-labelledby', 'aria-describedby', 'aria-owns', 'alt', 'data-impeccable-secret-field', 'data-impeccable-secret-maybe'];
     const closedWatchAttrs = ['type', 'autocomplete', 'name', 'placeholder', 'contenteditable', 'role', ...labelWatchAttrs];
     const LABEL_TEXT_MAX = 4_096;
     const ATTR_MAX = 4_096;
@@ -4594,7 +4644,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       preReaderLabelNodes: new Set(), preReaderLabelAncestors: new Set(), hasOpenFields: false,
       closedHostAncestors: new Set(), closedHostAncestorIds: new Set(), closedLabelAncestors: new Set(), lightMarked: new Set(),
       closedFields: [], closedLabelTargets: new Set(), closedPrimaryTargets: new Set(), closedOrdinaryDescTargets: new Set(),
-      dynamicContentSelectors: new Map(), conditionalStaticRules: new Map(), opaqueRoots: new Set(), benignKeyframes: new Set(), unsafeKeyframes: new Set(), cssOpaque: false, labelCssMayCrossElements: false, hasUnsafeKeyframes: false, observers, listeners, tainted: false, hasClosedRoots: false,
+      dynamicContentSelectors: new Map(), conditionalStaticRules: new Map(), opaqueRoots: new Set(), partDynamicRoots: new Set(), slottedDynamicRoots: new Set(), benignKeyframes: new Set(), unsafeKeyframes: new Set(), cssOpaque: false, labelCssMayCrossElements: false, hasUnsafeKeyframes: false, observers, listeners, tainted: false, hasClosedRoots: false,
       overflow: false, budget: 0, onHostChange: null, onLightMarkerChange: null, onPreReaderMutation: null, onLabelDepMutation: null, isSecretClosedField: null, readClosedLabelTargets: null, strongDescRe, re,
     };
     const composedParent = (node) => node?.assignedSlot ?? node?.parentNode ?? node?.host ?? null;
@@ -4639,6 +4689,9 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     };
     const onClosedSlotChange = () => { state.tainted = true; };
     const CSS_CLOSED_CROSS_SEL_RE = /[+~]|:has\(|:nth-(?:child|last-child|of-type|last-of-type)\b/i;
+    const CSS_CLOSED_PART_SEL_RE = /::part\s*\(/i;
+    const CSS_CLOSED_SLOTTED_SEL_RE = /::slotted\s*\(/i;
+    const CSS_CLOSED_HOST_SEL_RE = /:host(?:-context)?\b/i;
     const CSS_CLOSED_STATE_PSEUDO_RE = /:(?:focus-within|focus-visible|focus|hover|active|checked|indeterminate|user-valid|user-invalid|valid|invalid|in-range|out-of-range|placeholder-shown|-webkit-autofill|autofill|target|visited|empty|blank|popover-open|open|modal|fullscreen|playing|paused|seeking|buffering|stalled|muted|volume-locked|picture-in-picture|current|past|future)(?![a-zA-Z0-9_-])|:state\s*\(/i;
     const CSS_CLOSED_STATE_STRIP_RE = /:(?:focus-within|focus-visible|focus|hover|active|checked|indeterminate|user-valid|user-invalid|valid|invalid|in-range|out-of-range|placeholder-shown|-webkit-autofill|autofill|target|visited|empty|blank|popover-open|open|modal|fullscreen|playing|paused|seeking|buffering|stalled|muted|volume-locked|picture-in-picture|current|past|future)(?![a-zA-Z0-9_-])|:state\s*\([^)]*\)/gi;
     const CSS_CLOSED_DYNAMIC_RE = /\b(?:var|attr|counter|counters|open-quote|close-quote|no-open-quote|no-close-quote)\s*\(?/i;
@@ -4682,7 +4735,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       const analyzeSheet = (sheet, importDepth = 0) => {
         const cached = closedCssSheetCache.get(sheet);
         if (cached) return cached;
-        const summary = { opaque: false, cross: false, unsafeKeyframes: false, unsafeKfNames: [], benignKfNames: [], dynamicSels: [], condStaticRules: [] };
+        const summary = { opaque: false, cross: false, partDynamic: false, slottedDynamic: false, unsafeKeyframes: false, unsafeKfNames: [], benignKfNames: [], dynamicSels: [], condStaticRules: [] };
         if (importDepth > 4 || visitedSheets.has(sheet)) {
           summary.opaque = true;
           summary.cross = true;
@@ -4713,6 +4766,8 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
                 const sub = analyzeSheet(impSheet, importDepth + 1);
                 if (sub.opaque) summary.opaque = true;
                 if (sub.cross) summary.cross = true;
+                if (sub.partDynamic) summary.partDynamic = true;
+                if (sub.slottedDynamic) summary.slottedDynamic = true;
                 if (sub.unsafeKeyframes) summary.unsafeKeyframes = true;
                 for (const nm of sub.unsafeKfNames) summary.unsafeKfNames.push(nm);
                 for (const nm of sub.benignKfNames) summary.benignKfNames.push(nm);
@@ -4787,14 +4842,25 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
                   }
                 }
               }
-              if (touchesAffecting && (touchesCounter || !fullSel || CSS_CLOSED_CROSS_SEL_RE.test(fullSel))) summary.cross = true;
+              if (touchesAffecting && (touchesCounter || !fullSel || CSS_CLOSED_CROSS_SEL_RE.test(fullSel) || CSS_CLOSED_PART_SEL_RE.test(fullSel) || CSS_CLOSED_SLOTTED_SEL_RE.test(fullSel) || CSS_CLOSED_HOST_SEL_RE.test(fullSel))) summary.cross = true;
               if ((touchesDynamicContent || condStaticText) && fullSel) {
                 for (const part of fullSel.split(',')) {
+                  if (CSS_CLOSED_PART_SEL_RE.test(part)) {
+                    summary.partDynamic = true;
+                    summary.cross = true;
+                    continue;
+                  }
+                  if (CSS_CLOSED_SLOTTED_SEL_RE.test(part)) {
+                    summary.slottedDynamic = true;
+                    summary.cross = true;
+                    continue;
+                  }
                   const pos = /::?before\b/i.test(part) ? 'before' : 'after';
                   let base = part.replace(/::?(?:before|after|marker)\b/gi, '').trim();
                   if (CSS_CLOSED_STATE_PSEUDO_RE.test(base)) {
                     base = /:(?:not|is|where|has)\s*\(/i.test(base) ? '*' : base.replace(CSS_CLOSED_STATE_STRIP_RE, '').replace(/\s+/g, ' ').trim();
                   }
+                  if (CSS_CLOSED_HOST_SEL_RE.test(base)) base = '*';
                   base = base || '*';
                   closedCssDynSelCount += 1;
                   closedCssDynSelChars += base.length + (touchesDynamicContent ? 0 : condStaticText.length);
@@ -4823,6 +4889,8 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         const s = analyzeSheet(sheet);
         if (s.opaque) { state.cssOpaque = true; state.opaqueRoots.add(root); }
         if (s.cross) state.labelCssMayCrossElements = true;
+        if (s.partDynamic) state.partDynamicRoots.add(root);
+        if (s.slottedDynamic) state.slottedDynamicRoots.add(root);
         if (s.unsafeKeyframes) state.hasUnsafeKeyframes = true;
         for (const name of s.unsafeKfNames) { state.unsafeKeyframes.add(name); state.benignKeyframes.delete(name); }
         for (const name of s.benignKfNames) { if (!state.unsafeKeyframes.has(name)) state.benignKeyframes.add(name); }
@@ -4850,7 +4918,45 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       let entry = state.closedGenCache?.get(el);
       if (!entry) {
         entry = { tainted: false, beforeTexts: [], afterTexts: [] };
-        const sels = state.dynamicContentSelectors.get(rn);
+        if (rn !== document && rn.nodeType === 11 && el.hasAttribute?.('part')) {
+          let ancRoot = rn.host?.getRootNode?.() ?? null;
+          let ancHops = 0;
+          while (ancRoot && ++ancHops <= 64) {
+            collectClosedContentRules(ancRoot);
+            if (state.opaqueRoots.has(ancRoot) || state.partDynamicRoots.has(ancRoot)) {
+              entry.tainted = true;
+              break;
+            }
+            ancRoot = ancRoot.host?.getRootNode?.() ?? null;
+          }
+          if (ancHops > 64) entry.tainted = true;
+        }
+        if (!entry.tainted && el.assignedSlot) {
+          let slotCur = el.assignedSlot;
+          let slotHops = 0;
+          while (slotCur && ++slotHops <= 64) {
+            const slotRoot = slotCur.getRootNode?.();
+            if (slotRoot) {
+              collectClosedContentRules(slotRoot);
+              if (state.opaqueRoots.has(slotRoot) || state.slottedDynamicRoots.has(slotRoot)) {
+                entry.tainted = true;
+                break;
+              }
+            }
+            slotCur = slotCur.assignedSlot;
+          }
+          if (slotHops > 64) entry.tainted = true;
+        }
+        if (!entry.tainted && el.parentNode && state.hadClosed.has(el.parentNode)) {
+          const parentClosed = openClosed(el.parentNode);
+          if (parentClosed === 'error') {
+            entry.tainted = true;
+          } else if (parentClosed) {
+            collectClosedContentRules(parentClosed);
+            if (state.opaqueRoots.has(parentClosed) || state.slottedDynamicRoots.has(parentClosed)) entry.tainted = true;
+          }
+        }
+        const sels = !entry.tainted ? state.dynamicContentSelectors.get(rn) : null;
         if (sels && sels.length > 0 && typeof el.matches === 'function') {
           for (const sel of sels) {
             if (++state.closedCssMatchCount > CSS_CLOSED_MATCH_MAX) { entry.tainted = true; break; }
@@ -5484,25 +5590,27 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     while (stack.length && !state.overflow) {
       const [el, closedNow, markedNow] = stack.pop();
       if (++state.budget > maxNodes || ((state.budget & 63) === 0 && Date.now() > state.phaseDeadlineAt)) { state.overflow = true; break; }
-      if (el.tagName === 'LABEL') {
-        const forAttr = readAttr(el, 'for');
-        if (forAttr.overflow) { state.overflow = true; break; }
-        if (forAttr.value) {
-          const rn = el.getRootNode?.() ?? document;
-          let rootFor = state.forLabels.get(rn);
-          if (!rootFor) { rootFor = new Map(); state.forLabels.set(rn, rootFor); }
-          let lblSet = rootFor.get(forAttr.value);
-          if (!lblSet) { lblSet = new Set(); rootFor.set(forAttr.value, lblSet); }
-          lblSet.add(el);
-        }
-      }
       const ownMarked = isMarked(el);
       const nextMarked = markedNow || ownMarked;
       if (closedNow && nextMarked) state.tainted = true;
       else if (!closedNow && ownMarked) state.lightMarked.add(el);
-      else if (isField(el) || el.tagName?.includes('-') || el.hasAttribute?.('is')) {
-        allFields.push(el);
-        if (closedNow) state.closedFields.push(el);
+      else if (!nextMarked) {
+        if (el.tagName === 'LABEL') {
+          const forAttr = readAttr(el, 'for');
+          if (forAttr.overflow) { state.overflow = true; break; }
+          if (forAttr.value) {
+            const rn = el.getRootNode?.() ?? document;
+            let rootFor = state.forLabels.get(rn);
+            if (!rootFor) { rootFor = new Map(); state.forLabels.set(rn, rootFor); }
+            let lblSet = rootFor.get(forAttr.value);
+            if (!lblSet) { lblSet = new Set(); rootFor.set(forAttr.value, lblSet); }
+            lblSet.add(el);
+          }
+        }
+        if (isField(el) || el.tagName?.includes('-') || el.hasAttribute?.('is')) {
+          allFields.push(el);
+          if (closedNow) state.closedFields.push(el);
+        }
       }
       if (el.shadowRoot) {
         if (closedNow) {
@@ -5694,6 +5802,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         for (const f of allFields) {
           if (state.tainted || state.overflow) break;
           if (closedFieldSet.has(f)) continue;
+          if (isMarked(f) || isInLightMarked(f)) continue;
           state.hasOpenFields = true;
           recordPreReaderAncestors(f);
           if (state.tainted) break;
@@ -5763,7 +5872,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
             state.preReaderLabelNodes.add(cur);
             if (++totalDepVisits > 4_096 || ++state.budget > maxNodes) { state.overflow = true; break; }
             const curRoot = cur.getRootNode?.();
-            if (closedHosts.length > 0 && (state.observedClosed.has(curRoot) || state.closedHostAncestors.has(cur))) {
+            if (closedHosts.length > 0 && (state.observedClosed.has(curRoot) || state.closedHostAncestors.has(cur) || (cur.parentNode && state.hadClosed.has(cur.parentNode)))) {
               reachesClosed = true;
             }
             enqueueAriaRefs(cur, depQueue, depVisited);
@@ -6967,12 +7076,17 @@ function hearTree() {
     const ALLOWED_EXTERNAL_AT_RULES = new Set([
       'charset', 'namespace', 'font-face', 'media', 'supports', 'layer',
       'container', 'scope', 'starting-style', 'page', 'font-palette-values',
-      'font-feature-values', 'document',
+      'font-feature-values', 'document', 'keyframes', '-webkit-keyframes',
     ]);
     const FORBIDDEN_EXTERNAL_CSS_PROPS = new Set([
       'content', 'all', 'counter-reset', 'counter-increment', 'counter-set', 'quotes',
     ]);
-    // Bounded CSS Syntax Level 3 tokenizer with escape decoding, strict at-rule allowlist, and balanced delimiters: rejects any `@import`, `@keyframes`, `content:`, `all:`, counter/quote properties, or syntax/escape anomalies (Round 41 P1-2).
+    const FORBIDDEN_EXTERNAL_KF_PROPS = new Set([
+      'content', 'display', 'visibility', 'content-visibility', 'all',
+      'counter-reset', 'counter-increment', 'counter-set', 'quotes',
+      'animation', 'animation-name', 'transition', 'transition-property',
+    ]);
+    // Bounded CSS Syntax Level 3 tokenizer with escape decoding, strict at-rule allowlist, stateful benign `@keyframes` verification, and balanced delimiters: rejects any `@import`, `content:`, `all:`, counter/quote properties, unsafe/empty `@keyframes`, or syntax/escape anomalies (Round 41 P1-2, Round 42 P2-2).
     const isCleanExternalCssText = (text) => {
       if (typeof text !== 'string' || text.length > 256_000 || text.includes('\0')) return false;
       const len = text.length;
@@ -6981,6 +7095,11 @@ function hearTree() {
       let parenDepth = 0;
       let bracketDepth = 0;
       let lastIdent = '';
+      let keyframesPending = false;
+      let keyframesBraceDepth = -1;
+      let kfStepCount = 0;
+      let kfStepHasProp = false;
+      let kfExpectProp = false;
       const isNl = (ch) => ch === '\n' || ch === '\r' || ch === '\f';
       const isWs = (ch) => ch === ' ' || ch === '\t' || isNl(ch);
       const isHex = (ch) => (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
@@ -7091,20 +7210,70 @@ function hearTree() {
         }
         if (ch === '@') {
           lastIdent = '';
+          if (keyframesPending || keyframesBraceDepth >= 0) return false;
           if (!startsIdentAt(i + 1)) return false;
           i += 1;
           const atName = readIdent();
-          if (!atName || !ALLOWED_EXTERNAL_AT_RULES.has(atName.toLowerCase())) return false;
+          const lowAt = atName ? atName.toLowerCase() : '';
+          if (!lowAt || !ALLOWED_EXTERNAL_AT_RULES.has(lowAt)) return false;
+          if (lowAt === 'keyframes' || lowAt === '-webkit-keyframes') {
+            keyframesPending = true;
+            kfStepCount = 0;
+          }
           continue;
         }
         if (ch === ':') {
-          if (lastIdent && FORBIDDEN_EXTERNAL_CSS_PROPS.has(lastIdent.toLowerCase())) return false;
+          const lowProp = lastIdent.toLowerCase();
+          if (lowProp && FORBIDDEN_EXTERNAL_CSS_PROPS.has(lowProp)) return false;
+          if (keyframesBraceDepth >= 0 && braceDepth === keyframesBraceDepth + 1) {
+            if (!lowProp || lowProp.startsWith('--') || FORBIDDEN_EXTERNAL_KF_PROPS.has(lowProp)) return false;
+            if (kfExpectProp) {
+              kfStepHasProp = true;
+              kfExpectProp = false;
+            }
+          }
           lastIdent = '';
           i += 1;
           continue;
         }
-        if (ch === '{') { braceDepth += 1; lastIdent = ''; i += 1; continue; }
-        if (ch === '}') { if (--braceDepth < 0) return false; lastIdent = ''; i += 1; continue; }
+        if (ch === ';') {
+          if (keyframesPending) return false;
+          if (keyframesBraceDepth >= 0 && braceDepth === keyframesBraceDepth + 1) kfExpectProp = true;
+          lastIdent = '';
+          i += 1;
+          continue;
+        }
+        if (ch === '{') {
+          braceDepth += 1;
+          if (keyframesPending) {
+            keyframesPending = false;
+            keyframesBraceDepth = braceDepth;
+          } else if (keyframesBraceDepth >= 0) {
+            if (braceDepth !== keyframesBraceDepth + 1) return false;
+            kfStepCount += 1;
+            kfStepHasProp = false;
+            kfExpectProp = true;
+          }
+          lastIdent = '';
+          i += 1;
+          continue;
+        }
+        if (ch === '}') {
+          if (keyframesPending) return false;
+          if (keyframesBraceDepth >= 0) {
+            if (braceDepth === keyframesBraceDepth + 1) {
+              if (!kfStepHasProp) return false;
+              kfExpectProp = false;
+            } else if (braceDepth === keyframesBraceDepth) {
+              if (kfStepCount === 0) return false;
+              keyframesBraceDepth = -1;
+            }
+          }
+          if (--braceDepth < 0) return false;
+          lastIdent = '';
+          i += 1;
+          continue;
+        }
         if (ch === '(') { parenDepth += 1; lastIdent = ''; i += 1; continue; }
         if (ch === ')') { if (--parenDepth < 0) return false; lastIdent = ''; i += 1; continue; }
         if (ch === '[') { bracketDepth += 1; lastIdent = ''; i += 1; continue; }
@@ -7135,7 +7304,7 @@ function hearTree() {
         lastIdent = '';
         i += 1;
       }
-      return braceDepth === 0 && parenDepth === 0 && bracketDepth === 0;
+      return braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && !keyframesPending && keyframesBraceDepth === -1;
     };
     // Verify cross-origin external `<link>` stylesheets strictly by unambiguous DOM `ownerNode` identity (rejecting source-comment URLs, inline sheets, non-regular origins, and multi-sheet owners, Round 41 P1-3).
     const verifyCleanExternalSheetsForFrame = async (targetFrameId, frameOrigin) => {

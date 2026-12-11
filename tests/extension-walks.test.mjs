@@ -4648,6 +4648,115 @@ describe('walk worker', () => {
         answers['DOM.resolveNode'] = prevResolveR41;
         assert.deepEqual(r41ResolvedOwners, [705], 'only clean regular external <link> with unique ownerNode and no CSS escapes/hasSourceURL is approved (Round 41 P1-2, P1-3)');
 
+        // Round 42 regressions:
+        // P1-1: Cross-boundary `::part(...)` and `::slotted(...)` generated-content rules redact affected controls across tree scopes while unrelated controls stay readable.
+        const r42PartHost = makeEl('x-part42', {});
+        const r42PartLbl = makeEl('label', { part: 'lbl', for: 'p42' }, [makeText('City')]);
+        const r42PartIn = makeEl('input', { type: 'text', id: 'p42' });
+        r42PartIn.labels = [r42PartLbl];
+        const r42PlainLbl = makeEl('label', { for: 'ok42' }, [makeText('Postal code')]);
+        const r42PlainIn = makeEl('input', { type: 'text', id: 'ok42' });
+        r42PlainIn.labels = [r42PlainLbl];
+        const r42PartSr = {
+          nodeType: 11, host: r42PartHost, firstElementChild: r42PartLbl,
+          childNodes: [r42PartLbl, r42PartIn, r42PlainLbl, r42PlainIn], styleSheets: [],
+          getElementById: (id) => (id === 'p42' ? r42PartIn : id === 'ok42' ? r42PlainIn : null),
+        };
+        r42PartLbl.nextElementSibling = r42PartIn;
+        r42PartIn.nextElementSibling = r42PlainLbl;
+        r42PlainLbl.nextElementSibling = r42PlainIn;
+        r42PartHost.shadowRoot = r42PartSr;
+        for (const n of [r42PartLbl, r42PartIn, r42PlainLbl, r42PlainIn]) { n.parentNode = r42PartSr; n.getRootNode = () => r42PartSr; }
+        const r42SlotHost = makeEl('x-slot42', {});
+        const r42SlotEl = makeEl('slot', {});
+        const r42SlotSr = {
+          nodeType: 11, host: r42SlotHost, firstElementChild: r42SlotEl, childNodes: [r42SlotEl],
+          styleSheets: [{ cssRules: [{ type: 1, selectorText: ':host(:hover) ::slotted(label)::after', style: Object.assign(['content'], { getPropertyValue: () => '"PIN"' }) }] }],
+          getElementById: () => null,
+        };
+        r42SlotEl.parentNode = r42SlotSr;
+        r42SlotEl.getRootNode = () => r42SlotSr;
+        r42SlotHost.shadowRoot = r42SlotSr;
+        const r42SlottedLbl = makeEl('label', { for: 's42' }, [makeText('City')]);
+        r42SlottedLbl.assignedSlot = r42SlotEl;
+        const r42SlottedIn = makeEl('input', { type: 'text', id: 's42' });
+        r42SlottedIn.labels = [r42SlottedLbl];
+        r42SlotHost.childNodes.push(r42SlottedLbl);
+        r42SlottedLbl.parentNode = r42SlotHost;
+        r42SlotHost.firstElementChild = r42SlottedLbl;
+        const r42Body = makeEl('body', {}, [r42PartHost, r42SlotHost, r42SlottedIn]);
+        const r42Doc = {
+          nodeType: 9, firstElementChild: r42Body, documentElement: r42Body, body: r42Body,
+          styleSheets: [{ cssRules: [{ type: 1, selectorText: 'x-part42::part(lbl):hover::after', style: Object.assign(['content'], { getPropertyValue: () => '"PIN"' }) }] }],
+          getElementById: (id) => (id === 's42' ? r42SlottedIn : null),
+        };
+        for (const n of [r42Body, r42PartHost, r42SlotHost, r42SlottedLbl, r42SlottedIn]) n.getRootNode = () => r42Doc;
+        const r42Sb = vm.createContext({
+          globalThis: null, document: r42Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: () => ({ content: 'none', animationName: 'none' }),
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r42Sb.globalThis = r42Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r42", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r42Sb).armed, true);
+        const r42St = r42Sb.__impeccableTreeGuards.get('r42');
+        assert.equal(r42St.secret.has(r42PartIn), true, 'shadow control labeled by ::part()-styled label redacts (Round 42 P1-1)');
+        assert.equal(r42St.secret.has(r42PlainIn), false, 'ordinary shadow control without part attribute stays readable (Round 42 P1-1)');
+        assert.equal(r42St.secret.has(r42SlottedIn), true, 'light-DOM control labeled by ::slotted()-styled label redacts (Round 42 P1-1)');
+        vm.runInContext(`(${sealSrc})("r42")`, r42Sb);
+
+        // Round 42 P2-2: External CSS tokenizer approves benign transform-only `@keyframes` while rejecting unsafe/escaped/empty `@keyframes`.
+        const prevCssEnableR42 = answers['CSS.enable'];
+        const prevCssTextR42 = answers['CSS.getStyleSheetText'];
+        const prevResolveR42 = answers['DOM.resolveNode'];
+        const r42ResolvedOwners = [];
+        answers['CSS.enable'] = () => {
+          fire('CSS.styleSheetAdded', { header: { styleSheetId: 's-kf-ok', frameId: 'main', sourceURL: 'https://cdn.example.com/spin.css', length: 100, origin: 'regular', isInline: false, hasSourceURL: false, ownerNode: 801 } });
+          fire('CSS.styleSheetAdded', { header: { styleSheetId: 's-kf-bad', frameId: 'main', sourceURL: 'https://cdn.example.com/badkf.css', length: 100, origin: 'regular', isInline: false, hasSourceURL: false, ownerNode: 802 } });
+          fire('CSS.styleSheetAdded', { header: { styleSheetId: 's-kf-var', frameId: 'main', sourceURL: 'https://cdn.example.com/varkf.css', length: 100, origin: 'regular', isInline: false, hasSourceURL: false, ownerNode: 803 } });
+          fire('CSS.styleSheetAdded', { header: { styleSheetId: 's-kf-empty', frameId: 'main', sourceURL: 'https://cdn.example.com/emptykf.css', length: 100, origin: 'regular', isInline: false, hasSourceURL: false, ownerNode: 804 } });
+          return {};
+        };
+        answers['CSS.getStyleSheetText'] = ({ styleSheetId }) => {
+          if (styleSheetId === 's-kf-ok') return { text: '@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } } body { color: #222; }' };
+          if (styleSheetId === 's-kf-bad') return { text: '@keyframes hide { from { opacity: 1; } to { \\64 isplay: none; } }' };
+          if (styleSheetId === 's-kf-var') return { text: '@keyframes v { to { --lbl: 1; } }' };
+          if (styleSheetId === 's-kf-empty') return { text: '@keyframes e { to {} }' };
+          return { text: '' };
+        };
+        answers['DOM.resolveNode'] = (p) => {
+          if (typeof p?.objectGroup === 'string' && p.objectGroup.startsWith('impeccable-css-')) r42ResolvedOwners.push(p.backendNodeId);
+          return typeof prevResolveR42 === 'function' ? prevResolveR42(p) : { object: { objectId: `o:${p?.backendNodeId}` } };
+        };
+        await ops.hear({ what: 'tree' });
+        answers['CSS.enable'] = prevCssEnableR42;
+        answers['CSS.getStyleSheetText'] = prevCssTextR42;
+        answers['DOM.resolveNode'] = prevResolveR42;
+        assert.deepEqual(r42ResolvedOwners, [801], 'external CSS verifier approves benign transform-only @keyframes and rejects display/var/empty @keyframes (Round 42 P2-2)');
+
+        // Round 42 P2-3: Closed-root pre-scan never reads covered control/label reference attributes inside an already-marked wrapper and does not taint the document.
+        let r42CoveredAttrReads = 0;
+        const r42CovIn = makeEl('input', { type: 'text', 'aria-labelledby': 'x'.repeat(5000) });
+        const origCovInGet = r42CovIn.getAttribute.bind(r42CovIn);
+        r42CovIn.getAttribute = (k) => { if (k === 'aria-labelledby' || k === 'aria-describedby' || k === 'id') r42CoveredAttrReads++; return origCovInGet(k); };
+        const r42CovLbl = makeEl('label', { for: 'y'.repeat(5000) }, [makeText('Hidden')]);
+        const origCovLblGet = r42CovLbl.getAttribute.bind(r42CovLbl);
+        r42CovLbl.getAttribute = (k) => { if (k === 'for') r42CoveredAttrReads++; return origCovLblGet(k); };
+        const r42MarkedWrap = makeEl('div', { 'data-impeccable-secret-field': '' }, [r42CovLbl, r42CovIn]);
+        const r42CovBody = makeEl('body', {}, [r42MarkedWrap, makeEl('input', { type: 'text', 'aria-label': 'City' })]);
+        const r42CovDoc = { nodeType: 9, firstElementChild: r42CovBody, documentElement: r42CovBody, body: r42CovBody, getElementById: () => null };
+        for (const n of [r42CovBody, r42MarkedWrap, r42CovLbl, r42CovIn, r42CovBody.childNodes[1]]) n.getRootNode = () => r42CovDoc;
+        const r42CovSb = vm.createContext({
+          globalThis: null, document: r42CovDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver,
+          chrome: { dom: { openOrClosedShadowRoot: () => null } },
+          setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r42CovSb.globalThis = r42CovSb;
+        const r42CovRes = vm.runInContext(`(${closedArmSrc})("r42cov", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 16, 5000)`, r42CovSb);
+        assert.equal(r42CovRes.closedTainted, false, 'oversized reference attrs inside already-marked wrapper do not taint document (Round 42 P2-3)');
+        assert.equal(r42CoveredAttrReads, 0, 'closed-root pre-scan never reads covered control/label reference attrs inside marked wrapper (Round 42 P2-3)');
+        vm.runInContext(`(${cancelClosedSrc})("r42cov")`, r42CovSb);
+
         // Full `hearTree` path for Round 39 P1-1 & P2-3 (unrelated frame CSS event does NOT invalidate top document):
         const prevAxR39 = answers['Accessibility.getFullAXTree'];
         answers['Accessibility.getFullAXTree'] = () => {
