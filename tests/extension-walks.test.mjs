@@ -3120,6 +3120,90 @@ describe('walk worker', () => {
         r22MarkMo.cb([{ type: 'attributes', target: r22LightMarkedWrap, attributeName: 'data-impeccable-secret-field' }]);
         assert.equal(vm.runInContext(`(${closedFinSrc})("r22l-strip", 5000)`, r22LightSb).closedTainted, true, 'stripping light-DOM secret marker after first guard scan taints read (Round 22 P1-1)');
 
+        // Round 23 P1-2, P1-3, P2-4:
+        // - Group-labelled split OTP inputs inside `<fieldset><legend>Verification code</legend>` and `<div role="group" aria-label="Verification code">` are flagged pre-snapshot while passive `<fieldset><legend>Credit card</legend>` preserves ordinary "Postal code" AND descendant status text mutation inside `<fieldset>` does NOT false-positive!
+        // - IDL-only `ariaLabelledByElements` (without non-empty `aria-labelledby` attribute) is conservatively redacted while normal HTML `aria-labelledby="id"` (with reflected `ariaLabelledByElements`) stays readable!
+        // - `finishTreeGuardInWorld` and `sigOf` skip reading/hashing `aria-label` on controls already flagged secret or carrying `type="password"` / `autocomplete="cc-number"`!
+        const r23OtpLegend = makeEl('legend', {}, [makeText('Verification code')]);
+        const r23OtpDigit1 = makeEl('input', { type: 'text', 'aria-label': 'Digit 1' });
+        const r23OtpFieldset = makeEl('fieldset', {}, [r23OtpLegend, r23OtpDigit1]);
+        const r23GrpDigit2 = makeEl('input', { type: 'text', 'aria-label': 'Digit 2' });
+        const r23OtpGroup = makeEl('div', { role: 'group', 'aria-label': 'Verification code' }, [r23GrpDigit2]);
+        const r23CardLegend = makeEl('legend', {}, [makeText('Credit card')]);
+        const r23CardZip = makeEl('input', { type: 'text', 'aria-label': 'Postal code' });
+        const r23CardStatus = makeEl('span', {}, [makeText('Ready')]);
+        const r23CardFieldset = makeEl('fieldset', {}, [r23CardLegend, r23CardZip, r23CardStatus]);
+        const r23IdlTarget = makeEl('span', { id: 'r23-ok-lbl' }, [makeText('City')]);
+        const r23IdlOnlyIn = makeEl('input', { type: 'text' });
+        r23IdlOnlyIn.ariaLabelledByElements = [r23IdlTarget];
+        const r23HtmlRefIn = makeEl('input', { type: 'text', 'aria-labelledby': 'r23-ok-lbl' });
+        r23HtmlRefIn.ariaLabelledByElements = [r23IdlTarget];
+        let r23SecretLabelReads = 0;
+        const r23FlipCardIn = makeEl('input', { type: 'text', 'aria-label': 'City' });
+        const r23OrigGetAttr = r23FlipCardIn.getAttribute;
+        r23FlipCardIn.getAttribute = (k) => {
+          if (String(k).toLowerCase() === 'aria-label' && r23OrigGetAttr('autocomplete') === 'cc-number') r23SecretLabelReads++;
+          return r23OrigGetAttr(k);
+        };
+        const r23Body = makeEl('body', {}, [r23OtpFieldset, r23OtpGroup, r23CardFieldset, r23IdlTarget, r23IdlOnlyIn, r23HtmlRefIn, r23FlipCardIn]);
+        const r23Doc = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [r23Body]),
+          body: r23Body,
+          getElementById: (id) => (id === 'r23-ok-lbl' ? r23IdlTarget : null),
+        };
+        for (const n of [r23OtpFieldset, r23OtpLegend, r23OtpDigit1, r23OtpGroup, r23GrpDigit2, r23CardFieldset, r23CardLegend, r23CardZip, r23CardStatus, r23IdlTarget, r23IdlOnlyIn, r23HtmlRefIn, r23FlipCardIn, r23Body]) n.getRootNode = () => r23Doc;
+        const r23Sb = vm.createContext({
+          globalThis: null, document: r23Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r23Sb.globalThis = r23Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r23", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r23Sb).armed, true);
+        const r23St = r23Sb.__impeccableTreeGuards.get('r23');
+        assert.equal(r23St.secret.has(r23OtpDigit1), true, 'split OTP digit inside `<fieldset><legend>Verification code</legend>` flagged pre-snapshot (Round 23 P1-3)');
+        assert.equal(r23St.secret.has(r23GrpDigit2), true, 'split OTP digit inside `[role="group" aria-label="Verification code"]` flagged pre-snapshot (Round 23 P1-3)');
+        assert.equal(r23St.secret.has(r23CardZip), false, 'ordinary "Postal code" inside `<fieldset><legend>Credit card</legend>` stays unflagged (Round 23 P1-3)');
+        assert.equal(r23St.secret.has(r23IdlOnlyIn), true, 'IDL-only ariaLabelledByElements control conservatively redacted (Round 23 P1-2)');
+        assert.equal(r23St.secret.has(r23HtmlRefIn), false, 'HTML aria-labelledby="r23-ok-lbl" with reflected ariaLabelledByElements stays readable (Round 23 P1-2)');
+        assert.equal(r23St.secret.has(r23FlipCardIn), false);
+        // Flip r23FlipCardIn into a card input with a numeric aria-label BEFORE finishTreeGuardInWorld: neither finish nor sigOf may read its aria-label!
+        r23FlipCardIn.setAttribute('autocomplete', 'cc-number');
+        r23FlipCardIn.setAttribute('aria-label', '4242 4242 4242 4242');
+        r23SecretLabelReads = 0;
+        const r23Fin = vm.runInContext(`(${finSrc})("r23", 1000)`, r23Sb);
+        assert.equal(r23Fin.status, 'check');
+        assert.equal(r23St.flagged.has(r23FlipCardIn), true, 'flipped cc-number input flagged in finish');
+        assert.equal(r23SecretLabelReads, 0, 'finishTreeGuardInWorld and sigOf never read aria-label of already-secret autocomplete="cc-number" control (Round 23 P2-4)');
+        // Mutating unrelated status text inside `<fieldset>` during checking must NOT invalidate!
+        r23St.onMutation([{ type: 'characterData', target: r23CardStatus.childNodes[0], addedNodes: [], removedNodes: [] }]);
+        assert.equal(r23St.invalidated, false, 'unrelated status text inside `<fieldset>` does not invalidate checking (Round 23 P1-3)');
+        vm.runInContext(`(${sealSrc})("r23")`, r23Sb);
+
+        // Round 23 P1-3: `withoutSecrets` AX group ancestor context redacts split OTP digit even without DOM guard flags!
+        answers['Accessibility.getFullAXTree'] = () => ({
+          nodes: [
+            { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Verify' }, childIds: ['2', '4'] },
+            { nodeId: '2', role: { value: 'group' }, name: { value: 'Verification code' }, backendDOMNodeId: 821, childIds: ['3'] },
+            { nodeId: '3', role: { value: 'textbox' }, name: { value: 'Digit 1' }, value: { value: '9_OTP_GROUP_SECRET' }, backendDOMNodeId: 822, childIds: [] },
+            { nodeId: '4', role: { value: 'group' }, name: { value: 'Credit card' }, backendDOMNodeId: 823, childIds: ['5'] },
+            { nodeId: '5', role: { value: 'textbox' }, name: { value: 'Postal code' }, value: { value: '94107_GRP_ZIP_OK' }, backendDOMNodeId: 824, childIds: [] },
+          ],
+        });
+        const prevResolveR23 = answers['DOM.resolveNode'];
+        const prevCallFnR23 = answers['Runtime.callFunctionOn'];
+        answers['DOM.resolveNode'] = ({ backendNodeId }) => ({ object: { objectId: `el-${backendNodeId}` } });
+        answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration, arguments: fnArgs }) => {
+          if (String(functionDeclaration ?? '').includes('classifyFlaggedBatchInWorld')) {
+            return { result: { value: batchCodes(objectId, fnArgs, () => false, () => false) } };
+          }
+          return { result: { value: { secret: false, marked: false } } };
+        };
+        const r23GrpRes = await ops.hear({ what: 'tree' });
+        answers['DOM.resolveNode'] = prevResolveR23;
+        answers['Runtime.callFunctionOn'] = prevCallFnR23;
+        assert.doesNotMatch(JSON.stringify(r23GrpRes.value), /9_OTP_GROUP_SECRET/, 'split OTP digit inside AX group "Verification code" redacted in withoutSecrets (Round 23 P1-3)');
+        assert.match(JSON.stringify(r23GrpRes.value), /94107_GRP_ZIP_OK/, 'ordinary Postal code inside passive "Credit card" AX group stays intact (Round 23 P1-3)');
+
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
         const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });
