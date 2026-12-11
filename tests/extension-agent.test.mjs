@@ -647,7 +647,7 @@ describe('agent session', () => {
       assert.equal((await opening).isError, undefined);
 
       driver.ops.hear = async (req) => (req.what === 'tree'
-        ? { value: { nodes: [], frames: [], titleRedacted: true, unstable: true } }
+        ? { value: { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable: true } }
         : origHear(req));
       const unstableRes = await call('browser_look', { kind: 'tree' });
       assert.equal(unstableRes.isError, true);
@@ -656,7 +656,16 @@ describe('agent session', () => {
       assert.match(said(unstableRes), /changed while reading/i);
 
       driver.ops.hear = async (req) => (req.what === 'tree'
-        ? { value: { nodes: [], frames: [], titleRedacted: true, unavailable: true } }
+        ? { value: { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable: false } }
+        : origHear(req));
+      const sensitiveUnstableRes = await call('browser_look', { kind: 'tree' });
+      assert.equal(sensitiveUnstableRes.isError, true);
+      assert.equal(sensitiveUnstableRes.status, 'unstable');
+      assert.equal(sensitiveUnstableRes.retryable, false);
+      assert.match(said(sensitiveUnstableRes), /do not retry/i);
+
+      driver.ops.hear = async (req) => (req.what === 'tree'
+        ? { value: { nodes: [], frames: [], titleRedacted: true, unavailable: true, retryable: false } }
         : origHear(req));
       const unavailableRes = await call('browser_look', { kind: 'tree' });
       assert.equal(unavailableRes.isError, true);

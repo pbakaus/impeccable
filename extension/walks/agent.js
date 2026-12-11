@@ -133,12 +133,15 @@ async function treeText() {
   const { value } = await ops.hear({ what: 'tree' });
   if (value?.unstable) {
     refs = new Map();
+    const retryable = value.retryable === true;
     return {
       tree: '',
       title: '',
       status: 'unstable',
-      retryable: true,
-      message: 'The page changed while reading its accessibility tree, so the tree was withheld. Wait a moment and try reading again.',
+      retryable,
+      message: retryable
+        ? 'The page changed while reading its accessibility tree, so the tree was withheld. Wait a moment and try reading again.'
+        : 'The page changed sensitive content while reading its accessibility tree, so the tree was withheld. Do not retry this read automatically.',
     };
   }
   if (value?.unavailable) {

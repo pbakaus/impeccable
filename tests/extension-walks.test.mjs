@@ -1609,7 +1609,7 @@ describe('walk worker', () => {
         answers['Runtime.callFunctionOn'] = ({ objectId }) => ({ result: { value: flaggedSet.has(Number(String(objectId ?? '').replace('el-', ''))) } });
         breakGuard();
         const withheld = await ops.hear({ what: 'tree' });
-        assert.deepEqual(withheld.value, { nodes: [], frames: [], titleRedacted: true, unavailable: true });
+        assert.deepEqual(withheld.value, { nodes: [], frames: [], titleRedacted: true, unavailable: true, retryable: false });
       }
       assert.ok(cancelledTokens.length > beforeCancels, 'failed finish invokes cancelTreeGuardInWorld in finally (P2-9)');
 
@@ -2074,7 +2074,7 @@ describe('walk worker', () => {
         };
         answers['Runtime.releaseObject'] = ({ objectId }) => { releasedLate.push(objectId); return {}; };
         const timedOutTree = await ops.hear({ what: 'tree' });
-        assert.deepEqual(timedOutTree.value, { nodes: [], frames: [], titleRedacted: true, unavailable: true });
+        assert.deepEqual(timedOutTree.value, { nodes: [], frames: [], titleRedacted: true, unavailable: true, retryable: false });
         assert.ok(resolveLateNode, 'DOM.resolveNode was started');
         resolveLateNode({ object: { objectId: 'late-obj-999' } });
         await settle(5);
@@ -2407,7 +2407,7 @@ describe('walk worker', () => {
         };
         const closedTaintNoRetry = await ops.hear({ what: 'tree' });
         assert.equal(closedFailAttempts, 1, 'closed-root post-check failure prohibits retries (Round 11 P1-1)');
-        assert.deepEqual(closedTaintNoRetry.value, { nodes: [], frames: [], titleRedacted: true, unstable: true });
+        assert.deepEqual(closedTaintNoRetry.value, { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable: false });
 
         // Round 12 P1-1: DOM ancestor taint (`containsFlagged: true`) scrubs collapsed native <option>/<button> names and promotes <select> to secret while keeping unrelated siblings!
         chrome.scripting.executeScript = ({ func, args: callArgs }) => {
@@ -2517,6 +2517,71 @@ describe('walk worker', () => {
         assert.equal(scopeClosedSt.readClosedLabelTargets([docDupSpan], true, false, null), true, 'marked ancestor taints closed-root label target');
         assert.equal(docMarkedSecretReads, 0, 'closed-root checks marked ancestor BEFORE reading text node (Round 12 P2-3)');
 
+        // Round 13 P1-1: benign childList invalidation FIRST, followed by a previously ordinary input gaining autocomplete="cc-number" (or label text changing), MUST set unsafeToRetry and prohibit retries!
+        const r13Status = makeEl('div', { id: 'r13-live' }, [makeText('Idle')]);
+        const r13Input = makeEl('input', { type: 'text', id: 'r13-plain', 'aria-labelledby': 'r13-lbl' });
+        const r13LblText = makeText('Notes');
+        const r13Lbl = makeEl('span', { id: 'r13-lbl' }, [r13LblText]);
+        const r13TitleInput = makeEl('input', { type: 'text', title: 'Card number' });
+        const r13DescInput = makeEl('input', { type: 'text', 'aria-description': 'Verification code' });
+        const r13IdlHint = makeEl('span', { id: 'r13-idl-hint' }, [makeText('Security code')]);
+        const r13IdlInput = makeEl('input', { type: 'text', 'aria-label': 'Entry' });
+        r13IdlInput.ariaDescribedByElements = [r13IdlHint];
+        const r13CustomBox = makeEl('x-internals-box', { 'aria-label': 'Entry' });
+        const r13CustomCard = makeEl('x-public-card', {});
+        const r13Doc = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [makeEl('body', {}, [r13Status, r13Lbl, r13Input, r13TitleInput, r13DescInput, r13IdlHint, r13IdlInput, r13CustomBox, r13CustomCard])]),
+          getElementById: (id) => (id === 'r13-lbl' ? r13Lbl : id === 'r13-idl-hint' ? r13IdlHint : null),
+        };
+        for (const n of [r13Status, r13Lbl, r13LblText, r13Input, r13TitleInput, r13DescInput, r13IdlHint, r13IdlInput, r13CustomBox, r13CustomCard]) n.getRootNode = () => r13Doc;
+        const r13Sb = vm.createContext({
+          globalThis: null, document: r13Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r13Sb.globalThis = r13Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r13-p1", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r13Sb).armed, true);
+        const r13St = r13Sb.__impeccableTreeGuards.get('r13-p1');
+        // Round 13 P1-3: title and aria-description classified pre-snapshot!
+        assert.equal(r13St.secret.has(r13TitleInput), true, 'title="Card number" flagged pre-snapshot (Round 13 P1-3)');
+        assert.equal(r13St.secret.has(r13DescInput), true, 'aria-description="Verification code" flagged pre-snapshot (Round 13 P1-3)');
+        // Round 13 P1-4: IDL ariaDescribedByElements tracked pre-snapshot; custom text-like element conservatively redacted while non-text custom element stays plain!
+        assert.equal(r13St.secret.has(r13IdlInput), true, 'ariaDescribedByElements hint flagged pre-snapshot (Round 13 P1-4)');
+        const r13Cls = vm.runInContext(`(${classifySrc})`, r13Sb);
+        assert.equal(r13Cls.call(r13CustomBox, 'r13-p1', 'Entry', true, '').secret, true, 'custom text-like element conservatively redacted for unobservable ElementInternals (Round 13 P1-4)');
+        assert.equal(r13Cls.call(r13CustomCard, 'r13-p1', 'Public card', false, '').secret, false, 'non-text custom element stays intact (Round 13 P1-4)');
+        // Round 13 P1-1: test on a secret-free doc where benign childList invalidates FIRST, then ordinary input mutates autocomplete="cc-number"!
+        const r13CleanDoc = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [makeEl('body', {}, [r13Status, r13Lbl, r13Input])]),
+          getElementById: (id) => (id === 'r13-lbl' ? r13Lbl : null),
+        };
+        for (const n of [r13Status, r13Lbl, r13LblText, r13Input]) n.getRootNode = () => r13CleanDoc;
+        const r13CleanSb = vm.createContext({
+          globalThis: null, document: r13CleanDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r13CleanSb.globalThis = r13CleanSb;
+        assert.equal(vm.runInContext(`(${armSrc})("r13-seq", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r13CleanSb).armed, true);
+        const r13SeqSt = r13CleanSb.__impeccableTreeGuards.get('r13-seq');
+        r13SeqSt.onMutation([
+          { type: 'childList', target: r13Status, addedNodes: [makeEl('span', {}, [makeText('Tick')])], removedNodes: [] },
+          { type: 'attributes', target: r13Input, attributeName: 'autocomplete' },
+        ]);
+        const r13SeqFin = vm.runInContext(`(${finSrc})("r13-seq", 1000)`, r13CleanSb);
+        assert.equal(r13SeqFin.status, 'failed');
+        assert.equal(r13SeqFin.invalidated, true);
+        assert.equal(r13SeqFin.retryable, false, 'classification attribute change AFTER benign childList invalidation prohibits retry (Round 13 P1-1)');
+        // Same check for label-dependency characterData change AFTER benign childList invalidation!
+        assert.equal(vm.runInContext(`(${armSrc})("r13-lblseq", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r13CleanSb).armed, true);
+        const r13LblSeqSt = r13CleanSb.__impeccableTreeGuards.get('r13-lblseq');
+        r13LblSeqSt.onMutation([
+          { type: 'childList', target: r13Status, addedNodes: [makeEl('span', {}, [makeText('Tick')])], removedNodes: [] },
+          { type: 'characterData', target: r13LblText },
+        ]);
+        const r13LblSeqFin = vm.runInContext(`(${finSrc})("r13-lblseq", 1000)`, r13CleanSb);
+        assert.equal(r13LblSeqFin.retryable, false, 'label-dependency text change AFTER benign childList invalidation prohibits retry (Round 13 P1-1)');
+
         // Round 12 P3-5: timed-out armClosedRootGuard STILL invokes cancelClosedRootGuard in finally AND after late completion!
         const realNowClosed = Date.now;
         let fakeNowClosed = realNowClosed();
@@ -2538,7 +2603,7 @@ describe('walk worker', () => {
             return Promise.resolve([]);
           };
           const closedTimedOut = await ops.hear({ what: 'tree' });
-          assert.deepEqual(closedTimedOut.value, { nodes: [], frames: [], titleRedacted: true, unavailable: true });
+          assert.deepEqual(closedTimedOut.value, { nodes: [], frames: [], titleRedacted: true, unavailable: true, retryable: false });
           assert.ok(closedTokSeen, 'armClosedRootGuard was started');
           assert.ok(cancelledClosedTokens.includes(closedTokSeen), 'finally cancels attempted closed-root guard token after timeout (Round 12 P3-5)');
           const cancelsBeforeLateClosed = cancelledClosedTokens.length;
@@ -2594,7 +2659,7 @@ describe('walk worker', () => {
         alwaysFailInvalidated = true;
         const unstableTree = await ops.hear({ what: 'tree' });
         assert.equal(finishAttempts, 3, 'bounded to 3 attempts when retryable invalidation persists');
-        assert.deepEqual(unstableTree.value, { nodes: [], frames: [], titleRedacted: true, unstable: true });
+        assert.deepEqual(unstableTree.value, { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable: true });
 
         // Non-retryable sensitive invalidation (e.g., reparented secret wrapper) fails closed immediately without retrying!
         finishAttempts = 0;
@@ -2610,7 +2675,7 @@ describe('walk worker', () => {
         };
         const nonRetryableTree = await ops.hear({ what: 'tree' });
         assert.equal(finishAttempts, 1, 'sensitive invalidation never retries');
-        assert.deepEqual(nonRetryableTree.value, { nodes: [], frames: [], titleRedacted: true, unstable: true });
+        assert.deepEqual(nonRetryableTree.value, { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable: false });
       }
 
       // Round 10 P3-5: timed-out armTreeGuardInWorld STILL invokes cancelTreeGuardInWorld in finally AND after late arm completion!
@@ -2638,7 +2703,7 @@ describe('walk worker', () => {
             return { result: { value: page.seen } };
           };
           const armTimedOutTree = await ops.hear({ what: 'tree' });
-          assert.deepEqual(armTimedOutTree.value, { nodes: [], frames: [], titleRedacted: true, unavailable: true });
+          assert.deepEqual(armTimedOutTree.value, { nodes: [], frames: [], titleRedacted: true, unavailable: true, retryable: false });
           assert.ok(armedToken, 'armTreeGuardInWorld was started');
           assert.ok(cancelledOnArmTimeout.includes(armedToken), 'finally cancels attempted guard token even when arm timed out (Round 10 P3-5)');
           const cancelsBeforeLate = cancelledOnArmTimeout.length;
