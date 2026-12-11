@@ -1851,10 +1851,10 @@ function expression({ fn, args, undef }) {
 const FRAMES_MAX = 5;
 /** Fields checked for a secret one: past it, every field's value and the text inside it are left out. */
 const FIELDS_CHECKED = 200;
-const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
-const TEXT_FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'listbox']);
+const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox', 'Date', 'DateTime', 'date', 'datetime']);
+const TEXT_FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'listbox', 'Date', 'DateTime', 'date', 'datetime']);
 const ROOT_ROLES = new Set(['RootWebArea', 'WebArea']);
-const NON_TEXT_INPUT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|time|week)$/;
+const NON_TEXT_INPUT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|time)$/;
 const SECRET_MARKERS = new Set(['data-impeccable-secret-field', 'data-impeccable-secret-maybe']);
 /** Normalize camelCase, acronyms (`CCNumber` -> `CC Number`), digit boundaries (`otp1` -> `otp 1`), and separators before matching secret identifiers (REN-3303, Round 9 P1-2). */
 function normalizeSecretText(s) {
@@ -1868,7 +1868,7 @@ function normalizeSecretText(s) {
     .trim();
 }
 /** Broad name heuristic for unmarked password, payment card, PIN and one-time/verification code fields (REN-3303, Round 8 P1-4, Round 9 P1-2, Round 11 P1-2). */
-const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s+phrase\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\b(?:num(?:ber)?|name|holder|digits?|code|sec(?:urity)?\s*code|expir(?:y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:credit|debit|payment)\s+card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\bexp(?:ir(?:y|ation))?\s*(?:date|month|year|mm|yy)\b|^expir(?:y|ation)(?:\s+(?:optional|required|date|mm|yy|yyyy))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|email|temp(?:orary)?|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|new|current|enter|your|\d+\s*digit)\s*pin\b|\bpin\s*(?:(?:code|num(?:ber)?|no)\b|#)|^pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b/i;
+const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s+phrase\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\bprimary\s+account\s+num(?:ber)?\b|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|digits?|code|sec(?:urity)?\s*code|expir(?:y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:credit|debit|payment)\s+card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\bexp(?:ir(?:y|ation))?\s*(?:date|month|year|mm|yy)\b|^expir(?:y|ation)(?:\s+(?:optional|required|date|mm|yy|yyyy))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|email|temp(?:orary)?|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|new|current|enter|your|\d+\s*digit)\s*pin\b|\bpin\s*(?:(?:code|num(?:ber)?|no)\b|#)|^pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b/i;
 /** Maximum DOM nodes walked across one guarded tree read before failing closed. */
 const GUARD_NODES_MAX = 50_000;
 /** Maximum flagged elements tracked per frame before failing closed. */
@@ -2071,7 +2071,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
       return (h >>> 0).toString(16);
     };
-    const nonText = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|time|week)$/;
+    const nonText = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|time)$/;
     const fieldRoles = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
     const textRoles = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'listbox']);
     const idWatchAttrs = ['id', 'for'];
@@ -2312,9 +2312,10 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
                 if (a.overflow) return { tainted: true, matched: true, hash: '' };
                 if (a.value && !feed(` ${a.value} `, true)) return { tainted: true, matched: true, hash: '' };
               }
+              // CSS-generated ::before/::after label content depends on class/style/CSSOM that MutationObserver cannot continuously observe: conservatively redact the affected control (Round 15 P1-3).
               for (const pseudo of ['::before', '::after']) {
                 const pt = readPseudoText(cur, pseudo);
-                if (pt && !feed(` ${pt} `, true)) return { tainted: true, matched: true, hash: '' };
+                if (pt) return { tainted: true, matched: true, hash: '' };
               }
               if (cur.tagName === 'IMG') {
                 const altAttr = readAttr(cur, 'alt');
@@ -2418,14 +2419,14 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       if (!root) return false;
       if (isMarked(root) || state.secret.has(root) || state.markedWrappers.has(root) || state.labelDeps.has(root) || state.observedControls.has(root)) return true;
       if (root.nodeType !== 1) return false;
-      if (root.shadowRoot || isField(root) || isCustomEl(root) || root.tagName === 'LABEL' || root.tagName === 'TITLE') return true;
+      if (root.shadowRoot || isField(root) || isCustomEl(root) || root.tagName === 'LABEL' || root.tagName === 'TITLE' || root.tagName === 'STYLE' || root.tagName === 'LINK') return true;
       const stack = [root];
       let seenCount = 0;
       while (stack.length) {
         if (++seenCount > 256) return true;
         const cur = stack.pop();
         if (!cur || cur.nodeType !== 1) continue;
-        if (isMarked(cur) || cur.shadowRoot || isField(cur) || isCustomEl(cur) || cur.tagName === 'LABEL' || cur.tagName === 'TITLE' || state.secret.has(cur) || state.markedWrappers.has(cur) || state.labelDeps.has(cur) || state.observedControls.has(cur)) return true;
+        if (isMarked(cur) || cur.shadowRoot || isField(cur) || isCustomEl(cur) || cur.tagName === 'LABEL' || cur.tagName === 'TITLE' || cur.tagName === 'STYLE' || cur.tagName === 'LINK' || state.secret.has(cur) || state.markedWrappers.has(cur) || state.labelDeps.has(cur) || state.observedControls.has(cur)) return true;
         for (let c = cur.firstElementChild; c; c = c.nextElementSibling) stack.push(c);
       }
       return false;
@@ -2440,13 +2441,13 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         let hops = 0;
         while (cur && ++hops <= 200) {
           if (state.labelDeps.has(cur)) return true;
-          if (cur.nodeType === 1 && (cur.tagName === 'TITLE' || cur.tagName === 'LABEL' || isField(cur) || state.observedControls.has(cur) || isCustomEl(cur))) return true;
+          if (cur.nodeType === 1 && (cur.tagName === 'TITLE' || cur.tagName === 'LABEL' || cur.tagName === 'STYLE' || isField(cur) || state.observedControls.has(cur) || isCustomEl(cur))) return true;
           cur = composedParent(cur);
         }
         return hops > 200;
       }
       if (rec.type === 'childList') {
-        if (rec.target && (state.labelDeps.has(rec.target) || state.observedControls.has(rec.target) || (rec.target.nodeType === 1 && (rec.target.tagName === 'TITLE' || rec.target.tagName === 'LABEL' || isField(rec.target) || isCustomEl(rec.target))))) return true;
+        if (rec.target && (state.labelDeps.has(rec.target) || state.observedControls.has(rec.target) || (rec.target.nodeType === 1 && (rec.target.tagName === 'TITLE' || rec.target.tagName === 'LABEL' || rec.target.tagName === 'STYLE' || isField(rec.target) || isCustomEl(rec.target))))) return true;
         for (const n of rec.addedNodes ?? []) if (subtreeSensitive(n)) return true;
         for (const n of rec.removedNodes ?? []) if (subtreeSensitive(n)) return true;
       }
@@ -2824,6 +2825,17 @@ function sealTreeGuardInWorld(token, keepArmed = false) {
       const recs = mo.takeRecords();
       if (recs.length) state.onMutation(recs);
     }
+    // Revalidate stored signatures of unflagged controls before final sealing to catch CSSOM/generated-label drift during validation (Round 15 P1-3).
+    if (!state.overflow && !state.invalidated && state.sigs instanceof Map && typeof state.sigOf === 'function') {
+      for (const [el, prevSig] of state.sigs) {
+        if (state.flagged?.has(el)) continue;
+        if (!el?.isConnected || state.sigOf(el) !== prevSig) {
+          state.invalidated = true;
+          state.unsafeToRetry = true;
+          break;
+        }
+      }
+    }
     const ok = !state.overflow && !state.invalidated;
     const cleanRetry = Boolean(state.invalidated && !state.overflow && !state.unsafeToRetry && state.secret.size === 0 && state.markedWrappers.size === 0 && state.mutated.size === 0 && !(state.flagged?.size));
     const stayArmed = Boolean(keepArmed || cleanRetry);
@@ -2961,7 +2973,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     const html = 'http://www.w3.org/1999/xhtml';
     const re = typeof namePattern === 'string' && namePattern ? new RegExp(namePattern, 'i') : null;
     const norm = (s) => String(s ?? '').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([a-zA-Z])(\d)/g, '$1 $2').replace(/(\d)([a-zA-Z])/g, '$1 $2').replace(/#/g, ' # ').replace(/[^a-zA-Z0-9#]+/g, ' ').trim();
-    const nonText = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|time|week)$/;
+    const nonText = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|time)$/;
     const fieldRoles = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
     const textRoles = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'listbox']);
     const labelWatchAttrs = ['id', 'for', 'slot', 'title', 'aria-label', 'aria-description', 'aria-labelledby', 'aria-describedby', 'alt', 'data-impeccable-secret-field', 'data-impeccable-secret-maybe'];
@@ -3206,7 +3218,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
                     const raw = globalThis.getComputedStyle(cur, pseudo)?.content;
                     if (typeof raw === 'string' && raw && raw !== 'none' && raw !== 'normal' && raw !== '""' && raw !== "''") {
                       const pt = raw.replace(/^["']|["']$/g, '').replace(/\\(["'])/g, '$1').trim();
-                      if (pt && !feed(` ${pt} `, true)) return true;
+                      if (pt) return true;
                     }
                   } catch {}
                 }
@@ -4142,6 +4154,9 @@ function hearTree() {
       // Continuous retry loop keeping BOTH frame 0's closed-root guard and isolated-world tree guard continuously armed across retries (Round 14 P1-1).
       if (topReady && Date.now() <= deadlineAt) {
         for (let attempt = 0; attempt < HEAR_TREE_ATTEMPTS && Date.now() <= deadlineAt; attempt++) {
+          // Reset attempt-scoped retry permission so an earlier benign retry can NEVER override a later sensitive failure (Round 15 P1-1).
+          lastUnstable = false;
+          lastRetryable = false;
           if (attempt === 0) {
             topEntry = await readAndSanitize(undefined, frameRes.frameTree.frame.id, topClosed);
           } else {
@@ -4233,18 +4248,41 @@ function hearTree() {
               if (sealVal.keptArmed !== true) entry.sealed = true;
               if (sealVal.ok !== true) {
                 entry.failed = true;
-                if (sealVal.invalidated === true) entry.invalidated = true;
-                if (sealVal.retryable === true) entry.retryable = true;
+                entry.invalidated = sealVal.invalidated === true;
+                entry.retryable = sealVal.retryable === true;
+                if (entry === topEntry) {
+                  lastUnstable = entry.invalidated;
+                  lastRetryable = entry.retryable;
+                }
               }
             } else {
               entry.failed = true;
+              entry.retryable = false;
+              if (entry === topEntry) lastRetryable = false;
             }
           }
           break;
         }
       }
-      // Always finalize closed-root guards if topEntry failed on the final attempt so postOkDocTokens reflects real closed-root state.
-      if (!closedFinished && armedClosedFrames.size > 0) await finalizeClosedGuards();
+      // Always finalize closed-root guards and, if retry permission is still live, drain the still-armed top tree guard so late sensitive mutations revoke retryability (Round 15 P1-1).
+      if (!closedFinished && armedClosedFrames.size > 0) {
+        await finalizeClosedGuards();
+        if (lastRetryable && topEntry && !topEntry.sealed && topEntry.contextId !== null && topEntry.token) {
+          const drainedRes = await withTimeout(cmd('Runtime.evaluate', {
+            expression: `(${sealTreeGuardInWorld})(${JSON.stringify(topEntry.token)}, false)`,
+            contextId: topEntry.contextId,
+            returnByValue: true,
+          }), GUARD_CLEANUP_MS, null);
+          const drainVal = drainedRes && !drainedRes.exceptionDetails ? drainedRes.result?.value : null;
+          if (drainVal && drainVal.token === topEntry.token) {
+            if (drainVal.keptArmed !== true) topEntry.sealed = true;
+            if (drainVal.invalidated === true) lastUnstable = true;
+            lastRetryable = drainVal.retryable === true;
+          } else {
+            lastRetryable = false;
+          }
+        }
+      }
     } finally {
       await withTimeout(Promise.all(armedEntries.filter((e) => !e.sealed && e.armAttempted && e.contextId !== null && e.token).map((e) => cmd('Runtime.evaluate', {
         expression: `(${cancelTreeGuardInWorld})(${JSON.stringify(e.token)})`,
@@ -4275,7 +4313,8 @@ function hearTree() {
     if (Date.now() > deadlineAt || !topEntry || topEntry.failed || topEntry.post?.failed || !topEntry.cleaned || !topEntry.docToken || !postOkDocTokens.has(topEntry.docToken)) {
       const closedOk = Boolean(topEntry?.docToken && postOkDocTokens.has(topEntry.docToken));
       const unstable = Boolean(lastUnstable || topEntry?.invalidated || topEntry?.post?.invalidated);
-      const retryable = Boolean(closedOk && (lastRetryable || topEntry?.retryable || topEntry?.post?.retryable) && Date.now() < deadlineAt);
+      // Authoritative retryability strictly from the final drained guard state (Round 15 P1-1).
+      const retryable = Boolean(closedOk && lastRetryable && Date.now() < deadlineAt);
       return unstable
         ? { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable }
         : { nodes: [], frames: [], titleRedacted: true, unavailable: true, retryable: false };

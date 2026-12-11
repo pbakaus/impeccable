@@ -2574,6 +2574,46 @@ describe('walk worker', () => {
         assert.equal(r14Cls.call(r14PostalCustom, 'r14', 'Postal code', true, '').secret, false, 'ordinary custom ARIA textbox with observable DOM attributes is preserved (Round 14 P2-3)');
         assert.equal(r14Cls.call(r14EiDescCustom, 'r14', 'Entry', true, 'Ordinary hint from internals').secret, true, 'custom textbox with unobservable ElementInternals AX description is conservatively redacted (Round 14 P2-3)');
         assert.equal(r14St.secret.has(r14GenIn), true, 'CSS ::before generated native label text flags overridden input pre-snapshot (Round 14 P1-2)');
+        // Round 15 P1-2, P1-3, P2-4: Card identification number / Primary account number / CID / PAN, native <input type="date">, and sealTreeGuardInWorld CSSOM ::before revalidation!
+        const r15CidIn = makeEl('input', { type: 'text', 'aria-label': 'Card identification number' });
+        const r15PanIn = makeEl('input', { type: 'text', 'aria-label': 'Primary account number' });
+        const r15ShortCid = makeEl('input', { type: 'text', name: 'cid' });
+        const r15ShortPan = makeEl('input', { type: 'text', id: 'pan' });
+        const r15PanelIn = makeEl('input', { type: 'text', 'aria-label': 'Panel name' });
+        const r15ExpDate = makeEl('input', { type: 'date', 'aria-label': 'Card expiration date' });
+        const r15StartDate = makeEl('input', { type: 'date', 'aria-label': 'Start date' });
+        const r15CssLbl = makeEl('label', { for: 'r15-css-in' }, [makeText('Note')]);
+        const r15CssIn = makeEl('input', { type: 'text', id: 'r15-css-in' });
+        r15CssIn.labels = [r15CssLbl];
+        const r15Doc = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [makeEl('body', {}, [r15CidIn, r15PanIn, r15ShortCid, r15ShortPan, r15PanelIn, r15ExpDate, r15StartDate, r15CssLbl, r15CssIn])]),
+          getElementById: (id) => (id === 'r15-css-in' ? r15CssIn : null),
+        };
+        for (const n of [r15CidIn, r15PanIn, r15ShortCid, r15ShortPan, r15PanelIn, r15ExpDate, r15StartDate, r15CssLbl, r15CssIn]) n.getRootNode = () => r15Doc;
+        let r15InjectedBefore = false;
+        const r15Sb = vm.createContext({
+          globalThis: null, document: r15Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: (el, pseudo) => (r15InjectedBefore && el === r15CssLbl && pseudo === '::before' ? { content: '"Card number"' } : { content: 'none' }),
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r15Sb.globalThis = r15Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r15", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r15Sb).armed, true);
+        const r15St = r15Sb.__impeccableTreeGuards.get('r15');
+        assert.equal(r15St.secret.has(r15CidIn), true, 'Card identification number flagged (Round 15 P1-2)');
+        assert.equal(r15St.secret.has(r15PanIn), true, 'Primary account number flagged (Round 15 P1-2)');
+        assert.equal(r15St.secret.has(r15ShortCid), true, 'CID flagged (Round 15 P1-2)');
+        assert.equal(r15St.secret.has(r15ShortPan), true, 'PAN flagged (Round 15 P1-2)');
+        assert.equal(r15St.secret.has(r15PanelIn), false, 'Panel name stays ordinary (Round 15 P1-2)');
+        assert.equal(r15St.secret.has(r15ExpDate), true, 'native date input labelled Card expiration date flagged (Round 15 P2-4)');
+        assert.equal(r15St.secret.has(r15StartDate), false, 'native date input labelled Start date stays ordinary (Round 15 P2-4)');
+        assert.equal(r15St.secret.has(r15CssIn), false, 'plain label starts unflagged');
+        // Inject CSSOM ::before content AFTER arming and verify sealTreeGuardInWorld catches signature drift with retryable: false!
+        r15InjectedBefore = true;
+        const r15Seal = vm.runInContext(`(${sealSrc})("r15", false)`, r15Sb);
+        assert.equal(r15Seal.ok, false, 'CSSOM generated-label injection before final seal fails closed (Round 15 P1-3)');
+        assert.equal(r15Seal.retryable, false, 'CSSOM generated-label drift is non-retryable (Round 15 P1-3)');
+
         // Round 14 P1-1: continuous observation across retry catches sensitive mutation arriving between benign childList invalidation and rearmTreeGuardInWorld!
         const rearmSrc = extractFn('rearmTreeGuardInWorld');
         assert.equal(vm.runInContext(`(${armSrc})("r14-cont", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, cleanSb).armed, true);
@@ -2685,7 +2725,10 @@ describe('walk worker', () => {
             }
             return { result: { value: { status: 'empty', token: tok, checkAll: false, rootTitleSecret: false } } };
           }
-          if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok } } };
+          if (expr.includes('sealTreeGuardInWorld') && tok) {
+            if (alwaysFailInvalidated) return { result: { value: { ok: false, token: tok, invalidated: true, retryable: true } } };
+            return { result: { value: { ok: true, token: tok } } };
+          }
           if (expr.includes('cancelTreeGuardInWorld')) return { result: { value: undefined } };
           return { result: { value: page.seen } };
         };
@@ -2715,6 +2758,29 @@ describe('walk worker', () => {
         const nonRetryableTree = await ops.hear({ what: 'tree' });
         assert.equal(finishAttempts, 1, 'sensitive invalidation never retries');
         assert.deepEqual(nonRetryableTree.value, { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable: false });
+
+        // Round 15 P1-1: earlier benign retryable failure followed by sensitive seal failure MUST return retryable: false (stale lastRetryable never wins)!
+        finishAttempts = 0;
+        answers['Runtime.evaluate'] = (p) => {
+          const expr = String(p?.expression ?? '');
+          const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+          if (expr.includes('verifyClosedGuardInExtWorld') && tok) return { result: { value: { ok: true, docToken: `${tok}:0` } } };
+          if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok } } };
+          if (expr.includes('rearmTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok } } };
+          if (expr.includes('finishTreeGuardInWorld') && tok) {
+            finishAttempts++;
+            if (finishAttempts === 1) return { result: { value: { status: 'failed', token: tok, checkAll: false, rootTitleSecret: true, invalidated: true, retryable: true, keptArmed: true } } };
+            return { result: { value: { status: 'empty', token: tok, checkAll: false, rootTitleSecret: false } } };
+          }
+          if (expr.includes('sealTreeGuardInWorld') && tok) {
+            return { result: { value: { ok: false, token: tok, invalidated: true, retryable: false } } };
+          }
+          if (expr.includes('cancelTreeGuardInWorld')) return { result: { value: undefined } };
+          return { result: { value: page.seen } };
+        };
+        const staleRetryOverride = await ops.hear({ what: 'tree' });
+        assert.equal(finishAttempts, 2);
+        assert.deepEqual(staleRetryOverride.value, { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable: false });
       }
 
       // Round 10 P3-5: timed-out armTreeGuardInWorld STILL invokes cancelTreeGuardInWorld in finally AND after late arm completion!
