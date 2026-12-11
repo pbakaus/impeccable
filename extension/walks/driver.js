@@ -1877,7 +1877,7 @@ function normalizeSecretText(s) {
  * Passive card-mention phrases sit at the end so `STRONG_SECRET_DESC` (used for contextual descriptions on unambiguous ordinary fields)
  * still catches every explicit secret instruction (verification code, PIN, card number, password, CVV, etc.) while allowing passive billing guidance (Round 22 P1-3).
  */
-const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|numero\s+de\s+tarjeta|codigo\s+de\s+(?:seguridad|verificacion)|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+de\s+(?:securite|verification)|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder|owner(?:\s+name)?)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder|owner(?:name)?)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|owner(?:\s+name)?|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|single\s*use|one\s*use|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|text\s+message|e\s*mail|temp(?:orary)?|access|unlock|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\bcode\s+(?:sent\s+(?:by|via|to)\s+(?:sms|text|phone|mobile|e\s*mail|your\s+(?:phone|mobile|e\s*mail|device|app|number))|from\s+(?:(?:your|the)\s+)?(?:sms|text|phone|e\s*mail|authenticator|app|device)|we\s+(?:just\s+)?sent|you\s+received|to\s+(?:confirm|verify|sign\s+in|log\s+in|continue|authenticate|unlock))\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm(?:ation)?|re\s*enter|re\s*type|repeat|verify|verification|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|e\s*mail|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|\d+\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed|confirm(?:ation)?|verif(?:y|ication)|repeat|again|re\s*enter|re\s*type|check|match)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
+const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|numero\s+de\s+tarjeta|codigo\s+de\s+(?:seguridad|verificacion)|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+de\s+(?:securite|verification)|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|account(?:\s+(?:num(?:ber)?|no))?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder|owner(?:\s+name)?)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|account(?:num(?:ber)?)?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder|owner(?:name)?)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|owner(?:\s+name)?|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|secure|3\s*d\s*s?(?:\s+secure)?|authenticator|recovery|backup|one\s*time|single\s*use|one\s*use|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|text\s+message|e\s*mail|temp(?:orary)?|access|unlock|reset|transaction|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\bcode\s+(?:sent\s+(?:by|via|to)\s+(?:sms|text|phone|mobile|e\s*mail|your\s+(?:phone|mobile|e\s*mail|device|app|number))|from\s+(?:(?:your|the)\s+)?(?:sms|text|phone|e\s*mail|authenticator|app|device)|we\s+(?:just\s+)?sent|you\s+received|to\s+(?:confirm|verify|sign\s+in|log\s+in|continue|authenticate|unlock))\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:mpin|tpin|epin|ipin)\b|\b(?:security|card|atm|debit|credit|bank(?:ing)?|upi|transaction|wire|payout|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm(?:ation)?|re\s*enter|re\s*type|repeat|verify|verification|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|e\s*mail|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|\d+\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed|confirm(?:ation)?|verif(?:y|ication)|repeat|again|re\s*enter|re\s*type|check|match)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|upi|transaction|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
 /** Deterministic O(n) ordinary-field recognizer (no backtracking regex): returns true ONLY when a short normalized label consists solely of ordinary field terms and neutral qualifiers with at least one core field term. When `allowPersonName` is false (payment-group context or payment-prefixed `name`/`id` resolution), person-name fields (`Full name`, `First name`, `Last name`) are NOT exempted so cardholder inputs still redact (Round 20 P2-3, Round 27 P2-3, Round 28 P1-2, Round 29 P1-2, P2-3). */
 function isOrdinaryFieldName(normText, allowPersonName = true) {
   const raw = String(normText ?? '').trim();
@@ -3237,6 +3237,9 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     observeRoot = observe;
     state.observeRoot = observe;
     // Pass 1: observe all roots, collect marked wrappers + their full ancestor closure (`markedAncestors`), and collect non-marked fields.
+    const OWNS_IDS_MAX = 1_024;
+    const OWNS_CHARS_MAX = 16_384;
+    let ownsIdChars = 0;
     const rootStack = [[document, false]];
     while (rootStack.length && !state.overflow && !state.invalidated) {
       const [root, rootMarked] = rootStack.pop();
@@ -3247,24 +3250,31 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       while (elStack.length && !state.overflow && !state.invalidated) {
         const [el, markedNow] = elStack.pop();
         if (!el || !step()) break;
-        // Record pre-snapshot AX ownership (`aria-owns` and reflected `ariaOwnsElements`) so ownership mutations invalidate non-retryably regardless of control count (Round 19 P1-1).
-        const ownsAttr = el.getAttribute?.('aria-owns');
+        // Record bounded pre-snapshot AX ownership (`aria-owns` and reflected `ariaOwnsElements`), failing closed on oversized attributes or retained ID budget overflow (Round 19 P1-1, Round 30 P2-2).
+        const ownsAttr = readAttr(el, 'aria-owns');
+        if (ownsAttr.overflow) { state.overflow = true; break; }
         const ownsEls = el.ariaOwnsElements;
-        if (ownsAttr || (ownsEls && ownsEls.length > 0)) {
+        if (ownsAttr.value || (ownsEls && ownsEls.length > 0)) {
           const targetsSet = new Set();
-          if (ownsAttr) {
-            const ids = String(ownsAttr).split(/\s+/).filter(Boolean);
+          if (ownsAttr.value) {
+            const ids = ownsAttr.value.split(/\s+/).filter(Boolean);
             if (ids.length > 64) { state.overflow = true; break; }
             for (const id of ids) {
-              state.ownsIds.add(id);
+              if (!state.ownsIds.has(id)) {
+                ownsIdChars += id.length;
+                if (state.ownsIds.size >= OWNS_IDS_MAX || ownsIdChars > OWNS_CHARS_MAX) { state.overflow = true; break; }
+                state.ownsIds.add(id);
+              }
               const owned = typeof root.getElementById === 'function' ? root.getElementById(id) : null;
               if (owned) targetsSet.add(owned);
             }
+            if (state.overflow) break;
           }
           if (ownsEls && typeof ownsEls.length === 'number') {
             if (ownsEls.length > 64) { state.overflow = true; break; }
             for (let i = 0; i < ownsEls.length; i++) if (ownsEls[i]) targetsSet.add(ownsEls[i]);
           }
+          if (state.ownsTargets.size >= OWNS_IDS_MAX) { state.overflow = true; break; }
           state.ownsTargets.set(el, targetsSet);
         }
         if (el.tagName === 'LABEL') {
@@ -3415,12 +3425,14 @@ function finishTreeGuardInWorld(token, maxFlagged) {
             }
           }
         }
-        const owns = el.getAttribute?.('aria-owns');
+        const ownsRaw = el.getAttribute?.('aria-owns');
+        const ownsStr = ownsRaw == null ? '' : String(ownsRaw);
+        if (ownsStr.length > 4_096) { state.overflow = true; break; }
         const ownsEls = el.ariaOwnsElements;
-        if (owns || (ownsEls && ownsEls.length > 0)) {
+        if (ownsStr || (ownsEls && ownsEls.length > 0)) {
           const curTargets = new Set();
-          if (owns && typeof root.getElementById === 'function') {
-            const ids = String(owns).split(/\s+/).filter(Boolean);
+          if (ownsStr && typeof root.getElementById === 'function') {
+            const ids = ownsStr.split(/\s+/).filter(Boolean);
             if (ids.length > 64) { state.overflow = true; break; }
             for (const id of ids) {
               const owned = root.getElementById(id);
@@ -3444,6 +3456,7 @@ function finishTreeGuardInWorld(token, maxFlagged) {
               }
             }
           }
+          if (postOwnsTargets.size >= 1_024) { state.overflow = true; break; }
           postOwnsTargets.set(el, curTargets);
         }
         const ownMarked = state.isMarked(el);
@@ -4748,7 +4761,15 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           return buf.trim();
         };
         const isOrdinaryOpenField = (f, openPrimarySeeds, allowPersonName = true) => {
+          // Short-circuit explicit secrets (markers, password inputs, secret autocomplete tokens) BEFORE reading names or label text (Round 30 P2-3).
           if (isMarked(f) || isInLightMarked(f)) return false;
+          if (f.tagName === 'INPUT' && getShort(f, 'type') === 'password') return false;
+          const ac = readAttr(f, 'autocomplete');
+          if (ac.overflow) return false;
+          if (ac.value) {
+            const acToks = ac.value.toLowerCase().split(/\s+/);
+            if (acToks.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return false;
+          }
           let ordinary = false;
           let ordinaryAddress = false;
           let broadCardIdent = false;

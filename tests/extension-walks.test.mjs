@@ -3663,6 +3663,75 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${closedArmSrc})("r29c", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r29ChSb).closedTainted, true, 'closed-root Full name inside Credit card fieldset taints as cardholder (Round 29 P1-2)');
         vm.runInContext(`(${closedFinSrc})("r29c", 5000)`, r29ChSb);
 
+        // Round 30 regressions:
+        // - P1-1: "Card account number", "3D Secure code", "SecureCode", "Transaction PIN", "UPI PIN" redact across attribute/native/aria-labelledby labels and input/textarea/contenteditable controls, while ordinary labels stay readable.
+        // - P2-2: Oversized single-token `aria-owns` (> 4096 chars) on a generic `<div>` overflows and fails closed in `armTreeGuardInWorld`.
+        // - P2-3: Open-DOM `autocomplete="one-time-code"` / `type="password"` fields short-circuit in `isOrdinaryOpenField` BEFORE reading `name`/`id`/`placeholder`/`aria-label` or primary label text when an unrelated closed root exists.
+        const r30CardAcct = makeEl('input', { type: 'text', 'aria-label': 'Card account number' });
+        const r30ThreeDsLbl = makeEl('label', { for: 'r30-3ds' }, [makeText('3D Secure code')]);
+        const r30ThreeDs = makeEl('input', { id: 'r30-3ds', type: 'text' });
+        r30ThreeDs.labels = [r30ThreeDsLbl];
+        const r30SecCodeSpan = makeEl('span', { id: 'r30-sc-lbl' }, [makeText('SecureCode')]);
+        const r30SecCode = makeEl('div', { role: 'textbox', contenteditable: 'true', 'aria-labelledby': 'r30-sc-lbl' });
+        const r30TxPin = makeEl('textarea', { 'aria-label': 'Transaction PIN' });
+        const r30UpiPin = makeEl('input', { type: 'text', 'aria-label': 'UPI PIN' });
+        const r30Postal = makeEl('input', { type: 'text', 'aria-label': 'Postal code' });
+        const r30Body = makeEl('body', {}, [r30CardAcct, r30ThreeDsLbl, r30ThreeDs, r30SecCodeSpan, r30SecCode, r30TxPin, r30UpiPin, r30Postal]);
+        const r30Doc = { firstElementChild: r30Body, documentElement: r30Body, body: r30Body, getElementById: (id) => (id === 'r30-sc-lbl' ? r30SecCodeSpan : null) };
+        for (const n of [r30CardAcct, r30ThreeDsLbl, r30ThreeDs, r30SecCodeSpan, r30SecCode, r30TxPin, r30UpiPin, r30Postal, r30Body]) n.getRootNode = () => r30Doc;
+        const r30Sb = vm.createContext({
+          globalThis: null, document: r30Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r30Sb.globalThis = r30Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r30", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r30Sb).armed, true);
+        const r30St = r30Sb.__impeccableTreeGuards.get('r30');
+        assert.equal(r30St.secret.has(r30CardAcct), true, 'Card account number redacts (Round 30 P1-1)');
+        assert.equal(r30St.secret.has(r30ThreeDs), true, '3D Secure code native label redacts (Round 30 P1-1)');
+        assert.equal(r30St.secret.has(r30SecCode), true, 'SecureCode aria-labelledby contenteditable redacts (Round 30 P1-1)');
+        assert.equal(r30St.secret.has(r30TxPin), true, 'Transaction PIN textarea redacts (Round 30 P1-1)');
+        assert.equal(r30St.secret.has(r30UpiPin), true, 'UPI PIN redacts (Round 30 P1-1)');
+        assert.equal(r30St.secret.has(r30Postal), false, 'Postal code stays readable (Round 30 P1-1)');
+        // P2-2: Oversized single-token `aria-owns` (> 4096 chars) fails closed with `overflow: true`!
+        const r30BigOwns = makeEl('div', { 'aria-owns': 'x'.repeat(6_000) });
+        const r30OwnsBody = makeEl('body', {}, [r30BigOwns]);
+        const r30OwnsDoc = { firstElementChild: r30OwnsBody, documentElement: r30OwnsBody, body: r30OwnsBody, getElementById: () => null };
+        r30BigOwns.getRootNode = () => r30OwnsDoc;
+        r30OwnsBody.getRootNode = () => r30OwnsDoc;
+        const r30OwnsSb = vm.createContext({
+          globalThis: null, document: r30OwnsDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r30OwnsSb.globalThis = r30OwnsSb;
+        assert.equal(vm.runInContext(`(${armSrc})("r30-owns", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r30OwnsSb).overflow, true, 'oversized single-token aria-owns fails closed on overflow (Round 30 P2-2)');
+        // P2-3: Open-DOM `autocomplete="one-time-code"` with `aria-describedby` + unrelated closed-shadow widget NEVER reads `aria-label`/`name`/`placeholder` or primary label text during closed-root preprocessing!
+        let r30ExplicitSecretReads = 0;
+        const r30OtpLblText = makeText('918273 echoed in label', () => { r30ExplicitSecretReads++; });
+        const r30OtpLbl = makeEl('label', { id: 'r30-otp-lbl' }, [r30OtpLblText]);
+        const r30OtpHelp = makeEl('span', { id: 'r30-otp-help' }, [makeText('Help text')]);
+        const r30OtpIn = makeEl('input', { type: 'text', autocomplete: 'one-time-code', 'aria-labelledby': 'r30-otp-lbl', 'aria-describedby': 'r30-otp-help', 'aria-label': '918273', name: 'otp_echo', placeholder: '918273' });
+        const r30RawGetAttr = r30OtpIn.getAttribute.bind(r30OtpIn);
+        r30OtpIn.getAttribute = (k) => {
+          if (k === 'name' || k === 'placeholder' || k === 'aria-label') r30ExplicitSecretReads++;
+          return r30RawGetAttr(k);
+        };
+        const r30WidgetHost = makeEl('div', { id: 'r30-wh' });
+        const r30WidgetSpan = makeEl('span', {}, [makeText('Widget')]);
+        const r30WidgetRoot = { nodeType: 11, host: r30WidgetHost, firstElementChild: r30WidgetSpan, childNodes: [r30WidgetSpan], getElementById: () => null };
+        r30WidgetSpan.getRootNode = () => r30WidgetRoot;
+        const r30ClosedBody = makeEl('body', {}, [r30WidgetHost, r30OtpLbl, r30OtpHelp, r30OtpIn]);
+        const r30ClosedDoc = { firstElementChild: r30ClosedBody, documentElement: r30ClosedBody, body: r30ClosedBody, getElementById: (id) => (id === 'r30-otp-lbl' ? r30OtpLbl : id === 'r30-otp-help' ? r30OtpHelp : null) };
+        for (const n of [r30WidgetHost, r30OtpLbl, r30OtpHelp, r30OtpIn, r30ClosedBody]) n.getRootNode = () => r30ClosedDoc;
+        const r30ClosedSb = vm.createContext({
+          globalThis: null, document: r30ClosedDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          chrome: { dom: { openOrClosedShadowRoot: (el) => (el === r30WidgetHost ? r30WidgetRoot : null) } },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r30ClosedSb.globalThis = r30ClosedSb;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r30c", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r30ClosedSb).closedTainted, false);
+        assert.equal(r30ExplicitSecretReads, 0, 'isOrdinaryOpenField short-circuits explicit autocomplete=one-time-code before reading names or label text (Round 30 P2-3)');
+        vm.runInContext(`(${closedFinSrc})("r30c", 5000)`, r30ClosedSb);
+
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
         const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });
