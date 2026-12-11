@@ -2219,7 +2219,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     const state = {
       token, armedAt: now, timer: null, secret: new Set(), markedWrappers: new Set(), markedAncestors: new Set(),
       mutated: new Set(), sigs: new Map(), fields: new Set(), customCandidates: new Set(), observedControls: new Set(),
-      hadOpenShadow: new Set(), labelDeps: new Map(), groupDeps: new Map(), forLabels: new Map(), labelAncestors: new Set(), idDeps: new Map(),
+      hadOpenShadow: new Set(), labelDeps: new Map(), groupDeps: new Map(), forLabels: new Map(), labelAncestors: new Set(), depAncestors: new Map(), idDeps: new Map(),
       observedRoots: new Set(), animatedAnims: new Set(), dynamicContentSelectors: new Map(), benignKeyframes: new Set(), unsafeKeyframes: new Set(), ownsIds: new Set(), ownsTargets: new Map(), cssMayCrossElements: false, cssOpaque: false,
       observers, listeners, overflow: false, invalidated: false, unsafeToRetry: false, checking: false, rootTitleSecret: false,
       hasNonFieldFlag: false, budget: 0, maxNodes, maxFlagged, flagged: null,
@@ -2257,17 +2257,27 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       if (into.size > maxFlagged) { state.overflow = true; return false; }
       return true;
     };
+    const registerDepAncestors = (node, field) => {
+      if (!node || !field) return;
+      let anc = node;
+      let hops = 0;
+      while (anc && ++hops <= 200) {
+        if (anc.nodeType === 1) {
+          state.labelAncestors.add(anc);
+          let set = state.depAncestors.get(anc);
+          if (!set) { set = new Set(); state.depAncestors.set(anc, set); }
+          set.add(field);
+        }
+        anc = anc.assignedSlot ?? anc.parentNode ?? anc.host ?? null;
+      }
+      if (hops > 200) state.invalidated = true;
+    };
     const registerLabelDep = (target, field) => {
       if (!target || !field) return;
       let deps = state.labelDeps.get(target);
       if (!deps) { deps = new Set(); state.labelDeps.set(target, deps); }
       deps.add(field);
-      let anc = target;
-      let hops = 0;
-      while (anc && ++hops <= 200) {
-        if (anc.nodeType === 1) state.labelAncestors.add(anc);
-        anc = anc.assignedSlot ?? anc.parentNode ?? anc.host ?? null;
-      }
+      registerDepAncestors(target, field);
     };
     const collectAriaRefs = (node, fieldForIdDeps = null, attrs = ['aria-labelledby', 'aria-describedby'], props = ['ariaLabelledByElements', 'ariaDescribedByElements']) => {
       const refs = [];
@@ -2303,6 +2313,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       let deps = state.groupDeps.get(groupEl);
       if (!deps) { deps = new Set(); state.groupDeps.set(groupEl, deps); }
       deps.add(field);
+      registerDepAncestors(groupEl, field);
     };
     const labelTargetsOf = (el) => {
       const prim = collectAriaRefs(el, el, ['aria-labelledby'], ['ariaLabelledByElements']);
@@ -2762,8 +2773,48 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     const isLabelOrControlAncestor = (node) => {
       if (!node) return true;
       if (node === document || node === document.documentElement || node === document.body) return true;
-      if (state.labelDeps.has(node) || state.labelAncestors.has(node) || state.observedControls.has(node)) return true;
-      if (node.nodeType === 1 && (isField(node) || isCustomEl(node) || node.tagName === 'LABEL' || node.tagName === 'TITLE')) return true;
+      if (state.labelDeps.has(node) || state.labelAncestors.has(node) || state.depAncestors.has(node) || state.observedControls.has(node)) return true;
+      if (node.nodeType === 1 && (isField(node) || isCustomEl(node) || node.tagName === 'LABEL' || node.tagName === 'TITLE' || node.tagName === 'STYLE' || node.tagName === 'LINK')) return true;
+      return false;
+    };
+    // Scope non-watched visual attribute mutations (`style`/`class`/etc.) to affected classification dependencies instead of permanently withholding unrelated page content (Round 26 P2-3).
+    const flagNonWatchedTarget = (target) => {
+      if (state.observedControls.size === 0) return;
+      if (!target || state.cssMayCrossElements || state.cssOpaque || target === document || target === document.documentElement || target === document.body || (target.nodeType === 1 && (target.tagName === 'STYLE' || target.tagName === 'LINK'))) {
+        for (const ctrl of state.observedControls) if (!addFlag(state.mutated, ctrl)) return;
+        return;
+      }
+      const affected = state.depAncestors.get(target);
+      if (affected?.size) {
+        for (const ctrl of affected) if (!addFlag(state.mutated, ctrl)) return;
+        return;
+      }
+      if (target.nodeType === 1) {
+        if (target.tagName === 'TITLE') { state.rootTitleSecret = true; return; }
+        if (target.tagName === 'LABEL') {
+          if (target.control) addFlag(state.mutated, target.control);
+          return;
+        }
+        if (isField(target) || isCustomEl(target)) addFlag(state.mutated, target);
+      }
+    };
+    const hasUnflaggedNonWatchedTarget = (target) => {
+      if (state.observedControls.size === 0) return false;
+      const unflagged = (ctrl) => !state.flagged?.has(ctrl) && !state.secret.has(ctrl);
+      if (!target || state.cssMayCrossElements || state.cssOpaque || target === document || target === document.documentElement || target === document.body || (target.nodeType === 1 && (target.tagName === 'STYLE' || target.tagName === 'LINK'))) {
+        for (const ctrl of state.observedControls) if (unflagged(ctrl)) return true;
+        return false;
+      }
+      const affected = state.depAncestors.get(target);
+      if (affected?.size) {
+        for (const ctrl of affected) if (unflagged(ctrl)) return true;
+        return false;
+      }
+      if (target.nodeType === 1) {
+        if (target.tagName === 'TITLE') return true;
+        if (target.tagName === 'LABEL') return Boolean(!target.control || unflagged(target.control));
+        if (isField(target) || isCustomEl(target)) return unflagged(target);
+      }
       return false;
     };
     const isSensitiveMutation = (rec) => {
@@ -2812,9 +2863,11 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
               }
             }
             if (!watchAttrSet.has(rec.attributeName)) {
-              if (state.observedControls.size === 0) continue;
-              state.invalidated = true;
-              if (state.cssMayCrossElements || isLabelOrControlAncestor(rec.target)) { state.unsafeToRetry = true; return; }
+              if (hasUnflaggedNonWatchedTarget(rec.target)) {
+                state.invalidated = true;
+                state.unsafeToRetry = true;
+                return;
+              }
               continue;
             }
             if (rec.attributeName !== 'slot' && rec.attributeName !== 'aria-owns' && rec.attributeName !== 'id' && rec.attributeName !== 'for' && isField(rec.target) && state.flagged?.has(rec.target)) continue;
@@ -2864,10 +2917,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
             }
           }
           if (!watchAttrSet.has(rec.attributeName)) {
-            // Field-free pages cannot suffer CSS-generated label races from benign style/class progress updates; pages with controls permit clean retry ONLY when stylesheet analysis proved no cross-element selectors exist and target is unrelated (Round 17 P2-3, Round 18 P1-2).
-            if (state.observedControls.size === 0) continue;
-            state.invalidated = true;
-            if (state.cssMayCrossElements || isLabelOrControlAncestor(rec.target)) { state.unsafeToRetry = true; return; }
+            // Scope non-watched visual updates to affected controls (or all controls when cross-element/opaque CSS prevents isolating dependencies) while keeping independently verified non-control content readable (Round 26 P2-3).
+            flagNonWatchedTarget(rec.target);
             continue;
           }
           if (rec.attributeName === 'data-impeccable-secret-field' || rec.attributeName === 'data-impeccable-secret-maybe') {
@@ -3133,6 +3184,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       if (state.overflow || state.invalidated) break;
       if (isMarked(el) || hasMarkedAncestor(el)) continue;
       state.observedControls.add(el);
+      registerDepAncestors(el, el);
       const { targets, groupLabelEls, truncated } = labelTargetsOf(el);
       if (truncated) { addFlag(state.secret, el); continue; }
       for (const t of targets) registerLabelDep(t, el);
@@ -3149,6 +3201,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       if (state.overflow || state.invalidated) break;
       if (isMarked(el) || hasMarkedAncestor(el)) continue;
       state.observedControls.add(el);
+      registerDepAncestors(el, el);
       const { targets, groupLabelEls, truncated } = labelTargetsOf(el);
       if (truncated) { addFlag(state.secret, el); continue; }
       for (const t of targets) registerLabelDep(t, el);
@@ -3744,6 +3797,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     const state = {
       token, docToken, armedAt: now, timer: null, excluded: false, hadClosed: new Set(), hadOpenInClosed: new Set(),
       observedOpen: new Set(), observedClosed: new Set(), observedLabelRoots: new Set(), labelDeps: new Set(), forLabels: new Map(),
+      preReaderLabelNodes: new Set(), preReaderLabelAncestors: new Set(), hasOpenFields: false,
       closedHostAncestors: new Set(), closedHostAncestorIds: new Set(), closedLabelAncestors: new Set(), lightMarked: new Set(),
       closedFields: [], closedLabelTargets: new Set(), closedPrimaryTargets: new Set(), closedOrdinaryDescTargets: new Set(),
       dynamicContentSelectors: new Map(), cssOpaque: false, labelCssMayCrossElements: false, hasUnsafeKeyframes: false, observers, listeners, tainted: false, hasClosedRoots: false,
@@ -4269,13 +4323,26 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       if (records && records.length > 0 && !state.overflow) state.tainted = true;
     };
     state.onLightMarkerChange = onLightMarkerChange;
-    // Bridge light-DOM / open-shadow-DOM observation from t0 (synchronous with closed-root observation) until `armTreeGuardInWorld` completes and `verifyClosedGuardInExtWorld` drains & hands off, eliminating any unobserved interval between guards for ALL root types (Round 25 P1-1).
+    // Bridge light-DOM / open-shadow-DOM observation from t0 (synchronous with closed-root observation) until the reader tree guard completes and `verifyClosedGuardInExtWorld` drains & hands off, covering ALL controls' ARIA/label text and attribute dependencies with zero unobserved interval (Round 25 P1-1, Round 26 P1-1).
     const onPreReaderMutation = (records) => {
       for (const rec of records ?? []) {
         if (state.overflow || state.tainted) return;
         if (rec.type === 'childList') { state.tainted = true; return; }
         if (rec.type === 'attributes') {
-          if (closedWatchAttrSet.has(rec.attributeName) || state.labelCssMayCrossElements || state.cssOpaque || isMarked(rec.target) || isField(rec.target) || isCustomEl(rec.target) || rec.target?.tagName === 'LABEL' || rec.target?.tagName === 'LEGEND' || rec.target?.tagName === 'FIELDSET' || rec.target?.tagName === 'STYLE' || rec.target?.tagName === 'LINK') {
+          if (
+            closedWatchAttrSet.has(rec.attributeName)
+            || ((state.labelCssMayCrossElements || state.cssOpaque) && state.hasOpenFields)
+            || state.preReaderLabelNodes.has(rec.target)
+            || state.preReaderLabelAncestors.has(rec.target)
+            || isMarked(rec.target)
+            || isField(rec.target)
+            || isCustomEl(rec.target)
+            || rec.target?.tagName === 'LABEL'
+            || rec.target?.tagName === 'LEGEND'
+            || rec.target?.tagName === 'FIELDSET'
+            || rec.target?.tagName === 'STYLE'
+            || rec.target?.tagName === 'LINK'
+          ) {
             state.tainted = true;
             return;
           }
@@ -4285,7 +4352,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           let cur = rec.target;
           let hops = 0;
           while (cur && ++hops <= 200) {
-            if (isMarked(cur)) { state.tainted = true; return; }
+            if (state.preReaderLabelNodes.has(cur) || isMarked(cur)) { state.tainted = true; return; }
             if (cur.nodeType === 1 && (cur.tagName === 'LABEL' || cur.tagName === 'LEGEND' || cur.tagName === 'TITLE' || cur.tagName === 'STYLE' || isField(cur) || isCustomEl(cur))) { state.tainted = true; return; }
             cur = composedParent(cur);
           }
@@ -4390,24 +4457,31 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       }
       for (let c = el.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow, nextMarked]);
     }
-    // Build one bounded, transitive label/description dependency graph from all controls (native labels, `aria-labelledby`/`aria-describedby`, and reflected `*Elements` chains) so any closed-root host or node inside a closed root that participates in a control's label enters `closedLabelTargets` and `state.labelDeps` (Round 9 P2-3, Round 18 P1-1).
-    if (!state.overflow && !state.tainted && closedHosts.length > 0) {
-      for (const hostEl of closedHosts) {
-        let anc = hostEl;
-        let hops = 0;
-        while (anc && ++hops <= 200) {
-          if (anc.nodeType === 1) {
-            state.closedHostAncestors.add(anc);
-            const ancId = anc.getAttribute?.('id');
-            if (typeof ancId === 'string' && ancId) state.closedHostAncestorIds.add(ancId);
+    // Build one bounded, transitive label/description dependency graph for ALL controls in the initial synchronous scan so both `pre-reader` ARIA text/attribute observation (Round 26 P1-1) and closed-root label participation (Round 9 P2-3, Round 18 P1-1, Round 25 P2-4) share complete coverage.
+    if (!state.overflow && !state.tainted && (allFields.length > 0 || closedHosts.length > 0)) {
+      if (closedHosts.length > 0) {
+        for (const hostEl of closedHosts) {
+          let anc = hostEl;
+          let hops = 0;
+          while (anc && ++hops <= 200) {
+            if (anc.nodeType === 1) {
+              state.closedHostAncestors.add(anc);
+              const ancId = anc.getAttribute?.('id');
+              if (typeof ancId === 'string' && ancId) state.closedHostAncestorIds.add(ancId);
+            }
+            anc = composedParent(anc);
           }
-          anc = composedParent(anc);
+          if (hops > 200) { state.tainted = true; break; }
         }
-        if (hops > 200) { state.tainted = true; break; }
       }
       if (!state.tainted) {
-        observeLabelRoot(document);
-        for (const openRoot of state.observedOpen) observeLabelRoot(openRoot);
+        if (closedHosts.length > 0) {
+          observeLabelRoot(document);
+          for (const openRoot of state.observedOpen) observeLabelRoot(openRoot);
+        } else {
+          collectClosedContentRules(document);
+          for (const openRoot of state.observedOpen) collectClosedContentRules(openRoot);
+        }
         const closedFieldSet = new Set(state.closedFields);
         const enqueueAriaRefs = (node, into, seenSet, attrs = ['aria-labelledby', 'aria-describedby'], props = ['ariaLabelledByElements', 'ariaDescribedByElements']) => {
           const rn = node.getRootNode?.() ?? document;
@@ -4441,7 +4515,44 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           // 'primary' overrides 'ordinary-desc' so a target shared with a non-ordinary field or used as a primary label always gets the broad matcher (Round 25 P2-4).
           if (prev !== 'primary') targetUses.set(target, kind);
         };
+        // Bounded, marker-aware traversal for classifying an open field's own primary label without ever calling unbounded `textContent` or reading marked descendants / nested controls (Round 26 P2-2).
+        const readSafeOrdinaryOpenText = (seed, subjectField) => {
+          if (!seed || seed.nodeType !== 1) return null;
+          if (isMarked(seed) || isInLightMarked(seed)) return null;
+          if (state.observedClosed.has(seed.getRootNode?.()) || state.closedHostAncestors.has(seed)) return null;
+          let totalChars = 0;
+          let buf = '';
+          const seen = new Set();
+          const tStack = [seed];
+          while (tStack.length) {
+            const cur = tStack.pop();
+            if (!cur || seen.has(cur)) continue;
+            seen.add(cur);
+            if (++state.budget > maxNodes) { state.overflow = true; return null; }
+            if (cur.nodeType === 3) {
+              const len = typeof cur.length === 'number' ? cur.length : String(cur.nodeValue ?? '').length;
+              if (totalChars + len > LABEL_TEXT_MAX) return null;
+              const piece = typeof cur.substringData === 'function' ? cur.substringData(0, len) : String(cur.nodeValue ?? '');
+              if (piece) {
+                totalChars += len;
+                buf += buf && !/\s$/.test(buf) && !/^\s/.test(piece) ? ` ${piece}` : piece;
+              }
+            } else if (cur.nodeType === 1) {
+              if (isMarked(cur) || state.lightMarked.has(cur)) return null;
+              if (cur === subjectField || isValueBearingControl(cur)) continue;
+              if (state.observedClosed.has(cur.getRootNode?.()) || state.closedHostAncestors.has(cur)) return null;
+              const sr = cur.shadowRoot;
+              if (sr?.childNodes) {
+                for (let i = sr.childNodes.length - 1; i >= 0; i--) tStack.push(sr.childNodes[i]);
+              } else if (cur.childNodes) {
+                for (let i = cur.childNodes.length - 1; i >= 0; i--) tStack.push(cur.childNodes[i]);
+              }
+            }
+          }
+          return buf.trim();
+        };
         const isOrdinaryOpenField = (f, openPrimarySeeds) => {
+          if (isMarked(f) || isInLightMarked(f)) return false;
           let ordinary = false;
           for (const k of ['name', 'id', 'placeholder', 'aria-label']) {
             const a = readAttr(f, k);
@@ -4450,16 +4561,27 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           }
           if (ordinary) return true;
           for (const p of openPrimarySeeds) {
-            if (state.observedClosed.has(p.getRootNode?.()) || state.closedHostAncestors.has(p)) continue;
-            const txt = String(p.textContent ?? '').trim();
-            if (txt && txt.length <= LABEL_TEXT_MAX && !matchesBoundedText(txt) && ordinaryRe.test(norm(txt))) return true;
+            const txt = readSafeOrdinaryOpenText(p, f);
+            if (txt && !matchesBoundedText(txt) && ordinaryRe.test(norm(txt))) return true;
           }
           return false;
         };
+        const recordPreReaderAncestors = (node) => {
+          let anc = node;
+          let hops = 0;
+          while (anc && ++hops <= 200) {
+            if (anc.nodeType === 1) state.preReaderLabelAncestors.add(anc);
+            anc = composedParent(anc);
+          }
+          if (hops > 200) state.tainted = true;
+        };
         const emptySet = new Set();
         for (const f of allFields) {
-          if (state.tainted) break;
+          if (state.tainted || state.overflow) break;
           if (closedFieldSet.has(f)) continue;
+          state.hasOpenFields = true;
+          recordPreReaderAncestors(f);
+          if (state.tainted) break;
           const primarySeeds = [];
           const descSeeds = [];
           enqueueAriaRefs(f, primarySeeds, emptySet, ['aria-labelledby'], ['ariaLabelledByElements']);
@@ -4494,26 +4616,28 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
             anc = anc.parentNode;
           }
           if (hops > 50) { state.tainted = true; break; }
-          const ordField = isOrdinaryOpenField(f, primarySeeds);
+          const ordField = closedHosts.length > 0 && descSeeds.length > 0 ? isOrdinaryOpenField(f, primarySeeds) : false;
           for (const s of primarySeeds) markTargetUse(s, 'primary');
           for (const s of descSeeds) markTargetUse(s, ordField ? 'ordinary-desc' : 'primary');
         }
-        // Only add whole top-level label targets (never individual child `<span>` fragments) to `closedLabelTargets` when they transitively reach a closed root or closed host, preserving whole-label matching and ordinary-field description semantics (Round 18 P1-1, P2-5, Round 25 P2-4).
+        // Walk each top-level label target once to record `preReaderLabelNodes`/`preReaderLabelAncestors` for ALL open controls AND detect closed-root participation (Round 18 P1-1, P2-5, Round 25 P2-4, Round 26 P1-1).
         let totalDepVisits = 0;
         for (const [topTarget, useKind] of targetUses) {
           if (state.overflow || state.tainted) break;
+          recordPreReaderAncestors(topTarget);
+          if (state.tainted) break;
           const depQueue = [topTarget];
           const depVisited = new Set();
           let reachesClosed = false;
-          while (depQueue.length && !state.overflow && !state.tainted && !reachesClosed) {
+          while (depQueue.length && !state.overflow && !state.tainted) {
             const cur = depQueue.pop();
             if (!cur || cur.nodeType !== 1 || depVisited.has(cur)) continue;
             depVisited.add(cur);
-            if (++totalDepVisits > 1_024 || ++state.budget > maxNodes) { state.overflow = true; break; }
+            state.preReaderLabelNodes.add(cur);
+            if (++totalDepVisits > 4_096 || ++state.budget > maxNodes) { state.overflow = true; break; }
             const curRoot = cur.getRootNode?.();
-            if (state.observedClosed.has(curRoot) || state.closedHostAncestors.has(cur)) {
+            if (closedHosts.length > 0 && (state.observedClosed.has(curRoot) || state.closedHostAncestors.has(cur))) {
               reachesClosed = true;
-              break;
             }
             enqueueAriaRefs(cur, depQueue, depVisited);
             if (state.tainted) break;
@@ -4522,12 +4646,12 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
               for (let i = 0; i < assigned.length; i++) if (assigned[i]?.nodeType === 1 && !depVisited.has(assigned[i])) depQueue.push(assigned[i]);
             }
             const subOpen = cur.shadowRoot;
-            const subClosed = subOpen ? null : openClosed(cur);
+            const subClosed = (!subOpen && closedHosts.length > 0) ? openClosed(cur) : null;
             if (subClosed === 'error') { state.tainted = true; break; }
-            const subShadow = subOpen || subClosed;
-            if (subShadow) {
-              if (subClosed) { reachesClosed = true; break; }
-              for (let c = subShadow.firstElementChild; c; c = c.nextElementSibling) {
+            if (subClosed) {
+              reachesClosed = true;
+            } else if (subOpen) {
+              for (let c = subOpen.firstElementChild; c; c = c.nextElementSibling) {
                 if (!isValueBearingControl(c) && !depVisited.has(c)) depQueue.push(c);
               }
             }
@@ -4535,7 +4659,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
               if (!isValueBearingControl(c) && !depVisited.has(c)) depQueue.push(c);
             }
           }
-          if (reachesClosed) {
+          if (closedHosts.length > 0 && reachesClosed) {
             state.closedLabelTargets.add(topTarget);
             if (useKind === 'ordinary-desc') state.closedOrdinaryDescTargets.add(topTarget);
             else state.closedPrimaryTargets.add(topTarget);

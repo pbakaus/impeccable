@@ -2573,8 +2573,17 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${armSrc})("r18-has", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, sibHasSb).armed, true);
         sibHasSb.__impeccableTreeGuards.get('r18-has').onMutation([{ type: 'attributes', attributeName: 'class', target: sibBtn }]);
         const sibHasFin = vm.runInContext(`(${finSrc})("r18-has", 1000)`, sibHasSb);
-        assert.equal(sibHasFin.status, 'failed');
-        assert.equal(sibHasFin.retryable, false, 'sibling class mutation with :has() stylesheet rule is non-retryable (Round 18 P1-2)');
+        assert.equal(sibHasFin.status, 'check', 'sibling class mutation with :has() rule withholds controls instead of rejecting entire page (Round 26 P2-3)');
+        assert.equal(sibHasSb.__impeccableTreeGuards.get('r18-has').flagged.has(sibIn), true, 'control is withheld when :has() sibling class changes (Round 18 P1-2, Round 26 P2-3)');
+        // And after an invalidation, a :has() sibling class mutation still prohibits history-free retry (Round 18 P1-2):
+        assert.equal(vm.runInContext(`(${armSrc})("r18-has-retry", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, sibHasSb).armed, true);
+        sibHasSb.__impeccableTreeGuards.get('r18-has-retry').onMutation([
+          { type: 'childList', target: sibBtn, addedNodes: [], removedNodes: [] },
+          { type: 'attributes', attributeName: 'class', target: sibBtn },
+        ]);
+        const sibHasRetryFin = vm.runInContext(`(${finSrc})("r18-has-retry", 1000)`, sibHasSb);
+        assert.equal(sibHasRetryFin.status, 'failed');
+        assert.equal(sibHasRetryFin.retryable, false, 'sibling class mutation with :has() stylesheet rule remains non-retryable after invalidation (Round 18 P1-2)');
 
         const sibDocSafe = {
           nodeType: 9,
@@ -2592,8 +2601,7 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${armSrc})("r18-safe", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, sibSafeSb).armed, true);
         sibSafeSb.__impeccableTreeGuards.get('r18-safe').onMutation([{ type: 'attributes', attributeName: 'style', target: sibBtn }]);
         const sibSafeFin = vm.runInContext(`(${finSrc})("r18-safe", 1000)`, sibSafeSb);
-        assert.equal(sibSafeFin.status, 'failed');
-        assert.equal(sibSafeFin.retryable, true, 'unrelated sibling style mutation with no cross-element CSS rules stays retryable (Round 18 P1-2)');
+        assert.equal(sibSafeFin.status, 'empty', 'unrelated sibling style mutation with no cross-element CSS rules does not reject or flag controls (Round 18 P1-2, Round 26 P2-3)');
 
         // Round 18 P1-3 & P2-5: Generated-content-dependent labels (`::after` or `content: var(--missing)` rule) are conservatively redacted, while multi-span ordinary `"Pin" + "to top"` is NOT false-positived by incremental matching!
         const splitPinLbl = makeEl('label', { for: 'pin-top' }, [
@@ -3372,6 +3380,114 @@ describe('walk worker', () => {
         r25PreMo.recs.push({ type: 'attributes', target: r25ZipWithClosedDesc, attributeName: 'aria-label' });
         assert.equal(vm.runInContext(`(${verifyClosedSrc})("r25c-flip", "http://localhost:3000")`, r25ClosedSb), null, 'light-DOM aria-label flip during [t0, t1] fails closed in verifyClosedGuardInExtWorld (Round 25 P1-1)');
         vm.runInContext(`(${closedFinSrc})("r25c-flip", 5000)`, r25ClosedSb);
+
+        // Round 26 regressions:
+        // - P1-1: `characterData` on an ARIA-referenced `<span>` text node during [t0, t1+] taints `pre-reader` (even with zero closed shadow roots), while unrelated `<span>` text does not!
+        // - P2-2: `isOrdinaryOpenField` uses bounded, marker-aware traversal and NEVER calls `.textContent` or reads marked descendants / nested controls!
+        // - P2-3: Non-watched visual updates (`style`) on unrelated progress indicators with `cssMayCrossElements = true` withhold only controls without rejecting the whole page (even on repeated ticks during `checking`), and with clean CSS do not flag unrelated controls at all!
+        const r26AriaText = makeText('Verification code');
+        const r26AriaSpan = makeEl('span', { id: 'r26-aria-lbl' }, [r26AriaText]);
+        const r26UnrelText = makeText('12:00:01');
+        const r26UnrelSpan = makeEl('span', { id: 'r26-clock' }, [r26UnrelText]);
+        const r26OtpIn = makeEl('input', { type: 'text', 'aria-labelledby': 'r26-aria-lbl' });
+        const r26PreBody = makeEl('body', {}, [r26AriaSpan, r26UnrelSpan, r26OtpIn]);
+        const r26PreDoc = { firstElementChild: r26PreBody, documentElement: r26PreBody, body: r26PreBody, getElementById: (id) => (id === 'r26-aria-lbl' ? r26AriaSpan : id === 'r26-clock' ? r26UnrelSpan : null) };
+        for (const n of [r26AriaSpan, r26UnrelSpan, r26OtpIn, r26PreBody]) n.getRootNode = () => r26PreDoc;
+        const r26PreMos = [];
+        class R26PreMO {
+          constructor(cb) { this.cb = cb; this.recs = []; r26PreMos.push(this); }
+          observe(target, opts) { this.target = target; this.opts = opts; }
+          takeRecords() { return this.recs.splice(0); }
+          disconnect() {}
+        }
+        const r26PreSb = vm.createContext({
+          globalThis: null, document: r26PreDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          chrome: { dom: { openOrClosedShadowRoot: () => null } },
+          MutationObserver: R26PreMO, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r26PreSb.globalThis = r26PreSb;
+        // Unrelated span characterData does NOT taint pre-reader:
+        r26PreMos.length = 0;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r26-unrel", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r26PreSb).closedTainted, false);
+        const r26MoUnrel = r26PreMos.find((m) => m.opts?.attributes && m.opts?.characterData && m.opts?.childList && !m.opts?.attributeFilter);
+        r26MoUnrel.recs.push({ type: 'characterData', target: r26UnrelText });
+        assert.equal(vm.runInContext(`(${verifyClosedSrc})("r26-unrel", "http://localhost:3000")`, r26PreSb)?.ok, true, 'unrelated span characterData during [t0, t1+] does not taint pre-reader (Round 26 P1-1)');
+        vm.runInContext(`(${closedFinSrc})("r26-unrel", 5000)`, r26PreSb);
+        // ARIA-referenced span characterData DOES taint pre-reader:
+        r26PreMos.length = 0;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r26-aria", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r26PreSb).closedTainted, false);
+        const r26MoAria = r26PreMos.find((m) => m.opts?.attributes && m.opts?.characterData && m.opts?.childList && !m.opts?.attributeFilter);
+        r26MoAria.recs.push({ type: 'characterData', target: r26AriaText });
+        assert.equal(vm.runInContext(`(${verifyClosedSrc})("r26-aria", "http://localhost:3000")`, r26PreSb), null, 'ARIA-referenced span characterData during [t0, t1+] fails closed in pre-reader handoff (Round 26 P1-1)');
+        vm.runInContext(`(${closedFinSrc})("r26-aria", 5000)`, r26PreSb);
+
+        // P2-2: Unrelated closed shadow widget + open field whose label contains a marked secret descendant and nested textarea MUST NOT call `.textContent` or read marked/control descendants!
+        let r26ForbiddenReads = 0;
+        const r26MarkedSecretText = makeText('SECRET_INSIDE_MARKED_LABEL', () => { r26ForbiddenReads++; });
+        const r26MarkedSpan = makeEl('span', { 'data-impeccable-secret-field': '' }, [r26MarkedSecretText]);
+        const r26NestedTaText = makeText('SECRET_NESTED_TEXTAREA', () => { r26ForbiddenReads++; });
+        const r26NestedTa = makeEl('textarea', {}, [r26NestedTaText]);
+        const r26BadLabel = makeEl('label', { id: 'r26-bad-lbl' }, [makeText('Postal code '), r26MarkedSpan, r26NestedTa]);
+        Object.defineProperty(r26BadLabel, 'textContent', { get() { r26ForbiddenReads++; return 'Postal code'; } });
+        const r26HelpSpan = makeEl('span', { id: 'r26-help' }, [makeText('Billing note')]);
+        const r26OpenIn = makeEl('input', { type: 'text', 'aria-labelledby': 'r26-bad-lbl', 'aria-describedby': 'r26-help' });
+        const r26WidgetHost = makeEl('div', { id: 'r26-widget' });
+        const r26WidgetSpan = makeEl('span', {}, [makeText('Widget')]);
+        const r26WidgetRoot = { nodeType: 11, host: r26WidgetHost, firstElementChild: r26WidgetSpan, childNodes: [r26WidgetSpan] };
+        const r26P2Body = makeEl('body', {}, [r26WidgetHost, r26BadLabel, r26HelpSpan, r26OpenIn]);
+        const r26P2Doc = { firstElementChild: r26P2Body, documentElement: r26P2Body, body: r26P2Body, getElementById: (id) => (id === 'r26-bad-lbl' ? r26BadLabel : id === 'r26-help' ? r26HelpSpan : null) };
+        for (const n of [r26WidgetHost, r26BadLabel, r26MarkedSpan, r26NestedTa, r26HelpSpan, r26OpenIn, r26P2Body]) n.getRootNode = () => r26P2Doc;
+        r26WidgetSpan.getRootNode = () => r26WidgetRoot;
+        const r26P2Sb = vm.createContext({
+          globalThis: null, document: r26P2Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          chrome: { dom: { openOrClosedShadowRoot: (el) => (el === r26WidgetHost ? r26WidgetRoot : null) } },
+          MutationObserver: R26PreMO, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r26P2Sb.globalThis = r26P2Sb;
+        vm.runInContext(`(${closedArmSrc})("r26-p2", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r26P2Sb);
+        assert.equal(r26ForbiddenReads, 0, 'isOrdinaryOpenField never invokes unbounded textContent or reads marked/nested-control text (Round 26 P2-2)');
+        vm.runInContext(`(${closedFinSrc})("r26-p2", 5000)`, r26P2Sb);
+
+        // P2-3: Unrelated progress indicator `style` mutation with sibling CSS rule (`cssMayCrossElements = true`) withholds only controls without rejecting the whole read, even across repeated ticks during `checking`!
+        const r26DashH1 = makeEl('h1', {}, [makeText('Dashboard')]);
+        const r26DashSearch = makeEl('input', { type: 'text', 'aria-label': 'Search' });
+        const r26DashBar = makeEl('div', { id: 'r26-bar', style: 'width: 10%' });
+        const r26DashBody = makeEl('body', {}, [r26DashH1, r26DashSearch, r26DashBar]);
+        const r26DashMos = [];
+        class R26DashMO {
+          constructor(cb) { this.cb = cb; this.recs = []; r26DashMos.push(this); }
+          observe(target, opts) { this.target = target; this.opts = opts; }
+          takeRecords() { return this.recs.splice(0); }
+          disconnect() {}
+        }
+        const r26SiblingSheet = { cssRules: [{ selectorText: '.a + .b', style: Object.assign(['display'], { getPropertyValue: () => 'none' }) }] };
+        const r26DashDoc = { firstElementChild: r26DashBody, documentElement: r26DashBody, body: r26DashBody, styleSheets: [r26SiblingSheet], getElementById: () => null };
+        for (const n of [r26DashH1, r26DashSearch, r26DashBar, r26DashBody]) n.getRootNode = () => r26DashDoc;
+        const r26DashSb = vm.createContext({
+          globalThis: null, document: r26DashDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: R26DashMO, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r26DashSb.globalThis = r26DashSb;
+        assert.equal(vm.runInContext(`(${armSrc})("r26-dash", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r26DashSb).armed, true);
+        const r26MainMo = r26DashMos.find((m) => m.opts?.attributes && !m.opts?.attributeFilter);
+        r26MainMo.recs.push({ type: 'attributes', target: r26DashBar, attributeName: 'style' });
+        const r26Fin = vm.runInContext(`(${finSrc})("r26-dash", 512)`, r26DashSb);
+        assert.equal(r26Fin.status, 'check', 'unrelated style update with sibling CSS withholds controls without rejecting entire tree (Round 26 P2-3)');
+        const r26St = r26DashSb.__impeccableTreeGuards.get('r26-dash');
+        assert.equal(r26St.flagged.has(r26DashSearch), true, 'control is withheld when sibling CSS prevents ruling out cross-element effect (Round 26 P2-3)');
+        assert.equal(r26St.flagged.has(r26DashH1), false, 'independent heading stays readable (Round 26 P2-3)');
+        // A second style tick during `checking` does not invalidate because all controls are already withheld:
+        r26MainMo.recs.push({ type: 'attributes', target: r26DashBar, attributeName: 'style' });
+        const r26Seal = vm.runInContext(`(${sealSrc})("r26-dash")`, r26DashSb);
+        assert.equal(r26Seal.ok, true, 'repeated progress style ticks during checking keep read alive once controls are withheld (Round 26 P2-3)');
+        // And WITHOUT cross-element CSS, unrelated progress style update does not even flag the search input:
+        r26DashDoc.styleSheets = [];
+        r26DashMos.length = 0;
+        assert.equal(vm.runInContext(`(${armSrc})("r26-clean", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r26DashSb).armed, true);
+        const r26CleanMo = r26DashMos.find((m) => m.opts?.attributes && !m.opts?.attributeFilter);
+        r26CleanMo.recs.push({ type: 'attributes', target: r26DashBar, attributeName: 'style' });
+        assert.equal(vm.runInContext(`(${finSrc})("r26-clean", 512)`, r26DashSb).status, 'empty', 'unrelated style update with clean CSS does not flag unrelated controls (Round 26 P2-3)');
+        assert.equal(vm.runInContext(`(${sealSrc})("r26-clean")`, r26DashSb).ok, true);
 
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
