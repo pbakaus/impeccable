@@ -1129,9 +1129,27 @@ describe('walk worker', () => {
     const was = { ...answers };
     const prevFrames = chrome.webNavigation.frames;
     chrome.webNavigation.frames = [{ frameId: 0, parentFrameId: -1, cdpFrameId: 'main' }, { frameId: 1, parentFrameId: 0, cdpFrameId: 'own' }];
+    const frameOwners = { own: 60, away: 70, inside: 80 };
     Object.assign(answers, {
       'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' }, childFrames: [{ frame: { id: 'own', url: 'http://localhost:3000/pay' } }, { frame: { id: 'away', url: 'https://cards.example/' } }, { frame: { id: 'inside', url: 'http://localhost:3000/card' } }] } }),
       'Accessibility.getFullAXTree': (params) => ({ nodes: params?.frameId === 'own' ? inner : params?.frameId ? [text('1', 'another site')] : top }),
+      'DOM.getFrameOwner': ({ frameId }) => (frameOwners[frameId] ? { backendNodeId: frameOwners[frameId] } : {}),
+      'DOM.resolveNode': ({ backendNodeId }) => (elements[backendNodeId] ? { object: { objectId: `node-${backendNodeId}` } } : {}),
+      'Runtime.callFunctionOn': ({ objectId, functionDeclaration, arguments: fnArgs }) => {
+        const id = Number(String(objectId ?? '').replace('node-', ''));
+        const el = elements[id];
+        if (!el) return { result: { value: null } };
+        if (String(functionDeclaration ?? '').includes('classifyNodeInWorld')) {
+          const attrs = el.attributes ?? [];
+          const marked = attrs.some((a, i) => i % 2 === 0 && (a === 'data-impeccable-secret-field' || a === 'data-impeccable-secret-maybe'));
+          const val = (k) => { for (let i = 0; i + 1 < attrs.length; i += 2) if (attrs[i] === k) return attrs[i + 1]; return ''; };
+          const label = String(fnArgs?.[1]?.value ?? '');
+          const secret = marked || val('type') === 'password' || /(?:one-time-code|cc-)/.test(val('autocomplete')) || /password|card number/i.test(`${val('placeholder')} ${label}`);
+          return { result: { value: { secret, marked } } };
+        }
+        return { result: { value: false } };
+      },
+      'Runtime.releaseObject': () => ({}),
       'DOM.describeNode': (params) => ({ node: elements[params.backendNodeId] }),
     });
     try {
@@ -1157,7 +1175,7 @@ describe('walk worker', () => {
     } finally {
       chrome.webNavigation.frames = prevFrames;
       Object.assign(answers, was);
-      for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'DOM.getBoxModel']) if (!(key in was)) delete answers[key];
+      for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'DOM.getFrameOwner', 'DOM.resolveNode', 'Runtime.callFunctionOn', 'Runtime.releaseObject', 'DOM.getBoxModel']) if (!(key in was)) delete answers[key];
     }
   });
 
@@ -1168,7 +1186,7 @@ describe('walk worker', () => {
     page.seen = {};
     const text = (id, name) => ({ nodeId: id, role: { value: 'StaticText' }, name: { value: name }, childIds: [] });
     const tree = [
-      { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Checkout' }, childIds: ['2', '4', '6', '7', '8', '9', '10', '11', '12', '13', '15', '16', '17', '18', '19', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45'] },
+      { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Checkout' }, childIds: ['2', '4', '6', '7', '8', '9', '10', '11', '12', '13', '15', '16', '17', '18', '19', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '46', '47', '48', '49', '50', '51'] },
       // Marked non-field wrapper around card digits (`<div data-impeccable-secret-field><span>4242 ...</span></div>`).
       { nodeId: '2', role: { value: 'generic' }, name: { value: '4242 4242 4242 4242' }, backendDOMNodeId: 200, childIds: ['3'] },
       text('3', '4242 4242 4242 4242'),
@@ -1207,6 +1225,13 @@ describe('walk worker', () => {
       { nodeId: '41', role: { value: 'textbox' }, name: { value: 'SMS PIN' }, value: { value: '771920' }, backendDOMNodeId: 241, childIds: [] },
       { nodeId: '42', role: { value: 'textbox' }, name: { value: 'Pin to top' }, value: { value: 'Featured' }, backendDOMNodeId: 242, childIds: [] },
       { nodeId: '43', role: { value: 'textbox' }, name: { value: 'Map pin' }, value: { value: 'Pier 39' }, backendDOMNodeId: 243, childIds: [] },
+      // Numbered OTP / card identifiers and reversed card-label phrases across input, textarea, contenteditable, and ARIA textbox (Round 9 P1-2).
+      { nodeId: '46', role: { value: 'textbox' }, name: { value: 'Digit 1' }, value: { value: '9' }, backendDOMNodeId: 246, childIds: [] },
+      { nodeId: '47', role: { value: 'textbox' }, name: { value: 'Digit 2' }, value: { value: '4' }, backendDOMNodeId: 247, childIds: [] },
+      { nodeId: '48', role: { value: 'textbox' }, name: { value: 'Part 1' }, value: { value: '4111' }, backendDOMNodeId: 248, childIds: [] },
+      { nodeId: '49', role: { value: 'textbox' }, name: { value: 'Number on card' }, value: { value: '5105 1051' }, backendDOMNodeId: 249, childIds: [] },
+      { nodeId: '50', role: { value: 'textbox' }, name: { value: 'Name on card' }, value: { value: 'GRACE HOPPER' }, backendDOMNodeId: 250, childIds: [] },
+      { nodeId: '51', role: { value: 'textbox' }, name: { value: 'Text on card' }, value: { value: 'Happy birthday' }, backendDOMNodeId: 251, childIds: [] },
       // Superseded `name.sources` carrying secret text from a hidden marked container + unused AX metadata must be stripped and tainted (Round 8 P1-3).
       {
         nodeId: '44',
@@ -1299,6 +1324,12 @@ describe('walk worker', () => {
       243: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'Map pin'] },
       244: { nodeName: 'BUTTON', attributes: [] },
       245: { nodeName: 'BUTTON', attributes: [] },
+      246: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'otp1', 'aria-label', 'Digit 1'] },
+      247: { nodeName: 'TEXTAREA', attributes: ['id', 'otp2', 'aria-label', 'Digit 2'] },
+      248: { nodeName: 'DIV', attributes: ['contenteditable', 'true', 'id', 'cardNumber1'] },
+      249: { nodeName: 'DIV', attributes: ['role', 'textbox', 'aria-label', 'Number on card'] },
+      250: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'Name on card'] },
+      251: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'Text on card'] },
     };
     const was = { ...answers };
     const prevFrames = chrome.webNavigation.frames;
@@ -1310,12 +1341,37 @@ describe('walk worker', () => {
     const flaggedSet = new Set([200, 209, 211, 217, 218, 225]);
     const containsFlaggedSet = new Set([237]);
     let topToken = null;
+    let capturedRe = null;
+    let capturedNorm = null;
+    const classifyMockEl = (id, label, textLike) => {
+      const el = elements[id];
+      if (!el) return null;
+      const attrs = el.attributes ?? [];
+      const marked = attrs.some((a, i) => i % 2 === 0 && (a === 'data-impeccable-secret-field' || a === 'data-impeccable-secret-maybe'));
+      if (marked) return { secret: true, marked: true };
+      const rawAttr = (k) => { for (let i = 0; i + 1 < attrs.length; i += 2) if (attrs[i].toLowerCase() === k) return String(attrs[i + 1]); return ''; };
+      const attr = (k) => rawAttr(k).toLowerCase();
+      const input = String(el.nodeName ?? '').toUpperCase() === 'INPUT';
+      if (input && attr('type') === 'password') return { secret: true, marked: false };
+      const tokens = attr('autocomplete').split(/\s+/);
+      if (tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return { secret: true, marked: false };
+      const nonText = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|time|week)$/;
+      const namedField = input ? !nonText.test(attr('type')) : Boolean(textLike);
+      if (namedField && capturedRe && capturedNorm) {
+        if (['name', 'id', 'placeholder', 'aria-label'].some((k) => capturedRe.test(capturedNorm(rawAttr(k)))) || capturedRe.test(capturedNorm(label))) {
+          return { secret: true, marked: false };
+        }
+      }
+      return { secret: false, marked: false };
+    };
+    const frameOwners = { 'secret-frame': 225, 'open-frame': 226 };
     Object.assign(answers, {
       'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' }, childFrames: [{ frame: { id: 'secret-frame', url: 'http://localhost:3000/secret' } }, { frame: { id: 'open-frame', url: 'http://localhost:3000/open' } }] } }),
       'Accessibility.getFullAXTree': (p) => {
         lifecycleOrder.push(`ax:${p?.frameId ?? 'top'}`);
         return { nodes: p?.frameId === 'secret-frame' ? [text('1', 'LEAKED_IFRAME_SECRET')] : p?.frameId === 'open-frame' ? [{ nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2'] }, text('2', 'Public frame')] : tree };
       },
+      'DOM.getFrameOwner': ({ frameId }) => (frameOwners[frameId] ? { backendNodeId: frameOwners[frameId] } : {}),
       'Runtime.evaluate': (params) => {
         const expr = String(params?.expression ?? '');
         const tok = expr.match(/\)\("([^"]+)"/)?.[1];
@@ -1324,6 +1380,12 @@ describe('walk worker', () => {
           return { result: { value: { ok: true, docToken: `${tok}:${fid}` } } };
         }
         if (expr.includes('armTreeGuardInWorld')) {
+          if (!capturedRe) {
+            const argsStr = expr.slice(expr.indexOf(')("') + 2, -1);
+            const parsedArgs = vm.runInNewContext(`[${argsStr}]`);
+            capturedRe = new RegExp(parsedArgs[2], 'i');
+            capturedNorm = parsedArgs[3];
+          }
           if (!topToken) topToken = tok;
           lifecycleOrder.push(`arm:${tok === topToken ? 'top' : 'child'}`);
           return { result: { value: { armed: true, token: tok, overflow: false } } };
@@ -1343,8 +1405,11 @@ describe('walk worker', () => {
         return { result: { value: page.seen } };
       },
       'DOM.resolveNode': ({ backendNodeId }) => ({ object: { objectId: `el-${backendNodeId}` } }),
-      'Runtime.callFunctionOn': ({ objectId }) => {
+      'Runtime.callFunctionOn': ({ objectId, functionDeclaration, arguments: fnArgs }) => {
         const id = Number(String(objectId ?? '').replace('el-', ''));
+        if (String(functionDeclaration ?? '').includes('classifyNodeInWorld')) {
+          return { result: { value: classifyMockEl(id, String(fnArgs?.[1]?.value ?? ''), Boolean(fnArgs?.[2]?.value)) } };
+        }
         return { result: { value: { direct: flaggedSet.has(id), containsFlagged: flaggedSet.has(id) || containsFlaggedSet.has(id) } } };
       },
       'Runtime.releaseObject': () => ({}),
@@ -1358,9 +1423,9 @@ describe('walk worker', () => {
       // Parent resolves taint & sanitizes ONCE before selecting child frames while staying armed until final seal after child reads (Round 5 P2-6).
       assert.deepEqual(lifecycleOrder, ['arm:top', 'ax:top', 'fin:top', 'arm:child', 'ax:open-frame', 'fin:child', 'seal:top', 'seal:child']);
       const byId = new Map(value.nodes.map((n) => [n.nodeId, n]));
-      assert.doesNotMatch(JSON.stringify(value), /4242|5555|918273|4111|4916 1111|842|654321|739|09\/29|ADA LOVELACE|4821|7741|884|4000 0000|6011 9999|3782 1111|9090 1234|5425 2334|3714 4963|9301|629104|11\/28|12\/30|7171 8282|839201|771920|SUP_IGNORED_SECRET|SUP_NATIVE_SECRET_4499|DESC_SECRET_4499|DESC_ATTR_SECRET_4499|UNFLAGGED_SUP_SOURCE_5599|UNFLAGGED_DESC_5599|LEAKED_IFRAME_SECRET/);
+      assert.doesNotMatch(JSON.stringify(value), /4242|5555|918273|4111|4916 1111|842|654321|739|09\/29|ADA LOVELACE|4821|7741|884|4000 0000|6011 9999|3782 1111|9090 1234|5425 2334|3714 4963|9301|629104|11\/28|12\/30|7171 8282|839201|771920|5105 1051|GRACE HOPPER|SUP_IGNORED_SECRET|SUP_NATIVE_SECRET_4499|DESC_SECRET_4499|DESC_ATTR_SECRET_4499|UNFLAGGED_SUP_SOURCE_5599|UNFLAGGED_DESC_5599|LEAKED_IFRAME_SECRET/);
       assert.deepEqual([byId.get('2').secret, byId.has('3'), byId.get('4').secret, byId.has('5')], [true, false, true, false]);
-      assert.deepEqual([byId.get('6').secret, byId.get('7').secret, byId.get('8').secret, byId.get('12').secret, byId.get('16').secret, byId.get('17').secret, byId.get('18').secret, byId.get('22').secret, byId.get('23').secret, byId.get('29').secret, byId.get('30').secret, byId.get('31').secret, byId.get('33').secret, byId.get('34').secret, byId.get('35').secret, byId.get('36').secret, byId.get('37').secret, byId.get('38').secret, byId.get('40').secret, byId.get('41').secret], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
+      assert.deepEqual([byId.get('6').secret, byId.get('7').secret, byId.get('8').secret, byId.get('12').secret, byId.get('16').secret, byId.get('17').secret, byId.get('18').secret, byId.get('22').secret, byId.get('23').secret, byId.get('29').secret, byId.get('30').secret, byId.get('31').secret, byId.get('33').secret, byId.get('34').secret, byId.get('35').secret, byId.get('36').secret, byId.get('37').secret, byId.get('38').secret, byId.get('40').secret, byId.get('41').secret, byId.get('46').secret, byId.get('47').secret, byId.get('48').secret, byId.get('49').secret, byId.get('50').secret], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
       // Contenteditable textbox ancestor of a secret span is promoted to secret with value/name/text properties stripped (P1-1).
       assert.deepEqual([byId.get('19').secret, byId.get('19').value, byId.get('19').name, byId.has('20'), byId.get('19').properties.map((p) => p.name)], [true, undefined, undefined, false, ['editable', 'focusable']]);
       // Ancestor button, multi-hop labelledby button, direct labelledby button, DOM-only labelledby button, hidden-container button, and superseded-source button all scrubbed (P1-2, Round 8 P1-3).
@@ -1370,12 +1435,11 @@ describe('walk worker', () => {
       // Marked iframe is redacted and NOT followed into `frames`; ordinary same-origin iframe IS read (P1-6).
       assert.equal(byId.get('27').secret, true);
       assert.deepEqual(value.frames.map(([el]) => el), [226]);
-      // Document root keeps its title and ordinary fields (including Postcard number, Pin note, CC email, Pin to top, Map pin) stay intact (P1-3, P1-7, Round 8 P1-4).
+      // Document root keeps its title and ordinary fields (including Postcard number, Pin note, CC email, Pin to top, Map pin, Text on card) stay intact (P1-3, P1-7, Round 8 P1-4, Round 9 P1-2).
       assert.equal(byId.get('1').name.value, 'Checkout');
-      assert.deepEqual([byId.get('9').value.value, byId.get('10').value.value, byId.get('11').value.value, byId.get('24').value.value, byId.get('25').value.value, byId.get('32').value.value, byId.get('42').value.value, byId.get('43').value.value], ['94107', 'SAVE10', 'Q4 roadmap', 'PC-88', 'Top of list', 'ada@example.com', 'Featured', 'Pier 39']);
-      // Every DOM.describeNode call used shallow depth: 0, never objectId, never depth: -1 or pierce: true, and never described already-flagged secret field 209 (Round 5 P2-6).
-      assert.ok(describeParamsSeen.length > 0 && describeParamsSeen.every((p) => p.depth === 0 && !p.pierce && !p.objectId), 'no deep or objectId DOM reads');
-      assert.equal(describeParamsSeen.some((p) => p.backendNodeId === 209 || p.backendNodeId === 225), false, 'flagged secret field and marked iframe are never described');
+      assert.deepEqual([byId.get('9').value.value, byId.get('10').value.value, byId.get('11').value.value, byId.get('24').value.value, byId.get('25').value.value, byId.get('32').value.value, byId.get('42').value.value, byId.get('43').value.value, byId.get('51').value.value], ['94107', 'SAVE10', 'Q4 roadmap', 'PC-88', 'Top of list', 'ada@example.com', 'Featured', 'Pier 39', 'Happy birthday']);
+      // Zero DOM.describeNode calls in hearTree: fields, ancestors, and iframe ownership never import raw DOM attribute arrays over CDP (Round 9 P2-4).
+      assert.equal(describeParamsSeen.length, 0, 'hearTree never calls DOM.describeNode or imports raw DOM attribute arrays (Round 9 P2-4)');
 
       // DOM-only flagged backend ID + marked root/title redaction (Round 4 P1-2) + role-mutated input checked even when AX role is button (Round 7 P1-1).
       const domOnlyTree = [
@@ -1559,7 +1623,13 @@ describe('walk worker', () => {
       };
       answers['Page.createIsolatedWorld'] = was['Page.createIsolatedWorld'];
       answers['Runtime.evaluate'] = was['Runtime.evaluate'];
-      answers['Runtime.callFunctionOn'] = ({ objectId }) => ({ result: { value: { direct: flaggedSet.has(Number(String(objectId ?? '').replace('el-', ''))), containsFlagged: false } } });
+      answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration, arguments: fnArgs }) => {
+        const id = Number(String(objectId ?? '').replace('el-', ''));
+        if (String(functionDeclaration ?? '').includes('classifyNodeInWorld')) {
+          return { result: { value: classifyMockEl(id, String(fnArgs?.[1]?.value ?? ''), Boolean(fnArgs?.[2]?.value)) } };
+        }
+        return { result: { value: { direct: flaggedSet.has(id), containsFlagged: false } } };
+      };
       const contained = await ops.hear({ what: 'tree' });
       assert.equal(armedClosedFrameIds.includes(9), false, 'unread hidden same-origin iframe is never armed or scanned (Round 8 P2-5)');
       assert.ok(contained.value.nodes.length > 0, 'child-frame closed-guard failure does not suppress the top-level tree (Round 8 P2-5)');
@@ -1582,7 +1652,8 @@ describe('walk worker', () => {
       };
       answers['Page.createIsolatedWorld'] = was['Page.createIsolatedWorld'];
       answers['Runtime.callFunctionOn'] = ({ functionDeclaration }) => {
-        flagSrc = functionDeclaration;
+        if (String(functionDeclaration ?? '').includes('isNodeFlaggedInWorld')) flagSrc = functionDeclaration;
+        if (String(functionDeclaration ?? '').includes('classifyNodeInWorld')) return { result: { value: { secret: false, marked: false } } };
         return { result: { value: false } };
       };
       answers['Runtime.evaluate'] = (p) => {
@@ -1770,6 +1841,21 @@ describe('walk worker', () => {
       assert.equal(isFlaggedFn.call(openCompInput, 't9').direct, true, 'open-shadow web component inside <label> flags input despite overriding aria-label (Round 8 P1-2)');
       assert.equal(sealFn('t9').ok, true);
       rootEl.firstElementChild = prevFirst;
+      // Long (>300-char) and oversized (>4096-char) aria-label attributes on <label> or <input> fail closed rather than silently truncating (Round 9 P1-1).
+      const longAttrLbl = makeEl('label', { for: 'long-attr-pay', 'aria-label': `${'Please verify your statement. '.repeat(20)}Card number` }, []);
+      const longAttrInput = makeEl('input', { id: 'long-attr-pay', 'aria-label': 'Payment details' });
+      longAttrInput.labels = [longAttrLbl];
+      const hugeAttrInput = makeEl('input', { 'aria-label': 'Z'.repeat(4_500) });
+      longAttrLbl.nextElementSibling = longAttrInput;
+      longAttrInput.nextElementSibling = hugeAttrInput;
+      hugeAttrInput.nextElementSibling = prevFirst;
+      rootEl.firstElementChild = longAttrLbl;
+      assert.equal(armFn('t10', 'http://localhost:3000', 'passw|card\\s+number', normFn, 50_000, 500, 16, 30_000).armed, true);
+      assert.equal(finFn('t10', 500).status, 'check');
+      assert.equal(isFlaggedFn.call(longAttrInput, 't10').direct, true, '>300-char aria-label on <label> ending in "Card number" flags input (Round 9 P1-1)');
+      assert.equal(isFlaggedFn.call(hugeAttrInput, 't10').direct, true, '>4096-char aria-label fails closed (Round 9 P1-1)');
+      assert.equal(sealFn('t10').ok, true);
+      rootEl.firstElementChild = prevFirst;
       assert.ok(activeObservers.every((mo) => mo.disconnected), 'every tree MutationObserver disconnected');
 
       // Real VM execution of closed-shadow-root guard:
@@ -1871,6 +1957,35 @@ describe('walk worker', () => {
       const preLightComp = runClosedArm('c-comp-lbl', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
       assert.equal(preLightComp.closedTainted, true, 'closed shadow root inside light-DOM label rendering "Card number" taints closed guard (Round 8 P1-2)');
       runClosedFin('c-comp-lbl', 50_000);
+
+      // Long (>300-char) and >4096-char aria-label attributes inside closed roots fail closed (Round 9 P1-1).
+      const closedLongAttrLbl = makeEl('label', { for: 'c-la', 'aria-label': `${'Please verify your statement. '.repeat(20)}Card number` }, []);
+      const closedLongAttrIn = makeEl('input', { id: 'c-la', 'aria-label': 'Payment details' });
+      closedLongAttrIn.labels = [closedLongAttrLbl];
+      closedLongAttrLbl.nextElementSibling = closedLongAttrIn;
+      const closedLaHost = makeEl('x-closed-la', {});
+      closedMap.set(closedLaHost, { nodeType: 11, host: closedLaHost, firstElementChild: closedLongAttrLbl });
+      closedCtx.document = { firstElementChild: makeEl('body', {}, [closedLaHost]) };
+      assert.equal(runClosedArm('c-la', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000).closedTainted, true, '>300-char aria-label on closed-root label fails closed (Round 9 P1-1)');
+      runClosedFin('c-la', 50_000);
+
+      // Harmless closed-root badge inside an unreferenced ID-bearing app container (>4096 chars + prose mentioning password) stays UNTAINTED, whereas an aria-labelledby-referenced container DOES taint (Round 9 P2-3).
+      const badgeHost = makeEl('x-badge', {});
+      closedMap.set(badgeHost, { nodeType: 11, host: badgeHost, childNodes: [{ nodeType: 3, nodeValue: 'Pro' }], firstElementChild: makeEl('span', {}, [{ nodeType: 3, nodeValue: 'Pro' }]) });
+      const appProse = { nodeType: 3, nodeValue: `${'Ordinary documentation about password resets. '.repeat(120)}`, parentElement: null, parentNode: null, nextSibling: null };
+      const appShell = makeEl('div', { id: 'app-shell' }, [appProse, badgeHost]);
+      const unrelatedInput = makeEl('input', { 'aria-label': 'Search' });
+      closedCtx.document = { firstElementChild: makeEl('body', {}, [appShell, unrelatedInput]) };
+      const preHarmless = runClosedArm('c-harmless', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
+      assert.equal(preHarmless.closedTainted, false, 'harmless closed-root badge inside unreferenced ID-bearing container does not taint frame (Round 9 P2-3)');
+      runClosedFin('c-harmless', 50_000);
+      const refCompHost = makeEl('x-ref-card', {});
+      closedMap.set(refCompHost, { nodeType: 11, host: refCompHost, childNodes: [makeEl('span', {}, [{ nodeType: 3, nodeValue: 'Card number' }])], firstElementChild: makeEl('span', {}, [{ nodeType: 3, nodeValue: 'Card number' }]) });
+      const refDiv = makeEl('div', { id: 'pay-lbl' }, [refCompHost]);
+      const refInput = makeEl('input', { 'aria-labelledby': 'pay-lbl', 'aria-label': 'Details' });
+      closedCtx.document = { firstElementChild: makeEl('body', {}, [refDiv, refInput]) };
+      assert.equal(runClosedArm('c-ref-lbl', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000).closedTainted, true, 'aria-labelledby-referenced container with closed-root "Card number" taints frame (Round 9 P2-3)');
+      runClosedFin('c-ref-lbl', 50_000);
       closedCtx.document = closedDoc;
 
       // Inherited-origin about:srcdoc (origin === 'null') stays guarded rather than excluded (Round 4 P2-4).
@@ -1953,7 +2068,7 @@ describe('walk worker', () => {
       chrome.webNavigation.frames = prevFrames;
       chrome.scripting.executeScript = prevExec;
       Object.assign(answers, was);
-      for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'Runtime.releaseObject']) if (!(key in was)) delete answers[key];
+      for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'DOM.getFrameOwner', 'DOM.resolveNode', 'Runtime.callFunctionOn', 'Runtime.releaseObject']) if (!(key in was)) delete answers[key];
     }
   });
 

@@ -137,7 +137,23 @@ describe('agent session', () => {
       return { result: { value: {} } };
     },
     'DOM.resolveNode': ({ backendNodeId }) => ({ object: { objectId: `node-${backendNodeId}` } }),
-    'Runtime.callFunctionOn': ({ objectId }) => ({ result: { value: objectId === 'node-90' } }),
+    'Runtime.callFunctionOn': ({ objectId, functionDeclaration, arguments: fnArgs }) => {
+      const id = Number(String(objectId ?? '').replace('node-', ''));
+      if (String(functionDeclaration ?? '').includes('classifyNodeInWorld')) {
+        const el = ELEMENTS[id];
+        if (!el) return { result: { value: { secret: false, marked: false } } };
+        const attrs = el.attributes ?? [];
+        const marked = attrs.some((a, idx) => idx % 2 === 0 && (a === 'data-impeccable-secret-field' || a === 'data-impeccable-secret-maybe'));
+        const attrVal = (k) => { for (let i = 0; i + 1 < attrs.length; i += 2) if (attrs[i] === k) return attrs[i + 1]; return ''; };
+        const label = String(fnArgs?.[1]?.value ?? '');
+        const isSec = marked
+          || attrVal('type') === 'password'
+          || /(?:one-time-code|cc-)/.test(attrVal('autocomplete'))
+          || /verification code|card/i.test(`${attrVal('aria-label')} ${label}`);
+        return { result: { value: { secret: isSec, marked } } };
+      }
+      return { result: { value: objectId === 'node-90' } };
+    },
     'Runtime.releaseObject': () => ({}),
     'Accessibility.getFullAXTree': () => ({ nodes: TREE }),
     'DOM.describeNode': ({ backendNodeId }) => ({ node: ELEMENTS[backendNodeId] ?? { nodeName: 'BUTTON', attributes: [] } }),
