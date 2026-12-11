@@ -4059,6 +4059,104 @@ describe('walk worker', () => {
         r34WideSb.globalThis = r34WideSb;
         assert.equal(vm.runInContext(`(${armSrc})("r34wide", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 50, 512, 16, 5000)`, r34WideSb).overflow, true, 'wide sibling list exceeding maxNodes overflows during enqueue (Round 34 P2-2)');
 
+        // Round 35 regressions:
+        // P1-1: State-dependent (`:hover`, `:focus`, `:state(...)`) and conditional (`@media`) CSS generated `content` redacts dependent controls even when currently inactive, while unconditional static `label.req::after { content: " (required)"; }` stays readable.
+        const r35HoverLbl = makeEl('label', { class: 'h35', for: 'in-h35' }, [makeText('Code')]);
+        const r35HoverIn = makeEl('input', { type: 'text', id: 'in-h35' });
+        r35HoverIn.labels = [r35HoverLbl];
+        r35HoverLbl.matches = (sel) => sel === '.h35';
+        const r35MediaLbl = makeEl('label', { class: 'm35', for: 'in-m35' }, [makeText('Entry')]);
+        const r35MediaIn = makeEl('input', { type: 'text', id: 'in-m35' });
+        r35MediaIn.labels = [r35MediaLbl];
+        r35MediaLbl.matches = (sel) => sel === '.m35';
+        const r35StateLbl = makeEl('label', { class: 's35', for: 'in-s35' }, [makeText('Entry')]);
+        const r35StateIn = makeEl('input', { type: 'text', id: 'in-s35' });
+        r35StateIn.labels = [r35StateLbl];
+        r35StateLbl.matches = (sel) => sel === '.s35';
+        const r35StaticLbl = makeEl('label', { class: 'req35', for: 'in-req35' }, [makeText('City')]);
+        const r35StaticIn = makeEl('input', { type: 'text', id: 'in-req35' });
+        r35StaticIn.labels = [r35StaticLbl];
+        r35StaticLbl.matches = (sel) => sel === '.req35';
+        const r35Sheet = {
+          cssRules: [
+            { type: 1, selectorText: '.h35:hover::after', style: Object.assign(['content'], { getPropertyValue: () => '"Verification code"' }) },
+            { type: 4, cssText: '@media (max-width: 1px) { .m35::after { content: "PIN"; } }', cssRules: [{ type: 1, selectorText: '.m35::after', style: Object.assign(['content'], { getPropertyValue: () => '"PIN"' }) }] },
+            { type: 1, selectorText: '.s35:state(secret)::after', style: Object.assign(['content'], { getPropertyValue: () => '"Password"' }) },
+            { type: 1, selectorText: 'label.req35::after', style: Object.assign(['content'], { getPropertyValue: () => '" (required)"' }) },
+          ],
+        };
+        const r35Body = makeEl('body', {}, [r35HoverLbl, r35HoverIn, r35MediaLbl, r35MediaIn, r35StateLbl, r35StateIn, r35StaticLbl, r35StaticIn]);
+        const r35Doc = {
+          firstElementChild: r35Body, documentElement: r35Body, body: r35Body, styleSheets: [r35Sheet],
+          getElementById: (id) => ({ 'in-h35': r35HoverIn, 'in-m35': r35MediaIn, 'in-s35': r35StateIn, 'in-req35': r35StaticIn }[id] ?? null),
+        };
+        for (const n of [r35Body, r35HoverLbl, r35HoverIn, r35MediaLbl, r35MediaIn, r35StateLbl, r35StateIn, r35StaticLbl, r35StaticIn]) n.getRootNode = () => r35Doc;
+        const r35Sb = vm.createContext({
+          globalThis: null, document: r35Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: (el, pseudo) => (el === r35StaticLbl && pseudo === '::after' ? { content: '" (required)"' } : { content: 'none' }),
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r35Sb.globalThis = r35Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r35css", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r35Sb).armed, true);
+        const r35St = r35Sb.__impeccableTreeGuards.get('r35css');
+        assert.equal(r35St.secret.has(r35HoverIn), true, ':hover::after generated content redacts control even when not hovered (Round 35 P1-1)');
+        assert.equal(r35St.secret.has(r35MediaIn), true, '@media conditional ::after generated content redacts control even when media is inactive (Round 35 P1-1)');
+        assert.equal(r35St.secret.has(r35StateIn), true, ':state(...) generated content redacts control even when custom state is inactive (Round 35 P1-1)');
+        assert.equal(r35St.secret.has(r35StaticIn), false, 'unconditional static label.req::after stays readable (Round 35 P1-1)');
+        vm.runInContext(`(${sealSrc})("r35css")`, r35Sb);
+
+        // P2-2: Each guard phase (`arm`, `finish`, `seal`) resets its own 1.5s deadline so a slow snapshot taking >1.5s wall time on an unchanged page succeeds at seal instead of falsely invalidating!
+        let r35Clock = 1_000;
+        const FakeDate35 = { now: () => r35Clock };
+        const r35SlowIn = makeEl('input', { type: 'text', 'aria-label': 'City' });
+        const r35SlowBody = makeEl('body', {}, [r35SlowIn]);
+        const r35SlowDoc = { firstElementChild: r35SlowBody, documentElement: r35SlowBody, body: r35SlowBody, styleSheets: [], getElementById: () => null };
+        r35SlowBody.getRootNode = () => r35SlowDoc;
+        r35SlowIn.getRootNode = () => r35SlowDoc;
+        const r35ClockSb = vm.createContext({
+          globalThis: null, document: r35SlowDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: () => ({ content: 'none' }),
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date: FakeDate35,
+        });
+        r35ClockSb.globalThis = r35ClockSb;
+        assert.equal(vm.runInContext(`(${armSrc})("r35clk", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r35ClockSb).armed, true);
+        r35Clock += 100;
+        const r35Fin = vm.runInContext(`(${finSrc})("r35clk", 512)`, r35ClockSb);
+        assert.equal(r35Fin.status, 'empty', 'finish succeeds cleanly on unchanged page');
+        r35Clock += 2_000;
+        const r35Seal = vm.runInContext(`(${sealSrc})("r35clk")`, r35ClockSb);
+        assert.equal(r35Seal.ok, true, 'seal after >1.5s wall time on unchanged page succeeds with fresh phase deadline (Round 35 P2-2)');
+
+        // P2-3: `withoutSecrets` handles a 500-node reverse-ordered dependency chain in linear time and fails closed immediately on oversized AX snapshots (> 50,000 nodes).
+        const r35ChainNodes = [{ nodeId: 'root', role: { value: 'RootWebArea' }, name: { value: 'Chain' }, childIds: [] }];
+        for (let i = 1; i <= 500; i++) {
+          const nid = `n${i}`;
+          r35ChainNodes[0].childIds.push(nid);
+          if (i === 500) {
+            r35ChainNodes.push({ nodeId: nid, role: { value: 'textbox' }, name: { value: 'Password' }, value: { value: 'CHAIN_SECRET_500' }, backendDOMNodeId: 10_000 + i, childIds: [] });
+          } else {
+            r35ChainNodes.push({
+              nodeId: nid,
+              role: { value: 'generic' },
+              name: { value: `REF_LEAK_${i}`, sources: [{ relatedNodes: [{ backendDOMNodeId: 10_000 + i + 1 }] }] },
+              backendDOMNodeId: 10_000 + i,
+              childIds: [],
+            });
+          }
+        }
+        const prevAxR35 = answers['Accessibility.getFullAXTree'];
+        answers['Accessibility.getFullAXTree'] = () => ({ nodes: r35ChainNodes });
+        const t35ChainStart = Date.now();
+        const r35ChainRes = await ops.hear({ what: 'tree' });
+        const t35ChainMs = Date.now() - t35ChainStart;
+        assert.ok(t35ChainMs < 500, `500-node reverse dependency chain completes in linear time (${t35ChainMs}ms, Round 35 P2-3)`);
+        const r35ChainJson = JSON.stringify(r35ChainRes.value);
+        assert.doesNotMatch(r35ChainJson, /CHAIN_SECRET_500|REF_LEAK_1"|REF_LEAK_250"|REF_LEAK_499"/, 'every transitive node in 500-node reverse chain is scrubbed (Round 35 P2-3)');
+        answers['Accessibility.getFullAXTree'] = () => ({ nodes: Array.from({ length: 50_005 }, (_, idx) => ({ nodeId: `b${idx}`, role: { value: 'StaticText' }, name: { value: 'x' }, childIds: [] })) });
+        const r35HugeRes = await ops.hear({ what: 'tree' });
+        assert.deepEqual(r35HugeRes.value.nodes, [], 'oversized AX snapshot (> 50,000 nodes) fails closed immediately (Round 35 P2-3)');
+        answers['Accessibility.getFullAXTree'] = prevAxR35;
+
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
         const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });

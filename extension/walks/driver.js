@@ -2396,9 +2396,10 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       isMarked, hasMarkedAncestor, recordMarkedAncestors: null, isField, isTextLike, isDefinedCustomEl, hasObservableCustomGroupName, hasObservableCustomSemantics, matchesBoundedText, isPrimaryTextSecret, isOrdinaryText, strongDescRe, isSecretEl: null, sigOf: null, onMutation: null,
       observeRoot: null, labelTargetsOf: null, registerLabelDep: null, addFlag: null, checkAnimations: null,
     };
-    const scanDeadlineAt = now + 1_500;
+    state.phaseDeadlineAt = now + 1_500;
+    state.cssMatchCount = 0;
     const step = () => {
-      if (++state.budget > maxNodes || ((state.budget & 63) === 0 && Date.now() > scanDeadlineAt)) { state.overflow = true; return false; }
+      if (++state.budget > maxNodes || ((state.budget & 63) === 0 && Date.now() > state.phaseDeadlineAt)) { state.overflow = true; return false; }
       return true;
     };
     const recordMarkedAncestors = (el, into = state.markedAncestors, ownerMap = null) => {
@@ -2571,6 +2572,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     const CSS_AFFECTING_PROPS = new Set(['content', 'display', 'visibility', 'content-visibility', 'all', 'counter-reset', 'counter-increment', 'counter-set', 'quotes', 'animation', 'animation-name', 'transition', 'transition-property']);
     const CSS_COUNTER_PROPS = new Set(['counter-reset', 'counter-increment', 'counter-set', 'quotes']);
     const CSS_CROSS_SEL_RE = /[+~]|:has\b|:nth-/i;
+    const CSS_STATE_PSEUDO_RE = /:(?:hover|focus|focus-within|focus-visible|active|checked|indeterminate|valid|invalid|user-valid|user-invalid|in-range|out-of-range|placeholder-shown|autofill|-webkit-autofill|target|visited|empty|blank|open|popover-open|modal|fullscreen|playing|paused|seeking|buffering|stalled|muted|volume-locked|picture-in-picture|current|past|future)\b|:state\s*\(/i;
+    const CSS_STATE_PSEUDO_STRIP_RE = /:(?:hover|focus|focus-within|focus-visible|active|checked|indeterminate|valid|invalid|user-valid|user-invalid|in-range|out-of-range|placeholder-shown|autofill|-webkit-autofill|target|visited|empty|blank|open|popover-open|modal|fullscreen|playing|paused|seeking|buffering|stalled|muted|volume-locked|picture-in-picture|current|past|future)\b|:state\s*\([^)]*\)/gi;
     const CSS_RULE_MAX = 5_000;
     const CSS_WORK_MAX = 20_000;
     const CSS_DYN_SEL_MAX = 64;
@@ -2581,7 +2584,6 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     let cssWorkCount = 0;
     let cssDynSelCount = 0;
     let cssDynSelChars = 0;
-    let cssMatchCount = 0;
     const cssSheetCache = new Map();
     const CSS_DYNAMIC_CONTENT_RE = /\b(?:var|attr|counter|counters|open-quote|close-quote|no-open-quote|no-close-quote)\s*\(?/i;
     const isDynamicCssContent = (raw) => {
@@ -2605,7 +2607,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         const summary = { opaque: false, cross: false, unsafeKeyframes: [], benignKeyframes: [], dynamicSels: [] };
         let rules;
         try { rules = sheet.cssRules; } catch { summary.opaque = true; summary.cross = true; cssSheetCache.set(sheet, summary); return summary; }
-        const walkRules = (ruleList, parentSel = '') => {
+        const walkRules = (ruleList, parentSel = '', inConditional = false) => {
           if (!ruleList || summary.opaque) return;
           for (let i = 0; i < ruleList.length; i++) {
             if (++cssRuleCount > CSS_RULE_MAX || ++cssWorkCount > CSS_WORK_MAX || ((cssWorkCount & 63) === 0 && Date.now() > cssDeadlineAt)) {
@@ -2643,7 +2645,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
               continue;
             }
             const sel = typeof rule.selectorText === 'string' ? rule.selectorText : '';
-            const fullSel = parentSel && sel ? `${parentSel} ${sel}` : (sel || parentSel);
+            const fullSel = parentSel && sel ? (sel.includes('&') ? sel.replace(/&/g, parentSel) : `${parentSel} ${sel}`) : (sel || parentSel);
             if (rule.style && typeof rule.style.length === 'number') {
               let touchesAffecting = false;
               let touchesCounter = false;
@@ -2661,13 +2663,22 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
                   touchesDynamicContent = true;
                 } else if (prop === 'content') {
                   const val = String(rule.style.getPropertyValue?.(prop) ?? '');
-                  if (isDynamicCssContent(val)) touchesDynamicContent = true;
+                  const trimmedVal = val.trim().toLowerCase();
+                  const hasNonEmptyContent = Boolean(trimmedVal && trimmedVal !== 'none' && trimmedVal !== 'normal' && trimmedVal !== '""' && trimmedVal !== "''");
+                  // State-dependent (`:hover`, `:focus`, etc.) and conditional (`@media`, `@container`, `@supports`) generated content can flip without DOM or stylesheet mutations (Round 35 P1-1).
+                  if (isDynamicCssContent(val) || (hasNonEmptyContent && (inConditional || CSS_STATE_PSEUDO_RE.test(fullSel) || CSS_CROSS_SEL_RE.test(fullSel)))) {
+                    touchesDynamicContent = true;
+                  }
                 }
               }
               if (touchesAffecting && (touchesCounter || !fullSel || CSS_CROSS_SEL_RE.test(fullSel))) summary.cross = true;
               if (touchesDynamicContent && fullSel) {
                 for (const part of fullSel.split(',')) {
-                  const base = part.replace(/::?(?:before|after|marker)\b/gi, '').trim() || '*';
+                  let base = part.replace(/::?(?:before|after|marker)\b/gi, '').trim();
+                  if (CSS_STATE_PSEUDO_RE.test(base)) {
+                    base = /:(?:not|is|where|has)\s*\(/i.test(base) ? '*' : base.replace(CSS_STATE_PSEUDO_STRIP_RE, '').replace(/\s+/g, ' ').trim();
+                  }
+                  base = base || '*';
                   cssDynSelCount += 1;
                   cssDynSelChars += base.length;
                   if (cssDynSelCount > CSS_DYN_SEL_MAX || cssDynSelChars > CSS_DYN_SEL_CHARS_MAX) {
@@ -2680,7 +2691,10 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
                 }
               }
             }
-            if (rule.cssRules) walkRules(rule.cssRules, fullSel);
+            if (rule.cssRules) {
+              const nextCond = inConditional || (rule.type !== 1 && !/^@layer\b/i.test(String(rule.cssText ?? '')));
+              walkRules(rule.cssRules, fullSel, nextCond);
+            }
           }
         };
         walkRules(rules, '');
@@ -2699,15 +2713,15 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     // Classify verified static pseudo-element text (e.g. `label.req::after { content: " (required)"; }` or `content: "Password"`) through normal label matching while conservatively redacting dynamic/unobservable generated content (Round 18 P1-3, Round 19 P2-2, Round 24 P2-5).
     const inspectGeneratedContent = (el, hashFn = null, onStaticText = null) => {
       if (!el || el.nodeType !== 1) return false;
-      if (state.dynamicSelsTruncated || Date.now() > scanDeadlineAt) { state.cssOpaque = true; return true; }
+      if (Date.now() > state.phaseDeadlineAt) { state.overflow = true; return true; }
+      if (state.dynamicSelsTruncated) { state.cssOpaque = true; return true; }
       const root = el.getRootNode?.() ?? document;
       const dynSels = state.dynamicContentSelectors.get(root);
       let matchesDynamic = false;
       if (dynSels && dynSels.length > 0 && typeof el.matches === 'function') {
         for (const sel of dynSels) {
-          if (++cssMatchCount > CSS_MATCH_MAX || ((cssMatchCount & 63) === 0 && Date.now() > scanDeadlineAt)) {
-            state.cssOpaque = true;
-            state.dynamicSelsTruncated = true;
+          if (++state.cssMatchCount > CSS_MATCH_MAX || ((state.cssMatchCount & 63) === 0 && Date.now() > state.phaseDeadlineAt)) {
+            state.overflow = true;
             return true;
           }
           try { if (el.matches(sel)) { matchesDynamic = true; break; } } catch { matchesDynamic = true; break; }
@@ -3345,7 +3359,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       observe(root);
       const elStack = [];
       for (let c = root.firstElementChild; c; c = c.nextElementSibling) {
-        if (++enqueuedNodes > maxNodes || ((enqueuedNodes & 63) === 0 && Date.now() > scanDeadlineAt)) { state.overflow = true; break; }
+        if (++enqueuedNodes > maxNodes || ((enqueuedNodes & 63) === 0 && Date.now() > state.phaseDeadlineAt)) { state.overflow = true; break; }
         elStack.push([c, rootMarked]);
       }
       while (elStack.length && !state.overflow && !state.invalidated) {
@@ -3413,7 +3427,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
           rootStack.push([el.shadowRoot, nextMarked]);
         }
         for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
-          if (++enqueuedNodes > maxNodes || ((enqueuedNodes & 63) === 0 && Date.now() > scanDeadlineAt)) { state.overflow = true; break; }
+          if (++enqueuedNodes > maxNodes || ((enqueuedNodes & 63) === 0 && Date.now() > state.phaseDeadlineAt)) { state.overflow = true; break; }
           elStack.push([c, nextMarked]);
         }
       }
@@ -3512,6 +3526,8 @@ function finishTreeGuardInWorld(token, maxFlagged) {
     const postOwnsTargets = new Map();
     const postForLabels = new Map();
     const scanDeadlineAt = Date.now() + 1_500;
+    state.phaseDeadlineAt = scanDeadlineAt;
+    state.cssMatchCount = 0;
     let enqueuedNodes = 0;
     const rootStack = [[document, false]];
     while (rootStack.length && !state.overflow && !state.invalidated) {
@@ -3754,6 +3770,8 @@ function rearmTreeGuardInWorld(token) {
     state.flagged = null;
     state.budget = 0;
     const rearmDeadlineAt = Date.now() + 1_500;
+    state.phaseDeadlineAt = rearmDeadlineAt;
+    state.cssMatchCount = 0;
     let rearmEnqueued = 0;
     const rootStack = [[document, false]];
     while (rootStack.length && !state.overflow && !state.invalidated) {
@@ -3815,6 +3833,8 @@ function sealTreeGuardInWorld(token) {
     for (const l of state.listeners ?? []) { try { l.target.removeEventListener(l.type ?? 'slotchange', l.fn, true); } catch {} }
   };
   try {
+    state.phaseDeadlineAt = Date.now() + 1_500;
+    state.cssMatchCount = 0;
     for (const mo of state.observers ?? []) {
       const recs = mo.takeRecords();
       if (recs.length) state.onMutation(recs);
@@ -3826,7 +3846,14 @@ function sealTreeGuardInWorld(token) {
     if (!state.overflow && !state.invalidated && state.sigs instanceof Map && typeof state.sigOf === 'function') {
       for (const [el, prevSig] of state.sigs) {
         if (state.flagged?.has(el)) continue;
-        if (!el?.isConnected || state.sigOf(el) !== prevSig) {
+        if (!el?.isConnected) {
+          state.invalidated = true;
+          state.unsafeToRetry = true;
+          break;
+        }
+        const curSig = state.sigOf(el);
+        if (state.overflow) break;
+        if (curSig !== prevSig) {
           state.invalidated = true;
           state.unsafeToRetry = true;
           break;
@@ -3882,6 +3909,8 @@ function classifyNodeInWorld(token, label, textLike, description, checkGroup = f
   const guards = globalThis.__impeccableTreeGuards;
   const st = (guards instanceof Map) ? guards.get(token) : null;
   if (!st || st.token !== token || !this || this.nodeType !== 1) return null;
+  st.phaseDeadlineAt = Date.now() + 1_500;
+  st.cssMatchCount = 0;
   const marked = Boolean(st.isMarked?.(this) || st.hasMarkedAncestor?.(this));
   if (marked) return { secret: true, marked: true };
   if (checkGroup) {
@@ -4256,6 +4285,8 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     };
     const onClosedSlotChange = () => { state.tainted = true; };
     const CSS_CLOSED_CROSS_SEL_RE = /[+~]|:has\(|:nth-(?:child|last-child|of-type|last-of-type)\b/i;
+    const CSS_CLOSED_STATE_PSEUDO_RE = /:(?:hover|focus|focus-within|focus-visible|active|checked|indeterminate|valid|invalid|user-valid|user-invalid|in-range|out-of-range|placeholder-shown|autofill|-webkit-autofill|target|visited|empty|blank|open|popover-open|modal|fullscreen|playing|paused|seeking|buffering|stalled|muted|volume-locked|picture-in-picture|current|past|future)\b|:state\s*\(/i;
+    const CSS_CLOSED_STATE_STRIP_RE = /:(?:hover|focus|focus-within|focus-visible|active|checked|indeterminate|valid|invalid|user-valid|user-invalid|in-range|out-of-range|placeholder-shown|autofill|-webkit-autofill|target|visited|empty|blank|open|popover-open|modal|fullscreen|playing|paused|seeking|buffering|stalled|muted|volume-locked|picture-in-picture|current|past|future)\b|:state\s*\([^)]*\)/gi;
     const CSS_CLOSED_DYNAMIC_RE = /\b(?:var|attr|counter|counters|open-quote|close-quote|no-open-quote|no-close-quote)\s*\(?/i;
     const isClosedDynamicCssContent = (raw) => {
       if (typeof raw !== 'string' || !raw) return false;
@@ -4271,12 +4302,12 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     const CSS_CLOSED_DYN_SEL_CHARS_MAX = 4_096;
     const CSS_CLOSED_MATCH_MAX = 2_000;
     const closedCssDeadlineAt = Date.now() + 250;
-    const closedScanDeadlineAt = now + 1_500;
+    state.phaseDeadlineAt = now + 1_500;
+    state.closedCssMatchCount = 0;
     let closedCssRuleCount = 0;
     let closedCssWorkCount = 0;
     let closedCssDynSelCount = 0;
     let closedCssDynSelChars = 0;
-    let closedCssMatchCount = 0;
     const closedCssSheetCache = new Map();
     const collectClosedContentRules = (root) => {
       if (!root || state.dynamicContentSelectors.has(root)) return;
@@ -4291,7 +4322,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         const summary = { opaque: false, cross: false, unsafeKeyframes: false, unsafeKfNames: [], benignKfNames: [], dynamicSels: [] };
         let rules;
         try { rules = sheet.cssRules; } catch { summary.opaque = true; summary.cross = true; closedCssSheetCache.set(sheet, summary); return summary; }
-        const walk = (ruleList, parentSel = '') => {
+        const walk = (ruleList, parentSel = '', inConditional = false) => {
           if (!ruleList || summary.opaque) return;
           for (let i = 0; i < ruleList.length; i++) {
             if (++closedCssRuleCount > CSS_CLOSED_RULE_MAX || ++closedCssWorkCount > CSS_CLOSED_WORK_MAX || ((closedCssWorkCount & 63) === 0 && Date.now() > closedCssDeadlineAt)) {
@@ -4331,7 +4362,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
               continue;
             }
             const sel = typeof rule.selectorText === 'string' ? rule.selectorText : '';
-            const fullSel = parentSel && sel ? `${parentSel} ${sel}` : (sel || parentSel);
+            const fullSel = parentSel && sel ? (sel.includes('&') ? sel.replace(/&/g, parentSel) : `${parentSel} ${sel}`) : (sel || parentSel);
             if (rule.style && typeof rule.style.length === 'number') {
               let touchesAffecting = false;
               let touchesCounter = false;
@@ -4345,14 +4376,25 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
                 const prop = String(rule.style[j] ?? '').toLowerCase();
                 if (prop.startsWith('--') || CSS_CLOSED_AFFECTING.has(prop)) touchesAffecting = true;
                 if (CSS_CLOSED_COUNTER_PROPS.has(prop)) touchesCounter = true;
-                if (prop === 'all' || (prop === 'content' && isClosedDynamicCssContent(String(rule.style.getPropertyValue?.(prop) ?? '')))) {
+                if (prop === 'all') {
                   touchesDynamicContent = true;
+                } else if (prop === 'content') {
+                  const val = String(rule.style.getPropertyValue?.(prop) ?? '');
+                  const trimmedVal = val.trim().toLowerCase();
+                  const hasNonEmptyContent = Boolean(trimmedVal && trimmedVal !== 'none' && trimmedVal !== 'normal' && trimmedVal !== '""' && trimmedVal !== "''");
+                  if (isClosedDynamicCssContent(val) || (hasNonEmptyContent && (inConditional || CSS_CLOSED_STATE_PSEUDO_RE.test(fullSel) || CSS_CLOSED_CROSS_SEL_RE.test(fullSel)))) {
+                    touchesDynamicContent = true;
+                  }
                 }
               }
               if (touchesAffecting && (touchesCounter || !fullSel || CSS_CLOSED_CROSS_SEL_RE.test(fullSel))) summary.cross = true;
               if (touchesDynamicContent && fullSel) {
                 for (const part of fullSel.split(',')) {
-                  const base = part.replace(/::?(?:before|after|marker)\b/gi, '').trim() || '*';
+                  let base = part.replace(/::?(?:before|after|marker)\b/gi, '').trim();
+                  if (CSS_CLOSED_STATE_PSEUDO_RE.test(base)) {
+                    base = /:(?:not|is|where|has)\s*\(/i.test(base) ? '*' : base.replace(CSS_CLOSED_STATE_STRIP_RE, '').replace(/\s+/g, ' ').trim();
+                  }
+                  base = base || '*';
                   closedCssDynSelCount += 1;
                   closedCssDynSelChars += base.length;
                   if (closedCssDynSelCount > CSS_CLOSED_DYN_SEL_MAX || closedCssDynSelChars > CSS_CLOSED_DYN_SEL_CHARS_MAX) {
@@ -4365,7 +4407,10 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
                 }
               }
             }
-            if (rule.cssRules) walk(rule.cssRules, fullSel);
+            if (rule.cssRules) {
+              const nextCond = inConditional || (rule.type !== 1 && !/^@layer\b/i.test(String(rule.cssText ?? '')));
+              walk(rule.cssRules, fullSel, nextCond);
+            }
           }
         };
         walk(rules, '');
@@ -4384,16 +4429,16 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     };
     const inspectClosedGeneratedContent = (el, onStaticText = null) => {
       if (!el || el.nodeType !== 1) return false;
-      if (state.dynamicSelsTruncated || Date.now() > closedScanDeadlineAt) { state.cssOpaque = true; return true; }
+      if (Date.now() > state.phaseDeadlineAt) { state.overflow = true; return true; }
+      if (state.dynamicSelsTruncated) { state.cssOpaque = true; return true; }
       const rn = el.getRootNode?.() ?? document;
       collectClosedContentRules(rn);
       if (state.dynamicSelsTruncated) return true;
       const sels = state.dynamicContentSelectors.get(rn);
       if (sels && sels.length > 0 && typeof el.matches === 'function') {
         for (const sel of sels) {
-          if (++closedCssMatchCount > CSS_CLOSED_MATCH_MAX || ((closedCssMatchCount & 63) === 0 && Date.now() > closedScanDeadlineAt)) {
-            state.cssOpaque = true;
-            state.dynamicSelsTruncated = true;
+          if (++state.closedCssMatchCount > CSS_CLOSED_MATCH_MAX || ((state.closedCssMatchCount & 63) === 0 && Date.now() > state.phaseDeadlineAt)) {
+            state.overflow = true;
             return true;
           }
           try { if (el.matches(sel)) return true; } catch { return true; }
@@ -4596,7 +4641,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           const cur = tStack.pop();
           if (!cur || seen.has(cur)) continue;
           seen.add(cur);
-          if (++state.budget > maxNodes || ((state.budget & 63) === 0 && Date.now() > closedScanDeadlineAt)) { state.overflow = true; return true; }
+          if (++state.budget > maxNodes || ((state.budget & 63) === 0 && Date.now() > state.phaseDeadlineAt)) { state.overflow = true; return true; }
           if (isMarked(cur) || hasMarkedAncestor(cur)) return true;
           if (cur === subjectEl) continue;
           if (isValueBearingControl(cur)) {
@@ -4930,12 +4975,12 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     let closedEnqueued = 0;
     const stack = [];
     for (let c = document.firstElementChild; c; c = c.nextElementSibling) {
-      if (++closedEnqueued > maxNodes || ((closedEnqueued & 63) === 0 && Date.now() > closedScanDeadlineAt)) { state.overflow = true; break; }
+      if (++closedEnqueued > maxNodes || ((closedEnqueued & 63) === 0 && Date.now() > state.phaseDeadlineAt)) { state.overflow = true; break; }
       stack.push([c, false, false]);
     }
     while (stack.length && !state.overflow) {
       const [el, closedNow, markedNow] = stack.pop();
-      if (++state.budget > maxNodes || ((state.budget & 63) === 0 && Date.now() > closedScanDeadlineAt)) { state.overflow = true; break; }
+      if (++state.budget > maxNodes || ((state.budget & 63) === 0 && Date.now() > state.phaseDeadlineAt)) { state.overflow = true; break; }
       if (el.tagName === 'LABEL') {
         const forAttr = readAttr(el, 'for');
         if (forAttr.overflow) { state.overflow = true; break; }
@@ -4964,7 +5009,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           observeStructure(el.shadowRoot);
         }
         for (let c = el.shadowRoot.firstElementChild; c; c = c.nextElementSibling) {
-          if (++closedEnqueued > maxNodes || ((closedEnqueued & 63) === 0 && Date.now() > closedScanDeadlineAt)) { state.overflow = true; break; }
+          if (++closedEnqueued > maxNodes || ((closedEnqueued & 63) === 0 && Date.now() > state.phaseDeadlineAt)) { state.overflow = true; break; }
           stack.push([c, closedNow, nextMarked]);
         }
       } else {
@@ -4979,13 +5024,13 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           if (hostRoot && (hostRoot === document || hostRoot.nodeType === 11)) observeLabelRoot(hostRoot);
           observeClosed(closed);
           for (let c = closed.firstElementChild; c; c = c.nextElementSibling) {
-            if (++closedEnqueued > maxNodes || ((closedEnqueued & 63) === 0 && Date.now() > closedScanDeadlineAt)) { state.overflow = true; break; }
+            if (++closedEnqueued > maxNodes || ((closedEnqueued & 63) === 0 && Date.now() > state.phaseDeadlineAt)) { state.overflow = true; break; }
             stack.push([c, true, nextMarked]);
           }
         }
       }
       for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
-        if (++closedEnqueued > maxNodes || ((closedEnqueued & 63) === 0 && Date.now() > closedScanDeadlineAt)) { state.overflow = true; break; }
+        if (++closedEnqueued > maxNodes || ((closedEnqueued & 63) === 0 && Date.now() > state.phaseDeadlineAt)) { state.overflow = true; break; }
         stack.push([c, closedNow, nextMarked]);
       }
     }
@@ -5343,6 +5388,8 @@ function finishClosedRootGuard(token, maxNodes) {
       try { return getClosed.call(globalThis.chrome.dom, el) ?? null; } catch { return 'error'; }
     };
     const finDeadlineAt = Date.now() + 1_500;
+    state.phaseDeadlineAt = finDeadlineAt;
+    state.closedCssMatchCount = 0;
     let finEnqueued = 0;
     const stack = [];
     for (let c = document.firstElementChild; c; c = c.nextElementSibling) {
@@ -5701,14 +5748,23 @@ async function resolveGuardResult(contextId, token, rawNodes, deadlineAt) {
  * (`RootWebArea.name`/`description`) is scrubbed whenever `html`/`head`/`title` is marked or referenced (Round 4 P1-2).
  */
 async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null, failed = false, rootTitleSecret = false, deadlineAt = null, classifyNode = null } = {}) {
+  const AX_NODES_MAX = 50_000;
+  const AX_REF_EDGES_MAX = 200_000;
   if (failed) return [];
+  const timedOut = () => Boolean(deadlineAt && Date.now() > deadlineAt);
+  const failBudget = () => (deadlineAt ? null : []);
+  if (!Array.isArray(nodes) || nodes.length > AX_NODES_MAX || timedOut()) return failBudget();
   const editable = (n) => n.properties?.some((p) => p.name === 'editable') && n.properties?.some((p) => p.name === 'focusable' && p.value?.value === true);
   const isFieldNode = (n) => FIELD_ROLES.has(n.role?.value) || editable(n);
-  const fields = nodes.filter(isFieldNode);
-  const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+  const fields = [];
+  const byId = new Map();
   const byBackend = new Map();
   const parentOf = new Map();
-  for (const n of nodes) {
+  for (let i = 0; i < nodes.length; i++) {
+    if ((i & 511) === 0 && timedOut()) return failBudget();
+    const n = nodes[i];
+    byId.set(n.nodeId, n);
+    if (isFieldNode(n)) fields.push(n);
     if (Number.isInteger(n.backendDOMNodeId)) {
       let bucket = byBackend.get(n.backendDOMNodeId);
       if (!bucket) { bucket = []; byBackend.set(n.backendDOMNodeId, bucket); }
@@ -5885,7 +5941,15 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
   for (const [fid, ancs] of fieldToAncestors) {
     if (ancs.some((id) => !checkedAncestors.has(id) || failedAncestors.has(id))) secret.add(fid);
   }
-  if (!secret.size && !taintedBackends.size && !scrubRoot.size && !scrubMeta.size) return nodes.map((n) => projectAxNode(n, 'plain', null));
+  if (!secret.size && !taintedBackends.size && !scrubRoot.size && !scrubMeta.size) {
+    const plainOut = [];
+    for (let i = 0; i < nodes.length; i++) {
+      if ((i & 511) === 0 && timedOut()) return failBudget();
+      plainOut.push(projectAxNode(nodes[i], 'plain', null));
+    }
+    return plainOut;
+  }
+  if (timedOut()) return failBudget();
   const collectAxLabelDescRefs = (node) => {
     const refs = new Set();
     if (!node || typeof node !== 'object') return refs;
@@ -5897,17 +5961,68 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
     return refs;
   };
   const fieldAncestorNodes = new Set();
-  for (const f of fields) {
-    let cur = parentOf.get(f.nodeId);
+  for (let i = 0; i < fields.length; i++) {
+    if ((i & 255) === 0 && timedOut()) return failBudget();
+    let cur = parentOf.get(fields[i].nodeId);
     while (cur !== undefined) {
       if (fieldAncestorNodes.has(cur)) break;
       fieldAncestorNodes.add(cur);
       cur = parentOf.get(cur);
     }
   }
+  // Build reverse-dependency index once (`backendDOMNodeId -> referencing AX nodeIds`) so transitive taint propagation runs in O(N + E) with bounded work/deadline checks (Round 35 P2-3).
+  const refsByBackend = new Map();
+  let refEdgeCount = 0;
+  for (let i = 0; i < nodes.length; i++) {
+    if ((i & 255) === 0 && timedOut()) return failBudget();
+    const n = nodes[i];
+    const refs = collectAxNodeRefs(n);
+    for (const bid of refs) {
+      if (++refEdgeCount > AX_REF_EDGES_MAX) return failBudget();
+      let set = refsByBackend.get(bid);
+      if (!set) { set = new Set(); refsByBackend.set(bid, set); }
+      set.add(n.nodeId);
+    }
+  }
+  const secretQueue = [];
+  const secretQueued = new Set();
+  const scrubQueue = [];
+  const scrubQueued = new Set();
+  const taintQueue = [];
+  const taintQueued = new Set();
+  const enqueueTaintBackend = (bid) => {
+    if (!Number.isInteger(bid)) return;
+    taintedBackends.add(bid);
+    if (!taintQueued.has(bid)) { taintQueued.add(bid); taintQueue.push(bid); }
+  };
+  const enqueueTaintNode = (node) => {
+    if (Number.isInteger(node?.backendDOMNodeId)) enqueueTaintBackend(node.backendDOMNodeId);
+  };
+  const enqueueSecret = (nid) => {
+    secret.add(nid);
+    scrubMeta.delete(nid);
+    if (!secretQueued.has(nid)) { secretQueued.add(nid); secretQueue.push(nid); }
+  };
+  const enqueueScrub = (nid) => {
+    if (secret.has(nid) || drop.has(nid)) return;
+    scrubMeta.add(nid);
+    if (!scrubQueued.has(nid)) { scrubQueued.add(nid); scrubQueue.push(nid); }
+  };
+  const dropUnder = (id) => {
+    const stack = [id];
+    while (stack.length) {
+      const cur = stack.pop();
+      for (const c of byId.get(cur)?.childIds ?? []) {
+        if (!drop.has(c)) {
+          drop.add(c);
+          enqueueTaintNode(byId.get(c));
+          stack.push(c);
+        }
+      }
+    }
+  };
   const processedSecretLabelSources = new Set();
   const scrubEnclosingSource = (rootId) => {
-    let didChange = false;
     const walkStack = [rootId];
     const visited = new Set();
     while (walkStack.length) {
@@ -5917,10 +6032,10 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
       const node = byId.get(nid);
       if (!node || secret.has(nid) || drop.has(nid)) continue;
       if (ROOT_ROLES.has(node.role?.value)) {
-        if (!scrubRoot.has(nid)) { scrubRoot.add(nid); addTaint(node); didChange = true; }
+        if (!scrubRoot.has(nid)) { scrubRoot.add(nid); enqueueTaintNode(node); }
         continue;
       }
-      if (!scrubMeta.has(nid)) { scrubMeta.add(nid); addTaint(node); didChange = true; }
+      if (!scrubMeta.has(nid)) { enqueueScrub(nid); enqueueTaintNode(node); }
       for (const cid of node.childIds ?? []) {
         if (secret.has(cid) || drop.has(cid)) continue;
         const child = byId.get(cid);
@@ -5929,24 +6044,21 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
           walkStack.push(cid);
         } else {
           drop.add(cid);
-          addTaint(child);
-          under(cid);
-          didChange = true;
+          enqueueTaintNode(child);
+          dropUnder(cid);
         }
       }
     }
-    return didChange;
   };
   const redactSecretFieldSources = (fieldNodeId) => {
-    if (processedSecretLabelSources.has(fieldNodeId)) return false;
+    if (processedSecretLabelSources.has(fieldNodeId)) return;
     processedSecretLabelSources.add(fieldNodeId);
     const fieldNode = byId.get(fieldNodeId);
-    if (!fieldNode || !isFieldNode(fieldNode)) return false;
-    let didChange = false;
+    if (!fieldNode || !isFieldNode(fieldNode)) return;
     const srcBackends = collectAxLabelDescRefs(fieldNode);
     const targetNodeIds = new Set();
     for (const bid of srcBackends) {
-      if (Number.isInteger(bid) && !taintedBackends.has(bid)) { taintedBackends.add(bid); didChange = true; }
+      enqueueTaintBackend(bid);
       for (const nid of byBackend.get(bid) ?? []) targetNodeIds.add(nid);
     }
     const directParentId = parentOf.get(fieldNodeId);
@@ -5958,90 +6070,93 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
       const srcNode = byId.get(srcNid);
       if (!srcNode) continue;
       if (ROOT_ROLES.has(srcNode.role?.value)) {
-        if (!scrubRoot.has(srcNid)) { scrubRoot.add(srcNid); addTaint(srcNode); didChange = true; }
+        if (!scrubRoot.has(srcNid)) { scrubRoot.add(srcNid); enqueueTaintNode(srcNode); }
       } else if (!fieldAncestorNodes.has(srcNid)) {
-        secret.add(srcNid);
-        scrubMeta.delete(srcNid);
-        addTaint(srcNode);
-        under(srcNid);
-        didChange = true;
-      } else if (scrubEnclosingSource(srcNid)) {
-        didChange = true;
+        enqueueSecret(srcNid);
+        enqueueTaintNode(srcNode);
+        dropUnder(srcNid);
+      } else {
+        scrubEnclosingSource(srcNid);
       }
     }
-    return didChange;
   };
-  for (const id of Array.from(secret)) {
-    addTaint(byId.get(id));
-    under(id);
-    redactSecretFieldSources(id);
-  }
-  const nodeRefs = new Map(nodes.map((n) => [n.nodeId, collectAxNodeRefs(n)]));
-  const referencesTainted = (nodeId) => {
-    const refs = nodeRefs.get(nodeId);
-    if (!refs?.size) return false;
-    for (const id of refs) if (taintedBackends.has(id)) return true;
-    return false;
-  };
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const id of Array.from(secret)) {
-      if (redactSecretFieldSources(id)) changed = true;
+  for (const id of Array.from(secret)) enqueueSecret(id);
+  for (const id of Array.from(scrubMeta)) enqueueScrub(id);
+  for (const bid of Array.from(taintedBackends)) enqueueTaintBackend(bid);
+  let secretHead = 0;
+  let scrubHead = 0;
+  let taintHead = 0;
+  let workSteps = 0;
+  while (secretHead < secretQueue.length || scrubHead < scrubQueue.length || taintHead < taintQueue.length) {
+    if ((++workSteps & 255) === 0 && timedOut()) return failBudget();
+    if (secretHead < secretQueue.length) {
+      const id = secretQueue[secretHead++];
+      const node = byId.get(id);
+      enqueueTaintNode(node);
+      dropUnder(id);
+      redactSecretFieldSources(id);
       let cur = parentOf.get(id);
       while (cur !== undefined) {
         const anc = byId.get(cur);
         if (!anc || ROOT_ROLES.has(anc.role?.value)) break;
         if (!secret.has(anc.nodeId) && !drop.has(anc.nodeId)) {
           if (isFieldNode(anc)) {
-            secret.add(anc.nodeId);
-            scrubMeta.delete(anc.nodeId);
-            addTaint(anc);
-            under(anc.nodeId);
-            changed = true;
+            enqueueSecret(anc.nodeId);
+            enqueueTaintNode(anc);
+            dropUnder(anc.nodeId);
           } else if (!scrubMeta.has(anc.nodeId)) {
-            scrubMeta.add(anc.nodeId);
-            addTaint(anc);
-            changed = true;
+            enqueueScrub(anc.nodeId);
+            enqueueTaintNode(anc);
+          } else {
+            break;
           }
+        } else {
+          break;
         }
         cur = parentOf.get(cur);
       }
+      continue;
     }
-    for (const id of Array.from(scrubMeta)) {
+    if (scrubHead < scrubQueue.length) {
+      const id = scrubQueue[scrubHead++];
+      if (secret.has(id) || drop.has(id)) continue;
       let cur = parentOf.get(id);
       while (cur !== undefined) {
         const anc = byId.get(cur);
         if (!anc || ROOT_ROLES.has(anc.role?.value)) break;
-        if (!secret.has(anc.nodeId) && !drop.has(anc.nodeId) && !scrubMeta.has(anc.nodeId)) {
-          scrubMeta.add(anc.nodeId);
-          addTaint(anc);
-          changed = true;
-        }
+        if (secret.has(anc.nodeId) || drop.has(anc.nodeId) || scrubMeta.has(anc.nodeId)) break;
+        enqueueScrub(anc.nodeId);
+        enqueueTaintNode(anc);
         cur = parentOf.get(cur);
       }
+      continue;
     }
-    for (const n of nodes) {
-      if (secret.has(n.nodeId) || drop.has(n.nodeId)) continue;
-      if (ROOT_ROLES.has(n.role?.value)) {
-        if (!scrubRoot.has(n.nodeId) && referencesTainted(n.nodeId)) {
-          scrubRoot.add(n.nodeId);
-          addTaint(n);
-          changed = true;
+    const bid = taintQueue[taintHead++];
+    const referencing = refsByBackend.get(bid);
+    if (!referencing) continue;
+    for (const refNodeId of referencing) {
+      if (secret.has(refNodeId) || drop.has(refNodeId)) continue;
+      const refNode = byId.get(refNodeId);
+      if (!refNode) continue;
+      if (ROOT_ROLES.has(refNode.role?.value)) {
+        if (!scrubRoot.has(refNodeId)) {
+          scrubRoot.add(refNodeId);
+          enqueueTaintNode(refNode);
         }
-        continue;
-      }
-      if (scrubMeta.has(n.nodeId)) continue;
-      if (referencesTainted(n.nodeId)) {
-        scrubMeta.add(n.nodeId);
-        addTaint(n);
-        changed = true;
+      } else if (!scrubMeta.has(refNodeId)) {
+        enqueueScrub(refNodeId);
+        enqueueTaintNode(refNode);
       }
     }
   }
-  return nodes
-    .filter((n) => !drop.has(n.nodeId))
-    .map((n) => projectAxNode(n, secret.has(n.nodeId) ? 'secret' : (scrubMeta.has(n.nodeId) || scrubRoot.has(n.nodeId)) ? 'scrubbed' : 'plain', drop));
+  const out = [];
+  for (let i = 0; i < nodes.length; i++) {
+    if ((i & 511) === 0 && timedOut()) return failBudget();
+    const n = nodes[i];
+    if (drop.has(n.nodeId)) continue;
+    out.push(projectAxNode(n, secret.has(n.nodeId) ? 'secret' : (scrubMeta.has(n.nodeId) || scrubRoot.has(n.nodeId)) ? 'scrubbed' : 'plain', drop));
+  }
+  return out;
 }
 
 /**
