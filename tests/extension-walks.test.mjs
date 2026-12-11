@@ -2790,6 +2790,121 @@ describe('walk worker', () => {
         vm.runInContext(`(${cancelClosedSrc})("c19-cancel")`, cancelClosedSb);
         assert.equal(closedRootSpy.active.size, 0, 'cancelClosedRootGuard removes every closed-root listener including animation/transition events (Round 19 P2-3)');
 
+        // Round 20 P1-1 & P2-3: Common PIN prompts + localized payment/password labels via attributes AND `<label>`s, safe PIN negatives, and ordinary "Postal code" with billing credit-card help text!
+        const r20PosSpecs = [
+          ['attr', 'Enter the PIN'],
+          ['attr', 'PIN entry'],
+          ['attr', 'PIN for this card'],
+          ['attr', 'Kartennummer'],
+          ['attr', 'Número de tarjeta'],
+          ['attr', 'Contraseña'],
+          ['attr', 'Numéro de carte'],
+          ['attr', 'Mot de passe'],
+          ['label', 'Enter the PIN'],
+          ['label', 'PIN entry'],
+          ['label', 'PIN for this card'],
+          ['label', 'Kartennummer'],
+          ['label', 'Número de tarjeta'],
+        ];
+        const r20NegSpecs = ['Map pin', 'Pin to top', 'Move the pin', 'Drop a pin'];
+        const r20Children = [];
+        const r20PosInputs = [];
+        const r20NegInputs = [];
+        let r20Seq = 0;
+        for (const [kind, textLabel] of r20PosSpecs) {
+          const id = `r20-p-${++r20Seq}`;
+          if (kind === 'attr') {
+            const inp = makeEl('input', { id, type: 'text', 'aria-label': textLabel });
+            r20PosInputs.push([textLabel, inp]);
+            r20Children.push(inp);
+          } else {
+            const lbl = makeEl('label', { for: id }, [makeText(textLabel)]);
+            const inp = makeEl('input', { id, type: 'text' });
+            inp.labels = [lbl];
+            r20PosInputs.push([textLabel, inp]);
+            r20Children.push(lbl, inp);
+          }
+        }
+        for (const textLabel of r20NegSpecs) {
+          const id = `r20-n-${++r20Seq}`;
+          const lbl = makeEl('label', { for: id }, [makeText(textLabel)]);
+          const inp = makeEl('input', { id, type: 'text' });
+          inp.labels = [lbl];
+          r20NegInputs.push([textLabel, inp]);
+          r20Children.push(lbl, inp);
+        }
+        // Round 20 P2-3: Ordinary "Postal code" with contextual billing credit-card help text stays readable, while generic "Entry" with credit-card help or Postal code with explicit CVV token is redacted!
+        const billingZipLbl = makeEl('label', { for: 'r20-zip' }, [makeText('Postal code')]);
+        const billingZipHelp = makeEl('span', { id: 'r20-zip-help' }, [makeText('Postal code for the billing address of your credit card')]);
+        const billingZipIn = makeEl('input', { id: 'r20-zip', type: 'text', 'aria-describedby': 'r20-zip-help' });
+        billingZipIn.labels = [billingZipLbl];
+        const genericDescHelp = makeEl('span', { id: 'r20-sec-help' }, [makeText('Enter your credit card number')]);
+        const genericDescIn = makeEl('input', { id: 'r20-gen', type: 'text', 'aria-label': 'Entry', 'aria-describedby': 'r20-sec-help' });
+        const strongCvvHelp = makeEl('span', { id: 'r20-cvv-help' }, [makeText('Enter your CVV')]);
+        const strongCvvZipLbl = makeEl('label', { for: 'r20-zip-cvv' }, [makeText('Postal code')]);
+        const strongCvvZipIn = makeEl('input', { id: 'r20-zip-cvv', type: 'text', 'aria-describedby': 'r20-cvv-help' });
+        strongCvvZipIn.labels = [strongCvvZipLbl];
+        r20Children.push(billingZipLbl, billingZipHelp, billingZipIn, genericDescHelp, genericDescIn, strongCvvHelp, strongCvvZipLbl, strongCvvZipIn);
+        const r20ById = new Map([
+          ['r20-zip-help', billingZipHelp],
+          ['r20-sec-help', genericDescHelp],
+          ['r20-cvv-help', strongCvvHelp],
+        ]);
+        const r20Doc = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [makeEl('body', {}, r20Children)]),
+          getElementById: (id) => r20ById.get(id) ?? null,
+        };
+        for (const n of r20Children) n.getRootNode = () => r20Doc;
+        const r20Sb = vm.createContext({
+          globalThis: null, document: r20Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r20Sb.globalThis = r20Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r20", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r20Sb).armed, true);
+        const r20St = r20Sb.__impeccableTreeGuards.get('r20');
+        for (const [labelTxt, inp] of r20PosInputs) {
+          assert.equal(r20St.secret.has(inp), true, `positive "${labelTxt}" flagged (Round 20 P1-1)`);
+        }
+        for (const [labelTxt, inp] of r20NegInputs) {
+          assert.equal(r20St.secret.has(inp), false, `negative "${labelTxt}" preserved (Round 20 P1-1)`);
+        }
+        assert.equal(r20St.secret.has(billingZipIn), false, 'ordinary "Postal code" with billing credit-card help text stays unflagged (Round 20 P2-3)');
+        assert.equal(r20St.secret.has(genericDescIn), true, 'generic "Entry" with credit-card help text is flagged (Round 20 P2-3)');
+        assert.equal(r20St.secret.has(strongCvvZipIn), true, 'explicit CVV token in description still flags field (Round 20 P2-3)');
+
+        // Round 20 P2-2: Already-covered descendants of a flagged secret wrapper are pruned BEFORE field classification and NEVER sent to `classifyNodeInWorld`, and NO raw customer text is sent in `Runtime.callFunctionOn` arguments!
+        const classifyCallsR20 = [];
+        answers['Accessibility.getFullAXTree'] = () => ({
+          nodes: [
+            { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Pay' }, childIds: ['2', '4'] },
+            { nodeId: '2', role: { value: 'generic' }, backendDOMNodeId: 801, childIds: ['3'] },
+            { nodeId: '3', role: { value: 'textbox' }, name: { value: 'COVERED_WRAPPER_LABEL_802' }, description: { value: 'COVERED_DESC_802' }, value: { value: '4242-802' }, backendDOMNodeId: 802, childIds: [] },
+            { nodeId: '4', role: { value: 'textbox' }, name: { value: 'Postal code' }, description: { value: 'Postal code for the billing address of your credit card' }, value: { value: '94107' }, backendDOMNodeId: 803, childIds: [] },
+          ],
+        });
+        const prevResolveR20 = answers['DOM.resolveNode'];
+        const prevCallFnR20 = answers['Runtime.callFunctionOn'];
+        answers['DOM.resolveNode'] = ({ backendNodeId }) => ({ object: { objectId: `el-${backendNodeId}` } });
+        answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration, arguments: fnArgs }) => {
+          if (String(functionDeclaration ?? '').includes('classifyFlaggedBatchInWorld')) {
+            // Wrapper 801 is directly flagged (`2`), 803 is clean (`0`).
+            return { result: { value: batchCodes(objectId, fnArgs, (n) => n === 801, () => false) } };
+          }
+          if (String(functionDeclaration ?? '').includes('classifyNodeInWorld')) {
+            classifyCallsR20.push({ objectId, args: fnArgs });
+            return { result: { value: { secret: false, marked: false } } };
+          }
+          return { result: { value: { secret: false, marked: false } } };
+        };
+        const r20PruneRes = await ops.hear({ what: 'tree' });
+        answers['DOM.resolveNode'] = prevResolveR20;
+        answers['Runtime.callFunctionOn'] = prevCallFnR20;
+        assert.equal(classifyCallsR20.some((c) => c.objectId === 'el-802'), false, 'covered descendant field 802 inside flagged wrapper 801 is NEVER classified across CDP (Round 20 P2-2)');
+        assert.doesNotMatch(JSON.stringify(classifyCallsR20), /COVERED_WRAPPER_LABEL_802|COVERED_DESC_802|Postal code|billing address/, 'no raw customer label or description text is transmitted in classifyNodeInWorld arguments (Round 20 P2-2)');
+        assert.match(JSON.stringify(r20PruneRes.value), /94107/, 'ordinary Postal code with billing credit-card description stays intact in withoutSecrets (Round 20 P2-3)');
+        assert.doesNotMatch(JSON.stringify(r20PruneRes.value), /4242-802|COVERED_WRAPPER_LABEL_802/, 'covered wrapper descendant is dropped');
+
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
         const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });

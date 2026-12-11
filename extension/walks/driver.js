@@ -1856,9 +1856,11 @@ const TEXT_FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutto
 const ROOT_ROLES = new Set(['RootWebArea', 'WebArea']);
 const NON_TEXT_INPUT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|time)$/;
 const SECRET_MARKERS = new Set(['data-impeccable-secret-field', 'data-impeccable-secret-maybe']);
-/** Normalize camelCase, acronyms (`CCNumber` -> `CC Number`), digit boundaries (`otp1` -> `otp 1`), and separators before matching secret identifiers (REN-3303, Round 9 P1-2). */
+/** Normalize diacritics, camelCase, acronyms (`CCNumber` -> `CC Number`), digit boundaries (`otp1` -> `otp 1`), and separators before matching secret identifiers (REN-3303, Round 9 P1-2, Round 20 P1-1). */
 function normalizeSecretText(s) {
   return String(s ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/([a-zA-Z])(\d)/g, '$1 $2')
@@ -1867,8 +1869,15 @@ function normalizeSecretText(s) {
     .replace(/[^a-zA-Z0-9#]+/g, ' ')
     .trim();
 }
-/** Broad name heuristic for unmarked password, payment card, PIN and one-time/verification code fields (REN-3303, Round 8 P1-4, Round 9 P1-2, Round 11 P1-2, Round 16 P1-3). */
-const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:credit|debit|payment)\s+card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|email|temp(?:orary)?|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|new|current|enter|your|\d+\s*digit)\s*pin\b|\bpin\s*(?:(?:code|num(?:ber)?|no)\b|#)|^pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b/i;
+/**
+ * Broad name heuristic for unmarked password, payment card, PIN and one-time/verification code fields.
+ * Covers English plus major Western European Latin-script checkout/auth vocabularies (DE/ES/FR/IT/PT/NL via NFD folding);
+ * explicit `type="password"`, `autocomplete="cc-*|*-password|one-time-code"`, and `data-impeccable-secret-field` markers remain language-independent (REN-3303, Round 20 P1-1).
+ */
+const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|kreditkarte|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|numero\s+de\s+tarjeta|tarjeta\s+de\s+(?:credito|debito|pago)|codigo\s+de\s+(?:seguridad|verificacion)|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|carte\s+(?:bancaire|de\s+credit|de\s+debit)|code\s+de\s+(?:securite|verification)|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|carta\s+di\s+(?:credito|debito)|codice\s+di\s+(?:sicurezza|verifica)|data\s+di\s+scadenza|numero\s+do\s+cartao|cartao\s+de\s+(?:credito|debito)|codigo\s+de\s+(?:seguranca|verificacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:credit|debit|payment)\s+card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|email|temp(?:orary)?|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|re\s*enter|verify|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|email|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|\d+\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b/i;
+/** Unambiguous ordinary field identities whose contextual billing/help descriptions (e.g. "Postal code for the billing address of your credit card") must not trigger secret redaction unless carrying an explicit secret marker or direct code token (Round 20 P2-3). */
+const ORDINARY_FIELD_NAME = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|email(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number)(?:\s+(?:optional|required))?$/i;
+const STRONG_SECRET_DESC = /\b(?:cvv2?|cvc2?|csc|cvn|otp|totp|2\s*fa|mfa|ssn)\b/i;
 /** Maximum DOM nodes walked across one guarded tree read before failing closed. */
 const GUARD_NODES_MAX = 50_000;
 /** Maximum flagged elements tracked per frame before failing closed. */
@@ -2019,11 +2028,22 @@ function secretField(node, label = '', textLike = true) {
   const namedField = input ? !NON_TEXT_INPUT.test(attr('type')) : textLike;
   if (namedField) {
     if (String(label).length > 4_096) return true;
-    for (const name of ['name', 'id', 'placeholder', 'aria-label', 'title', 'aria-description']) {
+    let ordinaryPrimary = Boolean(label && ORDINARY_FIELD_NAME.test(normalizeSecretText(label)));
+    for (const name of ['name', 'id', 'placeholder', 'aria-label']) {
       const val = rawAttr(name);
-      if (val.length > 4_096 || (val && SECRET_NAME.test(normalizeSecretText(val)))) return true;
+      if (val.length > 4_096) return true;
+      if (val) {
+        const n = normalizeSecretText(val);
+        if (SECRET_NAME.test(n)) return true;
+        if (name !== 'id' && ORDINARY_FIELD_NAME.test(n)) ordinaryPrimary = true;
+      }
     }
     if (label && SECRET_NAME.test(normalizeSecretText(label))) return true;
+    const descRe = ordinaryPrimary ? STRONG_SECRET_DESC : SECRET_NAME;
+    for (const name of ['title', 'aria-description']) {
+      const val = rawAttr(name);
+      if (val.length > 4_096 || (val && descRe.test(normalizeSecretText(val)))) return true;
+    }
   }
   return false;
 }
@@ -2065,6 +2085,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       guards.delete(oldest);
     }
     const re = new RegExp(namePattern, 'i');
+    const ordinaryRe = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|email(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number)(?:\s+(?:optional|required))?$/i;
+    const strongDescRe = /\b(?:cvv2?|cvc2?|csc|cvn|otp|totp|2\s*fa|mfa|ssn)\b/i;
     const norm = typeof normFn === 'function' ? normFn : (s) => String(s ?? '');
     const hash32 = (str) => {
       let h = 0x811c9dc5;
@@ -2087,11 +2109,12 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       if (str.length > ATTR_MAX) return { overflow: true, value: '' };
       return { overflow: false, value: str };
     };
-    const matchesBoundedText = (str) => {
+    const matchesBoundedText = (str, matcher = re) => {
       if (!str) return false;
       if (str.length > ATTR_MAX) return true;
-      return re.test(norm(str));
+      return matcher.test(norm(str));
     };
+    const isOrdinaryText = (str) => Boolean(str && str.length <= ATTR_MAX && ordinaryRe.test(norm(str)));
     const getShort = (el, k) => String(el.getAttribute?.(k) ?? '').slice(0, 64).toLowerCase();
     const isMarked = (el) => el?.nodeType === 1 && (el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe'));
     const hasMarkedAncestor = (node) => {
@@ -2134,7 +2157,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       observedRoots: new Set(), animatedAnims: new Set(), dynamicContentSelectors: new Map(), benignKeyframes: new Set(), unsafeKeyframes: new Set(), ownsIds: new Set(), ownsTargets: new Map(), cssMayCrossElements: false, cssOpaque: false,
       observers, listeners, overflow: false, invalidated: false, unsafeToRetry: false, checking: false, rootTitleSecret: false,
       hasNonFieldFlag: false, budget: 0, maxNodes, maxFlagged, flagged: null,
-      isMarked, hasMarkedAncestor, recordMarkedAncestors: null, isField, isTextLike, matchesBoundedText, isSecretEl: null, sigOf: null, onMutation: null,
+      isMarked, hasMarkedAncestor, recordMarkedAncestors: null, isField, isTextLike, matchesBoundedText, isOrdinaryText, strongDescRe, isSecretEl: null, sigOf: null, onMutation: null,
       observeRoot: null, labelTargetsOf: null, registerLabelDep: null, addFlag: null, checkAnimations: null,
     };
     const step = () => { if (++state.budget > maxNodes) { state.overflow = true; return false; } return true; };
@@ -2180,11 +2203,11 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         anc = anc.assignedSlot ?? anc.parentNode ?? anc.host ?? null;
       }
     };
-    const collectAriaRefs = (node, fieldForIdDeps = null) => {
+    const collectAriaRefs = (node, fieldForIdDeps = null, attrs = ['aria-labelledby', 'aria-describedby'], props = ['ariaLabelledByElements', 'ariaDescribedByElements']) => {
       const refs = [];
       let truncated = false;
       const root = node.getRootNode?.() ?? document;
-      for (const attr of ['aria-labelledby', 'aria-describedby']) {
+      for (const attr of attrs) {
         const full = String(node.getAttribute?.(attr) ?? '');
         if (full.length > 4_096) { truncated = true; continue; }
         const ids = full.split(/\s+/).filter(Boolean);
@@ -2200,7 +2223,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
           if (t) refs.push(t);
         }
       }
-      for (const prop of ['ariaLabelledByElements', 'ariaDescribedByElements']) {
+      for (const prop of props) {
         const list = node?.[prop];
         if (list && typeof list.length === 'number') {
           if (list.length > 64) { truncated = true; continue; }
@@ -2210,11 +2233,14 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       return { refs, truncated };
     };
     const labelTargetsOf = (el) => {
-      const { refs: targets, truncated } = collectAriaRefs(el, el);
+      const prim = collectAriaRefs(el, el, ['aria-labelledby'], ['ariaLabelledByElements']);
+      const desc = collectAriaRefs(el, el, ['aria-describedby'], ['ariaDescribedByElements']);
+      const primaryTargets = [...prim.refs];
       if (el.labels) {
-        for (let i = 0; i < el.labels.length; i++) if (el.labels[i]) targets.push(el.labels[i]);
+        for (let i = 0; i < el.labels.length; i++) if (el.labels[i]) primaryTargets.push(el.labels[i]);
       }
-      return { targets, truncated };
+      const descTargets = [...desc.refs];
+      return { primaryTargets, descTargets, targets: [...primaryTargets, ...descTargets], truncated: prim.truncated || desc.truncated };
     };
     const observedRoots = state.observedRoots;
     let observeRoot = () => {};
@@ -2360,132 +2386,143 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       }
       return false;
     };
-    // Composed label traversal entering shadow roots and slots, excluding subject/nested control values, preserving word boundaries, preserving verified static nonsemantic decorations while conservatively redacting dynamic/semantic generated content, and matching only whole bounded labels (Round 10 P1-2, P2-3, Round 14 P1-2, Round 18 P1-3, P2-5, Round 19 P2-2).
-    const labelInfo = (el, trackDeps = false, needHash = true) => {
-      const { targets, truncated } = labelTargetsOf(el);
-      if (truncated) return { tainted: true, matched: true, hash: '' };
-      let totalChars = 0;
+    // Composed label traversal entering shadow roots and slots, excluding subject/nested control values, preserving word boundaries, preserving verified static nonsemantic decorations while conservatively redacting dynamic/semantic generated content, matching only whole bounded labels, and separating primary field identity from contextual `aria-describedby` help text (Round 10 P1-2, P2-3, Round 14 P1-2, Round 18 P1-3, P2-5, Round 19 P2-2, Round 20 P2-3).
+    const labelInfo = (el, trackDeps = false, needHash = true, ordinaryFromAttr = false) => {
+      const { primaryTargets, descTargets, truncated } = labelTargetsOf(el);
+      if (truncated) return { tainted: true, matched: true, isOrdinary: false, hash: '' };
       let h = 0x811c9dc5;
-      let buf = '';
-      let sepBuf = '';
       const hashPiece = (piece) => {
         for (let i = 0; i < piece.length; i++) { h ^= piece.charCodeAt(i); h = Math.imul(h, 0x01000193); }
       };
       let matched = inspectGeneratedContent(el, needHash ? hashPiece : null);
-      let collectText = !(matched && !needHash);
-      const feed = (piece, sep = false) => {
-        if (!piece || !collectText) return true;
-        if (totalChars + piece.length > LABEL_TEXT_MAX) return false;
-        totalChars += piece.length;
-        if (needHash) hashPiece(piece);
-        buf += piece;
-        sepBuf += sep && sepBuf && !/\s$/.test(sepBuf) && !/^\s/.test(piece) ? ` ${piece}` : piece;
-        return true;
-      };
-      const feedBoundary = (rendered) => {
-        if (!collectText) return true;
-        if (needHash) hashPiece('\x1f');
-        if (rendered && totalChars > 0) return feed(' ', false);
-        if (sepBuf && !/\s$/.test(sepBuf)) sepBuf += ' ';
-        return true;
-      };
-      const seen = new Set();
-      for (const t of targets) {
-        if (state.overflow) return { tainted: true, matched: true, hash: '' };
-        if (trackDeps) registerLabelDep(t, el);
-        if (state.markedAncestors.has(t) || hasMarkedAncestor(t) || isMarked(t)) return { tainted: true, matched: true, hash: '' };
-        if (totalChars > 0 && !feedBoundary(true)) return { tainted: true, matched: true, hash: '' };
-        const stack = [t];
-        while (stack.length && !state.overflow) {
-          const cur = stack.pop();
-          if (!cur || seen.has(cur) || !step()) continue;
-          seen.add(cur);
-          if (isMarked(cur) || state.markedAncestors.has(cur) || hasMarkedAncestor(cur)) return { tainted: true, matched: true, hash: '' };
-          // Never descend into the labelled subject control or any value-bearing form/ARIA control (even when referenced directly as a label target); taint immediately if its non-value metadata is sensitive (Round 10 P2-3, Round 11 P2-3).
-          if (cur === el) continue;
-          if (isValueBearingControl(cur)) {
+      const walkGroup = (groupTargets, matcher) => {
+        let totalChars = 0;
+        let buf = '';
+        let sepBuf = '';
+        let groupMatched = false;
+        let collectText = !(matched && !needHash);
+        const feed = (piece, sep = false) => {
+          if (!piece || !collectText) return true;
+          if (totalChars + piece.length > LABEL_TEXT_MAX) return false;
+          totalChars += piece.length;
+          if (needHash) hashPiece(piece);
+          buf += piece;
+          sepBuf += sep && sepBuf && !/\s$/.test(sepBuf) && !/^\s/.test(piece) ? ` ${piece}` : piece;
+          return true;
+        };
+        const feedBoundary = (rendered) => {
+          if (!collectText) return true;
+          if (needHash) hashPiece('\x1f');
+          if (rendered && totalChars > 0) return feed(' ', false);
+          if (sepBuf && !/\s$/.test(sepBuf)) sepBuf += ' ';
+          return true;
+        };
+        const seen = new Set();
+        for (const t of groupTargets) {
+          if (state.overflow) return { tainted: true, matched: true, buf: '', sepBuf: '' };
+          if (trackDeps) registerLabelDep(t, el);
+          if (state.markedAncestors.has(t) || hasMarkedAncestor(t) || isMarked(t)) return { tainted: true, matched: true, buf: '', sepBuf: '' };
+          if (totalChars > 0 && !feedBoundary(true)) return { tainted: true, matched: true, buf: '', sepBuf: '' };
+          const stack = [t];
+          while (stack.length && !state.overflow) {
+            const cur = stack.pop();
+            if (!cur || seen.has(cur) || !step()) continue;
+            seen.add(cur);
+            if (isMarked(cur) || state.markedAncestors.has(cur) || hasMarkedAncestor(cur)) return { tainted: true, matched: true, buf: '', sepBuf: '' };
+            if (cur === el) continue;
+            if (isValueBearingControl(cur)) {
+              if (trackDeps) registerLabelDep(cur, el);
+              if (isControlSensitiveMeta(cur)) return { tainted: true, matched: true, buf: '', sepBuf: '' };
+              continue;
+            }
             if (trackDeps) registerLabelDep(cur, el);
-            if (isControlSensitiveMeta(cur)) return { tainted: true, matched: true, hash: '' };
-            continue;
-          }
-          if (trackDeps) registerLabelDep(cur, el);
-          if (cur.nodeType === 3) {
-            if (!collectText) continue;
-            const len = typeof cur.length === 'number' ? cur.length : String(cur.nodeValue ?? '').length;
-            if (totalChars + len > LABEL_TEXT_MAX) return { tainted: true, matched: true, hash: '' };
-            const piece = typeof cur.substringData === 'function' ? cur.substringData(0, len) : String(cur.nodeValue ?? '');
-            if (!feed(piece, true)) return { tainted: true, matched: true, hash: '' };
-            if (matched && !trackDeps && !needHash) return { tainted: false, matched: true, hash: '' };
-          } else if (cur.nodeType === 1) {
-            if (cur !== t && !feedBoundary(isBlockBoundary(cur))) return { tainted: true, matched: true, hash: '' };
-            // Follow transitive accessible-name references (`aria-labelledby`, `aria-describedby`, `*Elements`) on native labels and label descendants with cycle & size bounds (Round 17 P1-2).
-            const nested = collectAriaRefs(cur, trackDeps ? el : null);
-            if (nested.truncated) return { tainted: true, matched: true, hash: '' };
-            for (let i = nested.refs.length - 1; i >= 0; i--) {
-              const refEl = nested.refs[i];
-              if (refEl && !seen.has(refEl)) stack.push(refEl);
-            }
-            if (collectText) {
-              if (inspectGeneratedContent(cur, needHash ? hashPiece : null)) {
-                matched = true;
-                if (!needHash) collectText = false;
+            if (cur.nodeType === 3) {
+              if (!collectText) continue;
+              const len = typeof cur.length === 'number' ? cur.length : String(cur.nodeValue ?? '').length;
+              if (totalChars + len > LABEL_TEXT_MAX) return { tainted: true, matched: true, buf: '', sepBuf: '' };
+              const piece = typeof cur.substringData === 'function' ? cur.substringData(0, len) : String(cur.nodeValue ?? '');
+              if (!feed(piece, true)) return { tainted: true, matched: true, buf: '', sepBuf: '' };
+            } else if (cur.nodeType === 1) {
+              if (cur !== t && !feedBoundary(isBlockBoundary(cur))) return { tainted: true, matched: true, buf: '', sepBuf: '' };
+              const nested = collectAriaRefs(cur, trackDeps ? el : null);
+              if (nested.truncated) return { tainted: true, matched: true, buf: '', sepBuf: '' };
+              for (let i = nested.refs.length - 1; i >= 0; i--) {
+                const refEl = nested.refs[i];
+                if (refEl && !seen.has(refEl)) stack.push(refEl);
               }
-              for (const k of ['aria-label', 'title', 'aria-description']) {
-                const a = readAttr(cur, k);
-                if (a.overflow) return { tainted: true, matched: true, hash: '' };
-                if (a.value) {
-                  if (!matched && matchesBoundedText(a.value)) { matched = true; if (!needHash) collectText = false; }
-                  if (!feed(` ${a.value} `, true)) return { tainted: true, matched: true, hash: '' };
+              if (collectText) {
+                if (inspectGeneratedContent(cur, needHash ? hashPiece : null)) {
+                  groupMatched = true;
+                  if (!needHash) collectText = false;
                 }
-              }
-              if (cur.tagName === 'IMG') {
-                const altAttr = readAttr(cur, 'alt');
-                if (altAttr.overflow) return { tainted: true, matched: true, hash: '' };
-                if (altAttr.value) {
-                  if (!matched && matchesBoundedText(altAttr.value)) { matched = true; if (!needHash) collectText = false; }
-                  if (!feed(` ${altAttr.value} `, true)) return { tainted: true, matched: true, hash: '' };
-                }
-              }
-              if (matched && !trackDeps && !needHash) return { tainted: false, matched: true, hash: '' };
-            }
-            if (cur.tagName === 'SLOT' && typeof cur.assignedNodes === 'function') {
-              const slotHost = cur.getRootNode?.()?.host;
-              if (trackDeps && slotHost) registerLabelDep(slotHost, el);
-              const assigned = cur.assignedNodes({ flatten: true });
-              if (assigned.length > 0) {
-                if (!feedBoundary(false)) return { tainted: true, matched: true, hash: '' };
-                for (let i = assigned.length - 1; i >= 0; i--) {
-                  const node = assigned[i];
-                  if (trackDeps) {
-                    registerLabelDep(node, el);
-                    if (node?.parentElement) registerLabelDep(node.parentElement, el);
+                for (const k of ['aria-label', 'title', 'aria-description']) {
+                  const a = readAttr(cur, k);
+                  if (a.overflow) return { tainted: true, matched: true, buf: '', sepBuf: '' };
+                  if (a.value) {
+                    if (!groupMatched && matchesBoundedText(a.value, matcher)) { groupMatched = true; if (!needHash) collectText = false; }
+                    if (!feed(` ${a.value} `, true)) return { tainted: true, matched: true, buf: '', sepBuf: '' };
                   }
-                  stack.push(node);
+                }
+                if (cur.tagName === 'IMG') {
+                  const altAttr = readAttr(cur, 'alt');
+                  if (altAttr.overflow) return { tainted: true, matched: true, buf: '', sepBuf: '' };
+                  if (altAttr.value) {
+                    if (!groupMatched && matchesBoundedText(altAttr.value, matcher)) { groupMatched = true; if (!needHash) collectText = false; }
+                    if (!feed(` ${altAttr.value} `, true)) return { tainted: true, matched: true, buf: '', sepBuf: '' };
+                  }
+                }
+                if (groupMatched && !trackDeps && !needHash) return { tainted: false, matched: true, buf, sepBuf };
+              }
+              if (cur.tagName === 'SLOT' && typeof cur.assignedNodes === 'function') {
+                const slotHost = cur.getRootNode?.()?.host;
+                if (trackDeps && slotHost) registerLabelDep(slotHost, el);
+                const assigned = cur.assignedNodes({ flatten: true });
+                if (assigned.length > 0) {
+                  if (!feedBoundary(false)) return { tainted: true, matched: true, buf: '', sepBuf: '' };
+                  for (let i = assigned.length - 1; i >= 0; i--) {
+                    const node = assigned[i];
+                    if (trackDeps) {
+                      registerLabelDep(node, el);
+                      if (node?.parentElement) registerLabelDep(node.parentElement, el);
+                    }
+                    stack.push(node);
+                  }
+                  continue;
+                }
+              }
+              if (cur.shadowRoot) {
+                if (trackDeps) {
+                  state.hadOpenShadow.add(cur);
+                  observeRoot(cur.shadowRoot);
+                  registerLabelDep(cur.shadowRoot, el);
+                }
+                if (!feedBoundary(false)) return { tainted: true, matched: true, buf: '', sepBuf: '' };
+                if (cur.shadowRoot.childNodes) {
+                  for (let i = cur.shadowRoot.childNodes.length - 1; i >= 0; i--) stack.push(cur.shadowRoot.childNodes[i]);
                 }
                 continue;
               }
-            }
-            if (cur.shadowRoot) {
-              if (trackDeps) {
-                state.hadOpenShadow.add(cur);
-                observeRoot(cur.shadowRoot);
-                registerLabelDep(cur.shadowRoot, el);
+              if (cur.childNodes) {
+                for (let i = cur.childNodes.length - 1; i >= 0; i--) stack.push(cur.childNodes[i]);
               }
-              if (!feedBoundary(false)) return { tainted: true, matched: true, hash: '' };
-              if (cur.shadowRoot.childNodes) {
-                for (let i = cur.shadowRoot.childNodes.length - 1; i >= 0; i--) stack.push(cur.shadowRoot.childNodes[i]);
-              }
-              continue;
-            }
-            if (cur.childNodes) {
-              for (let i = cur.childNodes.length - 1; i >= 0; i--) stack.push(cur.childNodes[i]);
             }
           }
+          if (state.overflow) return { tainted: true, matched: true, buf: '', sepBuf: '' };
         }
-        if (state.overflow) return { tainted: true, matched: true, hash: '' };
+        if (!groupMatched && ((buf && matcher.test(norm(buf))) || (sepBuf && matcher.test(norm(sepBuf))))) groupMatched = true;
+        return { tainted: false, matched: groupMatched, buf, sepBuf };
+      };
+      const primRes = walkGroup(primaryTargets, re);
+      if (primRes.tainted) return { tainted: true, matched: true, isOrdinary: false, hash: '' };
+      if (primRes.matched) matched = true;
+      const isOrdinary = Boolean(!matched && (ordinaryFromAttr || (primRes.buf && ordinaryRe.test(norm(primRes.buf))) || (primRes.sepBuf && ordinaryRe.test(norm(primRes.sepBuf)))));
+      if (descTargets.length > 0) {
+        if (needHash) hashPiece('\x1d');
+        const descRes = walkGroup(descTargets, isOrdinary ? strongDescRe : re);
+        if (descRes.tainted) return { tainted: true, matched: true, isOrdinary: false, hash: '' };
+        if (descRes.matched) matched = true;
       }
-      if (!matched && ((buf && re.test(norm(buf))) || (sepBuf && re.test(norm(sepBuf))))) matched = true;
-      return { tainted: false, matched, hash: (h >>> 0).toString(16) };
+      return { tainted: false, matched, isOrdinary, hash: (h >>> 0).toString(16) };
     };
     const isSecretEl = (el, trackDeps = false, forceTextLike = false) => {
       if (el?.nodeType !== 1) return false;
@@ -2500,12 +2537,19 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         ? (el.tagName === 'INPUT' ? isTextLike(el) : true)
         : (isField(el) && isTextLike(el));
       if (classifyAsText) {
-        for (const k of ['name', 'id', 'placeholder', 'aria-label', 'title', 'aria-description']) {
+        let ordinaryAttr = false;
+        for (const k of ['name', 'id', 'placeholder', 'aria-label']) {
           const a = readAttr(el, k);
           if (a.overflow || (a.value && matchesBoundedText(a.value))) return true;
+          if (k !== 'id' && a.value && isOrdinaryText(a.value)) ordinaryAttr = true;
         }
-        const info = labelInfo(el, trackDeps, false);
+        const info = labelInfo(el, trackDeps, false, ordinaryAttr);
         if (info.tainted || info.matched) return true;
+        const descMatcher = (info.isOrdinary || ordinaryAttr) ? strongDescRe : re;
+        for (const k of ['title', 'aria-description']) {
+          const a = readAttr(el, k);
+          if (a.overflow || (a.value && matchesBoundedText(a.value, descMatcher))) return true;
+        }
       }
       return false;
     };
@@ -3307,12 +3351,19 @@ function classifyNodeInWorld(token, label, textLike, description) {
         || this.hasAttribute?.('title')
         || (this.ariaDescribedByElements?.length > 0),
       );
-      if ((label && !hasDomName) || (description && !hasDomDesc)) return { secret: true, marked: false };
+      const hasAxName = Boolean(label);
+      const hasAxDesc = Boolean(description);
+      if ((hasAxName && !hasDomName) || (hasAxDesc && !hasDomDesc)) return { secret: true, marked: false };
     }
   }
   if (st.isSecretEl?.(this, false, namedField)) return { secret: true, marked: false };
-  if (namedField && label && st.matchesBoundedText?.(String(label))) return { secret: true, marked: false };
-  if (namedField && description && st.matchesBoundedText?.(String(description))) return { secret: true, marked: false };
+  const labelStr = typeof label === 'string' ? label : '';
+  const descStr = typeof description === 'string' ? description : '';
+  if (namedField && labelStr && st.matchesBoundedText?.(labelStr)) return { secret: true, marked: false };
+  if (namedField && descStr) {
+    const ordinary = Boolean(labelStr && st.isOrdinaryText?.(labelStr));
+    if (st.matchesBoundedText?.(descStr, ordinary ? st.strongDescRe : undefined)) return { secret: true, marked: false };
+  }
   return { secret: false, marked: false };
 }
 
@@ -3376,7 +3427,9 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     }
     const html = 'http://www.w3.org/1999/xhtml';
     const re = typeof namePattern === 'string' && namePattern ? new RegExp(namePattern, 'i') : null;
-    const norm = (s) => String(s ?? '').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([a-zA-Z])(\d)/g, '$1 $2').replace(/(\d)([a-zA-Z])/g, '$1 $2').replace(/#/g, ' # ').replace(/[^a-zA-Z0-9#]+/g, ' ').trim();
+    const ordinaryRe = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|email(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number)(?:\s+(?:optional|required))?$/i;
+    const strongDescRe = /\b(?:cvv2?|cvc2?|csc|cvn|otp|totp|2\s*fa|mfa|ssn)\b/i;
+    const norm = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([a-zA-Z])(\d)/g, '$1 $2').replace(/(\d)([a-zA-Z])/g, '$1 $2').replace(/#/g, ' # ').replace(/[^a-zA-Z0-9#]+/g, ' ').trim();
     const nonText = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|time)$/;
     const fieldRoles = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
     const textRoles = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'listbox']);
@@ -3392,10 +3445,10 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       if (str.length > ATTR_MAX) return { overflow: true, value: '' };
       return { overflow: false, value: str };
     };
-    const matchesBoundedText = (str) => {
-      if (!str || !re) return false;
+    const matchesBoundedText = (str, matcher = re) => {
+      if (!str || !matcher) return false;
       if (str.length > ATTR_MAX) return true;
-      return re.test(norm(str));
+      return matcher.test(norm(str));
     };
     const getShort = (el, k) => String(el.getAttribute?.(k) ?? '').slice(0, 64).toLowerCase();
     const roleTokens = (el) => {
@@ -3660,7 +3713,8 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       } catch {}
       return false;
     };
-    const readClosedLabelTargets = (targets, textLike, trackDeps = true, subjectEl = null) => {
+    const readClosedLabelTargets = (targets, textLike, trackDeps = true, subjectEl = null, customMatcher = null, outInfo = null) => {
+      const matcher = customMatcher || re;
       let totalChars = 0;
       let buf = '';
       let sepBuf = '';
@@ -3734,7 +3788,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
                 const a = readAttr(cur, k);
                 if (a.overflow) return true;
                 if (a.value) {
-                  if (!matched && matchesBoundedText(a.value)) { matched = true; collectText = false; }
+                  if (!matched && matchesBoundedText(a.value, matcher)) { matched = true; collectText = false; }
                   if (!feed(` ${a.value} `, true)) return true;
                 }
               }
@@ -3742,7 +3796,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
                 const altAttr = readAttr(cur, 'alt');
                 if (altAttr.overflow) return true;
                 if (altAttr.value) {
-                  if (!matched && matchesBoundedText(altAttr.value)) { matched = true; collectText = false; }
+                  if (!matched && matchesBoundedText(altAttr.value, matcher)) { matched = true; collectText = false; }
                   if (!feed(` ${altAttr.value} `, true)) return true;
                 }
               }
@@ -3786,7 +3840,8 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         }
         if (state.overflow) return true;
       }
-      if (textLike && !matched && re && ((buf && re.test(norm(buf))) || (sepBuf && re.test(norm(sepBuf))))) matched = true;
+      if (textLike && !matched && matcher && ((buf && matcher.test(norm(buf))) || (sepBuf && matcher.test(norm(sepBuf))))) matched = true;
+      if (outInfo) outInfo.isOrdinary = Boolean(!matched && ((buf && ordinaryRe.test(norm(buf))) || (sepBuf && ordinaryRe.test(norm(sepBuf)))));
       return matched;
     };
     state.readClosedLabelTargets = readClosedLabelTargets;
@@ -3798,15 +3853,18 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       const tokens = ac.value.toLowerCase().split(/\s+/);
       if (tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return true;
       const textLike = isTextLike(el);
+      let ordinaryAttr = false;
       if (textLike && re) {
-        for (const k of ['name', 'id', 'placeholder', 'aria-label', 'title', 'aria-description']) {
+        for (const k of ['name', 'id', 'placeholder', 'aria-label']) {
           const a = readAttr(el, k);
           if (a.overflow || (a.value && matchesBoundedText(a.value))) return true;
+          if (k !== 'id' && a.value && ordinaryRe.test(norm(a.value))) ordinaryAttr = true;
         }
       }
-      const targets = [];
+      const primaryTargets = [];
+      const descTargets = [];
       const root = el.getRootNode?.() ?? document;
-      for (const attr of ['aria-labelledby', 'aria-describedby']) {
+      const collectInto = (attr, prop, into) => {
         const full = String(el.getAttribute?.(attr) ?? '');
         if (full.length > 4_096) return true;
         const ids = full.split(/\s+/).filter(Boolean);
@@ -3814,26 +3872,38 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         for (const id of ids) {
           // Resolve IDs strictly within the element's own tree scope (never cross shadow boundaries to document, Round 12 P2-3).
           const t = typeof root.getElementById === 'function' ? root.getElementById(id) : null;
-          if (t) targets.push(t);
+          if (t) into.push(t);
         }
-      }
-      for (const prop of ['ariaLabelledByElements', 'ariaDescribedByElements']) {
         const list = el?.[prop];
         if (list && typeof list.length === 'number') {
           if (list.length > 64) return true;
-          for (let i = 0; i < list.length; i++) if (list[i]) targets.push(list[i]);
+          for (let i = 0; i < list.length; i++) if (list[i]) into.push(list[i]);
         }
-      }
+        return false;
+      };
+      if (collectInto('aria-labelledby', 'ariaLabelledByElements', primaryTargets)) return true;
+      if (collectInto('aria-describedby', 'ariaDescribedByElements', descTargets)) return true;
       if (el.labels) {
-        for (let i = 0; i < el.labels.length; i++) if (el.labels[i]) targets.push(el.labels[i]);
+        for (let i = 0; i < el.labels.length; i++) if (el.labels[i]) primaryTargets.push(el.labels[i]);
       }
       let ancLbl = el.parentNode;
       let lblHops = 0;
       while (ancLbl && ++lblHops <= 50) {
-        if (ancLbl.nodeType === 1 && ancLbl.tagName === 'LABEL' && !targets.includes(ancLbl)) targets.push(ancLbl);
+        if (ancLbl.nodeType === 1 && ancLbl.tagName === 'LABEL' && !primaryTargets.includes(ancLbl)) primaryTargets.push(ancLbl);
         ancLbl = ancLbl.parentNode;
       }
-      return readClosedLabelTargets(targets, textLike, trackDeps, el);
+      const primInfo = { isOrdinary: false };
+      if (readClosedLabelTargets(primaryTargets, textLike, trackDeps, el, null, primInfo)) return true;
+      const ordinary = ordinaryAttr || primInfo.isOrdinary;
+      const descMatcher = ordinary ? strongDescRe : re;
+      if (textLike && re) {
+        for (const k of ['title', 'aria-description']) {
+          const a = readAttr(el, k);
+          if (a.overflow || (a.value && matchesBoundedText(a.value, descMatcher))) return true;
+        }
+      }
+      if (descTargets.length > 0 && readClosedLabelTargets(descTargets, textLike, trackDeps, el, descMatcher)) return true;
+      return false;
     };
     state.isSecretClosedField = isSecretClosedField;
     const observeStructure = (root) => {
@@ -4463,24 +4533,45 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
   if (rootTitleSecret) {
     for (const n of nodes) if (ROOT_ROLES.has(n.role?.value)) scrubRoot.add(n.nodeId);
   }
-  // Classify fields and ancestors strictly in-world via boolean `{ secret, marked }` results so arbitrary DOM attributes never cross CDP (Round 9 P2-4).
-  const classified = new Map();
-  const classifyOnce = (backendNodeId, label, textLike, description = '') => {
-    const key = `${backendNodeId}\0${textLike ? '1' : '0'}\0${label}\0${description}`;
-    if (!classified.has(key)) {
-      if (typeof classifyNode !== 'function') {
-        classified.set(key, Promise.resolve(null));
-      } else {
-        const p = Promise.resolve(classifyNode(backendNodeId, label, textLike, description)).catch(() => null);
-        classified.set(key, deadlineAt ? withTimeout(p, deadlineAt - Date.now(), null) : p);
+  const drop = new Set();
+  const addTaint = (node) => {
+    if (Number.isInteger(node?.backendDOMNodeId) && !taintedBackends.has(node.backendDOMNodeId)) {
+      taintedBackends.add(node.backendDOMNodeId);
+      return true;
+    }
+    return false;
+  };
+  const under = (id) => {
+    for (const c of byId.get(id)?.childIds ?? []) {
+      if (!drop.has(c)) {
+        drop.add(c);
+        addTaint(byId.get(c));
+        under(c);
       }
     }
-    return classified.get(key);
+  };
+  // Compute covered descendants of already-flagged secret wrappers BEFORE field classification so covered secret descendants are never inspected, cached, or sent across CDP (Round 20 P2-2).
+  for (const id of secret) {
+    addTaint(byId.get(id));
+    under(id);
+  }
+  // Classify uncovered fields and ancestors strictly in-world via boolean `{ secret, marked }` results, keying cache by node identity/mode without raw customer text (Round 9 P2-4, Round 20 P2-2).
+  const classified = new Map();
+  const classifyOnce = (cacheKey, backendNodeId, hasLabel, textLike, hasDesc = false) => {
+    if (!classified.has(cacheKey)) {
+      if (typeof classifyNode !== 'function') {
+        classified.set(cacheKey, Promise.resolve(null));
+      } else {
+        const p = Promise.resolve(classifyNode(backendNodeId, hasLabel, textLike, hasDesc)).catch(() => null);
+        classified.set(cacheKey, deadlineAt ? withTimeout(p, deadlineAt - Date.now(), null) : p);
+      }
+    }
+    return classified.get(cacheKey);
   };
   for (let i = 0; i < fields.length; i += GUARD_RESOLVE_CONCURRENCY) {
     const batch = fields.slice(i, i + GUARD_RESOLVE_CONCURRENCY);
     await Promise.all(batch.map(async (n, offset) => {
-      if (secret.has(n.nodeId)) return;
+      if (secret.has(n.nodeId) || drop.has(n.nodeId)) return;
       const idx = i + offset;
       const role = n.role?.value;
       const textLike = TEXT_FIELD_ROLES.has(role) || editable(n);
@@ -4490,18 +4581,25 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
       const primaryDesc = n.description?.value ?? '';
       const extraDesc = collectAxSourceText(n.description);
       const description = extraDesc && extraDesc !== primaryDesc ? `${primaryDesc} ${extraDesc}`.trim() : primaryDesc;
-      if (textLike && ((label && SECRET_NAME.test(normalizeSecretText(label))) || (description && SECRET_NAME.test(normalizeSecretText(description))))) {
+      const normLabel = label ? normalizeSecretText(label) : '';
+      const ordinaryPrimary = Boolean(normLabel && ORDINARY_FIELD_NAME.test(normLabel));
+      const descRe = ordinaryPrimary ? STRONG_SECRET_DESC : SECRET_NAME;
+      if (textLike && ((normLabel && SECRET_NAME.test(normLabel)) || (description && descRe.test(normalizeSecretText(description))))) {
         secret.add(n.nodeId);
         return;
       }
-      const verdict = idx < FIELDS_CHECKED && Number.isInteger(n.backendDOMNodeId) ? await classifyOnce(n.backendDOMNodeId, label, textLike, description) : null;
+      const hasLabel = Boolean(label);
+      const hasDesc = Boolean(description);
+      const verdict = idx < FIELDS_CHECKED && Number.isInteger(n.backendDOMNodeId)
+        ? await classifyOnce(`f:${n.nodeId}:${textLike ? 1 : 0}:${hasLabel ? 1 : 0}:${hasDesc ? 1 : 0}`, n.backendDOMNodeId, hasLabel, textLike, hasDesc)
+        : null;
       if (!verdict || verdict.secret) secret.add(n.nodeId);
     }));
   }
   const fieldAncestors = new Set();
   const fieldToAncestors = new Map();
   for (const f of fields) {
-    if (secret.has(f.nodeId)) continue;
+    if (secret.has(f.nodeId) || drop.has(f.nodeId)) continue;
     const ancs = [];
     let cur = parentOf.get(f.nodeId);
     while (cur !== undefined) {
@@ -4521,7 +4619,7 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
   for (let i = 0; i < ancList.length; i += GUARD_RESOLVE_CONCURRENCY) {
     const batch = ancList.slice(i, i + GUARD_RESOLVE_CONCURRENCY);
     await Promise.all(batch.map(async (backendNodeId) => {
-      const verdict = await classifyOnce(backendNodeId, '', false, '');
+      const verdict = await classifyOnce(`a:${backendNodeId}`, backendNodeId, false, false, false);
       if (!verdict) failedAncestors.add(backendNodeId);
       else if (verdict.marked) markBackend(backendNodeId);
     }));
@@ -4530,23 +4628,6 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
     if (ancs.some((id) => !checkedAncestors.has(id) || failedAncestors.has(id))) secret.add(fid);
   }
   if (!secret.size && !taintedBackends.size && !scrubRoot.size && !scrubMeta.size) return nodes.map((n) => projectAxNode(n, 'plain', null));
-  const drop = new Set();
-  const addTaint = (node) => {
-    if (Number.isInteger(node?.backendDOMNodeId) && !taintedBackends.has(node.backendDOMNodeId)) {
-      taintedBackends.add(node.backendDOMNodeId);
-      return true;
-    }
-    return false;
-  };
-  const under = (id) => {
-    for (const c of byId.get(id)?.childIds ?? []) {
-      if (!drop.has(c)) {
-        drop.add(c);
-        addTaint(byId.get(c));
-        under(c);
-      }
-    }
-  };
   for (const id of secret) {
     addTaint(byId.get(id));
     under(id);
@@ -4902,7 +4983,12 @@ function hearTree() {
           const hit = await withTimeout(cmd('Runtime.callFunctionOn', {
             objectId,
             functionDeclaration: classifyNodeInWorld.toString(),
-            arguments: [{ value: token }, { value: String(label ?? '') }, { value: Boolean(textLike) }, { value: String(description ?? '') }],
+            arguments: [
+              { value: token },
+              { value: typeof label === 'boolean' ? label : String(label ?? '') },
+              { value: Boolean(textLike) },
+              { value: typeof description === 'boolean' ? description : String(description ?? '') },
+            ],
             returnByValue: true,
           }), deadlineAt - Date.now(), null);
           const v = hit && !hit.exceptionDetails ? hit.result?.value : null;
