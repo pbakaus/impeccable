@@ -105,7 +105,7 @@ re!(
 );
 re!(
     FONT_DECL_RE,
-    format!("{}{WS}*:{WS}*([^;}}\n]+)", ci("font-family"))
+    format!("{}{WS}*:{WS}*", ci("font-family"))
 );
 re!(
     FONT_JS_RE,
@@ -125,7 +125,7 @@ re!(
 );
 re!(
     BORDER_RADIUS_RE,
-    format!("{}{WS}*:{WS}*([^;}}\n]+)", ci("border-radius"))
+    format!("{}{WS}*:{WS}*", ci("border-radius"))
 );
 re!(
     BORDER_RADIUS_JS_RE,
@@ -133,7 +133,7 @@ re!(
 );
 re!(
     FONT_SIZE_DECL_RE,
-    format!("{}{WS}*:{WS}*([^;}}\n]+)", ci("font-size"))
+    format!("{}{WS}*:{WS}*", ci("font-size"))
 );
 re!(
     FONT_SIZE_JS_RE,
@@ -1942,6 +1942,186 @@ fn check_font_size_value(
     )]
 }
 
+/// If `before` (the portion of a line preceding a CSS declaration) opens an inline HTML
+/// `style="..."`, `style='...'`, `style=\"...\"`, or `style=\'...'` attribute that has not yet
+/// closed, returns that attribute's closing delimiter bytes.
+fn active_inline_style_delim(before: &str) -> Option<&'static [u8]> {
+    let bytes = before.as_bytes();
+    let mut i = 0;
+    let mut active: Option<&'static [u8]> = None;
+    while i < bytes.len() {
+        if let Some(delim) = active {
+            if delim.len() == 1 && bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] < 0x80 {
+                i += 2;
+                continue;
+            }
+            if bytes[i..].starts_with(delim) {
+                active = None;
+                i += delim.len();
+                continue;
+            }
+            if bytes[i] == b'>' {
+                active = None;
+            }
+            i += 1;
+            continue;
+        }
+        let boundary_ok = i == 0
+            || !(bytes[i - 1].is_ascii_alphanumeric()
+                || bytes[i - 1] == b'_'
+                || bytes[i - 1] == b'-');
+        if boundary_ok
+            && i + 5 <= bytes.len()
+            && bytes[i..i + 5].eq_ignore_ascii_case(b"style")
+        {
+            let mut j = i + 5;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'=' {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let delim: Option<&'static [u8]> = if bytes[j..].starts_with(b"\\\"") {
+                    Some(b"\\\"")
+                } else if bytes[j..].starts_with(b"\\'") {
+                    Some(b"\\'")
+                } else if bytes[j..].starts_with(b"\"") {
+                    Some(b"\"")
+                } else if bytes[j..].starts_with(b"'") {
+                    Some(b"'")
+                } else {
+                    None
+                };
+                if let Some(d) = delim {
+                    active = Some(d);
+                    i = j + d.len();
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    active
+}
+
+fn has_closing_css_quote(after_open: &[u8], quote: u8, style_delim: Option<&[u8]>) -> bool {
+    let mut i = 0;
+    while i < after_open.len() {
+        if let Some(delim) = style_delim {
+            if after_open[i..].starts_with(delim) {
+                return false;
+            }
+        }
+        let b = after_open[i];
+        if b == b'\\' {
+            if i + 1 < after_open.len() && after_open[i + 1] < 0x80 {
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if b == quote {
+            return true;
+        }
+        if matches!(b, b'<' | b'>' | b'`' | b'\n') {
+            return false;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Extract a CSS declaration value starting at `value_start` on `line`, stopping at CSS
+/// terminators (`;`, `}`, `\n`), HTML/template boundaries (`<`, `>`, `` ` ``), and enclosing
+/// inline `style="..."` / `style='...'` attribute or string quotes, while preserving quoted
+/// `font-family` names when `allow_quotes` is true.
+fn extract_css_decl_value(
+    line: &str,
+    decl_start: usize,
+    value_start: usize,
+    allow_quotes: bool,
+) -> &str {
+    let rest = &line[value_start..];
+    let bytes = rest.as_bytes();
+    let style_delim = active_inline_style_delim(&line[..decl_start]);
+    let mut in_quote: Option<u8> = None;
+    let mut at_item_start = true;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == b'\\' && i + 1 < bytes.len() && bytes[i + 1] < 0x80 {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+                at_item_start = false;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(delim) = style_delim {
+            if delim.len() == 1 && b == b'\\' && i + 1 < bytes.len() && bytes[i + 1] < 0x80 {
+                i += 2;
+                continue;
+            }
+            if bytes[i..].starts_with(delim) {
+                break;
+            }
+        }
+        if matches!(b, b';' | b'}' | b'\n' | b'<' | b'>' | b'`') {
+            break;
+        }
+        if !allow_quotes {
+            if matches!(b, b'"' | b'\'')
+                || bytes[i..].starts_with(b"\\\"")
+                || bytes[i..].starts_with(b"\\'")
+            {
+                break;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i..].starts_with(b"\\\"") || bytes[i..].starts_with(b"\\'") {
+            if !at_item_start {
+                break;
+            }
+            let esc = &bytes[i..i + 2];
+            let tail = &bytes[i + 2..];
+            if let Some(rel_end) = tail.windows(2).position(|w| w == esc) {
+                if !tail[..rel_end]
+                    .iter()
+                    .any(|&c| matches!(c, b'<' | b'>' | b'`' | b'\n'))
+                {
+                    i += 2 + rel_end + 2;
+                    at_item_start = false;
+                    continue;
+                }
+            }
+            break;
+        }
+        if b == b'"' || b == b'\'' {
+            if at_item_start && has_closing_css_quote(&bytes[i + 1..], b, style_delim) {
+                in_quote = Some(b);
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        if b == b',' {
+            at_item_start = true;
+        } else if !b.is_ascii_whitespace() {
+            at_item_start = false;
+        }
+        i += 1;
+    }
+    &rest[..i]
+}
+
 /// JS: design-system.mjs#checkSourceDesignSystem
 pub fn check_source_design_system(
     content: &str,
@@ -1958,9 +2138,10 @@ pub fn check_source_design_system(
             continue;
         }
         if ds.has_fonts {
-            for m in FONT_DECL_RE.captures_iter(line) {
+            for m in FONT_DECL_RE.find_iter(line) {
+                let value = extract_css_decl_value(line, m.start(), m.end(), true);
                 findings.extend(check_font_stack(
-                    &m[1],
+                    value,
                     file_path,
                     line_num,
                     ds,
@@ -2018,9 +2199,10 @@ pub fn check_source_design_system(
             }
         }
         if ds.has_radii {
-            for m in BORDER_RADIUS_RE.captures_iter(line) {
+            for m in BORDER_RADIUS_RE.find_iter(line) {
+                let value = extract_css_decl_value(line, m.start(), m.end(), false);
                 findings.extend(check_radius_value(
-                    &m[1],
+                    value,
                     file_path,
                     line_num,
                     ds,
@@ -2038,9 +2220,10 @@ pub fn check_source_design_system(
             }
         }
         if ds.has_font_sizes {
-            for m in FONT_SIZE_DECL_RE.captures_iter(line) {
+            for m in FONT_SIZE_DECL_RE.find_iter(line) {
+                let value = extract_css_decl_value(line, m.start(), m.end(), false);
                 findings.extend(check_font_size_value(
-                    &m[1],
+                    value,
                     file_path,
                     line_num,
                     ds,
@@ -2712,6 +2895,68 @@ mod tests {
             vec![
                 ("design-system-radius".to_string(), Some("18px".to_string())),
                 ("design-system-radius".to_string(), Some("20px".to_string())),
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_style_declarations_in_html_strings_stop_at_attribute_quote() {
+        let md = "---\ntypography:\n  body:\n    fontFamily: \"Plus Jakarta Sans, sans-serif\"\n  scale:\n    sm: \"12px\"\nrounded:\n  sm: \"3px\"\n  md: \"8px\"\n---\nbody";
+        let fm = parse_frontmatter(md).unwrap();
+        let ds = normalize_design_system(Some(&fm), None, None, None, false);
+
+        // Mirrors HTML template strings with trailing inline declarations (no trailing semicolon
+        // before the closing style attribute quote), including curly punctuation in neighboring text.
+        let ts = r##"export const CHECKS = [
+  {
+    description: 'Each card’s excerpt opens with its own title.',
+    visual: `<div style="width:240px;box-sizing:border-box;background:#fff;border-radius:8px;font-family:system-ui,sans-serif"><div style="height:88px;border-radius:3px"><div style="font-size:12px">Meet the team</div></div></div>`,
+  },
+  {
+    visual: `<div style="font-family:'Plus Jakarta Sans',sans-serif"><div style="height:40px">Allowed quoted</div></div>`,
+  },
+  {
+    visual: `<div style='font-family:"Plus Jakarta Sans",sans-serif'><div style='height:40px'>Allowed double-quoted</div></div>`,
+  },
+  {
+    visual: "<div style=\"width:240px;font-family:system-ui,sans-serif\"><div style=\"height:88px\">Escaped</div></div>",
+  },
+  {
+    visual: `<div style="
+      font-family: system-ui, sans-serif"><div style="height:88px">Multiline</div></div>`,
+  },
+];"##;
+        let findings = check_source_design_system(ts, "src/running-app-checks.ts", Some(&ds));
+        assert!(
+            findings.is_empty(),
+            "inline style declarations should stop at attribute quotes: {findings:?}"
+        );
+
+        // Off-system values on the same line (including after an allowed inline font-family)
+        // must still be caught with clean, uncorrupted ignoreValues.
+        let bad = r##"const a = `<div style="font-family:system-ui,sans-serif"><div style="font-family:Inter"><div style="border-radius:11px"><div style="font-size:15px">Hi</div></div></div></div>`;
+const b = `<div style='font-family:"Roboto",sans-serif'><div style='height:10px'>Hi</div></div>`;"##;
+        let bad_findings = check_source_design_system(bad, "src/bad.ts", Some(&ds));
+        let got: Vec<(String, String)> = bad_findings
+            .iter()
+            .map(|f| {
+                (
+                    f.antipattern.clone(),
+                    f.extras
+                        .get("ignoreValue")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("design-system-font".to_string(), "Inter".to_string()),
+                ("design-system-radius".to_string(), "11px".to_string()),
+                ("design-system-font-size".to_string(), "15px".to_string()),
+                ("design-system-font".to_string(), "Roboto".to_string()),
             ]
         );
     }
