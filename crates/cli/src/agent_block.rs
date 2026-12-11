@@ -16,9 +16,17 @@ pub(crate) const END: &str = "<!-- impeccable end -->";
 const OLD_TASTE: (&str, &str) = ("<!-- impeccable:taste -->", "<!-- /impeccable:taste -->");
 
 /// Ask through Loop rather than in a terminal.
-pub(crate) const LOOP: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
+pub(crate) const LOOP: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+/// Loop instruction for harnesses where a background `designer --wait` wakes the agent.
+pub(crate) const LOOP_DESIGNER: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. When you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
 /// Matches the MCP server's own instruction text.
 pub(crate) const TASTE: &str = "Before UI work: taste.get with focus web, slides or motion (or impeccable taste --focus <kind>). Record the person's design calls with taste.note (or impeccable taste note).";
+
+/// Per-harness line overrides: `(switch_id, harnesses, line)`. Named harnesses get `line`
+/// instead of `CATALOG`'s default; every variant still reads and removes as `switch_id`.
+const HARNESS_LINES: &[(&str, &[&str], &str)] = &[
+    ("loop", &["claude", "antigravity"], LOOP_DESIGNER),
+];
 
 /// Every switch, its label for the settings page, and its line, in the order the lines
 /// appear. The repo settings page mirrors this (`impeccable switches --catalog`), pinned
@@ -41,22 +49,43 @@ type Result<T> = std::result::Result<T, String>;
 /// current line on the next write, so a copy edit never strands an old line. When a
 /// line in CATALOG changes, its previous text goes here.
 const ALIASES: &[(&str, &str)] = &[
+    // Shared wording before per-harness Loop lines.
+    ("loop", "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again."),
     // Before the agent kept `designer --wait` running beside its dev server (REN-2916, 9 Dec).
     ("loop", "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. If you start a dev server for a local site the person wants to iterate on, run impeccable designer, or better, have a dedicated sub-agent run it and take their design requests through Loop."),
-    // Before Live's designer started itself (REN-2916).
-    ("loop", "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."),
     ("loop", "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."),
     ("loop", "When you need a person's decision or input, use needs_you.post (Impeccable) instead of asking in chat or a built-in question tool. If needs_you says Loop isn't connected, ask normally."),
     ("taste", "Impeccable Taste: before design or UI work, call the impeccable MCP's taste.get once per task (pass since: the rev it last returned, only while those rules are still in your context) and follow its rules; say \"Applied your taste: <rule>\" when one shaped a choice. When the person makes or corrects a design call, record it with taste.note and the lasting rule."),
 ];
 
-/// The switch a line stands for, by its current wording or an earlier one.
+/// The line for switch `id` on `harness` (or the default catalog line when `harness` is `None`
+/// or has no override).
+pub(crate) fn line_for(id: &str, harness: Option<&str>) -> Option<&'static str> {
+    if let Some(h) = harness {
+        if let Some(&(_, _, line)) = HARNESS_LINES.iter().find(|(i, hs, _)| *i == id && hs.contains(&h)) {
+            return Some(line);
+        }
+    }
+    CATALOG.iter().find(|(i, _, _)| *i == id).map(|(_, _, l)| *l)
+}
+
+/// The switch a line stands for, by its current wording, a harness variant, or an earlier one.
 fn switch_of(line: &str) -> Option<&'static str> {
     CATALOG
         .iter()
         .find(|(_, _, l)| *l == line)
         .map(|(id, _, _)| *id)
+        .or_else(|| HARNESS_LINES.iter().find(|(_, _, l)| *l == line).map(|(id, _, _)| *id))
         .or_else(|| ALIASES.iter().find(|(_, l)| *l == line).map(|(id, _)| *id))
+}
+
+/// Current harness-specific line already present in `text`'s block for switch `id`, if any.
+fn existing_harness_line(text: &str, id: &str) -> Option<&'static str> {
+    let (a, b) = span(text, START, END).ok()??;
+    text[a..b]
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .find_map(|l| HARNESS_LINES.iter().find(|(i, _, line)| *i == id && *line == l).map(|(_, _, line)| *line))
 }
 
 
@@ -144,13 +173,32 @@ fn remove(text: &str, start: &str, end: &str) -> Result<Option<String>> {
 /// `text` with exactly the switches `on` (plus any lines it doesn't know): the block
 /// replaced in place, appended after a blank line, or taken out when nothing is left;
 /// and the old taste block folded in.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn with_switches(text: &str, on: &[&str]) -> Result<String> {
+    with_switches_for(text, on, None)
+}
+
+/// As [`with_switches`], choosing each switch's line for `harness` when one exists.
+pub(crate) fn with_switches_for(text: &str, on: &[&str], harness: Option<&str>) -> Result<String> {
+    with_switches_inner(text, on, harness, false)
+}
+
+fn with_switches_inner(text: &str, on: &[&str], harness: Option<&str>, preserve_variants: bool) -> Result<String> {
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let others = other_lines(text)?;
     let mut lines: Vec<String> = CATALOG
         .iter()
         .filter(|(id, _, _)| on.contains(id))
-        .map(|(_, _, l)| l.to_string())
+        .map(|(id, _, default)| {
+            let line = if let Some(h) = harness {
+                line_for(id, Some(h)).unwrap_or(default)
+            } else if preserve_variants {
+                existing_harness_line(text, id).unwrap_or(default)
+            } else {
+                default
+            };
+            line.to_string()
+        })
         .collect();
     lines.extend(others);
     let block = format!("{START}{nl}{}{nl}{END}", lines.join(nl));
@@ -252,16 +300,21 @@ pub(crate) fn present(path: &Path, id: &str) -> bool {
 /// Put exactly the switches `on` in `path` (lines it doesn't know stay), creating the
 /// file only when one is on. `Ok(false)` when nothing changed.
 pub(crate) fn write_switches(path: &Path, on: &[&str]) -> Result<bool> {
-    locked(path, || write_switches_unlocked(path, on))
+    write_switches_for(path, on, None)
 }
 
-fn write_switches_unlocked(path: &Path, on: &[&str]) -> Result<bool> {
+/// As [`write_switches`], writing harness-specific switch lines for `harness`.
+pub(crate) fn write_switches_for(path: &Path, on: &[&str], harness: Option<&str>) -> Result<bool> {
+    locked(path, || write_switches_unlocked(path, on, harness))
+}
+
+fn write_switches_unlocked(path: &Path, on: &[&str], harness: Option<&str>) -> Result<bool> {
     let before = read(path)?;
     if before.is_none() && on.is_empty() {
         return Ok(false);
     }
     let before = before.unwrap_or_default();
-    let after = with_switches(&before, on)?;
+    let after = with_switches_for(&before, on, harness)?;
     if after == before {
         return Ok(false);
     }
@@ -312,14 +365,20 @@ pub(crate) fn writable(path: &Path) -> Result<()> {
 /// Turn switch `id` on or off in `path`, creating the file only to turn one on.
 /// `Ok(false)` when the file already said so and nothing was written.
 pub(crate) fn set(path: &Path, id: &str, on: bool) -> Result<bool> {
+    set_for(path, id, on, None)
+}
+
+/// As [`set`], choosing harness-specific lines for `harness` when provided; when `harness`
+/// is `None`, existing current harness-specific lines on untouched switches are preserved.
+pub(crate) fn set_for(path: &Path, id: &str, on: bool, harness: Option<&str>) -> Result<bool> {
     // Removing a missing block must not create its parent directory just to lock it.
     if !on && matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
         return Ok(false);
     }
-    locked(path, || set_unlocked(path, id, on))
+    locked(path, || set_unlocked(path, id, on, harness))
 }
 
-fn set_unlocked(path: &Path, id: &str, on: bool) -> Result<bool> {
+fn set_unlocked(path: &Path, id: &str, on: bool, harness: Option<&str>) -> Result<bool> {
     let Some(&(id, _, _)) = CATALOG.iter().find(|(i, _, _)| *i == id) else {
         return Err(format!("{id} isn't a switch"));
     };
@@ -338,7 +397,7 @@ fn set_unlocked(path: &Path, id: &str, on: bool) -> Result<bool> {
     } else {
         &before
     };
-    let after = with_switches(base, &ids)?;
+    let after = with_switches_inner(base, &ids, harness, harness.is_none())?;
     if after == before {
         return Ok(false);
     }
@@ -426,7 +485,7 @@ pub(crate) fn write_cursor(path: &Path, on: &[&str]) -> Result<bool> {
             return Err("a Grok Build rule of that name is already there".into());
         }
         let start = before.clone().unwrap_or_else(|| CURSOR_HEAD.to_string());
-        let after = with_switches(&start, on)?;
+        let after = with_switches_for(&start, on, Some("cursor"))?;
         if after.trim_end() == CURSOR_HEAD.trim_end() {
             if before.is_some() {
                 fs::remove_file(path).map_err(|e| e.to_string())?;
@@ -546,8 +605,10 @@ mod tests {
         let old = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
         let block = format!("{START}\n{old}\n{END}\n");
         assert_eq!(switches(&block).unwrap(), vec!["loop"]);
-        let rewritten = with_switches(&block, &["loop"]).unwrap();
-        assert!(rewritten.contains(LOOP) && LOOP.contains("impeccable designer"), "{rewritten}");
+        let claude = with_switches_for(&block, &["loop"], Some("claude")).unwrap();
+        assert!(claude.contains(LOOP_DESIGNER) && LOOP_DESIGNER.contains("impeccable designer"), "{claude}");
+        let codex = with_switches_for(&block, &["loop"], Some("codex")).unwrap();
+        assert!(codex.contains(LOOP) && !codex.contains("impeccable designer"), "{codex}");
     }
 
 #[test]
@@ -617,19 +678,58 @@ mod tests {
     }
 
     // Catches (Greptile on #2008) a rule file written with the line before `designer --wait` keeping that stale
-    // sentence: connect rewrites it to the current line, and disconnect takes it out.
+    // sentence: connect rewrites it to the harness's current line, and disconnect takes it out.
     #[test]
     fn the_line_before_designer_wait_is_rewritten_and_removed() {
         let old = format!("{START}\nAsk the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. If you start a dev server for a local site the person wants to iterate on, run impeccable designer, or better, have a dedicated sub-agent run it and take their design requests through Loop.\n{END}\n");
         assert_eq!(switches(&old).unwrap(), vec!["loop"]);
-        let rewritten = with_switches(&old, &["loop"]).unwrap();
-        assert!(rewritten.contains("designer --wait") && !rewritten.contains("dedicated sub-agent"), "{rewritten}");
+        let claude = with_switches_for(&old, &["loop"], Some("claude")).unwrap();
+        assert!(claude.contains("designer --wait") && !claude.contains("dedicated sub-agent"), "{claude}");
+        let codex = with_switches_for(&old, &["loop"], Some("codex")).unwrap();
+        assert!(!codex.contains("designer --wait") && !codex.contains("dedicated sub-agent") && codex.contains(LOOP), "{codex}");
         assert_eq!(with_switches(&old, &[]).unwrap(), "");
+    }
+
+    #[test]
+    fn per_harness_loop_lines_keep_designer_wait_in_claude_and_antigravity_only() {
+        for h in ["claude", "antigravity"] {
+            let block = with_switches_for("", &["loop"], Some(h)).unwrap();
+            assert_eq!(block, format!("{START}\n{LOOP_DESIGNER}\n{END}\n"), "{h}");
+            assert_eq!(switches(&block).unwrap(), vec!["loop"], "{h}");
+        }
+        for h in ["codex", "cursor", "copilot", "opencode", "gemini"] {
+            let block = with_switches_for("", &["loop"], Some(h)).unwrap();
+            assert_eq!(block, format!("{START}\n{LOOP}\n{END}\n"), "{h}");
+            assert!(!block.contains("designer --wait"), "{h}: {block}");
+        }
+        // Old shared line is rewritten per harness on connect/refresh and removed on disconnect.
+        let shared = format!("{START}\nAsk the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.\n{END}\n");
+        assert_eq!(switches(&shared).unwrap(), vec!["loop"]);
+        assert_eq!(with_switches_for(&shared, &["loop"], Some("antigravity")).unwrap(), format!("{START}\n{LOOP_DESIGNER}\n{END}\n"));
+        assert_eq!(with_switches_for(&shared, &["loop"], Some("codex")).unwrap(), format!("{START}\n{LOOP}\n{END}\n"));
+        assert_eq!(with_switches_for(&shared, &["loop"], Some("cursor")).unwrap(), format!("{START}\n{LOOP}\n{END}\n"));
+        assert_eq!(with_switches_for(&shared, &[], Some("codex")).unwrap(), "");
+
+        // Toggling another switch without specifying a harness preserves an existing harness-specific Loop line.
+        let dir = std::env::temp_dir().join(format!("agent-block-preserve-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("GEMINI.md");
+        set_for(&file, "loop", true, Some("antigravity")).unwrap();
+        set(&file, "taste", true).unwrap();
+        let after = fs::read_to_string(&file).unwrap();
+        assert!(after.contains(LOOP_DESIGNER) && after.contains(TASTE), "{after}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn each_line_is_one_line_and_names_no_person() {
         for (id, _, line) in CATALOG {
+            assert_eq!(line.lines().count(), 1, "{id}");
+            assert!(!line.contains("every message"), "{id}");
+        }
+        for (id, _, line) in HARNESS_LINES {
+            assert!(CATALOG.iter().any(|(i, _, _)| i == id), "{id}");
             assert_eq!(line.lines().count(), 1, "{id}");
             assert!(!line.contains("every message"), "{id}");
         }

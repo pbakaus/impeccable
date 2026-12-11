@@ -1446,13 +1446,13 @@ fn gemini_md_gets_the_loop_line_once_antigravity_is_connected() {
     connecting.remove("IMPECCABLE_ACCOUNT_URL");
     let out = impeccable(&connecting, &["loop", "connect", "--agent", "antigravity", "--no-taste"]).output().unwrap();
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert!(read().contains(loop_line), "connect wrote the line: {}", read());
+    assert!(read().contains(loop_line) && read().contains("npx impeccable designer --wait"), "connect wrote Antigravity's line: {}", read());
 
     // The page still says only taste; the refresh keeps Antigravity's Loop line beside it.
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":2,"team":null,"me":["taste"]}"#);
     let out = impeccable(&with_agy, &["switches-refresh", "--now"]).current_dir(&project).output().unwrap();
     assert!(out.status.success());
-    assert!(read().contains(loop_line) && read().contains("Before UI work: taste.get"), "{}", read());
+    assert!(read().contains(loop_line) && read().contains("npx impeccable designer --wait") && read().contains("Before UI work: taste.get"), "{}", read());
 }
 
 #[cfg(target_os = "macos")]

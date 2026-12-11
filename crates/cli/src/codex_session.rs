@@ -124,7 +124,7 @@ pub(crate) fn remove(io: &mut Io) {
     // Loop stays connected after a sign-out, and with the hook gone only the rule file can say
     // so: put its line back first (the refresh can't while signed out).
     if crate::loop_connect::loop_enabled_for(io, "codex", &root) {
-        let _ = crate::agent_block::set(&rule_file(&root), "loop", true);
+        let _ = crate::agent_block::set_for(&rule_file(&root), "loop", true, Some("codex"));
     }
     let _ = crate::codex_trust::untrust(&exe, &root, &written);
     let _ = set(&root, None);
