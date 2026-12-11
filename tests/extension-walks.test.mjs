@@ -3489,6 +3489,89 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${finSrc})("r26-clean", 512)`, r26DashSb).status, 'empty', 'unrelated style update with clean CSS does not flag unrelated controls (Round 26 P2-3)');
         assert.equal(vm.runInContext(`(${sealSrc})("r26-clean")`, r26DashSb).ok, true);
 
+        // Round 27 regressions:
+        // - P1-1: Explicit secret-field labels ("Single-use code", "Text message code", "Card owner name") redact in both DOM guard and AX sanitizer while ordinary codes & card titles stay readable.
+        // - P2-2: `hasObservableNodeText` skips value-bearing controls (rejecting sensitive nested textareas without reading their text) and rejects oversized text nodes (> 4096 chars) before accessing `nodeValue`, in BOTH open-DOM and closed-root guards.
+        // - P2-3: Combined/qualified ordinary labels ("ZIP / Postal code", "Postal code (billing address)") preserve passive credit-card billing help while still redacting explicit secret-entry instructions.
+        const r27SingleUse = makeEl('input', { type: 'text', 'aria-label': 'Single-use code' });
+        const r27TextMsg = makeEl('input', { type: 'text', 'aria-label': 'Text message code' });
+        const r27CardOwner = makeEl('input', { type: 'text', 'aria-label': 'Card owner name' });
+        const r27Promo = makeEl('input', { type: 'text', 'aria-label': 'Promo code' });
+        const r27CardTitle = makeEl('input', { type: 'text', 'aria-label': 'Card title' });
+        const r27ZipSlash = makeEl('input', { type: 'text', 'aria-label': 'ZIP / Postal code', 'aria-describedby': 'r27-passive-help' });
+        const r27PostalQual = makeEl('input', { type: 'text', 'aria-label': 'Postal code (billing address)', 'aria-describedby': 'r27-passive-help' });
+        const r27ZipSecretHelp = makeEl('input', { type: 'text', 'aria-label': 'ZIP / Postal code', 'aria-describedby': 'r27-secret-help' });
+        const r27PassiveHelp = makeEl('span', { id: 'r27-passive-help' }, [makeText('Use the address associated with your credit card')]);
+        const r27SecretHelp = makeEl('span', { id: 'r27-secret-help' }, [makeText('Enter the single-use code sent to your phone')]);
+        let r27ForbiddenReads = 0;
+        const r27TaSecretText = makeText('918273_TA_SECRET', () => { r27ForbiddenReads++; });
+        const r27NestedTa = makeEl('textarea', { autocomplete: 'one-time-code' }, [r27TaSecretText]);
+        const r27OversizedText = {
+          nodeType: 3,
+          length: 10_000,
+          get nodeValue() { r27ForbiddenReads++; return 'A'.repeat(10_000); },
+          substringData() { r27ForbiddenReads++; return 'A'; },
+        };
+        const r27TaLbl = makeEl('span', { id: 'r27-ta-lbl' }, [r27NestedTa]);
+        const r27BigLbl = makeEl('span', { id: 'r27-big-lbl' }, [r27OversizedText]);
+        const r27CustomTa = makeEl('x-r27-ta', { role: 'textbox', 'aria-labelledby': 'r27-ta-lbl', 'aria-description': 'Note' });
+        const r27CustomBig = makeEl('x-r27-big', { role: 'textbox', 'aria-labelledby': 'r27-big-lbl', 'aria-description': 'Note' });
+        r27CustomTa.matches = (s) => s === ':defined';
+        r27CustomBig.matches = (s) => s === ':defined';
+        const r27Body = makeEl('body', {}, [
+          r27SingleUse, r27TextMsg, r27CardOwner, r27Promo, r27CardTitle,
+          r27ZipSlash, r27PostalQual, r27ZipSecretHelp, r27PassiveHelp, r27SecretHelp,
+          r27TaLbl, r27BigLbl, r27CustomTa, r27CustomBig,
+        ]);
+        const r27ById = {
+          'r27-passive-help': r27PassiveHelp,
+          'r27-secret-help': r27SecretHelp,
+          'r27-ta-lbl': r27TaLbl,
+          'r27-big-lbl': r27BigLbl,
+        };
+        const r27Doc = { firstElementChild: r27Body, documentElement: r27Body, body: r27Body, getElementById: (id) => r27ById[id] ?? null };
+        for (const n of [r27SingleUse, r27TextMsg, r27CardOwner, r27Promo, r27CardTitle, r27ZipSlash, r27PostalQual, r27ZipSecretHelp, r27PassiveHelp, r27SecretHelp, r27TaLbl, r27BigLbl, r27NestedTa, r27CustomTa, r27CustomBig, r27Body]) {
+          n.getRootNode = () => r27Doc;
+        }
+        const r27Sb = vm.createContext({
+          globalThis: null, document: r27Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r27Sb.globalThis = r27Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r27", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r27Sb).armed, true);
+        const r27St = r27Sb.__impeccableTreeGuards.get('r27');
+        assert.equal(r27St.secret.has(r27SingleUse), true, 'Single-use code redacts in DOM guard (Round 27 P1-1)');
+        assert.equal(r27St.secret.has(r27TextMsg), true, 'Text message code redacts in DOM guard (Round 27 P1-1)');
+        assert.equal(r27St.secret.has(r27CardOwner), true, 'Card owner name redacts in DOM guard (Round 27 P1-1)');
+        assert.equal(r27St.secret.has(r27Promo), false, 'Promo code stays readable (Round 27 P1-1)');
+        assert.equal(r27St.secret.has(r27CardTitle), false, 'Card title stays readable (Round 27 P1-1)');
+        assert.equal(r27St.secret.has(r27ZipSlash), false, 'ZIP / Postal code with passive credit-card help stays readable (Round 27 P2-3)');
+        assert.equal(r27St.secret.has(r27PostalQual), false, 'Postal code (billing address) with passive credit-card help stays readable (Round 27 P2-3)');
+        assert.equal(r27St.secret.has(r27ZipSecretHelp), true, 'ZIP / Postal code with explicit single-use code help still redacts (Round 27 P2-3)');
+        assert.equal(r27St.hasObservableCustomSemantics(r27CustomTa), false, 'custom control whose aria-labelledby contains sensitive textarea fails observable override check (Round 27 P2-2)');
+        assert.equal(r27St.hasObservableCustomSemantics(r27CustomBig), false, 'custom control whose aria-labelledby contains oversized text node fails observable override check (Round 27 P2-2)');
+        assert.equal(r27ForbiddenReads, 0, 'hasObservableNodeText never reads nested textarea content or oversized text nodeValue (Round 27 P2-2)');
+        // Verify closed-root guard copy of hasObservableNodeText also never reads nested textarea or oversized text node!
+        const r27ClosedHost = makeEl('div', { id: 'r27-ch' });
+        const r27ClosedCustom = makeEl('x-r27-cg', { role: 'group', 'aria-labelledby': 'r27-ta-lbl' }, [makeEl('input', { type: 'text', 'aria-label': 'Digit 1' })]);
+        r27ClosedCustom.matches = (s) => s === ':defined';
+        const r27ClosedRoot = { nodeType: 11, host: r27ClosedHost, firstElementChild: r27ClosedCustom, childNodes: [r27ClosedCustom], getElementById: (id) => r27ById[id] ?? null };
+        r27ClosedCustom.getRootNode = () => r27ClosedRoot;
+        r27ClosedCustom.firstElementChild.getRootNode = () => r27ClosedRoot;
+        const r27ClosedBody = makeEl('body', {}, [r27ClosedHost, r27TaLbl, r27BigLbl]);
+        const r27ClosedDoc = { firstElementChild: r27ClosedBody, documentElement: r27ClosedBody, body: r27ClosedBody, getElementById: (id) => r27ById[id] ?? null };
+        r27ClosedHost.getRootNode = () => r27ClosedDoc;
+        r27ClosedBody.getRootNode = () => r27ClosedDoc;
+        const r27ClosedSb = vm.createContext({
+          globalThis: null, document: r27ClosedDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          chrome: { dom: { openOrClosedShadowRoot: (el) => (el === r27ClosedHost ? r27ClosedRoot : null) } },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r27ClosedSb.globalThis = r27ClosedSb;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r27c", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r27ClosedSb).closedTainted, true, 'closed-root custom group with sensitive nested textarea label taints fail-closed (Round 27 P2-2)');
+        assert.equal(r27ForbiddenReads, 0, 'closed-root hasObservableNodeText never reads nested textarea or oversized text nodeValue (Round 27 P2-2)');
+        vm.runInContext(`(${closedFinSrc})("r27c", 5000)`, r27ClosedSb);
+
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
         const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });

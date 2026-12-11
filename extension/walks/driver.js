@@ -1877,9 +1877,11 @@ function normalizeSecretText(s) {
  * Passive card-mention phrases sit at the end so `STRONG_SECRET_DESC` (used for contextual descriptions on unambiguous ordinary fields)
  * still catches every explicit secret instruction (verification code, PIN, card number, password, CVV, etc.) while allowing passive billing guidance (Round 22 P1-3).
  */
-const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|numero\s+de\s+tarjeta|codigo\s+de\s+(?:seguridad|verificacion)|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+de\s+(?:securite|verification)|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|e\s*mail|temp(?:orary)?|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\bcode\s+(?:sent\s+(?:by|via|to)\s+(?:sms|text|phone|mobile|e\s*mail|your\s+(?:phone|mobile|e\s*mail|device|app|number))|from\s+(?:(?:your|the)\s+)?(?:sms|text|phone|e\s*mail|authenticator|app|device)|we\s+(?:just\s+)?sent|you\s+received|to\s+(?:confirm|verify|sign\s+in|log\s+in|continue|authenticate|unlock))\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|re\s*enter|verify|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|e\s*mail|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|\d+\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
-/** Unambiguous ordinary field identities whose contextual billing/help descriptions may mention passive credit/debit/payment card context without triggering redaction, while explicit secret instructions still redact (Round 20 P2-3, Round 22 P1-3, P2-5). */
-const ORDINARY_FIELD_NAME = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|e\s*mail(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\s+postal|direccion(?:\s+de\s+(?:facturacion|envio))?|ciudad|pais|code\s+postal|adresse(?:\s+de\s+(?:facturation|livraison))?|ville|pays|codice\s+postale|indirizzo|citta|cep|endereco|postcode|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\s*주소|검색|почтовый\s+индекс|адрес|город|поиск)(?:\s+(?:optional|required))?$/iu;
+const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|numero\s+de\s+tarjeta|codigo\s+de\s+(?:seguridad|verificacion)|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+de\s+(?:securite|verification)|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder|owner(?:\s+name)?)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder|owner(?:name)?)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|owner(?:\s+name)?|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|single\s*use|one\s*use|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|text\s+message|e\s*mail|temp(?:orary)?|access|unlock|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\bcode\s+(?:sent\s+(?:by|via|to)\s+(?:sms|text|phone|mobile|e\s*mail|your\s+(?:phone|mobile|e\s*mail|device|app|number))|from\s+(?:(?:your|the)\s+)?(?:sms|text|phone|e\s*mail|authenticator|app|device)|we\s+(?:just\s+)?sent|you\s+received|to\s+(?:confirm|verify|sign\s+in|log\s+in|continue|authenticate|unlock))\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|re\s*enter|verify|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|e\s*mail|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|\d+\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
+/** Unambiguous ordinary field identities (including combined labels like `ZIP / Postal code` and qualifiers like `Postal code (billing address)`) shared across worker and injected guards (Round 20 P2-3, Round 22 P1-3, P2-5, Round 27 P2-3). */
+const ORDINARY_QUAL = '(?:billing|shipping|mailing|home|work|delivery|street|residential|business|company|contact|recipient|optional|required|or|and)';
+const ORDINARY_TERM = '(?:postal(?:\\s*code)?|post\\s*code|postcode|zip(?:\\s*code)?|city|town|state|province|region|country|county|street(?:\\s+address)?|address(?:\\s+line\\s*\\d+)?|apt|apartment|suite|unit|promo\\s*code|coupon\\s*code|discount\\s*code|voucher\\s*code|referral\\s*code|e\\s*mail(?:\\s+address)?|phone(?:\\s+number)?|first\\s+name|last\\s+name|full\\s+name|company(?:\\s+name)?|card\\s+title|map\\s+pin|pin\\s+to\\s+top|pin\\s+note|postcard\\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\\s+postal|direccion(?:\\s+de\\s+(?:facturacion|envio))?|ciudad|pais|code\\s+postal|adresse(?:\\s+de\\s+(?:facturation|livraison))?|ville|pays|codice\\s+postale|indirizzo|citta|cep|endereco|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\\s*주소|검색|почтовый\\s+индекс|адрес|город|поиск)';
+const ORDINARY_FIELD_NAME = new RegExp(`^(?:${ORDINARY_QUAL}\\s+)*${ORDINARY_TERM}(?:\\s+(?:${ORDINARY_QUAL}|${ORDINARY_TERM}))*$`, 'iu');
 /** Explicit secret-entry instructions that ALWAYS redact a field's contextual description even when its primary name is ordinary (omits only passive credit/debit/payment card mentions, Round 22 P1-3). */
 const STRONG_SECRET_DESC = new RegExp(SECRET_NAME.source.replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, ''), 'iu');
 /** Maximum DOM nodes walked across one guarded tree read before failing closed. */
@@ -2059,7 +2061,7 @@ function secretField(node, label = '', textLike = true) {
  * instead of retaining raw label text (P2-5), arms an automatic expiry timer (P2-7), and keeps observers active
  * through membership checks and `withoutSecrets` DOM descriptions until `sealTreeGuardInWorld` (P1-1).
  */
-function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, maxFlagged, maxEntries, ttlMs, strongDescPattern = '') {
+function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, maxFlagged, maxEntries, ttlMs, strongDescPattern = '', ordinaryPattern = '') {
   const KEY = '__impeccableTreeGuards';
   const observers = [];
   const listeners = [];
@@ -2090,7 +2092,9 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       guards.delete(oldest);
     }
     const re = new RegExp(namePattern, 'iu');
-    const ordinaryRe = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|e\s*mail(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\s+postal|direccion(?:\s+de\s+(?:facturacion|envio))?|ciudad|pais|code\s+postal|adresse(?:\s+de\s+(?:facturation|livraison))?|ville|pays|codice\s+postale|indirizzo|citta|cep|endereco|postcode|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\s*주소|검색|почтовый\s+индекс|адрес|город|поиск)(?:\s+(?:optional|required))?$/iu;
+    const ordinaryRe = typeof ordinaryPattern === 'string' && ordinaryPattern
+      ? new RegExp(ordinaryPattern, 'iu')
+      : /^(?:(?:billing|shipping|mailing|home|work|delivery|street|residential|business|company|contact|recipient|optional|required|or|and)\s+)*(?:postal(?:\s*code)?|post\s*code|postcode|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|e\s*mail(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\s+postal|direccion(?:\s+de\s+(?:facturacion|envio))?|ciudad|pais|code\s+postal|adresse(?:\s+de\s+(?:facturation|livraison))?|ville|pays|codice\s+postale|indirizzo|citta|cep|endereco|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\s*주소|검색|почтовый\s+индекс|адрес|город|поиск)(?:\s+(?:billing|shipping|mailing|home|work|delivery|street|residential|business|company|contact|recipient|optional|required|or|and|postal(?:\s*code)?|post\s*code|postcode|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|e\s*mail(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\s+postal|direccion(?:\s+de\s+(?:facturacion|envio))?|ciudad|pais|code\s+postal|adresse(?:\s+de\s+(?:facturation|livraison))?|ville|pays|codice\s+postale|indirizzo|citta|cep|endereco|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\s*주소|검색|почтовый\s+индекс|адрес|город|поиск))*$/iu;
     const strongDescRe = typeof strongDescPattern === 'string' && strongDescPattern
       ? new RegExp(strongDescPattern, 'iu')
       : new RegExp(namePattern.replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, ''), 'iu');
@@ -2164,24 +2168,51 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       if (typeof node.matches !== 'function') return true;
       try { return Boolean(node.matches(':defined')); } catch { return true; }
     };
-    const hasObservableNodeText = (node) => {
+    // Bounded, control-excluding observable-text check for custom ARIA overrides: never materializes oversized text nodes or reads nested value-bearing controls (Round 25 P1-2, Round 27 P2-2).
+    const hasObservableNodeText = (node, subjectNode = null) => {
       if (!node || node.nodeType !== 1) return false;
       if (isMarked(node) || hasMarkedAncestor(node)) return false;
-      if (isDefinedCustomEl(node) && !String(node.getAttribute?.('aria-label') ?? '').trim()) return false;
-      if (String(node.getAttribute?.('aria-label') ?? '').trim()) return true;
-      if (node.tagName === 'IMG' && String(node.getAttribute?.('alt') ?? '').trim()) return true;
+      const rootLbl = readAttr(node, 'aria-label');
+      if (rootLbl.overflow) return false;
+      if (isDefinedCustomEl(node) && !rootLbl.value.trim()) return false;
+      if (rootLbl.value.trim()) return true;
+      if (node.tagName === 'IMG') {
+        const rootAlt = readAttr(node, 'alt');
+        if (rootAlt.overflow) return false;
+        if (rootAlt.value.trim()) return true;
+      }
       const stack = [node];
+      const visited = new Set();
       let seen = 0;
+      let totalChars = 0;
       while (stack.length && ++seen <= 128) {
         const cur = stack.pop();
-        if (!cur) continue;
+        if (!cur || visited.has(cur)) continue;
+        visited.add(cur);
         if (cur.nodeType === 3) {
-          if (String(cur.nodeValue ?? '').trim()) return true;
+          const len = typeof cur.length === 'number' ? cur.length : String(cur.nodeValue ?? '').length;
+          if (len > LABEL_TEXT_MAX || totalChars + len > LABEL_TEXT_MAX) return false;
+          if (len > 0) {
+            totalChars += len;
+            const piece = typeof cur.substringData === 'function' ? cur.substringData(0, len) : String(cur.nodeValue ?? '');
+            if (piece.trim()) return true;
+          }
         } else if (cur.nodeType === 1) {
           if (isMarked(cur)) return false;
-          if (cur !== node && isDefinedCustomEl(cur) && !String(cur.getAttribute?.('aria-label') ?? '').trim()) return false;
-          if (String(cur.getAttribute?.('aria-label') ?? '').trim()) return true;
-          if (cur.tagName === 'IMG' && String(cur.getAttribute?.('alt') ?? '').trim()) return true;
+          if (cur === subjectNode) continue;
+          if (isValueBearingControl(cur)) {
+            if (isControlSensitiveMeta(cur)) return false;
+            continue;
+          }
+          const curLbl = readAttr(cur, 'aria-label');
+          if (curLbl.overflow) return false;
+          if (cur !== node && isDefinedCustomEl(cur) && !curLbl.value.trim()) return false;
+          if (curLbl.value.trim()) return true;
+          if (cur.tagName === 'IMG') {
+            const curAlt = readAttr(cur, 'alt');
+            if (curAlt.overflow) return false;
+            if (curAlt.value.trim()) return true;
+          }
           const sr = cur.shadowRoot;
           if (sr?.childNodes) for (let i = sr.childNodes.length - 1; i >= 0; i--) stack.push(sr.childNodes[i]);
           if (cur.childNodes) for (let i = cur.childNodes.length - 1; i >= 0; i--) stack.push(cur.childNodes[i]);
@@ -2190,22 +2221,24 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       return false;
     };
     const hasNonEmptyDomOverride = (node, directAttr, refAttr, refProp) => {
-      if (String(node.getAttribute?.(directAttr) ?? '').trim()) return true;
+      const direct = readAttr(node, directAttr);
+      if (direct.overflow) return false;
+      if (direct.value.trim()) return true;
       const rn = node.getRootNode?.() ?? document;
-      const raw = String(node.getAttribute?.(refAttr) ?? '').trim();
-      if (raw && raw.length <= ATTR_MAX && typeof rn.getElementById === 'function') {
-        const ids = raw.split(/\s+/).filter(Boolean);
+      const rawAttr = readAttr(node, refAttr);
+      if (!rawAttr.overflow && rawAttr.value.trim() && typeof rn.getElementById === 'function') {
+        const ids = rawAttr.value.trim().split(/\s+/).filter(Boolean);
         if (ids.length <= 64) {
           for (const id of ids) {
             const refEl = rn.getElementById(id);
-            if (refEl && hasObservableNodeText(refEl)) return true;
+            if (refEl && hasObservableNodeText(refEl, node)) return true;
           }
         }
       }
       const list = node?.[refProp];
       if (list && typeof list.length === 'number' && list.length <= 64) {
         for (let i = 0; i < list.length; i++) {
-          if (list[i] && hasObservableNodeText(list[i])) return true;
+          if (list[i] && hasObservableNodeText(list[i], node)) return true;
         }
       }
       return false;
@@ -3643,7 +3676,7 @@ function cancelTreeGuardInWorld(token) {
  * is absent (P2-6), applies full observation to closed roots AND open shadow roots nested beneath them (P1-1),
  * and arms an automatic expiry timer (P2-7).
  */
-function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries, ttlMs, strongDescPattern = '') {
+function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries, ttlMs, strongDescPattern = '', ordinaryPattern = '') {
   const KEY = '__impeccableClosedGuards';
   const observers = [];
   const listeners = [];
@@ -3684,7 +3717,9 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     }
     const html = 'http://www.w3.org/1999/xhtml';
     const re = typeof namePattern === 'string' && namePattern ? new RegExp(namePattern, 'iu') : null;
-    const ordinaryRe = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|e\s*mail(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\s+postal|direccion(?:\s+de\s+(?:facturacion|envio))?|ciudad|pais|code\s+postal|adresse(?:\s+de\s+(?:facturation|livraison))?|ville|pays|codice\s+postale|indirizzo|citta|cep|endereco|postcode|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\s*주소|검색|почтовый\s+индекс|адрес|город|поиск)(?:\s+(?:optional|required))?$/iu;
+    const ordinaryRe = typeof ordinaryPattern === 'string' && ordinaryPattern
+      ? new RegExp(ordinaryPattern, 'iu')
+      : /^(?:(?:billing|shipping|mailing|home|work|delivery|street|residential|business|company|contact|recipient|optional|required|or|and)\s+)*(?:postal(?:\s*code)?|post\s*code|postcode|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|e\s*mail(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\s+postal|direccion(?:\s+de\s+(?:facturacion|envio))?|ciudad|pais|code\s+postal|adresse(?:\s+de\s+(?:facturation|livraison))?|ville|pays|codice\s+postale|indirizzo|citta|cep|endereco|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\s*주소|검색|почтовый\s+индекс|адрес|город|поиск)(?:\s+(?:billing|shipping|mailing|home|work|delivery|street|residential|business|company|contact|recipient|optional|required|or|and|postal(?:\s*code)?|post\s*code|postcode|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|e\s*mail(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\s+postal|direccion(?:\s+de\s+(?:facturacion|envio))?|ciudad|pais|code\s+postal|adresse(?:\s+de\s+(?:facturation|livraison))?|ville|pays|codice\s+postale|indirizzo|citta|cep|endereco|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\s*주소|검색|почтовый\s+индекс|адрес|город|поиск))*$/iu;
     const strongDescRe = typeof strongDescPattern === 'string' && strongDescPattern
       ? new RegExp(strongDescPattern, 'iu')
       : (re ? new RegExp(namePattern.replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, ''), 'iu') : null);
@@ -3738,24 +3773,51 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       if (typeof node.matches !== 'function') return true;
       try { return Boolean(node.matches(':defined')); } catch { return true; }
     };
-    const hasObservableNodeText = (node) => {
+    // Bounded, control-excluding observable-text check for custom ARIA overrides in closed-root guard (Round 25 P1-2, Round 27 P2-2).
+    const hasObservableNodeText = (node, subjectNode = null) => {
       if (!node || node.nodeType !== 1) return false;
       if (isMarked(node) || hasMarkedAncestor(node)) return false;
-      if (isDefinedCustomEl(node) && !String(node.getAttribute?.('aria-label') ?? '').trim()) return false;
-      if (String(node.getAttribute?.('aria-label') ?? '').trim()) return true;
-      if (node.tagName === 'IMG' && String(node.getAttribute?.('alt') ?? '').trim()) return true;
+      const rootLbl = readAttr(node, 'aria-label');
+      if (rootLbl.overflow) return false;
+      if (isDefinedCustomEl(node) && !rootLbl.value.trim()) return false;
+      if (rootLbl.value.trim()) return true;
+      if (node.tagName === 'IMG') {
+        const rootAlt = readAttr(node, 'alt');
+        if (rootAlt.overflow) return false;
+        if (rootAlt.value.trim()) return true;
+      }
       const stack = [node];
+      const visited = new Set();
       let seen = 0;
+      let totalChars = 0;
       while (stack.length && ++seen <= 128) {
         const cur = stack.pop();
-        if (!cur) continue;
+        if (!cur || visited.has(cur)) continue;
+        visited.add(cur);
         if (cur.nodeType === 3) {
-          if (String(cur.nodeValue ?? '').trim()) return true;
+          const len = typeof cur.length === 'number' ? cur.length : String(cur.nodeValue ?? '').length;
+          if (len > LABEL_TEXT_MAX || totalChars + len > LABEL_TEXT_MAX) return false;
+          if (len > 0) {
+            totalChars += len;
+            const piece = typeof cur.substringData === 'function' ? cur.substringData(0, len) : String(cur.nodeValue ?? '');
+            if (piece.trim()) return true;
+          }
         } else if (cur.nodeType === 1) {
           if (isMarked(cur)) return false;
-          if (cur !== node && isDefinedCustomEl(cur) && !String(cur.getAttribute?.('aria-label') ?? '').trim()) return false;
-          if (String(cur.getAttribute?.('aria-label') ?? '').trim()) return true;
-          if (cur.tagName === 'IMG' && String(cur.getAttribute?.('alt') ?? '').trim()) return true;
+          if (cur === subjectNode) continue;
+          if (isValueBearingControl(cur)) {
+            if (isClosedControlSensitiveMeta(cur)) return false;
+            continue;
+          }
+          const curLbl = readAttr(cur, 'aria-label');
+          if (curLbl.overflow) return false;
+          if (cur !== node && isDefinedCustomEl(cur) && !curLbl.value.trim()) return false;
+          if (curLbl.value.trim()) return true;
+          if (cur.tagName === 'IMG') {
+            const curAlt = readAttr(cur, 'alt');
+            if (curAlt.overflow) return false;
+            if (curAlt.value.trim()) return true;
+          }
           const sr = cur.shadowRoot;
           if (sr?.childNodes) for (let i = sr.childNodes.length - 1; i >= 0; i--) stack.push(sr.childNodes[i]);
           if (cur.childNodes) for (let i = cur.childNodes.length - 1; i >= 0; i--) stack.push(cur.childNodes[i]);
@@ -3764,22 +3826,24 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       return false;
     };
     const hasNonEmptyDomOverride = (node, directAttr, refAttr, refProp) => {
-      if (String(node.getAttribute?.(directAttr) ?? '').trim()) return true;
+      const direct = readAttr(node, directAttr);
+      if (direct.overflow) return false;
+      if (direct.value.trim()) return true;
       const rn = node.getRootNode?.() ?? document;
-      const raw = String(node.getAttribute?.(refAttr) ?? '').trim();
-      if (raw && raw.length <= ATTR_MAX && typeof rn.getElementById === 'function') {
-        const ids = raw.split(/\s+/).filter(Boolean);
+      const rawAttr = readAttr(node, refAttr);
+      if (!rawAttr.overflow && rawAttr.value.trim() && typeof rn.getElementById === 'function') {
+        const ids = rawAttr.value.trim().split(/\s+/).filter(Boolean);
         if (ids.length <= 64) {
           for (const id of ids) {
             const refEl = rn.getElementById(id);
-            if (refEl && hasObservableNodeText(refEl)) return true;
+            if (refEl && hasObservableNodeText(refEl, node)) return true;
           }
         }
       }
       const list = node?.[refProp];
       if (list && typeof list.length === 'number' && list.length <= 64) {
         for (let i = 0; i < list.length; i++) {
-          if (list[i] && hasObservableNodeText(list[i])) return true;
+          if (list[i] && hasObservableNodeText(list[i], node)) return true;
         }
       }
       return false;
@@ -5384,7 +5448,7 @@ async function armAndReadFrame(frameId, targetFrameId, extFrameId, armClosedAndV
   // Track attempted arms separately from confirmed cleanup and cancel late-resolving timed-out arms (Round 10 P3-5).
   let armTimedOut = false;
   const armPromise = cmd('Runtime.evaluate', {
-    expression: `(${armTreeGuardInWorld})(${JSON.stringify(token)}, ${JSON.stringify(homeOrigin)}, ${JSON.stringify(SECRET_NAME.source)}, (${normalizeSecretText}), ${GUARD_NODES_MAX}, ${GUARD_FLAGGED_MAX}, ${GUARD_ENTRIES_MAX}, ${GUARD_TTL_MS}, ${JSON.stringify(STRONG_SECRET_DESC.source)})`,
+    expression: `(${armTreeGuardInWorld})(${JSON.stringify(token)}, ${JSON.stringify(homeOrigin)}, ${JSON.stringify(SECRET_NAME.source)}, (${normalizeSecretText}), ${GUARD_NODES_MAX}, ${GUARD_FLAGGED_MAX}, ${GUARD_ENTRIES_MAX}, ${GUARD_TTL_MS}, ${JSON.stringify(STRONG_SECRET_DESC.source)}, ${JSON.stringify(ORDINARY_FIELD_NAME.source)})`,
     contextId,
     returnByValue: true,
   }).then((r) => {
@@ -5456,7 +5520,7 @@ function hearTree() {
         target: { tabId, frameIds: [extFrameId] },
         injectImmediately: true,
         func: armClosedRootGuard,
-        args: [closedToken, home, SECRET_NAME.source, GUARD_NODES_MAX, GUARD_ENTRIES_MAX, GUARD_TTL_MS, STRONG_SECRET_DESC.source],
+        args: [closedToken, home, SECRET_NAME.source, GUARD_NODES_MAX, GUARD_ENTRIES_MAX, GUARD_TTL_MS, STRONG_SECRET_DESC.source, ORDINARY_FIELD_NAME.source],
       })).then((lateRes) => {
         if (closedArmTimedOut && Array.isArray(lateRes)) {
           const hit = lateRes.find((item) => item?.frameId === extFrameId);
