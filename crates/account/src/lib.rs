@@ -76,7 +76,7 @@ pub fn login_with_loop(
     loop_opt_in: bool,
 ) -> Result<LoggedIn, String> {
     let account = Account::from_env(env)?;
-    let backend = store::chosen_backend(env)?;
+    let chosen = store::chosen_backend_choice(env)?;
     let client = http::Client::new(&account);
     let store = Store::new(&account);
     // The generation this attempt started from. A logout while the browser
@@ -120,9 +120,20 @@ pub fn login_with_loop(
             }
             return Err("you signed out while this sign-in was waiting".into());
         }
-        let replaced = previous
-            .as_ref()
-            .and_then(|s| Some((s.revocation_endpoint.clone()?, store.secret(s)?)));
+        let replaced = previous.as_ref().and_then(|s| {
+            let endpoint = s.revocation_endpoint.clone()?;
+            // On an unsigned macOS release, read an existing Keychain item
+            // non-interactively so a user running `login` to recover from a
+            // stuck Keychain prompt never hits it again.
+            let secret = if s.backend == store::Backend::Keychain
+                && (chosen.file_until_signed || store::macos_unsigned_release())
+            {
+                store.try_secret_noninteractive(s).ok().flatten()?
+            } else {
+                store.secret(s)?
+            };
+            Some((endpoint, secret))
+        });
         // The new sign-in's refresh token goes with the revoke only to the
         // service that issued it, so the old grant's questions move to it.
         let heir = replaced
@@ -139,11 +150,12 @@ pub fn login_with_loop(
             issuer: account.issuer.clone(),
             generation,
             signed_in: true,
-            backend,
+            backend: chosen.backend,
             token_endpoint: meta.token_endpoint.clone(),
             revocation_endpoint: meta.revocation_endpoint.clone(),
             login: generation,
             signed_out_at: previous.as_ref().map(|s| s.signed_out_at).unwrap_or(0),
+            file_until_signed: chosen.file_until_signed,
         };
         let secret = Secret {
             generation,
@@ -179,26 +191,42 @@ pub fn login_with_loop(
 pub fn logout(env: &HashMap<String, String>) -> Result<Option<Account>, String> {
     let account = Account::from_env(env)?;
     let store = Store::new(&account);
-    let (was, revoke) = {
+    logout_with(&account, &store, |lock, state| {
+        store.sign_out(lock, state, store::Backend::File)
+    })
+}
+
+fn logout_with(
+    account: &Account,
+    store: &Store,
+    sign_out: impl FnOnce(&store::Lock, Option<&store::State>) -> Result<(), String>,
+) -> Result<Option<Account>, String> {
+    let (was, revoke, sign_out_err) = {
         let lock = store.lock()?;
         let state = store.state();
         let secret = state.as_ref().and_then(|s| store.secret(s));
         let was = state.as_ref().is_some_and(|s| s.signed_in);
         // Always a tombstone, even with nothing stored: a sign-in still
-        // waiting in the browser sees the generation move and stops.
-        store.sign_out(&lock, state.as_ref(), store::Backend::File)?;
+        // waiting in the browser sees the generation move and stops. Even if
+        // local secret deletion fails (e.g. a missing keychain), finish
+        // clearing local Pro/upload state and revoking the grant at the
+        // service before returning the error so a retry cannot lose the token.
+        let sign_out_err = sign_out(&lock, state.as_ref()).err();
         // The next sign-in, perhaps someone else's, chooses what's sent again (REN-2530).
-        uploads::clear(&account);
-        pro::reset_holding(&lock, &account);
+        uploads::clear(account);
+        pro::reset_holding(&lock, account);
         let revoke = state
             .and_then(|s| s.revocation_endpoint)
             .zip(secret.map(|s| s.refresh_token));
-        (was, revoke)
+        (was, revoke, sign_out_err)
     };
     if let Some((endpoint, refresh_token)) = revoke {
-        let _ = oauth::revoke(&http::Client::new(&account), &endpoint, &refresh_token, None);
+        let _ = oauth::revoke(&http::Client::new(account), &endpoint, &refresh_token, None);
     }
-    Ok(was.then_some(account))
+    if let Some(err) = sign_out_err {
+        return Err(err);
+    }
+    Ok(was.then_some(account.clone()))
 }
 
 fn has_flag(args: &[String], flag: &str) -> bool {
@@ -268,9 +296,10 @@ pub fn login_for_loop(io: &mut Io) -> LoginOutcome {
 }
 
 /// Whether a sign-in is stored here, read offline and silently: `install` asks this
-/// before it offers one.
+/// before it offers one. Uses `load_quietly` so a locked or denied Keychain item
+/// never triggers an interactive prompt during install or login pre-checks.
 pub fn has_sign_in(io: &Io) -> bool {
-    Account::from_env(&io.env).ok().is_some_and(|account| Session::load(&account).is_ok())
+    Account::from_env(&io.env).ok().is_some_and(|account| Session::load_quietly(&account).is_ok())
 }
 
 /// Whether a sign-in is recorded, from the stored state alone: the credential isn't
@@ -400,7 +429,11 @@ fn already_signed_in(io: &mut Io, unless_stale: bool) -> bool {
 
 fn already_signed_in_inner(io: &mut Io, unless_stale: bool) -> Option<()> {
     let account = Account::from_env(&io.env).ok()?;
-    let mut session = Session::load(&account).ok()?;
+    // Non-interactive read: if an existing Keychain entry would prompt (for example
+    // after a person declined the migration prompt and ran `npx impeccable login`
+    // as advised), skip straight to the fresh browser sign-in instead of repeating
+    // the Keychain dialog.
+    let mut session = Session::load_quietly(&account).ok()?;
     // A sign-in missing a scope the service now offers is the one the "needs a fresh
     // sign-in" notices send here: that one signs in again.
     if unless_stale && stale_grant::fresh_sign_in_adds(&account, &session.state) {
@@ -603,5 +636,118 @@ mod plain_run_tests {
             plain_for_the_run(&args, &mut io);
             assert_eq!(impeccable_common::steps::plain_for(&io), plain, "{args:?}");
         }
+    }
+
+    #[test]
+    fn logout_still_revokes_and_clears_when_local_delete_fails() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let seen = Arc::new(Mutex::new(String::new()));
+        let seen_srv = seen.clone();
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if std::time::Instant::now() >= deadline {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => return,
+                }
+            };
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut req = Vec::new();
+            let mut chunk = [0u8; 1024];
+            let mut expected_total: Option<usize> = None;
+            while std::time::Instant::now() < deadline {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        req.extend_from_slice(&chunk[..n]);
+                        if expected_total.is_none() {
+                            if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let headers = String::from_utf8_lossy(&req[..pos]);
+                                let cl = headers
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        k.eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse::<usize>().ok())
+                                            .flatten()
+                                    })
+                                    .unwrap_or(0);
+                                expected_total = Some(pos + 4 + cl);
+                            }
+                        }
+                        if expected_total.is_some_and(|need| req.len() >= need) {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            *seen_srv.lock().unwrap() = String::from_utf8_lossy(&req).into_owned();
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        });
+
+        let home = std::env::temp_dir().join(format!("logout-revoke-fail-{}", oauth::random_b64(12)));
+        let issuer = format!("http://{addr}");
+        let account = Account {
+            home: home.clone(),
+            issuer: issuer.clone(),
+        };
+        let store = Store::new(&account);
+        let state = store::State {
+            taste: false,
+            scopes: Vec::new(),
+            schema: 1,
+            issuer: issuer.clone(),
+            generation: 1,
+            signed_in: true,
+            backend: store::Backend::File,
+            token_endpoint: format!("{issuer}/oauth/token"),
+            revocation_endpoint: Some(format!("{issuer}/oauth/revoke")),
+            login: 1,
+            signed_out_at: 0,
+            file_until_signed: false,
+        };
+        let secret = store::Secret {
+            generation: 1,
+            refresh_token: "rt_must_be_revoked_even_on_delete_err".into(),
+            access_token: "at_1".into(),
+            access_expires_at: session::now() + 600,
+        };
+        {
+            let lock = store.lock().unwrap();
+            store.save(&lock, &state, &secret).unwrap();
+        }
+        // Seed an uploads preference file so we can verify logout clears it even on error.
+        let uploads_file = store.dir().join("uploads.json");
+        std::fs::write(&uploads_file, b"{}").unwrap();
+
+        let res = logout_with(&account, &store, |lock, prev| {
+            store.sign_out(lock, prev, store::Backend::File)?;
+            Err("simulated keychain delete failure".into())
+        });
+        server.join().unwrap();
+        let body = seen.lock().unwrap().clone();
+        let uploads_gone = !uploads_file.exists();
+        let _ = std::fs::remove_dir_all(&home);
+
+        assert_eq!(res.unwrap_err(), "simulated keychain delete failure");
+        assert!(uploads_gone, "logout must still clear uploads preference on local delete error");
+        assert!(
+            body.contains("/oauth/revoke") && body.contains("rt_must_be_revoked_even_on_delete_err"),
+            "logout must still revoke the refresh token at the service: {body}"
+        );
     }
 }
