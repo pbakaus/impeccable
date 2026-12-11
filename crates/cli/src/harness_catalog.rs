@@ -4,8 +4,8 @@
 //!
 //! The four declarations:
 //! - `skill`: the providers the skill installs into (`impeccable_skills::providers::skill_harnesses`).
-//! - `designHook`: the design-hook manifest each provider gets (`hook_manifest::provider_hook_artifacts`), and
-//!   Hermes's plugin (`impeccable_context::hermes`).
+//! - `designHook`: the design-hook manifest each provider gets (`hook_manifest::provider_hook_artifacts`),
+//!   Hermes's plugin (`impeccable_context::hermes`) and Pi's extension (`impeccable_context::pi`).
 //! - `ruleFile` and `loop`: what `loop connect` writes (`loop_connect::AGENTS`).
 //! - `seenRunning`: the harnesses presence recognises by process (`impeccable_mcp::presence`).
 //!
@@ -30,8 +30,10 @@ const SAME_HARNESS: &[(&str, &str)] = &[
     ("gemini-cli", "gemini"),
 ];
 
-/// The skill's provider whose design hook is the Hermes plugin rather than a hook manifest.
+/// The skill's providers whose design hook is a plugin rather than a hook manifest: Hermes's plugin and Pi's
+/// extension.
 const HERMES_PROVIDER: &str = ".hermes";
+const PI_PROVIDER: &str = ".pi";
 
 fn id_of(name: &str) -> &str {
     SAME_HARNESS.iter().find(|(n, _)| *n == name).map(|(_, id)| *id).unwrap_or(name)
@@ -83,6 +85,9 @@ fn entries() -> Vec<Entry> {
 fn design_hook(dir: &str, shared: bool) -> Value {
     if dir == HERMES_PROVIDER {
         return json!({ "file": null, "plugin": impeccable_context::hermes::PLUGIN_NAME });
+    }
+    if dir == PI_PROVIDER {
+        return json!({ "file": null, "plugin": impeccable_context::pi::EXTENSION_NAME });
     }
     // A harness that reads another's provider dir (Replit on `.agents`) gets that provider's hook files, which
     // belong to the other harness (`.agents` writes Codex's `.codex/hooks.json`), so it has no design hook of its own.
@@ -247,6 +252,10 @@ mod tests {
         assert_eq!(codex["designHook"]["file"], ".codex/hooks.json");
         let replit = all.iter().find(|h| h["id"] == "replit").unwrap();
         assert_eq!(replit["designHook"], Value::Null, "Replit reads Codex's dir, and the hook there is Codex's");
+        for id in ["hermes", "pi"] {
+            let plugin = all.iter().find(|h| h["id"] == id).unwrap();
+            assert_eq!(plugin["designHook"], json!({ "file": null, "plugin": "impeccable-design-hook" }), "{id}");
+        }
         assert_eq!(replit["loop"], Value::Null);
         let antigravity = all.iter().find(|h| h["id"] == "antigravity").unwrap();
         assert_eq!(antigravity["loop"]["offered"], true, "Loop is offered in Antigravity again (REN-3139)");
