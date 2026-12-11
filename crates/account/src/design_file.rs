@@ -8,7 +8,7 @@
 use crate::config::Account;
 use crate::http::{ApiError, Client};
 use crate::oauth;
-use crate::session::{self, now, Session, SessionError};
+use crate::session::{self, now, Session};
 use crate::store::{self, State, Store};
 use impeccable_common::Io;
 use serde_json::{json, Value};
@@ -313,83 +313,42 @@ fn write_meta(account: &Account, path: &Path, entry: &Value) {
     }
 }
 
-/// Authenticated bounded GET wrapped in one absolute deadline covering session
-/// load, token renewal, DNS, connect, and body read. Re-checks login and
-/// `design:read` scope after any renewal and before issuing the GET or 401 retry.
+/// Authenticated bounded GET using an already-live access token (never renews
+/// or spends a refresh token inside a detached worker). DNS, connect, and body
+/// read are bounded by `deadline`.
 fn fetch_design_file_within(
     account: Account,
-    expected_login: u64,
+    token: String,
     key: String,
     etag: Option<String>,
     deadline: std::time::Instant,
-) -> Result<Option<(u16, Option<String>, Value)>, SessionError> {
+) -> Result<(u16, Option<String>, Value), ApiError> {
     let left = deadline.saturating_duration_since(std::time::Instant::now());
     if left.is_zero() {
-        return Err(SessionError::Api(ApiError::Network("request timed out".into())));
+        return Err(ApiError::Network("request timed out".into()));
     }
     session::read_within(left, move || {
-        let rem = || deadline.saturating_duration_since(std::time::Instant::now());
-        let Some(mut session) = Session::load_for_upload_waiting(&account, rem().min(Duration::from_secs(4))) else {
-            return Err(SessionError::NotSignedIn);
-        };
-        if !session.state.signed_in
-            || session.state.login != expected_login
-            || !has_scope(&session.state)
-        {
-            return Ok(None);
-        }
-        let token = session.access_token()?;
-        if !session.state.signed_in
-            || session.state.login != expected_login
-            || !has_scope(&session.state)
-        {
-            return Ok(None);
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        if rem.is_zero() {
+            return Err(ApiError::Network("request timed out".into()));
         }
         let url = format!("{}/cli/v1/design/file", account.issuer);
-        let do_get = |token: &str| {
-            let left = rem();
-            if left.is_zero() {
-                return Err(ApiError::Network("request timed out".into()));
-            }
-            let client = Client::with_deadline(&account, left);
-            client.get_conditional_bounded(
-                &url,
-                token,
-                etag.as_deref(),
-                &[("Impeccable-Project", key.as_str())],
-                DESIGN_ENVELOPE_MAX,
-            )
-        };
-        match do_get(&token) {
-            Ok(ans) => Ok(Some(ans)),
-            Err(ApiError::Status { status: 401, .. }) => {
-                if rem().is_zero() {
-                    return Err(SessionError::Api(ApiError::Network("request timed out".into())));
-                }
-                session.refresh()?;
-                if !session.state.signed_in
-                    || session.state.login != expected_login
-                    || !has_scope(&session.state)
-                {
-                    return Ok(None);
-                }
-                let renewed = session.access_token()?;
-                if !session.state.signed_in
-                    || session.state.login != expected_login
-                    || !has_scope(&session.state)
-                {
-                    return Ok(None);
-                }
-                do_get(&renewed).map(Some).map_err(SessionError::Api)
-            }
-            Err(e) => Err(SessionError::Api(e)),
-        }
+        let client = Client::with_deadline(&account, rem);
+        client.get_conditional_bounded(
+            &url,
+            &token,
+            etag.as_deref(),
+            &[("Impeccable-Project", key.as_str())],
+            DESIGN_ENVELOPE_MAX,
+        )
     })
-    .unwrap_or_else(|| Err(SessionError::Api(ApiError::Network("request timed out".into()))))
+    .unwrap_or_else(|| Err(ApiError::Network("request timed out".into())))
 }
 
 /// Hidden detached worker `context` starts: `design-file-refresh --key <key>`.
 /// Non-interactive, bounded, silent, exit 0 on normal and network failure paths.
+/// Never renews a token: if no unexpired access token is available, it skips
+/// the read and leaves cached metadata untouched.
 pub fn run_refresh(args: &[String], io: &mut Io) -> i32 {
     let key_arg = match args {
         [flag, key] if flag == "--key" => key.as_str(),
@@ -413,14 +372,32 @@ pub fn run_refresh(args: &[String], io: &mut Io) -> i32 {
         return 0;
     };
     let login = state.login;
+    let session_wait = deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .min(Duration::from_secs(4));
+    let Some(session) = Session::load_for_upload_waiting(&account, session_wait) else {
+        return 0;
+    };
+    if !session.state.signed_in || session.state.login != login || !has_scope(&session.state) {
+        return 0;
+    }
+    // Never spend a refresh token in a bounded detached worker: use only an
+    // unexpired access token, otherwise skip cleanly with metadata untouched.
+    let Some(token) = session.existing_access_token().map(str::to_string) else {
+        return 0;
+    };
     let mpath = meta_path(&account, login, &key);
     let mdpath = markdown_path(&account, login, &key);
     let cpath = claim_path(&account, login, &key);
 
     // Allocate a strictly monotonic per-key generation under the lock so
     // out-of-order responses can never overwrite a newer worker's commit.
+    // Abort before fetching if the claim reservation cannot be written.
     let (my_gen, existing, etag) = {
-        let Ok(_lock) = store.lock_for(Duration::from_secs(1)) else {
+        let lock_wait = deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .min(Duration::from_secs(1));
+        let Ok(_lock) = store.lock_for(lock_wait) else {
             return 0;
         };
         if !store
@@ -438,7 +415,9 @@ pub fn run_refresh(args: &[String], io: &mut Io) -> i32 {
         let prev_claim_gen = read_claim(&cpath).map(|(_, g)| g).unwrap_or(0);
         let prev_meta_gen = existing.as_ref().and_then(|v| v["gen"].as_u64()).unwrap_or(0);
         let my_gen = prev_claim_gen.max(prev_meta_gen).saturating_add(1);
-        let _ = write_claim(&account, &cpath, now(), my_gen);
+        if !write_claim(&account, &cpath, now(), my_gen) {
+            return 0;
+        }
         // Only send If-None-Match when we still have a usable body for a `ready` entry.
         let etag = existing
             .as_ref()
@@ -449,7 +428,7 @@ pub fn run_refresh(args: &[String], io: &mut Io) -> i32 {
         (my_gen, existing, etag)
     };
 
-    let answer = fetch_design_file_within(account.clone(), login, key.clone(), etag, deadline);
+    let answer = fetch_design_file_within(account.clone(), token, key.clone(), etag, deadline);
 
     // Order cache writes and deletions with logout / sign-in replacement.
     let lock_wait = deadline
@@ -471,23 +450,18 @@ pub fn run_refresh(args: &[String], io: &mut Io) -> i32 {
         _ => return 0,
     }
 
-    // Reject out-of-order writes if a newer worker allocated a higher generation.
-    let latest_gen = read_claim(&cpath)
-        .map(|(_, g)| g)
-        .unwrap_or(0)
-        .max(read_meta(&mpath).and_then(|v| v["gen"].as_u64()).unwrap_or(0));
-    if latest_gen > my_gen {
+    // Require our exact claim reservation to still match at commit and no newer
+    // generation to have committed before writing anything.
+    let reservation_matches = read_claim(&cpath).is_some_and(|(_, g)| g == my_gen);
+    let committed_gen = read_meta(&mpath)
+        .and_then(|v| v["gen"].as_u64())
+        .unwrap_or(0);
+    if !reservation_matches || committed_gen >= my_gen {
         return 0;
     }
 
     match answer {
-        Ok(None) => {
-            // Renewal dropped `design:read` or changed login before the GET.
-            remove_file_quiet(&mdpath);
-            remove_file_quiet(&mpath);
-            remove_file_quiet(&cpath);
-        }
-        Ok(Some((304, new_etag, _))) => {
+        Ok((304, new_etag, _)) => {
             if let Some(mut meta) = existing {
                 if meta["state"] == "ready" && !valid_markdown_file(&mdpath) {
                     return 0;
@@ -506,7 +480,7 @@ pub fn run_refresh(args: &[String], io: &mut Io) -> i32 {
             }
             remove_file_quiet(&cpath);
         }
-        Ok(Some((200, new_etag, body))) => {
+        Ok((200, new_etag, body)) => {
             if body["version"] != 1 {
                 return 0;
             }
@@ -576,7 +550,11 @@ pub fn run_refresh(args: &[String], io: &mut Io) -> i32 {
             }
             remove_file_quiet(&cpath);
         }
-        Err(SessionError::Api(ApiError::Status { status: 422, .. })) => {
+        Err(ApiError::Status { status: 401, .. }) => {
+            // Never renew inside a detached worker: skip cleanly and leave
+            // cached metadata untouched (claim stays as short cooldown).
+        }
+        Err(ApiError::Status { status: 422, .. }) => {
             remove_file_quiet(&mdpath);
             let meta = json!({
                 "version": 1,
@@ -594,7 +572,7 @@ pub fn run_refresh(args: &[String], io: &mut Io) -> i32 {
             write_meta(&account, &mpath, &meta);
             remove_file_quiet(&cpath);
         }
-        Err(SessionError::Api(ApiError::Status { status: 403, ref code })) => {
+        Err(ApiError::Status { status: 403, ref code }) => {
             remove_file_quiet(&mdpath);
             let state_label = if code.as_deref() == Some("not_entitled") {
                 "not_entitled"
@@ -617,7 +595,7 @@ pub fn run_refresh(args: &[String], io: &mut Io) -> i32 {
             write_meta(&account, &mpath, &meta);
             remove_file_quiet(&cpath);
         }
-        Err(SessionError::Api(ApiError::Status { status: 404, .. })) => {
+        Err(ApiError::Status { status: 404, .. }) => {
             remove_file_quiet(&mdpath);
             let meta = json!({
                 "version": 1,
@@ -635,7 +613,7 @@ pub fn run_refresh(args: &[String], io: &mut Io) -> i32 {
             write_meta(&account, &mpath, &meta);
             remove_file_quiet(&cpath);
         }
-        Err(SessionError::Api(ApiError::Status { status: 429, .. })) => {
+        Err(ApiError::Status { status: 429, .. }) => {
             // Keep existing markdown AND its `validatedAt` freshness clock intact;
             // only bump `checkedAt` + `retryAfter` so rate limiting cannot keep
             // expired content alive forever.
@@ -656,7 +634,7 @@ pub fn run_refresh(args: &[String], io: &mut Io) -> i32 {
             write_meta(&account, &mpath, &meta);
             remove_file_quiet(&cpath);
         }
-        Ok(Some(_)) | Err(_) => {
+        Ok(_) | Err(_) => {
             // Keep the claim file in place for CLAIM_COOLDOWN_SECS as failure cooldown.
         }
     }
@@ -889,34 +867,53 @@ mod tests {
     }
 
     #[test]
-    fn renewal_dropping_design_read_scope_skips_fetch_and_clears_cache() {
+    fn expired_token_and_401_skip_without_renewing_or_touching_metadata() {
         let fake = Fake::start();
-        {
-            let mut k = fake.knobs.lock().unwrap();
-            k.design_read = true;
-            k.access_ttl = 1; // expire immediately so next refresh renews token
-        }
-        let env = fake.env("design-file-scope-drop");
+        fake.knobs.lock().unwrap().design_read = true;
+        let env = fake.env("design-file-no-renew");
         crate::login(&env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
 
-        // Force access token expiry and tell the fake server to drop `design:read` on renewal.
         let account = Account::from_env(&env).unwrap();
         let store = Store::new(&account);
-        let lock = store.lock().unwrap();
         let state = store.state().unwrap();
+        let mpath = meta_path(&account, state.login, KEY_A);
+        let mut io = io_with(env.clone());
+
+        // Seed cached metadata first.
+        fake.route(
+            "GET",
+            "/cli/v1/design/file",
+            200,
+            vec![("etag", "\"e1\"".into())],
+            json!({ "version": 1, "state": "ready", "markdown": "# Cached\n" }).to_string(),
+        );
+        assert_eq!(run_refresh(&["--key".into(), KEY_A.into()], &mut io), 0);
+        let meta_before = fs::read_to_string(&mpath).unwrap();
+        let token_hits_before = fake.hits("/oauth/token");
+
+        // 1. Expired access token: skips cleanly with zero /oauth/token and zero /cli/v1/design/file hits.
+        let lock = store.lock().unwrap();
         let mut secret = store.secret(&state).unwrap();
+        let orig_exp = secret.access_expires_at;
         secret.access_expires_at = 0;
         store.save(&lock, &state, &secret).unwrap();
         drop(lock);
-        fake.knobs.lock().unwrap().refresh_drops = vec!["design:read"];
 
-        let mut io = io_with(env);
+        let file_hits_before = fake.hits("/cli/v1/design/file");
         assert_eq!(run_refresh(&["--key".into(), KEY_A.into()], &mut io), 0);
-        assert_eq!(
-            fake.hits("/cli/v1/design/file"),
-            0,
-            "must not fetch /cli/v1/design/file after renewal drops design:read"
-        );
+        assert_eq!(fake.hits("/oauth/token"), token_hits_before, "worker must never renew tokens");
+        assert_eq!(fake.hits("/cli/v1/design/file"), file_hits_before, "expired token must skip GET");
+        assert_eq!(fs::read_to_string(&mpath).unwrap(), meta_before, "metadata must stay untouched");
+
+        // 2. Live access token receiving 401: skips without calling /oauth/token and keeps metadata untouched.
+        let lock = store.lock().unwrap();
+        secret.access_expires_at = orig_exp;
+        store.save(&lock, &state, &secret).unwrap();
+        drop(lock);
+        fake.route("GET", "/cli/v1/design/file", 401, vec![], b"");
+        assert_eq!(run_refresh(&["--key".into(), KEY_A.into()], &mut io), 0);
+        assert_eq!(fake.hits("/oauth/token"), token_hits_before, "401 must not trigger token renewal");
+        assert_eq!(fs::read_to_string(&mpath).unwrap(), meta_before, "401 must leave metadata untouched");
     }
 
     #[test]
