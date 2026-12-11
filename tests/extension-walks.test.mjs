@@ -822,9 +822,17 @@ describe('walk worker', () => {
   let opened;
   const walked = () => (opened ??= (async () => {
     await loaded;
+    const CHROME_DEBUGGER_DOMAINS = new Set(['Accessibility', 'Audits', 'CacheStorage', 'Console', 'CSS', 'Database', 'Debugger', 'DOM', 'DOMDebugger', 'DOMSnapshot', 'Emulation', 'Fetch', 'Input', 'Inspector', 'IO', 'Log', 'Network', 'Overlay', 'Page', 'Performance', 'Profiler', 'Runtime', 'Security', 'ServiceWorker', 'Storage', 'Target', 'Tracing', 'WebAudio', 'WebAuthn']);
     Object.assign(chrome.debugger, {
       async attach() {}, async detach() {},
-      async sendCommand(target, method, params) { sent.push(method); args.push(params); return (answers[method] ?? (() => ({})))(params, target); },
+      async sendCommand(target, method, params) {
+        const domain = String(method ?? '').split('.')[0];
+        if (!CHROME_DEBUGGER_DOMAINS.has(domain)) throw new Error(`Unsupported chrome.debugger domain: ${method}`);
+        if (method === 'Accessibility.getPartialAXTree') throw new Error('Forbidden secret-rereading command: Accessibility.getPartialAXTree');
+        sent.push(method);
+        args.push(params);
+        return (answers[method] ?? (() => ({})))(params, target);
+      },
     });
     Object.assign(chrome.tabs, {
       async create() { return { id: 11, windowId: 1 }; }, async get() { return { id: 11, windowId: 1, width: 800, height: 600, active: true }; },
@@ -1339,7 +1347,14 @@ describe('walk worker', () => {
     const describeParamsSeen = [];
     const cancelledTokens = [];
     const flaggedSet = new Set([200, 209, 211, 217, 218, 225]);
-    const containsFlaggedSet = new Set([237]);
+    const containsFlaggedSet = new Set([210, 216, 237]);
+    const batchCodes = (objectId, fnArgs, isDirect, isContains) => {
+      const oids = [objectId, ...(fnArgs ?? []).slice(1).map((a) => a?.objectId)];
+      return oids.map((oid) => {
+        const n = Number(String(oid ?? '').replace(/^el-/, ''));
+        return isDirect(n) ? 2 : isContains(n) ? 1 : 0;
+      });
+    };
     let topToken = null;
     // Execute the REAL production `armTreeGuardInWorld` and `classifyNodeInWorld` in a VM sandbox so the test harness never diverges from production (Round 10 P1-1).
     const unrefTimer = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; };
@@ -1408,9 +1423,6 @@ describe('walk worker', () => {
           lifecycleOrder.push(`fin:${tok === topToken ? 'top' : 'child'}`);
           return { result: { value: { status: tok === topToken ? 'check' : 'empty', token: tok, checkAll: true, rootTitleSecret: false } } };
         }
-        if (expr.includes('collectFlaggedNodesInWorld')) {
-          return { result: { objectId: 'flagged-arr' } };
-        }
         if (expr.includes('sealTreeGuardInWorld')) {
           lifecycleOrder.push(`seal:${tok === topToken ? 'top' : 'child'}`);
           return { result: { value: { ok: true, token: tok } } };
@@ -1421,30 +1433,15 @@ describe('walk worker', () => {
         }
         return { result: { value: page.seen } };
       },
-      'Runtime.getProperties': ({ objectId }) => {
-        if (objectId !== 'flagged-arr') return { result: [] };
-        const directIds = Array.from(flaggedSet);
-        const ancIds = Array.from(containsFlaggedSet).filter((id) => !flaggedSet.has(id));
-        const all = [...directIds, ...ancIds];
-        return {
-          result: [
-            ...all.map((id, idx) => ({ name: String(idx), value: { objectId: `el-${id}` } })),
-            { name: 'length', value: { value: all.length } },
-            { name: 'directCount', value: { value: directIds.length } },
-            { name: 'overflow', value: { value: false } },
-          ],
-        };
-      },
-      'Accessibility.getPartialAXTree': ({ objectId }) => {
-        const id = Number(String(objectId ?? '').replace('el-', ''));
-        return { nodes: Number.isInteger(id) ? [{ backendDOMNodeId: id }] : [] };
-      },
       'Runtime.releaseObjectGroup': () => ({}),
       'DOM.resolveNode': ({ backendNodeId }) => ({ object: { objectId: `el-${backendNodeId}` } }),
       'Runtime.callFunctionOn': ({ objectId, functionDeclaration, arguments: fnArgs }) => {
         const id = Number(String(objectId ?? '').replace('el-', ''));
         if (String(functionDeclaration ?? '').includes('classifyNodeInWorld')) {
           return { result: { value: classifyProdEl(id, functionDeclaration, fnArgs) } };
+        }
+        if (String(functionDeclaration ?? '').includes('classifyFlaggedBatchInWorld')) {
+          return { result: { value: batchCodes(objectId, fnArgs, (n) => flaggedSet.has(n), (n) => containsFlaggedSet.has(n)) } };
         }
         return { result: { value: { direct: flaggedSet.has(id), containsFlagged: flaggedSet.has(id) || containsFlaggedSet.has(id) } } };
       },
@@ -1589,7 +1586,7 @@ describe('walk worker', () => {
         () => { answers['Runtime.evaluate'] = guardEval((tok) => ({ result: { value: { status: 'empty', token: tok, checkAll: false, rootTitleSecret: false } } }), (tok) => ({ result: { value: { ok: false, token: tok } } })); },
         () => {
           answers['Runtime.evaluate'] = guardEval((tok) => ({ result: { value: { status: 'check', token: tok, checkAll: true, rootTitleSecret: false } } }));
-          answers['Accessibility.getPartialAXTree'] = () => { throw new Error('cdp lost'); };
+          answers['Runtime.callFunctionOn'] = () => ({ exceptionDetails: { text: 'cdp lost' } });
         },
         () => {
           answers['Page.createIsolatedWorld'] = ({ worldName }) => {
@@ -1630,10 +1627,11 @@ describe('walk worker', () => {
         chrome.scripting.executeScript = prevExec;
         answers['Page.createIsolatedWorld'] = was['Page.createIsolatedWorld'];
         answers['Runtime.evaluate'] = was['Runtime.evaluate'];
-        answers['Runtime.callFunctionOn'] = ({ objectId }) => ({ result: { value: flaggedSet.has(Number(String(objectId ?? '').replace('el-', ''))) } });
-        answers['Accessibility.getPartialAXTree'] = ({ objectId }) => {
-          const id = Number(String(objectId ?? '').replace('el-', ''));
-          return { nodes: Number.isInteger(id) ? [{ backendDOMNodeId: id }] : [] };
+        answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration, arguments: fnArgs }) => {
+          if (String(functionDeclaration ?? '').includes('classifyFlaggedBatchInWorld')) {
+            return { result: { value: batchCodes(objectId, fnArgs, (n) => flaggedSet.has(n), (n) => containsFlaggedSet.has(n)) } };
+          }
+          return { result: { value: flaggedSet.has(Number(String(objectId ?? '').replace('el-', ''))) } };
         };
         breakGuard();
         const withheld = await ops.hear({ what: 'tree' });
@@ -1697,8 +1695,11 @@ describe('walk worker', () => {
         return prevExec({ func, args: callArgs });
       };
       answers['Page.createIsolatedWorld'] = was['Page.createIsolatedWorld'];
-      answers['Runtime.callFunctionOn'] = ({ functionDeclaration }) => {
-        if (String(functionDeclaration ?? '').includes('isNodeFlaggedInWorld')) flagSrc = functionDeclaration;
+      answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration, arguments: fnArgs }) => {
+        if (String(functionDeclaration ?? '').includes('classifyFlaggedBatchInWorld')) {
+          flagSrc = functionDeclaration;
+          return { result: { value: batchCodes(objectId, fnArgs, (n) => flaggedSet.has(n), (n) => containsFlaggedSet.has(n)) } };
+        }
         if (String(functionDeclaration ?? '').includes('classifyNodeInWorld')) return { result: { value: { secret: false, marked: false } } };
         return { result: { value: false } };
       };
@@ -1711,7 +1712,6 @@ describe('walk worker', () => {
         }
         if (expr.includes('armTreeGuardInWorld')) { armSrc = expr.slice(1, expr.lastIndexOf(')("')); return { result: { value: { armed: true, token: tok, overflow: false } } }; }
         if (expr.includes('finishTreeGuardInWorld')) { finSrc = expr.slice(1, expr.lastIndexOf(')("')); return { result: { value: { status: 'check', token: tok, checkAll: true, rootTitleSecret: false } } }; }
-        if (expr.includes('collectFlaggedNodesInWorld')) { flagSrc = expr.slice(1, expr.lastIndexOf(')("')); return { result: { objectId: 'flagged-arr' } }; }
         if (expr.includes('sealTreeGuardInWorld')) { sealSrc = expr.slice(1, expr.lastIndexOf(')("')); return { result: { value: { ok: true, token: tok } } }; }
         if (expr.includes('cancelTreeGuardInWorld')) { cancelSrc = expr.slice(1, expr.lastIndexOf(')("')); return { result: { value: undefined } }; }
         return { result: { value: page.seen } };
@@ -1812,12 +1812,11 @@ describe('walk worker', () => {
       const armFn = vm.runInContext(`(${armSrc})`, guardCtx);
       const finFn = vm.runInContext(`(${finSrc})`, guardCtx);
       const sealFn = vm.runInContext(`(${sealSrc})`, guardCtx);
-      const collectFlaggedFn = vm.runInContext(`(${flagSrc})`, guardCtx);
+      const batchFlaggedFn = vm.runInContext(`(${flagSrc})`, guardCtx);
       const isFlaggedFn = function (tok) {
-        const arr = collectFlaggedFn(tok, 4_000);
-        const direct = arr.slice(0, arr.directCount).includes(this);
-        const containsFlagged = arr.includes(this);
-        return { direct, containsFlagged };
+        const res = batchFlaggedFn.call(this, tok);
+        const code = Array.isArray(res) ? res[0] : -1;
+        return { direct: code === 2, containsFlagged: code === 1 || code === 2 };
       };
       const cancelFn = vm.runInContext(`(${cancelSrc})`, guardCtx);
       // Concurrent tokens t1, t2, t3 coexist without clobbering.
@@ -2400,6 +2399,7 @@ describe('walk worker', () => {
           if (func?.name === 'finishClosedRootGuard') return [{ frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } }];
           return [];
         };
+        answers['DOM.resolveNode'] = ({ backendNodeId }) => ({ object: { objectId: `el-${backendNodeId}` } });
         answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' }, childFrames: [] } });
         answers['Page.createIsolatedWorld'] = was['Page.createIsolatedWorld'];
         answers['Accessibility.getFullAXTree'] = () => {
@@ -2474,27 +2474,18 @@ describe('walk worker', () => {
         };
         const prevResolve = answers['DOM.resolveNode'];
         const prevCallFn = answers['Runtime.callFunctionOn'];
-        const prevGetProps = answers['Runtime.getProperties'];
         answers['DOM.resolveNode'] = ({ backendNodeId }) => ({ object: { objectId: `el-${backendNodeId}` } });
-        answers['Runtime.getProperties'] = ({ objectId }) => (objectId === 'collapsed-flagged' ? {
-          result: [
-            { name: '0', value: { objectId: 'el-601' } },
-            { name: '1', value: { objectId: 'el-602' } },
-            { name: '2', value: { objectId: 'el-604' } },
-            { name: 'length', value: { value: 3 } },
-            { name: 'directCount', value: { value: 0 } },
-            { name: 'overflow', value: { value: false } },
-          ],
-        } : prevGetProps({ objectId }));
-        answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration }) => {
+        answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration, arguments: fnArgs }) => {
           const id = Number(String(objectId ?? '').replace('el-', ''));
           if (String(functionDeclaration ?? '').includes('classifyNodeInWorld')) return { result: { value: { secret: false, marked: false } } };
+          if (String(functionDeclaration ?? '').includes('classifyFlaggedBatchInWorld')) {
+            return { result: { value: batchCodes(objectId, fnArgs, () => false, (n) => n === 601 || n === 602 || n === 604) } };
+          }
           const hasCollapsedMarked = id === 601 || id === 602 || id === 604;
           return { result: { value: { direct: false, containsFlagged: hasCollapsedMarked } } };
         };
         const collapsedRes = await ops.hear({ what: 'tree' });
         answers['DOM.resolveNode'] = prevResolve;
-        answers['Runtime.getProperties'] = prevGetProps;
         answers['Runtime.callFunctionOn'] = prevCallFn;
         const collapsedJson = JSON.stringify(collapsedRes.value);
         assert.doesNotMatch(collapsedJson, /OPT_SECRET_4242|BTN_SECRET_918273/, 'containsFlagged scrubs collapsed option/button names and promotes select to secret (Round 12 P1-1)');
@@ -2756,6 +2747,7 @@ describe('walk worker', () => {
         };
         let finishAttempts = 0;
         let alwaysFailInvalidated = false;
+        answers['DOM.resolveNode'] = ({ backendNodeId }) => ({ object: { objectId: `el-${backendNodeId}` } });
         answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' }, childFrames: [] } });
         answers['Page.createIsolatedWorld'] = was['Page.createIsolatedWorld'];
         answers['Accessibility.getFullAXTree'] = () => ({
@@ -2868,14 +2860,16 @@ describe('walk worker', () => {
           Date.now = realNow;
         }
       }
-      // Round 16 P1-1, P1-2, P1-3, P2-4, P2-5 regressions:
-      // 1. Atomic finalization order (sealTreeGuardInWorld runs BEFORE finishClosedRootGuard and disconnects without cancelTreeGuardInWorld on success) + CDP CSS.styleSheetChanged invalidation + large 5,000-node page O(flagged) CDP command budget.
+      // Round 16/17 regressions:
+      // 1. Atomic finalization order (sealTreeGuardInWorld runs BEFORE finishClosedRootGuard and disconnects without cancelTreeGuardInWorld on success) + large 5,000-node nested table pruned in < 30 CDP commands with ZERO getPartialAXTree + verified partial output on budget exhaustion.
       {
         const order16 = [];
         let cancel16 = 0;
         const bigNodes = [
-          { nodeId: 'root', role: { value: 'RootWebArea' }, name: { value: 'Big Table' }, childIds: ['pw', ...Array.from({ length: 5000 }, (_, i) => `c${i}`)] },
+          { nodeId: 'root', role: { value: 'RootWebArea' }, name: { value: 'Big Table' }, childIds: ['form', 'tbl'] },
+          { nodeId: 'form', role: { value: 'form' }, backendDOMNodeId: 9000, childIds: ['pw'] },
           { nodeId: 'pw', role: { value: 'textbox' }, name: { value: 'Password' }, value: { value: 'BIG_PW_SECRET' }, backendDOMNodeId: 9001, childIds: [] },
+          { nodeId: 'tbl', role: { value: 'table' }, backendDOMNodeId: 9002, childIds: Array.from({ length: 5000 }, (_, i) => `c${i}`) },
           ...Array.from({ length: 5000 }, (_, i) => ({ nodeId: `c${i}`, role: { value: 'StaticText' }, name: { value: `Cell ${i}` }, backendDOMNodeId: 10000 + i, childIds: [] })),
         ];
         chrome.scripting.executeScript = async ({ target, func, args: fnArgs }) => {
@@ -2891,6 +2885,7 @@ describe('walk worker', () => {
           }
           return fids.map((fid) => ({ frameId: fid, documentId: `doc-${fid}`, result: undefined }));
         };
+        answers['DOM.resolveNode'] = ({ backendNodeId }) => ({ object: { objectId: `el-${backendNodeId}` } });
         answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' }, childFrames: [] } });
         answers['Accessibility.getFullAXTree'] = () => ({ nodes: bigNodes });
         answers['Runtime.evaluate'] = (p) => {
@@ -2899,7 +2894,6 @@ describe('walk worker', () => {
           if (expr.includes('verifyClosedGuardInExtWorld') && tok) return { result: { value: { ok: true, docToken: `${tok}:0` } } };
           if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
           if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'check', token: tok, checkAll: false, rootTitleSecret: false } } };
-          if (expr.includes('collectFlaggedNodesInWorld') && tok) return { result: { objectId: 'big-flagged' } };
           if (expr.includes('sealTreeGuardInWorld') && tok) {
             order16.push('sealOpen');
             return { result: { value: { ok: true, token: tok, keptArmed: false } } };
@@ -2907,24 +2901,41 @@ describe('walk worker', () => {
           if (expr.includes('cancelTreeGuardInWorld')) { cancel16++; return { result: { value: undefined } }; }
           return { result: { value: page.seen } };
         };
-        answers['Runtime.getProperties'] = ({ objectId }) => (objectId === 'big-flagged' ? {
-          result: [
-            { name: '0', value: { objectId: 'el-9001' } },
-            { name: 'length', value: { value: 1 } },
-            { name: 'directCount', value: { value: 1 } },
-            { name: 'overflow', value: { value: false } },
-          ],
-        } : { result: [] });
-        answers['Accessibility.getPartialAXTree'] = ({ objectId }) => ({ nodes: [{ backendDOMNodeId: Number(String(objectId).replace('el-', '')) }] });
+        answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration, arguments: fnArgs }) => {
+          if (String(functionDeclaration ?? '').includes('classifyFlaggedBatchInWorld')) {
+            return { result: { value: batchCodes(objectId, fnArgs, (n) => n === 9001, (n) => n === 9000) } };
+          }
+          return { result: { value: { secret: false, marked: false } } };
+        };
         const sentBeforeBig = sent.length;
         const bigRes = await ops.hear({ what: 'tree' });
         const bigCdpCount = sent.length - sentBeforeBig;
-        assert.equal(bigRes.value.nodes.length, 5002, 'large 5,000-node page with 1 password control stays readable (Round 16 P2-5)');
+        assert.equal(bigRes.value.nodes.length, 5004, 'large 5,000-node table page with 1 password control stays readable via top-down pruning (Round 16 P2-5, Round 17 P2-4)');
         assert.doesNotMatch(JSON.stringify(bigRes.value), /BIG_PW_SECRET/);
         assert.ok(JSON.stringify(bigRes.value).includes('Cell 4999'));
         assert.ok(bigCdpCount < 30, `expected < 30 CDP commands on 5,000-node page, got ${bigCdpCount}`);
         assert.deepEqual(order16, ['armClosed', 'sealOpen', 'finishClosed'], 'open guard seals BEFORE closed guard disconnects (Round 16 P1-1)');
         assert.equal(cancel16, 0, 'success path never leaves guards armed to be silently cancelled (Round 16 P1-1)');
+
+        // 1b. Budget-exceeded flat `containsFlagged` frontier withholds unverified nodes while preserving already-verified clean branches (Round 16 P2-5).
+        const flatNodes = [
+          { nodeId: 'root', role: { value: 'RootWebArea' }, name: { value: 'Mixed' }, childIds: ['clean-sec', 'huge-sec'] },
+          { nodeId: 'clean-sec', role: { value: 'region' }, name: { value: 'Public Section' }, backendDOMNodeId: 20001, childIds: ['clean-txt'] },
+          { nodeId: 'clean-txt', role: { value: 'StaticText' }, name: { value: 'PUBLIC_PRESERVED_OK' }, backendDOMNodeId: 20002, childIds: [] },
+          { nodeId: 'huge-sec', role: { value: 'region' }, backendDOMNodeId: 20003, childIds: Array.from({ length: 4200 }, (_, i) => `h${i}`) },
+          ...Array.from({ length: 4200 }, (_, i) => ({ nodeId: `h${i}`, role: { value: 'StaticText' }, name: { value: i === 4150 ? 'OVER_BUDGET_SECRET_4150' : `Item ${i}` }, backendDOMNodeId: 30000 + i, childIds: [] })),
+        ];
+        answers['Accessibility.getFullAXTree'] = () => ({ nodes: flatNodes });
+        answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration, arguments: fnArgs }) => {
+          if (String(functionDeclaration ?? '').includes('classifyFlaggedBatchInWorld')) {
+            return { result: { value: batchCodes(objectId, fnArgs, (n) => n === 34150, (n) => n === 20003) } };
+          }
+          return { result: { value: { secret: false, marked: false } } };
+        };
+        const partialRes = await ops.hear({ what: 'tree' });
+        const partialJson = JSON.stringify(partialRes.value);
+        assert.ok(partialJson.includes('PUBLIC_PRESERVED_OK'), 'verified clean branch preserved when another branch exceeds resolve budget');
+        assert.doesNotMatch(partialJson, /OVER_BUDGET_SECRET_4150/, 'unverified over-budget frontier nodes withheld as secret');
 
         // 2. CDP CSS.styleSheetChanged fired during read fails closed with unstable: true, retryable: false (Round 16 P1-2).
         answers['Accessibility.getFullAXTree'] = () => {
@@ -2963,7 +2974,7 @@ describe('walk worker', () => {
       chrome.webNavigation.frames = prevFrames;
       chrome.scripting.executeScript = prevExec;
       Object.assign(answers, was);
-      for (const key of ['Accessibility.getFullAXTree', 'Accessibility.getPartialAXTree', 'DOM.describeNode', 'DOM.getFrameOwner', 'DOM.resolveNode', 'Runtime.callFunctionOn', 'Runtime.getProperties', 'Runtime.releaseObject', 'Runtime.releaseObjectGroup']) if (!(key in was)) delete answers[key];
+      for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'DOM.getFrameOwner', 'DOM.resolveNode', 'Runtime.callFunctionOn', 'Runtime.releaseObject', 'Runtime.releaseObjectGroup']) if (!(key in was)) delete answers[key];
     }
   });
 

@@ -132,27 +132,18 @@ describe('agent session', () => {
       if (expr.includes('verifyClosedGuardInExtWorld') && tok) return { result: { value: { ok: true, docToken: `${tok}:0` } } };
       if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
       if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'check', token: tok, checkAll: true, rootTitleSecret: false } } };
-      if (expr.includes('collectFlaggedNodesInWorld') && tok) return { result: { objectId: 'agent-flagged' } };
       if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok } } };
       if (expr.includes('cancelTreeGuardInWorld')) return { result: { value: undefined } };
       return { result: { value: {} } };
-    },
-    'Runtime.getProperties': ({ objectId }) => (objectId === 'agent-flagged' ? {
-      result: [
-        { name: '0', value: { objectId: 'node-90' } },
-        { name: 'length', value: { value: 1 } },
-        { name: 'directCount', value: { value: 1 } },
-        { name: 'overflow', value: { value: false } },
-      ],
-    } : { result: [] }),
-    'Accessibility.getPartialAXTree': ({ objectId }) => {
-      const id = Number(String(objectId ?? '').replace('node-', ''));
-      return { nodes: Number.isInteger(id) ? [{ backendDOMNodeId: id }] : [] };
     },
     'Runtime.releaseObjectGroup': () => ({}),
     'DOM.resolveNode': ({ backendNodeId }) => ({ object: { objectId: `node-${backendNodeId}` } }),
     'Runtime.callFunctionOn': ({ objectId, functionDeclaration, arguments: fnArgs }) => {
       const id = Number(String(objectId ?? '').replace('node-', ''));
+      if (String(functionDeclaration ?? '').includes('classifyFlaggedBatchInWorld')) {
+        const oids = [objectId, ...(fnArgs ?? []).slice(1).map((a) => a?.objectId)];
+        return { result: { value: oids.map((oid) => (oid === 'node-90' ? 2 : 0)) } };
+      }
       if (String(functionDeclaration ?? '').includes('classifyNodeInWorld')) {
         const el = ELEMENTS[id];
         if (!el) return { result: { value: { secret: false, marked: false } } };
@@ -218,7 +209,13 @@ describe('agent session', () => {
     notifications: { async create(id, options) { shown.notices.set(id, options); }, async clear(id) { shown.notices.delete(id); }, onClicked: event('notice-clicked') },
     debugger: {
       onEvent: event('debugger-event'), onDetach: event('detach'), async attach() {}, async detach() {},
-      async sendCommand(_target, method, params) { sent.push(method); args.push(params); return (answers[method] ?? (() => ({})))(params); },
+      async sendCommand(_target, method, params) {
+        const domain = String(method ?? '').split('.')[0];
+        const allowed = new Set(['Accessibility', 'Audits', 'CacheStorage', 'Console', 'CSS', 'Database', 'Debugger', 'DOM', 'DOMDebugger', 'DOMSnapshot', 'Emulation', 'Fetch', 'Input', 'Inspector', 'IO', 'Log', 'Network', 'Overlay', 'Page', 'Performance', 'Profiler', 'Runtime', 'Security', 'ServiceWorker', 'Storage', 'Target', 'Tracing', 'WebAudio', 'WebAuthn']);
+        if (!allowed.has(domain)) throw new Error(`Unsupported chrome.debugger domain: ${method}`);
+        if (method === 'Accessibility.getPartialAXTree') throw new Error('Forbidden secret-rereading command: Accessibility.getPartialAXTree');
+        sent.push(method); args.push(params); return (answers[method] ?? (() => ({})))(params);
+      },
     },
     storage: { session: area(), local: area(), sync: { async get(defaults) { return defaults; } }, onChanged: event('storage-changed') },
     tabs: {
