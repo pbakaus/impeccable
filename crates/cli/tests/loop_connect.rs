@@ -4479,10 +4479,95 @@ exit 0
     assert!(!trusted_list.exists(), "loop connect touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
     assert!(text(&conn).contains("/hooks"), "expected manual /hooks step when trust is opted out: {}", text(&conn));
 
-    // 4. Default behavior (IMPECCABLE_NO_CODEX_TRUST unset) still trusts user-scope skill hooks.
+    // 4. `loop connect --upgrade` with opt-out skips trust and still surfaces `/hooks` in text and JSON.
+    let raw_hooks = fs::read_to_string(codex.join("hooks.json")).unwrap();
+    let mut hooks_doc: serde_json::Value = serde_json::from_str(&raw_hooks).unwrap();
+    hooks_doc["hooks"].as_object_mut().unwrap().remove("Stop");
+    fs::write(codex.join("hooks.json"), hooks_doc.to_string()).unwrap();
+    let up_json = b.run_in(&project, &["loop", "connect", "--upgrade", "--agent", "codex", "--json"]);
+    assert!(up_json.status.success(), "upgrade --json failed: {}", text(&up_json));
+    let up_v: serde_json::Value = serde_json::from_slice(&up_json.stdout).unwrap();
+    assert_eq!(up_v["folders"][0]["nextStep"], "Approve hooks in Codex via /hooks", "{up_v}");
+    assert!(!trusted_list.exists(), "upgrade --json touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
+
+    // Re-trigger a changed upgrade to verify text output carries the `/hooks` reminder too.
+    fs::write(codex.join("hooks.json"), hooks_doc.to_string()).unwrap();
+    let up_txt = b.run_in(&project, &["loop", "connect", "--upgrade", "--agent", "codex"]);
+    assert!(up_txt.status.success(), "upgrade text failed: {}", text(&up_txt));
+    assert!(text(&up_txt).contains("/hooks"), "expected /hooks reminder in upgrade text: {}", text(&up_txt));
+    assert!(!trusted_list.exists(), "upgrade text touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
+
+    // 5. Default behavior (IMPECCABLE_NO_CODEX_TRUST unset) still trusts user-scope skill hooks and Loop hooks.
     b.env.remove("IMPECCABLE_NO_CODEX_TRUST");
     let out = b.run_in(&project, &["update", "-y", "--user", "--providers=codex"]);
     assert!(out.status.success(), "default update failed: {}", text(&out));
-    let trusted = fs::read_to_string(&trusted_list).expect("default update should trust user-scope Codex skill hooks");
-    assert!(trusted.contains(":post_tool_use:") && trusted.contains(":stop:"), "{trusted}");
+    let up_default = b.run_in(&project, &["loop", "connect", "--upgrade", "--agent", "codex"]);
+    assert!(up_default.status.success(), "default upgrade failed: {}", text(&up_default));
+    let trusted_before = fs::read(&trusted_list).expect("default update/upgrade should trust Codex hooks");
+    let trusted_str = String::from_utf8_lossy(&trusted_before);
+    assert!(trusted_str.contains(":post_tool_use:") && trusted_str.contains(":stop:"), "{trusted_str}");
+
+    // 6. Teardown with IMPECCABLE_NO_CODEX_TRUST=1 (`loop disconnect` + `logout`):
+    // hooks are removed from hooks.json while existing trust entries stay byte-for-byte unchanged.
+    b.env.insert("IMPECCABLE_NO_CODEX_TRUST".into(), "1".into());
+    let disc = b.run_in(&project, &["loop", "disconnect"]);
+    assert!(disc.status.success(), "loop disconnect failed: {}", text(&disc));
+    assert_eq!(
+        fs::read(&trusted_list).unwrap(),
+        trusted_before,
+        "loop disconnect modified Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1"
+    );
+    let after_disc = fs::read_to_string(codex.join("hooks.json")).unwrap();
+    assert!(!after_disc.contains("loop-hook"), "Loop hooks should be removed on disconnect: {after_disc}");
+
+    // Seed a SessionStart hook and a file-backed sign-in, then run `logout` with IMPECCABLE_NO_CODEX_TRUST=1.
+    let mut hooks_v: serde_json::Value = serde_json::from_str(&after_disc).unwrap();
+    hooks_v["hooks"]["SessionStart"] = serde_json::json!([{
+        "hooks": [{
+            "type": "command",
+            "command": "IMPECCABLE_HOOK_HARNESS=codex '/tmp/fake-launcher' hook",
+            "timeout": 5
+        }]
+    }]);
+    fs::write(codex.join("hooks.json"), hooks_v.to_string()).unwrap();
+    let account = impeccable_account::config::Account {
+        issuer: ACCOUNT.into(),
+        home: PathBuf::from(&b.env["IMPECCABLE_HOME"]),
+    };
+    let store = impeccable_account::store::Store::new(&account);
+    let lock = store.lock().unwrap();
+    let state = impeccable_account::store::State {
+        taste: false,
+        schema: 1,
+        scopes: vec![],
+        issuer: ACCOUNT.into(),
+        generation: 1,
+        signed_in: true,
+        backend: impeccable_account::store::Backend::File,
+        token_endpoint: format!("{ACCOUNT}/oauth/token"),
+        revocation_endpoint: None,
+        login: 1,
+        signed_out_at: 0,
+    };
+    let secret = impeccable_account::store::Secret {
+        generation: 1,
+        refresh_token: "rt".into(),
+        access_token: "at".into(),
+        access_expires_at: impeccable_account::session::now() + 3600,
+    };
+    store.save(&lock, &state, &secret).unwrap();
+    drop(lock);
+
+    let lo = b.run_in(&project, &["logout"]);
+    assert!(lo.status.success(), "logout failed: {}", text(&lo));
+    assert_eq!(
+        fs::read(&trusted_list).unwrap(),
+        trusted_before,
+        "logout modified Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1"
+    );
+    let after_lo = fs::read_to_string(codex.join("hooks.json")).unwrap();
+    assert!(
+        !after_lo.contains("IMPECCABLE_HOOK_HARNESS=codex"),
+        "SessionStart hook should be removed on logout: {after_lo}"
+    );
 }

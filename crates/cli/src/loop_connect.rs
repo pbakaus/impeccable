@@ -999,16 +999,20 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
                     && fs::canonicalize(&s.root).unwrap_or_else(|_| s.root.clone()) == root_canon
             });
             match upgrade_folder_hooks(io, &home, d, root.clone(), &helper, &support, existing) {
-                Ok(_) => {
+                Ok(changed) => {
                     let after = existing_loop_hooks(d, &root, &helper);
                     let added: Vec<String> = after.into_iter().filter(|h| !had.contains(h)).collect();
-                    folders.push(json!({
+                    let mut row = json!({
                         "agent": d.harness,
                         "path": path_str,
                         "had": had,
                         "added": added,
                         "skipped": false,
-                    }));
+                    });
+                    if d.harness == "codex" && codex_trust::opted_out(io) && (changed || !row["added"].as_array().is_none_or(Vec::is_empty)) {
+                        row["nextStep"] = json!("Approve hooks in Codex via /hooks");
+                    }
+                    folders.push(row);
                 }
                 Err(e) => {
                     failed += 1;
@@ -1094,6 +1098,7 @@ fn format_upgrade_folders(home: &Path, value: &Value, check_only: bool) -> (Stri
             .flatten()
             .filter_map(Value::as_str)
             .collect();
+        let next_step = f["nextStep"].as_str();
         if !added.is_empty() {
             if check_only {
                 upgraded.push_str(&format!(
@@ -1106,6 +1111,11 @@ fn format_upgrade_folders(home: &Path, value: &Value, check_only: bool) -> (Stri
                     added.join(", ")
                 ));
             }
+        } else if next_step.is_some() && !check_only {
+            upgraded.push_str(&format!("Upgraded Loop hooks in {display}.\n"));
+        }
+        if let Some(step) = next_step {
+            upgraded.push_str(&format!("  {step}\n"));
         }
     }
     (upgraded, errors)
