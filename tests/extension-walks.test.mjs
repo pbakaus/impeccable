@@ -3572,6 +3572,38 @@ describe('walk worker', () => {
         assert.equal(r27ForbiddenReads, 0, 'closed-root hasObservableNodeText never reads nested textarea or oversized text nodeValue (Round 27 P2-2)');
         vm.runInContext(`(${closedFinSrc})("r27c", 5000)`, r27ClosedSb);
 
+        // Round 28 regressions:
+        // - P1-1: Paired PIN-setting form ("PIN" + "PIN confirmation" + "Repeat PIN" + "Re-type PIN") redacts every copy while "Map pin" stays readable.
+        // - P1-2: Deterministic O(n) ordinary-field recognizer rejects adversarial repeated "street address ..." payloads in < 20ms without regex backtracking, and oversized (> 4096 char) labels fail closed promptly.
+        const r28Pin = makeEl('input', { type: 'text', 'aria-label': 'PIN' });
+        const r28PinConfirm = makeEl('input', { type: 'text', 'aria-label': 'PIN confirmation' });
+        const r28PinRepeat = makeEl('input', { type: 'text', 'aria-label': 'Repeat PIN' });
+        const r28PinRetype = makeEl('input', { type: 'text', 'aria-label': 'Re-type PIN' });
+        const r28MapPin = makeEl('input', { type: 'text', 'aria-label': 'Map pin' });
+        const r28Redos = makeEl('input', { type: 'text', 'aria-label': `${'street address '.repeat(80)}!` });
+        const r28Huge = makeEl('input', { type: 'text', 'aria-label': 'a'.repeat(10_000) });
+        const r28Body = makeEl('body', {}, [r28Pin, r28PinConfirm, r28PinRepeat, r28PinRetype, r28MapPin, r28Redos, r28Huge]);
+        const r28Doc = { firstElementChild: r28Body, documentElement: r28Body, body: r28Body, getElementById: () => null };
+        for (const n of [r28Pin, r28PinConfirm, r28PinRepeat, r28PinRetype, r28MapPin, r28Redos, r28Huge, r28Body]) n.getRootNode = () => r28Doc;
+        const r28Sb = vm.createContext({
+          globalThis: null, document: r28Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r28Sb.globalThis = r28Sb;
+        const r28Start = Date.now();
+        assert.equal(vm.runInContext(`(${armSrc})("r28", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r28Sb).armed, true);
+        assert.ok(Date.now() - r28Start < 500, 'deterministic O(n) ordinary-field recognizer completes promptly on repeated ambiguous phrases (Round 28 P1-2)');
+        const r28St = r28Sb.__impeccableTreeGuards.get('r28');
+        assert.equal(r28St.secret.has(r28Pin), true, 'PIN redacts (Round 28 P1-1)');
+        assert.equal(r28St.secret.has(r28PinConfirm), true, 'PIN confirmation redacts (Round 28 P1-1)');
+        assert.equal(r28St.secret.has(r28PinRepeat), true, 'Repeat PIN redacts (Round 28 P1-1)');
+        assert.equal(r28St.secret.has(r28PinRetype), true, 'Re-type PIN redacts (Round 28 P1-1)');
+        assert.equal(r28St.secret.has(r28MapPin), false, 'Map pin stays readable (Round 28 P1-1)');
+        assert.equal(r28St.secret.has(r28Huge), true, 'oversized >4096 char label fails closed as secret (Round 28 P1-2)');
+        assert.equal(r28St.isOrdinaryText(`${'street address '.repeat(80)}!`), false, 'adversarial repeated street-address string rejected in O(n) (Round 28 P1-2)');
+        assert.equal(r28St.isOrdinaryText('ZIP / Postal code'), true, 'ZIP / Postal code recognized by O(n) tokenizer (Round 28 P1-2)');
+        assert.equal(r28St.isOrdinaryText('Postal code (billing address)'), true, 'Postal code (billing address) recognized by O(n) tokenizer (Round 28 P1-2)');
+
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
         const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });
