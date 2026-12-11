@@ -3604,6 +3604,65 @@ describe('walk worker', () => {
         assert.equal(r28St.isOrdinaryText('ZIP / Postal code'), true, 'ZIP / Postal code recognized by O(n) tokenizer (Round 28 P1-2)');
         assert.equal(r28St.isOrdinaryText('Postal code (billing address)'), true, 'Postal code (billing address) recognized by O(n) tokenizer (Round 28 P1-2)');
 
+        // Round 29 regressions:
+        // - P1-1: Direct-control Web Animation (`effect.target === customBox`) is caught in BOTH `arm` and `seal` even when the control has no external `labelDeps`!
+        // - P1-2: `<fieldset><legend>Credit card</legend>` redacts `"Full name"` (cardholder name) while preserving `"Postal code"` across open DOM, closed shadow DOM, and AX!
+        // - P2-3: Payment-prefixed `name="payment_card_postal_code"` with explicit `"Postal code"` label stays readable, while specific `payment_card_number` and `payment_card_full_name` (`Full name`) still redact!
+        const r29AnimCtrl = makeEl('div', { role: 'textbox', 'aria-label': 'Note' });
+        const r29PlainCtrl = makeEl('input', { type: 'text', 'aria-label': 'Search' });
+        const r29Legend = makeEl('legend', {}, [makeText('Credit card')]);
+        const r29CardName = makeEl('input', { type: 'text', 'aria-label': 'Full name' });
+        const r29CardZip = makeEl('input', { type: 'text', 'aria-label': 'Postal code' });
+        const r29Fs = makeEl('fieldset', {}, [r29Legend, r29CardName, r29CardZip]);
+        const r29PrefixZipLbl = makeEl('label', { for: 'r29-pzip' }, [makeText('Postal code')]);
+        const r29PrefixZip = makeEl('input', { id: 'r29-pzip', name: 'payment_card_postal_code', type: 'text' });
+        r29PrefixZip.labels = [r29PrefixZipLbl];
+        const r29PrefixNum = makeEl('input', { name: 'payment_card_number', type: 'text', 'aria-label': 'Postal code' });
+        const r29PrefixFullName = makeEl('input', { name: 'payment_card_full_name', type: 'text', 'aria-label': 'Full name' });
+        const r29BareCard = makeEl('input', { name: 'payment_card', type: 'text' });
+        const r29Body = makeEl('body', {}, [r29AnimCtrl, r29PlainCtrl, r29Fs, r29PrefixZipLbl, r29PrefixZip, r29PrefixNum, r29PrefixFullName, r29BareCard]);
+        const r29DirectAnim = { playState: 'running', effect: { target: r29AnimCtrl, pseudoElement: '::after', getKeyframes: () => [{ content: '"Note"' }, { content: '"Verification code"' }] } };
+        const r29Doc = {
+          firstElementChild: r29Body, documentElement: r29Body, body: r29Body,
+          getElementById: () => null,
+          getAnimations: () => [r29DirectAnim],
+        };
+        for (const n of [r29AnimCtrl, r29PlainCtrl, r29Legend, r29CardName, r29CardZip, r29Fs, r29PrefixZipLbl, r29PrefixZip, r29PrefixNum, r29PrefixFullName, r29BareCard, r29Body]) n.getRootNode = () => r29Doc;
+        const r29Sb = vm.createContext({
+          globalThis: null, document: r29Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r29Sb.globalThis = r29Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r29", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r29Sb).armed, true);
+        const r29St = r29Sb.__impeccableTreeGuards.get('r29');
+        assert.equal(r29St.secret.has(r29AnimCtrl), true, 'direct-control content-affecting animation flags control at arm without needing external labelDeps (Round 29 P1-1)');
+        assert.equal(r29St.secret.has(r29PlainCtrl), false, 'unrelated plain control stays readable alongside direct-animated control (Round 29 P1-1)');
+        assert.equal(r29St.secret.has(r29CardName), true, 'Full name inside Credit card fieldset redacts as cardholder name (Round 29 P1-2)');
+        assert.equal(r29St.secret.has(r29CardZip), false, 'Postal code inside Credit card fieldset stays readable (Round 29 P1-2)');
+        assert.equal(r29St.secret.has(r29PrefixZip), false, 'payment_card_postal_code with explicit Postal code label stays readable (Round 29 P2-3)');
+        assert.equal(r29St.secret.has(r29PrefixNum), true, 'specific payment_card_number always redacts even with Postal code label (Round 29 P2-3)');
+        assert.equal(r29St.secret.has(r29PrefixFullName), true, 'payment_card_full_name with Full name label redacts (Round 29 P2-3)');
+        assert.equal(r29St.secret.has(r29BareCard), true, 'bare name=payment_card without ordinary address label redacts (Round 29 P2-3)');
+        // Verify closed-root guard also redacts Full name inside Credit card fieldset while preserving Postal code!
+        const r29ChHost = makeEl('div', { id: 'r29-ch' });
+        const r29ChLegend = makeEl('legend', {}, [makeText('Credit card')]);
+        const r29ChName = makeEl('input', { type: 'text', 'aria-label': 'Full name' });
+        const r29ChFs = makeEl('fieldset', {}, [r29ChLegend, r29ChName]);
+        const r29ChRoot = { nodeType: 11, host: r29ChHost, firstElementChild: r29ChFs, childNodes: [r29ChFs], getElementById: () => null };
+        for (const n of [r29ChLegend, r29ChName, r29ChFs]) n.getRootNode = () => r29ChRoot;
+        const r29ChBody = makeEl('body', {}, [r29ChHost]);
+        const r29ChDoc = { firstElementChild: r29ChBody, documentElement: r29ChBody, body: r29ChBody, getElementById: () => null };
+        r29ChHost.getRootNode = () => r29ChDoc;
+        r29ChBody.getRootNode = () => r29ChDoc;
+        const r29ChSb = vm.createContext({
+          globalThis: null, document: r29ChDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          chrome: { dom: { openOrClosedShadowRoot: (el) => (el === r29ChHost ? r29ChRoot : null) } },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r29ChSb.globalThis = r29ChSb;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r29c", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r29ChSb).closedTainted, true, 'closed-root Full name inside Credit card fieldset taints as cardholder (Round 29 P1-2)');
+        vm.runInContext(`(${closedFinSrc})("r29c", 5000)`, r29ChSb);
+
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
         const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });

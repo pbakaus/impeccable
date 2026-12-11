@@ -1878,8 +1878,8 @@ function normalizeSecretText(s) {
  * still catches every explicit secret instruction (verification code, PIN, card number, password, CVV, etc.) while allowing passive billing guidance (Round 22 P1-3).
  */
 const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|numero\s+de\s+tarjeta|codigo\s+de\s+(?:seguridad|verificacion)|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+de\s+(?:securite|verification)|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder|owner(?:\s+name)?)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder|owner(?:name)?)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|owner(?:\s+name)?|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|single\s*use|one\s*use|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|text\s+message|e\s*mail|temp(?:orary)?|access|unlock|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\bcode\s+(?:sent\s+(?:by|via|to)\s+(?:sms|text|phone|mobile|e\s*mail|your\s+(?:phone|mobile|e\s*mail|device|app|number))|from\s+(?:(?:your|the)\s+)?(?:sms|text|phone|e\s*mail|authenticator|app|device)|we\s+(?:just\s+)?sent|you\s+received|to\s+(?:confirm|verify|sign\s+in|log\s+in|continue|authenticate|unlock))\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm(?:ation)?|re\s*enter|re\s*type|repeat|verify|verification|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|e\s*mail|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|\d+\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed|confirm(?:ation)?|verif(?:y|ication)|repeat|again|re\s*enter|re\s*type|check|match)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
-/** Deterministic O(n) ordinary-field recognizer (no backtracking regex): returns true ONLY when a short normalized label consists solely of ordinary field terms and neutral qualifiers with at least one core field term (Round 20 P2-3, Round 27 P2-3, Round 28 P1-2). */
-function isOrdinaryFieldName(normText) {
+/** Deterministic O(n) ordinary-field recognizer (no backtracking regex): returns true ONLY when a short normalized label consists solely of ordinary field terms and neutral qualifiers with at least one core field term. When `allowPersonName` is false (payment-group context or payment-prefixed `name`/`id` resolution), person-name fields (`Full name`, `First name`, `Last name`) are NOT exempted so cardholder inputs still redact (Round 20 P2-3, Round 27 P2-3, Round 28 P1-2, Round 29 P1-2, P2-3). */
+function isOrdinaryFieldName(normText, allowPersonName = true) {
   const raw = String(normText ?? '').trim();
   if (!raw || raw.length > 160) return false;
   const tokens = raw.toLowerCase().split(/\s+/);
@@ -1890,16 +1890,18 @@ function isOrdinaryFieldName(normText) {
     'street', 'address', 'apt', 'apartment', 'suite', 'unit', 'email', 'phone', 'company',
     'postleitzahl', 'rechnungsadresse', 'lieferadresse', 'strasse', 'stadt', 'land', 'ciudad', 'pais',
     'ville', 'pays', 'indirizzo', 'citta', 'cep', 'endereco',
-    '郵便番号', '住所', '請求先住所', '市区町村', 'お名前', 'メール', 'メールアドレス', '電話番号', '検索', 'クーポンコード',
+    '郵便番号', '住所', '請求先住所', '市区町村', 'メール', 'メールアドレス', '電話番号', '検索', 'クーポンコード',
     '邮政编码', '郵政編碼', '邮编', '郵編', '地址', '账单地址', '賬單地址', '城市', '搜索',
     '우편번호', '주소', '검색', 'адрес', 'город', 'поиск',
   ]);
+  const personOne = new Set(['お名前']);
   const twoWord = new Set([
     'postal code', 'post code', 'zip code', 'street address', 'address line', 'promo code', 'coupon code',
     'discount code', 'voucher code', 'referral code', 'e mail', 'email address', 'phone number',
-    'first name', 'last name', 'full name', 'company name', 'card title', 'map pin', 'pin note',
+    'company name', 'card title', 'map pin', 'pin note',
     'postcard number', 'codigo postal', 'code postal', 'codice postale', '청구 주소', 'почтовый индекс',
   ]);
+  const personTwo = new Set(['first name', 'last name', 'full name']);
   const threeWord = new Set([
     'e mail address', 'pin to top', 'direccion de facturacion', 'direccion de envio',
     'adresse de facturation', 'adresse de livraison',
@@ -1917,12 +1919,15 @@ function isOrdinaryFieldName(normText) {
       i += 3;
       continue;
     }
-    if (i + 1 < tokens.length && twoWord.has(`${tokens[i]} ${tokens[i + 1]}`)) {
-      hasCore = true;
-      i += 2;
-      continue;
+    if (i + 1 < tokens.length) {
+      const pair = `${tokens[i]} ${tokens[i + 1]}`;
+      if (twoWord.has(pair) || (allowPersonName && personTwo.has(pair))) {
+        hasCore = true;
+        i += 2;
+        continue;
+      }
     }
-    if (oneWord.has(tokens[i])) {
+    if (oneWord.has(tokens[i]) || (allowPersonName && personOne.has(tokens[i]))) {
       hasCore = true;
       i += 1;
       continue;
@@ -1973,8 +1978,9 @@ function withTimeout(promise, ms, fallback = null, onTimeout = null) {
   });
   return Promise.race([Promise.resolve(promise).catch(() => fallback), timeout]).finally(() => clearTimeout(timer));
 }
-/** Per-worker monotonic token and serialization queue so overlapping `hear` reads never clobber each other. */
+/** Per-worker monotonic token, domain-enable epoch, and serialization queue so overlapping `hear` reads never clobber each other. */
 let guardTokenSeq = 0;
+let domCssEpoch = 0;
 let hearTreeQueue = Promise.resolve();
 /**
  * The states a secret field keeps: Chrome's own booleans and tokens, none the page's text. A field counted as one
@@ -2099,16 +2105,27 @@ function secretField(node, label = '', textLike = true) {
     if (labelStr.length > WORKER_TEXT_MAX) return true;
     const normLabel = labelStr ? normalizeSecretText(labelStr) : '';
     if (normLabel && SECRET_NAME.test(normLabel)) return true;
-    let ordinaryPrimary = Boolean(normLabel && isOrdinaryFieldName(normLabel));
+    let ordinaryPrimary = Boolean(normLabel && isOrdinaryFieldName(normLabel, true));
+    let ordinaryAddress = Boolean(normLabel && isOrdinaryFieldName(normLabel, false));
+    let broadCardIdent = false;
     for (const name of ['name', 'id', 'placeholder', 'aria-label']) {
       const val = rawAttr(name);
       if (val.length > WORKER_TEXT_MAX) return true;
       if (val) {
         const n = normalizeSecretText(val);
-        if (SECRET_NAME.test(n)) return true;
-        if (name !== 'id' && isOrdinaryFieldName(n)) ordinaryPrimary = true;
+        if (name === 'name' || name === 'id') {
+          if (STRONG_SECRET_DESC.test(n)) return true;
+          if (SECRET_NAME.test(n)) broadCardIdent = true;
+        } else if (SECRET_NAME.test(n)) {
+          return true;
+        }
+        if (name !== 'id') {
+          if (isOrdinaryFieldName(n, true)) ordinaryPrimary = true;
+          if (isOrdinaryFieldName(n, false)) ordinaryAddress = true;
+        }
       }
     }
+    if (broadCardIdent && !ordinaryAddress) return true;
     const descRe = ordinaryPrimary ? STRONG_SECRET_DESC : SECRET_NAME;
     for (const name of ['title', 'aria-description']) {
       const val = rawAttr(name);
@@ -2155,22 +2172,27 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       guards.delete(oldest);
     }
     const re = new RegExp(namePattern, 'iu');
-    const isOrdinaryNorm = typeof ordinaryFn === 'function' ? ordinaryFn : (normText) => {
+    const isOrdinaryNorm = typeof ordinaryFn === 'function' ? ordinaryFn : (normText, allowPersonName = true) => {
       const raw = String(normText ?? '').trim();
       if (!raw || raw.length > 160) return false;
       const tokens = raw.toLowerCase().split(/\s+/);
       if (tokens.length === 0 || tokens.length > 16) return false;
       const quals = new Set(['billing', 'shipping', 'mailing', 'home', 'work', 'delivery', 'residential', 'business', 'contact', 'recipient', 'optional', 'required', 'or', 'and']);
-      const oneWord = new Set(['postal', 'postcode', 'zip', 'zipcode', 'city', 'town', 'state', 'province', 'region', 'country', 'county', 'street', 'address', 'apt', 'apartment', 'suite', 'unit', 'email', 'phone', 'company', 'postleitzahl', 'rechnungsadresse', 'lieferadresse', 'strasse', 'stadt', 'land', 'ciudad', 'pais', 'ville', 'pays', 'indirizzo', 'citta', 'cep', 'endereco', '郵便番号', '住所', '請求先住所', '市区町村', 'お名前', 'メール', 'メールアドレス', '電話番号', '検索', 'クーポンコード', '邮政编码', '郵政編碼', '邮编', '郵編', '地址', '账单地址', '賬單地址', '城市', '搜索', '우편번호', '주소', '검색', 'адрес', 'город', 'поиск']);
-      const twoWord = new Set(['postal code', 'post code', 'zip code', 'street address', 'address line', 'promo code', 'coupon code', 'discount code', 'voucher code', 'referral code', 'e mail', 'email address', 'phone number', 'first name', 'last name', 'full name', 'company name', 'card title', 'map pin', 'pin note', 'postcard number', 'codigo postal', 'code postal', 'codice postale', '청구 주소', 'почтовый индекс']);
+      const oneWord = new Set(['postal', 'postcode', 'zip', 'zipcode', 'city', 'town', 'state', 'province', 'region', 'country', 'county', 'street', 'address', 'apt', 'apartment', 'suite', 'unit', 'email', 'phone', 'company', 'postleitzahl', 'rechnungsadresse', 'lieferadresse', 'strasse', 'stadt', 'land', 'ciudad', 'pais', 'ville', 'pays', 'indirizzo', 'citta', 'cep', 'endereco', '郵便番号', '住所', '請求先住所', '市区町村', 'メール', 'メールアドレス', '電話番号', '検索', 'クーポンコード', '邮政编码', '郵政編碼', '邮编', '郵編', '地址', '账单地址', '賬單地址', '城市', '搜索', '우편번호', '주소', '검색', 'адрес', 'город', 'поиск']);
+      const personOne = new Set(['お名前']);
+      const twoWord = new Set(['postal code', 'post code', 'zip code', 'street address', 'address line', 'promo code', 'coupon code', 'discount code', 'voucher code', 'referral code', 'e mail', 'email address', 'phone number', 'company name', 'card title', 'map pin', 'pin note', 'postcard number', 'codigo postal', 'code postal', 'codice postale', '청구 주소', 'почтовый индекс']);
+      const personTwo = new Set(['first name', 'last name', 'full name']);
       const threeWord = new Set(['e mail address', 'pin to top', 'direccion de facturacion', 'direccion de envio', 'adresse de facturation', 'adresse de livraison']);
       let hasCore = false;
       let i = 0;
       while (i < tokens.length) {
         if (i + 2 < tokens.length && threeWord.has(`${tokens[i]} ${tokens[i + 1]} ${tokens[i + 2]}`)) { hasCore = true; i += 3; continue; }
         if (i + 2 < tokens.length && tokens[i] === 'address' && tokens[i + 1] === 'line' && /^\d+$/.test(tokens[i + 2])) { hasCore = true; i += 3; continue; }
-        if (i + 1 < tokens.length && twoWord.has(`${tokens[i]} ${tokens[i + 1]}`)) { hasCore = true; i += 2; continue; }
-        if (oneWord.has(tokens[i])) { hasCore = true; i += 1; continue; }
+        if (i + 1 < tokens.length) {
+          const pair = `${tokens[i]} ${tokens[i + 1]}`;
+          if (twoWord.has(pair) || (allowPersonName && personTwo.has(pair))) { hasCore = true; i += 2; continue; }
+        }
+        if (oneWord.has(tokens[i]) || (allowPersonName && personOne.has(tokens[i]))) { hasCore = true; i += 1; continue; }
         if (quals.has(tokens[i])) { i += 1; continue; }
         return false;
       }
@@ -2206,7 +2228,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       if (str.length > ATTR_MAX) return true;
       return matcher.test(norm(str));
     };
-    const isOrdinaryText = (str) => Boolean(str && str.length <= 200 && isOrdinaryNorm(norm(str)));
+    const isOrdinaryText = (str, allowPersonName = true) => Boolean(str && str.length <= 200 && isOrdinaryNorm(norm(str), allowPersonName));
     const getShort = (el, k) => String(el.getAttribute?.(k) ?? '').slice(0, 64).toLowerCase();
     const isMarked = (el) => el?.nodeType === 1 && (el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe'));
     const hasMarkedAncestor = (node) => {
@@ -2626,7 +2648,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       return false;
     };
     // Composed label traversal entering shadow roots and slots, excluding subject/nested control values, preserving word boundaries, classifying verified static generated content with normal secret-name rules while conservatively redacting dynamic/unobservable generated content, matching only whole bounded labels, and separating primary field identity from contextual `aria-describedby` help text (Round 10 P1-2, P2-3, Round 14 P1-2, Round 18 P1-3, P2-5, Round 19 P2-2, Round 20 P2-3, Round 24 P2-5).
-    const labelInfo = (el, trackDeps = false, needHash = true, ordinaryFromAttr = false) => {
+    const labelInfo = (el, trackDeps = false, needHash = true, ordinaryFromAttr = false, ordinaryAddressFromAttr = false) => {
       const { primaryTargets, descTargets, groupTargets, groupLabelEls, truncated } = labelTargetsOf(el);
       if (truncated) return { tainted: true, matched: true, isOrdinary: false, hash: '' };
       let h = 0x811c9dc5;
@@ -2761,14 +2783,17 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         return { tainted: false, matched: groupMatched, buf, sepBuf };
       };
       const primRes = walkGroup(primaryTargets, re);
-      if (primRes.tainted) return { tainted: true, matched: true, isOrdinary: false, hash: '' };
+      if (primRes.tainted) return { tainted: true, matched: true, isOrdinary: false, isOrdinaryAddress: false, hash: '' };
       if (primRes.matched) matched = true;
-      const isOrdinary = Boolean(!matched && (ordinaryFromAttr || (primRes.buf && primRes.buf.length <= 200 && isOrdinaryNorm(norm(primRes.buf))) || (primRes.sepBuf && primRes.sepBuf.length <= 200 && isOrdinaryNorm(norm(primRes.sepBuf)))));
-      const contextMatcher = isOrdinary ? strongDescRe : re;
+      const isOrdinary = Boolean(!matched && (ordinaryFromAttr || (primRes.buf && primRes.buf.length <= 200 && isOrdinaryNorm(norm(primRes.buf), true)) || (primRes.sepBuf && primRes.sepBuf.length <= 200 && isOrdinaryNorm(norm(primRes.sepBuf), true))));
+      // Separate descriptive help text from payment-group identity: address/postal fields keep passive payment-group exemption while person-name fields ("Full name") inside a "Credit card" fieldset still redact as cardholder names (Round 29 P1-2).
+      const isOrdinaryAddress = Boolean(!matched && (ordinaryAddressFromAttr || (primRes.buf && primRes.buf.length <= 200 && isOrdinaryNorm(norm(primRes.buf), false)) || (primRes.sepBuf && primRes.sepBuf.length <= 200 && isOrdinaryNorm(norm(primRes.sepBuf), false))));
+      const descMatcher = isOrdinary ? strongDescRe : re;
+      const groupMatcher = isOrdinaryAddress ? strongDescRe : re;
       if (descTargets.length > 0) {
         if (needHash) hashPiece('\x1d');
-        const descRes = walkGroup(descTargets, contextMatcher);
-        if (descRes.tainted) return { tainted: true, matched: true, isOrdinary: false, hash: '' };
+        const descRes = walkGroup(descTargets, descMatcher);
+        if (descRes.tainted) return { tainted: true, matched: true, isOrdinary: false, isOrdinaryAddress: false, hash: '' };
         if (descRes.matched) matched = true;
       }
       if (groupLabelEls.length > 0 || groupTargets.length > 0) {
@@ -2776,29 +2801,42 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         for (const gEl of groupLabelEls) {
           if (trackDeps) registerGroupDep(gEl, el);
           const a = readAttr(gEl, 'aria-label');
-          if (a.overflow) return { tainted: true, matched: true, isOrdinary: false, hash: '' };
+          if (a.overflow) return { tainted: true, matched: true, isOrdinary: false, isOrdinaryAddress: false, hash: '' };
           if (a.value) {
             if (needHash) hashPiece(a.value);
-            if (!matched && matchesBoundedText(a.value, contextMatcher)) matched = true;
+            if (!matched && matchesBoundedText(a.value, groupMatcher)) matched = true;
           }
         }
         if (groupTargets.length > 0) {
-          const grpRes = walkGroup(groupTargets, contextMatcher);
-          if (grpRes.tainted) return { tainted: true, matched: true, isOrdinary: false, hash: '' };
+          const grpRes = walkGroup(groupTargets, groupMatcher);
+          if (grpRes.tainted) return { tainted: true, matched: true, isOrdinary: false, isOrdinaryAddress: false, hash: '' };
           if (grpRes.matched) matched = true;
         }
       }
-      return { tainted: false, matched, isOrdinary, hash: (h >>> 0).toString(16) };
+      return { tainted: false, matched, isOrdinary, isOrdinaryAddress, hash: (h >>> 0).toString(16) };
     };
-    // Single primary-attribute classifier shared by `isSecretEl` and `sigOf` so ordinary-field attribution stays identical across classification, hashing, and seal revalidation (Round 22 P2-4).
+    // Single primary-attribute classifier shared by `isSecretEl` and `sigOf`: distinguishes specific secret identifiers (always secret) from broad payment-prefixed `name`/`id` attributes (e.g. `payment_card_postal_code`, resolved when an explicit ordinary address/postal label is present, Round 22 P2-4, Round 29 P2-3).
     const inspectPrimaryAttrs = (el) => {
       let ordinary = false;
+      let ordinaryAddress = false;
+      let broadCardIdent = false;
       for (const k of ['name', 'id', 'placeholder', 'aria-label']) {
         const a = readAttr(el, k);
-        if (a.overflow || (a.value && matchesBoundedText(a.value))) return { secret: true, ordinary: false };
-        if (k !== 'id' && a.value && isOrdinaryText(a.value)) ordinary = true;
+        if (a.overflow) return { secret: true, ordinary: false, ordinaryAddress: false, broadCardIdent: false };
+        if (a.value) {
+          if (k === 'name' || k === 'id') {
+            if (matchesBoundedText(a.value, strongDescRe)) return { secret: true, ordinary: false, ordinaryAddress: false, broadCardIdent: false };
+            if (matchesBoundedText(a.value, re)) broadCardIdent = true;
+          } else if (matchesBoundedText(a.value, re)) {
+            return { secret: true, ordinary: false, ordinaryAddress: false, broadCardIdent: false };
+          }
+          if (k !== 'id') {
+            if (isOrdinaryText(a.value, true)) ordinary = true;
+            if (isOrdinaryText(a.value, false)) ordinaryAddress = true;
+          }
+        }
       }
-      return { secret: false, ordinary };
+      return { secret: false, ordinary, ordinaryAddress, broadCardIdent };
     };
     const isSecretEl = (el, trackDeps = false, forceTextLike = false) => {
       if (el?.nodeType !== 1) return false;
@@ -2817,8 +2855,9 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         if (!hasObservableCustomSemantics(el)) return true;
         const primary = inspectPrimaryAttrs(el);
         if (primary.secret) return true;
-        const info = labelInfo(el, trackDeps, false, primary.ordinary);
+        const info = labelInfo(el, trackDeps, false, primary.ordinary, primary.ordinaryAddress);
         if (info.tainted || info.matched) return true;
+        if (primary.broadCardIdent && !(info.isOrdinaryAddress || primary.ordinaryAddress)) return true;
         const descMatcher = (info.isOrdinary || primary.ordinary) ? strongDescRe : re;
         for (const k of ['title', 'aria-description']) {
           const a = readAttr(el, k);
@@ -2837,10 +2876,10 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       if (acTokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return 'tainted';
       const fieldTextLike = isField(el) && isTextLike(el);
       if (fieldTextLike && !hasObservableCustomSemantics(el)) return 'tainted';
-      const primary = (!isField(el) || isTextLike(el)) ? inspectPrimaryAttrs(el) : { secret: false, ordinary: false };
+      const primary = (!isField(el) || isTextLike(el)) ? inspectPrimaryAttrs(el) : { secret: false, ordinary: false, ordinaryAddress: false, broadCardIdent: false };
       if (primary.secret) return 'tainted';
-      const info = labelInfo(el, trackDeps, true, primary.ordinary);
-      if (info.tainted || (info.matched && (!isField(el) || isTextLike(el)))) return 'tainted';
+      const info = labelInfo(el, trackDeps, true, primary.ordinary, primary.ordinaryAddress);
+      if (info.tainted || ((info.matched || (primary.broadCardIdent && !(info.isOrdinaryAddress || primary.ordinaryAddress))) && (!isField(el) || isTextLike(el)))) return 'tainted';
       const parts = [];
       for (const k of watchAttrs) {
         if (!el.hasAttribute(k)) { parts.push(''); continue; }
@@ -3087,7 +3126,19 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         return true;
       }
     };
-    // Inspect active Web Animations across document + open shadow roots without unsupported CDP Animation commands or playback-rate mutation (Round 17 P1-1, P2-6).
+    // Inspect active Web Animations across document + open shadow roots without unsupported CDP Animation commands or playback-rate mutation, covering direct control targets and full dependency ancestors (Round 17 P1-1, P2-6, Round 29 P1-1).
+    const affectedControlsForAnimTarget = (target) => {
+      if (!target || state.cssMayCrossElements || state.cssOpaque || target === document || target === document.documentElement || target === document.body) {
+        return state.observedControls;
+      }
+      const out = new Set();
+      if (state.observedControls.has(target)) out.add(target);
+      const depSet = state.depAncestors.get(target);
+      if (depSet) for (const ctrl of depSet) out.add(ctrl);
+      const lblSet = state.labelDeps.get(target);
+      if (lblSet) for (const ctrl of lblSet) out.add(ctrl);
+      return out;
+    };
     const checkAnimations = (phase) => {
       if (state.observedControls.size === 0) return;
       for (const root of observedRoots) {
@@ -3097,45 +3148,19 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         for (const anim of anims ?? []) {
           if (!isContentAffectingAnim(anim)) continue;
           const target = anim.effect?.target ?? null;
+          const affected = affectedControlsForAnimTarget(target);
           if (phase === 'arm') {
             state.animatedAnims.add(anim);
-            if (!target || target === document.documentElement || target === document.body) {
-              for (const ctrl of state.observedControls) addFlag(state.secret, ctrl);
-            } else if (state.labelDeps.has(target)) {
-              for (const f of state.labelDeps.get(target)) addFlag(state.secret, f);
-            } else if (state.labelAncestors.has(target)) {
-              for (const [dep, fieldsSet] of state.labelDeps) {
-                let cur = dep;
-                let hops = 0;
-                while (cur && ++hops <= 200) {
-                  if (cur === target) { for (const f of fieldsSet) addFlag(state.secret, f); break; }
-                  cur = composedParent(cur);
-                }
-              }
-            }
+            for (const ctrl of affected) addFlag(state.secret, ctrl);
           } else {
-            // In `seal`, any newly started content-affecting animation or any active one still targeting an unflagged control's label/ancestor fails closed without retry.
+            // In `seal`, any newly started content-affecting animation or any active one still targeting an unflagged control/label/ancestor fails closed without retry.
             const alreadySeen = state.animatedAnims.has(anim);
             if (!alreadySeen) { state.invalidated = true; state.unsafeToRetry = true; return; }
-            const checkCtrlUnflagged = (ctrl) => {
-              if (!state.flagged?.has(ctrl) && !state.secret.has(ctrl)) { state.invalidated = true; state.unsafeToRetry = true; return true; }
-              return false;
-            };
-            if (!target || target === document.documentElement || target === document.body) {
-              for (const ctrl of state.observedControls) if (checkCtrlUnflagged(ctrl)) return;
-            } else if (state.labelDeps.has(target)) {
-              for (const f of state.labelDeps.get(target)) if (checkCtrlUnflagged(f)) return;
-            } else if (state.labelAncestors.has(target)) {
-              for (const [dep, fieldsSet] of state.labelDeps) {
-                let cur = dep;
-                let hops = 0;
-                while (cur && ++hops <= 200) {
-                  if (cur === target) {
-                    for (const f of fieldsSet) if (checkCtrlUnflagged(f)) return;
-                    break;
-                  }
-                  cur = composedParent(cur);
-                }
+            for (const ctrl of affected) {
+              if (!state.flagged?.has(ctrl) && !state.secret.has(ctrl)) {
+                state.invalidated = true;
+                state.unsafeToRetry = true;
+                return;
               }
             }
           }
@@ -3145,28 +3170,9 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     state.checkAnimations = checkAnimations;
     const ANIM_EVENTS = ['animationstart', 'animationiteration', 'animationend', 'animationcancel', 'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel'];
     const hasUnflaggedAnimDependent = (target) => {
-      if (!target || state.cssMayCrossElements || target === document || target === document.documentElement || target === document.body) {
-        for (const ctrl of state.observedControls) if (!state.flagged?.has(ctrl) && !state.secret.has(ctrl)) return true;
-        return false;
-      }
-      if (state.observedControls.has(target) && !state.flagged?.has(target) && !state.secret.has(target)) return true;
-      const directDeps = state.labelDeps.get(target);
-      if (directDeps) {
-        for (const f of directDeps) if (!state.flagged?.has(f) && !state.secret.has(f)) return true;
-      }
-      if (state.labelAncestors.has(target)) {
-        for (const [dep, fieldsSet] of state.labelDeps) {
-          let cur = dep;
-          let hops = 0;
-          while (cur && ++hops <= 200) {
-            if (cur === target) {
-              for (const f of fieldsSet) if (!state.flagged?.has(f) && !state.secret.has(f)) return true;
-              break;
-            }
-            cur = composedParent(cur);
-          }
-          if (hops > 200) return true;
-        }
+      const affected = affectedControlsForAnimTarget(target);
+      for (const ctrl of affected) {
+        if (!state.flagged?.has(ctrl) && !state.secret.has(ctrl)) return true;
       }
       return false;
     };
@@ -3798,22 +3804,27 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     }
     const html = 'http://www.w3.org/1999/xhtml';
     const re = typeof namePattern === 'string' && namePattern ? new RegExp(namePattern, 'iu') : null;
-    const isOrdinaryNorm = (normText) => {
+    const isOrdinaryNorm = (normText, allowPersonName = true) => {
       const raw = String(normText ?? '').trim();
       if (!raw || raw.length > 160) return false;
       const tokens = raw.toLowerCase().split(/\s+/);
       if (tokens.length === 0 || tokens.length > 16) return false;
       const quals = new Set(['billing', 'shipping', 'mailing', 'home', 'work', 'delivery', 'residential', 'business', 'contact', 'recipient', 'optional', 'required', 'or', 'and']);
-      const oneWord = new Set(['postal', 'postcode', 'zip', 'zipcode', 'city', 'town', 'state', 'province', 'region', 'country', 'county', 'street', 'address', 'apt', 'apartment', 'suite', 'unit', 'email', 'phone', 'company', 'postleitzahl', 'rechnungsadresse', 'lieferadresse', 'strasse', 'stadt', 'land', 'ciudad', 'pais', 'ville', 'pays', 'indirizzo', 'citta', 'cep', 'endereco', '郵便番号', '住所', '請求先住所', '市区町村', 'お名前', 'メール', 'メールアドレス', '電話番号', '検索', 'クーポンコード', '邮政编码', '郵政編碼', '邮编', '郵編', '地址', '账单地址', '賬單地址', '城市', '搜索', '우편번호', '주소', '검색', 'адрес', 'город', 'поиск']);
-      const twoWord = new Set(['postal code', 'post code', 'zip code', 'street address', 'address line', 'promo code', 'coupon code', 'discount code', 'voucher code', 'referral code', 'e mail', 'email address', 'phone number', 'first name', 'last name', 'full name', 'company name', 'card title', 'map pin', 'pin note', 'postcard number', 'codigo postal', 'code postal', 'codice postale', '청구 주소', 'почтовый индекс']);
+      const oneWord = new Set(['postal', 'postcode', 'zip', 'zipcode', 'city', 'town', 'state', 'province', 'region', 'country', 'county', 'street', 'address', 'apt', 'apartment', 'suite', 'unit', 'email', 'phone', 'company', 'postleitzahl', 'rechnungsadresse', 'lieferadresse', 'strasse', 'stadt', 'land', 'ciudad', 'pais', 'ville', 'pays', 'indirizzo', 'citta', 'cep', 'endereco', '郵便番号', '住所', '請求先住所', '市区町村', 'メール', 'メールアドレス', '電話番号', '検索', 'クーポンコード', '邮政编码', '郵政編碼', '邮编', '郵編', '地址', '账单地址', '賬單地址', '城市', '搜索', '우편번호', '주소', '검색', 'адрес', 'город', 'поиск']);
+      const personOne = new Set(['お名前']);
+      const twoWord = new Set(['postal code', 'post code', 'zip code', 'street address', 'address line', 'promo code', 'coupon code', 'discount code', 'voucher code', 'referral code', 'e mail', 'email address', 'phone number', 'company name', 'card title', 'map pin', 'pin note', 'postcard number', 'codigo postal', 'code postal', 'codice postale', '청구 주소', 'почтовый индекс']);
+      const personTwo = new Set(['first name', 'last name', 'full name']);
       const threeWord = new Set(['e mail address', 'pin to top', 'direccion de facturacion', 'direccion de envio', 'adresse de facturation', 'adresse de livraison']);
       let hasCore = false;
       let i = 0;
       while (i < tokens.length) {
         if (i + 2 < tokens.length && threeWord.has(`${tokens[i]} ${tokens[i + 1]} ${tokens[i + 2]}`)) { hasCore = true; i += 3; continue; }
         if (i + 2 < tokens.length && tokens[i] === 'address' && tokens[i + 1] === 'line' && /^\d+$/.test(tokens[i + 2])) { hasCore = true; i += 3; continue; }
-        if (i + 1 < tokens.length && twoWord.has(`${tokens[i]} ${tokens[i + 1]}`)) { hasCore = true; i += 2; continue; }
-        if (oneWord.has(tokens[i])) { hasCore = true; i += 1; continue; }
+        if (i + 1 < tokens.length) {
+          const pair = `${tokens[i]} ${tokens[i + 1]}`;
+          if (twoWord.has(pair) || (allowPersonName && personTwo.has(pair))) { hasCore = true; i += 2; continue; }
+        }
+        if (oneWord.has(tokens[i]) || (allowPersonName && personOne.has(tokens[i]))) { hasCore = true; i += 1; continue; }
         if (quals.has(tokens[i])) { i += 1; continue; }
         return false;
       }
@@ -4379,7 +4390,10 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         if (state.overflow) return true;
       }
       if (textLike && !matched && matcher && ((buf && matcher.test(norm(buf))) || (sepBuf && matcher.test(norm(sepBuf))))) matched = true;
-      if (outInfo) outInfo.isOrdinary = Boolean(!matched && ((buf && buf.length <= 200 && isOrdinaryNorm(norm(buf))) || (sepBuf && sepBuf.length <= 200 && isOrdinaryNorm(norm(sepBuf)))));
+      if (outInfo) {
+        outInfo.isOrdinary = Boolean(!matched && ((buf && buf.length <= 200 && isOrdinaryNorm(norm(buf), true)) || (sepBuf && sepBuf.length <= 200 && isOrdinaryNorm(norm(sepBuf), true))));
+        outInfo.isOrdinaryAddress = Boolean(!matched && ((buf && buf.length <= 200 && isOrdinaryNorm(norm(buf), false)) || (sepBuf && sepBuf.length <= 200 && isOrdinaryNorm(norm(sepBuf), false))));
+      }
       return matched;
     };
     state.readClosedLabelTargets = readClosedLabelTargets;
@@ -4393,15 +4407,30 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       const textLike = isTextLike(el);
       if (textLike && !hasObservableCustomSemantics(el)) return true;
       let ordinaryAttr = false;
+      let ordinaryAddressAttr = false;
+      let broadCardIdent = false;
       if (textLike && re) {
         for (const k of ['name', 'id', 'placeholder', 'aria-label']) {
           const a = readAttr(el, k);
-          if (a.overflow || (a.value && matchesBoundedText(a.value))) return true;
-          if (k !== 'id' && a.value && a.value.length <= 200 && isOrdinaryNorm(norm(a.value))) ordinaryAttr = true;
+          if (a.overflow) return true;
+          if (a.value) {
+            if (k === 'name' || k === 'id') {
+              if (matchesBoundedText(a.value, strongDescRe)) return true;
+              if (matchesBoundedText(a.value, re)) broadCardIdent = true;
+            } else if (matchesBoundedText(a.value, re)) {
+              return true;
+            }
+            if (k !== 'id' && a.value.length <= 200) {
+              const nv = norm(a.value);
+              if (isOrdinaryNorm(nv, true)) ordinaryAttr = true;
+              if (isOrdinaryNorm(nv, false)) ordinaryAddressAttr = true;
+            }
+          }
         }
       }
       const primaryTargets = [];
       const descTargets = [];
+      const groupTargets = [];
       const root = el.getRootNode?.() ?? document;
       const collectInto = (attr, prop, into, srcEl = el) => {
         const srcRoot = srcEl.getRootNode?.() ?? root;
@@ -4444,10 +4473,10 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           if (isFs || (Array.isArray(rToks) && (rToks.includes('group') || rToks.includes('radiogroup')))) {
             if (!hasObservableCustomGroupName(ancLbl)) return true;
             groupLabelEls.push(ancLbl);
-            if (collectInto.call(null, 'aria-labelledby', 'ariaLabelledByElements', descTargets, ancLbl)) return true;
+            if (collectInto.call(null, 'aria-labelledby', 'ariaLabelledByElements', groupTargets, ancLbl)) return true;
             if (isFs) {
               for (let c = ancLbl.firstElementChild; c; c = c.nextElementSibling) {
-                if (c.tagName === 'LEGEND' && !descTargets.includes(c)) descTargets.push(c);
+                if (c.tagName === 'LEGEND' && !groupTargets.includes(c)) groupTargets.push(c);
               }
             }
           }
@@ -4455,10 +4484,13 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         ancLbl = ancLbl.parentNode;
       }
       if (lblHops > 50) return true;
-      const primInfo = { isOrdinary: false };
+      const primInfo = { isOrdinary: false, isOrdinaryAddress: false };
       if (readClosedLabelTargets(primaryTargets, textLike, trackDeps, el, null, primInfo)) return true;
       const ordinary = ordinaryAttr || primInfo.isOrdinary;
+      const ordinaryAddress = ordinaryAddressAttr || primInfo.isOrdinaryAddress;
+      if (broadCardIdent && !ordinaryAddress) return true;
       const descMatcher = ordinary ? strongDescRe : re;
+      const groupMatcher = ordinaryAddress ? strongDescRe : re;
       if (textLike && re) {
         for (const k of ['title', 'aria-description']) {
           const a = readAttr(el, k);
@@ -4466,10 +4498,11 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         }
         for (const gEl of groupLabelEls) {
           const a = readAttr(gEl, 'aria-label');
-          if (a.overflow || (a.value && matchesBoundedText(a.value, descMatcher))) return true;
+          if (a.overflow || (a.value && matchesBoundedText(a.value, groupMatcher))) return true;
         }
       }
       if (descTargets.length > 0 && readClosedLabelTargets(descTargets, textLike, trackDeps, el, descMatcher)) return true;
+      if (groupTargets.length > 0 && readClosedLabelTargets(groupTargets, textLike, trackDeps, el, groupMatcher)) return true;
       return false;
     };
     state.isSecretClosedField = isSecretClosedField;
@@ -4714,20 +4747,40 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           }
           return buf.trim();
         };
-        const isOrdinaryOpenField = (f, openPrimarySeeds) => {
+        const isOrdinaryOpenField = (f, openPrimarySeeds, allowPersonName = true) => {
           if (isMarked(f) || isInLightMarked(f)) return false;
           let ordinary = false;
+          let ordinaryAddress = false;
+          let broadCardIdent = false;
           for (const k of ['name', 'id', 'placeholder', 'aria-label']) {
             const a = readAttr(f, k);
-            if (a.overflow || (a.value && matchesBoundedText(a.value))) return false;
-            if (k !== 'id' && a.value && a.value.length <= 200 && isOrdinaryNorm(norm(a.value))) ordinary = true;
+            if (a.overflow) return false;
+            if (a.value) {
+              if (k === 'name' || k === 'id') {
+                if (matchesBoundedText(a.value, strongDescRe)) return false;
+                if (matchesBoundedText(a.value, re)) broadCardIdent = true;
+              } else if (matchesBoundedText(a.value, re)) {
+                return false;
+              }
+              if (k !== 'id' && a.value.length <= 200) {
+                const nv = norm(a.value);
+                if (isOrdinaryNorm(nv, allowPersonName)) ordinary = true;
+                if (isOrdinaryNorm(nv, false)) ordinaryAddress = true;
+              }
+            }
           }
-          if (ordinary) return true;
-          for (const p of openPrimarySeeds) {
-            const txt = readSafeOrdinaryOpenText(p, f);
-            if (txt && !matchesBoundedText(txt) && txt.length <= 200 && isOrdinaryNorm(norm(txt))) return true;
+          if (!ordinary || (broadCardIdent && !ordinaryAddress)) {
+            for (const p of openPrimarySeeds) {
+              const txt = readSafeOrdinaryOpenText(p, f);
+              if (txt && !matchesBoundedText(txt) && txt.length <= 200) {
+                const nv = norm(txt);
+                if (isOrdinaryNorm(nv, allowPersonName)) ordinary = true;
+                if (isOrdinaryNorm(nv, false)) ordinaryAddress = true;
+              }
+            }
           }
-          return false;
+          if (broadCardIdent && !ordinaryAddress) return false;
+          return ordinary;
         };
         const recordPreReaderAncestors = (node) => {
           let anc = node;
@@ -4747,6 +4800,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           if (state.tainted) break;
           const primarySeeds = [];
           const descSeeds = [];
+          const groupSeeds = [];
           enqueueAriaRefs(f, primarySeeds, emptySet, ['aria-labelledby'], ['ariaLabelledByElements']);
           enqueueAriaRefs(f, descSeeds, emptySet, ['aria-describedby'], ['ariaDescribedByElements']);
           if (state.tainted) break;
@@ -4769,19 +4823,21 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
               const rToks = isFs ? [] : roleTokens(anc);
               if (rToks === null) { state.tainted = true; break; }
               if (isFs || (Array.isArray(rToks) && (rToks.includes('group') || rToks.includes('radiogroup')))) {
-                enqueueAriaRefs(anc, descSeeds, emptySet, ['aria-labelledby'], ['ariaLabelledByElements']);
+                enqueueAriaRefs(anc, groupSeeds, emptySet, ['aria-labelledby'], ['ariaLabelledByElements']);
                 if (state.tainted) break;
                 if (isFs) {
-                  for (let c = anc.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === 'LEGEND') descSeeds.push(c);
+                  for (let c = anc.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === 'LEGEND') groupSeeds.push(c);
                 }
               }
             }
             anc = anc.parentNode;
           }
           if (hops > 50) { state.tainted = true; break; }
-          const ordField = closedHosts.length > 0 && descSeeds.length > 0 ? isOrdinaryOpenField(f, primarySeeds) : false;
+          const ordDescField = closedHosts.length > 0 && descSeeds.length > 0 ? isOrdinaryOpenField(f, primarySeeds, true) : false;
+          const ordGroupField = closedHosts.length > 0 && groupSeeds.length > 0 ? isOrdinaryOpenField(f, primarySeeds, false) : false;
           for (const s of primarySeeds) markTargetUse(s, 'primary');
-          for (const s of descSeeds) markTargetUse(s, ordField ? 'ordinary-desc' : 'primary');
+          for (const s of descSeeds) markTargetUse(s, ordDescField ? 'ordinary-desc' : 'primary');
+          for (const s of groupSeeds) markTargetUse(s, ordGroupField ? 'ordinary-desc' : 'primary');
         }
         // Walk each top-level label target once to record `preReaderLabelNodes`/`preReaderLabelAncestors` for ALL open controls AND detect closed-root participation (Round 18 P1-1, P2-5, Round 25 P2-4, Round 26 P1-1).
         let totalDepVisits = 0;
@@ -5378,8 +5434,10 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
         || (normPrimaryLabel && SECRET_NAME.test(normPrimaryLabel))
         || nameSources.some((s) => matchesSecretText(s, SECRET_NAME)),
       );
-      const ordinaryPrimary = Boolean(normPrimaryLabel && !nameSecret && isOrdinaryFieldName(normPrimaryLabel));
+      const ordinaryPrimary = Boolean(normPrimaryLabel && !nameSecret && isOrdinaryFieldName(normPrimaryLabel, true));
+      const ordinaryAddress = Boolean(normPrimaryLabel && !nameSecret && isOrdinaryFieldName(normPrimaryLabel, false));
       const descRe = ordinaryPrimary ? STRONG_SECRET_DESC : SECRET_NAME;
+      const groupRe = ordinaryAddress ? STRONG_SECRET_DESC : SECRET_NAME;
       const descSecret = Boolean(
         (primaryDesc && matchesSecretText(primaryDesc, descRe))
         || descSources.some((s) => matchesSecretText(s, descRe)),
@@ -5396,7 +5454,7 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
           if (gRole === 'group' || gRole === 'radiogroup' || gRole === 'fieldset') {
             const gName = String(gAnc.name?.value ?? '');
             const gSources = collectAxSourceList(gAnc.name);
-            if ((gName && matchesSecretText(gName, descRe)) || gSources.some((s) => matchesSecretText(s, descRe))) {
+            if ((gName && matchesSecretText(gName, groupRe)) || gSources.some((s) => matchesSecretText(s, groupRe))) {
               groupSecret = true;
               break;
             }
@@ -5735,6 +5793,9 @@ function hearTree() {
         }), GUARD_CLEANUP_MS, undefined);
       }
     };
+    const ownerTab = walk;
+    const readEpoch = ++domCssEpoch;
+    const sendForOwner = (method) => (walk === ownerTab && walk?.tabId === tabId ? cmd(method) : Promise.resolve());
     let cssDirty = false;
     let watchingCss = false;
     let domEnabled = false;
@@ -5744,7 +5805,7 @@ function hearTree() {
       cssDrainAttempted = true;
       if (!cssEnabled) return true;
       const ok = await withTimeout(
-        Promise.resolve().then(() => cmd('CSS.disable')).then(() => true, () => false),
+        Promise.resolve().then(() => sendForOwner('CSS.disable')).then(() => true, () => false),
         GUARD_CLEANUP_MS,
         false,
       );
@@ -5765,10 +5826,22 @@ function hearTree() {
     };
     hooks.event.push(onCdpEvent);
     try {
-      // Enable CDP CSSOM observation (`DOM` + `CSS`, both supported by `chrome.debugger`) before arming any guard so transient stylesheet races fail closed; both domains are restored in `finally` (Round 16 P1-2, Round 17 P1-1, P2-6, Round 24 P2-6).
-      const domOk = await withTimeout(cmd('DOM.enable'), deadlineAt - Date.now(), null);
+      // Enable CDP CSSOM observation (`DOM` + `CSS`) before arming any guard, binding late-completion disable to the original debugger target & read epoch so timed-out enables never leak enabled domains or clobber a newer read (Round 16 P1-2, Round 17 P1-1, P2-6, Round 24 P2-6, Round 29 P2-4).
+      let domEnableTimedOut = false;
+      const domEnablePromise = Promise.resolve().then(() => sendForOwner('DOM.enable')).then((r) => {
+        if (domEnableTimedOut && domCssEpoch === readEpoch) void sendForOwner('DOM.disable').catch(() => undefined);
+        return r ?? {};
+      }, () => null);
+      const domOk = await withTimeout(domEnablePromise, deadlineAt - Date.now(), null, () => { domEnableTimedOut = true; });
       if (domOk !== null) domEnabled = true;
-      const cssOk = domEnabled ? await withTimeout(cmd('CSS.enable'), deadlineAt - Date.now(), null) : null;
+      let cssEnableTimedOut = false;
+      const cssEnablePromise = domEnabled
+        ? Promise.resolve().then(() => sendForOwner('CSS.enable')).then((r) => {
+          if (cssEnableTimedOut && domCssEpoch === readEpoch) void sendForOwner('CSS.disable').catch(() => undefined);
+          return r ?? {};
+        }, () => null)
+        : Promise.resolve(null);
+      const cssOk = domEnabled ? await withTimeout(cssEnablePromise, deadlineAt - Date.now(), null, () => { cssEnableTimedOut = true; }) : null;
       if (cssOk !== null) cssEnabled = true;
       const cssGuardReady = Boolean(cssEnabled);
       if (cssGuardReady) watchingCss = true;
@@ -6029,11 +6102,11 @@ function hearTree() {
       const hookIdx = hooks.event.indexOf(onCdpEvent);
       if (hookIdx >= 0) hooks.event.splice(hookIdx, 1);
       if (cssEnabled) {
-        await withTimeout(cmd('CSS.disable'), GUARD_CLEANUP_MS, undefined);
+        await withTimeout(sendForOwner('CSS.disable'), GUARD_CLEANUP_MS, undefined);
         cssEnabled = false;
       }
       if (domEnabled) {
-        await withTimeout(cmd('DOM.disable'), GUARD_CLEANUP_MS, undefined);
+        await withTimeout(sendForOwner('DOM.disable'), GUARD_CLEANUP_MS, undefined);
         domEnabled = false;
       }
       await withTimeout(Promise.all(armedEntries.filter((e) => !e.sealed && e.armAttempted && e.contextId !== null && e.token).map((e) => cmd('Runtime.evaluate', {
