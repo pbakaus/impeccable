@@ -2639,6 +2639,157 @@ describe('walk worker', () => {
         assert.deepEqual(cssFailRes.value, { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable: false }, 'failed CSS.disable barrier withholds tree and revokes retryability (Round 18 P2-4)');
         assert.equal(cssDisableCalls, 2, 'failed CSS.disable keeps cssEnabled set so finally retries cleanup (Round 18 P2-4)');
 
+        // Round 19 P1-1: `aria-owns` mutations invalidate non-retryably even on control-free pages, AND `resolveGuardResult` seeds/expands AX `owns` targets even when the former owner classifies as `0`!
+        const r19OwnedSecret = makeEl('span', { 'data-impeccable-secret-field': '' }, [makeText('OWNS_SECRET_99')]);
+        const r19OwnedBox = makeEl('div', { id: 'owned-box' }, [r19OwnedSecret]);
+        const r19Group = makeEl('div', { role: 'group', 'aria-owns': 'owned-box' }, []);
+        const r19OwnsDoc = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [makeEl('body', {}, [r19Group, r19OwnedBox])]),
+          getElementById: (id) => (id === 'owned-box' ? r19OwnedBox : null),
+        };
+        for (const n of [r19Group, r19OwnedBox, r19OwnedSecret]) n.getRootNode = () => r19OwnsDoc;
+        const r19OwnsSb = vm.createContext({
+          globalThis: null, document: r19OwnsDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r19OwnsSb.globalThis = r19OwnsSb;
+        assert.equal(vm.runInContext(`(${armSrc})("r19-owns", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r19OwnsSb).armed, true);
+        r19OwnsSb.__impeccableTreeGuards.get('r19-owns').onMutation([{ type: 'attributes', attributeName: 'aria-owns', target: r19Group }]);
+        const r19OwnsFin = vm.runInContext(`(${finSrc})("r19-owns", 1000)`, r19OwnsSb);
+        assert.equal(r19OwnsFin.status, 'failed');
+        assert.equal(r19OwnsFin.retryable, false, 'aria-owns mutation on control-free page invalidates non-retryably (Round 19 P1-1)');
+        // Also verify resolveGuardResult expands AX `owns` targets even if the former owner classifies as clean (`0`)!
+        answers['Accessibility.getFullAXTree'] = () => ({
+          nodes: [
+            { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Owns' }, childIds: ['2'] },
+            { nodeId: '2', role: { value: 'group' }, backendDOMNodeId: 701, properties: [{ name: 'owns', value: { relatedNodes: [{ backendDOMNodeId: 702 }] } }], childIds: ['3'] },
+            { nodeId: '3', role: { value: 'generic' }, backendDOMNodeId: 702, childIds: ['4'] },
+            { nodeId: '4', role: { value: 'StaticText' }, name: { value: 'OWNED_SECRET_TEXT_703' }, backendDOMNodeId: 703, childIds: [] },
+          ],
+        });
+        const prevResolveR19 = answers['DOM.resolveNode'];
+        const prevCallFnR19 = answers['Runtime.callFunctionOn'];
+        answers['DOM.resolveNode'] = ({ backendNodeId }) => ({ object: { objectId: `el-${backendNodeId}` } });
+        answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration, arguments: fnArgs }) => {
+          if (String(functionDeclaration ?? '').includes('classifyFlaggedBatchInWorld')) {
+            // Former owner 701 reports 0 (clean), owned container 702 reports 1 (containsFlagged), secret text 703 reports 2 (direct)!
+            return { result: { value: batchCodes(objectId, fnArgs, (n) => n === 703, (n) => n === 702) } };
+          }
+          return { result: { value: { secret: false, marked: false } } };
+        };
+        const r19OwnsTreeRes = await ops.hear({ what: 'tree' });
+        answers['DOM.resolveNode'] = prevResolveR19;
+        answers['Runtime.callFunctionOn'] = prevCallFnR19;
+        assert.doesNotMatch(JSON.stringify(r19OwnsTreeRes.value), /OWNED_SECRET_TEXT_703/, 'resolveGuardResult expands AX owns targets even when former owner classifies as 0 (Round 19 P1-1)');
+
+        // Round 19 P2-2: Actual pseudo-element coverage: static nonsemantic `::after { content: " *"; }` and `content: ""` preserve ordinary fields in BOTH open DOM and closed shadow DOM, while semantic/variable generated content or opaque stylesheets conservatively redact!
+        const reqZipLbl = makeEl('label', { for: 'r19-zip' }, [makeText('Postal code')]);
+        const reqZipIn = makeEl('input', { id: 'r19-zip', type: 'text' });
+        reqZipIn.labels = [reqZipLbl];
+        const emptyIconLbl = makeEl('label', { for: 'r19-promo' }, [makeText('Promo code')]);
+        const emptyIconIn = makeEl('input', { id: 'r19-promo', type: 'text' });
+        emptyIconIn.labels = [emptyIconLbl];
+        const semLbl = makeEl('label', { for: 'r19-sem' }, [makeText('Field')]);
+        const semIn = makeEl('input', { id: 'r19-sem', type: 'text' });
+        semIn.labels = [semLbl];
+        const r19DecDoc = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [makeEl('body', {}, [reqZipLbl, reqZipIn, emptyIconLbl, emptyIconIn, semLbl, semIn])]),
+          getElementById: () => null,
+          styleSheets: [{ cssRules: [makeStyleRule('label.req::after', { content: '" *"' }), makeStyleRule('label.icon::before', { content: '""' })] }],
+        };
+        for (const n of [reqZipLbl, reqZipIn, emptyIconLbl, emptyIconIn, semLbl, semIn]) { n.getRootNode = () => r19DecDoc; n.matches = () => false; }
+        const r19DecSb = vm.createContext({
+          globalThis: null, document: r19DecDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: (el, pseudo) => {
+            if (el === reqZipLbl && pseudo === '::after') return { content: '" *"' };
+            if (el === emptyIconLbl && pseudo === '::before') return { content: '""' };
+            if (el === semLbl && pseudo === '::after') return { content: '"Note"' };
+            return { content: 'none' };
+          },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r19DecSb.globalThis = r19DecSb;
+        assert.equal(vm.runInContext(`(${armSrc})("r19-dec", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r19DecSb).armed, true);
+        const r19DecSt = r19DecSb.__impeccableTreeGuards.get('r19-dec');
+        assert.equal(r19DecSt.secret.has(reqZipIn), false, 'ordinary "Postal code" with static `::after { content: " *"; }` is preserved (Round 19 P2-2)');
+        assert.equal(r19DecSt.secret.has(emptyIconIn), false, 'ordinary "Promo code" with static empty `::before { content: ""; }` is preserved (Round 19 P2-2)');
+        assert.equal(r19DecSt.secret.has(semIn), true, 'field with semantic generated `::after { content: "Note"; }` is conservatively redacted (Round 19 P2-2)');
+        // Closed shadow root with static `label.req::after { content: " *"; }` stays untainted (does NOT withhold the frame)!
+        const closedReqLbl = makeEl('label', { for: 'c-r19-zip' }, [makeText('Postal code')]);
+        const closedReqIn = makeEl('input', { id: 'c-r19-zip', type: 'text' });
+        closedReqIn.labels = [closedReqLbl];
+        closedReqLbl.nextElementSibling = closedReqIn;
+        const closedReqHost = makeEl('x-r19-req', {});
+        const closedReqRoot = {
+          nodeType: 11, host: closedReqHost, firstElementChild: closedReqLbl, childNodes: [closedReqLbl, closedReqIn],
+          styleSheets: [{ cssRules: [makeStyleRule('label.req::after', { content: '" *"' })] }],
+          getElementById: () => null,
+        };
+        closedReqLbl.parentNode = closedReqRoot; closedReqLbl.getRootNode = () => closedReqRoot; closedReqLbl.matches = () => false;
+        closedReqIn.parentNode = closedReqRoot; closedReqIn.getRootNode = () => closedReqRoot; closedReqIn.matches = () => false;
+        const r19ClosedDoc = { nodeType: 9, firstElementChild: makeEl('html', {}, [makeEl('body', {}, [closedReqHost])]), getElementById: () => null, styleSheets: [] };
+        closedReqHost.getRootNode = () => r19ClosedDoc;
+        const r19ClosedSb = vm.createContext({
+          globalThis: null, document: r19ClosedDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: (el, pseudo) => (el === closedReqLbl && pseudo === '::after' ? { content: '" *"' } : { content: 'none' }),
+          chrome: { dom: { openOrClosedShadowRoot: (e) => (e === closedReqHost ? closedReqRoot : null) } },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r19ClosedSb.globalThis = r19ClosedSb;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("c19-dec", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r19ClosedSb).closedTainted, false, 'closed root with static `::after { content: " *"; }` stays untainted (Round 19 P2-2)');
+
+        // Round 19 P2-3: `cancelTreeGuardInWorld` and `cancelClosedRootGuard` remove EVERY registered listener (`slotchange` + all 8 animation/transition events)!
+        const cancelOpenSrc = extractFn('cancelTreeGuardInWorld');
+        const cancelClosedSrc = extractFn('cancelClosedRootGuard');
+        const makeListenerSpy = () => {
+          const active = new Set();
+          return {
+            active,
+            addEventListener(type, fn) { active.add(`${type}:${fn.name || 'fn'}`); },
+            removeEventListener(type, fn) { active.delete(`${type}:${fn.name || 'fn'}`); },
+          };
+        };
+        const openDocSpy = makeListenerSpy();
+        const openWinSpy = makeListenerSpy();
+        const cancelDoc = {
+          nodeType: 9, firstElementChild: makeEl('html', {}, [makeEl('body', {}, [])]),
+          getElementById: () => null,
+          addEventListener: openDocSpy.addEventListener,
+          removeEventListener: openDocSpy.removeEventListener,
+        };
+        const cancelOpenSb = vm.createContext({
+          globalThis: null, document: cancelDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          addEventListener: openWinSpy.addEventListener, removeEventListener: openWinSpy.removeEventListener,
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        cancelOpenSb.globalThis = cancelOpenSb;
+        assert.equal(vm.runInContext(`(${armSrc})("r19-cancel", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, cancelOpenSb).armed, true);
+        assert.ok(openDocSpy.active.size >= 9 && openWinSpy.active.size >= 8, 'open guard registered slotchange + animation/transition listeners');
+        vm.runInContext(`(${cancelOpenSrc})("r19-cancel")`, cancelOpenSb);
+        assert.equal(openDocSpy.active.size, 0, 'cancelTreeGuardInWorld removes every document listener including animation/transition events (Round 19 P2-3)');
+        assert.equal(openWinSpy.active.size, 0, 'cancelTreeGuardInWorld removes every window animation/transition listener (Round 19 P2-3)');
+
+        const closedRootSpy = makeListenerSpy();
+        const closedCancelHost = makeEl('x-c19-cancel', {});
+        const closedCancelRoot = {
+          nodeType: 11, host: closedCancelHost, firstElementChild: null, childNodes: [],
+          addEventListener: closedRootSpy.addEventListener, removeEventListener: closedRootSpy.removeEventListener,
+        };
+        const closedCancelDoc = { nodeType: 9, firstElementChild: makeEl('html', {}, [makeEl('body', {}, [closedCancelHost])]), getElementById: () => null };
+        closedCancelHost.getRootNode = () => closedCancelDoc;
+        const cancelClosedSb = vm.createContext({
+          globalThis: null, document: closedCancelDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          chrome: { dom: { openOrClosedShadowRoot: (e) => (e === closedCancelHost ? closedCancelRoot : null) } },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        cancelClosedSb.globalThis = cancelClosedSb;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("c19-cancel", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, cancelClosedSb).ok, true);
+        assert.ok(closedRootSpy.active.size >= 9, 'closed guard registered slotchange + animation/transition listeners');
+        vm.runInContext(`(${cancelClosedSrc})("c19-cancel")`, cancelClosedSb);
+        assert.equal(closedRootSpy.active.size, 0, 'cancelClosedRootGuard removes every closed-root listener including animation/transition events (Round 19 P2-3)');
+
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
         const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });
