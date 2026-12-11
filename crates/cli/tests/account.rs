@@ -1774,7 +1774,8 @@ fn account_served_design_file_feeds_context_and_lookup_until_local_or_logout() {
     fake.wait_for_hits("/cli/v1/design/file", 1);
     let key = impeccable_account::repo::repo_key(&project.to_string_lossy(), &env).unwrap().0;
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
-    let meta = account.dir().join(format!("design-file-{key}.json"));
+    let login = impeccable_account::store::Store::new(&account).state().unwrap().login;
+    let meta = account.dir().join(format!("design-file-{login}-{key}.json"));
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !meta.exists() {
         assert!(std::time::Instant::now() < until, "design-file cache metadata never appeared");
@@ -1800,6 +1801,25 @@ fn account_served_design_file_feeds_context_and_lookup_until_local_or_logout() {
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("--brand: #c8552b"), "{stdout}");
+
+    // 5b. Cross-repository `--target` derives the key from the target repo, never leaking repo A's cached design into repo B.
+    let other_repo = std::path::PathBuf::from(&env["IMPECCABLE_HOME"]).join("other-repo");
+    std::fs::create_dir_all(other_repo.join("src")).unwrap();
+    std::fs::write(other_repo.join("src/App.tsx"), "export default () => <div/>;\n").unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["remote", "add", "origin", "https://github.com/other/repo.git"],
+    ] {
+        assert!(Command::new("git").args(args).current_dir(&other_repo).status().unwrap().success());
+    }
+    let other_target = other_repo.join("src/App.tsx");
+    let out = impeccable(&env, &["context", "--target", other_target.to_str().unwrap()])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("Acme Remote"), "must not bleed cwd repo design into --target repo: {stdout}");
 
     // 6. Adding a local DESIGN.md immediately overrides the cached account file.
     std::fs::write(project.join("DESIGN.md"), "# Local Override\n").unwrap();

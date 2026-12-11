@@ -328,22 +328,22 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 }
             }
             // Account-served DESIGN.md fallback: only for signed-in users with `design:read`
-            // and only when the repository has no local DESIGN.md.
+            // and only when the resolved target repository has no local DESIGN.md.
             if impeccable_account::design_file::signed_in_for_read(io) {
-                if let Some(key) = boot_origin
-                    .as_ref()
-                    .and_then(|origin| impeccable_account::design_file::boot_key(io, origin))
-                {
-                    let cwd = io.cwd.to_string_lossy();
-                    let options =
-                        impeccable_context::target_args::parse_target_options(rest, false)
-                            .unwrap_or_default();
-                    let has_local_design =
-                        impeccable_context::context::resolve_context(&cwd, &options, &io.env)
-                            .design_path
-                            .is_some();
-                    if !has_local_design {
-                        if impeccable_account::design_file::refresh_wanted(io, &key) {
+                let cwd = io.cwd.to_string_lossy();
+                let options = impeccable_context::target_args::parse_target_options(rest, false)
+                    .unwrap_or_default();
+                let resolved =
+                    impeccable_context::context::resolve_context(&cwd, &options, &io.env);
+                if resolved.design_path.is_none() {
+                    let target_origin =
+                        impeccable_account::repo::Origin::read(&resolved.repo_root);
+                    if let Some(key) = impeccable_account::design_file::boot_key_at(
+                        io,
+                        &target_origin,
+                        &resolved.repo_root,
+                    ) {
+                        if impeccable_account::design_file::claim_refresh(io, &key) {
                             impeccable_common::proc::spawn_refresh_args(
                                 io,
                                 &io.cwd,
@@ -398,13 +398,27 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "design-compact" => impeccable_context::run_design_compact(rest, io),
         "design-lookup" => {
             if impeccable_account::design_file::signed_in_for_read(io) {
-                let origin = impeccable_account::repo::Origin::read(&io.cwd.to_string_lossy());
-                if let Some(key) = impeccable_account::design_file::boot_key(io, &origin) {
-                    if let Some(path) = impeccable_account::design_file::boot_cached_path(io, &key) {
-                        io.env.insert(
-                            impeccable_context::context::ACCOUNT_DESIGN_FILE_ENV.into(),
-                            path.to_string_lossy().into_owned(),
-                        );
+                let cwd = io.cwd.to_string_lossy();
+                let options = impeccable_context::target_args::parse_target_options(rest, false)
+                    .unwrap_or_default();
+                let resolved =
+                    impeccable_context::context::resolve_context(&cwd, &options, &io.env);
+                if resolved.design_path.is_none() {
+                    let target_origin =
+                        impeccable_account::repo::Origin::read(&resolved.repo_root);
+                    if let Some(key) = impeccable_account::design_file::boot_key_at(
+                        io,
+                        &target_origin,
+                        &resolved.repo_root,
+                    ) {
+                        if let Some(path) =
+                            impeccable_account::design_file::boot_cached_path(io, &key)
+                        {
+                            io.env.insert(
+                                impeccable_context::context::ACCOUNT_DESIGN_FILE_ENV.into(),
+                                path.to_string_lossy().into_owned(),
+                            );
+                        }
                     }
                 }
             }
