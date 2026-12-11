@@ -424,6 +424,15 @@ fn remove_json_hooks(
     if !changed {
         return Ok(None);
     }
+    if allow_jsonc
+        && std::str::from_utf8(current).is_ok_and(impeccable_common::jsonc::has_comments)
+    {
+        return Err((
+            "invalid_settings",
+            "Refusing to strip comments from hooks file during undo".into(),
+            4,
+        ));
+    }
     serde_json::to_vec_pretty(&cur)
         .map(|mut b| {
             b.push(b'\n');

@@ -2024,4 +2024,25 @@ fn jsonc_comments_and_trailing_commas_supported_where_agent_reads_them() {
             "invalid_settings"
         );
     }
+
+    // Disconnect/undo must refuse rather than stripping comments added to hooks.json after connect.
+    let root = temp();
+    let mut s = spec("cursor", root.clone());
+    s.hooks.push(Hook {
+        event: "sessionStart".into(),
+        matcher: None,
+        command: "loop-hook".into(),
+        timeout: None,
+        run_async: None,
+        async_rewake: None,
+    });
+    let hooks_path = root.join("hooks.json");
+    let rendered = render(&s, &hooks_path, None).unwrap();
+    let commented = format!("// user hook note\n{}", String::from_utf8(rendered).unwrap());
+    assert_eq!(
+        render::remove_owned(&s, &hooks_path, commented.as_bytes(), None)
+            .unwrap_err()
+            .0,
+        "invalid_settings"
+    );
 }
