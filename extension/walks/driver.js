@@ -1856,25 +1856,26 @@ const TEXT_FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutto
 const ROOT_ROLES = new Set(['RootWebArea', 'WebArea']);
 const NON_TEXT_INPUT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|time)$/;
 const SECRET_MARKERS = new Set(['data-impeccable-secret-field', 'data-impeccable-secret-maybe']);
-/** Normalize diacritics, camelCase, acronyms (`CCNumber` -> `CC Number`), digit boundaries (`otp1` -> `otp 1`), and separators before matching secret identifiers (REN-3303, Round 9 P1-2, Round 20 P1-1). */
+/** Normalize fullwidth forms, Latin diacritics (without decomposing CJK/Hangul), camelCase, acronyms (`CCNumber` -> `CC Number`), digit boundaries (`otp1` -> `otp 1`), and punctuation before matching secret identifiers (REN-3303, Round 9 P1-2, Round 20 P1-1, Round 21 P1-2). */
 function normalizeSecretText(s) {
   return String(s ?? '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+    .normalize('NFKC')
+    .replace(/[\u00C0-\u024F\u1E00-\u1EFF]/g, (c) => c.normalize('NFD').replace(/[\u0300-\u036f]/g, ''))
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/([a-zA-Z])(\d)/g, '$1 $2')
     .replace(/(\d)([a-zA-Z])/g, '$1 $2')
     .replace(/#/g, ' # ')
-    .replace(/[^a-zA-Z0-9#]+/g, ' ')
+    .replace(/[^\p{L}\p{N}#]+/gu, ' ')
     .trim();
 }
 /**
  * Broad name heuristic for unmarked password, payment card, PIN and one-time/verification code fields.
- * Covers English plus major Western European Latin-script checkout/auth vocabularies (DE/ES/FR/IT/PT/NL via NFD folding);
- * explicit `type="password"`, `autocomplete="cc-*|*-password|one-time-code"`, and `data-impeccable-secret-field` markers remain language-independent (REN-3303, Round 20 P1-1).
+ * Covers English, major Western European Latin-script checkout/auth vocabularies (DE/ES/FR/IT/PT/NL via Latin diacritic folding),
+ * common CJK/Cyrillic/Arabic auth & card terms, plus a conservative non-Latin-script fallback on text controls so localized secret fields fail closed;
+ * explicit `type="password"`, `autocomplete="cc-*|*-password|one-time-code"`, and `data-impeccable-secret-field` markers remain language-independent (REN-3303, Round 20 P1-1, Round 21 P1-2).
  */
-const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|kreditkarte|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|numero\s+de\s+tarjeta|tarjeta\s+de\s+(?:credito|debito|pago)|codigo\s+de\s+(?:seguridad|verificacion)|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|carte\s+(?:bancaire|de\s+credit|de\s+debit)|code\s+de\s+(?:securite|verification)|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|carta\s+di\s+(?:credito|debito)|codice\s+di\s+(?:sicurezza|verifica)|data\s+di\s+scadenza|numero\s+do\s+cartao|cartao\s+de\s+(?:credito|debito)|codigo\s+de\s+(?:seguranca|verificacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:credit|debit|payment)\s+card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|email|temp(?:orary)?|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|re\s*enter|verify|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|email|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|\d+\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b/i;
+const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|kreditkarte|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|numero\s+de\s+tarjeta|tarjeta\s+de\s+(?:credito|debito|pago)|codigo\s+de\s+(?:seguridad|verificacion)|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|carte\s+(?:bancaire|de\s+credit|de\s+debit)|code\s+de\s+(?:securite|verification)|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|carta\s+di\s+(?:credito|debito)|codice\s+di\s+(?:sicurezza|verifica)|data\s+di\s+scadenza|numero\s+do\s+cartao|cartao\s+de\s+(?:credito|debito)|codigo\s+de\s+(?:seguranca|verificacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:credit|debit|payment)\s+card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|email|temp(?:orary)?|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|re\s*enter|verify|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|email|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|\d+\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|暗証番号|カード番号|クレジットカード|デビットカード|セキュリティコード|有効期限|認証コード|確認コード|ワンタイム|秘密鍵|密码|密碼|卡号|卡號|信用卡|安全码|安全碼|有效期|验证码|驗證碼|动态口令|動態口令|비밀번호|카드\s*번호|신용카드|보안\s*코드|유효\s*기간|인증\s*번호|인증\s*코드|пароль|номер\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|كلمة\s+المرور|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|(?!\p{Script=Latin})\p{L}/iu;
 /** Unambiguous ordinary field identities whose contextual billing/help descriptions (e.g. "Postal code for the billing address of your credit card") must not trigger secret redaction unless carrying an explicit secret marker or direct code token (Round 20 P2-3). */
 const ORDINARY_FIELD_NAME = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|email(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number)(?:\s+(?:optional|required))?$/i;
 const STRONG_SECRET_DESC = /\b(?:cvv2?|cvc2?|csc|cvn|otp|totp|2\s*fa|mfa|ssn)\b/i;
@@ -1957,9 +1958,9 @@ function collectAxNodeRefs(node) {
   return refs;
 }
 
-/** Collect bounded text from browser-computed AX name/description sources, including superseded native labels (Round 14 P1-2). */
-function collectAxSourceText(axVal) {
-  if (!axVal || !Array.isArray(axVal.sources)) return '';
+/** Collect bounded individual text strings from browser-computed AX name/description sources, including superseded native labels (Round 14 P1-2, Round 21 P2-3). */
+function collectAxSourceList(axVal) {
+  if (!axVal || !Array.isArray(axVal.sources)) return [];
   const parts = [];
   let total = 0;
   for (const src of axVal.sources) {
@@ -1967,14 +1968,15 @@ function collectAxSourceText(axVal) {
     for (const cand of [src.value?.value, src.attributeValue?.value, src.nativeSourceValue?.value]) {
       if (typeof cand !== 'string' || !cand) continue;
       if (total + cand.length > 4_096) {
-        parts.push(cand.slice(0, Math.max(0, 4_096 - total)));
-        return parts.join(' ');
+        const slice = cand.slice(0, Math.max(0, 4_096 - total));
+        if (slice) parts.push(slice);
+        return parts;
       }
       parts.push(cand);
-      total += cand.length + 1;
+      total += cand.length;
     }
   }
-  return parts.join(' ');
+  return parts;
 }
 
 /** Project a CDP AXNode onto an explicit minimal schema, stripping `sources`, `description`, `ignoredReasons`, `chromeRole`, and `relatedNodes` (Round 8 P1-3). */
@@ -2084,7 +2086,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       cleanupState(guards.get(oldest));
       guards.delete(oldest);
     }
-    const re = new RegExp(namePattern, 'i');
+    const re = new RegExp(namePattern, 'iu');
     const ordinaryRe = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|email(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number)(?:\s+(?:optional|required))?$/i;
     const strongDescRe = /\b(?:cvv2?|cvc2?|csc|cvn|otp|totp|2\s*fa|mfa|ssn)\b/i;
     const norm = typeof normFn === 'function' ? normFn : (s) => String(s ?? '');
@@ -2150,6 +2152,13 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       const roles = roleTokens(el);
       return roles === null || roles.some((r) => textRoles.has(r));
     };
+    const isCustomEl = (node) => Boolean(node?.nodeType === 1 && (node.tagName?.includes('-') || node.hasAttribute?.('is')));
+    // Custom elements matching `:defined` can carry unobservable `ElementInternals` accessible names/descriptions; undefined custom elements cannot (Round 21 P1-1).
+    const isDefinedCustomEl = (node) => {
+      if (!isCustomEl(node)) return false;
+      if (typeof node.matches !== 'function') return true;
+      try { return Boolean(node.matches(':defined')); } catch { return true; }
+    };
     const state = {
       token, armedAt: now, timer: null, secret: new Set(), markedWrappers: new Set(), markedAncestors: new Set(),
       mutated: new Set(), sigs: new Map(), fields: new Set(), customCandidates: new Set(), observedControls: new Set(),
@@ -2157,7 +2166,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       observedRoots: new Set(), animatedAnims: new Set(), dynamicContentSelectors: new Map(), benignKeyframes: new Set(), unsafeKeyframes: new Set(), ownsIds: new Set(), ownsTargets: new Map(), cssMayCrossElements: false, cssOpaque: false,
       observers, listeners, overflow: false, invalidated: false, unsafeToRetry: false, checking: false, rootTitleSecret: false,
       hasNonFieldFlag: false, budget: 0, maxNodes, maxFlagged, flagged: null,
-      isMarked, hasMarkedAncestor, recordMarkedAncestors: null, isField, isTextLike, matchesBoundedText, isOrdinaryText, strongDescRe, isSecretEl: null, sigOf: null, onMutation: null,
+      isMarked, hasMarkedAncestor, recordMarkedAncestors: null, isField, isTextLike, isDefinedCustomEl, matchesBoundedText, isOrdinaryText, strongDescRe, isSecretEl: null, sigOf: null, onMutation: null,
       observeRoot: null, labelTargetsOf: null, registerLabelDep: null, addFlag: null, checkAnimations: null,
     };
     const step = () => { if (++state.budget > maxNodes) { state.overflow = true; return false; } return true; };
@@ -2282,7 +2291,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       if (raw.length > 128) return true;
       if (CSS_DYNAMIC_CONTENT_RE.test(trimmed)) return true;
       const stripped = raw.replace(/\\([\x22\x27\\])/g, '$1').replace(/[\x22\x27]/g, ' ').replace(/\s+/g, ' ').trim();
-      return /[a-z0-9]/i.test(stripped);
+      return /[\p{L}\p{N}]/u.test(stripped);
     };
     const analyzeRootCss = (root) => {
       if (!root) return;
@@ -2537,6 +2546,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         ? (el.tagName === 'INPUT' ? isTextLike(el) : true)
         : (isField(el) && isTextLike(el));
       if (classifyAsText) {
+        // Any `:defined` custom element that is itself a text-like control can hold unobservable `ElementInternals` names/descriptions (Round 21 P1-1).
+        if (isDefinedCustomEl(el)) return true;
         let ordinaryAttr = false;
         for (const k of ['name', 'id', 'placeholder', 'aria-label']) {
           const a = readAttr(el, k);
@@ -2565,7 +2576,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         if (a.overflow) return 'tainted';
         parts.push(`${k}=${a.value.toLowerCase()}`);
       }
-      return hash32(`${parts.join('\0')}\0${info.matched ? 1 : 0}\0${info.hash}`);
+      const definedBit = isCustomEl(el) ? (isDefinedCustomEl(el) ? 1 : 0) : 0;
+      return hash32(`${parts.join('\0')}\0${definedBit}\0${info.matched ? 1 : 0}\0${info.hash}`);
     };
     const composedParent = (node) => node?.assignedSlot ?? node?.parentNode ?? node?.host ?? null;
     const flagLabelAncestors = (node) => {
@@ -2582,7 +2594,6 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       }
       if (hops > 200) state.invalidated = true;
     };
-    const isCustomEl = (node) => Boolean(node?.nodeType === 1 && (node.tagName?.includes('-') || node.hasAttribute?.('is')));
     const subtreeSensitive = (root) => {
       if (!root) return false;
       if (isMarked(root) || state.secret.has(root) || state.markedWrappers.has(root) || state.labelDeps.has(root) || state.observedControls.has(root)) return true;
@@ -3337,6 +3348,11 @@ function classifyNodeInWorld(token, label, textLike, description) {
     if (!domField || !observed || st.flaggedAncestors?.has(this) || st.markedAncestors?.has(this)) return { secret: true, marked: false };
     const isCustom = Boolean(this.tagName?.includes('-') || this.hasAttribute?.('is'));
     if (isCustom) {
+      // Any `:defined` custom element that is itself a text-like control can hold unobservable `ElementInternals` names/descriptions (Round 21 P1-1).
+      const isDefined = typeof st.isDefinedCustomEl === 'function'
+        ? st.isDefinedCustomEl(this)
+        : (typeof this.matches === 'function' ? (() => { try { return Boolean(this.matches(':defined')); } catch { return true; } })() : true);
+      if (isDefined) return { secret: true, marked: false };
       const hasDomName = Boolean(
         this.hasAttribute?.('aria-label')
         || this.hasAttribute?.('aria-labelledby')
@@ -3426,10 +3442,10 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       return { ok: true, token, docToken, excluded: true, closedTainted: false, hasClosedRoots: false };
     }
     const html = 'http://www.w3.org/1999/xhtml';
-    const re = typeof namePattern === 'string' && namePattern ? new RegExp(namePattern, 'i') : null;
+    const re = typeof namePattern === 'string' && namePattern ? new RegExp(namePattern, 'iu') : null;
     const ordinaryRe = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|email(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number)(?:\s+(?:optional|required))?$/i;
     const strongDescRe = /\b(?:cvv2?|cvc2?|csc|cvn|otp|totp|2\s*fa|mfa|ssn)\b/i;
-    const norm = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([a-zA-Z])(\d)/g, '$1 $2').replace(/(\d)([a-zA-Z])/g, '$1 $2').replace(/#/g, ' # ').replace(/[^a-zA-Z0-9#]+/g, ' ').trim();
+    const norm = (s) => String(s ?? '').normalize('NFKC').replace(/[\u00C0-\u024F\u1E00-\u1EFF]/g, (c) => c.normalize('NFD').replace(/[\u0300-\u036f]/g, '')).replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([a-zA-Z])(\d)/g, '$1 $2').replace(/(\d)([a-zA-Z])/g, '$1 $2').replace(/#/g, ' # ').replace(/[^\p{L}\p{N}#]+/gu, ' ').trim();
     const nonText = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|time)$/;
     const fieldRoles = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
     const textRoles = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'listbox']);
@@ -3473,6 +3489,12 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       const roles = roleTokens(el);
       return roles === null || roles.some((r) => textRoles.has(r));
     };
+    const isCustomEl = (node) => Boolean(node?.nodeType === 1 && (node.tagName?.includes('-') || node.hasAttribute?.('is')));
+    const isDefinedCustomEl = (node) => {
+      if (!isCustomEl(node)) return false;
+      if (typeof node.matches !== 'function') return true;
+      try { return Boolean(node.matches(':defined')); } catch { return true; }
+    };
     const openClosed = (el) => {
       if (el.nodeType !== 1 || el.shadowRoot || (el.namespaceURI && el.namespaceURI !== html)) return null;
       try { return getClosed.call(globalThis.chrome.dom, el) ?? null; } catch { return 'error'; }
@@ -3480,7 +3502,8 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     const state = {
       token, docToken, armedAt: now, timer: null, excluded: false, hadClosed: new Set(), hadOpenInClosed: new Set(),
       observedOpen: new Set(), observedClosed: new Set(), observedLabelRoots: new Set(), labelDeps: new Set(),
-      closedFields: [], closedLabelTargets: new Set(), dynamicContentSelectors: new Map(), cssOpaque: false, hasUnsafeKeyframes: false, observers, listeners, tainted: false, hasClosedRoots: false,
+      closedHostAncestors: new Set(), closedHostAncestorIds: new Set(), closedLabelAncestors: new Set(),
+      closedFields: [], closedLabelTargets: new Set(), dynamicContentSelectors: new Map(), cssOpaque: false, labelCssMayCrossElements: false, hasUnsafeKeyframes: false, observers, listeners, tainted: false, hasClosedRoots: false,
       overflow: false, budget: 0, onHostChange: null, onLabelDepMutation: null, isSecretClosedField: null, readClosedLabelTargets: null,
     };
     const composedParent = (node) => node?.assignedSlot ?? node?.parentNode ?? node?.host ?? null;
@@ -3505,12 +3528,16 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     const ANIM_EVENTS = ['animationstart', 'animationiteration', 'animationend', 'animationcancel', 'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel'];
     const onClosedAnimEvent = (ev) => {
       if (state.overflow || state.tainted) return;
-      if (state.closedFields.length > 0 || state.closedLabelTargets.size > 0 || hitsLabelDep(ev?.target)) {
+      if (state.closedFields.length === 0 && state.closedLabelTargets.size === 0) return;
+      const target = ev?.target;
+      if (!target || state.observedClosed.has(target.getRootNode?.()) || state.closedHostAncestors.has(target) || state.closedLabelAncestors.has(target) || hitsLabelDep(target)) {
         state.tainted = true;
       }
     };
     const onClosedSlotChange = () => { state.tainted = true; };
     const CSS_CLOSED_AFFECTING = new Set(['content', 'display', 'visibility', 'content-visibility', 'all', 'counter-reset', 'counter-increment', 'counter-set', 'quotes']);
+    const CSS_CLOSED_COUNTER_PROPS = new Set(['counter-reset', 'counter-increment', 'counter-set', 'quotes']);
+    const CSS_CLOSED_CROSS_SEL_RE = /[+~]|:has\(|:nth-(?:child|last-child|of-type|last-of-type)\b/i;
     const CSS_CLOSED_DYNAMIC_RE = /\b(?:var|attr|counter|counters|open-quote|close-quote|no-open-quote|no-close-quote)\s*\(?/i;
     const isClosedDynamicOrSemanticContent = (raw) => {
       if (typeof raw !== 'string' || !raw) return false;
@@ -3519,23 +3546,23 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       if (raw.length > 128) return true;
       if (CSS_CLOSED_DYNAMIC_RE.test(trimmed)) return true;
       const stripped = raw.replace(/\\([\x22\x27\\])/g, '$1').replace(/[\x22\x27]/g, ' ').replace(/\s+/g, ' ').trim();
-      return /[a-z0-9]/i.test(stripped);
+      return /[\p{L}\p{N}]/u.test(stripped);
     };
     const collectClosedContentRules = (root) => {
       if (!root || state.dynamicContentSelectors.has(root)) return;
       const sels = [];
       state.dynamicContentSelectors.set(root, sels);
       const sheets = [];
-      try { if (root.styleSheets) for (let i = 0; i < root.styleSheets.length; i++) if (root.styleSheets[i]) sheets.push(root.styleSheets[i]); } catch { state.cssOpaque = true; }
-      try { if (root.adoptedStyleSheets) for (let i = 0; i < root.adoptedStyleSheets.length; i++) if (root.adoptedStyleSheets[i]) sheets.push(root.adoptedStyleSheets[i]); } catch { state.cssOpaque = true; }
+      try { if (root.styleSheets) for (let i = 0; i < root.styleSheets.length; i++) if (root.styleSheets[i]) sheets.push(root.styleSheets[i]); } catch { state.cssOpaque = true; state.labelCssMayCrossElements = true; }
+      try { if (root.adoptedStyleSheets) for (let i = 0; i < root.adoptedStyleSheets.length; i++) if (root.adoptedStyleSheets[i]) sheets.push(root.adoptedStyleSheets[i]); } catch { state.cssOpaque = true; state.labelCssMayCrossElements = true; }
       let count = 0;
       const walk = (rules, parentSel = '') => {
         if (!rules) return;
         for (let i = 0; i < rules.length; i++) {
-          if (++count > 5_000) { state.cssOpaque = true; return; }
+          if (++count > 5_000) { state.cssOpaque = true; state.labelCssMayCrossElements = true; return; }
           const rule = rules[i];
           if (!rule) continue;
-          if (rule.type === 3) { state.cssOpaque = true; continue; }
+          if (rule.type === 3) { state.cssOpaque = true; state.labelCssMayCrossElements = true; continue; }
           if (rule.type === 7) {
             const kfs = rule.cssRules;
             if (!kfs || kfs.length === 0) { state.hasUnsafeKeyframes = true; continue; }
@@ -3553,16 +3580,24 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           const sel = typeof rule.selectorText === 'string' ? rule.selectorText : '';
           const fullSel = parentSel && sel ? `${parentSel} ${sel}` : (sel || parentSel);
           if (rule.style && typeof rule.style.length === 'number') {
+            let touchesAffecting = false;
+            let touchesCounter = false;
+            let touchesDynamicContent = false;
             for (let j = 0; j < rule.style.length; j++) {
               const prop = String(rule.style[j] ?? '').toLowerCase();
+              if (prop.startsWith('--') || CSS_CLOSED_AFFECTING.has(prop)) touchesAffecting = true;
+              if (CSS_CLOSED_COUNTER_PROPS.has(prop)) touchesCounter = true;
               if (prop === 'all' || (prop === 'content' && isClosedDynamicOrSemanticContent(String(rule.style.getPropertyValue?.(prop) ?? '')))) {
-                if (fullSel) {
-                  for (const part of fullSel.split(',')) {
-                    const base = part.replace(/::?(?:before|after|marker)\b/gi, '').trim();
-                    sels.push(base || '*');
-                  }
-                }
-                break;
+                touchesDynamicContent = true;
+              }
+            }
+            if (touchesAffecting && (touchesCounter || !fullSel || CSS_CLOSED_CROSS_SEL_RE.test(fullSel))) {
+              state.labelCssMayCrossElements = true;
+            }
+            if (touchesDynamicContent && fullSel) {
+              for (const part of fullSel.split(',')) {
+                const base = part.replace(/::?(?:before|after|marker)\b/gi, '').trim();
+                sels.push(base || '*');
               }
             }
           }
@@ -3571,7 +3606,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       };
       for (const sheet of sheets) {
         let rules;
-        try { rules = sheet.cssRules; } catch { state.cssOpaque = true; continue; }
+        try { rules = sheet.cssRules; } catch { state.cssOpaque = true; state.labelCssMayCrossElements = true; continue; }
         walk(rules, '');
       }
     };
@@ -3603,7 +3638,38 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       for (const rec of records) {
         if (state.overflow || state.tainted) return;
         if (rec.type === 'attributes') {
-          if (labelWatchAttrSet.has(rec.attributeName) || state.hadClosed.has(rec.target) || state.closedFields.length > 0 || state.closedLabelTargets.size > 0 || hitsLabelDep(rec.target)) {
+          const target = rec.target;
+          // Scope light-DOM/open-shadow attribute invalidations to closed-host ancestors, actual closed label deps/ancestors, slotting into closed hosts, stylesheets, cross-element CSS on closed labels, or IDREFs targeting closed-host ancestors (Round 21 P2-4).
+          if (
+            state.hadClosed.has(target)
+            || state.closedHostAncestors.has(target)
+            || state.closedLabelAncestors.has(target)
+            || hitsLabelDep(target)
+          ) {
+            state.tainted = true;
+            return;
+          }
+          if (rec.attributeName === 'slot' && target?.parentNode && state.hadClosed.has(target.parentNode)) {
+            state.tainted = true;
+            return;
+          }
+          if ((state.closedFields.length > 0 || state.closedLabelTargets.size > 0) && (target?.tagName === 'STYLE' || target?.tagName === 'LINK')) {
+            state.tainted = true;
+            return;
+          }
+          if (
+            state.closedHostAncestorIds.size > 0
+            && (rec.attributeName === 'aria-labelledby' || rec.attributeName === 'aria-describedby' || rec.attributeName === 'for' || rec.attributeName === 'aria-owns')
+          ) {
+            const raw = target?.getAttribute?.(rec.attributeName);
+            if (raw != null) {
+              const str = String(raw);
+              if (str.length > ATTR_MAX) { state.tainted = true; return; }
+              const ids = str.split(/\s+/).filter(Boolean);
+              if (ids.length > 64 || ids.some((id) => state.closedHostAncestorIds.has(id))) { state.tainted = true; return; }
+            }
+          }
+          if (state.closedLabelTargets.size > 0 && (state.labelCssMayCrossElements || state.cssOpaque)) {
             state.tainted = true;
             return;
           }
@@ -3853,6 +3919,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       const tokens = ac.value.toLowerCase().split(/\s+/);
       if (tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return true;
       const textLike = isTextLike(el);
+      if (textLike && isDefinedCustomEl(el)) return true;
       let ordinaryAttr = false;
       if (textLike && re) {
         for (const k of ['name', 'id', 'placeholder', 'aria-label']) {
@@ -3980,12 +4047,15 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     }
     // Build one bounded, transitive label/description dependency graph from all controls (native labels, `aria-labelledby`/`aria-describedby`, and reflected `*Elements` chains) so any closed-root host or node inside a closed root that participates in a control's label enters `closedLabelTargets` and `state.labelDeps` (Round 9 P2-3, Round 18 P1-1).
     if (!state.overflow && !state.tainted && closedHosts.length > 0) {
-      const hostAncestors = new Set();
       for (const hostEl of closedHosts) {
         let anc = hostEl;
         let hops = 0;
         while (anc && ++hops <= 200) {
-          if (anc.nodeType === 1) hostAncestors.add(anc);
+          if (anc.nodeType === 1) {
+            state.closedHostAncestors.add(anc);
+            const ancId = anc.getAttribute?.('id');
+            if (typeof ancId === 'string' && ancId) state.closedHostAncestorIds.add(ancId);
+          }
           anc = composedParent(anc);
         }
         if (hops > 200) { state.tainted = true; break; }
@@ -4051,7 +4121,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
             depVisited.add(cur);
             if (++totalDepVisits > 1_024 || ++state.budget > maxNodes) { state.overflow = true; break; }
             const curRoot = cur.getRootNode?.();
-            if (state.observedClosed.has(curRoot) || hostAncestors.has(cur)) {
+            if (state.observedClosed.has(curRoot) || state.closedHostAncestors.has(cur)) {
               reachesClosed = true;
               break;
             }
@@ -4075,7 +4145,16 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
               if (!isValueBearingControl(c) && !depVisited.has(c)) depQueue.push(c);
             }
           }
-          if (reachesClosed) state.closedLabelTargets.add(topTarget);
+          if (reachesClosed) {
+            state.closedLabelTargets.add(topTarget);
+            let anc = topTarget;
+            let hops = 0;
+            while (anc && ++hops <= 200) {
+              if (anc.nodeType === 1) state.closedLabelAncestors.add(anc);
+              anc = composedParent(anc);
+            }
+            if (hops > 200) { state.tainted = true; break; }
+          }
         }
       }
     }
@@ -4576,20 +4655,26 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
       const role = n.role?.value;
       const textLike = TEXT_FIELD_ROLES.has(role) || editable(n);
       const primaryLabel = n.name?.value ?? '';
-      const extraLabel = collectAxSourceText(n.name);
-      const label = extraLabel && extraLabel !== primaryLabel ? `${primaryLabel} ${extraLabel}`.trim() : primaryLabel;
+      const nameSources = collectAxSourceList(n.name);
       const primaryDesc = n.description?.value ?? '';
-      const extraDesc = collectAxSourceText(n.description);
-      const description = extraDesc && extraDesc !== primaryDesc ? `${primaryDesc} ${extraDesc}`.trim() : primaryDesc;
-      const normLabel = label ? normalizeSecretText(label) : '';
-      const ordinaryPrimary = Boolean(normLabel && ORDINARY_FIELD_NAME.test(normLabel));
+      const descSources = collectAxSourceList(n.description);
+      const normPrimaryLabel = primaryLabel ? normalizeSecretText(primaryLabel) : '';
+      const nameSecret = Boolean(
+        (normPrimaryLabel && SECRET_NAME.test(normPrimaryLabel))
+        || nameSources.some((s) => SECRET_NAME.test(normalizeSecretText(s))),
+      );
+      const ordinaryPrimary = Boolean(normPrimaryLabel && !nameSecret && ORDINARY_FIELD_NAME.test(normPrimaryLabel));
       const descRe = ordinaryPrimary ? STRONG_SECRET_DESC : SECRET_NAME;
-      if (textLike && ((normLabel && SECRET_NAME.test(normLabel)) || (description && descRe.test(normalizeSecretText(description))))) {
+      const descSecret = Boolean(
+        (primaryDesc && descRe.test(normalizeSecretText(primaryDesc)))
+        || descSources.some((s) => descRe.test(normalizeSecretText(s))),
+      );
+      if (textLike && (nameSecret || descSecret)) {
         secret.add(n.nodeId);
         return;
       }
-      const hasLabel = Boolean(label);
-      const hasDesc = Boolean(description);
+      const hasLabel = Boolean(primaryLabel || nameSources.length > 0);
+      const hasDesc = Boolean(primaryDesc || descSources.length > 0);
       const verdict = idx < FIELDS_CHECKED && Number.isInteger(n.backendDOMNodeId)
         ? await classifyOnce(`f:${n.nodeId}:${textLike ? 1 : 0}:${hasLabel ? 1 : 0}:${hasDesc ? 1 : 0}`, n.backendDOMNodeId, hasLabel, textLike, hasDesc)
         : null;

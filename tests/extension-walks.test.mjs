@@ -2162,7 +2162,7 @@ describe('walk worker', () => {
           }
           throw new Error(`unterminated ${name}`);
         };
-        const secretNameMatch = driverSrc.match(/const SECRET_NAME = \/(.+)\/i;/);
+        const secretNameMatch = driverSrc.match(/const SECRET_NAME = \/(.+)\/iu?;/);
         assert.ok(secretNameMatch, 'extracted SECRET_NAME');
         const secretPattern = secretNameMatch[1];
         const normSrc = extractFn('normalizeSecretText');
@@ -2171,6 +2171,7 @@ describe('walk worker', () => {
         const sealSrc = extractFn('sealTreeGuardInWorld');
         const classifySrc = extractFn('classifyNodeInWorld');
         const closedArmSrc = extractFn('armClosedRootGuard');
+        const closedFinSrc = extractFn('finishClosedRootGuard');
 
         // Build a lightweight DOM tree with:
         // (1) ARIA fallback-role custom textbox (`role="foo textbox"`, `id="card_number"`, innocuous AX label)
@@ -2194,6 +2195,8 @@ describe('walk worker', () => {
             style: {},
             hasAttribute: (k) => map.has(String(k).toLowerCase()),
             getAttribute: (k) => (map.has(String(k).toLowerCase()) ? map.get(String(k).toLowerCase()) : null),
+            setAttribute: (k, v) => map.set(String(k).toLowerCase(), String(v)),
+            removeAttribute: (k) => map.delete(String(k).toLowerCase()),
             getRootNode: () => doc,
           };
           for (const ch of children) {
@@ -2905,6 +2908,159 @@ describe('walk worker', () => {
         assert.match(JSON.stringify(r20PruneRes.value), /94107/, 'ordinary Postal code with billing credit-card description stays intact in withoutSecrets (Round 20 P2-3)');
         assert.doesNotMatch(JSON.stringify(r20PruneRes.value), /4242-802|COVERED_WRAPPER_LABEL_802/, 'covered wrapper descendant is dropped');
 
+        // Round 21 P1-1: `:defined` custom elements that are text-like controls are conservatively redacted (unobservable ElementInternals), while undefined custom elements stay readable until upgraded (mid-read upgrade fails closed at seal)!
+        let r21DefinedUpgrade = false;
+        const r21DefinedBox = makeEl('x-ei-defined', { role: 'textbox', title: 'Help' });
+        r21DefinedBox.matches = (sel) => sel === ':defined';
+        const r21UndefBox = makeEl('x-ei-undef', { role: 'textbox', 'aria-label': 'Postal code' });
+        r21UndefBox.matches = (sel) => (sel === ':defined' ? r21DefinedUpgrade : false);
+        const r21NativeIn = makeEl('input', { type: 'text', 'aria-label': 'Postal code' });
+        const r21WrapHost = makeEl('x-wrap-host', {}, []);
+        r21WrapHost.matches = (sel) => sel === ':defined';
+        r21WrapHost.shadowRoot = { nodeType: 11, host: r21WrapHost, firstElementChild: r21NativeIn, childNodes: [r21NativeIn], getElementById: () => null };
+        r21NativeIn.parentNode = r21WrapHost.shadowRoot;
+        const r21JaCard = makeEl('input', { type: 'text', 'aria-label': 'カード番号' });
+        const r21JaOtp = makeEl('input', { type: 'text', placeholder: '認証コード' });
+        const r21ZhPwd = makeEl('input', { type: 'text', 'aria-label': '密码' });
+        const r21KoPwd = makeEl('input', { type: 'text', 'aria-label': '비밀번호' });
+        const r21RuPwd = makeEl('input', { type: 'text', 'aria-label': 'Пароль' });
+        const r21JaUnk = makeEl('input', { type: 'text', 'aria-label': '未知のラベル' });
+        const r21DeOk = makeEl('input', { type: 'text', 'aria-label': 'Überweisung' });
+        const r21EsCard = makeEl('input', { type: 'text', 'aria-label': 'Número de tarjeta' });
+        const r21JaCssLbl = makeEl('label', { for: 'r21-ja-css' }, []);
+        const r21JaCssIn = makeEl('input', { type: 'text', id: 'r21-ja-css' });
+        r21JaCssIn.labels = [r21JaCssLbl];
+        const r21Body = makeEl('body', {}, [r21DefinedBox, r21UndefBox, r21WrapHost, r21JaCard, r21JaOtp, r21ZhPwd, r21KoPwd, r21RuPwd, r21JaUnk, r21DeOk, r21EsCard, r21JaCssLbl, r21JaCssIn]);
+        const r21Doc = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [r21Body]),
+          body: r21Body,
+          getElementById: (id) => (id === 'r21-ja-css' ? r21JaCssIn : null),
+        };
+        for (const n of [r21DefinedBox, r21UndefBox, r21WrapHost, r21JaCard, r21JaOtp, r21ZhPwd, r21KoPwd, r21RuPwd, r21JaUnk, r21DeOk, r21EsCard, r21JaCssLbl, r21JaCssIn]) n.getRootNode = () => r21Doc;
+        r21NativeIn.getRootNode = () => r21WrapHost.shadowRoot;
+        const r21Sb = vm.createContext({
+          globalThis: null, document: r21Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: (el, pseudo) => (el === r21JaCssLbl && pseudo === '::before' ? { content: '"カード番号"' } : { content: 'none' }),
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r21Sb.globalThis = r21Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r21", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r21Sb).armed, true);
+        const r21St = r21Sb.__impeccableTreeGuards.get('r21');
+        const r21Cls = vm.runInContext(`(${classifySrc})`, r21Sb);
+        assert.equal(r21St.secret.has(r21DefinedBox), true, ':defined custom textbox is conservatively flagged pre-snapshot (Round 21 P1-1)');
+        assert.equal(r21Cls.call(r21DefinedBox, 'r21', true, true, true).secret, true, ':defined custom textbox is conservatively redacted in classifyNodeInWorld (Round 21 P1-1)');
+        assert.equal(r21St.secret.has(r21UndefBox), false, 'undefined custom textbox with observable DOM label stays unflagged (Round 21 P1-1)');
+        assert.equal(r21Cls.call(r21UndefBox, 'r21', true, true, false).secret, false, 'undefined custom textbox stays readable in classifyNodeInWorld (Round 21 P1-1)');
+        assert.equal(r21St.secret.has(r21WrapHost), false, ':defined custom wrapper around native input stays unflagged (Round 21 P1-1)');
+        assert.equal(r21St.secret.has(r21NativeIn), false, 'native input inside :defined custom shadow root stays unflagged (Round 21 P1-1)');
+        // Round 21 P1-2: Non-Latin labels & semantic non-Latin ::before generated content are redacted while Latin ordinary labels stay intact!
+        for (const [el, desc] of [[r21JaCard, 'カード番号'], [r21JaOtp, '認証コード'], [r21ZhPwd, '密码'], [r21KoPwd, '비밀번호'], [r21RuPwd, 'Пароль'], [r21JaUnk, '未知のラベル'], [r21EsCard, 'Número de tarjeta'], [r21JaCssIn, '::before カード番号']]) {
+          assert.equal(r21St.secret.has(el), true, `non-Latin / localized label "${desc}" flagged (Round 21 P1-2)`);
+        }
+        assert.equal(r21St.secret.has(r21DeOk), false, 'ordinary Latin label "Überweisung" stays unflagged (Round 21 P1-2)');
+        // Simulate mid-read customElements.define() upgrade on r21UndefBox -> sealTreeGuardInWorld must fail closed!
+        const r21Fin = vm.runInContext(`(${finSrc})("r21", 1000)`, r21Sb);
+        assert.equal(r21Fin.status, 'check');
+        r21DefinedUpgrade = true;
+        const r21Seal = vm.runInContext(`(${sealSrc})("r21")`, r21Sb);
+        assert.equal(r21Seal.ok, false, 'mid-read custom element upgrade invalidates at seal (Round 21 P1-1)');
+        assert.equal(r21Seal.retryable, false, 'mid-read custom element upgrade is non-retryable (Round 21 P1-1)');
+
+        // Round 21 P2-3: AX diagnostic `name.sources` repeating "Postal code" must not defeat ORDINARY_FIELD_NAME, while a superseded secret source must still redact!
+        answers['Accessibility.getFullAXTree'] = () => ({
+          nodes: [
+            { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Checkout' }, childIds: ['2', '3'] },
+            {
+              nodeId: '2',
+              role: { value: 'textbox' },
+              name: { value: 'Postal code', sources: [{ type: 'attribute', value: { value: 'Postal code' }, attributeValue: { value: 'Postal code' } }] },
+              description: { value: 'Billing address for your credit card', sources: [{ type: 'relatedElement', value: { value: 'Billing address for your credit card' } }] },
+              value: { value: '94107' },
+              backendDOMNodeId: 811,
+              childIds: [],
+            },
+            {
+              nodeId: '3',
+              role: { value: 'textbox' },
+              name: { value: 'Postal code', sources: [{ type: 'attribute', value: { value: 'Postal code' } }, { type: 'relatedElement', superseded: true, nativeSourceValue: { value: 'Credit card number' } }] },
+              value: { value: '4242-812' },
+              backendDOMNodeId: 812,
+              childIds: [],
+            },
+          ],
+        });
+        const prevResolveR21 = answers['DOM.resolveNode'];
+        const prevCallFnR21 = answers['Runtime.callFunctionOn'];
+        answers['DOM.resolveNode'] = ({ backendNodeId }) => ({ object: { objectId: `el-${backendNodeId}` } });
+        answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration, arguments: fnArgs }) => {
+          if (String(functionDeclaration ?? '').includes('classifyFlaggedBatchInWorld')) {
+            return { result: { value: batchCodes(objectId, fnArgs, () => false, () => false) } };
+          }
+          return { result: { value: { secret: false, marked: false } } };
+        };
+        const r21SourcesRes = await ops.hear({ what: 'tree' });
+        answers['DOM.resolveNode'] = prevResolveR21;
+        answers['Runtime.callFunctionOn'] = prevCallFnR21;
+        assert.match(JSON.stringify(r21SourcesRes.value), /94107/, 'repeated Postal code AX diagnostic sources keep ordinary field intact (Round 21 P2-3)');
+        assert.doesNotMatch(JSON.stringify(r21SourcesRes.value), /4242-812/, 'superseded secret AX source still redacts field (Round 21 P2-3)');
+
+        // Round 21 P2-4: Unrelated light-DOM attribute updates (e.g. `<button title="Save">`) must not taint a harmless closed shadow badge, while closed-host ancestor mutations and IDREFs to closed-host ancestors MUST taint!
+        const r21BadgeSpan = makeEl('span', {}, [makeText('Pro')]);
+        const r21BadgeHost = makeEl('x-closed-badge', {}, []);
+        const r21BadgeWrap = makeEl('div', { id: 'badge-wrap-21' }, [r21BadgeHost]);
+        const r21ClosedRoot = { nodeType: 11, host: r21BadgeHost, firstElementChild: r21BadgeSpan, childNodes: [r21BadgeSpan], getElementById: () => null };
+        r21BadgeSpan.parentNode = r21ClosedRoot;
+        const r21UnrelBtn = makeEl('button', { title: 'Save' }, [makeText('Save')]);
+        const r21LightIn = makeEl('input', { type: 'text', 'aria-label': 'Note' });
+        const r21ClosedBody = makeEl('body', {}, [r21BadgeWrap, r21UnrelBtn, r21LightIn]);
+        const r21ClosedDoc = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [r21ClosedBody]),
+          body: r21ClosedBody,
+          getElementById: (id) => (id === 'badge-wrap-21' ? r21BadgeWrap : null),
+        };
+        for (const n of [r21BadgeWrap, r21BadgeHost, r21UnrelBtn, r21LightIn, r21ClosedBody]) n.getRootNode = () => r21ClosedDoc;
+        r21BadgeSpan.getRootNode = () => r21ClosedRoot;
+        const r21ClosedMos = [];
+        class R21ClosedMO {
+          constructor(cb) { this.cb = cb; r21ClosedMos.push(this); }
+          observe(target) { this.target = target; }
+          takeRecords() { return []; }
+          disconnect() {}
+        }
+        const r21ClosedSb = vm.createContext({
+          globalThis: null, document: r21ClosedDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          chrome: { dom: { openOrClosedShadowRoot: (el) => (el === r21BadgeHost ? r21ClosedRoot : null) } },
+          MutationObserver: R21ClosedMO, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r21ClosedSb.globalThis = r21ClosedSb;
+        const r21ArmClosed = vm.runInContext(`(${closedArmSrc})("r21c-ok", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r21ClosedSb);
+        assert.equal(r21ArmClosed.ok, true);
+        assert.equal(r21ArmClosed.closedTainted, false);
+        const r21LabelMo = r21ClosedMos.find((m) => m.target === r21ClosedDoc && m.cb === r21ClosedSb.__impeccableClosedGuards.get('r21c-ok').onLabelDepMutation);
+        assert.ok(r21LabelMo, 'document label observer registered');
+        // Unrelated light-DOM button title update must NOT taint!
+        r21LabelMo.cb([{ type: 'attributes', target: r21UnrelBtn, attributeName: 'title' }]);
+        assert.equal(r21ClosedSb.__impeccableClosedGuards.get('r21c-ok').tainted, false, 'unrelated light-DOM button title update does not taint harmless closed root (Round 21 P2-4)');
+        // Unrelated aria-labelledby pointing to non-closed-ancestor ID must NOT taint!
+        r21LightIn.setAttribute('aria-labelledby', 'other-id');
+        r21LabelMo.cb([{ type: 'attributes', target: r21LightIn, attributeName: 'aria-labelledby' }]);
+        assert.equal(r21ClosedSb.__impeccableClosedGuards.get('r21c-ok').tainted, false, 'unrelated aria-labelledby does not taint harmless closed root (Round 21 P2-4)');
+        // Pointing aria-labelledby to a closed-host ancestor ID MUST taint!
+        r21LightIn.setAttribute('aria-labelledby', 'badge-wrap-21');
+        r21LabelMo.cb([{ type: 'attributes', target: r21LightIn, attributeName: 'aria-labelledby' }]);
+        assert.equal(r21ClosedSb.__impeccableClosedGuards.get('r21c-ok').tainted, true, 'aria-labelledby referencing closed-host ancestor ID taints closed guard (Round 21 P2-4)');
+        // Clean up and verify mutating an attribute on a closed-host ancestor itself MUST taint!
+        vm.runInContext(`(${closedFinSrc})("r21c-ok", 5000)`, r21ClosedSb);
+        r21ClosedMos.length = 0;
+        r21LightIn.removeAttribute('aria-labelledby');
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r21c-anc", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r21ClosedSb).closedTainted, false);
+        const r21LabelMo2 = r21ClosedMos.find((m) => m.target === r21ClosedDoc && m.cb === r21ClosedSb.__impeccableClosedGuards.get('r21c-anc').onLabelDepMutation);
+        r21LabelMo2.cb([{ type: 'attributes', target: r21BadgeWrap, attributeName: 'data-impeccable-secret-field' }]);
+        assert.equal(r21ClosedSb.__impeccableClosedGuards.get('r21c-anc').tainted, true, 'mutating closed-host ancestor taints closed guard (Round 21 P2-4)');
+        vm.runInContext(`(${closedFinSrc})("r21c-anc", 5000)`, r21ClosedSb);
+
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
         const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });
@@ -2978,7 +3134,9 @@ describe('walk worker', () => {
         assert.equal(r13Cls.call(r13CustomCard, 'r13-p1', 'Public card', false, '').secret, false, 'non-text custom element stays intact (Round 13 P1-4)');
         // Round 14 P2-3: ordinary custom ARIA textbox with observable DOM attributes is preserved, while ElementInternals-sourced AX description is redacted!
         const r14PostalCustom = makeEl('x-postal-box', { role: 'textbox', 'aria-label': 'Postal code' });
+        r14PostalCustom.matches = () => false;
         const r14EiDescCustom = makeEl('x-ei-desc', { role: 'textbox', 'aria-label': 'Entry' });
+        r14EiDescCustom.matches = () => false;
         const r14GenLbl = makeEl('label', { for: 'r14-gen-in' }, []);
         const r14GenIn = makeEl('input', { type: 'text', id: 'r14-gen-in', 'aria-label': 'Entry' });
         r14GenIn.labels = [r14GenLbl];
@@ -3343,7 +3501,7 @@ describe('walk worker', () => {
 
         // 3. New SECRET_NAME terms + ordinary decorated required asterisk (`*`) preserved in both open & closed guards (Round 16 P1-3, P2-4).
         const driverSrc16 = readFileSync(path.join(ROOT, 'extension/walks/driver.js'), 'utf8');
-        const reMatch = driverSrc16.match(/const SECRET_NAME = (\/.+\/i);/);
+        const reMatch = driverSrc16.match(/const SECRET_NAME = (\/.+\/iu?);/);
         assert.ok(reMatch, 'found SECRET_NAME');
         const normMatch = driverSrc16.match(/function normalizeSecretText\(s\) \{[\s\S]*?\n\}/);
         assert.ok(normMatch, 'found normalizeSecretText');
