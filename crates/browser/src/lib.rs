@@ -11,9 +11,15 @@
 //! WASM-BUNDLE.md in the detector repo).
 //!
 //! Wired into `impeccable detect` through [`impeccable_detect::UrlEngine`]:
-//! a single URL uses `detect_url` (`waitUntil: 'networkidle0'`, `settleMs:
-//! 0`); several URLs share one browser through [`SharedBrowser`]
-//! (`createBrowserDetector()`: `waitUntil: 'load'`, `settleMs: 100`).
+//! a single URL uses `detect_url` (`waitUntil: 'domcontentloaded'`,
+//! `settleMs: 0`); several URLs share one browser through [`SharedBrowser`]
+//! (`createBrowserDetector()`: `waitUntil: 'domcontentloaded'`, `settleMs:
+//! 100`). Both entry points start detection as soon as the document is
+//! parsed (issue #1745): `goto` returns at DOMContentLoaded instead of
+//! waiting for the network to go idle or for the load event, so findings can
+//! reflect the page before late assets finish loading. The settle delays
+//! stay as they were (0 and 100 ms), and a document that never becomes
+//! ready still ends at the 30-second navigation deadline.
 //!
 //! Before any rule runs, the loaded page is classified ([`validity`]): a bot
 //! challenge, an HTTP error page, or a page that is only a consent wall is
@@ -125,7 +131,7 @@ impl UrlEngine for BrowserEngine {
     }
 
     fn detect_url_scan(&self, url: &str, options: &ScanOptions) -> Result<UrlScan, EngineError> {
-        detect_url_impl(self, url, options, "networkidle0", 0, None)
+        detect_url_impl(self, url, options, "domcontentloaded", 0, None)
     }
 
     fn detect_cdp_scan(
@@ -179,7 +185,7 @@ impl SharedBrowser for SharedBrowserHandle<'_> {
         let Some(browser) = guard.as_mut() else {
             return Err(EngineError::new(discovery::NOT_FOUND_MESSAGE));
         };
-        detect_url_impl(self.engine, url, options, "load", 100, Some(browser))
+        detect_url_impl(self.engine, url, options, "domcontentloaded", 100, Some(browser))
     }
 
     fn close(&self) {
