@@ -1341,28 +1341,47 @@ describe('walk worker', () => {
     const flaggedSet = new Set([200, 209, 211, 217, 218, 225]);
     const containsFlaggedSet = new Set([237]);
     let topToken = null;
-    let capturedRe = null;
-    let capturedNorm = null;
-    const classifyMockEl = (id, label, textLike) => {
+    // Execute the REAL production `armTreeGuardInWorld` and `classifyNodeInWorld` in a VM sandbox so the test harness never diverges from production (Round 10 P1-1).
+    const unrefTimer = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; };
+    const prodSandbox = vm.createContext({
+      globalThis: null,
+      location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+      document: { firstElementChild: null, getElementById: () => null },
+      setTimeout: unrefTimer,
+      clearTimeout,
+      RegExp,
+      Map,
+      Set,
+      Array,
+      String,
+      Number,
+      Boolean,
+      Math,
+      Date,
+    });
+    prodSandbox.globalThis = prodSandbox;
+    const wrapMockEl = (el) => {
+      const attrs = el.attributes ?? [];
+      const map = new Map();
+      for (let i = 0; i + 1 < attrs.length; i += 2) map.set(String(attrs[i]).toLowerCase(), String(attrs[i + 1]));
+      return {
+        nodeType: 1,
+        tagName: String(el.nodeName ?? '').toUpperCase(),
+        hasAttribute: (k) => map.has(String(k).toLowerCase()),
+        getAttribute: (k) => (map.has(String(k).toLowerCase()) ? map.get(String(k).toLowerCase()) : null),
+        childNodes: [],
+        labels: [],
+        getRootNode: () => prodSandbox.document,
+        parentNode: null,
+        assignedSlot: null,
+        host: null,
+      };
+    };
+    const classifyProdEl = (id, functionDeclaration, fnArgs) => {
       const el = elements[id];
       if (!el) return null;
-      const attrs = el.attributes ?? [];
-      const marked = attrs.some((a, i) => i % 2 === 0 && (a === 'data-impeccable-secret-field' || a === 'data-impeccable-secret-maybe'));
-      if (marked) return { secret: true, marked: true };
-      const rawAttr = (k) => { for (let i = 0; i + 1 < attrs.length; i += 2) if (attrs[i].toLowerCase() === k) return String(attrs[i + 1]); return ''; };
-      const attr = (k) => rawAttr(k).toLowerCase();
-      const input = String(el.nodeName ?? '').toUpperCase() === 'INPUT';
-      if (input && attr('type') === 'password') return { secret: true, marked: false };
-      const tokens = attr('autocomplete').split(/\s+/);
-      if (tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return { secret: true, marked: false };
-      const nonText = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|time|week)$/;
-      const namedField = input ? !nonText.test(attr('type')) : Boolean(textLike);
-      if (namedField && capturedRe && capturedNorm) {
-        if (['name', 'id', 'placeholder', 'aria-label'].some((k) => capturedRe.test(capturedNorm(rawAttr(k)))) || capturedRe.test(capturedNorm(label))) {
-          return { secret: true, marked: false };
-        }
-      }
-      return { secret: false, marked: false };
+      const fn = vm.runInContext(`(${functionDeclaration})`, prodSandbox);
+      return fn.apply(wrapMockEl(el), (fnArgs ?? []).map((a) => a?.value));
     };
     const frameOwners = { 'secret-frame': 225, 'open-frame': 226 };
     Object.assign(answers, {
@@ -1380,15 +1399,10 @@ describe('walk worker', () => {
           return { result: { value: { ok: true, docToken: `${tok}:${fid}` } } };
         }
         if (expr.includes('armTreeGuardInWorld')) {
-          if (!capturedRe) {
-            const argsStr = expr.slice(expr.indexOf(')("') + 2, -1);
-            const parsedArgs = vm.runInNewContext(`[${argsStr}]`);
-            capturedRe = new RegExp(parsedArgs[2], 'i');
-            capturedNorm = parsedArgs[3];
-          }
+          const armedVal = vm.runInContext(expr, prodSandbox);
           if (!topToken) topToken = tok;
           lifecycleOrder.push(`arm:${tok === topToken ? 'top' : 'child'}`);
-          return { result: { value: { armed: true, token: tok, overflow: false } } };
+          return { result: { value: armedVal } };
         }
         if (expr.includes('finishTreeGuardInWorld')) {
           lifecycleOrder.push(`fin:${tok === topToken ? 'top' : 'child'}`);
@@ -1408,7 +1422,7 @@ describe('walk worker', () => {
       'Runtime.callFunctionOn': ({ objectId, functionDeclaration, arguments: fnArgs }) => {
         const id = Number(String(objectId ?? '').replace('el-', ''));
         if (String(functionDeclaration ?? '').includes('classifyNodeInWorld')) {
-          return { result: { value: classifyMockEl(id, String(fnArgs?.[1]?.value ?? ''), Boolean(fnArgs?.[2]?.value)) } };
+          return { result: { value: classifyProdEl(id, functionDeclaration, fnArgs) } };
         }
         return { result: { value: { direct: flaggedSet.has(id), containsFlagged: flaggedSet.has(id) || containsFlaggedSet.has(id) } } };
       },
@@ -1495,7 +1509,7 @@ describe('walk worker', () => {
         if (expr.includes('verifyClosedGuardInExtWorld') && tok) {
           return { result: { value: p?.contextId === 100 ? { ok: true, docToken: `${tok}:0` } : null } };
         }
-        if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
+        if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: vm.runInContext(expr, prodSandbox) } };
         if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'empty', token: tok, checkAll: false, rootTitleSecret: false } } };
         if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok } } };
         if (expr.includes('cancelTreeGuardInWorld')) return { result: { value: undefined } };
@@ -1595,7 +1609,7 @@ describe('walk worker', () => {
         answers['Runtime.callFunctionOn'] = ({ objectId }) => ({ result: { value: flaggedSet.has(Number(String(objectId ?? '').replace('el-', ''))) } });
         breakGuard();
         const withheld = await ops.hear({ what: 'tree' });
-        assert.deepEqual(withheld.value, { nodes: [], frames: [], titleRedacted: true });
+        assert.deepEqual(withheld.value, { nodes: [], frames: [], titleRedacted: true, unavailable: true });
       }
       assert.ok(cancelledTokens.length > beforeCancels, 'failed finish invokes cancelTreeGuardInWorld in finally (P2-9)');
 
@@ -1622,11 +1636,15 @@ describe('walk worker', () => {
         return [];
       };
       answers['Page.createIsolatedWorld'] = was['Page.createIsolatedWorld'];
-      answers['Runtime.evaluate'] = was['Runtime.evaluate'];
+      answers['Runtime.evaluate'] = (p) => {
+        const expr = String(p?.expression ?? '');
+        if (expr.includes('armTreeGuardInWorld')) return { result: { value: vm.runInContext(expr, prodSandbox) } };
+        return was['Runtime.evaluate'](p);
+      };
       answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration, arguments: fnArgs }) => {
         const id = Number(String(objectId ?? '').replace('el-', ''));
         if (String(functionDeclaration ?? '').includes('classifyNodeInWorld')) {
-          return { result: { value: classifyMockEl(id, String(fnArgs?.[1]?.value ?? ''), Boolean(fnArgs?.[2]?.value)) } };
+          return { result: { value: classifyProdEl(id, functionDeclaration, fnArgs) } };
         }
         return { result: { value: { direct: flaggedSet.has(id), containsFlagged: false } } };
       };
@@ -2056,13 +2074,289 @@ describe('walk worker', () => {
         };
         answers['Runtime.releaseObject'] = ({ objectId }) => { releasedLate.push(objectId); return {}; };
         const timedOutTree = await ops.hear({ what: 'tree' });
-        assert.deepEqual(timedOutTree.value, { nodes: [], frames: [], titleRedacted: true });
+        assert.deepEqual(timedOutTree.value, { nodes: [], frames: [], titleRedacted: true, unavailable: true });
         assert.ok(resolveLateNode, 'DOM.resolveNode was started');
         resolveLateNode({ object: { objectId: 'late-obj-999' } });
         await settle(5);
         assert.deepEqual(releasedLate, ['late-obj-999'], 'late-resolving remote object handle is released after timeout (Round 6 P2-4)');
       } finally {
         Date.now = realNow;
+      }
+
+      // Round 10 P1-1, P1-2, P2-3, P2-4, P3-5 regressions against REAL production in-world functions:
+      {
+        const driverSrc = readFileSync(path.join(ROOT, 'extension/walks/driver.js'), 'utf8');
+        const extractFn = (name) => {
+          const start = driverSrc.indexOf(`function ${name}(`);
+          assert.ok(start >= 0, `found ${name}`);
+          let depth = 0, i = driverSrc.indexOf('{', start), inStr = null, esc = false;
+          for (; i < driverSrc.length; i++) {
+            const ch = driverSrc[i];
+            if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === inStr) inStr = null; continue; }
+            if (ch === '\'' || ch === '"' || ch === '`') { inStr = ch; continue; }
+            if (ch === '{') depth++;
+            else if (ch === '}' && --depth === 0) return driverSrc.slice(start, i + 1);
+          }
+          throw new Error(`unterminated ${name}`);
+        };
+        const secretNameMatch = driverSrc.match(/const SECRET_NAME = \/(.+)\/i;/);
+        assert.ok(secretNameMatch, 'extracted SECRET_NAME');
+        const secretPattern = secretNameMatch[1];
+        const normSrc = extractFn('normalizeSecretText');
+        const armSrc = extractFn('armTreeGuardInWorld');
+        const finSrc = extractFn('finishTreeGuardInWorld');
+        const sealSrc = extractFn('sealTreeGuardInWorld');
+        const classifySrc = extractFn('classifyNodeInWorld');
+        const closedArmSrc = extractFn('armClosedRootGuard');
+
+        // Build a lightweight DOM tree with:
+        // (1) ARIA fallback-role custom textbox (`role="foo textbox"`, `id="card_number"`, innocuous AX label)
+        // (2) Custom element with no raw role attribute (ElementInternals textbox: AX `textLike=true`, `id="cvc_code"`)
+        // (3) Fragmented native `<label><span>Credit</span><span>card</span></label>` with overriding `aria-label="Account field"`
+        // (4) Implicit `<label>Card number <textarea>4242-SECRET-VALUE</textarea></label>` spying on whether textarea's text node is EVER read!
+        // (5) Unrelated status `<span>Status: ready</span>` for testing non-invalidating `characterData` during `checking`
+        const makeEl = (tag, attrs = {}, children = []) => {
+          const map = new Map(Object.entries(attrs).map(([k, v]) => [k.toLowerCase(), String(v)]));
+          const el = {
+            nodeType: 1,
+            tagName: tag.toUpperCase(),
+            namespaceURI: 'http://www.w3.org/1999/xhtml',
+            isConnected: true,
+            parentNode: null,
+            parentElement: null,
+            childNodes: [],
+            firstElementChild: null,
+            nextElementSibling: null,
+            labels: [],
+            style: {},
+            hasAttribute: (k) => map.has(String(k).toLowerCase()),
+            getAttribute: (k) => (map.has(String(k).toLowerCase()) ? map.get(String(k).toLowerCase()) : null),
+            getRootNode: () => doc,
+          };
+          for (const ch of children) {
+            el.childNodes.push(ch);
+            ch.parentNode = el;
+            ch.parentElement = el;
+          }
+          const elKids = children.filter((c) => c.nodeType === 1);
+          el.firstElementChild = elKids[0] ?? null;
+          for (let i = 0; i < elKids.length; i++) elKids[i].nextElementSibling = elKids[i + 1] ?? null;
+          return el;
+        };
+        const makeText = (val, onRead) => {
+          const t = { nodeType: 3, isConnected: true, parentNode: null, parentElement: null, getRootNode: () => doc };
+          Object.defineProperty(t, 'length', { get() { onRead?.(); return val.length; } });
+          Object.defineProperty(t, 'nodeValue', { get() { onRead?.(); return val; } });
+          t.substringData = (a, b) => { onRead?.(); return val.slice(a, a + b); };
+          return t;
+        };
+
+        let textareaValueReads = 0;
+        let trailingLabelReads = 0;
+        const fallbackRoleBox = makeEl('div', { role: 'foo textbox', id: 'card_number', 'aria-label': 'Entry' });
+        const internalsBox = makeEl('x-input', { id: 'cvc_code', 'aria-label': 'Entry' });
+        const fragSpan1 = makeEl('span', {}, [makeText('Credit')]);
+        const fragSpan2 = makeEl('span', {}, [makeText('card')]);
+        const fragLabel = makeEl('label', { for: 'frag-input' }, [fragSpan1, fragSpan2]);
+        const fragInput = makeEl('input', { type: 'text', id: 'frag-input', 'aria-label': 'Account field' });
+        fragInput.labels = [fragLabel];
+        fragLabel.control = fragInput;
+
+        const secretTextareaText = makeText('4242-4242-4242-4242', () => { textareaValueReads++; });
+        const wrappedTextarea = makeEl('textarea', { id: 'wrapped-ta' }, [secretTextareaText]);
+        const trailingLabelText = makeText(' extra trailing hint', () => { trailingLabelReads++; });
+        const implicitLabel = makeEl('label', {}, [makeText('Card number '), wrappedTextarea, trailingLabelText]);
+        wrappedTextarea.labels = [implicitLabel];
+        implicitLabel.control = wrappedTextarea;
+
+        const statusText = makeText('Status: ready');
+        const statusSpan = makeEl('span', { id: 'status' }, [statusText]);
+
+        const body = makeEl('body', {}, [fallbackRoleBox, internalsBox, fragLabel, fragInput, implicitLabel, statusSpan]);
+        const htmlEl = makeEl('html', {}, [body]);
+        const byIdMap = new Map([
+          ['card_number', fallbackRoleBox],
+          ['cvc_code', internalsBox],
+          ['frag-input', fragInput],
+          ['wrapped-ta', wrappedTextarea],
+          ['status', statusSpan],
+        ]);
+        const doc = {
+          nodeType: 9,
+          firstElementChild: htmlEl,
+          getElementById: (id) => byIdMap.get(id) ?? null,
+        };
+        const observers = [];
+        class MockMutationObserver {
+          constructor(cb) { this.cb = cb; this.records = []; observers.push(this); }
+          observe() {}
+          disconnect() {}
+          takeRecords() { const r = this.records; this.records = []; return r; }
+        }
+        const sb = vm.createContext({
+          globalThis: null,
+          document: doc,
+          location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver,
+          setTimeout: unrefTimer,
+          clearTimeout,
+          RegExp,
+          Map,
+          Set,
+          Array,
+          String,
+          Number,
+          Boolean,
+          Math,
+          Date,
+        });
+        sb.globalThis = sb;
+        const armed = vm.runInContext(`(${armSrc})("r10", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, sb);
+        assert.equal(armed.armed, true);
+        const st = sb.__impeccableTreeGuards.get('r10');
+        // P1-1: fallback ARIA role detected during initial arm scan AND via classifyNodeInWorld; ElementInternals AX textbox detected via classifyNodeInWorld!
+        assert.equal(st.secret.has(fallbackRoleBox), true, 'role="foo textbox" with secret id is flagged during initial arm (Round 10 P1-1)');
+        const clsInternals = vm.runInContext(`(${classifySrc})`, sb).call(internalsBox, 'r10', 'Entry', true);
+        assert.deepEqual({ ...clsInternals }, { secret: true, marked: false }, 'AX-confirmed textLike control triggers full attribute classification even without raw role attribute (Round 10 P1-1)');
+        // P1-2: fragmented native label `<span>Credit</span><span>card</span>` with overriding innocuous `aria-label` is flagged!
+        assert.equal(st.secret.has(fragInput), true, 'fragmented <span>Credit</span><span>card</span> label is recognized as Credit card despite overriding aria-label (Round 10 P1-2)');
+        // P2-3: implicit `<label>Card number <textarea>4242...</textarea></label>` flags textarea WITHOUT EVER reading textarea value text node or trailing text after match!
+        assert.equal(st.secret.has(wrappedTextarea), true, 'wrapped textarea inside implicit Card number label is flagged');
+        assert.equal(textareaValueReads, 0, 'label traversal NEVER reads the wrapped subject textarea value text node (Round 10 P2-3)');
+        assert.equal(trailingLabelReads, 0, 'label traversal stops reading further text nodes once SECRET_NAME matches (Round 10 P2-3)');
+        // Also verify armClosedRootGuard does not read wrapped textarea value and recognizes fallback role + fragmented label!
+        const closedSb = vm.createContext({
+          globalThis: null,
+          document: doc,
+          location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver,
+          chrome: { dom: { openOrClosedShadowRoot: () => null } },
+          setTimeout,
+          clearTimeout,
+          RegExp,
+          Map,
+          Set,
+          Array,
+          String,
+          Number,
+          Boolean,
+          Math,
+          Date,
+        });
+        closedSb.globalThis = closedSb;
+        const closedArmed = vm.runInContext(`(${closedArmSrc})("c10", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, closedSb);
+        assert.equal(closedArmed.ok, true);
+        const closedSt = closedSb.__impeccableClosedGuards.get('c10');
+        assert.equal(closedSt.isSecretClosedField(fallbackRoleBox, false), true, 'closed guard recognizes fallback ARIA role (Round 10 P1-1)');
+        assert.equal(closedSt.isSecretClosedField(fragInput, false), true, 'closed guard recognizes fragmented label boundary (Round 10 P1-2)');
+        assert.equal(closedSt.isSecretClosedField(wrappedTextarea, false), true, 'closed guard flags wrapped textarea');
+        assert.equal(textareaValueReads, 0, 'closed guard label traversal NEVER reads wrapped textarea value (Round 10 P2-3)');
+        // P2-4: unrelated characterData mutation during `checking` does NOT invalidate the read!
+        const fin = vm.runInContext(`(${finSrc})("r10", 1000)`, sb);
+        assert.equal(fin.status, 'check');
+        st.onMutation([{ type: 'characterData', target: statusText }]);
+        const sealed = vm.runInContext(`(${sealSrc})("r10")`, sb);
+        assert.equal(sealed.ok, true, 'unrelated characterData during checking does not invalidate snapshot (Round 10 P2-4)');
+      }
+
+      // Round 10 P2-4: hearTree retries on transient snapshot invalidation (recovers on attempt 3) and returns `unstable: true` when invalidation persists!
+      {
+        chrome.webNavigation.frames = [{ frameId: 0, parentFrameId: -1, cdpFrameId: 'main' }];
+        chrome.scripting.executeScript = ({ func, args: callArgs }) => {
+          if (func?.name === 'armClosedRootGuard') {
+            return [{ frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } }];
+          }
+          if (func?.name === 'finishClosedRootGuard') {
+            return [{ frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } }];
+          }
+          return [];
+        };
+        let finishAttempts = 0;
+        let alwaysFailInvalidated = false;
+        answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' }, childFrames: [] } });
+        answers['Page.createIsolatedWorld'] = was['Page.createIsolatedWorld'];
+        answers['Accessibility.getFullAXTree'] = () => ({
+          nodes: [{ nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Dashboard' }, childIds: ['2'] }, text('2', 'Live metrics')],
+        });
+        answers['Runtime.evaluate'] = (p) => {
+          const expr = String(p?.expression ?? '');
+          const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+          if (expr.includes('verifyClosedGuardInExtWorld') && tok) return { result: { value: { ok: true, docToken: `${tok}:0` } } };
+          if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: vm.runInContext(expr, prodSandbox) } };
+          if (expr.includes('finishTreeGuardInWorld') && tok) {
+            finishAttempts++;
+            if (alwaysFailInvalidated || finishAttempts < 3) {
+              return { result: { value: { status: 'failed', token: tok, checkAll: false, rootTitleSecret: true, invalidated: true, retryable: true } } };
+            }
+            return { result: { value: { status: 'empty', token: tok, checkAll: false, rootTitleSecret: false } } };
+          }
+          if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok } } };
+          if (expr.includes('cancelTreeGuardInWorld')) return { result: { value: undefined } };
+          return { result: { value: page.seen } };
+        };
+        const recovered = await ops.hear({ what: 'tree' });
+        assert.equal(finishAttempts, 3, 'hearTree retries up to 3 attempts on snapshot invalidation (Round 10 P2-4)');
+        assert.equal(recovered.value.nodes.length, 2, 'recovered read returns full AX tree');
+        assert.equal(recovered.value.unstable, undefined);
+
+        finishAttempts = 0;
+        alwaysFailInvalidated = true;
+        const unstableTree = await ops.hear({ what: 'tree' });
+        assert.equal(finishAttempts, 3, 'bounded to 3 attempts when retryable invalidation persists');
+        assert.deepEqual(unstableTree.value, { nodes: [], frames: [], titleRedacted: true, unstable: true });
+
+        // Non-retryable sensitive invalidation (e.g., reparented secret wrapper) fails closed immediately without retrying!
+        finishAttempts = 0;
+        const prevEval = answers['Runtime.evaluate'];
+        answers['Runtime.evaluate'] = (p) => {
+          const expr = String(p?.expression ?? '');
+          const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+          if (expr.includes('finishTreeGuardInWorld') && tok) {
+            finishAttempts++;
+            return { result: { value: { status: 'failed', token: tok, checkAll: false, rootTitleSecret: true, invalidated: true, retryable: false } } };
+          }
+          return prevEval(p);
+        };
+        const nonRetryableTree = await ops.hear({ what: 'tree' });
+        assert.equal(finishAttempts, 1, 'sensitive invalidation never retries');
+        assert.deepEqual(nonRetryableTree.value, { nodes: [], frames: [], titleRedacted: true, unstable: true });
+      }
+
+      // Round 10 P3-5: timed-out armTreeGuardInWorld STILL invokes cancelTreeGuardInWorld in finally AND after late arm completion!
+      {
+        const realNow = Date.now;
+        let fakeNow = realNow();
+        Date.now = () => fakeNow;
+        const cancelledOnArmTimeout = [];
+        let resolveLateArm = null;
+        let armedToken = null;
+        try {
+          answers['Runtime.evaluate'] = (p) => {
+            const expr = String(p?.expression ?? '');
+            const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+            if (expr.includes('verifyClosedGuardInExtWorld') && tok) return { result: { value: { ok: true, docToken: `${tok}:0` } } };
+            if (expr.includes('armTreeGuardInWorld') && tok) {
+              armedToken = tok;
+              fakeNow += 6_000;
+              return new Promise((r) => { resolveLateArm = r; });
+            }
+            if (expr.includes('cancelTreeGuardInWorld') && tok) {
+              cancelledOnArmTimeout.push(tok);
+              return { result: { value: undefined } };
+            }
+            return { result: { value: page.seen } };
+          };
+          const armTimedOutTree = await ops.hear({ what: 'tree' });
+          assert.deepEqual(armTimedOutTree.value, { nodes: [], frames: [], titleRedacted: true, unavailable: true });
+          assert.ok(armedToken, 'armTreeGuardInWorld was started');
+          assert.ok(cancelledOnArmTimeout.includes(armedToken), 'finally cancels attempted guard token even when arm timed out (Round 10 P3-5)');
+          const cancelsBeforeLate = cancelledOnArmTimeout.length;
+          resolveLateArm({ result: { value: { armed: true, token: armedToken, overflow: false } } });
+          await settle(5);
+          assert.ok(cancelledOnArmTimeout.length > cancelsBeforeLate, 'late-resolving armTreeGuardInWorld triggers follow-up cancellation (Round 10 P3-5)');
+        } finally {
+          Date.now = realNow;
+        }
       }
     } finally {
       chrome.webNavigation.frames = prevFrames;
