@@ -3918,6 +3918,71 @@ describe('walk worker', () => {
         assert.equal(r32DistSb.__impeccableClosedGuards.get('r32css2').cssOpaque, true, 'frame-wide CSS rule budget caps total work across distinct shadow-root sheets (Round 32 P2-4)');
         vm.runInContext(`(${closedFinSrc})("r32css2", 50000)`, r32DistSb);
 
+        // Round 33 regressions:
+        // - P1-1: "Code for verification", "Code for authentication", "Code de confirmation" redact while Postal/Promo/Referral codes stay readable.
+        // - P2-3: Harmless closed-shadow animations (benign transform @keyframes & border-color transition) do NOT taint the frame, while unsafe keyframes / visibility transitions DO taint.
+        // - P2-4: "Postal code on your credit card" & "ZIP code on card" stay readable while "Code on card", "Full name on your credit card", and "Postal code on card 4242" still redact.
+        const r33Ver = makeEl('input', { type: 'text', name: 'code', 'aria-label': 'Code for verification' });
+        const r33Auth = makeEl('input', { type: 'text', name: 'code', 'aria-label': 'Code for authentication' });
+        const r33Fr = makeEl('input', { type: 'text', name: 'code', 'aria-label': 'Code de confirmation' });
+        const r33PostalOnCard = makeEl('input', { type: 'text', 'aria-label': 'Postal code on your credit card' });
+        const r33ZipOnCard = makeEl('input', { type: 'text', 'aria-label': 'ZIP code on card' });
+        const r33CodeOnCard = makeEl('input', { type: 'text', 'aria-label': 'Code on card' });
+        const r33FullNameOnCard = makeEl('input', { type: 'text', 'aria-label': 'Full name on your credit card' });
+        const r33ZipDigitsOnCard = makeEl('input', { type: 'text', 'aria-label': 'Postal code on card 4242' });
+        const r33Body = makeEl('body', {}, [r33Ver, r33Auth, r33Fr, r33PostalOnCard, r33ZipOnCard, r33CodeOnCard, r33FullNameOnCard, r33ZipDigitsOnCard]);
+        const r33Doc = { firstElementChild: r33Body, documentElement: r33Body, body: r33Body, getElementById: () => null };
+        for (const n of [r33Ver, r33Auth, r33Fr, r33PostalOnCard, r33ZipOnCard, r33CodeOnCard, r33FullNameOnCard, r33ZipDigitsOnCard, r33Body]) n.getRootNode = () => r33Doc;
+        const r33Sb = vm.createContext({
+          globalThis: null, document: r33Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r33Sb.globalThis = r33Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r33", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r33Sb).armed, true);
+        const r33St = r33Sb.__impeccableTreeGuards.get('r33');
+        assert.equal(r33St.secret.has(r33Ver), true, 'Code for verification redacts (Round 33 P1-1)');
+        assert.equal(r33St.secret.has(r33Auth), true, 'Code for authentication redacts (Round 33 P1-1)');
+        assert.equal(r33St.secret.has(r33Fr), true, 'Code de confirmation redacts (Round 33 P1-1)');
+        assert.equal(r33St.secret.has(r33PostalOnCard), false, 'Postal code on your credit card stays readable (Round 33 P2-4)');
+        assert.equal(r33St.secret.has(r33ZipOnCard), false, 'ZIP code on card stays readable (Round 33 P2-4)');
+        assert.equal(r33St.secret.has(r33CodeOnCard), true, 'Code on card still redacts (Round 33 P2-4)');
+        assert.equal(r33St.secret.has(r33FullNameOnCard), true, 'Full name on your credit card still redacts (Round 33 P2-4)');
+        assert.equal(r33St.secret.has(r33ZipDigitsOnCard), true, 'Postal code on card 4242 still redacts (Round 33 P2-4)');
+        vm.runInContext(`(${finSrc})("r33", 512)`, r33Sb);
+        vm.runInContext(`(${sealSrc})("r33")`, r33Sb);
+        // P2-3: Benign transform @keyframes & border-color transition inside closed shadow root do NOT taint, whereas unsafe visibility transition DOES taint.
+        const r33ClListeners = new Map();
+        const r33ClHost = makeEl('div', {});
+        const r33ClCity = makeEl('input', { type: 'text', 'aria-label': 'City' });
+        const r33ClSpin = makeEl('div', { class: 'spinner' });
+        const r33ClSheet = { cssRules: [{ type: 7, name: 'spin33', cssRules: [{ style: ['transform'] }] }] };
+        const r33ClRoot = {
+          nodeType: 11, host: r33ClHost, firstElementChild: r33ClCity, childNodes: [r33ClCity, r33ClSpin],
+          styleSheets: [r33ClSheet], getElementById: () => null,
+          addEventListener: (t, fn) => { r33ClListeners.set(t, [...(r33ClListeners.get(t) ?? []), fn]); },
+          removeEventListener: () => {},
+        };
+        r33ClCity.nextElementSibling = r33ClSpin;
+        r33ClCity.getRootNode = () => r33ClRoot;
+        r33ClSpin.getRootNode = () => r33ClRoot;
+        const r33ClBody = makeEl('body', {}, [r33ClHost]);
+        const r33ClDoc = { firstElementChild: r33ClBody, documentElement: r33ClBody, body: r33ClBody, getElementById: () => null };
+        r33ClHost.getRootNode = () => r33ClDoc;
+        r33ClBody.getRootNode = () => r33ClDoc;
+        const r33ClSb = vm.createContext({
+          globalThis: null, document: r33ClDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          chrome: { dom: { openOrClosedShadowRoot: (el) => (el === r33ClHost ? r33ClRoot : null) } },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r33ClSb.globalThis = r33ClSb;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r33anim", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r33ClSb).closedTainted, false);
+        for (const fn of r33ClListeners.get('animationiteration') ?? []) fn({ type: 'animationiteration', animationName: 'spin33', target: r33ClSpin, pseudoElement: '' });
+        for (const fn of r33ClListeners.get('transitionend') ?? []) fn({ type: 'transitionend', propertyName: 'border-color', target: r33ClCity, pseudoElement: '' });
+        assert.equal(r33ClSb.__impeccableClosedGuards.get('r33anim').tainted, false, 'benign closed-root spinner animation & border-color transition stay untainted (Round 33 P2-3)');
+        for (const fn of r33ClListeners.get('transitionend') ?? []) fn({ type: 'transitionend', propertyName: 'visibility', target: r33ClCity, pseudoElement: '' });
+        assert.equal(r33ClSb.__impeccableClosedGuards.get('r33anim').tainted, true, 'visibility transition inside closed root still taints (Round 33 P2-3)');
+        vm.runInContext(`(${closedFinSrc})("r33anim", 5000)`, r33ClSb);
+
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
         const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });
