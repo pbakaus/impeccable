@@ -129,6 +129,7 @@ describe('agent session', () => {
     'Runtime.evaluate': (params) => {
       const expr = String(params?.expression ?? '');
       const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+      if (expr.includes('verifyClosedGuardInExtWorld') && tok) return { result: { value: { ok: true, docToken: `${tok}:0` } } };
       if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
       if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'check', token: tok, checkAll: true, rootTitleSecret: false } } };
       if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok } } };
@@ -206,6 +207,9 @@ describe('agent session', () => {
       async executeScript({ func, args: callArgs }) {
         if (['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name)) return [{ frameId: 0, result: 0 }];
         if (['armClosedRootGuard', 'finishClosedRootGuard'].includes(func?.name)) {
+          if (func?.name === 'armClosedRootGuard') {
+            fire('Runtime.executionContextCreated', { context: { id: 100, origin: 'chrome-extension://ext', auxData: { type: 'isolated', frameId: 'main' } } });
+          }
           return chrome.webNavigation.frames.map((f) => ({
             frameId: f.frameId,
             documentId: `doc-${f.frameId}`,

@@ -598,6 +598,16 @@ describe('walk worker', () => {
       async executeScript({ func, args: callArgs }) {
         if (['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name)) return [{ frameId: 0, result: 0 }];
         if (['armClosedRootGuard', 'finishClosedRootGuard'].includes(func?.name)) {
+          if (func?.name === 'armClosedRootGuard') {
+            for (const f of chrome.webNavigation.frames) {
+              const cdpId = f.cdpFrameId ?? (f.frameId === 0 ? 'main' : `frame-${f.frameId}`);
+              for (const listener of listeners['debugger-event'] ?? []) {
+                listener({ tabId: 11 }, 'Runtime.executionContextCreated', {
+                  context: { id: 100 + f.frameId, origin: 'chrome-extension://ext', auxData: { type: 'isolated', frameId: cdpId } },
+                });
+              }
+            }
+          }
           return chrome.webNavigation.frames.map((f) => ({
             frameId: f.frameId,
             documentId: `doc-${f.frameId}`,
@@ -766,6 +776,10 @@ describe('walk worker', () => {
     'Runtime.evaluate': (params) => {
       const expr = String(params?.expression ?? '');
       const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+      if (expr.includes('verifyClosedGuardInExtWorld') && tok) {
+        const fid = Number.isInteger(params?.contextId) && params.contextId >= 100 ? params.contextId - 100 : 0;
+        return { result: { value: { ok: true, docToken: `${tok}:${fid}` } } };
+      }
       if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
       if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'empty', token: tok, checkAll: false, rootTitleSecret: false } } };
       if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok } } };
@@ -1100,7 +1114,7 @@ describe('walk worker', () => {
     const elements = { 20: { nodeName: 'INPUT', attributes: ['autocomplete', 'cc-number'] }, 40: { nodeName: 'INPUT', attributes: ['type', 'search'] }, 60: { nodeName: 'IFRAME', frameId: 'own' }, 70: { nodeName: 'IFRAME', frameId: 'away' }, 80: { nodeName: 'IFRAME', frameId: 'inside' }, 90: { nodeName: 'INPUT', attributes: ['autocomplete', 'one-time-code'] }, 91: { nodeName: 'INPUT', attributes: ['type', 'text', 'data-impeccable-secret-field', ''] }, 92: { nodeName: 'INPUT', attributes: ['type', 'text', 'placeholder', 'Password'] } };
     const was = { ...answers };
     const prevFrames = chrome.webNavigation.frames;
-    chrome.webNavigation.frames = [{ frameId: 0, parentFrameId: -1 }, { frameId: 1, parentFrameId: 0 }];
+    chrome.webNavigation.frames = [{ frameId: 0, parentFrameId: -1, cdpFrameId: 'main' }, { frameId: 1, parentFrameId: 0, cdpFrameId: 'own' }];
     Object.assign(answers, {
       'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' }, childFrames: [{ frame: { id: 'own', url: 'http://localhost:3000/pay' } }, { frame: { id: 'away', url: 'https://cards.example/' } }, { frame: { id: 'inside', url: 'http://localhost:3000/card' } }] } }),
       'Accessibility.getFullAXTree': (params) => ({ nodes: params?.frameId === 'own' ? inner : params?.frameId ? [text('1', 'another site')] : top }),
@@ -1235,7 +1249,7 @@ describe('walk worker', () => {
     const was = { ...answers };
     const prevFrames = chrome.webNavigation.frames;
     const prevExec = chrome.scripting.executeScript;
-    chrome.webNavigation.frames = [{ frameId: 0, parentFrameId: -1 }, { frameId: 1, parentFrameId: 0 }];
+    chrome.webNavigation.frames = [{ frameId: 0, parentFrameId: -1, cdpFrameId: 'main' }, { frameId: 1, parentFrameId: 0, cdpFrameId: 'open-frame' }];
     const lifecycleOrder = [];
     const describeParamsSeen = [];
     const cancelledTokens = [];
@@ -1251,6 +1265,10 @@ describe('walk worker', () => {
       'Runtime.evaluate': (params) => {
         const expr = String(params?.expression ?? '');
         const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+        if (expr.includes('verifyClosedGuardInExtWorld') && tok) {
+          const fid = Number.isInteger(params?.contextId) && params.contextId >= 100 ? params.contextId - 100 : 0;
+          return { result: { value: { ok: true, docToken: `${tok}:${fid}` } } };
+        }
         if (expr.includes('armTreeGuardInWorld')) {
           if (!topToken) topToken = tok;
           lifecycleOrder.push(`arm:${tok === topToken ? 'top' : 'child'}`);
@@ -1303,15 +1321,20 @@ describe('walk worker', () => {
       assert.ok(describeParamsSeen.length > 0 && describeParamsSeen.every((p) => p.depth === 0 && !p.pierce && !p.objectId), 'no deep or objectId DOM reads');
       assert.equal(describeParamsSeen.some((p) => p.backendNodeId === 209 || p.backendNodeId === 225), false, 'flagged secret field and marked iframe are never described');
 
-      // DOM-only flagged backend ID + marked root/title redaction (Round 4 P1-2).
+      // DOM-only flagged backend ID + marked root/title redaction (Round 4 P1-2) + role-mutated input checked even when AX role is button (Round 7 P1-1).
       const domOnlyTree = [
-        { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Secret Account 9876' }, childIds: ['2'] },
+        { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Secret Account 9876' }, childIds: ['2', '3'] },
         { nodeId: '2', role: { value: 'button' }, name: { value: 'DOM-only 1357 2468' }, properties: [{ name: 'labelledby', value: { type: 'idrefList', relatedNodes: [{ backendDOMNodeId: 218 }] } }], backendDOMNodeId: 224, childIds: [] },
+        { nodeId: '3', role: { value: 'button' }, name: { value: 'Flipped input 4111 2222' }, backendDOMNodeId: 209, childIds: [] },
       ];
       answers['Accessibility.getFullAXTree'] = () => ({ nodes: domOnlyTree });
       answers['Runtime.evaluate'] = (p) => {
         const expr = String(p?.expression ?? '');
         const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+        if (expr.includes('verifyClosedGuardInExtWorld') && tok) {
+          const fid = Number.isInteger(p?.contextId) && p.contextId >= 100 ? p.contextId - 100 : 0;
+          return { result: { value: { ok: true, docToken: `${tok}:${fid}` } } };
+        }
         if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
         if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'check', token: tok, checkAll: false, rootTitleSecret: true } } };
         if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok } } };
@@ -1319,14 +1342,56 @@ describe('walk worker', () => {
         return { result: { value: page.seen } };
       };
       const domOnly = await ops.hear({ what: 'tree' });
-      assert.doesNotMatch(JSON.stringify(domOnly.value), /1357 2468|Secret Account 9876/);
+      assert.doesNotMatch(JSON.stringify(domOnly.value), /1357 2468|4111 2222|Secret Account 9876/);
       assert.equal(domOnly.value.titleRedacted, true);
       assert.equal(domOnly.value.nodes.find((n) => n.nodeId === '1').name, undefined);
       assert.equal(domOnly.value.nodes.find((n) => n.nodeId === '2').name, undefined);
+      assert.equal(domOnly.value.nodes.find((n) => n.nodeId === '3').secret, true, 'input mutated to AX button is still checked and redacted (Round 7 P1-1)');
 
-      // Cross-origin excluded iframe in closed-root guard does NOT suppress the page tree (Round 3 P2-5).
+      // Child frame excluded by closed-root guard CANNOT be read even if another hidden same-origin iframe pads preFrames count (Round 7 P1-2).
+      answers['Accessibility.getFullAXTree'] = (p) => ({
+        nodes: p?.frameId === 'open-frame' ? [text('1', 'LEAKED_EXCLUDED_CHILD')] : [
+          { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Top' }, childIds: ['2'] },
+          { nodeId: '2', role: { value: 'Iframe' }, backendDOMNodeId: 226, childIds: [] },
+        ],
+      });
       chrome.scripting.executeScript = async ({ func, args: callArgs }) => {
         if (['armClosedRootGuard', 'finishClosedRootGuard'].includes(func?.name)) {
+          if (func?.name === 'armClosedRootGuard') {
+            fire('Runtime.executionContextCreated', { context: { id: 100, origin: 'chrome-extension://ext', auxData: { type: 'isolated', frameId: 'main' } } });
+            fire('Runtime.executionContextCreated', { context: { id: 101, origin: 'chrome-extension://ext', auxData: { type: 'isolated', frameId: 'open-frame' } } });
+          }
+          return [
+            { frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } },
+            { frameId: 1, documentId: 'd1', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:1`, excluded: true, closedTainted: false, hasClosedRoots: false } },
+            { frameId: 2, documentId: 'd2', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:2`, excluded: false, closedTainted: false, hasClosedRoots: false } },
+          ];
+        }
+        return [];
+      };
+      answers['Runtime.evaluate'] = (p) => {
+        const expr = String(p?.expression ?? '');
+        const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+        if (expr.includes('verifyClosedGuardInExtWorld') && tok) {
+          return { result: { value: p?.contextId === 100 ? { ok: true, docToken: `${tok}:0` } : null } };
+        }
+        if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
+        if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'empty', token: tok, checkAll: false, rootTitleSecret: false } } };
+        if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok } } };
+        if (expr.includes('cancelTreeGuardInWorld')) return { result: { value: undefined } };
+        return { result: { value: page.seen } };
+      };
+      const excludedChild = await ops.hear({ what: 'tree' });
+      assert.doesNotMatch(JSON.stringify(excludedChild.value), /LEAKED_EXCLUDED_CHILD/, 'excluded child frame is never read even with extra guarded frame padding count (Round 7 P1-2)');
+      assert.deepEqual(excludedChild.value.frames, [[226, []]]);
+
+      // Cross-origin excluded iframe in closed-root guard does NOT suppress the top same-origin tree (Round 3 P2-5).
+      answers['Accessibility.getFullAXTree'] = () => ({ nodes: domOnlyTree });
+      chrome.scripting.executeScript = async ({ func, args: callArgs }) => {
+        if (['armClosedRootGuard', 'finishClosedRootGuard'].includes(func?.name)) {
+          if (func?.name === 'armClosedRootGuard') {
+            fire('Runtime.executionContextCreated', { context: { id: 100, origin: 'chrome-extension://ext', auxData: { type: 'isolated', frameId: 'main' } } });
+          }
           return [
             { frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } },
             { frameId: 9, documentId: 'd9', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:9`, excluded: true, closedTainted: false, hasClosedRoots: false } },
@@ -1335,7 +1400,7 @@ describe('walk worker', () => {
         return [];
       };
       const withThirdParty = await ops.hear({ what: 'tree' });
-      assert.equal(withThirdParty.value.nodes.length, 2, 'excluded cross-origin iframe does not suppress same-origin tree');
+      assert.equal(withThirdParty.value.nodes.length, 3, 'excluded cross-origin iframe does not suppress same-origin tree');
 
       // Fail-closed checks (P1-1, P1-5, P2-6, P2-9): failed status, exceptionDetails (triggers cancelTreeGuardInWorld),
       // missing state, failed callFunctionOn, failed createIsolatedWorld, missing/replaced frame in closedPost, and missing executeScript.
@@ -1344,6 +1409,10 @@ describe('walk worker', () => {
       const guardEval = (onFinish, onSeal = (tok) => ({ result: { value: { ok: true, token: tok } } })) => (p) => {
         const expr = String(p?.expression ?? '');
         const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+        if (expr.includes('verifyClosedGuardInExtWorld') && tok) {
+          const fid = Number.isInteger(p?.contextId) && p.contextId >= 100 ? p.contextId - 100 : 0;
+          return { result: { value: { ok: true, docToken: `${tok}:${fid}` } } };
+        }
         if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
         if (expr.includes('finishTreeGuardInWorld')) return onFinish(tok);
         if (expr.includes('sealTreeGuardInWorld')) return onSeal(tok);
@@ -1434,6 +1503,10 @@ describe('walk worker', () => {
       answers['Runtime.evaluate'] = (p) => {
         const expr = String(p?.expression ?? '');
         const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+        if (expr.includes('verifyClosedGuardInExtWorld') && tok) {
+          const fid = Number.isInteger(p?.contextId) && p.contextId >= 100 ? p.contextId - 100 : 0;
+          return { result: { value: { ok: true, docToken: `${tok}:${fid}` } } };
+        }
         if (expr.includes('armTreeGuardInWorld')) { armSrc = expr.slice(1, expr.lastIndexOf(')("')); return { result: { value: { armed: true, token: tok, overflow: false } } }; }
         if (expr.includes('finishTreeGuardInWorld')) { finSrc = expr.slice(1, expr.lastIndexOf(')("')); return { result: { value: { status: 'check', token: tok, checkAll: true, rootTitleSecret: false } } }; }
         if (expr.includes('sealTreeGuardInWorld')) { sealSrc = expr.slice(1, expr.lastIndexOf(')("')); return { result: { value: { ok: true, token: tok } } }; }
@@ -1490,9 +1563,31 @@ describe('walk worker', () => {
       const origCoveredGetAttr = coveredInput.getAttribute;
       coveredInput.getAttribute = (k) => { if (k === 'aria-label' || k === 'placeholder' || k === 'name') coveredAttrRead = true; return origCoveredGetAttr(k); };
       const markedWrap = makeEl('div', { 'data-impeccable-secret-field': '' }, [slotEl, coveredInput]);
+      // Round 7 P1-3: >300-char ordinary explanation followed by "Card number" in a native <label>, plus >4096-char fail-closed label.
+      const longSecretLbl = makeEl('label', { for: 'long-card' }, [{ nodeType: 3, nodeValue: `${'Explanation text. '.repeat(35)}Card number`, parentElement: null, parentNode: null, nextSibling: null }]);
+      const longCardInput = makeEl('input', { id: 'long-card', 'aria-label': '4532 1111' });
+      longCardInput.labels = [longSecretLbl];
+      const hugeLbl = makeEl('label', { for: 'huge-lbl-in' }, [{ nodeType: 3, nodeValue: 'B'.repeat(4_500), parentElement: null, parentNode: null, nextSibling: null }]);
+      const hugeLblInput = makeEl('input', { id: 'huge-lbl-in', 'aria-label': 'Unknown' });
+      hugeLblInput.labels = [hugeLbl];
+      // Round 7 P1-4: open-shadow <label><slot></slot></label> projecting light-DOM "Verification code" text + mutable slotted label text.
+      const slottedLblText = { nodeType: 3, nodeValue: 'Verification code', parentElement: null, parentNode: null, nextSibling: null, assignedSlot: null };
+      const slottedLblSlot = makeEl('slot', {});
+      slottedLblSlot.assignedNodes = () => [slottedLblText];
+      slottedLblText.assignedSlot = slottedLblSlot;
+      const shadowLbl = makeEl('label', { for: 'sh-otp' }, [slottedLblSlot]);
+      const shadowOtpInput = makeEl('input', { id: 'sh-otp', 'aria-label': '887766' });
+      shadowOtpInput.labels = [shadowLbl];
+      const slottedDynText = { nodeType: 3, nodeValue: 'Plain', parentElement: null, parentNode: null, nextSibling: null, assignedSlot: null };
+      const slottedDynSlot = makeEl('slot', {});
+      slottedDynSlot.assignedNodes = () => [slottedDynText];
+      slottedDynText.assignedSlot = slottedDynSlot;
+      const shadowDynLbl = makeEl('label', { for: 'sh-dyn' }, [slottedDynSlot]);
+      const shadowDynInput = makeEl('input', { id: 'sh-dyn', 'aria-label': '334455' });
+      shadowDynInput.labels = [shadowDynLbl];
       const transientWrap = makeEl('span', {});
       const hostEl = makeEl('x-host', {});
-      const rootEl = makeEl('body', {}, [labelEl, inputEl, markedDescEl, hiddenContainerEl, describedInput, longDescribedInput, markedWrap, transientWrap, hostEl]);
+      const rootEl = makeEl('body', {}, [labelEl, inputEl, markedDescEl, hiddenContainerEl, describedInput, longDescribedInput, markedWrap, longSecretLbl, longCardInput, hugeLbl, hugeLblInput, shadowLbl, shadowOtpInput, shadowDynLbl, shadowDynInput, transientWrap, hostEl]);
       const docListeners = new Map();
       const doc = {
         firstElementChild: rootEl,
@@ -1508,7 +1603,7 @@ describe('walk worker', () => {
         disconnect() { this.disconnected = true; }
       }
       const normFn = (s) => String(s ?? '').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/#/g, ' # ').replace(/[^a-zA-Z0-9#]+/g, ' ').trim();
-      const guardCtx = vm.createContext({ document: doc, MutationObserver: FakeMO, Map, Set, RegExp, Array, String, Math, Date, globalThis: {} });
+      const guardCtx = vm.createContext({ document: doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' }, MutationObserver: FakeMO, Map, Set, RegExp, Array, String, Math, Date, globalThis: {} });
       guardCtx.globalThis = guardCtx;
       const armFn = vm.runInContext(`(${armSrc})`, guardCtx);
       const finFn = vm.runInContext(`(${finSrc})`, guardCtx);
@@ -1516,16 +1611,25 @@ describe('walk worker', () => {
       const isFlaggedFn = vm.runInContext(`(${flagSrc})`, guardCtx);
       const cancelFn = vm.runInContext(`(${cancelSrc})`, guardCtx);
       // Concurrent tokens t1, t2, t3 coexist without clobbering.
-      assert.equal(armFn('t1', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, true);
-      assert.equal(armFn('t2', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, true);
-      assert.equal(armFn('t3', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, true);
-      // Label characterData mutation flags dependent field; marked aria-describedby (including after >300-char intro) flags input AND slotted text is flagged WITHOUT reading secret nodeValue (Round 4 P2-5, Round 5 P1-2, P1-3).
+      assert.equal(armFn('t1', 'http://localhost:3000', 'passw|card|verification\\s+code', normFn, 50_000, 500, 16, 30_000).armed, true);
+      // Round 7 P2-5: attributeOldValue is enabled ONLY on id/for observer, never on aria-label/placeholder observer.
+      assert.ok(activeObservers.some((mo) => mo.opts?.attributeOldValue === true && mo.opts?.attributeFilter?.every((a) => a === 'id' || a === 'for')), 'oldValue observer restricted to id/for');
+      assert.ok(activeObservers.every((mo) => !(mo.opts?.attributeOldValue === true && (mo.opts?.attributeFilter?.includes('aria-label') || mo.opts?.attributeFilter?.includes('placeholder')))), 'aria-label/placeholder never capture attributeOldValue (Round 7 P2-5)');
+      const t2ObsStart = activeObservers.length;
+      assert.equal(armFn('t2', 'http://localhost:3000', 'passw|card|verification\\s+code', normFn, 50_000, 500, 16, 30_000).armed, true);
+      assert.equal(armFn('t3', 'http://localhost:3000', 'passw|card|verification\\s+code', normFn, 50_000, 500, 16, 30_000).armed, true);
+      // Label characterData mutation (both ordinary and slotted!) flags dependent field; >300-char trailing "Card number", >4096-char fail-closed label, and slotted "Verification code" label all caught WITHOUT reading secret nodeValue or covered attributes.
       activeObservers[0].queue.push({ type: 'characterData', target: labelTextNode, addedNodes: [], removedNodes: [] });
+      activeObservers[0].queue.push({ type: 'characterData', target: slottedDynText, addedNodes: [], removedNodes: [] });
       assert.equal(finFn('t1', 500).status, 'check');
       assert.equal(activeObservers[0].disconnected, false, 'observer stays armed through membership checks until seal (Round 4 P1-1)');
       assert.equal(isFlaggedFn.call(inputEl, 't1').direct, true, 'label characterData mutation flags dependent field');
       assert.equal(isFlaggedFn.call(describedInput, 't1').direct, true, 'aria-describedby into marked subtree taints field without reading text');
       assert.equal(isFlaggedFn.call(longDescribedInput, 't1').direct, true, 'long >300-char intro + trailing marked span still taints field (Round 5 P1-3)');
+      assert.equal(isFlaggedFn.call(longCardInput, 't1').direct, true, '>300-char explanation + trailing "Card number" classifies as secret (Round 7 P1-3)');
+      assert.equal(isFlaggedFn.call(hugeLblInput, 't1').direct, true, '>4096-char label fails closed as secret (Round 7 P1-3)');
+      assert.equal(isFlaggedFn.call(shadowOtpInput, 't1').direct, true, 'slotted "Verification code" label inside open shadow classifies as secret (Round 7 P1-4)');
+      assert.equal(isFlaggedFn.call(shadowDynInput, 't1').direct, true, 'characterData on slotted light-DOM label text flags shadow input (Round 7 P1-4)');
       assert.deepEqual({ ...isFlaggedFn.call(hiddenContainerEl, 't1') }, { direct: false, containsFlagged: true }, 'unmarked container wrapping marked span reports containsFlagged without dropping sibling content (Round 5 P1-2)');
       assert.equal(isFlaggedFn.call(slottedText, 't1').direct, true, 'slotted light-DOM text flagged via assignedSlot');
       assert.equal(isFlaggedFn.call(coveredInput, 't1').direct, true, 'input inside marked wrapper flagged via ancestor');
@@ -1536,32 +1640,34 @@ describe('walk worker', () => {
       assert.equal(sealFn('t1').ok, false, 'mutation during membership check fails seal');
       assert.equal(activeObservers[0].disconnected, true);
       // Transient wrapper marker toggle invalidates snapshot (P1-3).
-      activeObservers[1].queue.push({ type: 'attributes', attributeName: 'data-impeccable-secret-field', oldValue: '', target: transientWrap, addedNodes: [], removedNodes: [] });
+      activeObservers[t2ObsStart].queue.push({ type: 'attributes', attributeName: 'data-impeccable-secret-field', oldValue: '', target: transientWrap, addedNodes: [], removedNodes: [] });
       assert.equal(finFn('t2', 500).status, 'failed', 'transient wrapper marker invalidates snapshot');
       // Cancel cleans up t3 observers & listeners idempotently (P2-9).
       cancelFn('t3');
       assert.equal(finFn('t3', 500).status, 'missing');
       // `slotchange` invalidates snapshot (P1-3).
-      assert.equal(armFn('t4', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, true);
+      assert.equal(armFn('t4', 'http://localhost:3000', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, true);
       for (const fn of docListeners.get('slotchange') ?? []) fn();
       assert.equal(finFn('t4', 500).status, 'failed', 'slotchange invalidates snapshot');
       // Newly attached open shadow root invalidates snapshot.
-      assert.equal(armFn('t5', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, true);
+      assert.equal(armFn('t5', 'http://localhost:3000', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, true);
       const newSecretInput = makeEl('input', { type: 'text' });
       hostEl.shadowRoot = { firstChild: newSecretInput, firstElementChild: newSecretInput };
       assert.equal(finFn('t5', 500).status, 'failed', 'newly attached open shadow root fails closed');
       hostEl.shadowRoot = null;
       // Any snapshot-window structural mutation (including text-node move or reparenting out of a marked wrapper) invalidates the tree guard (Round 5 P1-1, Round 6 P1-1).
       const beforeT6 = activeObservers.length;
-      assert.equal(armFn('t6', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, true);
+      assert.equal(armFn('t6', 'http://localhost:3000', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, true);
       const transientOpenHost = makeEl('x-transient-open', {});
       transientOpenHost.shadowRoot = { firstChild: makeEl('span', {}), firstElementChild: makeEl('span', {}) };
       activeObservers[beforeT6].queue.push({ type: 'childList', target: rootEl, addedNodes: [transientOpenHost], removedNodes: [transientOpenHost] });
       assert.equal(finFn('t6', 500).status, 'failed', 'added/removed host with unfamiliar open shadow root fails closed (Round 5 P1-1)');
       const beforeT7 = activeObservers.length;
-      assert.equal(armFn('t7', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, true);
+      assert.equal(armFn('t7', 'http://localhost:3000', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, true);
       activeObservers[beforeT7].queue.push({ type: 'childList', target: markedWrap, addedNodes: [], removedNodes: [{ nodeType: 3, nodeValue: 'moved' }] });
       assert.equal(finFn('t7', 500).status, 'failed', 'snapshot-window text-node reparenting fails closed (Round 6 P1-1)');
+      // Cross-origin document rejected inside armTreeGuardInWorld itself (Round 7 P1-2).
+      assert.equal(armFn('t8', 'https://other.example', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, false, 'cross-origin mismatch fails closed in armTreeGuardInWorld');
       assert.ok(activeObservers.every((mo) => mo.disconnected), 'every tree MutationObserver disconnected');
 
       // Real VM execution of closed-shadow-root guard:
@@ -1606,8 +1712,8 @@ describe('walk worker', () => {
       assert.equal(postMixed.closedTainted, true, 'attribute mutation in open root under closed root taints frame');
       assert.equal(postMixed.docToken, preMixed.docToken);
 
-      // Stable unmarked card input inside a closed root whose native <label> is overridden by aria-label taints closed guard (Round 6 P1-2).
-      const closedLbl = makeEl('label', { for: 'c-num' }, [{ nodeType: 3, nodeValue: 'Card number', parentElement: null, parentNode: null, nextSibling: null }]);
+      // Stable unmarked card input inside a closed root whose >300-char native <label> ends with "Card number" and is overridden by aria-label taints closed guard (Round 6 P1-2, Round 7 P1-3).
+      const closedLbl = makeEl('label', { for: 'c-num' }, [{ nodeType: 3, nodeValue: `${'Long explanation text. '.repeat(25)}Card number`, parentElement: null, parentNode: null, nextSibling: null }]);
       const closedCardInput = makeEl('input', { id: 'c-num', 'aria-label': '4111 2222 3333 4444' });
       closedCardInput.labels = [closedLbl];
       const cardClosedHost = makeEl('x-closed-card', {});
@@ -1616,7 +1722,7 @@ describe('walk worker', () => {
       const cardBody = makeEl('body', {}, [cardClosedHost]);
       closedCtx.document = { firstElementChild: cardBody };
       const preClosedCard = runClosedArm('c-card', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
-      assert.equal(preClosedCard.closedTainted, true, 'label-overridden card input inside closed root taints closed guard (Round 6 P1-2)');
+      assert.equal(preClosedCard.closedTainted, true, 'long label-overridden card input inside closed root taints closed guard (Round 6 P1-2, Round 7 P1-3)');
       runClosedFin('c-card', 50_000);
       closedCtx.document = closedDoc;
 
@@ -1669,6 +1775,10 @@ describe('walk worker', () => {
         answers['Runtime.evaluate'] = (p) => {
           const expr = String(p?.expression ?? '');
           const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+          if (expr.includes('verifyClosedGuardInExtWorld') && tok) {
+            const fid = Number.isInteger(p?.contextId) && p.contextId >= 100 ? p.contextId - 100 : 0;
+            return { result: { value: { ok: true, docToken: `${tok}:${fid}` } } };
+          }
           if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
           if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'check', token: tok, checkAll: false, rootTitleSecret: false } } };
           if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok } } };
