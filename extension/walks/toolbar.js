@@ -15,6 +15,7 @@ const ASK_INK = '#0b0903';
 let title = null;
 let badged = false;
 let askEpoch = 0;
+let cleanupNeeded = typeof chrome.action.getBadgeText === 'function';
 /** Tabs whose pre-existing tab-specific badge (from before a worker restart) was temporarily overridden with '!'. */
 const overridden = new Map();
 
@@ -95,6 +96,7 @@ onView((view) => {
     void Promise.resolve(chrome.action.setBadgeText({ text: '' })).catch(() => undefined);
     globalThis.impeccableBadges?.setAsk(null);
     restoreOverriddenTabs();
+    if (cleanupNeeded) void clearStaleAskBadges();
   }
   const now = titleFor(view);
   if (now !== title) {
@@ -103,22 +105,28 @@ onView((view) => {
   }
 });
 
-// Clear a stale '!' badge if Chrome terminated the worker mid-ask and restarted it.
-if (typeof chrome.action.getBadgeText === 'function') {
-  void ready.then(async () => {
-    if (badged) return;
-    const text = await Promise.resolve(chrome.action.getBadgeText({})).catch(() => '');
-    if (badged || text !== ASK_BADGE) return;
+// Clear any stale global or per-tab '!' badge left if Chrome terminated the worker mid-ask; if a new question
+// interrupts the sweep before it finishes, cleanupNeeded stays true and resumes once that question settles.
+async function clearStaleAskBadges() {
+  if (!cleanupNeeded || badged || typeof chrome.action.getBadgeText !== 'function') return;
+  const globalText = await Promise.resolve(chrome.action.getBadgeText({})).catch(() => '');
+  if (badged) return;
+  if (globalText === ASK_BADGE) {
     await Promise.resolve(chrome.action.setBadgeText({ text: '' })).catch(() => undefined);
-    if (typeof chrome.tabs?.query !== 'function') return;
+  }
+  if (typeof chrome.tabs?.query === 'function') {
     const tabs = await Promise.resolve(chrome.tabs.query({})).catch(() => []);
     for (const tab of tabs ?? []) {
       if (badged) return;
-      if (typeof tab?.id !== 'number') continue;
+      if (typeof tab?.id !== 'number' || globalThis.impeccableBadges?.hasTab(tab.id)) continue;
       const tabText = await Promise.resolve(chrome.action.getBadgeText({ tabId: tab.id })).catch(() => '');
-      if (!badged && tabText === ASK_BADGE) {
-        void Promise.resolve(chrome.action.setBadgeText({ text: '', tabId: tab.id })).catch(() => undefined);
+      if (badged) return;
+      if (tabText === ASK_BADGE) {
+        await Promise.resolve(chrome.action.setBadgeText({ text: '', tabId: tab.id })).catch(() => undefined);
       }
     }
-  }).catch(() => undefined);
+  }
+  if (!badged) cleanupNeeded = false;
 }
+
+if (cleanupNeeded) void ready.then(() => clearStaleAskBadges()).catch(() => undefined);
