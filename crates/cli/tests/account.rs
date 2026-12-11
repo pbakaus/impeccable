@@ -1508,7 +1508,7 @@ exit 0
     let app = home.join("Applications/Impeccable Loop.app/Contents");
     std::fs::create_dir_all(app.join("MacOS")).unwrap();
     executable(&app.join("MacOS/loop-hook"), "#!/bin/sh\nexit 0\n");
-    std::fs::write(app.join("Info.plist"), "<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.2.6</string></dict></plist>\n").unwrap();
+    std::fs::write(app.join("Info.plist"), "<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.2.8</string></dict></plist>\n").unwrap();
 
     // Signed in, with a page that has the Loop switch on.
     let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -1549,7 +1549,7 @@ exit 0
         "claude" => "claude-code".to_string(),
         "codex" => "codex-mcp-client".to_string(),
         "cursor" => "cursor-vscode".to_string(),
-        "copilot" => "github-copilot-developer".to_string(),
+        "copilot" => "copilot-cli".to_string(),
         "antigravity" => "antigravity-client".to_string(),
         "gemini" => "gemini-cli-mcp-client".to_string(),
         other => other.to_string(),

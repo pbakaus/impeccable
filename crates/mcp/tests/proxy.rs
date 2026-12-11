@@ -217,10 +217,10 @@ fn antigravity_lists_underscore_names_and_either_form_reaches_the_service_dotted
 // its app and cursor-agent, REN-2916) keeps Impeccable's other tools and gets none of Loop's (loop.*, the needs_you.*
 // aliases, the inbox), and is told why when it calls one.
 #[test]
-fn only_claude_code_codex_antigravity_and_cursor_are_listed_loops_tools() {
+fn only_full_lifecycle_clients_are_listed_loops_tools() {
     for (client, loop_listed) in [
         ("claude-code", true), ("codex-mcp-client", true), ("claude-ai", false), ("Codex Desktop", false), ("", false),
-        ("cursor-vscode", true), ("Cursor", true), ("github-copilot-developer", false), ("opencode", false), ("antigravity-client", true), ("gemini-cli-mcp-client", false),
+        ("cursor-vscode", true), ("Cursor", true), ("copilot-cli", true), ("github-copilot-developer", false), ("opencode", false), ("antigravity-client", true), ("gemini-cli-mcp-client", false),
     ] {
         let (names, _) = session_as(client, &[]);
         let has = |n: &str| names.iter().any(|x| x == n || x == &n.replace('.', "_"));

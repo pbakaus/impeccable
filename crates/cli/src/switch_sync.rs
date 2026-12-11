@@ -288,7 +288,7 @@ mod tests {
 
 /// Whether the rule file listed as `agent` may hold the Loop line, the page's switch included. GEMINI.md's only Loop
 /// reader is Antigravity, so it may exactly while Antigravity is connected (`keeps`): Gemini CLI reads it too and has
-/// no Loop. Any other file may where its harness is offered Loop; Copilot's and opencode's aren't.
+/// no Loop. Any other file may where its harness is offered Loop; opencode's isn't.
 fn loop_line_allowed(agent: &str, keeps: bool) -> bool {
     match agent {
         "Gemini CLI" => keeps,
