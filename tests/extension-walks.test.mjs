@@ -1109,6 +1109,92 @@ describe('walk worker', () => {
     }
   });
 
+  // REN-3303 & REN-3304: marked wrappers/shadow hosts, unmarked card/verification-code fields, and attribute-toggle races
+  // between `Accessibility.getFullAXTree` and `DOM.describeNode` never leak text, names, or values into the tree.
+  it('redacts marked secret wrappers, unmarked card or code fields, and fields mutated during the tree read', async () => {
+    const { ops } = await walked();
+    page.seen = {};
+    const text = (id, name) => ({ nodeId: id, role: { value: 'StaticText' }, name: { value: name }, childIds: [] });
+    const tree = [
+      { nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2', '4', '6', '7', '8', '9', '10', '11', '12'] },
+      // Marked non-field wrapper around card digits (`<div data-impeccable-secret-field><span>4242 ...</span></div>`).
+      { nodeId: '2', role: { value: 'generic' }, name: { value: '4242 4242 4242 4242' }, backendDOMNodeId: 200, childIds: ['3'] },
+      text('3', '4242 4242 4242 4242'),
+      // Marked shadow host wrapping a plain unmarked `<input>`.
+      { nodeId: '4', role: { value: 'generic' }, backendDOMNodeId: 201, childIds: ['5'] },
+      { nodeId: '5', role: { value: 'textbox' }, name: { value: 'Account' }, value: { value: '5555 5555' }, backendDOMNodeId: 202, childIds: [] },
+      // Unmarked verification-code input, card-number label-only input, and custom ARIA security-code textbox.
+      { nodeId: '6', role: { value: 'textbox' }, name: { value: 'Verification code' }, value: { value: '918273' }, backendDOMNodeId: 203, childIds: [] },
+      { nodeId: '7', role: { value: 'textbox' }, name: { value: 'Card number' }, value: { value: '4111 1111' }, backendDOMNodeId: 204, childIds: [] },
+      { nodeId: '8', role: { value: 'textbox' }, name: { value: 'Security code' }, value: { value: '739' }, backendDOMNodeId: 205, childIds: [] },
+      // Ordinary non-secret fields that must NOT be redacted.
+      { nodeId: '9', role: { value: 'textbox' }, name: { value: 'Postal code' }, value: { value: '94107' }, backendDOMNodeId: 206, childIds: [] },
+      { nodeId: '10', role: { value: 'textbox' }, name: { value: 'Promo code' }, value: { value: 'SAVE10' }, backendDOMNodeId: 207, childIds: [] },
+      { nodeId: '11', role: { value: 'textbox' }, name: { value: 'Card title' }, value: { value: 'Q4 roadmap' }, backendDOMNodeId: 208, childIds: [] },
+      // Race case (REN-3304): autocomplete="cc-number" stripped right after getFullAXTree so DOM.describeNode sees plain INPUT.
+      { nodeId: '12', role: { value: 'textbox' }, name: { value: '4000 0000 0000 0002' }, value: { value: '4000 0000 0000 0002' }, backendDOMNodeId: 209, childIds: [] },
+    ];
+    const elements = {
+      200: { nodeName: 'DIV', attributes: ['data-impeccable-secret-field', ''] },
+      201: { nodeName: 'CARD-WIDGET', attributes: ['data-impeccable-secret-field', ''] },
+      202: { nodeName: 'INPUT', attributes: ['type', 'text'] },
+      203: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'Verification code'] },
+      204: { nodeName: 'INPUT', attributes: ['type', 'text', 'id', 'x'] },
+      205: { nodeName: 'DIV', attributes: ['role', 'textbox', 'aria-label', 'Security code'] },
+      206: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'postal_code'] },
+      207: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'promo_code'] },
+      208: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'Card title'] },
+      209: { nodeName: 'INPUT', attributes: ['type', 'text'] },
+    };
+    const was = { ...answers };
+    let guardPhase = 0;
+    Object.assign(answers, {
+      'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' } } }),
+      'Accessibility.getFullAXTree': () => ({ nodes: tree }),
+      'Runtime.evaluate': (params) => {
+        if (String(params?.expression).includes('armTreeGuardInWorld')) {
+          guardPhase = 1;
+          return { result: { value: { armed: true, overflow: false } } };
+        }
+        if (String(params?.expression).includes('finishTreeGuardInWorld')) {
+          guardPhase = 2;
+          return { result: { objectId: 'guard-arr' } };
+        }
+        return { result: { value: page.seen } };
+      },
+      'Runtime.getProperties': ({ objectId }) => (objectId === 'guard-arr'
+        ? { result: [{ name: '0', value: { objectId: 'el-200' } }, { name: '1', value: { objectId: 'el-209' } }] }
+        : { result: [] }),
+      'Runtime.releaseObject': () => ({}),
+      'DOM.describeNode': (params) => {
+        if (params?.objectId === 'el-200') return { node: { backendNodeId: 200 } };
+        if (params?.objectId === 'el-209') return { node: { backendNodeId: 209 } };
+        return { node: elements[params.backendNodeId] };
+      },
+    });
+    try {
+      const { value } = await ops.hear({ what: 'tree' });
+      assert.equal(guardPhase, 2, 'tree read runs both pre- and post-snapshot guard phases');
+      const byId = new Map(value.nodes.map((n) => [n.nodeId, n]));
+      assert.doesNotMatch(JSON.stringify(value), /4242|5555|918273|4111|739|4000 0000/);
+      assert.deepEqual([byId.get('2').secret, byId.has('3'), byId.get('4').secret, byId.has('5')], [true, false, true, false]);
+      assert.deepEqual([byId.get('6').secret, byId.get('7').secret, byId.get('8').secret, byId.get('12').secret], [true, true, true, true]);
+      assert.deepEqual([byId.get('9').value.value, byId.get('10').value.value, byId.get('11').value.value], ['94107', 'SAVE10', 'Q4 roadmap']);
+
+      // Guard overflow fails closed to an empty tree rather than leaking unchecked nodes.
+      answers['Runtime.evaluate'] = (params) => {
+        if (String(params?.expression).includes('armTreeGuardInWorld')) return { result: { value: { armed: true, overflow: false } } };
+        if (String(params?.expression).includes('finishTreeGuardInWorld')) return { result: { value: 'overflow' } };
+        return { result: { value: page.seen } };
+      };
+      const overflowed = await ops.hear({ what: 'tree' });
+      assert.deepEqual(overflowed.value.nodes, []);
+    } finally {
+      Object.assign(answers, was);
+      for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'Runtime.getProperties', 'Runtime.releaseObject']) if (!(key in was)) delete answers[key];
+    }
+  });
+
   it('never moves or clicks the pointer while a film’s picture is being taken, nor takes one while the pointer acts', async () => {
     const { ops } = await walked();
     page.seen = {};

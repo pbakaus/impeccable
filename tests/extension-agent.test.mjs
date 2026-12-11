@@ -96,7 +96,7 @@ describe('agent session', () => {
   let url = 'about:blank';
   const fire = (method, params) => { for (const listener of listeners['debugger-event'] ?? []) listener({ tabId: 11 }, method, params); };
   const TREE = [
-    { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Issues' }, childIds: ['2', '3', '5', '6', '8'] },
+    { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Issues' }, childIds: ['2', '3', '5', '6', '8', '9', '11'] },
     { nodeId: '2', role: { value: 'heading' }, name: { value: 'Active issues' }, childIds: [] },
     { nodeId: '3', role: { value: 'generic' }, childIds: ['4'] },
     { nodeId: '4', role: { value: 'button' }, name: { value: 'New issue' }, backendDOMNodeId: 40, childIds: [] },
@@ -106,11 +106,17 @@ describe('agent session', () => {
     { nodeId: '6', role: { value: 'textbox' }, name: { value: '918273' }, description: { value: 'Code 918273' }, value: { value: '918273' }, properties: [{ name: 'focusable', value: { type: 'booleanOrUndefined', value: true } }, { name: 'keyshortcuts', value: { type: 'string', value: '918273' } }, { name: 'describedby', value: { type: 'idrefList', relatedNodes: [{ backendDOMNodeId: 61, text: '918273' }] } }], backendDOMNodeId: 60, childIds: ['7'] },
     { nodeId: '7', role: { value: 'StaticText' }, name: { value: '918273' }, childIds: [] },
     { nodeId: '8', role: { value: 'textbox' }, name: { value: 'Card 4242 4242 4242 4242' }, value: { value: '4242 4242 4242 4242' }, backendDOMNodeId: 80, childIds: [] },
+    // REN-3303: secret marker on a non-field wrapper and an unmarked verification-code input.
+    { nodeId: '9', role: { value: 'generic' }, backendDOMNodeId: 90, childIds: ['10'] },
+    { nodeId: '10', role: { value: 'StaticText' }, name: { value: '5555 5555 5555 4444' }, childIds: [] },
+    { nodeId: '11', role: { value: 'textbox' }, name: { value: 'Verification code' }, value: { value: '847291' }, backendDOMNodeId: 91, childIds: [] },
   ];
   const ELEMENTS = {
     50: { nodeName: 'INPUT', attributes: ['type', 'password'] },
     60: { nodeName: 'TEXTAREA', attributes: ['id', 'otp-918273', 'class', 'code-918273', 'aria-label', '918273', 'autocomplete', 'one-time-code'] },
     80: { nodeName: 'INPUT', attributes: ['autocomplete', 'cc-number', 'aria-label', 'Card 4242 4242 4242 4242'] },
+    90: { nodeName: 'DIV', attributes: ['data-impeccable-secret-field', ''] },
+    91: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'Verification code'] },
   };
   const answers = {
     'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url } } }),
@@ -260,9 +266,10 @@ describe('agent session', () => {
     assert.equal(result.isError, undefined, tree);
     assert.match(tree, /heading "Active issues"/);
     assert.match(tree, /button "New issue" \[40\]/);
-    assert.doesNotMatch(tree, /hunter22|918273|4242/);
+    assert.doesNotMatch(tree, /hunter22|918273|4242|5555 5555|847291/);
     assert.match(tree, /textbox \(may hold a password, card or code: not read\) \[60\]/, 'the code box by its role only');
     assert.match(tree, /textbox \(may hold a password, card or code: not read\) \[80\]/, 'the card field by its role only');
+    assert.match(tree, /textbox \(may hold a password, card or code: not read\) \[91\]/, 'unmarked verification-code input by its role only');
     assert.deepEqual([tabs.created, current().state, current().agent], [1, 'walking', true]);
     assert.deepEqual((await chrome.storage.local.get('agentSites')).agentSites, ['https://linear.app']);
   });
