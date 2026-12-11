@@ -1453,8 +1453,8 @@ describe('walk worker', () => {
     });
     try {
       const { value } = await ops.hear({ what: 'tree' });
-      // Parent resolves taint & sanitizes ONCE before selecting child frames while staying armed until final seal after child reads (Round 5 P2-6).
-      assert.deepEqual(lifecycleOrder, ['arm:top', 'ax:top', 'fin:top', 'arm:child', 'ax:open-frame', 'fin:child', 'seal:top', 'seal:child']);
+      // All included frames (top + non-marked same-origin children) are armed BEFORE the first AX snapshot, and every read frame stays armed until unified final seal (Round 5 P2-6, Round 31 P1-2).
+      assert.deepEqual(lifecycleOrder, ['arm:top', 'arm:child', 'ax:top', 'fin:top', 'ax:open-frame', 'fin:child', 'seal:top', 'seal:child']);
       const byId = new Map(value.nodes.map((n) => [n.nodeId, n]));
       assert.doesNotMatch(JSON.stringify(value), /4242|5555|918273|4111|4916 1111|842|654321|739|09\/29|ADA LOVELACE|4821|7741|884|4000 0000|6011 9999|3782 1111|9090 1234|5425 2334|3714 4963|9301|629104|11\/28|12\/30|7171 8282|839201|771920|5105 1051|GRACE HOPPER|SUP_IGNORED_SECRET|SUP_NATIVE_SECRET_4499|DESC_SECRET_4499|DESC_ATTR_SECRET_4499|UNFLAGGED_SUP_SOURCE_5599|UNFLAGGED_DESC_5599|LEAKED_IFRAME_SECRET/);
       assert.deepEqual([byId.get('2').secret, byId.has('3'), byId.get('4').secret, byId.has('5')], [true, false, true, false]);
@@ -1755,6 +1755,7 @@ describe('walk worker', () => {
       const trailingMarkedText = { nodeType: 3, get nodeValue() { secretTextRead = true; return 'TRAILING_SECRET_888'; }, parentElement: null, parentNode: null, nextSibling: null };
       const trailingMarkedEl = makeEl('span', { 'data-impeccable-secret-field': '' }, [trailingMarkedText]);
       const hiddenContainerEl = makeEl('div', { id: 'long-desc' }, [longIntroText, trailingMarkedEl]);
+      const unmarkedSiblingWrap = makeEl('div', { id: 'unreferenced-marked-wrap' }, [makeEl('span', {}, [{ nodeType: 3, nodeValue: 'Public sibling', parentElement: null, parentNode: null, nextSibling: null }]), makeEl('span', { 'data-impeccable-secret-field': '' }, [])]);
       const describedInput = makeEl('input', { type: 'text', 'aria-describedby': 'sec-desc' });
       const longDescribedInput = makeEl('input', { type: 'text', 'aria-describedby': 'long-desc' });
       const slottedText = { nodeType: 3, get nodeValue() { secretTextRead = true; return '9999 8888'; }, parentElement: null, parentNode: null, nextSibling: null, assignedSlot: null };
@@ -1791,7 +1792,7 @@ describe('walk worker', () => {
       shadowDynInput.labels = [shadowDynLbl];
       const transientWrap = makeEl('span', {});
       const hostEl = makeEl('x-host', {});
-      const rootEl = makeEl('body', {}, [labelEl, inputEl, markedDescEl, hiddenContainerEl, describedInput, longDescribedInput, markedWrap, longSecretLbl, longCardInput, hugeLbl, hugeLblInput, shadowLbl, shadowOtpInput, shadowDynLbl, shadowDynInput, transientWrap, hostEl]);
+      const rootEl = makeEl('body', {}, [labelEl, inputEl, markedDescEl, hiddenContainerEl, unmarkedSiblingWrap, describedInput, longDescribedInput, markedWrap, longSecretLbl, longCardInput, hugeLbl, hugeLblInput, shadowLbl, shadowOtpInput, shadowDynLbl, shadowDynInput, transientWrap, hostEl]);
       const docListeners = new Map();
       const doc = {
         firstElementChild: rootEl,
@@ -1839,7 +1840,8 @@ describe('walk worker', () => {
       assert.equal(isFlaggedFn.call(hugeLblInput, 't1').direct, true, '>4096-char label fails closed as secret (Round 7 P1-3)');
       assert.equal(isFlaggedFn.call(shadowOtpInput, 't1').direct, true, 'slotted "Verification code" label inside open shadow classifies as secret (Round 7 P1-4)');
       assert.equal(isFlaggedFn.call(shadowDynInput, 't1').direct, true, 'characterData on slotted light-DOM label text flags shadow input (Round 7 P1-4)');
-      assert.deepEqual({ ...isFlaggedFn.call(hiddenContainerEl, 't1') }, { direct: false, containsFlagged: true }, 'unmarked container wrapping marked span reports containsFlagged without dropping sibling content (Round 5 P1-2)');
+      assert.deepEqual({ ...isFlaggedFn.call(unmarkedSiblingWrap, 't1') }, { direct: false, containsFlagged: true }, 'unmarked container wrapping marked span reports containsFlagged without dropping sibling content (Round 5 P1-2)');
+      assert.equal(isFlaggedFn.call(hiddenContainerEl, 't1').direct, true, 'aria-describedby source of secret field is directly flagged so its text redacts too (Round 31 P1-3)');
       assert.equal(isFlaggedFn.call(slottedText, 't1').direct, true, 'slotted light-DOM text flagged via assignedSlot');
       assert.equal(isFlaggedFn.call(coveredInput, 't1').direct, true, 'input inside marked wrapper flagged via ancestor');
       assert.equal(secretTextRead, false, 'marked secret text nodeValue is never read (Round 4 P2-5)');
@@ -3731,6 +3733,69 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${closedArmSrc})("r30c", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r30ClosedSb).closedTainted, false);
         assert.equal(r30ExplicitSecretReads, 0, 'isOrdinaryOpenField short-circuits explicit autocomplete=one-time-code before reading names or label text (Round 30 P2-3)');
         vm.runInContext(`(${closedFinSrc})("r30c", 5000)`, r30ClosedSb);
+
+        // Round 31 regressions:
+        // - P1-1: "Enter the six-digit code", "Code sent to your inbox", "Two-step verification" redact even on name="code" inputs, while bare Postal/Promo/Referral codes stay readable.
+        // - P1-3: Dedicated external label/description elements of secret fields are flagged in `finishTreeGuardInWorld` so their text-bearing subtrees redact too.
+        // - P2-4: "Postal code (as on your credit card)" stays readable in both open-DOM and closed-root guards, while "Full name (as on your credit card)", "Credit card", "Postal code (enter your CVV)", and "Postal code (as on your credit card 4242)" still redact.
+        const r31SixLbl = makeEl('label', { for: 'r31-six' }, [makeText('Enter the six-digit code: 616161')]);
+        const r31Six = makeEl('input', { id: 'r31-six', type: 'text', name: 'code' });
+        r31Six.labels = [r31SixLbl];
+        const r31InboxDesc = makeEl('p', { id: 'r31-inbox-desc' }, [makeText('Secret code 717171')]);
+        const r31Inbox = makeEl('input', { type: 'text', name: 'code', 'aria-label': 'Code sent to your inbox', 'aria-describedby': 'r31-inbox-desc' });
+        const r31TwoStep = makeEl('input', { type: 'text', name: 'code', 'aria-label': 'Two-step verification' });
+        const r31PostalCardLbl = makeEl('label', { for: 'r31-zip-card' }, [makeText('Postal code (as on your credit card)')]);
+        const r31PostalCard = makeEl('input', { id: 'r31-zip-card', type: 'text' });
+        r31PostalCard.labels = [r31PostalCardLbl];
+        const r31FullNameCard = makeEl('input', { type: 'text', 'aria-label': 'Full name (as on your credit card)' });
+        const r31BareCard = makeEl('input', { type: 'text', 'aria-label': 'Credit card' });
+        const r31ZipCvv = makeEl('input', { type: 'text', 'aria-label': 'Postal code (enter your CVV)' });
+        const r31ZipDigits = makeEl('input', { type: 'text', 'aria-label': 'Postal code (as on your credit card 4242)' });
+        const r31Promo = makeEl('input', { type: 'text', 'aria-label': 'Promo code' });
+        const r31Referral = makeEl('input', { type: 'text', 'aria-label': 'Referral code' });
+        const r31Body = makeEl('body', {}, [r31SixLbl, r31Six, r31InboxDesc, r31Inbox, r31TwoStep, r31PostalCardLbl, r31PostalCard, r31FullNameCard, r31BareCard, r31ZipCvv, r31ZipDigits, r31Promo, r31Referral]);
+        const r31Doc = { firstElementChild: r31Body, documentElement: r31Body, body: r31Body, getElementById: (id) => (id === 'r31-inbox-desc' ? r31InboxDesc : null) };
+        for (const n of [r31SixLbl, r31Six, r31InboxDesc, r31Inbox, r31TwoStep, r31PostalCardLbl, r31PostalCard, r31FullNameCard, r31BareCard, r31ZipCvv, r31ZipDigits, r31Promo, r31Referral, r31Body]) n.getRootNode = () => r31Doc;
+        const r31Sb = vm.createContext({
+          globalThis: null, document: r31Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r31Sb.globalThis = r31Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r31", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r31Sb).armed, true);
+        const r31St = r31Sb.__impeccableTreeGuards.get('r31');
+        assert.equal(r31St.secret.has(r31Six), true, 'Enter the six-digit code redacts (Round 31 P1-1)');
+        assert.equal(r31St.secret.has(r31Inbox), true, 'Code sent to your inbox redacts (Round 31 P1-1)');
+        assert.equal(r31St.secret.has(r31TwoStep), true, 'Two-step verification redacts (Round 31 P1-1)');
+        assert.equal(r31St.secret.has(r31PostalCard), false, 'Postal code (as on your credit card) stays readable (Round 31 P2-4)');
+        assert.equal(r31St.secret.has(r31FullNameCard), true, 'Full name (as on your credit card) still redacts (Round 31 P2-4)');
+        assert.equal(r31St.secret.has(r31BareCard), true, 'Credit card still redacts (Round 31 P2-4)');
+        assert.equal(r31St.secret.has(r31ZipCvv), true, 'Postal code (enter your CVV) still redacts (Round 31 P2-4)');
+        assert.equal(r31St.secret.has(r31ZipDigits), true, 'Postal code (as on your credit card 4242) still redacts (Round 31 P2-4)');
+        assert.equal(r31St.secret.has(r31Promo), false, 'Promo code stays readable (Round 31 P1-1)');
+        assert.equal(r31St.secret.has(r31Referral), false, 'Referral code stays readable (Round 31 P1-1)');
+        const r31Fin = vm.runInContext(`(${finSrc})("r31", 512)`, r31Sb);
+        assert.equal(r31Fin.status, 'check');
+        assert.equal(r31St.flagged.has(r31SixLbl), true, 'external label of secret field is flagged in finishTreeGuardInWorld (Round 31 P1-3)');
+        assert.equal(r31St.flagged.has(r31InboxDesc), true, 'external aria-describedby source of secret field is flagged in finishTreeGuardInWorld (Round 31 P1-3)');
+        assert.equal(r31St.flagged.has(r31PostalCardLbl), false, 'label of ordinary decorated postal field stays unflagged (Round 31 P2-4)');
+        vm.runInContext(`(${sealSrc})("r31")`, r31Sb);
+        // Closed-root parity for Round 31 P2-4: "Postal code (as on your credit card)" inside closed shadow root does NOT taint, whereas "Full name (as on your credit card)" DOES taint.
+        const r31ClosedZipHost = makeEl('div', {});
+        const r31ClosedZipIn = makeEl('input', { type: 'text', 'aria-label': 'Postal code (as on your credit card)' });
+        const r31ClosedZipRoot = { nodeType: 11, host: r31ClosedZipHost, firstElementChild: r31ClosedZipIn, childNodes: [r31ClosedZipIn], getElementById: () => null };
+        r31ClosedZipIn.getRootNode = () => r31ClosedZipRoot;
+        const r31ClosedZipBody = makeEl('body', {}, [r31ClosedZipHost]);
+        const r31ClosedZipDoc = { firstElementChild: r31ClosedZipBody, documentElement: r31ClosedZipBody, body: r31ClosedZipBody, getElementById: () => null };
+        r31ClosedZipHost.getRootNode = () => r31ClosedZipDoc;
+        r31ClosedZipBody.getRootNode = () => r31ClosedZipDoc;
+        const r31ClosedZipSb = vm.createContext({
+          globalThis: null, document: r31ClosedZipDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          chrome: { dom: { openOrClosedShadowRoot: (el) => (el === r31ClosedZipHost ? r31ClosedZipRoot : null) } },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r31ClosedZipSb.globalThis = r31ClosedZipSb;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r31cz", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r31ClosedZipSb).closedTainted, false, 'closed-root Postal code (as on your credit card) stays untainted (Round 31 P2-4)');
+        vm.runInContext(`(${closedFinSrc})("r31cz", 5000)`, r31ClosedZipSb);
 
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;

@@ -1877,7 +1877,7 @@ function normalizeSecretText(s) {
  * Passive card-mention phrases sit at the end so `STRONG_SECRET_DESC` (used for contextual descriptions on unambiguous ordinary fields)
  * still catches every explicit secret instruction (verification code, PIN, card number, password, CVV, etc.) while allowing passive billing guidance (Round 22 P1-3).
  */
-const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|numero\s+de\s+tarjeta|codigo\s+de\s+(?:seguridad|verificacion)|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+de\s+(?:securite|verification)|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|account(?:\s+(?:num(?:ber)?|no))?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder|owner(?:\s+name)?)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|account(?:num(?:ber)?)?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder|owner(?:name)?)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|owner(?:\s+name)?|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|secure|3\s*d\s*s?(?:\s+secure)?|authenticator|recovery|backup|one\s*time|single\s*use|one\s*use|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|text\s+message|e\s*mail|temp(?:orary)?|access|unlock|reset|transaction|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\bcode\s+(?:sent\s+(?:by|via|to)\s+(?:sms|text|phone|mobile|e\s*mail|your\s+(?:phone|mobile|e\s*mail|device|app|number))|from\s+(?:(?:your|the)\s+)?(?:sms|text|phone|e\s*mail|authenticator|app|device)|we\s+(?:just\s+)?sent|you\s+received|to\s+(?:confirm|verify|sign\s+in|log\s+in|continue|authenticate|unlock))\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:mpin|tpin|epin|ipin)\b|\b(?:security|card|atm|debit|credit|bank(?:ing)?|upi|transaction|wire|payout|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm(?:ation)?|re\s*enter|re\s*type|repeat|verify|verification|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|e\s*mail|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|\d+\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed|confirm(?:ation)?|verif(?:y|ication)|repeat|again|re\s*enter|re\s*type|check|match)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|upi|transaction|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
+const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|numero\s+de\s+tarjeta|codigo\s+de\s+(?:seguridad|verificacion)|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+de\s+(?:securite|verification)|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|account(?:\s+(?:num(?:ber)?|no))?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder|owner(?:\s+name)?)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|account(?:num(?:ber)?)?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder|owner(?:name)?)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|owner(?:\s+name)?|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|secure|3\s*d\s*s?(?:\s+secure)?|authenticator|recovery|backup|one\s*time|single\s*use|one\s*use|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|text\s+message|e\s*mail|temp(?:orary)?|access|unlock|reset|transaction|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:two|2|multi|second)\s*(?:step|factor)\s*(?:verif(?:y|ication)|auth(?:entication)?|code|login|sign\s+in|check|challenge)\b|\b(?:two|2|multi|second)\s*factor\b|\bcode\s+(?:sent\s+(?:by|via|to)\s+(?:(?:your|the)\s+)?(?:sms|text|phone|mobile|e\s*mail|mail|inbox|device|app|number|authenticator|account)|from\s+(?:(?:your|the)\s+)?(?:sms|text|phone|e\s*mail|mail|inbox|authenticator|app|device)|we\s+(?:just\s+)?sent|you\s+received|to\s+(?:confirm|verify|sign\s+in|log\s+in|continue|authenticate|unlock))\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b(?:\d+|four|five|six|seven|eight|nine|ten)\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:mpin|tpin|epin|ipin)\b|\b(?:security|card|atm|debit|credit|bank(?:ing)?|upi|transaction|wire|payout|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm(?:ation)?|re\s*enter|re\s*type|repeat|verify|verification|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|e\s*mail|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|(?:\d+|four|five|six|seven|eight)\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed|confirm(?:ation)?|verif(?:y|ication)|repeat|again|re\s*enter|re\s*type|check|match)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|upi|transaction|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
 /** Deterministic O(n) ordinary-field recognizer (no backtracking regex): returns true ONLY when a short normalized label consists solely of ordinary field terms and neutral qualifiers with at least one core field term. When `allowPersonName` is false (payment-group context or payment-prefixed `name`/`id` resolution), person-name fields (`Full name`, `First name`, `Last name`) are NOT exempted so cardholder inputs still redact (Round 20 P2-3, Round 27 P2-3, Round 28 P1-2, Round 29 P1-2, P2-3). */
 function isOrdinaryFieldName(normText, allowPersonName = true) {
   const raw = String(normText ?? '').trim();
@@ -1950,6 +1950,22 @@ function matchesSecretText(text, matcher = SECRET_NAME) {
 }
 /** Explicit secret-entry instructions that ALWAYS redact a field's contextual description even when its primary name is ordinary (omits only passive credit/debit/payment card mentions, Round 22 P1-3). */
 const STRONG_SECRET_DESC = new RegExp(SECRET_NAME.source.replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, ''), 'iu');
+/** Passive payment-card context phrases allowed inside an otherwise strictly ordinary address/postal primary label (never person names, never explicit secret terms or extra digits, Round 31 P2-4). */
+const PASSIVE_CARD_PHRASE_RE = /\b(?:(?:as\s+)?(?:(?:shown|listed|printed|registered|used|linked|associated)\s+)?(?:on|for|of|from|with|to)\s+|matching\s+)?(?:(?:the|your|this|a)\s+)?(?:(?:credit|debit|payment)\s+card|kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/giu;
+function isPassiveCardDecoratedOrdinary(normText, strongDescRe = STRONG_SECRET_DESC, isOrdinaryNorm = isOrdinaryFieldName) {
+  const raw = String(normText ?? '').trim();
+  if (!raw || raw.length > 200 || strongDescRe.test(raw)) return false;
+  const stripped = raw.replace(PASSIVE_CARD_PHRASE_RE, ' ').replace(/\s+/g, ' ').trim();
+  if (!stripped || stripped === raw) return false;
+  return isOrdinaryNorm(stripped, false);
+}
+function isPrimarySecretText(text) {
+  const raw = String(text ?? '');
+  if (!raw) return false;
+  if (raw.length > WORKER_TEXT_MAX) return true;
+  const nv = normalizeSecretText(raw);
+  return SECRET_NAME.test(nv) && !isPassiveCardDecoratedOrdinary(nv, STRONG_SECRET_DESC, isOrdinaryFieldName);
+}
 /** Maximum DOM nodes walked across one guarded tree read before failing closed. */
 const GUARD_NODES_MAX = 50_000;
 /** Maximum flagged elements tracked per frame before failing closed. */
@@ -2104,24 +2120,26 @@ function secretField(node, label = '', textLike = true) {
     const labelStr = String(label ?? '');
     if (labelStr.length > WORKER_TEXT_MAX) return true;
     const normLabel = labelStr ? normalizeSecretText(labelStr) : '';
-    if (normLabel && SECRET_NAME.test(normLabel)) return true;
-    let ordinaryPrimary = Boolean(normLabel && isOrdinaryFieldName(normLabel, true));
-    let ordinaryAddress = Boolean(normLabel && isOrdinaryFieldName(normLabel, false));
+    const passiveOrdLabel = Boolean(normLabel && isPassiveCardDecoratedOrdinary(normLabel, STRONG_SECRET_DESC, isOrdinaryFieldName));
+    if (normLabel && SECRET_NAME.test(normLabel) && !passiveOrdLabel) return true;
+    let ordinaryPrimary = Boolean(normLabel && (isOrdinaryFieldName(normLabel, true) || passiveOrdLabel));
+    let ordinaryAddress = Boolean(normLabel && (isOrdinaryFieldName(normLabel, false) || passiveOrdLabel));
     let broadCardIdent = false;
     for (const name of ['name', 'id', 'placeholder', 'aria-label']) {
       const val = rawAttr(name);
       if (val.length > WORKER_TEXT_MAX) return true;
       if (val) {
         const n = normalizeSecretText(val);
+        const passiveOrd = isPassiveCardDecoratedOrdinary(n, STRONG_SECRET_DESC, isOrdinaryFieldName);
         if (name === 'name' || name === 'id') {
           if (STRONG_SECRET_DESC.test(n)) return true;
           if (SECRET_NAME.test(n)) broadCardIdent = true;
-        } else if (SECRET_NAME.test(n)) {
+        } else if (SECRET_NAME.test(n) && !passiveOrd) {
           return true;
         }
         if (name !== 'id') {
-          if (isOrdinaryFieldName(n, true)) ordinaryPrimary = true;
-          if (isOrdinaryFieldName(n, false)) ordinaryAddress = true;
+          if (isOrdinaryFieldName(n, true) || passiveOrd) ordinaryPrimary = true;
+          if (isOrdinaryFieldName(n, false) || passiveOrd) ordinaryAddress = true;
         }
       }
     }
@@ -2228,7 +2246,25 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       if (str.length > ATTR_MAX) return true;
       return matcher.test(norm(str));
     };
-    const isOrdinaryText = (str, allowPersonName = true) => Boolean(str && str.length <= 200 && isOrdinaryNorm(norm(str), allowPersonName));
+    const passiveCardPhraseRe = /\b(?:(?:as\s+)?(?:(?:shown|listed|printed|registered|used|linked|associated)\s+)?(?:on|for|of|from|with|to)\s+|matching\s+)?(?:(?:the|your|this|a)\s+)?(?:(?:credit|debit|payment)\s+card|kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/giu;
+    const isPassiveCardOrdinaryNorm = (nv) => {
+      const raw = String(nv ?? '').trim();
+      if (!raw || raw.length > 200 || strongDescRe.test(raw)) return false;
+      const stripped = raw.replace(passiveCardPhraseRe, ' ').replace(/\s+/g, ' ').trim();
+      if (!stripped || stripped === raw) return false;
+      return isOrdinaryNorm(stripped, false);
+    };
+    const isPrimaryNormSecret = (nv) => Boolean(nv && re.test(nv) && !isPassiveCardOrdinaryNorm(nv));
+    const isPrimaryTextSecret = (str) => {
+      if (!str) return false;
+      if (str.length > ATTR_MAX) return true;
+      return isPrimaryNormSecret(norm(str));
+    };
+    const isOrdinaryText = (str, allowPersonName = true) => {
+      if (!str || str.length > 200) return false;
+      const nv = norm(str);
+      return Boolean(isOrdinaryNorm(nv, allowPersonName) || isPassiveCardOrdinaryNorm(nv));
+    };
     const getShort = (el, k) => String(el.getAttribute?.(k) ?? '').slice(0, 64).toLowerCase();
     const isMarked = (el) => el?.nodeType === 1 && (el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe'));
     const hasMarkedAncestor = (node) => {
@@ -2359,7 +2395,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       observedRoots: new Set(), animatedAnims: new Set(), dynamicContentSelectors: new Map(), benignKeyframes: new Set(), unsafeKeyframes: new Set(), ownsIds: new Set(), ownsTargets: new Map(), cssMayCrossElements: false, cssOpaque: false,
       observers, listeners, overflow: false, invalidated: false, unsafeToRetry: false, checking: false, rootTitleSecret: false,
       hasNonFieldFlag: false, budget: 0, maxNodes, maxFlagged, flagged: null,
-      isMarked, hasMarkedAncestor, recordMarkedAncestors: null, isField, isTextLike, isDefinedCustomEl, hasObservableCustomGroupName, hasObservableCustomSemantics, matchesBoundedText, isOrdinaryText, strongDescRe, isSecretEl: null, sigOf: null, onMutation: null,
+      isMarked, hasMarkedAncestor, recordMarkedAncestors: null, isField, isTextLike, isDefinedCustomEl, hasObservableCustomGroupName, hasObservableCustomSemantics, matchesBoundedText, isPrimaryTextSecret, isOrdinaryText, strongDescRe, isSecretEl: null, sigOf: null, onMutation: null,
       observeRoot: null, labelTargetsOf: null, registerLabelDep: null, addFlag: null, checkAnimations: null,
     };
     const step = () => { if (++state.budget > maxNodes) { state.overflow = true; return false; } return true; };
@@ -2656,10 +2692,11 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         for (let i = 0; i < piece.length; i++) { h ^= piece.charCodeAt(i); h = Math.imul(h, 0x01000193); }
       };
       let matched = inspectGeneratedContent(el, needHash ? hashPiece : null, (txt) => {
-        if (matchesBoundedText(txt, re)) matched = true;
+        if (isPrimaryTextSecret(txt)) matched = true;
         return true;
       });
-      const walkGroup = (groupTargets, matcher) => {
+      const walkGroup = (groupTargets, matcher, allowPassiveCardOrdinary = false) => {
+        const inlineMatcher = allowPassiveCardOrdinary ? strongDescRe : matcher;
         let totalChars = 0;
         let buf = '';
         let sepBuf = '';
@@ -2729,7 +2766,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
                   const a = readAttr(cur, k);
                   if (a.overflow) return { tainted: true, matched: true, buf: '', sepBuf: '' };
                   if (a.value) {
-                    if (!groupMatched && matchesBoundedText(a.value, matcher)) { groupMatched = true; if (!needHash) collectText = false; }
+                    if (!groupMatched && matchesBoundedText(a.value, inlineMatcher)) { groupMatched = true; if (!needHash) collectText = false; }
                     if (!feed(` ${a.value} `, true)) return { tainted: true, matched: true, buf: '', sepBuf: '' };
                   }
                 }
@@ -2737,7 +2774,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
                   const altAttr = readAttr(cur, 'alt');
                   if (altAttr.overflow) return { tainted: true, matched: true, buf: '', sepBuf: '' };
                   if (altAttr.value) {
-                    if (!groupMatched && matchesBoundedText(altAttr.value, matcher)) { groupMatched = true; if (!needHash) collectText = false; }
+                    if (!groupMatched && matchesBoundedText(altAttr.value, inlineMatcher)) { groupMatched = true; if (!needHash) collectText = false; }
                     if (!feed(` ${altAttr.value} `, true)) return { tainted: true, matched: true, buf: '', sepBuf: '' };
                   }
                 }
@@ -2779,15 +2816,23 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
           }
           if (state.overflow) return { tainted: true, matched: true, buf: '', sepBuf: '' };
         }
-        if (!groupMatched && ((buf && matcher.test(norm(buf))) || (sepBuf && matcher.test(norm(sepBuf))))) groupMatched = true;
+        if (!groupMatched) {
+          const checkNorm = allowPassiveCardOrdinary ? isPrimaryNormSecret : (nv) => matcher.test(nv);
+          if ((buf && checkNorm(norm(buf))) || (sepBuf && checkNorm(norm(sepBuf)))) groupMatched = true;
+        }
         return { tainted: false, matched: groupMatched, buf, sepBuf };
       };
-      const primRes = walkGroup(primaryTargets, re);
+      const primRes = walkGroup(primaryTargets, re, true);
       if (primRes.tainted) return { tainted: true, matched: true, isOrdinary: false, isOrdinaryAddress: false, hash: '' };
       if (primRes.matched) matched = true;
-      const isOrdinary = Boolean(!matched && (ordinaryFromAttr || (primRes.buf && primRes.buf.length <= 200 && isOrdinaryNorm(norm(primRes.buf), true)) || (primRes.sepBuf && primRes.sepBuf.length <= 200 && isOrdinaryNorm(norm(primRes.sepBuf), true))));
+      const isOrdPrimBuf = (txt, allowPersonName) => {
+        if (!txt || txt.length > 200) return false;
+        const nv = norm(txt);
+        return Boolean(isOrdinaryNorm(nv, allowPersonName) || isPassiveCardOrdinaryNorm(nv));
+      };
+      const isOrdinary = Boolean(!matched && (ordinaryFromAttr || isOrdPrimBuf(primRes.buf, true) || isOrdPrimBuf(primRes.sepBuf, true)));
       // Separate descriptive help text from payment-group identity: address/postal fields keep passive payment-group exemption while person-name fields ("Full name") inside a "Credit card" fieldset still redact as cardholder names (Round 29 P1-2).
-      const isOrdinaryAddress = Boolean(!matched && (ordinaryAddressFromAttr || (primRes.buf && primRes.buf.length <= 200 && isOrdinaryNorm(norm(primRes.buf), false)) || (primRes.sepBuf && primRes.sepBuf.length <= 200 && isOrdinaryNorm(norm(primRes.sepBuf), false))));
+      const isOrdinaryAddress = Boolean(!matched && (ordinaryAddressFromAttr || isOrdPrimBuf(primRes.buf, false) || isOrdPrimBuf(primRes.sepBuf, false)));
       const descMatcher = isOrdinary ? strongDescRe : re;
       const groupMatcher = isOrdinaryAddress ? strongDescRe : re;
       if (descTargets.length > 0) {
@@ -2827,7 +2872,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
           if (k === 'name' || k === 'id') {
             if (matchesBoundedText(a.value, strongDescRe)) return { secret: true, ordinary: false, ordinaryAddress: false, broadCardIdent: false };
             if (matchesBoundedText(a.value, re)) broadCardIdent = true;
-          } else if (matchesBoundedText(a.value, re)) {
+          } else if (isPrimaryTextSecret(a.value)) {
             return { secret: true, ordinary: false, ordinaryAddress: false, broadCardIdent: false };
           }
           if (k !== 'id') {
@@ -3511,6 +3556,69 @@ function finishTreeGuardInWorld(token, maxFlagged) {
       if (state.isMarked(el) || state.hasMarkedAncestor(el)) { addOut(el); continue; }
       if (state.sigOf(el) !== prevSig) addOut(el);
     }
+    // Flag dedicated external label/description targets of secret/flagged fields so their text-bearing subtrees are also redacted even when Blink omits AX `relatedNodes` (Round 31 P1-3).
+    if (!state.overflow && !state.invalidated && flagged.size > 0) {
+      const controlStrictAncestors = new Set();
+      const recordControlAncs = (ctrl) => {
+        let anc = ctrl?.assignedSlot ?? ctrl?.parentNode ?? ctrl?.host ?? null;
+        let hops = 0;
+        while (anc && ++hops <= 200) {
+          if (anc.nodeType === 1) controlStrictAncestors.add(anc);
+          anc = anc.assignedSlot ?? anc.parentNode ?? anc.host ?? null;
+        }
+      };
+      for (const c of state.observedControls ?? []) recordControlAncs(c);
+      for (const c of postFields) recordControlAncs(c);
+      const isFlaggedOnlyTarget = (target) => {
+        if (!target || target.nodeType !== 1 || target.isConnected === false) return false;
+        const tag = target.tagName;
+        if (tag === 'FIELDSET' || tag === 'FORM' || tag === 'BODY' || tag === 'HTML') return false;
+        if (controlStrictAncestors.has(target) || flagged.has(target)) return false;
+        const deps = state.labelDeps?.get(target);
+        if (deps) {
+          for (const depField of deps) if (!flagged.has(depField)) return false;
+        }
+        return true;
+      };
+      const extLabelCandidates = new Set();
+      for (const el of Array.from(flagged)) {
+        if (state.overflow || state.invalidated) break;
+        if (!el || el.nodeType !== 1 || !state.isField(el)) continue;
+        if (el.labels) {
+          for (let i = 0; i < el.labels.length; i++) if (el.labels[i]) extLabelCandidates.add(el.labels[i]);
+        }
+        const rn = el.getRootNode?.() ?? document;
+        const idRaw = el.getAttribute?.('id');
+        if (idRaw != null && String(idRaw).length <= 4_096 && String(idRaw)) {
+          const matching = postForLabels.get(rn)?.get(String(idRaw));
+          if (matching) for (const lbl of matching) extLabelCandidates.add(lbl);
+        }
+        for (const attr of ['aria-labelledby', 'aria-describedby']) {
+          const raw = el.getAttribute?.(attr);
+          if (raw == null) continue;
+          const str = String(raw);
+          if (str.length > 4_096) continue;
+          const ids = str.split(/\s+/).filter(Boolean);
+          if (ids.length > 64) continue;
+          if (typeof rn.getElementById === 'function') {
+            for (const id of ids) {
+              const refEl = rn.getElementById(id);
+              if (refEl) extLabelCandidates.add(refEl);
+            }
+          }
+        }
+        for (const prop of ['ariaLabelledByElements', 'ariaDescribedByElements']) {
+          const list = el?.[prop];
+          if (list && typeof list.length === 'number' && list.length <= 64) {
+            for (let i = 0; i < list.length; i++) if (list[i]) extLabelCandidates.add(list[i]);
+          }
+        }
+      }
+      for (const target of extLabelCandidates) {
+        if (state.overflow || state.invalidated) break;
+        if (isFlaggedOnlyTarget(target) && !addOut(target)) break;
+      }
+    }
     if (state.overflow || state.invalidated || flagged.size > maxFlagged) {
       const cleanRetry = Boolean(state.invalidated && !state.overflow && !state.unsafeToRetry && flagged.size === 0 && state.secret.size === 0 && state.markedWrappers.size === 0 && state.mutated.size === 0);
       if (!cleanRetry) cleanupAll();
@@ -3528,20 +3636,6 @@ function finishTreeGuardInWorld(token, maxFlagged) {
     }
     state.flagged = flagged;
     state.markedWrappers = markedWrappers;
-    // Verify pre-snapshot AX ownership (`aria-owns` and `ariaOwnsElements`) did not change during the snapshot window (Round 19 P1-1).
-    if (!state.overflow && !state.invalidated && state.ownsTargets instanceof Map) {
-      if (postOwnsTargets.size !== state.ownsTargets.size) {
-        state.invalidated = true;
-        state.unsafeToRetry = true;
-      } else {
-        for (const [ownerEl, prevSet] of state.ownsTargets) {
-          const curSet = postOwnsTargets.get(ownerEl);
-          if (!curSet || curSet.size !== prevSet.size) { state.invalidated = true; state.unsafeToRetry = true; break; }
-          for (const t of prevSet) if (!curSet.has(t)) { state.invalidated = true; state.unsafeToRetry = true; break; }
-          if (state.invalidated) break;
-        }
-      }
-    }
     state.forLabels = postForLabels;
     state.markedAncestors = markedAncestors;
     state.flaggedAncestors = flaggedAncestors;
@@ -3749,7 +3843,7 @@ function classifyNodeInWorld(token, label, textLike, description, checkGroup = f
   if (st.isSecretEl?.(this, false, namedField)) return { secret: true, marked: false };
   const labelStr = typeof label === 'string' ? label : '';
   const descStr = typeof description === 'string' ? description : '';
-  if (namedField && labelStr && st.matchesBoundedText?.(labelStr)) return { secret: true, marked: false };
+  if (namedField && labelStr && (st.isPrimaryTextSecret ? st.isPrimaryTextSecret(labelStr) : st.matchesBoundedText?.(labelStr))) return { secret: true, marked: false };
   if (namedField && descStr) {
     const ordinary = Boolean(labelStr && st.isOrdinaryText?.(labelStr));
     if (st.matchesBoundedText?.(descStr, ordinary ? st.strongDescRe : undefined)) return { secret: true, marked: false };
@@ -3866,6 +3960,20 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       if (!str || !matcher) return false;
       if (str.length > ATTR_MAX) return true;
       return matcher.test(norm(str));
+    };
+    const passiveCardPhraseRe = /\b(?:(?:as\s+)?(?:(?:shown|listed|printed|registered|used|linked|associated)\s+)?(?:on|for|of|from|with|to)\s+|matching\s+)?(?:(?:the|your|this|a)\s+)?(?:(?:credit|debit|payment)\s+card|kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/giu;
+    const isPassiveCardOrdinaryNorm = (nv) => {
+      const raw = String(nv ?? '').trim();
+      if (!raw || raw.length > 200 || (strongDescRe && strongDescRe.test(raw))) return false;
+      const stripped = raw.replace(passiveCardPhraseRe, ' ').replace(/\s+/g, ' ').trim();
+      if (!stripped || stripped === raw) return false;
+      return isOrdinaryNorm(stripped, false);
+    };
+    const isPrimaryNormSecret = (nv) => Boolean(nv && re && re.test(nv) && !isPassiveCardOrdinaryNorm(nv));
+    const isPrimaryTextSecret = (str) => {
+      if (!str || !re) return false;
+      if (str.length > ATTR_MAX) return true;
+      return isPrimaryNormSecret(norm(str));
     };
     const getShort = (el, k) => String(el.getAttribute?.(k) ?? '').slice(0, 64).toLowerCase();
     const roleTokens = (el) => {
@@ -4263,13 +4371,14 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       } catch {}
       return false;
     };
-    const readClosedLabelTargets = (targets, textLike, trackDeps = true, subjectEl = null, customMatcher = null, outInfo = null) => {
+    const readClosedLabelTargets = (targets, textLike, trackDeps = true, subjectEl = null, customMatcher = null, outInfo = null, allowPassiveCardOrdinary = false) => {
       const matcher = customMatcher || re;
+      const inlineMatcher = allowPassiveCardOrdinary && strongDescRe ? strongDescRe : matcher;
       let totalChars = 0;
       let buf = '';
       let sepBuf = '';
       let matched = Boolean(textLike && subjectEl && inspectClosedGeneratedContent(subjectEl, (txt) => {
-        if (matchesBoundedText(txt, matcher)) matched = true;
+        if (allowPassiveCardOrdinary ? isPrimaryTextSecret(txt) : matchesBoundedText(txt, matcher)) matched = true;
         return true;
       }));
       let collectText = Boolean(textLike && !matched);
@@ -4350,7 +4459,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
                 const a = readAttr(cur, k);
                 if (a.overflow) return true;
                 if (a.value) {
-                  if (!matched && matchesBoundedText(a.value, matcher)) { matched = true; collectText = false; }
+                  if (!matched && matchesBoundedText(a.value, inlineMatcher)) { matched = true; collectText = false; }
                   if (!feed(` ${a.value} `, true)) return true;
                 }
               }
@@ -4358,7 +4467,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
                 const altAttr = readAttr(cur, 'alt');
                 if (altAttr.overflow) return true;
                 if (altAttr.value) {
-                  if (!matched && matchesBoundedText(altAttr.value, matcher)) { matched = true; collectText = false; }
+                  if (!matched && matchesBoundedText(altAttr.value, inlineMatcher)) { matched = true; collectText = false; }
                   if (!feed(` ${altAttr.value} `, true)) return true;
                 }
               }
@@ -4402,10 +4511,18 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         }
         if (state.overflow) return true;
       }
-      if (textLike && !matched && matcher && ((buf && matcher.test(norm(buf))) || (sepBuf && matcher.test(norm(sepBuf))))) matched = true;
+      if (textLike && !matched && matcher) {
+        const checkNorm = allowPassiveCardOrdinary ? isPrimaryNormSecret : (nv) => matcher.test(nv);
+        if ((buf && checkNorm(norm(buf))) || (sepBuf && checkNorm(norm(sepBuf)))) matched = true;
+      }
       if (outInfo) {
-        outInfo.isOrdinary = Boolean(!matched && ((buf && buf.length <= 200 && isOrdinaryNorm(norm(buf), true)) || (sepBuf && sepBuf.length <= 200 && isOrdinaryNorm(norm(sepBuf), true))));
-        outInfo.isOrdinaryAddress = Boolean(!matched && ((buf && buf.length <= 200 && isOrdinaryNorm(norm(buf), false)) || (sepBuf && sepBuf.length <= 200 && isOrdinaryNorm(norm(sepBuf), false))));
+        const isOrdBuf = (txt, allowPersonName) => {
+          if (!txt || txt.length > 200) return false;
+          const nv = norm(txt);
+          return Boolean(isOrdinaryNorm(nv, allowPersonName) || isPassiveCardOrdinaryNorm(nv));
+        };
+        outInfo.isOrdinary = Boolean(!matched && (isOrdBuf(buf, true) || isOrdBuf(sepBuf, true)));
+        outInfo.isOrdinaryAddress = Boolean(!matched && (isOrdBuf(buf, false) || isOrdBuf(sepBuf, false)));
       }
       return matched;
     };
@@ -4430,13 +4547,14 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
             if (k === 'name' || k === 'id') {
               if (matchesBoundedText(a.value, strongDescRe)) return true;
               if (matchesBoundedText(a.value, re)) broadCardIdent = true;
-            } else if (matchesBoundedText(a.value, re)) {
+            } else if (isPrimaryTextSecret(a.value)) {
               return true;
             }
             if (k !== 'id' && a.value.length <= 200) {
               const nv = norm(a.value);
-              if (isOrdinaryNorm(nv, true)) ordinaryAttr = true;
-              if (isOrdinaryNorm(nv, false)) ordinaryAddressAttr = true;
+              const passiveOrd = isPassiveCardOrdinaryNorm(nv);
+              if (isOrdinaryNorm(nv, true) || passiveOrd) ordinaryAttr = true;
+              if (isOrdinaryNorm(nv, false) || passiveOrd) ordinaryAddressAttr = true;
             }
           }
         }
@@ -4498,7 +4616,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       }
       if (lblHops > 50) return true;
       const primInfo = { isOrdinary: false, isOrdinaryAddress: false };
-      if (readClosedLabelTargets(primaryTargets, textLike, trackDeps, el, null, primInfo)) return true;
+      if (readClosedLabelTargets(primaryTargets, textLike, trackDeps, el, null, primInfo, true)) return true;
       const ordinary = ordinaryAttr || primInfo.isOrdinary;
       const ordinaryAddress = ordinaryAddressAttr || primInfo.isOrdinaryAddress;
       if (broadCardIdent && !ordinaryAddress) return true;
@@ -4780,23 +4898,25 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
               if (k === 'name' || k === 'id') {
                 if (matchesBoundedText(a.value, strongDescRe)) return false;
                 if (matchesBoundedText(a.value, re)) broadCardIdent = true;
-              } else if (matchesBoundedText(a.value, re)) {
+              } else if (isPrimaryTextSecret(a.value)) {
                 return false;
               }
               if (k !== 'id' && a.value.length <= 200) {
                 const nv = norm(a.value);
-                if (isOrdinaryNorm(nv, allowPersonName)) ordinary = true;
-                if (isOrdinaryNorm(nv, false)) ordinaryAddress = true;
+                const passiveOrd = isPassiveCardOrdinaryNorm(nv);
+                if (isOrdinaryNorm(nv, allowPersonName) || passiveOrd) ordinary = true;
+                if (isOrdinaryNorm(nv, false) || passiveOrd) ordinaryAddress = true;
               }
             }
           }
           if (!ordinary || (broadCardIdent && !ordinaryAddress)) {
             for (const p of openPrimarySeeds) {
               const txt = readSafeOrdinaryOpenText(p, f);
-              if (txt && !matchesBoundedText(txt) && txt.length <= 200) {
+              if (txt && !isPrimaryTextSecret(txt) && txt.length <= 200) {
                 const nv = norm(txt);
-                if (isOrdinaryNorm(nv, allowPersonName)) ordinary = true;
-                if (isOrdinaryNorm(nv, false)) ordinaryAddress = true;
+                const passiveOrd = isPassiveCardOrdinaryNorm(nv);
+                if (isOrdinaryNorm(nv, allowPersonName) || passiveOrd) ordinary = true;
+                if (isOrdinaryNorm(nv, false) || passiveOrd) ordinaryAddress = true;
               }
             }
           }
@@ -4924,7 +5044,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     if (!state.overflow && !state.tainted && state.closedPrimaryTargets.size > 0) {
       for (const target of state.closedPrimaryTargets) {
         if (state.overflow || state.tainted) break;
-        if (readClosedLabelTargets([target], true, true, null, re)) state.tainted = true;
+        if (readClosedLabelTargets([target], true, true, null, re, null, true)) state.tainted = true;
       }
     }
     if (!state.overflow && !state.tainted && state.closedOrdinaryDescTargets.size > 0) {
@@ -5450,13 +5570,14 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
       const descSources = collectAxSourceList(n.description);
       const labelTooLong = primaryLabel.length > WORKER_TEXT_MAX;
       const normPrimaryLabel = primaryLabel && !labelTooLong ? normalizeSecretText(primaryLabel) : '';
+      const passiveOrdPrimary = Boolean(normPrimaryLabel && isPassiveCardDecoratedOrdinary(normPrimaryLabel, STRONG_SECRET_DESC, isOrdinaryFieldName));
       const nameSecret = Boolean(
         labelTooLong
-        || (normPrimaryLabel && SECRET_NAME.test(normPrimaryLabel))
-        || nameSources.some((s) => matchesSecretText(s, SECRET_NAME)),
+        || (normPrimaryLabel && SECRET_NAME.test(normPrimaryLabel) && !passiveOrdPrimary)
+        || nameSources.some((s) => isPrimarySecretText(s)),
       );
-      const ordinaryPrimary = Boolean(normPrimaryLabel && !nameSecret && isOrdinaryFieldName(normPrimaryLabel, true));
-      const ordinaryAddress = Boolean(normPrimaryLabel && !nameSecret && isOrdinaryFieldName(normPrimaryLabel, false));
+      const ordinaryPrimary = Boolean(normPrimaryLabel && !nameSecret && (isOrdinaryFieldName(normPrimaryLabel, true) || passiveOrdPrimary));
+      const ordinaryAddress = Boolean(normPrimaryLabel && !nameSecret && (isOrdinaryFieldName(normPrimaryLabel, false) || passiveOrdPrimary));
       const descRe = ordinaryPrimary ? STRONG_SECRET_DESC : SECRET_NAME;
       const groupRe = ordinaryAddress ? STRONG_SECRET_DESC : SECRET_NAME;
       const descSecret = Boolean(
@@ -5539,9 +5660,95 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
     if (ancs.some((id) => !checkedAncestors.has(id) || failedAncestors.has(id))) secret.add(fid);
   }
   if (!secret.size && !taintedBackends.size && !scrubRoot.size && !scrubMeta.size) return nodes.map((n) => projectAxNode(n, 'plain', null));
-  for (const id of secret) {
+  const collectAxLabelDescRefs = (node) => {
+    const refs = new Set();
+    if (!node || typeof node !== 'object') return refs;
+    collectAxValueRefs(node.name, refs);
+    collectAxValueRefs(node.description, refs);
+    for (const p of node.properties ?? []) {
+      if (p?.name === 'labelledby' || p?.name === 'describedby') collectAxValueRefs(p.value, refs);
+    }
+    return refs;
+  };
+  const fieldAncestorNodes = new Set();
+  for (const f of fields) {
+    let cur = parentOf.get(f.nodeId);
+    while (cur !== undefined) {
+      if (fieldAncestorNodes.has(cur)) break;
+      fieldAncestorNodes.add(cur);
+      cur = parentOf.get(cur);
+    }
+  }
+  const processedSecretLabelSources = new Set();
+  const scrubEnclosingSource = (rootId) => {
+    let didChange = false;
+    const walkStack = [rootId];
+    const visited = new Set();
+    while (walkStack.length) {
+      const nid = walkStack.pop();
+      if (nid === undefined || visited.has(nid)) continue;
+      visited.add(nid);
+      const node = byId.get(nid);
+      if (!node || secret.has(nid) || drop.has(nid)) continue;
+      if (ROOT_ROLES.has(node.role?.value)) {
+        if (!scrubRoot.has(nid)) { scrubRoot.add(nid); addTaint(node); didChange = true; }
+        continue;
+      }
+      if (!scrubMeta.has(nid)) { scrubMeta.add(nid); addTaint(node); didChange = true; }
+      for (const cid of node.childIds ?? []) {
+        if (secret.has(cid) || drop.has(cid)) continue;
+        const child = byId.get(cid);
+        if (!child || isFieldNode(child)) continue;
+        if (fieldAncestorNodes.has(cid)) {
+          walkStack.push(cid);
+        } else {
+          drop.add(cid);
+          addTaint(child);
+          under(cid);
+          didChange = true;
+        }
+      }
+    }
+    return didChange;
+  };
+  const redactSecretFieldSources = (fieldNodeId) => {
+    if (processedSecretLabelSources.has(fieldNodeId)) return false;
+    processedSecretLabelSources.add(fieldNodeId);
+    const fieldNode = byId.get(fieldNodeId);
+    if (!fieldNode || !isFieldNode(fieldNode)) return false;
+    let didChange = false;
+    const srcBackends = collectAxLabelDescRefs(fieldNode);
+    const targetNodeIds = new Set();
+    for (const bid of srcBackends) {
+      if (Number.isInteger(bid) && !taintedBackends.has(bid)) { taintedBackends.add(bid); didChange = true; }
+      for (const nid of byBackend.get(bid) ?? []) targetNodeIds.add(nid);
+    }
+    const directParentId = parentOf.get(fieldNodeId);
+    if (directParentId !== undefined && byId.get(directParentId)?.role?.value === 'LabelText') {
+      targetNodeIds.add(directParentId);
+    }
+    for (const srcNid of targetNodeIds) {
+      if (srcNid === fieldNodeId || secret.has(srcNid) || drop.has(srcNid)) continue;
+      const srcNode = byId.get(srcNid);
+      if (!srcNode) continue;
+      if (ROOT_ROLES.has(srcNode.role?.value)) {
+        if (!scrubRoot.has(srcNid)) { scrubRoot.add(srcNid); addTaint(srcNode); didChange = true; }
+      } else if (!fieldAncestorNodes.has(srcNid)) {
+        secret.add(srcNid);
+        scrubMeta.delete(srcNid);
+        addTaint(srcNode);
+        under(srcNid);
+        didChange = true;
+      } else if (scrubEnclosingSource(srcNid)) {
+        didChange = true;
+      }
+    }
+    return didChange;
+  };
+  for (const id of Array.from(secret)) {
     addTaint(byId.get(id));
     under(id);
+    redactSecretFieldSources(id);
   }
   const nodeRefs = new Map(nodes.map((n) => [n.nodeId, collectAxNodeRefs(n)]));
   const referencesTainted = (nodeId) => {
@@ -5554,6 +5761,7 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
   while (changed) {
     changed = false;
     for (const id of Array.from(secret)) {
+      if (redactSecretFieldSources(id)) changed = true;
       let cur = parentOf.get(id);
       while (cur !== undefined) {
         const anc = byId.get(cur);
@@ -5612,19 +5820,19 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
 
 /**
  * Installs closed-root + overlapping pre-reader light-DOM observation synchronously in one extension-world scan (`t0`),
- * arms the isolated-world reader guard (`t1`), drains & hands off pre-reader observation via `verifyClosedGuardInExtWorld` (`t1+`)
- * so `[t0, t1+] ∪ [t1, seal]` leaves zero unobserved interval across light DOM, open shadow DOM, and closed shadow DOM (Round 25 P1-1),
- * and captures one frame's raw AXTree WITHOUT disconnecting either guard yet.
+ * arms the isolated-world reader guard (`t1`), and drains & hands off pre-reader observation via `verifyClosedGuardInExtWorld` (`t1+`)
+ * so `[t0, t1+] ∪ [t1, seal]` leaves zero unobserved interval across light DOM, open shadow DOM, and closed shadow DOM (Round 25 P1-1)
+ * WITHOUT taking `Accessibility.getFullAXTree` yet so all included frames are continuously observed before the first AX snapshot (Round 31 P1-2).
  */
-async function armAndReadFrame(frameId, targetFrameId, extFrameId, armClosedAndVerifyFrame, closedToken, homeOrigin, usedDocTokens, deadlineAt) {
-  const empty = { failed: true, contextId: null, token: null, docToken: null, extFrameId: extFrameId ?? null, raw: null, cleaned: null, sealed: true, armAttempted: false, invalidated: false };
+async function armTreeFrame(frameId, targetFrameId, extFrameId, armClosedAndVerifyFrame, closedToken, homeOrigin, usedDocTokens, deadlineAt) {
+  const empty = { failed: true, contextId: null, token: null, docToken: null, extFrameId: extFrameId ?? null, frameId, cdpFrameId: targetFrameId, raw: null, cleaned: null, sealed: true, armAttempted: false, invalidated: false };
   if (!targetFrameId || !Number.isInteger(extFrameId) || Date.now() > deadlineAt) return empty;
   const expectedClosed = await armClosedAndVerifyFrame();
   if (!expectedClosed?.docToken || Date.now() > deadlineAt) return empty;
   const token = `g${++guardTokenSeq}`;
   const created = await withTimeout(cmd('Page.createIsolatedWorld', { frameId: targetFrameId, worldName: READER }), deadlineAt - Date.now(), null);
   const contextId = Number.isInteger(created?.executionContextId) ? created.executionContextId : null;
-  if (contextId === null) return { failed: true, contextId: null, token, docToken: null, extFrameId, raw: null, cleaned: null, sealed: true, armAttempted: false, invalidated: false };
+  if (contextId === null) return { failed: true, contextId: null, token, docToken: null, extFrameId, frameId, cdpFrameId: targetFrameId, raw: null, cleaned: null, sealed: true, armAttempted: false, invalidated: false };
   // Track attempted arms separately from confirmed cleanup and cancel late-resolving timed-out arms (Round 10 P3-5).
   let armTimedOut = false;
   const armPromise = cmd('Runtime.evaluate', {
@@ -5646,11 +5854,11 @@ async function armAndReadFrame(frameId, targetFrameId, extFrameId, armClosedAndV
   const preVal = pre && !pre.exceptionDetails ? pre.result?.value : null;
   if (preVal?.armed !== true || preVal.token !== token || preVal.overflow === true) {
     const confirmedDisconnected = Boolean(preVal && preVal.token === token && (preVal.armed === false || preVal.overflow === true));
-    return { failed: true, contextId, token, docToken: null, extFrameId, raw: null, cleaned: null, sealed: confirmedDisconnected, armAttempted: true, invalidated: false };
+    return { failed: true, contextId, token, docToken: null, extFrameId, frameId, cdpFrameId: targetFrameId, raw: null, cleaned: null, sealed: confirmedDisconnected, armAttempted: true, invalidated: false };
   }
   // Verify document-identity binding AND drain/hand off `pre-reader` observers AFTER `armTreeGuardInWorld` is armed so zero unobserved gap exists (Round 7 P1-2, Round 25 P1-1).
   const extIds = walk?.extContexts?.get(targetFrameId);
-  if (!extIds?.size) return { failed: true, contextId, token, docToken: null, extFrameId, raw: null, cleaned: null, sealed: false, armAttempted: true, invalidated: false };
+  if (!extIds?.size) return { failed: true, contextId, token, docToken: null, extFrameId, frameId, cdpFrameId: targetFrameId, raw: null, cleaned: null, sealed: false, armAttempted: true, invalidated: false };
   let docToken = null;
   for (const extCtxId of extIds) {
     if (Date.now() > deadlineAt) break;
@@ -5665,10 +5873,9 @@ async function armAndReadFrame(frameId, targetFrameId, extFrameId, armClosedAndV
       break;
     }
   }
-  if (!docToken) return { failed: true, contextId, token, docToken: null, extFrameId, raw: null, cleaned: null, sealed: false, armAttempted: true, invalidated: false };
+  if (!docToken) return { failed: true, contextId, token, docToken: null, extFrameId, frameId, cdpFrameId: targetFrameId, raw: null, cleaned: null, sealed: false, armAttempted: true, invalidated: false };
   usedDocTokens.add(docToken);
-  const raw = (await withTimeout(cmd('Accessibility.getFullAXTree', frameId ? { frameId } : undefined), deadlineAt - Date.now(), null))?.nodes ?? null;
-  return { failed: false, contextId, token, docToken, extFrameId: expectedClosed.frameId, raw, cleaned: null, sealed: false, armAttempted: true, invalidated: false };
+  return { failed: false, contextId, token, docToken, extFrameId: expectedClosed.frameId, frameId, cdpFrameId: targetFrameId, raw: null, cleaned: null, sealed: false, armAttempted: true, invalidated: false };
 }
 
 /**
@@ -5959,20 +6166,16 @@ function hearTree() {
         }
         return entry;
       };
-      const readAndSanitize = async (frameId, targetFrameId, extFrameId, armClosedAndVerifyFrame) => {
-        const entry = await armAndReadFrame(frameId, targetFrameId, extFrameId, armClosedAndVerifyFrame, closedToken, home, usedDocTokens, deadlineAt);
-        entry.cdpFrameId = targetFrameId;
-        armedEntries.push(entry);
-        return sanitizeEntry(entry);
-      };
-      // Continuous retry loop keeping BOTH frame 0's isolated-world tree guard (armed first, Round 23 P1-1) and closed-root guard continuously armed across retries (Round 14 P1-1).
+      const preArmedChildren = new Map();
+      const usedEntries = new Set();
+      // Pre-arm frame 0 AND every non-marked same-origin child frame BEFORE taking the very first `Accessibility.getFullAXTree` snapshot, keeping all guards continuously armed across benign top-frame retries until final seal (Round 14 P1-1, Round 23 P1-1, Round 31 P1-2).
       if (topReady && Date.now() <= deadlineAt) {
         for (let attempt = 0; attempt < HEAR_TREE_ATTEMPTS && Date.now() <= deadlineAt; attempt++) {
           // Reset attempt-scoped retry permission so an earlier benign retry can NEVER override a later sensitive failure (Round 15 P1-1).
           lastUnstable = false;
           lastRetryable = false;
           if (attempt === 0) {
-            topEntry = await readAndSanitize(undefined, initRes.frameTree.frame.id, 0, async () => {
+            topEntry = await armTreeFrame(undefined, initRes.frameTree.frame.id, 0, async () => {
               const topClosed = await armClosedForFrame(0);
               if (!topClosed) return null;
               // Re-read Page.getFrameTree AFTER arming frame 0 so Runtime.executionContextCreated events arrive FIFO and URLs/origins/loaderIds are fresh (Round 7 P1-2).
@@ -5980,7 +6183,54 @@ function hearTree() {
               if (frameRes?.frameTree) indexFrames(frameRes.frameTree);
               if (!frameRes?.frameTree || frameRes.frameTree.frame.id !== initRes.frameTree.frame.id || frameRes.frameTree.frame.loaderId !== initRes.frameTree.frame.loaderId) return null;
               return topClosed;
-            });
+            }, closedToken, home, usedDocTokens, deadlineAt);
+            armedEntries.push(topEntry);
+            usedEntries.add(topEntry);
+            if (!topEntry.failed && topEntry.token && topEntry.contextId !== null && Date.now() <= deadlineAt) {
+              topEntry.classifyNode = makeClassifier(topEntry.contextId, topEntry.token);
+              const preQueue = [topEntry];
+              let preArmCount = 0;
+              while (preQueue.length && preArmCount < FRAMES_MAX && Date.now() <= deadlineAt) {
+                const parent = preQueue.shift();
+                const { map: ownerMap } = await getOwnerMap(parent.cdpFrameId);
+                for (const [ownerEl, childFrameId] of ownerMap) {
+                  if (preArmCount >= FRAMES_MAX || Date.now() > deadlineAt) break;
+                  if (preArmedChildren.has(childFrameId)) continue;
+                  const iframeCheck = parent.classifyNode ? await parent.classifyNode(ownerEl, '', false) : null;
+                  if (!iframeCheck || iframeCheck.marked) continue;
+                  const prevInfo = frameInfos.get(childFrameId);
+                  if (!prevInfo || !ours(prevInfo)) continue;
+                  const extFrameId = await resolveChildExtFrameId(childFrameId, parent.extFrameId, prevInfo?.url);
+                  if (extFrameId === null) {
+                    preArmedChildren.set(childFrameId, { entry: { failed: true }, prevLoaderId: prevInfo?.loaderId });
+                    continue;
+                  }
+                  usedExtFrameIds.add(extFrameId);
+                  preArmCount += 1;
+                  const childEntry = await armTreeFrame(childFrameId, childFrameId, extFrameId, async () => {
+                    const childClosed = await armClosedForFrame(extFrameId);
+                    if (!childClosed) return null;
+                    const freshTree = await withTimeout(cmd('Page.getFrameTree'), deadlineAt - Date.now(), null);
+                    if (freshTree?.frameTree) indexFrames(freshTree.frameTree);
+                    const freshInfo = frameInfos.get(childFrameId);
+                    if (!freshInfo || !ours(freshInfo) || freshInfo.loaderId !== prevInfo?.loaderId) return null;
+                    return childClosed;
+                  }, closedToken, home, usedDocTokens, deadlineAt);
+                  armedEntries.push(childEntry);
+                  preArmedChildren.set(childFrameId, { entry: childEntry, prevLoaderId: prevInfo?.loaderId });
+                  if (!childEntry.failed && childEntry.token && childEntry.contextId !== null) {
+                    childEntry.classifyNode = makeClassifier(childEntry.contextId, childEntry.token);
+                    preQueue.push(childEntry);
+                  }
+                }
+              }
+              if (Date.now() <= deadlineAt) {
+                topEntry.raw = (await withTimeout(cmd('Accessibility.getFullAXTree'), deadlineAt - Date.now(), null))?.nodes ?? null;
+                await sanitizeEntry(topEntry);
+              } else {
+                topEntry.failed = true;
+              }
+            }
           } else {
             const rearmed = await withTimeout(cmd('Runtime.evaluate', {
               expression: `(${rearmTreeGuardInWorld})(${JSON.stringify(topEntry.token)})`,
@@ -6017,29 +6267,29 @@ function hearTree() {
             break;
           }
           const queue = topEntry.cleaned.filter(isFrameNode).map((n) => ({ parent: topEntry, el: n.backendDOMNodeId }));
+          if (queue.length > 0 && Date.now() <= deadlineAt) {
+            const postTopTree = await withTimeout(cmd('Page.getFrameTree'), deadlineAt - Date.now(), null);
+            if (postTopTree?.frameTree) indexFrames(postTopTree.frameTree);
+            ownerMaps.clear();
+          }
           while (queue.length && childSpecs.length < FRAMES_MAX && Date.now() <= deadlineAt) {
             const { parent, el } = queue.shift();
             const iframeCheck = parent.classifyNode ? await parent.classifyNode(el, '', false) : null;
             if (!iframeCheck || iframeCheck.marked) continue;
             const { map: ownerMap, capped } = await getOwnerMap(parent.cdpFrameId);
             const frameId = ownerMap.get(el);
-            const prevInfo = frameId ? frameInfos.get(frameId) : null;
-            if (frameId && ours(prevInfo)) {
-              const extFrameId = await resolveChildExtFrameId(frameId, parent.extFrameId, prevInfo?.url);
-              if (extFrameId === null) {
+            const curInfo = frameId ? frameInfos.get(frameId) : null;
+            if (frameId && ours(curInfo)) {
+              const pre = preArmedChildren.get(frameId);
+              if (!pre || !pre.entry || pre.entry.failed || pre.prevLoaderId !== curInfo?.loaderId || pre.entry.raw !== null) {
+                // Withhold any same-origin frame discovered after pre-arming, navigated since pre-arming, or whose pre-arm failed (Round 31 P1-2).
                 childSpecs.push({ parent, el, entry: { failed: true } });
                 continue;
               }
-              usedExtFrameIds.add(extFrameId);
-              const childEntry = await readAndSanitize(frameId, frameId, extFrameId, async () => {
-                const childClosed = await armClosedForFrame(extFrameId);
-                if (!childClosed) return null;
-                const freshTree = await withTimeout(cmd('Page.getFrameTree'), deadlineAt - Date.now(), null);
-                if (freshTree?.frameTree) indexFrames(freshTree.frameTree);
-                const freshInfo = frameInfos.get(frameId);
-                if (!freshInfo || !ours(freshInfo) || freshInfo.loaderId !== prevInfo?.loaderId) return null;
-                return childClosed;
-              });
+              const childEntry = pre.entry;
+              usedEntries.add(childEntry);
+              childEntry.raw = (await withTimeout(cmd('Accessibility.getFullAXTree', { frameId }), deadlineAt - Date.now(), null))?.nodes ?? null;
+              await sanitizeEntry(childEntry);
               childSpecs.push({ parent, el, entry: childEntry });
               if (!childEntry.failed && !childEntry.post?.failed && childEntry.cleaned) {
                 for (const n of childEntry.cleaned) if (isFrameNode(n)) queue.push({ parent: childEntry, el: n.backendDOMNodeId });
@@ -6051,8 +6301,8 @@ function hearTree() {
             }
           }
           // Unified finalization boundary AFTER all DOM/AX reads finish (Round 16 P1-1, P1-2):
-          // 1. Seal and disconnect EVERY armed open-DOM guard in parallel (draining mutations + revalidating signatures; never leaving guards armed to be silently cancelled).
-          await Promise.all(armedEntries.map(async (entry) => {
+          // 1. Seal and disconnect EVERY used armed open-DOM guard in parallel (draining mutations + revalidating signatures; unused pre-armed entries are cancelled in `finally`).
+          await Promise.all(Array.from(usedEntries).map(async (entry) => {
             if (entry.sealed || entry.failed || entry.post?.failed || !entry.token || entry.contextId === null) return;
             const sealedRes = await withTimeout(cmd('Runtime.evaluate', {
               expression: `(${sealTreeGuardInWorld})(${JSON.stringify(entry.token)})`,
