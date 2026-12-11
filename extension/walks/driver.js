@@ -1866,7 +1866,7 @@ function normalizeSecretText(s) {
     .trim();
 }
 /** Broad name heuristic for unmarked password, payment card, PIN and one-time/verification code fields (REN-3303). */
-const SECRET_NAME = /passw|pwd|\bpasscode\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\b(?:credit|debit|payment)\s+card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\bexp(?:ir(?:y|ation))?\s*(?:date|month|year|mm|yy)\b|^expir(?:y|ation)(?:\s+(?:optional|required|date|mm|yy|yyyy))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|pin)\s*(?:code|num(?:ber)?|token|key|digits?)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|new|current|enter|your|\d+\s*digit)\s*pin\b|\bpin\s*(?:(?:code|num(?:ber)?|no)\b|#)|^pin(?:\s+(?:optional|required|\d+\s*digits?))*$|\b(?:otp|2fa|mfa|totp)\b/i;
+const SECRET_NAME = /passw|pwd|\bpasscode\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\b(?:credit|debit|payment)\s+card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\bexp(?:ir(?:y|ation))?\s*(?:date|month|year|mm|yy)\b|^expir(?:y|ation)(?:\s+(?:optional|required|date|mm|yy|yyyy))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|email|temp(?:orary)?|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|new|current|enter|your|\d+\s*digit)\s*pin\b|\bpin\s*(?:(?:code|num(?:ber)?|no)\b|#)|^pin(?:\s+(?:optional|required|\d+\s*digits?))*$|\b(?:otp|2fa|mfa|totp)\b/i;
 /** Maximum DOM nodes walked across one guarded tree read before failing closed. */
 const GUARD_NODES_MAX = 50_000;
 /** Maximum flagged elements tracked per frame before failing closed. */
@@ -1903,7 +1903,73 @@ let hearTreeQueue = Promise.resolve();
  * unread (past the fields checked, or not described) still says whether it is checked, pressed, open or chosen.
  */
 const SECRET_STATES = new Set(['focusable', 'focused', 'disabled', 'required', 'invalid', 'editable', 'readonly', 'hidden', 'multiline', 'checked', 'pressed', 'expanded', 'selected']);
+/** Explicit allowlist of AX properties emitted on non-secret nodes (Round 8 P1-3). */
+const OUT_AX_PROPS = new Set([...SECRET_STATES, 'level']);
+/** Maximum same-URL sibling frames probed when binding one selected child CDP frame to its extension frameId (Round 8 P2-5). */
+const CHILD_PROBE_MAX = 16;
 const isFrameNode = (n) => !n.secret && (n.role?.value === 'Iframe' || n.role?.value === 'IframePresentational') && Number.isInteger(n.backendDOMNodeId);
+
+/** Recursively collect every integer `backendDOMNodeId` referenced by an AXValue (`relatedNodes` and `sources`, Round 8 P1-3). */
+function collectAxValueRefs(axVal, out, depth = 0) {
+  if (!axVal || typeof axVal !== 'object' || depth > 2) return;
+  if (Array.isArray(axVal.relatedNodes)) {
+    for (const rn of axVal.relatedNodes) {
+      if (Number.isInteger(rn?.backendDOMNodeId)) out.add(rn.backendDOMNodeId);
+    }
+  }
+  if (Array.isArray(axVal.sources)) {
+    for (const src of axVal.sources) {
+      if (!src || typeof src !== 'object') continue;
+      if (Array.isArray(src.relatedNodes)) {
+        for (const rn of src.relatedNodes) {
+          if (Number.isInteger(rn?.backendDOMNodeId)) out.add(rn.backendDOMNodeId);
+        }
+      }
+      collectAxValueRefs(src.value, out, depth + 1);
+      collectAxValueRefs(src.attributeValue, out, depth + 1);
+      collectAxValueRefs(src.nativeSourceValue, out, depth + 1);
+    }
+  }
+}
+
+/** Collect every integer `backendDOMNodeId` referenced across properties, name, description, value, and ignoredReasons (Round 8 P1-3). */
+function collectAxNodeRefs(node) {
+  const refs = new Set();
+  if (!node || typeof node !== 'object') return refs;
+  collectAxValueRefs(node.name, refs);
+  collectAxValueRefs(node.description, refs);
+  collectAxValueRefs(node.value, refs);
+  for (const p of node.properties ?? []) collectAxValueRefs(p?.value, refs);
+  for (const r of node.ignoredReasons ?? []) collectAxValueRefs(r?.value, refs);
+  return refs;
+}
+
+/** Project a CDP AXNode onto an explicit minimal schema, stripping `sources`, `description`, `ignoredReasons`, `chromeRole`, and `relatedNodes` (Round 8 P1-3). */
+function projectAxNode(n, mode, drop) {
+  const allow = mode === 'secret' ? SECRET_STATES : OUT_AX_PROPS;
+  const cleanProps = n.properties
+    ? n.properties
+      .filter((p) => p && allow.has(p.name) && !p.value?.relatedNodes && (p.name === 'level' ? typeof p.value?.value === 'number' : typeof p.value?.value !== 'number'))
+      .map((p) => ({ name: p.name, value: { ...(p.value.type !== undefined ? { type: p.value.type } : {}), value: p.value.value } }))
+    : undefined;
+  const out = { nodeId: n.nodeId };
+  if (n.parentId !== undefined) out.parentId = n.parentId;
+  if (n.ignored !== undefined) out.ignored = n.ignored;
+  if (n.role && n.role.value !== undefined) out.role = { value: n.role.value };
+  if (mode === 'plain') {
+    if (n.name && n.name.value !== undefined) out.name = { value: n.name.value };
+    if (n.value && n.value.value !== undefined) out.value = { value: n.value.value };
+  }
+  if (Number.isInteger(n.backendDOMNodeId)) out.backendDOMNodeId = n.backendDOMNodeId;
+  if (cleanProps !== undefined) out.properties = cleanProps;
+  if (mode === 'secret') {
+    out.childIds = [];
+    out.secret = true;
+  } else if (n.childIds !== undefined) {
+    out.childIds = drop && drop.size ? n.childIds.filter((c) => !drop.has(c)) : [...n.childIds];
+  }
+  return out;
+}
 
 /** Whether an element carries an Impeccable secret marker attribute (`data-impeccable-secret-field` or `…-maybe`). */
 function secretMarker(node) {
@@ -1976,7 +2042,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     const fieldRoles = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
     const textRoles = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'listbox']);
     const idWatchAttrs = ['id', 'for'];
-    const mainWatchAttrs = ['type', 'autocomplete', 'name', 'slot', 'placeholder', 'aria-label', 'aria-labelledby', 'aria-describedby', 'data-impeccable-secret-field', 'data-impeccable-secret-maybe', 'contenteditable', 'role'];
+    const mainWatchAttrs = ['type', 'autocomplete', 'name', 'slot', 'placeholder', 'alt', 'aria-label', 'aria-labelledby', 'aria-describedby', 'data-impeccable-secret-field', 'data-impeccable-secret-maybe', 'contenteditable', 'role'];
     const watchAttrs = [...idWatchAttrs, ...mainWatchAttrs];
     const LABEL_TEXT_MAX = 4_096;
     const CHUNK_SIZE = 512;
@@ -2066,7 +2132,9 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       }
       return { targets, truncated };
     };
-    // Composed label traversal with slot flattening, overlapping chunk classification, streaming hash, and fail-closed cap (Round 7 P1-3, P1-4).
+    const observedRoots = new Set();
+    let observeRoot = () => {};
+    // Composed label traversal entering shadow roots and slots, with overlapping chunk classification, streaming hash, and fail-closed cap (Round 7 P1-3, P1-4, Round 8 P1-2).
     const labelInfo = (el, trackDeps = false) => {
       const { targets, truncated } = labelTargetsOf(el);
       if (truncated) return { tainted: true, matched: true, hash: '' };
@@ -2097,6 +2165,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
           const cur = stack.pop();
           if (!cur || seen.has(cur) || !step()) continue;
           seen.add(cur);
+          if (trackDeps) registerLabelDep(cur, el);
           if (isMarked(cur) || state.markedAncestors.has(cur) || hasMarkedAncestor(cur)) return { tainted: true, matched: true, hash: '' };
           if (cur.nodeType === 3) {
             const len = typeof cur.length === 'number' ? cur.length : String(cur.nodeValue ?? '').length;
@@ -2104,7 +2173,11 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
             const piece = typeof cur.substringData === 'function' ? cur.substringData(0, len) : String(cur.nodeValue ?? '');
             if (!feed(piece)) return { tainted: true, matched: true, hash: '' };
           } else if (cur.nodeType === 1) {
+            const extra = getRaw(cur, 'aria-label') || (cur.tagName === 'IMG' ? getRaw(cur, 'alt') : '');
+            if (extra && !feed(` ${extra} `)) return { tainted: true, matched: true, hash: '' };
             if (cur.tagName === 'SLOT' && typeof cur.assignedNodes === 'function') {
+              const slotHost = cur.getRootNode?.()?.host;
+              if (trackDeps && slotHost) registerLabelDep(slotHost, el);
               const assigned = cur.assignedNodes({ flatten: true });
               if (assigned.length > 0) {
                 for (let i = assigned.length - 1; i >= 0; i--) {
@@ -2117,6 +2190,17 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
                 }
                 continue;
               }
+            }
+            if (cur.shadowRoot) {
+              if (trackDeps) {
+                state.hadOpenShadow.add(cur);
+                observeRoot(cur.shadowRoot);
+                registerLabelDep(cur.shadowRoot, el);
+              }
+              if (cur.shadowRoot.childNodes) {
+                for (let i = cur.shadowRoot.childNodes.length - 1; i >= 0; i--) stack.push(cur.shadowRoot.childNodes[i]);
+              }
+              continue;
             }
             if (cur.childNodes) {
               for (let i = cur.childNodes.length - 1; i >= 0; i--) stack.push(cur.childNodes[i]);
@@ -2223,6 +2307,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     state.sigOf = sigOf;
     state.onMutation = onMutation;
     const observe = (root) => {
+      if (!root || observedRoots.has(root)) return;
+      observedRoots.add(root);
       if (typeof MutationObserver === 'function') {
         // Capture oldValue ONLY for `id`/`for` so secret `aria-label`/`placeholder` strings are never copied into MutationRecords (Round 7 P2-5).
         const moMain = new MutationObserver(onMutation);
@@ -2237,6 +2323,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         listeners.push({ target: root, fn: onSlotChange });
       }
     };
+    observeRoot = observe;
     // Pass 1: observe all roots, collect marked wrappers + their full ancestor closure (`markedAncestors`), and collect non-marked fields.
     const rootStack = [[document, false]];
     while (rootStack.length && !state.overflow && !state.invalidated) {
@@ -2483,12 +2570,15 @@ function cancelTreeGuardInWorld(token) {
 function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries, ttlMs) {
   const KEY = '__impeccableClosedGuards';
   const observers = [];
+  const listeners = [];
   const cleanupState = (st) => {
     if (st?.timer != null && typeof clearTimeout === 'function') { try { clearTimeout(st.timer); } catch {} }
     for (const entry of st?.observers ?? []) { try { entry.mo.disconnect(); } catch {} }
+    for (const l of st?.listeners ?? []) { try { l.target.removeEventListener('slotchange', l.fn, true); } catch {} }
   };
-  const disconnectAll = () => cleanupState({ observers });
+  const disconnectAll = () => cleanupState({ observers, listeners });
   try {
+    delete globalThis.__impeccableFrameBind;
     const getClosed = globalThis.chrome?.dom?.openOrClosedShadowRoot;
     if (typeof getClosed !== 'function') return { ok: false, token, docToken: null, excluded: false, closedTainted: true, hasClosedRoots: false };
     const guards = (globalThis[KEY] instanceof Map) ? globalThis[KEY] : (globalThis[KEY] = new Map());
@@ -2511,7 +2601,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     // Match `hearTree`'s `ours(url)` policy so inherited-origin `about:blank`/`about:srcdoc` frames stay correlated (P2-4).
     const sameOrigin = !href || href === 'about:blank' || href === 'about:srcdoc' || (homeOrigin !== null && origin === homeOrigin);
     if (!sameOrigin) {
-      const exState = { token, docToken, armedAt: now, timer: null, excluded: true, observers: [] };
+      const exState = { token, docToken, armedAt: now, timer: null, excluded: true, observers: [], listeners: [] };
       if (typeof setTimeout === 'function') exState.timer = setTimeout(() => { guards.delete(token); }, ttlMs);
       guards.set(token, exState);
       return { ok: true, token, docToken, excluded: true, closedTainted: false, hasClosedRoots: false };
@@ -2522,6 +2612,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     const nonText = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|time|week)$/;
     const fieldRoles = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
     const textRoles = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'listbox']);
+    const labelWatchAttrs = ['id', 'for', 'slot', 'aria-label', 'aria-labelledby', 'aria-describedby', 'alt', 'data-impeccable-secret-field', 'data-impeccable-secret-maybe'];
     const getRaw = (el, k) => String(el.getAttribute?.(k) ?? '').slice(0, 300);
     const get = (el, k) => getRaw(el, k).toLowerCase();
     const isMarked = (el) => el?.nodeType === 1 && (el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe'));
@@ -2545,12 +2636,151 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     };
     const state = {
       token, docToken, armedAt: now, timer: null, excluded: false, hadClosed: new Set(), hadOpenInClosed: new Set(),
-      observedOpen: new Set(), observers, tainted: false, hasClosedRoots: false, overflow: false, budget: 0, onHostChange: null,
+      observedOpen: new Set(), observedClosed: new Set(), observedLabelRoots: new Set(), labelDeps: new Set(),
+      closedFields: [], closedLabelTargets: new Set(), observers, listeners, tainted: false, hasClosedRoots: false,
+      overflow: false, budget: 0, onHostChange: null, onLabelDepMutation: null, isSecretClosedField: null, readClosedLabelTargets: null,
     };
     const LABEL_TEXT_MAX = 4_096;
     const CHUNK_SIZE = 512;
     const CHUNK_OVERLAP = 64;
-    const isSecretClosedField = (el) => {
+    const composedParent = (node) => node?.assignedSlot ?? node?.parentNode ?? node?.host ?? null;
+    const hitsLabelDep = (node) => {
+      let cur = node;
+      let hops = 0;
+      while (cur && ++hops <= 200) {
+        if (state.labelDeps.has(cur)) return true;
+        cur = composedParent(cur);
+      }
+      return hops > 200;
+    };
+    const onClosedSlotChange = () => { state.tainted = true; };
+    const onLabelDepMutation = (records) => {
+      for (const rec of records) {
+        if (state.overflow || state.tainted) return;
+        if (rec.type === 'attributes' && (rec.attributeName === 'id' || rec.attributeName === 'for' || rec.attributeName === 'slot')) {
+          state.tainted = true;
+          return;
+        }
+        if (hitsLabelDep(rec.target)) {
+          state.tainted = true;
+          return;
+        }
+        if (rec.type === 'childList') {
+          for (const n of rec.addedNodes) if (hitsLabelDep(n)) { state.tainted = true; return; }
+          for (const n of rec.removedNodes) if (hitsLabelDep(n)) { state.tainted = true; return; }
+        }
+      }
+    };
+    state.onLabelDepMutation = onLabelDepMutation;
+    const observeClosed = (root) => {
+      if (!root || state.observedClosed.has(root)) return;
+      if (typeof MutationObserver !== 'function') { state.tainted = true; return; }
+      state.observedClosed.add(root);
+      const mo = new MutationObserver((records) => { if (records.length) state.tainted = true; });
+      mo.observe(root, { attributes: true, characterData: true, childList: true, subtree: true });
+      observers.push({ mo, kind: 'closed' });
+      if (typeof root.addEventListener === 'function') {
+        root.addEventListener('slotchange', onClosedSlotChange, true);
+        listeners.push({ target: root, fn: onClosedSlotChange });
+      }
+    };
+    // Continuously observe external roots (document + open shadow roots) that supply labels or slotted nodes to closed-root fields (Round 8 P1-1, P1-2).
+    const observeLabelRoot = (root) => {
+      if (!root || state.observedClosed.has(root) || state.observedLabelRoots.has(root)) return;
+      if (typeof MutationObserver !== 'function') { state.tainted = true; return; }
+      state.observedLabelRoots.add(root);
+      const mo = new MutationObserver(onLabelDepMutation);
+      mo.observe(root, { attributes: true, attributeFilter: labelWatchAttrs, characterData: true, childList: true, subtree: true });
+      observers.push({ mo, kind: 'label' });
+      if (typeof root.addEventListener === 'function') {
+        root.addEventListener('slotchange', onClosedSlotChange, true);
+        listeners.push({ target: root, fn: onClosedSlotChange });
+      }
+    };
+    const registerClosedLabelDep = (node, trackDeps) => {
+      if (!trackDeps || !node) return;
+      state.labelDeps.add(node);
+      const rn = node.getRootNode?.();
+      if (rn && (rn === document || rn.nodeType === 11)) observeLabelRoot(rn);
+    };
+    const readClosedLabelTargets = (targets, textLike, trackDeps = true) => {
+      let totalChars = 0;
+      let buf = '';
+      let matched = false;
+      const feed = (piece) => {
+        if (!piece) return true;
+        if (totalChars + piece.length > LABEL_TEXT_MAX) return false;
+        totalChars += piece.length;
+        buf += piece;
+        while (buf.length >= CHUNK_SIZE) {
+          if (textLike && !matched && re && re.test(norm(buf))) matched = true;
+          buf = buf.slice(buf.length - CHUNK_OVERLAP);
+        }
+        return true;
+      };
+      const seen = new Set();
+      for (const t of targets) {
+        if (state.overflow) return true;
+        registerClosedLabelDep(t, trackDeps);
+        if (isMarked(t)) return true;
+        if (totalChars > 0 && !feed(' ')) return true;
+        const tStack = [t];
+        while (tStack.length && !state.overflow) {
+          const cur = tStack.pop();
+          if (!cur || seen.has(cur)) continue;
+          seen.add(cur);
+          if (++state.budget > maxNodes) { state.overflow = true; return true; }
+          registerClosedLabelDep(cur, trackDeps);
+          if (isMarked(cur)) return true;
+          if (cur.nodeType === 3) {
+            const len = typeof cur.length === 'number' ? cur.length : String(cur.nodeValue ?? '').length;
+            if (totalChars + len > LABEL_TEXT_MAX) return true;
+            const piece = typeof cur.substringData === 'function' ? cur.substringData(0, len) : String(cur.nodeValue ?? '');
+            if (!feed(piece)) return true;
+          } else if (cur.nodeType === 1) {
+            const extra = getRaw(cur, 'aria-label') || (cur.tagName === 'IMG' ? getRaw(cur, 'alt') : '');
+            if (extra && !feed(` ${extra} `)) return true;
+            if (cur.tagName === 'SLOT' && typeof cur.assignedNodes === 'function') {
+              const slotHost = cur.getRootNode?.()?.host;
+              if (slotHost) registerClosedLabelDep(slotHost, trackDeps);
+              const assigned = cur.assignedNodes({ flatten: true });
+              if (assigned.length > 0) {
+                for (let i = assigned.length - 1; i >= 0; i--) {
+                  const node = assigned[i];
+                  registerClosedLabelDep(node, trackDeps);
+                  if (node?.parentElement) registerClosedLabelDep(node.parentElement, trackDeps);
+                  tStack.push(node);
+                }
+                continue;
+              }
+            }
+            const subOpen = cur.shadowRoot;
+            const subClosed = subOpen ? null : openClosed(cur);
+            if (subClosed === 'error') { state.tainted = true; return true; }
+            const subShadow = subOpen || subClosed;
+            if (subShadow) {
+              if (trackDeps) {
+                if (subClosed) observeClosed(subClosed);
+                else observeLabelRoot(subOpen);
+                state.labelDeps.add(subShadow);
+              }
+              if (subShadow.childNodes) {
+                for (let i = subShadow.childNodes.length - 1; i >= 0; i--) tStack.push(subShadow.childNodes[i]);
+              }
+              continue;
+            }
+            if (cur.childNodes) {
+              for (let i = cur.childNodes.length - 1; i >= 0; i--) tStack.push(cur.childNodes[i]);
+            }
+          }
+        }
+        if (state.overflow) return true;
+      }
+      if (textLike && !matched && buf && re && re.test(norm(buf))) matched = true;
+      return matched;
+    };
+    state.readClosedLabelTargets = readClosedLabelTargets;
+    const isSecretClosedField = (el, trackDeps = true) => {
       if (isMarked(el)) return true;
       if (el.tagName === 'INPUT' && get(el, 'type') === 'password') return true;
       const tokens = get(el, 'autocomplete').split(/\s+/);
@@ -2572,62 +2802,9 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       if (el.labels) {
         for (let i = 0; i < el.labels.length; i++) if (el.labels[i]) targets.push(el.labels[i]);
       }
-      // Same chunked + fail-closed composed label traversal as armTreeGuardInWorld (Round 7 P1-3, P1-4).
-      let totalChars = 0;
-      let buf = '';
-      let matched = false;
-      const feed = (piece) => {
-        if (!piece) return true;
-        if (totalChars + piece.length > LABEL_TEXT_MAX) return false;
-        totalChars += piece.length;
-        buf += piece;
-        while (buf.length >= CHUNK_SIZE) {
-          if (textLike && !matched && re && re.test(norm(buf))) matched = true;
-          buf = buf.slice(buf.length - CHUNK_OVERLAP);
-        }
-        return true;
-      };
-      const seen = new Set();
-      for (const t of targets) {
-        if (state.overflow) return true;
-        if (isMarked(t)) return true;
-        if (totalChars > 0 && !feed(' ')) return true;
-        const tStack = [t];
-        while (tStack.length && !state.overflow) {
-          const cur = tStack.pop();
-          if (!cur || seen.has(cur)) continue;
-          seen.add(cur);
-          if (++state.budget > maxNodes) { state.overflow = true; return true; }
-          if (isMarked(cur)) return true;
-          if (cur.nodeType === 3) {
-            const len = typeof cur.length === 'number' ? cur.length : String(cur.nodeValue ?? '').length;
-            if (totalChars + len > LABEL_TEXT_MAX) return true;
-            const piece = typeof cur.substringData === 'function' ? cur.substringData(0, len) : String(cur.nodeValue ?? '');
-            if (!feed(piece)) return true;
-          } else if (cur.nodeType === 1) {
-            if (cur.tagName === 'SLOT' && typeof cur.assignedNodes === 'function') {
-              const assigned = cur.assignedNodes({ flatten: true });
-              if (assigned.length > 0) {
-                for (let i = assigned.length - 1; i >= 0; i--) tStack.push(assigned[i]);
-                continue;
-              }
-            }
-            if (cur.childNodes) {
-              for (let i = cur.childNodes.length - 1; i >= 0; i--) tStack.push(cur.childNodes[i]);
-            }
-          }
-        }
-        if (state.overflow) return true;
-      }
-      if (textLike && !matched && buf && re && re.test(norm(buf))) matched = true;
-      return matched;
+      return readClosedLabelTargets(targets, textLike, trackDeps);
     };
-    const observeClosed = (root) => {
-      if (typeof MutationObserver !== 'function') { state.tainted = true; return; }
-      const mo = new MutationObserver((records) => { if (records.length) state.tainted = true; });
-      mo.observe(root, { attributes: true, characterData: true, childList: true, subtree: true });
-      observers.push({ mo, kind: 'closed' });
-    };
+    state.isSecretClosedField = isSecretClosedField;
     const observeStructure = (root) => {
       if (state.observedOpen.has(root)) return;
       if (typeof MutationObserver !== 'function') { state.tainted = true; return; }
@@ -2663,7 +2840,6 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     }
     state.onHostChange = onHostChange;
     observeStructure(document);
-    const closedFields = [];
     const stack = [];
     for (let c = document.firstElementChild; c; c = c.nextElementSibling) stack.push([c, false, false]);
     while (stack.length && !state.overflow) {
@@ -2671,7 +2847,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       if (++state.budget > maxNodes) { state.overflow = true; break; }
       const nextMarked = markedNow || isMarked(el);
       if (closedNow && nextMarked) state.tainted = true;
-      else if (closedNow && isField(el)) closedFields.push(el);
+      else if (closedNow && isField(el)) state.closedFields.push(el);
       if (el.shadowRoot) {
         if (closedNow) {
           state.hadOpenInClosed.add(el);
@@ -2687,17 +2863,32 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           state.hasClosedRoots = true;
           if (nextMarked) state.tainted = true;
           state.hadClosed.add(el);
+          registerClosedLabelDep(el, true);
+          // If a closed shadow host sits inside a light/open `<label>` or `id`-bearing target, classify its composed label too (Round 8 P1-2).
+          let anc = el;
+          let hops = 0;
+          while (anc && ++hops <= 200) {
+            if (anc.nodeType === 1 && (anc.tagName === 'LABEL' || anc.hasAttribute('id'))) state.closedLabelTargets.add(anc);
+            anc = composedParent(anc);
+          }
+          if (hops > 200) state.tainted = true;
           observeClosed(closed);
           for (let c = closed.firstElementChild; c; c = c.nextElementSibling) stack.push([c, true, nextMarked]);
         }
       }
       for (let c = el.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow, nextMarked]);
     }
-    // Classify fields inside closed roots (and open roots nested under them) using full label/attribute rules so label-overridden secrets never bypass redaction (Round 6 P1-2).
+    // Classify fields inside closed roots (and closed roots participating in labels) while continuously observing all external dependencies (Round 6 P1-2, Round 8 P1-1, P1-2).
     if (!state.overflow && !state.tainted) {
-      for (const el of closedFields) {
+      for (const el of state.closedFields) {
         if (state.overflow || state.tainted) break;
-        if (isSecretClosedField(el)) state.tainted = true;
+        if (isSecretClosedField(el, true)) state.tainted = true;
+      }
+    }
+    if (!state.overflow && !state.tainted && state.closedLabelTargets.size > 0) {
+      for (const target of state.closedLabelTargets) {
+        if (state.overflow || state.tainted) break;
+        if (readClosedLabelTargets([target], true, true)) state.tainted = true;
       }
     }
     if (state.overflow) { disconnectAll(); return { ok: false, token, docToken, excluded: false, closedTainted: true, hasClosedRoots: state.hasClosedRoots }; }
@@ -2712,7 +2903,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
   }
 }
 
-/** Paired post-snapshot closed-shadow-root drain & check (P1-1, P1-4, P1-5, P2-4, P2-6). */
+/** Paired post-snapshot closed-shadow-root drain & check (P1-1, P1-4, P1-5, P2-4, P2-6, Round 8 P1-1, P1-2). */
 function finishClosedRootGuard(token, maxNodes) {
   const KEY = '__impeccableClosedGuards';
   const guards = globalThis[KEY];
@@ -2721,7 +2912,10 @@ function finishClosedRootGuard(token, maxNodes) {
   if (!state || state.token !== token) return { ok: false, token, docToken: null, excluded: false, closedTainted: true, hasClosedRoots: false };
   if (state.timer != null && typeof clearTimeout === 'function') { try { clearTimeout(state.timer); } catch {} }
   if (state.excluded) return { ok: true, token, docToken: state.docToken, excluded: true, closedTainted: false, hasClosedRoots: false };
-  const disconnectAll = () => { for (const entry of state.observers ?? []) { try { entry.mo.disconnect(); } catch {} } };
+  const disconnectAll = () => {
+    for (const entry of state.observers ?? []) { try { entry.mo.disconnect(); } catch {} }
+    for (const l of state.listeners ?? []) { try { l.target.removeEventListener('slotchange', l.fn, true); } catch {} }
+  };
   try {
     const getClosed = globalThis.chrome?.dom?.openOrClosedShadowRoot;
     if (typeof getClosed !== 'function') { disconnectAll(); return { ok: false, token, docToken: state.docToken, excluded: false, closedTainted: true, hasClosedRoots: state.hasClosedRoots }; }
@@ -2729,10 +2923,12 @@ function finishClosedRootGuard(token, maxNodes) {
       const recs = entry.mo.takeRecords();
       if (recs.length) {
         if (entry.kind === 'structure') state.onHostChange(recs);
+        else if (entry.kind === 'label') state.onLabelDepMutation(recs);
         else state.tainted = true;
       }
       entry.mo.disconnect();
     }
+    for (const l of state.listeners ?? []) { try { l.target.removeEventListener('slotchange', l.fn, true); } catch {} }
     const html = 'http://www.w3.org/1999/xhtml';
     const isMarked = (el) => el?.nodeType === 1 && (el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe'));
     const openClosed = (el) => {
@@ -2760,6 +2956,18 @@ function finishClosedRootGuard(token, maxNodes) {
       }
       for (let c = el.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow, nextMarked]);
     }
+    if (!state.overflow && !state.tainted && typeof state.isSecretClosedField === 'function') {
+      for (const el of state.closedFields ?? []) {
+        if (state.overflow || state.tainted) break;
+        if (state.isSecretClosedField(el, false)) state.tainted = true;
+      }
+    }
+    if (!state.overflow && !state.tainted && typeof state.readClosedLabelTargets === 'function') {
+      for (const target of state.closedLabelTargets ?? []) {
+        if (state.overflow || state.tainted) break;
+        if (state.readClosedLabelTargets([target], true, false)) state.tainted = true;
+      }
+    }
     return { ok: !state.overflow, token, docToken: state.docToken, excluded: false, closedTainted: state.tainted || state.overflow, hasClosedRoots: state.hasClosedRoots };
   } catch {
     disconnectAll();
@@ -2767,7 +2975,7 @@ function finishClosedRootGuard(token, maxNodes) {
   }
 }
 
-/** Idempotent cleanup invoked if `finishClosedRootGuard` fails to drain a tab's closed-root guard (P2-7, P2-9). */
+/** Idempotent cleanup invoked if `finishClosedRootGuard` fails to drain a frame's closed-root guard (P2-7, P2-9). */
 function cancelClosedRootGuard(token) {
   const guards = globalThis.__impeccableClosedGuards;
   if (!(guards instanceof Map)) return;
@@ -2776,6 +2984,26 @@ function cancelClosedRootGuard(token) {
   if (!state) return;
   if (state.timer != null && typeof clearTimeout === 'function') { try { clearTimeout(state.timer); } catch {} }
   for (const entry of state.observers ?? []) { try { entry.mo.disconnect(); } catch {} }
+  for (const l of state.listeners ?? []) { try { l.target.removeEventListener('slotchange', l.fn, true); } catch {} }
+}
+
+/** Zero-DOM-work tagger used only when multiple sibling frames share the same parent + URL (Round 8 P2-5). */
+function probeFrameBind(bindToken) {
+  const id = `${bindToken}:${Math.random().toString(36).slice(2, 10)}`;
+  globalThis.__impeccableFrameBind = { bindToken, id };
+  return id;
+}
+
+/** Reads and clears the tag planted by `probeFrameBind` inside a specific CDP frame's extension world (Round 8 P2-5). */
+function readFrameBind(bindToken) {
+  try {
+    const b = globalThis.__impeccableFrameBind;
+    if (!b || b.bindToken !== bindToken) return null;
+    delete globalThis.__impeccableFrameBind;
+    return typeof b.id === 'string' ? b.id : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -2826,14 +3054,9 @@ async function resolveGuardResult(contextId, token, rawNodes, deadlineAt) {
   const relatedTargets = new Set();
   for (const n of rawNodes ?? []) {
     if (Number.isInteger(n.backendDOMNodeId)) candidates.add(n.backendDOMNodeId);
-    for (const p of n.properties ?? []) {
-      if (!Array.isArray(p?.value?.relatedNodes)) continue;
-      for (const rn of p.value.relatedNodes) {
-        if (Number.isInteger(rn?.backendDOMNodeId)) {
-          candidates.add(rn.backendDOMNodeId);
-          relatedTargets.add(rn.backendDOMNodeId);
-        }
-      }
+    for (const refId of collectAxNodeRefs(n)) {
+      candidates.add(refId);
+      relatedTargets.add(refId);
     }
   }
   if (candidates.size > GUARD_RAW_NODES_MAX) return { flaggedIds: new Set(), taintedOnlyIds: new Set(), failed: true, rootTitleSecret: true, sealed: false };
@@ -2967,7 +3190,7 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
   for (const [fid, ancs] of fieldToAncestors) {
     if (ancs.some((id) => !checkedAncestors.has(id) || failedAncestors.has(id))) secret.add(fid);
   }
-  if (!secret.size && !taintedBackends.size && !scrubRoot.size) return nodes;
+  if (!secret.size && !taintedBackends.size && !scrubRoot.size) return nodes.map((n) => projectAxNode(n, 'plain', null));
   const drop = new Set();
   const addTaint = (node) => {
     if (Number.isInteger(node?.backendDOMNodeId) && !taintedBackends.has(node.backendDOMNodeId)) {
@@ -2990,7 +3213,13 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
     under(id);
   }
   const scrubMeta = new Set();
-  const referencesTainted = (p) => Array.isArray(p?.value?.relatedNodes) && p.value.relatedNodes.some((rn) => Number.isInteger(rn?.backendDOMNodeId) && taintedBackends.has(rn.backendDOMNodeId));
+  const nodeRefs = new Map(nodes.map((n) => [n.nodeId, collectAxNodeRefs(n)]));
+  const referencesTainted = (nodeId) => {
+    const refs = nodeRefs.get(nodeId);
+    if (!refs?.size) return false;
+    for (const id of refs) if (taintedBackends.has(id)) return true;
+    return false;
+  };
   let changed = true;
   while (changed) {
     changed = false;
@@ -3031,7 +3260,7 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
     for (const n of nodes) {
       if (secret.has(n.nodeId) || drop.has(n.nodeId)) continue;
       if (ROOT_ROLES.has(n.role?.value)) {
-        if (!scrubRoot.has(n.nodeId) && n.properties?.some(referencesTainted)) {
+        if (!scrubRoot.has(n.nodeId) && referencesTainted(n.nodeId)) {
           scrubRoot.add(n.nodeId);
           addTaint(n);
           changed = true;
@@ -3039,30 +3268,28 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
         continue;
       }
       if (scrubMeta.has(n.nodeId)) continue;
-      if (n.properties?.some(referencesTainted)) {
+      if (referencesTainted(n.nodeId)) {
         scrubMeta.add(n.nodeId);
         addTaint(n);
         changed = true;
       }
     }
   }
-  const safeStates = (properties) => properties?.filter((p) => SECRET_STATES.has(p.name) && !p.value?.relatedNodes && typeof p.value?.value !== 'number');
-  const roleOnly = ({ name: _name, description: _description, value: _value, properties, ...n }) => ({ ...n, properties: safeStates(properties), childIds: [], secret: true });
-  const scrubbed = ({ name: _name, description: _description, value: _value, properties, ...n }) => ({ ...n, ...(properties ? { properties: safeStates(properties) } : {}), ...(n.childIds ? { childIds: n.childIds.filter((c) => !drop.has(c)) } : {}) });
   return nodes
     .filter((n) => !drop.has(n.nodeId))
-    .map((n) => (secret.has(n.nodeId) ? roleOnly(n) : (scrubMeta.has(n.nodeId) || scrubRoot.has(n.nodeId)) ? scrubbed(n) : n));
+    .map((n) => projectAxNode(n, secret.has(n.nodeId) ? 'secret' : (scrubMeta.has(n.nodeId) || scrubRoot.has(n.nodeId)) ? 'scrubbed' : 'plain', drop));
 }
 
 /**
- * Verifies exact document-identity binding against the extension's closed-root guard for `targetFrameId` (Round 7 P1-2),
+ * Verifies exact document-identity binding against the extension's closed-root guard for `targetFrameId` (Round 7 P1-2, Round 8 P2-5),
  * arms the isolated-world tree guard, and captures one frame's raw AXTree WITHOUT disconnecting its observers yet.
  */
-async function armAndReadFrame(frameId, targetFrameId, closedToken, homeOrigin, preByDocToken, usedDocTokens, deadlineAt) {
-  if (!targetFrameId || Date.now() > deadlineAt) return { failed: true, contextId: null, token: null, docToken: null, raw: null, cleaned: null, sealed: true };
+async function armAndReadFrame(frameId, targetFrameId, expectedClosed, closedToken, homeOrigin, usedDocTokens, deadlineAt) {
+  const empty = { failed: true, contextId: null, token: null, docToken: null, extFrameId: expectedClosed?.frameId ?? null, raw: null, cleaned: null, sealed: true };
+  if (!targetFrameId || !expectedClosed?.docToken || Date.now() > deadlineAt) return empty;
   // Bind this exact CDP frame to its own non-excluded closed-root guard via the extension's ISOLATED world (Round 7 P1-2).
   const extIds = walk?.extContexts?.get(targetFrameId);
-  if (!extIds?.size) return { failed: true, contextId: null, token: null, docToken: null, raw: null, cleaned: null, sealed: true };
+  if (!extIds?.size) return empty;
   let docToken = null;
   for (const extCtxId of extIds) {
     if (Date.now() > deadlineAt) break;
@@ -3072,17 +3299,17 @@ async function armAndReadFrame(frameId, targetFrameId, closedToken, homeOrigin, 
       returnByValue: true,
     }), deadlineAt - Date.now(), null);
     const val = bound && !bound.exceptionDetails ? bound.result?.value : null;
-    if (val?.ok === true && typeof val.docToken === 'string' && preByDocToken.has(val.docToken) && !usedDocTokens.has(val.docToken)) {
+    if (val?.ok === true && val.docToken === expectedClosed.docToken && !usedDocTokens.has(val.docToken)) {
       docToken = val.docToken;
       break;
     }
   }
-  if (!docToken) return { failed: true, contextId: null, token: null, docToken: null, raw: null, cleaned: null, sealed: true };
+  if (!docToken) return empty;
   usedDocTokens.add(docToken);
   const token = `g${++guardTokenSeq}`;
   const created = await withTimeout(cmd('Page.createIsolatedWorld', { frameId: targetFrameId, worldName: READER }), deadlineAt - Date.now(), null);
   const contextId = Number.isInteger(created?.executionContextId) ? created.executionContextId : null;
-  if (contextId === null) return { failed: true, contextId: null, token, docToken, raw: null, cleaned: null, sealed: true };
+  if (contextId === null) return { failed: true, contextId: null, token, docToken, extFrameId: expectedClosed.frameId, raw: null, cleaned: null, sealed: true };
   const pre = await withTimeout(cmd('Runtime.evaluate', {
     expression: `(${armTreeGuardInWorld})(${JSON.stringify(token)}, ${JSON.stringify(homeOrigin)}, ${JSON.stringify(SECRET_NAME.source)}, (${normalizeSecretText}), ${GUARD_NODES_MAX}, ${GUARD_FLAGGED_MAX}, ${GUARD_ENTRIES_MAX}, ${GUARD_TTL_MS})`,
     contextId,
@@ -3090,18 +3317,19 @@ async function armAndReadFrame(frameId, targetFrameId, closedToken, homeOrigin, 
   }), deadlineAt - Date.now(), null);
   const preVal = pre && !pre.exceptionDetails ? pre.result?.value : null;
   if (preVal?.armed !== true || preVal.token !== token || preVal.overflow === true) {
-    return { failed: true, contextId, token, docToken, raw: null, cleaned: null, sealed: true };
+    return { failed: true, contextId, token, docToken, extFrameId: expectedClosed.frameId, raw: null, cleaned: null, sealed: true };
   }
   const raw = (await withTimeout(cmd('Accessibility.getFullAXTree', frameId ? { frameId } : undefined), deadlineAt - Date.now(), null))?.nodes ?? null;
-  return { failed: false, contextId, token, docToken, raw, cleaned: null, sealed: false };
+  return { failed: false, contextId, token, docToken, extFrameId: expectedClosed.frameId, raw, cleaned: null, sealed: false };
 }
 
 /**
  * The walked tab's accessibility tree, as a screen reader starts from it: the top document's, and each frame's of the
  * same site by its frame element (another site's is listed as null, never read), with each secret field by its role only.
- * Serialized per worker; enforces a real end-to-end timeout and bounded cleanup (P2-7), binds every read CDP frame 1-to-1
- * to its own non-excluded closed-root guard document token (Round 7 P1-2), resolves parent-frame taint before selecting
- * child frames while keeping parent observers armed until final seal (P1-1, P2-6), and reports `titleRedacted` (P1-4).
+ * Serialized per worker; enforces a real end-to-end timeout and bounded cleanup (P2-7), arms closed-root guards per
+ * selected frame (top frame first, then up to `FRAMES_MAX` visible same-origin children, Round 8 P2-5), binds every
+ * read CDP frame 1-to-1 to its own closed-root guard document token (Round 7 P1-2), keeps parent observers armed until
+ * final seal (P1-1, P2-6), contains child-frame failures to their branches, and reports `titleRedacted` (P1-4).
  */
 function hearTree() {
   const run = async () => {
@@ -3112,63 +3340,111 @@ function hearTree() {
     if (!initRes?.frameTree) return { nodes: [], frames: [], titleRedacted: true };
     const home = webOrigin(initRes.frameTree.frame.url);
     const closedToken = `c${++guardTokenSeq}`;
-    const closedPre = await withTimeout(chrome.scripting.executeScript({
-      target: { tabId, allFrames: true },
-      injectImmediately: true,
-      func: armClosedRootGuard,
-      args: [closedToken, home, SECRET_NAME.source, GUARD_NODES_MAX, GUARD_ENTRIES_MAX, GUARD_TTL_MS],
-    }), deadlineAt - Date.now(), null);
-    const preFrames = new Map();
-    const preByDocToken = new Map();
-    const closedState = { failed: false };
-    if (!Array.isArray(closedPre) || closedPre.length === 0) {
-      closedState.failed = true;
-    } else {
-      for (const r of closedPre) {
-        if (!Number.isInteger(r?.frameId) || !r?.result?.ok || r.result.token !== closedToken || typeof r.result.docToken !== 'string' || !r.result.docToken) {
-          closedState.failed = true;
-          break;
-        }
-        if (r.result.excluded === true) continue;
-        if (preFrames.has(r.frameId) || preByDocToken.has(r.result.docToken) || r.result.closedTainted) {
-          closedState.failed = true;
-          break;
-        }
-        const entryInfo = { frameId: r.frameId, documentId: r.documentId ?? null, docToken: r.result.docToken };
-        preFrames.set(r.frameId, entryInfo);
-        preByDocToken.set(r.result.docToken, entryInfo);
+    const armedClosedFrames = new Map();
+    const usedExtFrameIds = new Set([0]);
+    const armClosedForFrame = async (extFrameId) => {
+      if (!Number.isInteger(extFrameId) || Date.now() > deadlineAt) return null;
+      const res = await withTimeout(chrome.scripting.executeScript({
+        target: { tabId, frameIds: [extFrameId] },
+        injectImmediately: true,
+        func: armClosedRootGuard,
+        args: [closedToken, home, SECRET_NAME.source, GUARD_NODES_MAX, GUARD_ENTRIES_MAX, GUARD_TTL_MS],
+      }), deadlineAt - Date.now(), null);
+      if (!Array.isArray(res)) return null;
+      const r = res.find((item) => item?.frameId === extFrameId);
+      if (!r?.result?.ok || r.result.token !== closedToken || typeof r.result.docToken !== 'string' || !r.result.docToken) return null;
+      const info = { frameId: extFrameId, documentId: r.documentId ?? null, docToken: r.result.docToken };
+      armedClosedFrames.set(extFrameId, info);
+      if (r.result.excluded === true || r.result.closedTainted === true) return null;
+      return info;
+    };
+    let webNavFramesPromise = null;
+    const getWebNavFrames = () => {
+      if (!webNavFramesPromise) {
+        webNavFramesPromise = typeof chrome?.webNavigation?.getAllFrames === 'function'
+          ? withTimeout(chrome.webNavigation.getAllFrames({ tabId }), deadlineAt - Date.now(), null)
+          : Promise.resolve(null);
       }
-      if (!preFrames.has(0)) closedState.failed = true;
-    }
-    // Re-read Page.getFrameTree AFTER armClosedRootGuard so Runtime.executionContextCreated events have arrived FIFO and frame URLs/origins/loaderIds are fresh (Round 7 P1-2).
-    const frameRes = !closedState.failed ? await withTimeout(cmd('Page.getFrameTree'), deadlineAt - Date.now(), null) : null;
-    if (!frameRes?.frameTree || frameRes.frameTree.frame.id !== initRes.frameTree.frame.id || frameRes.frameTree.frame.loaderId !== initRes.frameTree.frame.loaderId) {
-      closedState.failed = true;
-    }
-    const frameInfos = new Map();
-    if (frameRes?.frameTree) {
-      const list = (t) => { frameInfos.set(t.frame.id, t.frame); for (const c of t.childFrames ?? []) list(c); };
-      list(frameRes.frameTree);
-    }
-    const ours = (info) => {
-      const url = info?.url;
-      if (typeof url !== 'string') return false;
-      if (url === 'about:blank' || url === 'about:srcdoc') {
-        if (home && home !== 'null' && typeof info.securityOrigin === 'string' && info.securityOrigin && info.securityOrigin !== home) return false;
+      return webNavFramesPromise;
+    };
+    const resolveChildExtFrameId = async (cdpFrameId, parentExtFrameId, cdpUrl) => {
+      const navFrames = await getWebNavFrames();
+      if (!Array.isArray(navFrames) || Date.now() > deadlineAt) return null;
+      const isBlank = (u) => u === 'about:blank' || u === 'about:srcdoc';
+      const candidates = navFrames.filter((f) => {
+        if (!Number.isInteger(f?.frameId) || f.frameId === 0 || usedExtFrameIds.has(f.frameId)) return false;
+        if (f.parentFrameId !== parentExtFrameId) return false;
+        if (typeof f.url === 'string' && f.url && typeof cdpUrl === 'string' && cdpUrl) {
+          if (f.url !== cdpUrl && !(isBlank(f.url) && isBlank(cdpUrl))) return false;
+        }
         return true;
+      });
+      if (candidates.length === 0 || candidates.length > CHILD_PROBE_MAX) return null;
+      if (candidates.length === 1) return candidates[0].frameId;
+      const bindToken = `b${++guardTokenSeq}`;
+      const probed = await withTimeout(chrome.scripting.executeScript({
+        target: { tabId, frameIds: candidates.map((c) => c.frameId) },
+        injectImmediately: true,
+        func: probeFrameBind,
+        args: [bindToken],
+      }), deadlineAt - Date.now(), null);
+      if (!Array.isArray(probed)) return null;
+      const byProbe = new Map();
+      for (const r of probed) {
+        if (Number.isInteger(r?.frameId) && typeof r.result === 'string' && r.result) byProbe.set(r.result, r.frameId);
       }
-      return Boolean(home && home !== 'null' && webOrigin(url) === home);
+      if (!byProbe.size) return null;
+      // Flush FIFO Runtime.executionContextCreated events before reading the tag in `cdpFrameId`.
+      await withTimeout(cmd('Page.getFrameTree'), deadlineAt - Date.now(), null);
+      const extIds = walk?.extContexts?.get(cdpFrameId);
+      if (!extIds?.size) return null;
+      for (const extCtxId of extIds) {
+        if (Date.now() > deadlineAt) break;
+        const read = await withTimeout(cmd('Runtime.evaluate', {
+          expression: `(${readFrameBind})(${JSON.stringify(bindToken)})`,
+          contextId: extCtxId,
+          returnByValue: true,
+        }), deadlineAt - Date.now(), null);
+        const val = read && !read.exceptionDetails ? read.result?.value : null;
+        if (typeof val === 'string' && byProbe.has(val)) return byProbe.get(val);
+      }
+      return null;
     };
     const armedEntries = [];
     const childSpecs = [];
     const usedDocTokens = new Set();
     let topEntry = null;
-    let closedFinished = false;
     const postOkDocTokens = new Set();
     try {
+      const topClosed = await armClosedForFrame(0);
+      // Re-read Page.getFrameTree AFTER arming frame 0 so Runtime.executionContextCreated events arrive FIFO and URLs/origins/loaderIds are fresh (Round 7 P1-2).
+      const frameRes = topClosed ? await withTimeout(cmd('Page.getFrameTree'), deadlineAt - Date.now(), null) : null;
+      const topReady = Boolean(
+        topClosed
+        && frameRes?.frameTree
+        && frameRes.frameTree.frame.id === initRes.frameTree.frame.id
+        && frameRes.frameTree.frame.loaderId === initRes.frameTree.frame.loaderId,
+      );
+      const frameInfos = new Map();
+      const indexFrames = (tree) => {
+        frameInfos.clear();
+        if (!tree) return;
+        const list = (t) => { frameInfos.set(t.frame.id, t.frame); for (const c of t.childFrames ?? []) list(c); };
+        list(tree);
+      };
+      if (frameRes?.frameTree) indexFrames(frameRes.frameTree);
+      const ours = (info) => {
+        const url = info?.url;
+        if (typeof url !== 'string') return false;
+        if (url === 'about:blank' || url === 'about:srcdoc') {
+          if (home && home !== 'null' && typeof info.securityOrigin === 'string' && info.securityOrigin && info.securityOrigin !== home) return false;
+          return true;
+        }
+        return Boolean(home && home !== 'null' && webOrigin(url) === home);
+      };
       // Read, resolve taint, and sanitize one frame ONCE while keeping its observers ARMED (`checking = true`) through all descendant reads (P2-6, P1-1).
-      const readAndSanitize = async (frameId, targetFrameId) => {
-        const entry = await armAndReadFrame(frameId, targetFrameId, closedToken, home, preByDocToken, usedDocTokens, deadlineAt);
+      const readAndSanitize = async (frameId, targetFrameId, closedInfo) => {
+        const entry = await armAndReadFrame(frameId, targetFrameId, closedInfo, closedToken, home, usedDocTokens, deadlineAt);
         armedEntries.push(entry);
         if (entry.failed || !entry.token || entry.contextId === null) return entry;
         const post = await resolveGuardResult(entry.contextId, entry.token, entry.raw, deadlineAt);
@@ -3186,8 +3462,8 @@ function hearTree() {
         }
         return entry;
       };
-      if (!closedState.failed && Date.now() <= deadlineAt && frameRes?.frameTree) {
-        topEntry = await readAndSanitize(undefined, frameRes.frameTree.frame.id);
+      if (topReady && Date.now() <= deadlineAt) {
+        topEntry = await readAndSanitize(undefined, frameRes.frameTree.frame.id, topClosed);
         const queue = (!topEntry.failed && !topEntry.post?.failed && topEntry.cleaned
           ? topEntry.cleaned.filter(isFrameNode).map((n) => ({ parent: topEntry, el: n.backendDOMNodeId }))
           : []);
@@ -3196,8 +3472,28 @@ function hearTree() {
           const desc = (await withTimeout(cmd('DOM.describeNode', { backendNodeId: el, depth: 0 }), deadlineAt - Date.now(), null))?.node;
           if (!desc || secretMarker(desc)) continue;
           const frameId = desc.frameId;
-          if (frameId && ours(frameInfos.get(frameId))) {
-            const childEntry = await readAndSanitize(frameId, frameId);
+          const prevInfo = frameId ? frameInfos.get(frameId) : null;
+          if (frameId && ours(prevInfo)) {
+            const extFrameId = await resolveChildExtFrameId(frameId, parent.extFrameId, prevInfo?.url);
+            if (extFrameId === null) {
+              childSpecs.push({ parent, el, entry: { failed: true } });
+              continue;
+            }
+            usedExtFrameIds.add(extFrameId);
+            const childClosed = await armClosedForFrame(extFrameId);
+            if (!childClosed) {
+              childSpecs.push({ parent, el, entry: { failed: true } });
+              continue;
+            }
+            // Flush FIFO Runtime.executionContextCreated for this child frame and confirm its origin/loaderId before reading.
+            const freshTree = await withTimeout(cmd('Page.getFrameTree'), deadlineAt - Date.now(), null);
+            if (freshTree?.frameTree) indexFrames(freshTree.frameTree);
+            const freshInfo = frameInfos.get(frameId);
+            if (!freshInfo || !ours(freshInfo) || freshInfo.loaderId !== prevInfo?.loaderId) {
+              childSpecs.push({ parent, el, entry: { failed: true } });
+              continue;
+            }
+            const childEntry = await readAndSanitize(frameId, frameId, childClosed);
             childSpecs.push({ parent, el, entry: childEntry });
             if (!childEntry.failed && !childEntry.post?.failed && childEntry.cleaned) {
               for (const n of childEntry.cleaned) if (isFrameNode(n)) queue.push({ parent: childEntry, el: n.backendDOMNodeId });
@@ -3229,44 +3525,37 @@ function hearTree() {
         contextId: e.contextId,
         returnByValue: true,
       }).catch(() => undefined))), GUARD_CLEANUP_MS, undefined);
-      const closedPost = await withTimeout(chrome.scripting.executeScript({
-        target: { tabId, allFrames: true },
-        injectImmediately: true,
-        func: finishClosedRootGuard,
-        args: [closedToken, GUARD_NODES_MAX],
-      }), GUARD_CLEANUP_MS, null);
-      if (!Array.isArray(closedPost)) {
-        closedState.failed = true;
-      } else {
-        closedFinished = true;
-        const seenPost = new Set();
-        for (const r of closedPost) {
-          if (!Number.isInteger(r?.frameId) || !r?.result?.ok || r.result.token !== closedToken) {
-            closedState.failed = true;
-            break;
-          }
-          if (r.result.excluded === true) continue;
-          const expected = preFrames.get(r.frameId);
-          if (!expected || seenPost.has(r.frameId) || r.result.closedTainted || r.result.docToken !== expected.docToken || (r.documentId ?? null) !== expected.documentId) {
-            closedState.failed = true;
-            break;
-          }
-          seenPost.add(r.frameId);
-          postOkDocTokens.add(expected.docToken);
-        }
-        if (seenPost.size !== preFrames.size) closedState.failed = true;
-      }
-      if (!closedFinished) {
-        await withTimeout(chrome.scripting.executeScript({
-          target: { tabId, allFrames: true },
+      const armedClosedIds = Array.from(armedClosedFrames.keys());
+      if (armedClosedIds.length > 0) {
+        const closedPost = await withTimeout(chrome.scripting.executeScript({
+          target: { tabId, frameIds: armedClosedIds },
           injectImmediately: true,
-          func: cancelClosedRootGuard,
-          args: [closedToken],
-        }), GUARD_CLEANUP_MS, undefined);
+          func: finishClosedRootGuard,
+          args: [closedToken, GUARD_NODES_MAX],
+        }), GUARD_CLEANUP_MS, null);
+        if (Array.isArray(closedPost)) {
+          const seenPost = new Set();
+          for (const r of closedPost) {
+            if (!Number.isInteger(r?.frameId) || seenPost.has(r.frameId)) continue;
+            const expected = armedClosedFrames.get(r.frameId);
+            if (!expected) continue;
+            seenPost.add(r.frameId);
+            if (r.result?.ok && r.result.token === closedToken && r.result.excluded !== true && r.result.closedTainted !== true && r.result.docToken === expected.docToken && (r.documentId ?? null) === expected.documentId) {
+              postOkDocTokens.add(expected.docToken);
+            }
+          }
+        } else {
+          await withTimeout(chrome.scripting.executeScript({
+            target: { tabId, frameIds: armedClosedIds },
+            injectImmediately: true,
+            func: cancelClosedRootGuard,
+            args: [closedToken],
+          }), GUARD_CLEANUP_MS, undefined);
+        }
       }
     }
-    // Every read frame must have an exact verified document token in `postOkDocTokens`, never merely a matching frame count (Round 7 P1-2).
-    if (Date.now() > deadlineAt || closedState.failed || !topEntry || topEntry.failed || topEntry.post?.failed || !topEntry.cleaned || !topEntry.docToken || !postOkDocTokens.has(topEntry.docToken)) {
+    // Top-level failure empties the tree; child-frame failures are contained to their own `[el, []]` branches (Round 7 P1-2, Round 8 P2-5).
+    if (Date.now() > deadlineAt || !topEntry || topEntry.failed || topEntry.post?.failed || !topEntry.cleaned || !topEntry.docToken || !postOkDocTokens.has(topEntry.docToken)) {
       return { nodes: [], frames: [], titleRedacted: true };
     }
     const validFrames = [];

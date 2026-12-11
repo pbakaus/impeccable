@@ -595,11 +595,25 @@ describe('walk worker', () => {
     webNavigation: { frames: [{ frameId: 0, parentFrameId: -1 }], async getAllFrames() { return this.frames; }, onCommitted: event('committed') },
     // The extension's own cover, and its blank fields for a sign-in's still, run in the top document (frame 0); nothing else answers.
     scripting: {
-      async executeScript({ func, args: callArgs }) {
+      async executeScript({ target, func, args: callArgs }) {
         if (['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name)) return [{ frameId: 0, result: 0 }];
+        const frames = Array.isArray(target?.frameIds)
+          ? chrome.webNavigation.frames.filter((f) => target.frameIds.includes(f.frameId))
+          : chrome.webNavigation.frames;
+        if (func?.name === 'probeFrameBind') {
+          for (const f of frames) {
+            const cdpId = f.cdpFrameId ?? (f.frameId === 0 ? 'main' : `frame-${f.frameId}`);
+            for (const listener of listeners['debugger-event'] ?? []) {
+              listener({ tabId: 11 }, 'Runtime.executionContextCreated', {
+                context: { id: 100 + f.frameId, origin: 'chrome-extension://ext', auxData: { type: 'isolated', frameId: cdpId } },
+              });
+            }
+          }
+          return frames.map((f) => ({ frameId: f.frameId, result: `${callArgs?.[0]}:${f.frameId}` }));
+        }
         if (['armClosedRootGuard', 'finishClosedRootGuard'].includes(func?.name)) {
           if (func?.name === 'armClosedRootGuard') {
-            for (const f of chrome.webNavigation.frames) {
+            for (const f of frames) {
               const cdpId = f.cdpFrameId ?? (f.frameId === 0 ? 'main' : `frame-${f.frameId}`);
               for (const listener of listeners['debugger-event'] ?? []) {
                 listener({ tabId: 11 }, 'Runtime.executionContextCreated', {
@@ -608,7 +622,7 @@ describe('walk worker', () => {
               }
             }
           }
-          return chrome.webNavigation.frames.map((f) => ({
+          return frames.map((f) => ({
             frameId: f.frameId,
             documentId: `doc-${f.frameId}`,
             result: { ok: true, token: callArgs?.[0], docToken: `${callArgs?.[0]}:${f.frameId}`, closedTainted: false, hasClosedRoots: false },
@@ -1154,7 +1168,7 @@ describe('walk worker', () => {
     page.seen = {};
     const text = (id, name) => ({ nodeId: id, role: { value: 'StaticText' }, name: { value: name }, childIds: [] });
     const tree = [
-      { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Checkout' }, childIds: ['2', '4', '6', '7', '8', '9', '10', '11', '12', '13', '15', '16', '17', '18', '19', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39'] },
+      { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Checkout' }, childIds: ['2', '4', '6', '7', '8', '9', '10', '11', '12', '13', '15', '16', '17', '18', '19', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45'] },
       // Marked non-field wrapper around card digits (`<div data-impeccable-secret-field><span>4242 ...</span></div>`).
       { nodeId: '2', role: { value: 'generic' }, name: { value: '4242 4242 4242 4242' }, backendDOMNodeId: 200, childIds: ['3'] },
       text('3', '4242 4242 4242 4242'),
@@ -1182,13 +1196,47 @@ describe('walk worker', () => {
       { nodeId: '38', role: { value: 'textbox' }, name: { value: 'MM/YY' }, value: { value: '12/30' }, backendDOMNodeId: 236, childIds: [] },
       // Round 5 P1-2: button labelled by hidden unmarked container (backend 237) wrapping a marked/secret descendant.
       { nodeId: '39', role: { value: 'button' }, name: { value: 'Hidden container 7171 8282' }, properties: [{ name: 'labelledby', value: { type: 'idrefList', relatedNodes: [{ backendDOMNodeId: 237 }] } }], backendDOMNodeId: 238, childIds: [] },
-      // Ordinary non-secret fields (including `Postcard number`, `Pin note`, and `CC email`) that must NOT be redacted.
+      // Ordinary non-secret fields (including `Postcard number`, `Pin note`, `CC email`, `Pin to top`, `Map pin`) that must NOT be redacted.
       { nodeId: '9', role: { value: 'textbox' }, name: { value: 'Postal code' }, value: { value: '94107' }, backendDOMNodeId: 206, childIds: [] },
       { nodeId: '10', role: { value: 'textbox' }, name: { value: 'Promo code' }, value: { value: 'SAVE10' }, backendDOMNodeId: 207, childIds: [] },
       { nodeId: '11', role: { value: 'textbox' }, name: { value: 'Card title' }, value: { value: 'Q4 roadmap' }, backendDOMNodeId: 208, childIds: [] },
       { nodeId: '24', role: { value: 'textbox' }, name: { value: 'Postcard number' }, value: { value: 'PC-88' }, backendDOMNodeId: 221, childIds: [] },
       { nodeId: '25', role: { value: 'textbox' }, name: { value: 'Pin note' }, value: { value: 'Top of list' }, backendDOMNodeId: 222, childIds: [] },
       { nodeId: '32', role: { value: 'textbox' }, name: { value: 'CC email' }, value: { value: 'ada@example.com' }, backendDOMNodeId: 230, childIds: [] },
+      { nodeId: '40', role: { value: 'textbox' }, name: { value: 'One-time PIN' }, value: { value: '839201' }, backendDOMNodeId: 240, childIds: [] },
+      { nodeId: '41', role: { value: 'textbox' }, name: { value: 'SMS PIN' }, value: { value: '771920' }, backendDOMNodeId: 241, childIds: [] },
+      { nodeId: '42', role: { value: 'textbox' }, name: { value: 'Pin to top' }, value: { value: 'Featured' }, backendDOMNodeId: 242, childIds: [] },
+      { nodeId: '43', role: { value: 'textbox' }, name: { value: 'Map pin' }, value: { value: 'Pier 39' }, backendDOMNodeId: 243, childIds: [] },
+      // Superseded `name.sources` carrying secret text from a hidden marked container + unused AX metadata must be stripped and tainted (Round 8 P1-3).
+      {
+        nodeId: '44',
+        role: { value: 'button' },
+        chromeRole: { value: 9 },
+        ignoredReasons: [{ name: 'hidden', value: { type: 'idrefList', relatedNodes: [{ backendDOMNodeId: 200, text: 'SUP_IGNORED_SECRET' }] } }],
+        name: {
+          value: 'Continue',
+          sources: [
+            { type: 'attribute', attribute: 'aria-label', attributeValue: { type: 'string', value: 'Continue' } },
+            { type: 'relatedElement', superseded: true, nativeSource: 'label', nativeSourceValue: { type: 'string', value: 'SUP_NATIVE_SECRET_4499', relatedNodes: [{ backendDOMNodeId: 218 }] } },
+          ],
+        },
+        description: { value: 'DESC_SECRET_4499', sources: [{ type: 'attribute', attributeValue: { type: 'string', value: 'DESC_ATTR_SECRET_4499' } }] },
+        backendDOMNodeId: 244,
+        childIds: [],
+      },
+      // Unflagged button with diagnostic `name.sources` must still have `sources`, `description`, and `chromeRole` stripped by the explicit output schema (Round 8 P1-3).
+      {
+        nodeId: '45',
+        role: { value: 'button' },
+        chromeRole: { value: 9 },
+        name: {
+          value: 'Help',
+          sources: [{ type: 'attribute', superseded: true, attributeValue: { type: 'string', value: 'UNFLAGGED_SUP_SOURCE_5599' } }],
+        },
+        description: { value: 'UNFLAGGED_DESC_5599' },
+        backendDOMNodeId: 245,
+        childIds: [],
+      },
       // Race case (REN-3304): autocomplete="cc-number" stripped right after getFullAXTree so DOM.describeNode sees plain INPUT.
       { nodeId: '12', role: { value: 'textbox' }, name: { value: '4000 0000 0000 0002' }, value: { value: '4000 0000 0000 0002' }, backendDOMNodeId: 209, childIds: [] },
       // Derived ancestor name (P1-5) + multi-hop reference (Round 2 P1-2): container wraps secret span, button references container.
@@ -1245,6 +1293,12 @@ describe('walk worker', () => {
       235: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'Expiry'] },
       236: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'MM/YY'] },
       238: { nodeName: 'BUTTON', attributes: [] },
+      240: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'One-time PIN'] },
+      241: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'SMS PIN'] },
+      242: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'Pin to top'] },
+      243: { nodeName: 'INPUT', attributes: ['type', 'text', 'aria-label', 'Map pin'] },
+      244: { nodeName: 'BUTTON', attributes: [] },
+      245: { nodeName: 'BUTTON', attributes: [] },
     };
     const was = { ...answers };
     const prevFrames = chrome.webNavigation.frames;
@@ -1304,19 +1358,21 @@ describe('walk worker', () => {
       // Parent resolves taint & sanitizes ONCE before selecting child frames while staying armed until final seal after child reads (Round 5 P2-6).
       assert.deepEqual(lifecycleOrder, ['arm:top', 'ax:top', 'fin:top', 'arm:child', 'ax:open-frame', 'fin:child', 'seal:top', 'seal:child']);
       const byId = new Map(value.nodes.map((n) => [n.nodeId, n]));
-      assert.doesNotMatch(JSON.stringify(value), /4242|5555|918273|4111|4916 1111|842|654321|739|09\/29|ADA LOVELACE|4821|7741|884|4000 0000|6011 9999|3782 1111|9090 1234|5425 2334|3714 4963|9301|629104|11\/28|12\/30|7171 8282|LEAKED_IFRAME_SECRET/);
+      assert.doesNotMatch(JSON.stringify(value), /4242|5555|918273|4111|4916 1111|842|654321|739|09\/29|ADA LOVELACE|4821|7741|884|4000 0000|6011 9999|3782 1111|9090 1234|5425 2334|3714 4963|9301|629104|11\/28|12\/30|7171 8282|839201|771920|SUP_IGNORED_SECRET|SUP_NATIVE_SECRET_4499|DESC_SECRET_4499|DESC_ATTR_SECRET_4499|UNFLAGGED_SUP_SOURCE_5599|UNFLAGGED_DESC_5599|LEAKED_IFRAME_SECRET/);
       assert.deepEqual([byId.get('2').secret, byId.has('3'), byId.get('4').secret, byId.has('5')], [true, false, true, false]);
-      assert.deepEqual([byId.get('6').secret, byId.get('7').secret, byId.get('8').secret, byId.get('12').secret, byId.get('16').secret, byId.get('17').secret, byId.get('18').secret, byId.get('22').secret, byId.get('23').secret, byId.get('29').secret, byId.get('30').secret, byId.get('31').secret, byId.get('33').secret, byId.get('34').secret, byId.get('35').secret, byId.get('36').secret, byId.get('37').secret, byId.get('38').secret], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
+      assert.deepEqual([byId.get('6').secret, byId.get('7').secret, byId.get('8').secret, byId.get('12').secret, byId.get('16').secret, byId.get('17').secret, byId.get('18').secret, byId.get('22').secret, byId.get('23').secret, byId.get('29').secret, byId.get('30').secret, byId.get('31').secret, byId.get('33').secret, byId.get('34').secret, byId.get('35').secret, byId.get('36').secret, byId.get('37').secret, byId.get('38').secret, byId.get('40').secret, byId.get('41').secret], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
       // Contenteditable textbox ancestor of a secret span is promoted to secret with value/name/text properties stripped (P1-1).
       assert.deepEqual([byId.get('19').secret, byId.get('19').value, byId.get('19').name, byId.has('20'), byId.get('19').properties.map((p) => p.name)], [true, undefined, undefined, false, ['editable', 'focusable']]);
-      // Ancestor button, multi-hop labelledby button, direct labelledby button, DOM-only labelledby button, and hidden-container button all scrubbed (P1-2).
-      assert.deepEqual([byId.get('13').name, byId.get('15').name, byId.get('21').name, byId.get('26').name, byId.get('39').name], [undefined, undefined, undefined, undefined, undefined]);
+      // Ancestor button, multi-hop labelledby button, direct labelledby button, DOM-only labelledby button, hidden-container button, and superseded-source button all scrubbed (P1-2, Round 8 P1-3).
+      assert.deepEqual([byId.get('13').name, byId.get('15').name, byId.get('21').name, byId.get('26').name, byId.get('39').name, byId.get('44').name, byId.get('44').description, byId.get('44').chromeRole, byId.get('44').ignoredReasons], [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
+      // Unflagged button keeps only its effective name value; diagnostic `sources`, `description`, and `chromeRole` are stripped (Round 8 P1-3).
+      assert.deepEqual([byId.get('45').name, byId.get('45').description, byId.get('45').chromeRole], [{ value: 'Help' }, undefined, undefined]);
       // Marked iframe is redacted and NOT followed into `frames`; ordinary same-origin iframe IS read (P1-6).
       assert.equal(byId.get('27').secret, true);
       assert.deepEqual(value.frames.map(([el]) => el), [226]);
-      // Document root keeps its title and ordinary fields (including Postcard number, Pin note, CC email) stay intact (P1-3, P1-7).
+      // Document root keeps its title and ordinary fields (including Postcard number, Pin note, CC email, Pin to top, Map pin) stay intact (P1-3, P1-7, Round 8 P1-4).
       assert.equal(byId.get('1').name.value, 'Checkout');
-      assert.deepEqual([byId.get('9').value.value, byId.get('10').value.value, byId.get('11').value.value, byId.get('24').value.value, byId.get('25').value.value, byId.get('32').value.value], ['94107', 'SAVE10', 'Q4 roadmap', 'PC-88', 'Top of list', 'ada@example.com']);
+      assert.deepEqual([byId.get('9').value.value, byId.get('10').value.value, byId.get('11').value.value, byId.get('24').value.value, byId.get('25').value.value, byId.get('32').value.value, byId.get('42').value.value, byId.get('43').value.value], ['94107', 'SAVE10', 'Q4 roadmap', 'PC-88', 'Top of list', 'ada@example.com', 'Featured', 'Pier 39']);
       // Every DOM.describeNode call used shallow depth: 0, never objectId, never depth: -1 or pierce: true, and never described already-flagged secret field 209 (Round 5 P2-6).
       assert.ok(describeParamsSeen.length > 0 && describeParamsSeen.every((p) => p.depth === 0 && !p.pierce && !p.objectId), 'no deep or objectId DOM reads');
       assert.equal(describeParamsSeen.some((p) => p.backendNodeId === 209 || p.backendNodeId === 225), false, 'flagged secret field and marked iframe are never described');
@@ -1440,23 +1496,21 @@ describe('walk worker', () => {
           };
         },
         () => {
-          // Missing iframe in finishClosedRootGuard (P1-5).
-          chrome.scripting.executeScript = async ({ func, args: callArgs }) => {
+          // Missing top frame in finishClosedRootGuard fails the whole read (P1-5).
+          chrome.scripting.executeScript = async ({ target, func, args: callArgs }) => {
             if (func?.name === 'armClosedRootGuard') {
-              return [
-                { frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } },
-                { frameId: 1, documentId: 'd1', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:1`, excluded: false, closedTainted: false, hasClosedRoots: false } },
-              ];
+              return (target?.frameIds ?? [0]).map((fid) => ({
+                frameId: fid, documentId: `d${fid}`,
+                result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:${fid}`, excluded: false, closedTainted: false, hasClosedRoots: false },
+              }));
             }
-            if (func?.name === 'finishClosedRootGuard') {
-              return [{ frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } }];
-            }
+            if (func?.name === 'finishClosedRootGuard') return [];
             return [];
           };
         },
         () => {
           // Replaced document (mismatched docToken) in finishClosedRootGuard (P1-5).
-          chrome.scripting.executeScript = async ({ func, args: callArgs }) => {
+          chrome.scripting.executeScript = async ({ target, func, args: callArgs }) => {
             if (func?.name === 'armClosedRootGuard') {
               return [{ frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:a`, excluded: false, closedTainted: false, hasClosedRoots: false } }];
             }
@@ -1480,6 +1534,37 @@ describe('walk worker', () => {
         assert.deepEqual(withheld.value, { nodes: [], frames: [], titleRedacted: true });
       }
       assert.ok(cancelledTokens.length > beforeCancels, 'failed finish invokes cancelTreeGuardInWorld in finally (P2-9)');
+
+      // Per-frame closed-root containment (Round 8 P2-5): an unread hidden iframe is never armed, and a failing child frame fails ONLY its branch without suppressing the top-level tree.
+      const armedClosedFrameIds = [];
+      chrome.webNavigation.frames = [
+        { frameId: 0, parentFrameId: -1, cdpFrameId: 'main', url: 'http://localhost:3000/' },
+        { frameId: 1, parentFrameId: 0, cdpFrameId: 'open-frame', url: 'http://localhost:3000/open' },
+        { frameId: 9, parentFrameId: 0, cdpFrameId: 'hidden-payment-frame', url: 'http://localhost:3000/hidden-pay' },
+      ];
+      chrome.scripting.executeScript = async ({ target, func, args: callArgs }) => {
+        if (func?.name === 'armClosedRootGuard') {
+          for (const fid of target?.frameIds ?? []) armedClosedFrameIds.push(fid);
+          return (target?.frameIds ?? []).map((fid) => ({
+            frameId: fid,
+            documentId: `d${fid}`,
+            result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:${fid}`, excluded: false, closedTainted: fid === 9, hasClosedRoots: fid === 9 },
+          }));
+        }
+        if (func?.name === 'finishClosedRootGuard') {
+          // Child frame 1 disappears before finish; top frame 0 stays clean.
+          return [{ frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } }];
+        }
+        return [];
+      };
+      answers['Page.createIsolatedWorld'] = was['Page.createIsolatedWorld'];
+      answers['Runtime.evaluate'] = was['Runtime.evaluate'];
+      answers['Runtime.callFunctionOn'] = ({ objectId }) => ({ result: { value: { direct: flaggedSet.has(Number(String(objectId ?? '').replace('el-', ''))), containsFlagged: false } } });
+      const contained = await ops.hear({ what: 'tree' });
+      assert.equal(armedClosedFrameIds.includes(9), false, 'unread hidden same-origin iframe is never armed or scanned (Round 8 P2-5)');
+      assert.ok(contained.value.nodes.length > 0, 'child-frame closed-guard failure does not suppress the top-level tree (Round 8 P2-5)');
+      assert.deepEqual(contained.value.frames, [[226, []]], 'missing child frame in finishClosedRootGuard is contained to its own branch (Round 8 P2-5)');
+      chrome.webNavigation.frames = [{ frameId: 0, parentFrameId: -1, cdpFrameId: 'main' }, { frameId: 1, parentFrameId: 0, cdpFrameId: 'open-frame' }];
 
       // Real VM execution of tree guard (`isNodeFlaggedInWorld`, `sealTreeGuardInWorld`, marked-label non-read,
       // hashed signatures, and timer cleanup) + closed-root guard (mixed open-inside-closed, about:srcdoc origin, missing chrome.dom).
@@ -1668,6 +1753,23 @@ describe('walk worker', () => {
       assert.equal(finFn('t7', 500).status, 'failed', 'snapshot-window text-node reparenting fails closed (Round 6 P1-1)');
       // Cross-origin document rejected inside armTreeGuardInWorld itself (Round 7 P1-2).
       assert.equal(armFn('t8', 'https://other.example', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, false, 'cross-origin mismatch fails closed in armTreeGuardInWorld');
+      // Native `<label>` containing an open-shadow web component rendering "Card number" with overriding innocuous `aria-label` is flagged by `armTreeGuardInWorld` (Round 8 P1-2).
+      const openCompText = { nodeType: 3, nodeValue: 'Card number', parentElement: null, parentNode: null, nextSibling: null };
+      const openCompSpan = makeEl('span', {}, [openCompText]);
+      const openCompHost = makeEl('x-open-card-lbl', {});
+      openCompHost.shadowRoot = { nodeType: 11, host: openCompHost, childNodes: [openCompSpan], firstChild: openCompSpan, firstElementChild: openCompSpan };
+      const openCompLbl = makeEl('label', { for: 'open-comp-pay' }, [openCompHost]);
+      const openCompInput = makeEl('input', { id: 'open-comp-pay', 'aria-label': 'Payment details' });
+      openCompInput.labels = [openCompLbl];
+      const prevFirst = rootEl.firstElementChild;
+      openCompLbl.nextElementSibling = openCompInput;
+      openCompInput.nextElementSibling = prevFirst;
+      rootEl.firstElementChild = openCompLbl;
+      assert.equal(armFn('t9', 'http://localhost:3000', 'passw|card\\s+number', normFn, 50_000, 500, 16, 30_000).armed, true);
+      assert.equal(finFn('t9', 500).status, 'check');
+      assert.equal(isFlaggedFn.call(openCompInput, 't9').direct, true, 'open-shadow web component inside <label> flags input despite overriding aria-label (Round 8 P1-2)');
+      assert.equal(sealFn('t9').ok, true);
+      rootEl.firstElementChild = prevFirst;
       assert.ok(activeObservers.every((mo) => mo.disconnected), 'every tree MutationObserver disconnected');
 
       // Real VM execution of closed-shadow-root guard:
@@ -1724,6 +1826,51 @@ describe('walk worker', () => {
       const preClosedCard = runClosedArm('c-card', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
       assert.equal(preClosedCard.closedTainted, true, 'long label-overridden card input inside closed root taints closed guard (Round 6 P1-2, Round 7 P1-3)');
       runClosedFin('c-card', 50_000);
+
+      // Slotted light-DOM label mutation during snapshot continuously taints closed guard (Round 8 P1-1).
+      closedObservers.length = 0;
+      const closedSlottedText = { nodeType: 3, nodeValue: 'Reference', parentElement: null, parentNode: null, nextSibling: null, getRootNode: () => closedSlotDoc };
+      const closedSlottedSpan = makeEl('span', {}, [closedSlottedText]);
+      closedSlottedText.parentElement = closedSlottedSpan;
+      closedSlottedText.parentNode = closedSlottedSpan;
+      closedSlottedSpan.getRootNode = () => closedSlotDoc;
+      const closedSlotEl = makeEl('slot', {});
+      closedSlotEl.assignedNodes = () => [closedSlottedSpan];
+      const closedSlotLbl = makeEl('label', {}, [closedSlotEl]);
+      const closedSlotInput = makeEl('input', { 'aria-label': 'Payment details' });
+      closedSlotInput.labels = [closedSlotLbl];
+      const slotClosedHost = makeEl('x-closed-slot', {}, [closedSlottedSpan]);
+      const slotClosedRoot = { nodeType: 11, host: slotClosedHost, firstElementChild: closedSlotLbl };
+      closedSlotEl.getRootNode = () => slotClosedRoot;
+      closedSlotLbl.getRootNode = () => slotClosedRoot;
+      closedSlotInput.getRootNode = () => slotClosedRoot;
+      closedSlotLbl.nextElementSibling = closedSlotInput;
+      closedMap.set(slotClosedHost, slotClosedRoot);
+      const slotBody = makeEl('body', {}, [slotClosedHost]);
+      const closedSlotDoc = { firstElementChild: slotBody };
+      slotClosedHost.getRootNode = () => closedSlotDoc;
+      closedCtx.document = closedSlotDoc;
+      const preSlotClosed = runClosedArm('c-slot-mut', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
+      assert.equal(preSlotClosed.closedTainted, false, 'innocuous slotted label starts untainted');
+      const docLabelObs = closedObservers.find((mo) => mo.target === closedSlotDoc && mo.opts?.characterData === true);
+      assert.ok(docLabelObs, 'closed guard continuously observes light-DOM root supplying slotted label (Round 8 P1-1)');
+      docLabelObs.queue.push({ type: 'characterData', target: closedSlottedText, addedNodes: [], removedNodes: [] });
+      assert.equal(runClosedFin('c-slot-mut', 50_000).closedTainted, true, 'transient slotted label characterData mutation taints closed guard (Round 8 P1-1)');
+
+      // Light-DOM `<label>` containing a closed-shadow web component rendering "Card number" taints closed guard (Round 8 P1-2).
+      const closedCompText = { nodeType: 3, nodeValue: 'Card number', parentElement: null, parentNode: null, nextSibling: null };
+      const closedCompSpan = makeEl('span', {}, [closedCompText]);
+      const closedCompHost = makeEl('x-card-label', {});
+      const closedCompRoot = { nodeType: 11, host: closedCompHost, childNodes: [closedCompSpan], firstElementChild: closedCompSpan };
+      closedMap.set(closedCompHost, closedCompRoot);
+      const lightCompLbl = makeEl('label', { for: 'light-pay' }, [closedCompHost]);
+      const lightPayInput = makeEl('input', { id: 'light-pay', 'aria-label': 'Payment details' });
+      lightPayInput.labels = [lightCompLbl];
+      const lightCompBody = makeEl('body', {}, [lightCompLbl, lightPayInput]);
+      closedCtx.document = { firstElementChild: lightCompBody };
+      const preLightComp = runClosedArm('c-comp-lbl', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
+      assert.equal(preLightComp.closedTainted, true, 'closed shadow root inside light-DOM label rendering "Card number" taints closed guard (Round 8 P1-2)');
+      runClosedFin('c-comp-lbl', 50_000);
       closedCtx.document = closedDoc;
 
       // Inherited-origin about:srcdoc (origin === 'null') stays guarded rather than excluded (Round 4 P2-4).
