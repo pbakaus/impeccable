@@ -4733,29 +4733,117 @@ describe('walk worker', () => {
         answers['DOM.resolveNode'] = prevResolveR42;
         assert.deepEqual(r42ResolvedOwners, [801], 'external CSS verifier approves benign transform-only @keyframes and rejects display/var/empty @keyframes (Round 42 P2-2)');
 
-        // Round 42 P2-3: Closed-root pre-scan never reads covered control/label reference attributes inside an already-marked wrapper and does not taint the document.
+        // Round 42 P2-3 & Round 43 P2-2: Neither `armClosedRootGuard`, `armTreeGuardInWorld`, nor `finishTreeGuardInWorld` reads covered control/label/owns attributes inside an already-marked wrapper, and unrelated controls stay readable through the full arm -> finish -> seal lifecycle!
         let r42CoveredAttrReads = 0;
-        const r42CovIn = makeEl('input', { type: 'text', 'aria-labelledby': 'x'.repeat(5000) });
+        const r42CovIn = makeEl('input', { type: 'text', 'aria-labelledby': 'x'.repeat(5000), 'aria-owns': 'z'.repeat(5000) });
         const origCovInGet = r42CovIn.getAttribute.bind(r42CovIn);
-        r42CovIn.getAttribute = (k) => { if (k === 'aria-labelledby' || k === 'aria-describedby' || k === 'id') r42CoveredAttrReads++; return origCovInGet(k); };
+        r42CovIn.getAttribute = (k) => { if (k === 'aria-labelledby' || k === 'aria-describedby' || k === 'aria-owns' || k === 'id') r42CoveredAttrReads++; return origCovInGet(k); };
         const r42CovLbl = makeEl('label', { for: 'y'.repeat(5000) }, [makeText('Hidden')]);
         const origCovLblGet = r42CovLbl.getAttribute.bind(r42CovLbl);
-        r42CovLbl.getAttribute = (k) => { if (k === 'for') r42CoveredAttrReads++; return origCovLblGet(k); };
+        r42CovLbl.getAttribute = (k) => { if (k === 'for' || k === 'aria-owns') r42CoveredAttrReads++; return origCovLblGet(k); };
         const r42MarkedWrap = makeEl('div', { 'data-impeccable-secret-field': '' }, [r42CovLbl, r42CovIn]);
-        const r42CovBody = makeEl('body', {}, [r42MarkedWrap, makeEl('input', { type: 'text', 'aria-label': 'City' })]);
-        const r42CovDoc = { nodeType: 9, firstElementChild: r42CovBody, documentElement: r42CovBody, body: r42CovBody, getElementById: () => null };
-        for (const n of [r42CovBody, r42MarkedWrap, r42CovLbl, r42CovIn, r42CovBody.childNodes[1]]) n.getRootNode = () => r42CovDoc;
+        const r42CityIn = makeEl('input', { type: 'text', 'aria-label': 'City' });
+        const r42CovBody = makeEl('body', {}, [r42MarkedWrap, r42CityIn]);
+        const r42CovDoc = { nodeType: 9, firstElementChild: r42CovBody, documentElement: r42CovBody, body: r42CovBody, styleSheets: [], getElementById: () => null };
+        for (const n of [r42CovBody, r42MarkedWrap, r42CovLbl, r42CovIn, r42CityIn]) n.getRootNode = () => r42CovDoc;
         const r42CovSb = vm.createContext({
           globalThis: null, document: r42CovDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: () => ({ content: 'none', animationName: 'none' }),
           MutationObserver: MockMutationObserver,
           chrome: { dom: { openOrClosedShadowRoot: () => null } },
           setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
         });
         r42CovSb.globalThis = r42CovSb;
         const r42CovRes = vm.runInContext(`(${closedArmSrc})("r42cov", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 16, 5000)`, r42CovSb);
-        assert.equal(r42CovRes.closedTainted, false, 'oversized reference attrs inside already-marked wrapper do not taint document (Round 42 P2-3)');
-        assert.equal(r42CoveredAttrReads, 0, 'closed-root pre-scan never reads covered control/label reference attrs inside marked wrapper (Round 42 P2-3)');
+        assert.equal(r42CovRes.closedTainted, false, 'oversized reference attrs inside already-marked wrapper do not taint closed-root pre-scan (Round 42 P2-3)');
+        const r42CovArm = vm.runInContext(`(${armSrc})("r42cov-open", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r42CovSb);
+        assert.equal(r42CovArm.armed, true, 'armTreeGuardInWorld succeeds without reading covered wrapper attrs (Round 43 P2-2)');
+        assert.equal(r42CovArm.overflow, false, 'armTreeGuardInWorld does not overflow on covered wrapper attrs (Round 43 P2-2)');
+        const r42CovFin = vm.runInContext(`(${finSrc})("r42cov-open", 512)`, r42CovSb);
+        assert.equal(r42CovFin.status, 'check', 'finishTreeGuardInWorld completes cleanly without overflowing on covered <label for> / aria-owns (Round 43 P2-2)');
+        const r42CovOpenSt = r42CovSb.__impeccableTreeGuards.get('r42cov-open');
+        assert.equal(r42CovOpenSt.flagged.has(r42CityIn), false, 'unrelated City input stays unflagged across finishTreeGuardInWorld (Round 43 P2-2)');
+        const r42CovSeal = vm.runInContext(`(${sealSrc})("r42cov-open")`, r42CovSb);
+        assert.equal(r42CovSeal.ok, true, 'sealTreeGuardInWorld succeeds cleanly (Round 43 P2-2)');
+        assert.equal(r42CoveredAttrReads, 0, 'zero covered control/label/owns attribute reads across armClosedRootGuard + armTreeGuardInWorld + finishTreeGuardInWorld (Round 43 P2-2)');
         vm.runInContext(`(${cancelClosedSrc})("r42cov")`, r42CovSb);
+
+        // Round 43 P1-1: Group-label history is discovered & observed across composed shadow boundaries (both slotted control inside shadow `<fieldset>` and shadow control inside light-DOM `<fieldset>`, plus closed-shadow `<fieldset><slot>`).
+        const r43SlotHost = makeEl('x-grp43', {});
+        let r43SlotCap = 'Verification code';
+        const r43SlotLegendText = { nodeType: 3, get nodeValue() { return r43SlotCap; }, get length() { return r43SlotCap.length; }, substringData: (a, b) => r43SlotCap.slice(a, a + b) };
+        const r43SlotLegend = makeEl('legend', {}, [r43SlotLegendText]);
+        const r43SlotEl = makeEl('slot', {});
+        const r43SlotFs = makeEl('fieldset', {}, [r43SlotLegend, r43SlotEl]);
+        const r43SlotSr = { nodeType: 11, host: r43SlotHost, firstElementChild: r43SlotFs, childNodes: [r43SlotFs], styleSheets: [], getElementById: () => null };
+        r43SlotFs.parentNode = r43SlotSr;
+        for (const n of [r43SlotFs, r43SlotLegend, r43SlotLegendText, r43SlotEl]) n.getRootNode = () => r43SlotSr;
+        r43SlotHost.shadowRoot = r43SlotSr;
+        const r43SlottedDigit = makeEl('input', { type: 'text', 'aria-label': 'Digit 1' });
+        r43SlottedDigit.assignedSlot = r43SlotEl;
+        r43SlotHost.childNodes.push(r43SlottedDigit);
+        r43SlottedDigit.parentNode = r43SlotHost;
+        r43SlotHost.firstElementChild = r43SlottedDigit;
+
+        let r43OuterCap = 'Verification code';
+        const r43OuterLegendText = { nodeType: 3, get nodeValue() { return r43OuterCap; }, get length() { return r43OuterCap.length; }, substringData: (a, b) => r43OuterCap.slice(a, a + b) };
+        const r43OuterLegend = makeEl('legend', {}, [r43OuterLegendText]);
+        const r43InnerHost = makeEl('x-in43', {});
+        const r43InnerDigit = makeEl('input', { type: 'text', 'aria-label': 'Digit 2' });
+        const r43InnerSr = { nodeType: 11, host: r43InnerHost, firstElementChild: r43InnerDigit, childNodes: [r43InnerDigit], styleSheets: [], getElementById: () => null };
+        r43InnerDigit.parentNode = r43InnerSr;
+        r43InnerDigit.getRootNode = () => r43InnerSr;
+        r43InnerHost.shadowRoot = r43InnerSr;
+        const r43OuterFs = makeEl('fieldset', {}, [r43OuterLegend, r43InnerHost]);
+
+        const r43Body = makeEl('body', {}, [r43SlotHost, r43OuterFs]);
+        const r43Doc = { nodeType: 9, firstElementChild: r43Body, documentElement: r43Body, body: r43Body, styleSheets: [], getElementById: () => null };
+        for (const n of [r43Body, r43SlotHost, r43SlottedDigit, r43OuterFs, r43OuterLegend, r43OuterLegendText, r43InnerHost]) n.getRootNode = () => r43Doc;
+        const r43Sb = vm.createContext({
+          globalThis: null, document: r43Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: () => ({ content: 'none', animationName: 'none' }),
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r43Sb.globalThis = r43Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r43", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r43Sb).armed, true);
+        const r43St = r43Sb.__impeccableTreeGuards.get('r43');
+        assert.equal(r43St.secret.has(r43SlottedDigit), true, 'slotted control inside shadow <fieldset><legend>Verification code</legend> flags at arm time (Round 43 P1-1)');
+        assert.equal(r43St.secret.has(r43InnerDigit), true, 'shadow control inside light-DOM <fieldset><legend>Verification code</legend> flags at arm time (Round 43 P1-1)');
+        // Mutate both legends to benign "Notes" before finish: both controls MUST remain flagged!
+        r43SlotCap = 'Notes';
+        r43OuterCap = 'Notes';
+        const r43Fin = vm.runInContext(`(${finSrc})("r43", 512)`, r43Sb);
+        assert.equal(r43Fin.status, 'check');
+        assert.equal(r43St.flagged.has(r43SlottedDigit), true, 'slotted control stays flagged after shadow legend changes to Notes (Round 43 P1-1)');
+        assert.equal(r43St.flagged.has(r43InnerDigit), true, 'shadow control stays flagged after outer legend changes to Notes (Round 43 P1-1)');
+        vm.runInContext(`(${sealSrc})("r43")`, r43Sb);
+
+        // Closed shadow root wrapping a slotted light-DOM input inside `<fieldset><legend>Verification code</legend><slot></slot></fieldset>`:
+        const r43ClosedHost = makeEl('x-cgrp43', {});
+        const r43ClosedDigit = makeEl('input', { type: 'text', 'aria-label': 'Digit 1' });
+        const r43ClosedSlot = makeEl('slot', {});
+        r43ClosedSlot.assignedNodes = () => [r43ClosedDigit];
+        const r43ClosedLeg = makeEl('legend', {}, [makeText('Verification code')]);
+        const r43ClosedFs = makeEl('fieldset', {}, [r43ClosedLeg, r43ClosedSlot]);
+        const r43ClosedSr = { nodeType: 11, host: r43ClosedHost, firstElementChild: r43ClosedFs, childNodes: [r43ClosedFs], getElementById: () => null };
+        r43ClosedFs.parentNode = r43ClosedSr;
+        for (const n of [r43ClosedFs, r43ClosedLeg, r43ClosedSlot]) n.getRootNode = () => r43ClosedSr;
+        r43ClosedHost.childNodes.push(r43ClosedDigit);
+        r43ClosedDigit.parentNode = r43ClosedHost;
+        r43ClosedHost.firstElementChild = r43ClosedDigit;
+        const r43ClosedBody = makeEl('body', {}, [r43ClosedHost]);
+        const r43ClosedDoc = { nodeType: 9, firstElementChild: r43ClosedBody, documentElement: r43ClosedBody, body: r43ClosedBody, getElementById: () => null };
+        for (const n of [r43ClosedBody, r43ClosedHost, r43ClosedDigit]) n.getRootNode = () => r43ClosedDoc;
+        const r43ClosedSb = vm.createContext({
+          globalThis: null, document: r43ClosedDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver,
+          chrome: { dom: { openOrClosedShadowRoot: (el) => (el === r43ClosedHost ? r43ClosedSr : null) } },
+          setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r43ClosedSb.globalThis = r43ClosedSb;
+        const r43ClosedRes = vm.runInContext(`(${closedArmSrc})("r43c", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 16, 5000)`, r43ClosedSb);
+        assert.equal(r43ClosedRes.closedTainted, true, 'closed shadow <fieldset><legend>Verification code</legend><slot></slot></fieldset> taints when light-DOM control is slotted (Round 43 P1-1)');
+        vm.runInContext(`(${cancelClosedSrc})("r43c")`, r43ClosedSb);
 
         // Full `hearTree` path for Round 39 P1-1 & P2-3 (unrelated frame CSS event does NOT invalidate top document):
         const prevAxR39 = answers['Accessibility.getFullAXTree'];
