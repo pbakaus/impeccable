@@ -1833,12 +1833,22 @@ const TEXT_FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutto
 const ROOT_ROLES = new Set(['RootWebArea', 'WebArea']);
 const NON_TEXT_INPUT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|time|week)$/;
 const SECRET_MARKERS = new Set(['data-impeccable-secret-field', 'data-impeccable-secret-maybe']);
-/** Broad name heuristic for unmarked password, payment card and one-time/verification code fields (REN-3303). */
-const SECRET_NAME = /passw|pwd|\bpasscode\b|card[\s_-]*(?:num(?:ber)?|no\b|#|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|holder)|(?:credit|debit|payment)[\s_-]*card|\b(?:cvv2?|cvc2?|csc|cvn)\b|\bexp(?:ir(?:y|ation))?[\s_-]*(?:date|month|year|mm|yy)\b|(?:verif(?:y|ication)|security|one[\s_-]*time|two[\s_-]*factor|2fa|mfa|totp|otp|auth(?:entication)?|login|sign[\s_-]*in|confirm(?:ation)?|sms|pin)[\s_-]*code|\b(?:security|card|atm|debit|credit|bank|account|unlock|login|sign[\s_-]*in)[\s_-]*pin\b|\bpin[\s_-]*(?:code|num(?:ber)?)\b|\b(?:otp|2fa|mfa|totp)\b/i;
+/** Normalize camelCase and separator characters (`_`, `-`, `.`, `/`, `#`) before matching secret field identifiers (REN-3303). */
+const normalizeSecretText = (s) => String(s ?? '')
+  .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+  .replace(/#/g, ' # ')
+  .replace(/[^a-zA-Z0-9#]+/g, ' ')
+  .trim();
+/** Broad name heuristic for unmarked password, payment card, PIN and one-time/verification code fields (REN-3303). */
+const SECRET_NAME = /passw|pwd|\bpasscode\b|\bcard\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|cvv2?|cvc2?|pin|holder)\b|#)|\bcardholder\b|\b(?:credit|debit|payment)\s+card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\bexp(?:ir(?:y|ation))?\s+(?:date|month|year|mm|yy)\b|\b(?:verif(?:y|ication)|security|one\s+time|two\s+factor|2fa|mfa|totp|otp|auth(?:entication)?|login|sign\s+in|confirm(?:ation)?|sms|pin)\s+code\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|new|current|enter|your|\d+\s*digit)\s+pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no)\b|#)|^pin(?:\s+\d+\s*digits?)?$|\b(?:otp|2fa|mfa|totp)\b/i;
 /** Maximum DOM nodes walked across one guarded tree read before failing closed. */
 const GUARD_NODES_MAX = 50_000;
 /** Maximum flagged nodes resolved to backendNodeIds per frame before failing closed. */
 const GUARD_FLAGGED_MAX = 500;
+/** Maximum live guard entries kept per world before pruning stale/oldest entries. */
+const GUARD_ENTRIES_MAX = 16;
+/** Maximum age (ms) of an unconsumed guard entry before expiry cleanup. */
+const GUARD_TTL_MS = 30_000;
 /** Per-worker monotonic token and serialization queue so overlapping `hear` reads never clobber each other. */
 let guardTokenSeq = 0;
 let hearTreeQueue = Promise.resolve();
@@ -1847,7 +1857,7 @@ let hearTreeQueue = Promise.resolve();
  * unread (past the fields checked, or not described) still says whether it is checked, pressed, open or chosen.
  */
 const SECRET_STATES = new Set(['focusable', 'focused', 'disabled', 'required', 'invalid', 'editable', 'readonly', 'hidden', 'multiline', 'checked', 'pressed', 'expanded', 'selected']);
-const isFrameNode = (n) => (n.role?.value === 'Iframe' || n.role?.value === 'IframePresentational') && Number.isInteger(n.backendDOMNodeId);
+const isFrameNode = (n) => !n.secret && (n.role?.value === 'Iframe' || n.role?.value === 'IframePresentational') && Number.isInteger(n.backendDOMNodeId);
 
 /** Whether an element carries an Impeccable secret marker attribute (`data-impeccable-secret-field` or `…-maybe`). */
 function secretMarker(node) {
@@ -1861,37 +1871,58 @@ function secretMarker(node) {
 /** A field that may hold a password, payment card or one-time code, by its element's own attributes or label (`coverSecrets` + REN-3303). */
 function secretField(node, label = '', textLike = true) {
   const attrs = node?.attributes ?? [];
-  const attr = (name) => { for (let i = 0; i + 1 < attrs.length; i += 2) if (String(attrs[i]).toLowerCase() === name) return String(attrs[i + 1]).toLowerCase(); return ''; };
+  const rawAttr = (name) => { for (let i = 0; i + 1 < attrs.length; i += 2) if (String(attrs[i]).toLowerCase() === name) return String(attrs[i + 1]); return ''; };
+  const attr = (name) => rawAttr(name).toLowerCase();
   const tokens = attr('autocomplete').split(/\s+/);
   const input = String(node?.nodeName ?? '').toUpperCase() === 'INPUT';
   if (input && attr('type') === 'password') return true;
   if (secretMarker(node)) return true;
   if (tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return true;
   const namedField = input ? !NON_TEXT_INPUT.test(attr('type')) : textLike;
-  if (namedField && (['name', 'id', 'placeholder', 'aria-label'].some((name) => SECRET_NAME.test(attr(name))) || SECRET_NAME.test(String(label ?? '')))) return true;
+  if (namedField && (['name', 'id', 'placeholder', 'aria-label'].some((name) => SECRET_NAME.test(normalizeSecretText(rawAttr(name)))) || SECRET_NAME.test(normalizeSecretText(label)))) return true;
   return false;
 }
 
 /**
  * Runs inside the frame's isolated reading world before `Accessibility.getFullAXTree` (REN-3303, REN-3304).
- * Uses a per-read `token` in a Map so concurrent reads never overwrite each other, walks iteratively under a
- * single shared node/flagged budget (without materializing `querySelectorAll('*')`), expands marked wrappers
- * including `display: contents`, inline wrappers, open shadow roots, and `<slot>` assigned nodes, tracks
- * label/aria-labelledby/aria-describedby dependencies, and observes attribute/characterData/childList mutations
- * until `finishTreeGuardInWorld` drains and disconnects them.
+ * Uses a per-read `token` in a bounded/expiring Map so concurrent reads never overwrite each other or leak state,
+ * walks iteratively under a single shared node/flagged budget (without materializing `querySelectorAll('*')`),
+ * expands marked wrappers including `display: contents`, inline wrappers, open shadow roots, and `<slot>` assigned
+ * nodes, tracks label/aria-labelledby/aria-describedby dependencies, and observes attribute/characterData/childList
+ * and `slotchange` mutations until `finishTreeGuardInWorld` (or `cancelTreeGuardInWorld`) drains and disconnects them.
  */
-function armTreeGuardInWorld(token, namePattern, maxNodes, maxFlagged) {
+function armTreeGuardInWorld(token, namePattern, maxNodes, maxFlagged, maxEntries, ttlMs) {
   const KEY = '__impeccableTreeGuards';
   const observers = [];
-  const disconnectAll = () => { for (const mo of observers) { try { mo.disconnect(); } catch {} } };
+  const listeners = [];
+  const cleanupState = (st) => {
+    for (const mo of st?.observers ?? []) { try { mo.disconnect(); } catch {} }
+    for (const l of st?.listeners ?? []) { try { l.target.removeEventListener('slotchange', l.fn, true); } catch {} }
+  };
+  const disconnectAll = () => cleanupState({ observers, listeners });
   try {
     const guards = (globalThis[KEY] instanceof Map) ? globalThis[KEY] : (globalThis[KEY] = new Map());
+    const now = Date.now();
+    for (const [k, prev] of guards) {
+      if (!prev || (now - (prev.armedAt ?? 0)) > ttlMs) {
+        cleanupState(prev);
+        guards.delete(k);
+      }
+    }
+    while (guards.size >= maxEntries) {
+      const oldest = guards.keys().next().value;
+      if (oldest === undefined) break;
+      cleanupState(guards.get(oldest));
+      guards.delete(oldest);
+    }
     const re = new RegExp(namePattern, 'i');
+    const norm = (s) => String(s ?? '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/#/g, ' # ').replace(/[^a-zA-Z0-9#]+/g, ' ').trim();
     const nonText = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|time|week)$/;
     const fieldRoles = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
     const textRoles = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'listbox']);
-    const watchAttrs = ['type', 'autocomplete', 'name', 'id', 'for', 'placeholder', 'aria-label', 'aria-labelledby', 'aria-describedby', 'data-impeccable-secret-field', 'data-impeccable-secret-maybe', 'contenteditable', 'role'];
-    const get = (el, k) => String(el.getAttribute?.(k) ?? '').toLowerCase();
+    const watchAttrs = ['type', 'autocomplete', 'name', 'id', 'for', 'slot', 'placeholder', 'aria-label', 'aria-labelledby', 'aria-describedby', 'data-impeccable-secret-field', 'data-impeccable-secret-maybe', 'contenteditable', 'role'];
+    const getRaw = (el, k) => String(el.getAttribute?.(k) ?? '');
+    const get = (el, k) => getRaw(el, k).toLowerCase();
     const isMarked = (el) => el?.nodeType === 1 && (el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe'));
     const isEditable = (el) => el?.nodeType === 1 && el.hasAttribute('contenteditable') && get(el, 'contenteditable') !== 'false';
     const isField = (el) => {
@@ -1908,14 +1939,14 @@ function armTreeGuardInWorld(token, namePattern, maxNodes, maxFlagged) {
       return textRoles.has(get(el, 'role'));
     };
     const state = {
-      token, secret: new Set(), mutated: new Set(), sigs: new Map(), fields: new Set(),
+      token, armedAt: now, secret: new Set(), mutated: new Set(), sigs: new Map(), fields: new Set(),
       hadOpenShadow: new Set(), labelDeps: new Map(), idDeps: new Map(),
-      observers, overflow: false, budget: 0, maxNodes, maxFlagged,
+      observers, listeners, overflow: false, invalidated: false, budget: 0, maxNodes, maxFlagged,
       isMarked, isField, isSecretEl: null, sigOf: null, markExpanded: null, flagSubtree: null, onMutation: null,
     };
     const step = () => { if (++state.budget > maxNodes) { state.overflow = true; return false; } return true; };
     const addFlag = (into, node) => {
-      if (state.overflow || !node) return false;
+      if (state.overflow || state.invalidated || !node) return false;
       into.add(node);
       if (into.size > maxFlagged) { state.overflow = true; return false; }
       return true;
@@ -1969,7 +2000,7 @@ function armTreeGuardInWorld(token, namePattern, maxNodes, maxFlagged) {
       const tokens = get(el, 'autocomplete').split(/\s+/);
       if (tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return true;
       if (isField(el) && isTextLike(el)) {
-        if (['name', 'id', 'placeholder', 'aria-label'].some((k) => re.test(get(el, k))) || re.test(labelText(el))) return true;
+        if (['name', 'id', 'placeholder', 'aria-label'].some((k) => re.test(norm(getRaw(el, k)))) || re.test(norm(labelText(el)))) return true;
       }
       return false;
     };
@@ -1978,7 +2009,7 @@ function armTreeGuardInWorld(token, namePattern, maxNodes, maxFlagged) {
     const markExpanded = (startEl, into) => {
       const stack = [startEl];
       const seen = new Set();
-      while (stack.length && !state.overflow) {
+      while (stack.length && !state.overflow && !state.invalidated) {
         const cur = stack.pop();
         if (!cur || seen.has(cur) || !step()) continue;
         seen.add(cur);
@@ -2000,14 +2031,15 @@ function armTreeGuardInWorld(token, namePattern, maxNodes, maxFlagged) {
       }
     };
     const flagSubtree = (startNode, into, flagAllFields = true) => {
-      if (!startNode || state.overflow) return;
+      if (!startNode || state.overflow || state.invalidated) return;
       const stack = [startNode];
       const seen = new Set();
-      while (stack.length && !state.overflow) {
+      while (stack.length && !state.overflow && !state.invalidated) {
         const cur = stack.pop();
         if (!cur || seen.has(cur) || !step()) continue;
         seen.add(cur);
         if (cur.nodeType !== 1) continue;
+        if (cur.tagName === 'SLOT' || (isMarked(cur) && !isField(cur))) { state.invalidated = true; return; }
         if (isMarked(cur)) { markExpanded(cur, into); continue; }
         if (isSecretEl(cur) || (flagAllFields && isField(cur))) {
           if (!addFlag(into, cur)) return;
@@ -2022,9 +2054,32 @@ function armTreeGuardInWorld(token, namePattern, maxNodes, maxFlagged) {
         for (let c = cur.firstElementChild; c; c = c.nextElementSibling) stack.push(c);
       }
     };
+    const checkRemovedSubtree = (startNode) => {
+      if (!startNode || state.overflow || state.invalidated) return;
+      const stack = [startNode];
+      const seen = new Set();
+      while (stack.length && !state.overflow && !state.invalidated) {
+        const cur = stack.pop();
+        if (!cur || seen.has(cur) || !step()) continue;
+        seen.add(cur);
+        if (cur.nodeType !== 1) continue;
+        if (
+          isMarked(cur) || cur.tagName === 'SLOT' || cur.tagName === 'IFRAME' || cur.tagName === 'LABEL'
+          || state.labelDeps.has(cur) || state.secret.has(cur) || state.fields.has(cur)
+          || state.hadOpenShadow.has(cur) || isSecretEl(cur)
+        ) {
+          state.invalidated = true;
+          return;
+        }
+        if (cur.shadowRoot) {
+          for (let c = cur.shadowRoot.firstElementChild; c; c = c.nextElementSibling) stack.push(c);
+        }
+        for (let c = cur.firstElementChild; c; c = c.nextElementSibling) stack.push(c);
+      }
+    };
     const flagLabelAncestors = (node) => {
       let cur = node?.nodeType === 3 ? node.parentElement : node;
-      while (cur && !state.overflow) {
+      while (cur && !state.overflow && !state.invalidated) {
         const deps = state.labelDeps.get(cur);
         if (deps) for (const f of deps) if (!addFlag(state.mutated, f)) return;
         if (cur.tagName === 'LABEL') {
@@ -2036,9 +2091,20 @@ function armTreeGuardInWorld(token, namePattern, maxNodes, maxFlagged) {
     };
     const onMutation = (records) => {
       for (const rec of records) {
-        if (state.overflow) return;
+        if (state.overflow || state.invalidated) return;
         flagLabelAncestors(rec.target);
         if (rec.type === 'attributes' && rec.target?.nodeType === 1) {
+          if (rec.attributeName === 'slot') {
+            state.invalidated = true;
+            return;
+          }
+          if (rec.attributeName === 'data-impeccable-secret-field' || rec.attributeName === 'data-impeccable-secret-maybe') {
+            // Any transient marker flip on a non-field wrapper invalidates the snapshot so no unmarked descendant slips through (P1-3).
+            if (!isField(rec.target)) {
+              state.invalidated = true;
+              return;
+            }
+          }
           addFlag(state.mutated, rec.target);
           if (rec.attributeName === 'id' || rec.attributeName === 'for') {
             const curId = rec.target.getAttribute?.(rec.attributeName) ?? '';
@@ -2053,26 +2119,27 @@ function armTreeGuardInWorld(token, namePattern, maxNodes, maxFlagged) {
             if (added?.nodeType === 1) flagSubtree(added, state.mutated, true);
           }
           for (const removed of rec.removedNodes) {
-            if (removed?.nodeType === 1 && (isMarked(removed) || removed.tagName === 'LABEL' || state.labelDeps.has(removed))) {
-              if (rec.target?.nodeType === 1) addFlag(state.mutated, rec.target);
-              if (removed.tagName === 'LABEL' || state.labelDeps.has(removed)) {
-                for (const f of state.fields) if (!addFlag(state.mutated, f)) return;
-              }
-            }
+            if (removed?.nodeType === 1) checkRemovedSubtree(removed);
           }
         }
       }
     };
+    const onSlotChange = () => { state.invalidated = true; };
     state.isSecretEl = isSecretEl;
     state.sigOf = sigOf;
     state.markExpanded = markExpanded;
     state.flagSubtree = flagSubtree;
     state.onMutation = onMutation;
     const observe = (root) => {
-      if (typeof MutationObserver !== 'function') return;
-      const mo = new MutationObserver(onMutation);
-      mo.observe(root, { attributes: true, attributeFilter: watchAttrs, attributeOldValue: true, characterData: true, subtree: true, childList: true });
-      observers.push(mo);
+      if (typeof MutationObserver === 'function') {
+        const mo = new MutationObserver(onMutation);
+        mo.observe(root, { attributes: true, attributeFilter: watchAttrs, attributeOldValue: true, characterData: true, subtree: true, childList: true });
+        observers.push(mo);
+      }
+      if (typeof root.addEventListener === 'function') {
+        root.addEventListener('slotchange', onSlotChange, true);
+        listeners.push({ target: root, fn: onSlotChange });
+      }
     };
     // Iterative DOM + open shadow-root walk without materializing `querySelectorAll('*')`.
     const rootStack = [document];
@@ -2122,7 +2189,8 @@ function armTreeGuardInWorld(token, namePattern, maxNodes, maxFlagged) {
 /**
  * Runs right after `Accessibility.getFullAXTree` in the same isolated reading world (REN-3303, REN-3304).
  * Validates per-read `token` ownership, drains queued MutationObserver records, detects newly attached open
- * shadow roots and pre/post signature drift, and returns flagged DOM nodes (or `'overflow'` / `'empty:<token>'`).
+ * shadow roots, detached flagged nodes, and pre/post signature drift, and returns flagged DOM nodes (or
+ * `'overflow'` / `'invalidated'` / `'empty:<token>'`).
  */
 function finishTreeGuardInWorld(token, maxFlagged) {
   const KEY = '__impeccableTreeGuards';
@@ -2130,15 +2198,21 @@ function finishTreeGuardInWorld(token, maxFlagged) {
   const state = (guards instanceof Map) ? guards.get(token) : null;
   if (guards instanceof Map) guards.delete(token);
   if (!state || state.token !== token) return null;
-  const disconnectAll = () => { for (const mo of state.observers) { try { mo.disconnect(); } catch {} } };
+  const disconnectAll = () => {
+    for (const mo of state.observers ?? []) { try { mo.disconnect(); } catch {} }
+    for (const l of state.listeners ?? []) { try { l.target.removeEventListener('slotchange', l.fn, true); } catch {} }
+  };
   try {
     for (const mo of state.observers) {
       state.onMutation(mo.takeRecords());
       mo.disconnect();
     }
+    for (const l of state.listeners ?? []) { try { l.target.removeEventListener('slotchange', l.fn, true); } catch {} }
+    if (state.overflow || state.invalidated) return 'invalidated';
     const flagged = new Set();
     const addOut = (node) => {
-      if (state.overflow || !node) return false;
+      if (state.overflow || state.invalidated || !node) return false;
+      if (node.isConnected === false) { state.invalidated = true; return false; }
       flagged.add(node);
       if (flagged.size > maxFlagged) { state.overflow = true; return false; }
       return true;
@@ -2146,12 +2220,12 @@ function finishTreeGuardInWorld(token, maxFlagged) {
     for (const n of state.secret) if (!addOut(n)) break;
     for (const n of state.mutated) if (!addOut(n)) break;
     const rootStack = [document];
-    while (rootStack.length && !state.overflow) {
+    while (rootStack.length && !state.overflow && !state.invalidated) {
       const root = rootStack.pop();
       if (!root) continue;
       const elStack = [];
       for (let c = root.firstElementChild; c; c = c.nextElementSibling) elStack.push(c);
-      while (elStack.length && !state.overflow) {
+      while (elStack.length && !state.overflow && !state.invalidated) {
         const el = elStack.pop();
         if (!el || ++state.budget > state.maxNodes) { state.overflow = true; break; }
         if (state.isMarked(el)) {
@@ -2164,20 +2238,21 @@ function finishTreeGuardInWorld(token, maxFlagged) {
         }
         if (el.shadowRoot) {
           if (!state.hadOpenShadow.has(el)) {
-            // Newly attached open shadow root during snapshot: flag every node inside it (P1-2).
-            state.markExpanded(el, flagged);
-          } else {
-            rootStack.push(el.shadowRoot);
+            // Newly attached open shadow root during snapshot: invalidate so no transient composed nodes escape.
+            state.invalidated = true;
+            break;
           }
+          rootStack.push(el.shadowRoot);
         }
         for (let c = el.firstElementChild; c; c = c.nextElementSibling) elStack.push(c);
       }
     }
     for (const [el, prevSig] of state.sigs) {
-      if (state.overflow) break;
-      if (!el.isConnected || state.sigOf(el) !== prevSig) addOut(el);
+      if (state.overflow || state.invalidated) break;
+      if (!el.isConnected) { state.invalidated = true; break; }
+      if (state.sigOf(el) !== prevSig) addOut(el);
     }
-    if (state.overflow || flagged.size > maxFlagged) return 'overflow';
+    if (state.overflow || state.invalidated || flagged.size > maxFlagged) return 'overflow';
     if (!flagged.size) return `empty:${token}`;
     return Array.from(flagged);
   } catch {
@@ -2186,157 +2261,215 @@ function finishTreeGuardInWorld(token, maxFlagged) {
   }
 }
 
+/** Idempotent cleanup invoked from `finally` if `finishTreeGuardInWorld` fails before consuming `token` (P2-9). */
+function cancelTreeGuardInWorld(token) {
+  const guards = globalThis.__impeccableTreeGuards;
+  if (!(guards instanceof Map)) return;
+  const state = guards.get(token);
+  guards.delete(token);
+  if (!state) return;
+  for (const mo of state.observers ?? []) { try { mo.disconnect(); } catch {} }
+  for (const l of state.listeners ?? []) { try { l.target.removeEventListener('slotchange', l.fn, true); } catch {} }
+}
+
 /**
  * Paired pre-snapshot closed-shadow-root guard run via `chrome.scripting.executeScript` (which has
- * `chrome.dom.openOrClosedShadowRoot`, P1-2 & P1-4). Observes every existing closed shadow root across
- * all frames and detects non-field secret markers, mutations, or newly attached closed roots during `hearTree`.
+ * `chrome.dom.openOrClosedShadowRoot`, P1-2, P1-4, P1-5, P2-8, P2-9). Observes every existing closed shadow
+ * root AND document/open-root childList mutations (so short-lived closed hosts created and detached mid-read
+ * are still caught via `openOrClosedShadowRoot` on removed subtrees), returns a per-document `docToken` to
+ * bind pre/post frame completion evidence, and taints the frame if any closed shadow root is under or carries
+ * a secret marker.
  */
-function armClosedRootGuard(token, maxNodes) {
+function armClosedRootGuard(token, maxNodes, maxEntries, ttlMs) {
   const KEY = '__impeccableClosedGuards';
   const observers = [];
-  const disconnectAll = () => { for (const mo of observers) { try { mo.disconnect(); } catch {} } };
+  const cleanupState = (st) => { for (const entry of st?.observers ?? []) { try { entry.mo.disconnect(); } catch {} } };
+  const disconnectAll = () => cleanupState({ observers });
   try {
     const guards = (globalThis[KEY] instanceof Map) ? globalThis[KEY] : (globalThis[KEY] = new Map());
+    const now = Date.now();
+    for (const [k, prev] of guards) {
+      if (!prev || (now - (prev.armedAt ?? 0)) > ttlMs) {
+        cleanupState(prev);
+        guards.delete(k);
+      }
+    }
+    while (guards.size >= maxEntries) {
+      const oldest = guards.keys().next().value;
+      if (oldest === undefined) break;
+      cleanupState(guards.get(oldest));
+      guards.delete(oldest);
+    }
+    const docToken = `${token}:${Math.random().toString(36).slice(2, 10)}`;
     const html = 'http://www.w3.org/1999/xhtml';
+    const isMarked = (el) => el?.nodeType === 1 && (el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe'));
     const openClosed = (el) => {
-      if (el.shadowRoot || (el.namespaceURI && el.namespaceURI !== html)) return null;
+      if (el.nodeType !== 1 || el.shadowRoot || (el.namespaceURI && el.namespaceURI !== html)) return null;
       try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(el) ?? null; } catch { return 'error'; }
     };
-    const state = { token, hadClosed: new Set(), observers, tainted: false, hasClosedRoots: false, overflow: false, budget: 0 };
+    const state = { token, docToken, armedAt: now, hadClosed: new Set(), observedOpen: new Set(), observers, tainted: false, hasClosedRoots: false, overflow: false, budget: 0, onHostChange: null };
     const observeClosed = (root) => {
       if (typeof MutationObserver !== 'function') { state.tainted = true; return; }
       const mo = new MutationObserver((records) => { if (records.length) state.tainted = true; });
       mo.observe(root, { attributes: true, characterData: true, childList: true, subtree: true });
-      observers.push(mo);
+      observers.push({ mo, kind: 'closed' });
     };
-    const walk = (root, inClosed) => {
-      const stack = [];
-      for (let c = root.firstElementChild; c; c = c.nextElementSibling) stack.push([c, inClosed]);
-      while (stack.length && !state.overflow) {
-        const [el, closedNow] = stack.pop();
+    const observeStructure = (root) => {
+      if (state.observedOpen.has(root)) return;
+      if (typeof MutationObserver !== 'function') { state.tainted = true; return; }
+      state.observedOpen.add(root);
+      const mo = new MutationObserver(onHostChange);
+      mo.observe(root, { childList: true, subtree: true });
+      observers.push({ mo, kind: 'structure' });
+    };
+    const checkSubtreeForClosed = (startNode) => {
+      if (!startNode || state.overflow || state.tainted) return;
+      const stack = [startNode];
+      while (stack.length && !state.overflow && !state.tainted) {
+        const cur = stack.pop();
+        if (!cur || cur.nodeType !== 1) continue;
         if (++state.budget > maxNodes) { state.overflow = true; return; }
-        if (closedNow && (el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe'))) {
-          state.tainted = true;
-        }
-        if (el.shadowRoot) {
-          for (let c = el.shadowRoot.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow]);
+        if (cur.shadowRoot) {
+          observeStructure(cur.shadowRoot);
+          for (let c = cur.shadowRoot.firstElementChild; c; c = c.nextElementSibling) stack.push(c);
         } else {
-          const closed = openClosed(el);
-          if (closed === 'error') { state.tainted = true; return; }
-          if (closed) {
-            state.hasClosedRoots = true;
-            state.hadClosed.add(el);
-            observeClosed(closed);
-            for (let c = closed.firstElementChild; c; c = c.nextElementSibling) stack.push([c, true]);
-          }
+          const closed = openClosed(cur);
+          if (closed === 'error' || closed) { state.tainted = true; return; }
         }
-        for (let c = el.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow]);
+        for (let c = cur.firstElementChild; c; c = c.nextElementSibling) stack.push(c);
       }
     };
-    walk(document, false);
-    if (state.overflow) { disconnectAll(); return { ok: false, token, closedTainted: true, hasClosedRoots: state.hasClosedRoots }; }
-    guards.set(token, state);
-    return { ok: true, token, closedTainted: state.tainted, hasClosedRoots: state.hasClosedRoots };
-  } catch {
-    disconnectAll();
-    return { ok: false, token, closedTainted: true, hasClosedRoots: false };
-  }
-}
-
-/** Paired post-snapshot closed-shadow-root drain & check (P1-2 & P1-4). */
-function finishClosedRootGuard(token, maxNodes) {
-  const KEY = '__impeccableClosedGuards';
-  const guards = globalThis[KEY];
-  const state = (guards instanceof Map) ? guards.get(token) : null;
-  if (guards instanceof Map) guards.delete(token);
-  if (!state || state.token !== token) return { ok: false, token, closedTainted: true, hasClosedRoots: false };
-  const disconnectAll = () => { for (const mo of state.observers) { try { mo.disconnect(); } catch {} } };
-  try {
-    for (const mo of state.observers) {
-      if (mo.takeRecords().length) state.tainted = true;
-      mo.disconnect();
+    function onHostChange(records) {
+      for (const rec of records) {
+        if (state.overflow || state.tainted) return;
+        for (const added of rec.addedNodes) if (added?.nodeType === 1) checkSubtreeForClosed(added);
+        for (const removed of rec.removedNodes) if (removed?.nodeType === 1) checkSubtreeForClosed(removed);
+      }
     }
-    const html = 'http://www.w3.org/1999/xhtml';
-    const openClosed = (el) => {
-      if (el.shadowRoot || (el.namespaceURI && el.namespaceURI !== html)) return null;
-      try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(el) ?? null; } catch { return 'error'; }
-    };
+    state.onHostChange = onHostChange;
+    observeStructure(document);
     const stack = [];
-    for (let c = document.firstElementChild; c; c = c.nextElementSibling) stack.push([c, false]);
+    for (let c = document.firstElementChild; c; c = c.nextElementSibling) stack.push([c, false, false]);
     while (stack.length && !state.overflow) {
-      const [el, closedNow] = stack.pop();
+      const [el, closedNow, markedNow] = stack.pop();
       if (++state.budget > maxNodes) { state.overflow = true; break; }
-      if (closedNow && (el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe'))) {
-        state.tainted = true;
-      }
+      const nextMarked = markedNow || isMarked(el);
+      if (closedNow && nextMarked) state.tainted = true;
       if (el.shadowRoot) {
-        for (let c = el.shadowRoot.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow]);
+        observeStructure(el.shadowRoot);
+        for (let c = el.shadowRoot.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow, nextMarked]);
       } else {
         const closed = openClosed(el);
         if (closed === 'error') { state.tainted = true; break; }
         if (closed) {
           state.hasClosedRoots = true;
-          if (!state.hadClosed.has(el)) state.tainted = true;
-          for (let c = closed.firstElementChild; c; c = c.nextElementSibling) stack.push([c, true]);
+          if (nextMarked) state.tainted = true;
+          state.hadClosed.add(el);
+          observeClosed(closed);
+          for (let c = closed.firstElementChild; c; c = c.nextElementSibling) stack.push([c, true, nextMarked]);
         }
       }
-      for (let c = el.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow]);
+      for (let c = el.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow, nextMarked]);
     }
-    return { ok: !state.overflow, token, closedTainted: state.tainted || state.overflow, hasClosedRoots: state.hasClosedRoots };
+    if (state.overflow) { disconnectAll(); return { ok: false, token, docToken, closedTainted: true, hasClosedRoots: state.hasClosedRoots }; }
+    guards.set(token, state);
+    return { ok: true, token, docToken, closedTainted: state.tainted, hasClosedRoots: state.hasClosedRoots };
   } catch {
     disconnectAll();
-    return { ok: false, token, closedTainted: true, hasClosedRoots: state.hasClosedRoots };
+    return { ok: false, token, docToken: null, closedTainted: true, hasClosedRoots: false };
   }
 }
 
-/** Collect every `backendNodeId` on `node`, its children, shadow roots, and distributed slot nodes (bounded by `max`). */
-function collectBackendIds(node, into, max) {
-  const stack = [node];
-  while (stack.length) {
-    const cur = stack.pop();
-    if (!cur) continue;
-    if (Number.isInteger(cur.backendNodeId)) {
-      into.add(cur.backendNodeId);
-      if (into.size > max) return false;
+/** Paired post-snapshot closed-shadow-root drain & check (P1-2, P1-4, P1-5). */
+function finishClosedRootGuard(token, maxNodes) {
+  const KEY = '__impeccableClosedGuards';
+  const guards = globalThis[KEY];
+  const state = (guards instanceof Map) ? guards.get(token) : null;
+  if (guards instanceof Map) guards.delete(token);
+  if (!state || state.token !== token) return { ok: false, token, docToken: null, closedTainted: true, hasClosedRoots: false };
+  const disconnectAll = () => { for (const entry of state.observers ?? []) { try { entry.mo.disconnect(); } catch {} } };
+  try {
+    for (const entry of state.observers) {
+      const recs = entry.mo.takeRecords();
+      if (recs.length) {
+        if (entry.kind === 'structure') state.onHostChange(recs);
+        else state.tainted = true;
+      }
+      entry.mo.disconnect();
     }
-    for (const child of cur.children ?? []) stack.push(child);
-    for (const root of cur.shadowRoots ?? []) stack.push(root);
-    for (const dist of cur.distributedNodes ?? []) stack.push(dist);
+    const html = 'http://www.w3.org/1999/xhtml';
+    const isMarked = (el) => el?.nodeType === 1 && (el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe'));
+    const openClosed = (el) => {
+      if (el.nodeType !== 1 || el.shadowRoot || (el.namespaceURI && el.namespaceURI !== html)) return null;
+      try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(el) ?? null; } catch { return 'error'; }
+    };
+    const stack = [];
+    for (let c = document.firstElementChild; c; c = c.nextElementSibling) stack.push([c, false, false]);
+    while (stack.length && !state.overflow && !state.tainted) {
+      const [el, closedNow, markedNow] = stack.pop();
+      if (++state.budget > maxNodes) { state.overflow = true; break; }
+      const nextMarked = markedNow || isMarked(el);
+      if (closedNow && nextMarked) { state.tainted = true; break; }
+      if (el.shadowRoot) {
+        for (let c = el.shadowRoot.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow, nextMarked]);
+      } else {
+        const closed = openClosed(el);
+        if (closed === 'error') { state.tainted = true; break; }
+        if (closed) {
+          state.hasClosedRoots = true;
+          if (nextMarked || !state.hadClosed.has(el)) { state.tainted = true; break; }
+          for (let c = closed.firstElementChild; c; c = c.nextElementSibling) stack.push([c, true, nextMarked]);
+        }
+      }
+      for (let c = el.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow, nextMarked]);
+    }
+    return { ok: !state.overflow, token, docToken: state.docToken, closedTainted: state.tainted || state.overflow, hasClosedRoots: state.hasClosedRoots };
+  } catch {
+    disconnectAll();
+    return { ok: false, token, docToken: state.docToken, closedTainted: true, hasClosedRoots: state.hasClosedRoots };
   }
-  return true;
+}
+
+/** Idempotent cleanup invoked if `finishClosedRootGuard` fails to drain a tab's closed-root guard (P2-9). */
+function cancelClosedRootGuard(token) {
+  const guards = globalThis.__impeccableClosedGuards;
+  if (!(guards instanceof Map)) return;
+  const state = guards.get(token);
+  guards.delete(token);
+  if (!state) return;
+  for (const entry of state.observers ?? []) { try { entry.mo.disconnect(); } catch {} }
 }
 
 /**
  * Resolve a remote array of DOM nodes from `finishTreeGuardInWorld` into CDP `backendNodeId`s.
  * Fails closed on any exception, missing token, failed `Runtime.getProperties`, or unresolved node (P1-1).
- * Uses shallow `depth: 0` by default so child text/attributes are never copied into the worker (P2-8),
- * piercing only when the page actually has closed shadow roots (`hasClosedRoots`).
+ * Always resolves shallowly (`depth: 0`) so child text and attributes are never copied into the worker (P2-8);
+ * closed shadow roots with secret markers or mutations are handled by the `chrome.scripting` closed-root guard.
  */
-async function resolveGuardResult(contextId, token, hasClosedRoots) {
+async function resolveGuardResult(contextId, token) {
   const res = await cmd('Runtime.evaluate', {
     expression: `(${finishTreeGuardInWorld})(${JSON.stringify(token)}, ${GUARD_FLAGGED_MAX})`,
     contextId,
     returnByValue: false,
   }).catch(() => null);
-  if (!res || res.exceptionDetails || !res.result) return { flaggedIds: new Set(), failed: true };
+  if (!res || res.exceptionDetails || !res.result) return { flaggedIds: new Set(), failed: true, consumed: false };
   const remote = res.result;
-  if (remote.value === `empty:${token}`) return { flaggedIds: new Set(), failed: false };
-  if (remote.value === 'overflow' || !remote.objectId) return { flaggedIds: new Set(), failed: true };
+  if (remote.value === `empty:${token}`) return { flaggedIds: new Set(), failed: false, consumed: true };
+  if (remote.value === 'overflow' || remote.value === 'invalidated' || !remote.objectId) {
+    return { flaggedIds: new Set(), failed: true, consumed: remote.value === 'overflow' || remote.value === 'invalidated' };
+  }
   const ids = new Set();
   const toRelease = [remote.objectId];
   let failed = false;
   try {
     const propsRes = await cmd('Runtime.getProperties', { objectId: remote.objectId, ownProperties: true }).catch(() => null);
-    if (!propsRes || propsRes.exceptionDetails || !Array.isArray(propsRes.result)) return { flaggedIds: new Set(), failed: true };
+    if (!propsRes || propsRes.exceptionDetails || !Array.isArray(propsRes.result)) return { flaggedIds: new Set(), failed: true, consumed: true };
     const elems = propsRes.result.filter((p) => /^\d+$/.test(p.name) && p.value?.objectId).map((p) => p.value.objectId);
     for (const oid of elems) toRelease.push(oid);
-    const describeParams = hasClosedRoots ? { depth: -1, pierce: true } : { depth: 0 };
     await Promise.all(elems.map(async (objectId) => {
-      const node = (await cmd('DOM.describeNode', { objectId, ...describeParams }).catch(() => null))?.node;
+      const node = (await cmd('DOM.describeNode', { objectId, depth: 0 }).catch(() => null))?.node;
       if (!node || !Number.isInteger(node.backendNodeId)) failed = true;
-      else if (hasClosedRoots) {
-        if (!collectBackendIds(node, ids, GUARD_FLAGGED_MAX * 4)) failed = true;
-      } else {
+      else {
         ids.add(node.backendNodeId);
         if (ids.size > GUARD_FLAGGED_MAX * 4) failed = true;
       }
@@ -2344,20 +2477,21 @@ async function resolveGuardResult(contextId, token, hasClosedRoots) {
   } finally {
     await Promise.all(toRelease.map((objectId) => cmd('Runtime.releaseObject', { objectId }).catch(() => undefined)));
   }
-  return { flaggedIds: ids, failed };
+  return { flaggedIds: ids, failed, consumed: true };
 }
 
 /**
  * A tree without what a secret field or marked secret container holds: it keeps its role and its states alone.
- * Its name and description go too, as a page may set either from the secret (an aria-label holding a one-time code,
- * REN-2935), and so does the text inside it. Ancestors and controls whose accessible name/description references
- * secret content also have their derived name/description scrubbed (P1-5).
+ * Its name, description, value and text-bearing properties go too, as a page may set any of them from the secret
+ * (REN-2935), and so does the text inside it. Ancestors and controls whose accessible name/description/value
+ * transitively depends on secret or DOM-flagged nodes are scrubbed to a fixed point (P1-1, P1-2).
  */
 async function withoutSecrets(nodes, { flaggedIds = null, failed = false } = {}) {
   if (failed) return [];
   // An editable region by its focusable root only: what is inside a rich-text editor is editable too, and no field.
   const editable = (n) => n.properties?.some((p) => p.name === 'editable') && n.properties?.some((p) => p.name === 'focusable' && p.value?.value === true);
-  const fields = nodes.filter((n) => FIELD_ROLES.has(n.role?.value) || editable(n));
+  const isFieldNode = (n) => FIELD_ROLES.has(n.role?.value) || editable(n);
+  const fields = nodes.filter(isFieldNode);
   const byId = new Map(nodes.map((n) => [n.nodeId, n]));
   const byBackend = new Map();
   const parentOf = new Map();
@@ -2371,7 +2505,10 @@ async function withoutSecrets(nodes, { flaggedIds = null, failed = false } = {})
     for (const c of n.childIds ?? []) parentOf.set(c, n.nodeId);
   }
   const secret = new Set();
+  // Preserve DOM-level taint independently of AX-node membership (P1-2).
+  const taintedBackends = new Set();
   const markBackend = (backendId) => {
+    if (Number.isInteger(backendId)) taintedBackends.add(backendId);
     for (const nid of byBackend.get(backendId) ?? []) secret.add(nid);
   };
   if (flaggedIds?.size) {
@@ -2380,7 +2517,7 @@ async function withoutSecrets(nodes, { flaggedIds = null, failed = false } = {})
   const described = new Map();
   const describeOnce = (backendNodeId) => {
     if (!described.has(backendNodeId)) {
-      described.set(backendNodeId, cmd('DOM.describeNode', { backendNodeId }).then((r) => r?.node ?? null, () => null));
+      described.set(backendNodeId, cmd('DOM.describeNode', { backendNodeId, depth: 0 }).then((r) => r?.node ?? null, () => null));
     }
     return described.get(backendNodeId);
   };
@@ -2421,38 +2558,83 @@ async function withoutSecrets(nodes, { flaggedIds = null, failed = false } = {})
   for (const [fid, ancs] of fieldToAncestors) {
     if (ancs.some((id) => !checkedAncestors.has(id) || failedAncestors.has(id))) secret.add(fid);
   }
-  if (!secret.size) return nodes;
+  if (!secret.size && !taintedBackends.size) return nodes;
   const drop = new Set();
-  const under = (id) => { for (const c of byId.get(id)?.childIds ?? []) if (!drop.has(c)) { drop.add(c); under(c); } };
-  for (const id of secret) under(id);
-  // Scrub derived accessible names/descriptions on non-root ancestors of secret nodes and on any node whose
-  // `relatedNodes` (labelledby/describedby) references a secret or dropped node (P1-5).
-  const secretOrDroppedBackends = new Set();
-  for (const id of [...secret, ...drop]) {
-    const b = byId.get(id)?.backendDOMNodeId;
-    if (Number.isInteger(b)) secretOrDroppedBackends.add(b);
-  }
-  const scrubMeta = new Set();
-  for (const id of secret) {
-    let cur = parentOf.get(id);
-    while (cur !== undefined) {
-      const anc = byId.get(cur);
-      if (!anc) break;
-      if (!secret.has(anc.nodeId) && !drop.has(anc.nodeId) && !ROOT_ROLES.has(anc.role?.value)) {
-        scrubMeta.add(anc.nodeId);
+  const addTaint = (node) => {
+    if (Number.isInteger(node?.backendDOMNodeId) && !taintedBackends.has(node.backendDOMNodeId)) {
+      taintedBackends.add(node.backendDOMNodeId);
+      return true;
+    }
+    return false;
+  };
+  const under = (id) => {
+    for (const c of byId.get(id)?.childIds ?? []) {
+      if (!drop.has(c)) {
+        drop.add(c);
+        addTaint(byId.get(c));
+        under(c);
       }
-      cur = parentOf.get(cur);
+    }
+  };
+  for (const id of secret) {
+    addTaint(byId.get(id));
+    under(id);
+  }
+  // Propagate taint to a fixed point across ancestors (promoting field/editable ancestors to secret so their AX value
+  // cannot leak secret descendants, P1-1) and across `relatedNodes` (labelledby/describedby) chains (P1-2).
+  const scrubMeta = new Set();
+  const referencesTainted = (p) => Array.isArray(p?.value?.relatedNodes) && p.value.relatedNodes.some((rn) => Number.isInteger(rn?.backendDOMNodeId) && taintedBackends.has(rn.backendDOMNodeId));
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const id of Array.from(secret)) {
+      let cur = parentOf.get(id);
+      while (cur !== undefined) {
+        const anc = byId.get(cur);
+        if (!anc || ROOT_ROLES.has(anc.role?.value)) break;
+        if (!secret.has(anc.nodeId) && !drop.has(anc.nodeId)) {
+          if (isFieldNode(anc)) {
+            secret.add(anc.nodeId);
+            scrubMeta.delete(anc.nodeId);
+            addTaint(anc);
+            under(anc.nodeId);
+            changed = true;
+          } else if (!scrubMeta.has(anc.nodeId)) {
+            scrubMeta.add(anc.nodeId);
+            if (addTaint(anc)) changed = true;
+            changed = true;
+          }
+        }
+        cur = parentOf.get(cur);
+      }
+    }
+    for (const id of Array.from(scrubMeta)) {
+      let cur = parentOf.get(id);
+      while (cur !== undefined) {
+        const anc = byId.get(cur);
+        if (!anc || ROOT_ROLES.has(anc.role?.value)) break;
+        if (!secret.has(anc.nodeId) && !drop.has(anc.nodeId) && !scrubMeta.has(anc.nodeId)) {
+          scrubMeta.add(anc.nodeId);
+          addTaint(anc);
+          changed = true;
+        }
+        cur = parentOf.get(cur);
+      }
+    }
+    for (const n of nodes) {
+      if (secret.has(n.nodeId) || drop.has(n.nodeId) || scrubMeta.has(n.nodeId) || ROOT_ROLES.has(n.role?.value)) continue;
+      if (n.properties?.some(referencesTainted)) {
+        scrubMeta.add(n.nodeId);
+        addTaint(n);
+        changed = true;
+      }
     }
   }
-  const referencesSecret = (p) => Array.isArray(p?.value?.relatedNodes) && p.value.relatedNodes.some((rn) => Number.isInteger(rn?.backendDOMNodeId) && secretOrDroppedBackends.has(rn.backendDOMNodeId));
-  for (const n of nodes) {
-    if (secret.has(n.nodeId) || drop.has(n.nodeId)) continue;
-    if (n.properties?.some(referencesSecret)) scrubMeta.add(n.nodeId);
-  }
   // Only states named here stay, by name: any other property may carry the page's text, a number (a bound) or other
-  // nodes and their text (Codex on #2002).
-  const roleOnly = ({ name: _name, description: _description, value: _value, properties, ...n }) => ({ ...n, properties: properties?.filter((p) => SECRET_STATES.has(p.name) && !p.value?.relatedNodes && typeof p.value?.value !== 'number'), childIds: [], secret: true });
-  const scrubbed = ({ name: _name, description: _description, properties, ...n }) => ({ ...n, ...(properties ? { properties: properties.filter((p) => !referencesSecret(p)) } : {}), ...(n.childIds ? { childIds: n.childIds.filter((c) => !drop.has(c)) } : {}) });
+  // nodes and their text (Codex on #2002). Both `roleOnly` and `scrubbed` strip name, description, value and non-state properties (P1-1).
+  const safeStates = (properties) => properties?.filter((p) => SECRET_STATES.has(p.name) && !p.value?.relatedNodes && typeof p.value?.value !== 'number');
+  const roleOnly = ({ name: _name, description: _description, value: _value, properties, ...n }) => ({ ...n, properties: safeStates(properties), childIds: [], secret: true });
+  const scrubbed = ({ name: _name, description: _description, value: _value, properties, ...n }) => ({ ...n, ...(properties ? { properties: safeStates(properties) } : {}), ...(n.childIds ? { childIds: n.childIds.filter((c) => !drop.has(c)) } : {}) });
   return nodes
     .filter((n) => !drop.has(n.nodeId))
     .map((n) => (secret.has(n.nodeId) ? roleOnly(n) : scrubMeta.has(n.nodeId) ? scrubbed(n) : n));
@@ -2461,7 +2643,7 @@ async function withoutSecrets(nodes, { flaggedIds = null, failed = false } = {})
 /**
  * Reads one frame's accessibility tree bracketed by an isolated-world pre/post secret & mutation guard (REN-3303, REN-3304).
  * Fails closed (`[]`) if the isolated world cannot be created, arming throws/fails, finishing throws/mismatches token,
- * or any closed-shadow-root guard reports taint or failure (P1-1, P1-2, P1-6).
+ * or any closed-shadow-root guard reports taint or failure (P1-1, P1-2, P1-6). Cancels unconsumed guards in `finally` (P2-9).
  */
 async function readGuardedTree(frameId, targetFrameId, closedState) {
   if (!targetFrameId || closedState.failed) return [];
@@ -2470,22 +2652,35 @@ async function readGuardedTree(frameId, targetFrameId, closedState) {
   const contextId = Number.isInteger(created?.executionContextId) ? created.executionContextId : null;
   if (contextId === null) return [];
   const pre = await cmd('Runtime.evaluate', {
-    expression: `(${armTreeGuardInWorld})(${JSON.stringify(token)}, ${JSON.stringify(SECRET_NAME.source)}, ${GUARD_NODES_MAX}, ${GUARD_FLAGGED_MAX})`,
+    expression: `(${armTreeGuardInWorld})(${JSON.stringify(token)}, ${JSON.stringify(SECRET_NAME.source)}, ${GUARD_NODES_MAX}, ${GUARD_FLAGGED_MAX}, ${GUARD_ENTRIES_MAX}, ${GUARD_TTL_MS})`,
     contextId,
     returnByValue: true,
   }).catch(() => null);
   const preVal = pre && !pre.exceptionDetails ? pre.result?.value : null;
   if (preVal?.armed !== true || preVal.token !== token || preVal.overflow === true) return [];
-  const raw = (await cmd('Accessibility.getFullAXTree', frameId ? { frameId } : undefined).catch(() => null))?.nodes ?? null;
-  const post = await resolveGuardResult(contextId, token, closedState.hasClosedRoots);
-  if (!raw) return null;
-  return withoutSecrets(raw, { flaggedIds: post.flaggedIds, failed: post.failed });
+  let consumed = false;
+  try {
+    const raw = (await cmd('Accessibility.getFullAXTree', frameId ? { frameId } : undefined).catch(() => null))?.nodes ?? null;
+    const post = await resolveGuardResult(contextId, token);
+    consumed = post.consumed;
+    if (!raw) return null;
+    return withoutSecrets(raw, { flaggedIds: post.flaggedIds, failed: post.failed });
+  } finally {
+    if (!consumed) {
+      await cmd('Runtime.evaluate', {
+        expression: `(${cancelTreeGuardInWorld})(${JSON.stringify(token)})`,
+        contextId,
+        returnByValue: true,
+      }).catch(() => undefined);
+    }
+  }
 }
 
 /**
  * The walked tab's accessibility tree, as a screen reader starts from it: the top document's, and each frame's of the
  * same site by its frame element (another site's is listed as null, never read), with each secret field by its role only.
- * Serialized per worker so overlapping `hear` requests never interfere (P1-6).
+ * Serialized per worker so overlapping `hear` requests never interfere (P1-6). Requires matching pre/post closed-root
+ * completion evidence for every guarded document (P1-5) and never follows redacted iframes (P1-6).
  */
 function hearTree() {
   const run = async () => {
@@ -2498,21 +2693,35 @@ function hearTree() {
     const closedToken = `c${++guardTokenSeq}`;
     const canScript = Boolean(walk?.tabId && typeof chrome?.scripting?.executeScript === 'function');
     const closedPre = canScript
-      ? await chrome.scripting.executeScript({ target: { tabId: walk.tabId, allFrames: true }, injectImmediately: true, func: armClosedRootGuard, args: [closedToken, GUARD_NODES_MAX] }).catch(() => null)
+      ? await chrome.scripting.executeScript({ target: { tabId: walk.tabId, allFrames: true }, injectImmediately: true, func: armClosedRootGuard, args: [closedToken, GUARD_NODES_MAX, GUARD_ENTRIES_MAX, GUARD_TTL_MS] }).catch(() => null)
       : [];
-    const closedState = {
-      failed: canScript && (!Array.isArray(closedPre) || closedPre.length === 0 || closedPre.some((r) => !r?.result?.ok || r.result.token !== closedToken || r.result.closedTainted)),
-      hasClosedRoots: Array.isArray(closedPre) && closedPre.some((r) => r?.result?.hasClosedRoots === true),
-    };
+    const preFrames = new Map();
+    const closedState = { failed: false };
+    if (canScript) {
+      if (!Array.isArray(closedPre) || closedPre.length === 0) {
+        closedState.failed = true;
+      } else {
+        for (const r of closedPre) {
+          if (!Number.isInteger(r?.frameId) || preFrames.has(r.frameId) || !r?.result?.ok || r.result.token !== closedToken || typeof r.result.docToken !== 'string' || !r.result.docToken || r.result.closedTainted) {
+            closedState.failed = true;
+            break;
+          }
+          preFrames.set(r.frameId, { documentId: r.documentId ?? null, docToken: r.result.docToken });
+        }
+        if (!preFrames.has(0)) closedState.failed = true;
+      }
+    }
     let nodes = [];
     const frames = [];
+    let closedFinished = false;
     try {
-      // Frames are found in the tree once it is without secrets: a frame inside a secret field goes with the field (Codex on #2002).
+      // Frames are found in the tree once it is without secrets: a secret or redacted iframe is never followed (P1-6).
       nodes = (await readGuardedTree(undefined, frameTree.frame.id, closedState)) ?? [];
       const queue = nodes.filter(isFrameNode);
       while (queue.length && frames.length < FRAMES_MAX) {
         const el = queue.shift().backendDOMNodeId;
-        const frameId = (await cmd('DOM.describeNode', { backendNodeId: el }).catch(() => null))?.node?.frameId;
+        const desc = (await cmd('DOM.describeNode', { backendNodeId: el, depth: 0 }).catch(() => null))?.node;
+        const frameId = desc && !secretMarker(desc) ? desc.frameId : null;
         const inner = frameId && ours(urls.get(frameId)) ? await readGuardedTree(frameId, frameId, closedState) : null;
         frames.push([el, inner]);
         for (const n of inner ?? []) if (isFrameNode(n)) queue.push(n);
@@ -2520,11 +2729,28 @@ function hearTree() {
     } finally {
       if (canScript) {
         const closedPost = await chrome.scripting.executeScript({ target: { tabId: walk.tabId, allFrames: true }, injectImmediately: true, func: finishClosedRootGuard, args: [closedToken, GUARD_NODES_MAX] }).catch(() => null);
-        if (!Array.isArray(closedPost) || closedPost.length === 0 || closedPost.some((r) => !r?.result?.ok || r.result.token !== closedToken || r.result.closedTainted)) {
+        if (!Array.isArray(closedPost) || closedPost.length !== preFrames.size) {
           closedState.failed = true;
+        } else {
+          closedFinished = true;
+          const seenPost = new Set();
+          for (const r of closedPost) {
+            const expected = Number.isInteger(r?.frameId) ? preFrames.get(r.frameId) : null;
+            if (!expected || seenPost.has(r.frameId) || !r?.result?.ok || r.result.token !== closedToken || r.result.closedTainted || r.result.docToken !== expected.docToken || (r.documentId ?? null) !== expected.documentId) {
+              closedState.failed = true;
+              break;
+            }
+            seenPost.add(r.frameId);
+          }
+          if (seenPost.size !== preFrames.size) closedState.failed = true;
+        }
+        if (!closedFinished) {
+          await chrome.scripting.executeScript({ target: { tabId: walk.tabId, allFrames: true }, injectImmediately: true, func: cancelClosedRootGuard, args: [closedToken] }).catch(() => undefined);
         }
       }
     }
+    const sameOriginRead = 1 + frames.filter(([, inner]) => inner !== null).length;
+    if (canScript && sameOriginRead > preFrames.size) closedState.failed = true;
     if (closedState.failed) return { nodes: [], frames: [] };
     return { nodes, frames };
   };

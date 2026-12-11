@@ -206,8 +206,13 @@ describe('agent session', () => {
       async executeScript({ func, args: callArgs }) {
         if (['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name)) return [{ frameId: 0, result: 0 }];
         if (['armClosedRootGuard', 'finishClosedRootGuard'].includes(func?.name)) {
-          return [{ frameId: 0, result: { ok: true, token: callArgs?.[0], closedTainted: false, hasClosedRoots: false } }];
+          return chrome.webNavigation.frames.map((f) => ({
+            frameId: f.frameId,
+            documentId: `doc-${f.frameId}`,
+            result: { ok: true, token: callArgs?.[0], docToken: `${callArgs?.[0]}:${f.frameId}`, closedTainted: false, hasClosedRoots: false },
+          }));
         }
+        if (func?.name === 'cancelClosedRootGuard') return [];
         return [];
       },
     },
