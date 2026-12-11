@@ -827,6 +827,47 @@ fn gemini_install_merges_into_commented_settings_and_force_never_wipes() {
 }
 
 #[test]
+fn gemini_settings_handles_empty_whitespace_and_trailing_commas() {
+    let dir = tmp_dir("gemini-empty-trailing-comma");
+    let root = dir.to_string_lossy().into_owned();
+    let bundle = jsp::join(&[&root, "bundle"]);
+    let project = jsp::join(&[&root, "project"]);
+    write(
+        &jsp::join(&[&bundle, ".gemini", "settings.json"]),
+        &json!({"hooks": {"AfterAgent": [{"hooks": [{"type": "command",
+            "command": "[ ! -f \"$GEMINI_PROJECT_DIR/.gemini/skills/impeccable/scripts/impeccable\" ] || \"$GEMINI_PROJECT_DIR/.gemini/skills/impeccable/scripts/impeccable\" hook"}]}]}}).to_string(),
+    );
+    let settings = jsp::join(&[&project, ".gemini", "settings.json"]);
+    let sys = sys_with_home("/nonexistent-home");
+
+    // Empty / whitespace-only settings.json is treated as empty object.
+    write(&settings, "  \n\t\n");
+    copy_provider_hooks(&sys, &bundle, &project, &[".gemini"], false, None, None).unwrap();
+    let after_empty: Value = serde_json::from_str(&read(&settings)).unwrap();
+    assert!(after_empty["hooks"]["AfterAgent"].is_array());
+
+    // Comments + trailing commas merge cleanly and keep a .bak copy.
+    let trailing = "{\n  // model config\n  \"model\": {\"name\": \"gemini-3-pro\",},\n}\n";
+    write(&settings, trailing);
+    copy_provider_hooks(&sys, &bundle, &project, &[".gemini"], false, None, None).unwrap();
+    let merged: Value = serde_json::from_str(&read(&settings)).unwrap();
+    assert_eq!(merged["model"]["name"], "gemini-3-pro");
+    assert!(merged["hooks"]["AfterAgent"].is_array());
+    assert_eq!(read(&format!("{settings}.bak")), trailing);
+
+    // Truly broken settings.json is never overwritten and names the file, reason, and backup command.
+    write(&settings, "{ \"model\": ");
+    let err = copy_provider_hooks(&sys, &bundle, &project, &[".gemini"], false, None, None).unwrap_err();
+    assert!(err.contains(&settings), "{err}");
+    assert!(err.contains("isn't valid JSON"), "{err}");
+    assert!(err.contains(".bak"), "{err}");
+    assert!(err.contains("impeccable install"), "{err}");
+    assert_eq!(read(&settings), "{ \"model\": ");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn user_scope_keeps_project_hook_when_bundle_has_no_replacement() {
     let dir = tmp_dir("claude-user-hook-missing-bundle-manifest");
     let root = dir.to_string_lossy().into_owned();

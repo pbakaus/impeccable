@@ -1929,3 +1929,76 @@ fn antigravity_symlinked_settings_to_other_name_checks_approval_status() {
     let final_doc: Value = serde_json::from_slice(&fs::read(&real_file).unwrap()).unwrap();
     assert_eq!(final_doc["permissions"]["allow"], json!(["command(ls)", "read_file(/tmp)"]));
 }
+
+#[test]
+fn empty_and_whitespace_json_files_are_treated_as_empty_object() {
+    for (harness, rel, is_mcp) in [
+        ("antigravity", "config/mcp_config.json", true),
+        ("cursor", "mcp.json", true),
+        ("opencode", "opencode.json", true),
+        ("copilot", "mcp-config.json", true),
+        ("claude", "settings.json", false),
+        ("codex", "hooks.json", false),
+    ] {
+        for blank in [&b""[..], &b"   \n\t\r\n"[..], "\u{feff} \n".as_bytes()] {
+            let root = temp();
+            let mut s = spec(harness, root.clone());
+            if is_mcp {
+                s.mcp_entries.insert(
+                    "impeccable".into(),
+                    json!({"command": "/x/mcp", "args": ["mcp"]}),
+                );
+            } else {
+                s.hooks.push(Hook {
+                    event: "SessionStart".into(),
+                    matcher: None,
+                    command: "loop-hook".into(),
+                    timeout: None,
+                    run_async: None,
+                    async_rewake: None,
+                });
+            }
+            let p = root.join(rel);
+            let rendered = render(&s, &p, Some(blank))
+                .unwrap_or_else(|e| panic!("{harness} {rel} blank failed: {e:?}"));
+            let doc: Value = serde_json::from_slice(&rendered).unwrap();
+            assert!(doc.is_object(), "{harness} {rel}: {doc}");
+        }
+    }
+}
+
+#[test]
+fn jsonc_comments_and_trailing_commas_supported_where_agent_reads_them() {
+    for (harness, rel, section) in [
+        ("antigravity", "config/mcp_config.json", "mcpServers"),
+        ("cursor", "mcp.json", "mcpServers"),
+        ("opencode", "opencode.json", "mcp"),
+    ] {
+        let root = temp();
+        let mut s = spec(harness, root.clone());
+        s.mcp_entries.insert(
+            "impeccable".into(),
+            json!({"command": "/x/mcp", "args": ["mcp"]}),
+        );
+        let jsonc = format!(
+            "// user note with http://example.test\n{{\n  /* block comment */\n  \"{section}\": {{\n    \"mine\": {{\"command\": \"mine\", \"args\": [\"a,}}\",],}},\n  }},\n}}\n"
+        );
+        let p = root.join(rel);
+        let rendered = render(&s, &p, Some(jsonc.as_bytes()))
+            .unwrap_or_else(|e| panic!("{harness} {rel} jsonc failed: {e:?}"));
+        let doc: Value = serde_json::from_slice(&rendered).unwrap();
+        assert_eq!(doc[section]["mine"]["command"], json!("mine"));
+        assert_eq!(doc[section]["mine"]["args"], json!(["a,}"]));
+        assert_eq!(doc[section]["impeccable"]["command"], json!("/x/mcp"));
+
+        // Unterminated block comment and duplicate keys must still be refused.
+        assert_eq!(
+            render(&s, &p, Some(b"{ /* unterminated")).unwrap_err().0,
+            "invalid_settings"
+        );
+        assert_eq!(
+            render(&s, &p, Some(b"{\"a\": 1, \"a\": 2,}")).unwrap_err().0,
+            "invalid_settings"
+        );
+    }
+}

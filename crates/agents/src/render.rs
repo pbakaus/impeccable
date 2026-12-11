@@ -68,6 +68,26 @@ pub(super) fn json_entries_file(s: &Spec, path: &Path) -> bool {
     }
 }
 
+pub(super) fn jsonc_allowed(harness: &str) -> bool {
+    matches!(harness, "antigravity" | "cursor" | "opencode")
+}
+
+pub(super) fn parse_unique_json_for(bytes: &[u8], allow_jsonc: bool) -> Result<Value, String> {
+    if impeccable_common::jsonc::is_blank_bytes(bytes) {
+        return Ok(json!({}));
+    }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if allow_jsonc {
+        let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+        let (stripped, _) = impeccable_common::jsonc::strip_jsonc(text).map_err(str::to_string)?;
+        if stripped.trim().is_empty() {
+            return Ok(json!({}));
+        }
+        return parse_unique_json(stripped.as_bytes()).map_err(|e| e.to_string());
+    }
+    parse_unique_json(bytes).map_err(|e| e.to_string())
+}
+
 pub(super) fn render(
     s: &Spec,
     path: &Path,
@@ -86,8 +106,9 @@ pub(super) fn render(
     if is_rule {
         return render_rule(s, before);
     }
+    let allow_jsonc = jsonc_allowed(&s.harness);
     let mut value = if let Some(b) = before {
-        parse_unique_json(b).map_err(|_| {
+        parse_unique_json_for(b, allow_jsonc).map_err(|_| {
             (
                 "invalid_settings",
                 format!("Refusing non-plain JSON at {}", path.display()),
@@ -232,7 +253,9 @@ pub(super) fn installed_on_disk(s: &Spec) -> Option<PathBuf> {
         return Some(rules);
     }
     let hooks = hooks_file(s);
-    let value = fs::read(&hooks).ok().and_then(|b| parse_unique_json(&b).ok())?;
+    let value = fs::read(&hooks)
+        .ok()
+        .and_then(|b| parse_unique_json_for(&b, jsonc_allowed(&s.harness)).ok())?;
     s.hooks
         .iter()
         .any(|h| {
@@ -248,10 +271,11 @@ pub(super) fn installed_on_disk(s: &Spec) -> Option<PathBuf> {
 /// The spec's hooks still in `settings` (JSON) in a form the engine didn't
 /// write: same command, other fields changed. Undo leaves them, and says so.
 pub(super) fn drifted_hooks(s: &Spec, settings: &[u8], original: Option<&[u8]>) -> Vec<String> {
-    let Ok(value) = parse_unique_json(settings) else {
+    let allow_jsonc = jsonc_allowed(&s.harness);
+    let Ok(value) = parse_unique_json_for(settings, allow_jsonc) else {
         return vec![];
     };
-    let original = original.and_then(|b| parse_unique_json(b).ok());
+    let original = original.and_then(|b| parse_unique_json_for(b, allow_jsonc).ok());
     let mut out = Vec::new();
     for h in &s.hooks {
         let Some(entries) = value.get(s.hooks_key()).and_then(|v| v.get(&h.event)).and_then(Value::as_array) else {
@@ -361,14 +385,15 @@ fn remove_json_hooks(
     current: &[u8],
     original: Option<&[u8]>,
 ) -> Result<Option<Vec<u8>>, (&'static str, String, i32)> {
-    let mut cur = parse_unique_json(current).map_err(|_| {
+    let allow_jsonc = jsonc_allowed(&s.harness);
+    let mut cur = parse_unique_json_for(current, allow_jsonc).map_err(|_| {
         (
             "invalid_settings",
             "Refusing invalid JSON during undo".into(),
             4,
         )
     })?;
-    let orig = original.and_then(|b| parse_unique_json(b).ok());
+    let orig = original.and_then(|b| parse_unique_json_for(b, allow_jsonc).ok());
     let Some(root) = cur.as_object_mut() else {
         return Ok(None);
     };
@@ -913,8 +938,9 @@ fn mcp_entry(s: &Spec, given: &Value) -> Value {
 /// Edited entries must keep the journal even when other entries were removed.
 pub(super) fn drifted_http_servers(s: &Spec, path: &Path, current: &[u8], original: Option<&[u8]>) -> Vec<String> {
     if !json_entries_file(s, path) || approvals_file(s, path) { return vec![]; }
-    let Ok(current) = parse_unique_json(current) else { return vec![] };
-    let original = original.and_then(|b| parse_unique_json(b).ok());
+    let allow_jsonc = jsonc_allowed(&s.harness);
+    let Ok(current) = parse_unique_json_for(current, allow_jsonc) else { return vec![] };
+    let original = original.and_then(|b| parse_unique_json_for(b, allow_jsonc).ok());
     let section = if s.harness == "opencode" { "mcp" } else { "mcpServers" };
     s.mcp_entries.iter().filter_map(|(name, given)| {
         let wanted = mcp_entry(s, given);
@@ -933,13 +959,14 @@ pub(super) fn render_json_entries(
     original: Option<&[u8]>,
     undo: bool,
 ) -> Result<Vec<u8>, (&'static str, String, i32)> {
+    let allow_jsonc = jsonc_allowed(&s.harness);
     let mut doc = before
-        .map(parse_unique_json)
+        .map(|b| parse_unique_json_for(b, allow_jsonc))
         .transpose()
         .map_err(|_| invalid_toml("Invalid MCP JSON"))?
         .unwrap_or(json!({}));
     let prior = original
-        .map(parse_unique_json)
+        .map(|b| parse_unique_json_for(b, allow_jsonc))
         .transpose()
         .map_err(|_| invalid_toml("Invalid original MCP JSON"))?
         .unwrap_or(json!({}));
@@ -1006,7 +1033,11 @@ pub(super) fn render_json_entries(
             root.remove("permissions");
         }
     }
-    if before.and_then(|b| parse_unique_json(b).ok()).as_ref() == Some(&doc) {
+    if before
+        .and_then(|b| parse_unique_json_for(b, allow_jsonc).ok())
+        .as_ref()
+        == Some(&doc)
+    {
         return Ok(before.unwrap().to_vec());
     }
     let mut bytes = serde_json::to_vec_pretty(&doc)
