@@ -13,7 +13,7 @@ import http from 'node:http';
 import {
   versionsGate, lockGate, proKeyringGate, changelogGate, tagsGate, branchGate,
   signedOutGate, paragraphs, runGates, workspaceVersion,
-  prelaunchWords, prelaunchCopyGate, signInOffered,
+  extractChangelogBlocks, prelaunchWords, prelaunchCopyGate, signInOffered,
 } from '../scripts/release-gates.mjs';
 
 const V = '4.14.0';
@@ -258,14 +258,50 @@ describe('prelaunchCopyGate (release notes before launch)', () => {
     assert.deepEqual(prelaunchWords('A pro tip: the process improves signage and design.'), []);
   });
 
-  it('refuses while sign-in is off, passes with the flag or once sign-in is open', () => {
+  it('always refuses Pro/account words even when sign-in is open, unless allowed explicitly', () => {
     const text = 'With Impeccable Pro, designer connects.';
     const off = prelaunchCopyGate(text, { offered: false });
     assert.equal(off.ok, false);
     assert.match(off.detail, /item 1 "Pro"/);
-    assert.equal(prelaunchCopyGate(text, { offered: false, allow: true }).ok, true);
-    assert.equal(prelaunchCopyGate(text, { offered: true }).ok, true);
+    assert.match(off.detail, /changelog-free-ok/);
+    // Even after launch (offered: true), the free-only changelog gate stays on.
+    const on = prelaunchCopyGate(text, { offered: true });
+    assert.equal(on.ok, false);
+    assert.match(on.detail, /item 1 "Pro"/);
+    assert.equal(prelaunchCopyGate(text, { offered: true, allow: true }).ok, true);
     assert.equal(prelaunchCopyGate('Faster detect.', { offered: false }).ok, true);
+  });
+
+  it('allows a single genuinely free block via changelog-free-ok without exempting other items', () => {
+    const html = [
+      '<p class="cf-entry-lead">Faster local scans.</p>',
+      '<ul class="cf-items">',
+      '<li><!-- changelog-free-ok: explains offline use --><strong>Offline scans.</strong> Works locally without an account.</li>',
+      '<li><strong>Faster detect.</strong> Cuts scan time in half.</li>',
+      '</ul>',
+    ].join('\n');
+    const ok = prelaunchCopyGate(extractChangelogBlocks(html));
+    assert.equal(ok.ok, true);
+    assert.match(ok.detail, /1 item\(s\) allowed via changelog-free-ok/);
+
+    const mixed = html.replace('Cuts scan time in half.', 'Syncs with Impeccable Pro.');
+    const bad = prelaunchCopyGate(extractChangelogBlocks(mixed));
+    assert.equal(bad.ok, false);
+    assert.match(bad.detail, /item 3 "Pro"/);
+
+    const nested = '<div>Pro sync.<p><!-- changelog-free-ok: offline use -->No account needed.</p></div>';
+    const leaked = prelaunchCopyGate(extractChangelogBlocks(nested));
+    assert.equal(leaked.ok, false);
+    assert.match(leaked.detail, /item 1 "Pro"/);
+  });
+
+  it('refuses a blank or reasonless changelog-free-ok marker', () => {
+    for (const marker of ['<!-- changelog-free-ok: -->', '<!-- changelog-free-ok -->', '<!-- changelog-free-ok:   -->']) {
+      const html = `<ul class="cf-items"><li>${marker}<strong>Offline.</strong> Works without an account.</li></ul>`;
+      const r = prelaunchCopyGate(extractChangelogBlocks(html));
+      assert.equal(r.ok, false, marker);
+      assert.match(r.detail, /blank changelog-free-ok marker/);
+    }
   });
 
   describe('signInOffered', () => {

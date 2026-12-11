@@ -26,8 +26,9 @@
  *                "Launch flags")
  *
  * scripts/release.mjs also runs prelaunchCopyGate on the release notes it is
- * about to publish: no Pro, account, sign-in or subscription while the
- * account server's launch flag is off, unless --allow-prelaunch-copy.
+ * about to publish: skill, CLI, and extension entries on impeccable.style
+ * describe only free features (even after launch), with per-item
+ * `<!-- changelog-free-ok: <reason> -->` markers or --allow-pro-copy.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -273,12 +274,13 @@ export function signedOutGate(root) {
     : pass(`${files.length} files scanned`);
 }
 
-// Release notes and the changelog entry go out the moment a release is tagged,
-// beta included: a GitHub prerelease is public. cli-v4.13.3's first bullet
-// named Pro before launch, and someone saw it. So while the account server
-// says sign-in is off, notes that name Pro, an account, signing in or a
-// subscription stop the release unless --allow-prelaunch-copy says the words
-// were meant. "Pro" is matched with its capital so "pro tip" does not trip it.
+// Release notes and changelog entries on impeccable.style for skill, CLI, and
+// extension describe only what a free user gets, even after launch (Pro,
+// account, and Loop-in-the-app release notes belong in the app's What's new).
+// An individual genuinely free <li> or <p> block may opt out with
+// `<!-- changelog-free-ok: <reason> -->`; --allow-pro-copy /
+// --allow-prelaunch-copy remains an explicit maintainer override.
+// "Pro" is matched with its capital so "pro tip" does not trip it.
 const PRELAUNCH_WORDS = [
   /\bPro\b/g,
   /\baccounts?\b/gi,
@@ -286,6 +288,9 @@ const PRELAUNCH_WORDS = [
   /\blog(?:s|ged|ging)?[\s\u00a0-]*in\b/gi,
   /\bsubscri(?:be[sd]?|bing|ptions?)\b/gi,
 ];
+
+const FREE_OK_MARKER = /<!--\s*changelog-free-ok(?:\s*:\s*([\s\S]*?))?\s*-->/gi;
+const HTML_COMMENT = /<!--[\s\S]*?-->/g;
 
 export const PRODUCTION_ACCOUNT_URL = 'https://api.impeccable.style';
 
@@ -317,17 +322,68 @@ export function prelaunchWords(text) {
 }
 
 /**
- * Release notes (and the changelog entry they come from) name no pre-launch
- * feature while sign-in is off. `offered` is signInOffered()'s answer;
- * `allow` is --allow-prelaunch-copy.
+ * Split a changelog entry's HTML scope into rendered blocks (one per <li>/<p>/
+ * heading/caption/div), tracking any per-block `<!-- changelog-free-ok: <reason> -->`
+ * exemption before stripping HTML comments and tags.
  */
-export function prelaunchCopyGate(text, { offered, allow = false } = {}) {
-  if (offered) return pass('sign-in is open, so the notes may name Pro and accounts');
-  const found = prelaunchWords(text);
-  if (!found.length) return pass('the changelog entry names no Pro, account, sign-in or subscription');
+export function extractChangelogBlocks(entryScope) {
+  const comments = [];
+  const masked = entryScope.replace(HTML_COMMENT, (m) => `\0COMMENT_${comments.push(m) - 1}\0`);
+  return masked
+    .split(/<\/?(?:li|p|h\d|figcaption|div|ul|ol)\b[^>]*>/i)
+    .map((chunk) => {
+      const raw = chunk.replace(/\0COMMENT_(\d+)\0/g, (_, idx) => comments[Number(idx)]);
+      const markers = [...raw.matchAll(FREE_OK_MARKER)];
+      const invalidMarker = markers.some((m) => (m[1]?.trim() ?? '').length === 0);
+      const exempt = markers.length > 0 && !invalidMarker;
+      const text = raw
+        .replace(HTML_COMMENT, '')
+        .replace(/<[^>]+>/g, '')
+        .replace(/&(?:nbsp|#160|#x[aA]0);/g, ' ')
+        .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+        .replace(/\s+/g, ' ')
+        .trim();
+      return { text, exempt, invalidMarker };
+    })
+    .filter((block) => block.text.length > 0 || block.invalidMarker);
+}
+
+/**
+ * Free-only changelog gate for skill, CLI, and extension releases.
+ * Always runs regardless of whether sign-in is open (`offered` is kept in the
+ * options signature for backwards compatibility but does not disable the gate).
+ * Accepts either plain newline-delimited text or blocks from
+ * `extractChangelogBlocks(entryScope)`.
+ */
+export function prelaunchCopyGate(input, { allow = false } = {}) {
+  const blocks = Array.isArray(input)
+    ? input
+    : String(input).split('\n').map((text) => ({ text, exempt: false, invalidMarker: false }));
+  const badMarkers = [];
+  const found = [];
+  let exemptCount = 0;
+  blocks.forEach((block, i) => {
+    if (block.invalidMarker) badMarkers.push(`item ${i + 1}`);
+    if (block.exempt) {
+      exemptCount += 1;
+      return;
+    }
+    const hits = PRELAUNCH_WORDS.flatMap((re) => [...block.text.matchAll(re)]).sort((a, b) => a.index - b.index);
+    for (const m of hits) found.push({ line: i + 1, word: m[0] });
+  });
+  if (badMarkers.length) {
+    return refuse(`blank changelog-free-ok marker on ${badMarkers.join(', ')}. Include a non-empty reason, e.g. <!-- changelog-free-ok: explains offline local use -->.`);
+  }
+  if (!found.length) {
+    return pass(
+      exemptCount
+        ? `the changelog entry describes free features only (${exemptCount} item(s) allowed via changelog-free-ok)`
+        : 'the changelog entry names no Pro, account, sign-in or subscription'
+    );
+  }
   const list = found.map(({ line, word }) => `item ${line} "${word}"`).join(', ');
-  if (allow) return pass(`--allow-prelaunch-copy: shipping pre-launch words on purpose (${list})`);
-  return refuse(`sign-in is not open yet, and the changelog entry these release notes come from names ${list}. Release notes and the changelog entry are public the moment the release is tagged, prerelease or not. Reword the entry, or pass --allow-prelaunch-copy if the words are meant to ship before launch.`);
+  if (allow) return pass(`--allow-pro-copy: shipping Pro/account words on purpose (${list})`);
+  return refuse(`skill, CLI, and extension changelog entries describe free features only, and this entry names ${list}. Move Pro/account notes to the app's What's new, add <!-- changelog-free-ok: <reason> --> on a genuinely free item, or pass --allow-pro-copy (or --allow-prelaunch-copy) to override.`);
 }
 
 /** Runs every gate; returns [{ id, ok, detail }]. */
