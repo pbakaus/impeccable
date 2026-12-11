@@ -1856,7 +1856,7 @@ const TEXT_FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutto
 const ROOT_ROLES = new Set(['RootWebArea', 'WebArea']);
 const NON_TEXT_INPUT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|time)$/;
 const SECRET_MARKERS = new Set(['data-impeccable-secret-field', 'data-impeccable-secret-maybe']);
-/** Normalize fullwidth forms, Latin diacritics (without decomposing CJK/Hangul), camelCase, acronyms (`CCNumber` -> `CC Number`), digit boundaries (`otp1` -> `otp 1`), and punctuation before matching secret identifiers (REN-3303, Round 9 P1-2, Round 20 P1-1, Round 21 P1-2). */
+/** Normalize fullwidth forms, Latin diacritics (without decomposing CJK/Hangul), camelCase, acronyms (`CCNumber` -> `CC Number`), digit boundaries (`otp1` -> `otp 1`), and punctuation before matching secret identifiers. */
 function normalizeSecretText(s) {
   return String(s ?? '')
     .normalize('NFKC')
@@ -1874,12 +1874,12 @@ function normalizeSecretText(s) {
  * Broad name heuristic for unmarked password, payment card, PIN and one-time/verification code fields.
  * Covers English, major Western European Latin-script checkout/auth vocabularies (DE/ES/FR/IT/PT/NL via Latin diacritic folding),
  * and common CJK/Cyrillic/Arabic auth & card terms; explicit `type="password"`, `autocomplete="cc-*|*-password|one-time-code"`,
- * and `data-impeccable-secret-field` markers remain language-independent across all locales (REN-3303, Round 20 P1-1, Round 21 P1-2, Round 22 P2-5).
+ * and `data-impeccable-secret-field` markers remain language-independent across all locales.
  * Passive card-mention phrases sit at the end so `STRONG_SECRET_DESC` (used for contextual descriptions on unambiguous ordinary fields)
- * still catches every explicit secret instruction (verification code, PIN, card number, password, CVV, etc.) while allowing passive billing guidance (Round 22 P1-3).
+ * still catches every explicit secret instruction (verification code, PIN, card number, password, CVV, etc.) while allowing passive billing guidance.
  */
 const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|code\s+(?:zur|fur)\s+(?:bestatigung|verifizierung|anmeldung|authentifizierung)|numero\s+de\s+tarjeta|codigo\s+(?:de\s+(?:seguridad|verificacion|confirmacion|acceso|autenticacion|inicio\s+de\s+sesion)|para\s+(?:verificar|confirmar|autenticar))|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+(?:de\s+(?:securite|verification|confirmation|connexion|validation|acces)|d\s*(?:authentification|acces|activation))|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica|conferma|accesso|autenticazione)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao|confirmacao|acesso|autenticacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode|bevestigingscode|toegangscode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|account(?:\s+(?:num(?:ber)?|no))?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder|owner(?:\s+name)?)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|account(?:num(?:ber)?)?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder|owner(?:name)?)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|owner(?:\s+name)?|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:c\s+v\s+[vcn](?:\s*2)?|c\s+s\s+c|o\s+t\s+p|s\s+s\s+n|m\s+f\s+a|t\s+o\s+t\s+p|p\s+i\s+n|c\s+i\s+d|p\s+a\s+n|2\s+f\s+a)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|secure|3\s*d\s*s?(?:\s+secure)?|authenticator|recovery|backup|one\s*time|single\s*use|one\s*use|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:enticat(?:e|ion)|oriz(?:e|ation))?|log\s*in|sign\s*in|confirm(?:ation)?|activation|validation|challenge|sms|text\s+message|e\s*mail|temp(?:orary)?|access|unlock|reset|transaction|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:two|2|multi|second)\s*(?:step|factor)\s*(?:verif(?:y|ication)|auth(?:enticat(?:e|ion)|oriz(?:e|ation))?|code|log\s*in|sign\s+in|check|challenge)\b|\b(?:two|2|multi|second)\s*factor\b|\bcode\s+(?:sent\s+(?:by|via|to)\s+(?:(?:your|the)\s+)?(?:sms|text|phone|mobile|e\s*mail|mail|inbox|device|app|number|authenticator|account)|from\s+(?:(?:your|the)\s+)?(?:sms|text|phone|e\s*mail|mail|inbox|authenticator|app|device)|we\s+(?:just\s+)?sent|you\s+received|to\s+(?:confirm|verify|sign\s+in|log\s+in|continue|authenticate|authorize|unlock)|for\s+(?:(?:the|your|this|my)\s+)?(?:verif(?:y|ication)|auth(?:entication|enticator|orization)?|confirm(?:ation)?|activation|validation|challenge|security|log\s*in|sign\s+in|signin|2\s*fa|mfa|two\s*(?:step|factor)|access|unlock|reset|recovery|account|payment|transaction|checkout|identity|device|session))\b|\b(?:pin|passcode|otp|token)\s+for\s+(?:(?:the|your|this|my)\s+)?(?:verif(?:y|ication)|auth(?:entication|enticator)?|confirm(?:ation)?|security|login|log\s+in|sign\s+in|access|unlock)\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b(?:\d+|four|five|six|seven|eight|nine|ten)\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:mpin|tpin|epin|ipin)\b|\b(?:security|card|atm|debit|credit|bank(?:ing)?|upi|transaction|wire|payout|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm(?:ation)?|re\s*enter|re\s*type|repeat|verify|verification|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|e\s*mail|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|(?:\d+|four|five|six|seven|eight)\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed|confirm(?:ation)?|verif(?:y|ication)|repeat|again|re\s*enter|re\s*type|check|match)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|upi|transaction|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:card|cc|payment)\s+(?:details?|info(?:rmation)?)\b|\b(?:billing|bank)\s+card\b|^card(?:\s+(?:details?|info(?:rmation)?|payment))?$|^(?:(?:account|identity|login|log\s+in|sign\s+in|security|sms|email|e\s*mail|phone|user|device|code|payment)\s+)?verif(?:y|ication)(?:\s+(?:step|check|challenge|code))?$|^auth(?:enticat(?:e|ion)|oriz(?:e|ation))$|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
-/** Deterministic O(n) ordinary-field recognizer (no backtracking regex): returns true ONLY when a short normalized label consists solely of ordinary non-person address/contact/neutral field terms with at least one core field term. Person-name fields (`Full name`, `First name`, `Last name`) are NEVER exempted so cardholder inputs with payment descriptions, groups, or identifiers always redact (Round 20 P2-3, Round 29 P1-2, Round 34 P1-1). */
+/** Deterministic O(n) ordinary-field recognizer (no backtracking regex): returns true ONLY when a short normalized label consists solely of ordinary non-person address/contact/neutral field terms with at least one core field term. Person-name fields (`Full name`, `First name`, `Last name`) are NEVER exempted so cardholder inputs with payment descriptions, groups, or identifiers always redact. */
 function isOrdinaryFieldName(normText) {
   const raw = String(normText ?? '').trim();
   if (!raw || raw.length > 160) return false;
@@ -1969,7 +1969,7 @@ function isOrdinaryFieldName(normText) {
   }
   return hasCore;
 }
-/** Bounded fail-closed worker-side secret text matcher: rejects oversized inputs BEFORE normalization/regex execution (Round 28 P1-2). */
+/** Bounded fail-closed worker-side secret text matcher: rejects oversized inputs BEFORE normalization/regex execution. */
 const WORKER_TEXT_MAX = 4_096;
 function matchesSecretText(text, matcher = SECRET_NAME) {
   const raw = String(text ?? '');
@@ -1977,7 +1977,7 @@ function matchesSecretText(text, matcher = SECRET_NAME) {
   if (raw.length > WORKER_TEXT_MAX) return true;
   return matcher.test(normalizeSecretText(raw));
 }
-/** Explicit secret-entry instructions that ALWAYS redact a field's contextual description even when its primary name is ordinary (omits passive payment-card mentions plus ambiguous expiry and generic N-digit code guidance that routinely appear on ordinary promo/postal/card-title fields, Round 22 P1-3, Round 37 P2-4). */
+/** Explicit secret-entry instructions that ALWAYS redact a field's contextual description even when its primary name is ordinary (omits passive payment-card mentions plus ambiguous expiry and generic N-digit code guidance that routinely appear on ordinary promo/postal/card-title fields). */
 const STRONG_SECRET_DESC = new RegExp(
   SECRET_NAME.source
     .replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, '')
@@ -1985,7 +1985,7 @@ const STRONG_SECRET_DESC = new RegExp(
     .replace('\\s*digit\\s*(?:code|pin|otp|token)\\b', '\\s*digit\\s*(?:pin|otp|token)\\b'),
   'iu',
 );
-/** Passive payment-card context phrases allowed inside an otherwise strictly ordinary address/postal primary label (never person names, never explicit secret terms or extra digits, Round 31 P2-4, Round 33 P2-4). */
+/** Passive payment-card context phrases allowed inside an otherwise strictly ordinary address/postal primary label (never person names, never explicit secret terms or extra digits). */
 const PASSIVE_CARD_PHRASE_RE = /\b(?:(?:as\s+)?(?:(?:shown|listed|printed|registered|used|linked|associated)\s+)?(?:on|for|of|from|with|to)\s+|matching\s+)(?:(?:the|your|this|a)\s+)?(?:(?:credit|debit|payment)\s+)?card\b|\b(?:(?:the|your|this|a)\s+)?(?:(?:credit|debit|payment)\s+card|kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/giu;
 function isPassiveCardDecoratedOrdinary(normText, strongDescRe = STRONG_SECRET_DESC, isOrdinaryNorm = isOrdinaryFieldName) {
   const raw = String(normText ?? '').trim();
@@ -2007,17 +2007,17 @@ const GUARD_NODES_MAX = 50_000;
 const GUARD_FLAGGED_MAX = 500;
 /** Maximum unique AX backendNodeIds queried in-world when a frame has marked wrappers before failing closed. */
 const GUARD_RAW_NODES_MAX = 4_000;
-/** Maximum concurrent CDP calls per in-world membership batch (P2-6). */
+/** Maximum concurrent CDP calls per in-world membership batch. */
 const GUARD_RESOLVE_CONCURRENCY = 32;
-/** Maximum wall-clock duration (ms) for one guarded tree read before failing closed (P2-7). */
+/** Maximum wall-clock duration (ms) for one guarded tree read before failing closed. */
 const GUARD_DEADLINE_MS = 5_000;
-/** Maximum wall-clock duration (ms) for guard cleanup in `finally` so a stalled renderer cannot block the queue (P2-7). */
+/** Maximum wall-clock duration (ms) for guard cleanup in `finally` so a stalled renderer cannot block the queue. */
 const GUARD_CLEANUP_MS = 1_000;
 /** Maximum live guard entries kept per world before pruning stale/oldest entries. */
 const GUARD_ENTRIES_MAX = 16;
-/** Maximum age (ms) of an unconsumed guard entry before automatic expiry cleanup (P2-7). */
+/** Maximum age (ms) of an unconsumed guard entry before automatic expiry cleanup. */
 const GUARD_TTL_MS = 30_000;
-/** Race a promise against a real timeout, always clearing the timer so stalled CDP/scripting calls settle cleanly (P2-7, Round 6 P2-4). */
+/** Race a promise against a real timeout, always clearing the timer so stalled CDP/scripting calls settle cleanly. */
 function withTimeout(promise, ms, fallback = null, onTimeout = null) {
   const wait = Math.max(1, ms);
   let timer;
@@ -2038,17 +2038,17 @@ let hearTreeQueue = Promise.resolve();
  * unread (past the fields checked, or not described) still says whether it is checked, pressed, open or chosen.
  */
 const SECRET_STATES = new Set(['focusable', 'focused', 'disabled', 'required', 'invalid', 'editable', 'readonly', 'hidden', 'multiline', 'checked', 'pressed', 'expanded', 'selected']);
-/** Explicit allowlist of AX properties emitted on non-secret nodes (Round 8 P1-3). */
+/** Explicit allowlist of AX properties emitted on non-secret nodes. */
 const OUT_AX_PROPS = new Set([...SECRET_STATES, 'level']);
-/** Maximum same-URL sibling frames probed when binding one selected child CDP frame to its extension frameId (Round 8 P2-5). */
+/** Maximum same-URL sibling frames probed when binding one selected child CDP frame to its extension frameId. */
 const CHILD_PROBE_MAX = 16;
-/** Maximum direct same-origin child frame owners queried per parent via `DOM.getFrameOwner` (Round 9 P2-4). */
+/** Maximum direct same-origin child frame owners queried per parent via `DOM.getFrameOwner`. */
 const FRAME_OWNERS_MAX = 64;
 const AX_NODES_MAX = 50_000;
 const AX_REF_EDGES_MAX = 200_000;
 const isFrameNode = (n) => !n.secret && (n.role?.value === 'Iframe' || n.role?.value === 'IframePresentational') && Number.isInteger(n.backendDOMNodeId);
 
-/** Recursively collect every integer `backendDOMNodeId` referenced by an AXValue (`relatedNodes` and `sources`, Round 8 P1-3, Round 36 P2-4 bounded edge budget). */
+/** Recursively collect every integer `backendDOMNodeId` referenced by an AXValue (`relatedNodes` and `sources`, bounded edge budget). */
 function collectAxValueRefs(axVal, out, depth = 0, budget = null) {
   if (!axVal || typeof axVal !== 'object' || depth > 2 || budget?.exceeded) return;
   if (Array.isArray(axVal.relatedNodes)) {
@@ -2074,7 +2074,7 @@ function collectAxValueRefs(axVal, out, depth = 0, budget = null) {
   }
 }
 
-/** Collect every integer `backendDOMNodeId` referenced across properties, name, description, value, and ignoredReasons (Round 8 P1-3, Round 36 P2-4). */
+/** Collect every integer `backendDOMNodeId` referenced across properties, name, description, value, and ignoredReasons. */
 function collectAxNodeRefs(node, budget = null) {
   const refs = new Set();
   if (!node || typeof node !== 'object' || budget?.exceeded) return refs;
@@ -2092,7 +2092,7 @@ function collectAxNodeRefs(node, budget = null) {
   return refs;
 }
 
-/** Collect bounded individual text strings from browser-computed AX name/description sources, including superseded native labels (Round 14 P1-2, Round 21 P2-3). */
+/** Collect bounded individual text strings from browser-computed AX name/description sources, including superseded native labels. */
 function collectAxSourceList(axVal) {
   if (!axVal || !Array.isArray(axVal.sources)) return [];
   const parts = [];
@@ -2113,7 +2113,7 @@ function collectAxSourceList(axVal) {
   return parts;
 }
 
-/** Project a CDP AXNode onto an explicit minimal schema, stripping `sources`, `description`, `ignoredReasons`, `chromeRole`, and `relatedNodes` (Round 8 P1-3). */
+/** Project a CDP AXNode onto an explicit minimal schema, stripping `sources`, `description`, `ignoredReasons`, `chromeRole`, and `relatedNodes`. */
 function projectAxNode(n, mode, drop) {
   const allow = mode === 'secret' ? SECRET_STATES : OUT_AX_PROPS;
   const cleanProps = n.properties
@@ -2149,7 +2149,7 @@ function secretMarker(node) {
   return false;
 }
 
-/** A field that may hold a password, payment card or one-time code, by its element's own attributes or label (`coverSecrets` + REN-3303). */
+/** A field that may hold a password, payment card or one-time code, by its element's own attributes or label (`coverSecrets`). */
 function secretField(node, label = '', textLike = true) {
   const attrs = node?.attributes ?? [];
   const rawAttr = (name) => { for (let i = 0; i + 1 < attrs.length; i += 2) if (String(attrs[i]).toLowerCase() === name) return String(attrs[i + 1]); return ''; };
@@ -2200,10 +2200,10 @@ function secretField(node, label = '', textLike = true) {
 }
 
 /**
- * Runs inside the frame's isolated reading world before `Accessibility.getFullAXTree` (REN-3303, REN-3304).
+ * Runs inside the frame's isolated reading world before `Accessibility.getFullAXTree`.
  * Tracks secret fields and marked wrapper elements without reading marked secret text, hashes field signatures
- * instead of retaining raw label text (P2-5), arms an automatic expiry timer (P2-7), and keeps observers active
- * through membership checks and `withoutSecrets` DOM descriptions until `sealTreeGuardInWorld` (P1-1).
+ * instead of retaining raw label text, arms an automatic expiry timer, and keeps observers active
+ * through membership checks and `withoutSecrets` DOM descriptions until `sealTreeGuardInWorld`.
  */
 function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, maxFlagged, maxEntries, ttlMs, strongDescPattern = '', ordinaryFn = null) {
   const KEY = '__impeccableTreeGuards';
@@ -2220,7 +2220,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     const ownerReg = globalThis[OWNER_KEY];
     const verifiedCleanOwners = (ownerReg instanceof Map && ownerReg.get(token) instanceof Set) ? ownerReg.get(token) : new Set();
     if (ownerReg instanceof Map) ownerReg.delete(token);
-    // Revalidate document origin inside the isolated world itself so stale frame-tree URLs can never authorize a cross-origin read (Round 7 P1-2).
+    // Revalidate document origin inside the isolated world itself so stale frame-tree URLs can never authorize a cross-origin read.
     const href = String(globalThis.location?.href ?? '');
     const origin = String(globalThis.location?.origin ?? '');
     const sameOrigin = !href || href === 'about:blank' || href === 'about:srcdoc' || (homeOrigin !== null && origin === homeOrigin);
@@ -2304,7 +2304,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     const watchAttrs = [...idWatchAttrs, ...mainWatchAttrs];
     const LABEL_TEXT_MAX = 4_096;
     const ATTR_MAX = 4_096;
-    // Bounded, fail-closed attribute reader: never silently truncates attributes used for classification or hashing (Round 9 P1-1).
+    // Bounded, fail-closed attribute reader: never silently truncates attributes used for classification or hashing.
     const readAttr = (el, k) => {
       const raw = el.getAttribute?.(k);
       if (raw == null) return { overflow: false, value: '' };
@@ -2372,13 +2372,13 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       return roles === null || roles.some((r) => textRoles.has(r));
     };
     const isCustomEl = (node) => Boolean(node?.nodeType === 1 && (node.tagName?.includes('-') || node.hasAttribute?.('is')));
-    // Custom elements matching `:defined` can hold unobservable `ElementInternals` accessible semantics unless explicit, non-empty DOM `role` + resolved `aria-label`/`aria-labelledby` + resolved `aria-description`/`aria-describedby` override them (verified in Chromium AccName precedence, Round 21 P1-1, Round 24 P1-2, P2-4, Round 25 P1-2).
+    // Custom elements matching `:defined` can hold unobservable `ElementInternals` accessible semantics unless explicit, non-empty DOM `role` + resolved `aria-label`/`aria-labelledby` + resolved `aria-description`/`aria-describedby` override them (verified in Chromium AccName precedence).
     const isDefinedCustomEl = (node) => {
       if (!isCustomEl(node)) return false;
       if (typeof node.matches !== 'function') return true;
       try { return Boolean(node.matches(':defined')); } catch { return true; }
     };
-    // Bounded, control-excluding observable-text check for custom ARIA overrides: never materializes oversized text nodes or reads nested value-bearing controls (Round 25 P1-2, Round 27 P2-2).
+    // Bounded, control-excluding observable-text check for custom ARIA overrides: never materializes oversized text nodes or reads nested value-bearing controls.
     const hasObservableNodeText = (node, subjectNode = null) => {
       if (!node || node.nodeType !== 1) return false;
       if (isMarked(node) || hasMarkedAncestor(node)) return false;
@@ -2554,7 +2554,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
             if (!dep) { dep = new Set(); state.idDeps.set(id, dep); }
             dep.add(fieldForIdDeps);
           }
-          // Resolve IDs strictly within the element's own tree scope (never cross shadow boundaries to document, Round 12 P2-3).
+          // Resolve IDs strictly within the element's own tree scope (never cross shadow boundaries to document).
           const t = typeof root.getElementById === 'function' ? root.getElementById(id) : null;
           if (t) refs.push(t);
         }
@@ -2601,7 +2601,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
           }
         }
       }
-      // Resolve tree-scoped external `<label for="id">` associations for custom controls (`contenteditable` / `role="textbox"`) that lack native `.labels` (Round 25 P1-3).
+      // Resolve tree-scoped external `<label for="id">` associations for custom controls (`contenteditable` / `role="textbox"`) that lack native `.labels`.
       const elId = readAttr(el, 'id');
       let forTruncated = elId.overflow;
       if (!forTruncated && elId.value) {
@@ -2622,8 +2622,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
           }
         }
       }
-      // Custom text controls (contenteditable / ARIA textbox) lack native `.labels`: discover bounded enclosing `<label>` ancestors just as closed-root guards do (Round 22 P1-2).
-      // Also collect bounded enclosing `<fieldset>` (`<legend>` / `aria-label` / `aria-labelledby`) and `[role="group"|"radiogroup"]` (`aria-label` / `aria-labelledby`) across composed ancestry (slot + shadow-host boundaries) for split OTP/PIN/card inputs without scanning arbitrary surrounding prose (Round 23 P1-3, Round 43 P1-1).
+      // Custom text controls (contenteditable / ARIA textbox) lack native `.labels`: discover bounded enclosing `<label>` ancestors just as closed-root guards do.
+      // Also collect bounded enclosing `<fieldset>` (`<legend>` / `aria-label` / `aria-labelledby`) and `[role="group"|"radiogroup"]` (`aria-label` / `aria-labelledby`) across composed ancestry (slot + shadow-host boundaries) for split OTP/PIN/card inputs without scanning arbitrary surrounding prose.
       const groupTargets = [];
       const groupSet = new Set();
       const groupLabelEls = [];
@@ -2766,7 +2766,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
             }
             const rule = ruleList[i];
             if (!rule) continue;
-            // Inspect readable `@import` stylesheets recursively up to bounded depth; mark opaque only when unreadable and unverified (Round 39 P2-2).
+            // Inspect readable `@import` stylesheets recursively up to bounded depth; mark opaque only when unreadable and unverified.
             if (rule.type === 3) {
               const impSheet = rule.styleSheet;
               if (impSheet && importDepth < 4 && !visitedSheets.has(impSheet)) {
@@ -2832,7 +2832,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
                   const val = String(rule.style.getPropertyValue?.(prop) ?? '');
                   const trimmedVal = val.trim().toLowerCase();
                   const hasNonEmptyContent = Boolean(trimmedVal && trimmedVal !== 'none' && trimmedVal !== 'normal' && trimmedVal !== '""' && trimmedVal !== "''");
-                  // State-dependent (`:hover`, `:focus`, etc.) and conditional (`@media`, `@container`, `@supports`) generated content can flip without DOM or stylesheet mutations: classify bounded static literals through normal label rules while unconditionally redacting non-literal/dynamic expressions (Round 35 P1-1, Round 36 P2-3).
+                  // State-dependent (`:hover`, `:focus`, etc.) and conditional (`@media`, `@container`, `@supports`) generated content can flip without DOM or stylesheet mutations: classify bounded static literals through normal label rules while unconditionally redacting non-literal/dynamic expressions.
                   if (isDynamicCssContent(val)) {
                     touchesDynamicContent = true;
                   } else if (hasNonEmptyContent && (inConditional || CSS_STATE_PSEUDO_RE.test(fullSel) || CSS_CROSS_SEL_RE.test(fullSel))) {
@@ -2849,7 +2849,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
               if (touchesAffecting && (touchesCounter || !fullSel || CSS_CROSS_SEL_RE.test(fullSel) || CSS_PART_SEL_RE.test(fullSel) || CSS_SLOTTED_SEL_RE.test(fullSel) || CSS_HOST_SEL_RE.test(fullSel))) summary.cross = true;
               if ((touchesDynamicContent || condStaticText) && fullSel) {
                 for (const part of fullSel.split(',')) {
-                  // Cross-boundary `::part(...)` and `::slotted(...)` selectors style elements in another tree scope where `Element.matches()` cannot evaluate them: record per-root cross-boundary taint so affected parts/slotted nodes fail closed (Round 42 P1-1).
+                  // Cross-boundary `::part(...)` and `::slotted(...)` selectors style elements in another tree scope where `Element.matches()` cannot evaluate them: record per-root cross-boundary taint so affected parts/slotted nodes fail closed.
                   if (CSS_PART_SEL_RE.test(part)) {
                     summary.partDynamic = true;
                     summary.cross = true;
@@ -2902,7 +2902,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         for (const rule of s.condStaticRules) rootCondStatic.push(rule);
       }
     };
-    // Check whether an element or pseudo-element style actually applies an unsafe `@keyframes` animation (never tainting unrelated labels merely because an unused `@keyframes` declaration exists elsewhere in the stylesheet, Round 37 P2-3).
+    // Check whether an element or pseudo-element style actually applies an unsafe `@keyframes` animation (never tainting unrelated labels merely because an unused `@keyframes` declaration exists elsewhere in the stylesheet).
     const hasUnsafeAnimName = (styleObj) => {
       const names = String(styleObj?.animationName ?? '').trim();
       if (!names || names === 'none') return false;
@@ -2913,19 +2913,19 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       }
       return false;
     };
-    // Classify verified static pseudo-element text with per-phase caching and branch-contained CSS match limits (Round 18 P1-3, Round 19 P2-2, Round 24 P2-5, Round 36 P2-3, Round 37 P2-2, P2-3).
+    // Classify verified static pseudo-element text with per-phase caching and branch-contained CSS match limits.
     const inspectGeneratedContent = (el, hashFn = null, onStaticText = null, onAfterStaticText = null) => {
       if (!el || el.nodeType !== 1) return false;
       if (Date.now() > state.phaseDeadlineAt) { state.overflow = true; return true; }
       if (state.dynamicSelsTruncated) { state.cssOpaque = true; return true; }
       const root = el.getRootNode?.() ?? document;
       analyzeRootCss(root);
-      // Treat incomplete CSS inspection (opaque cross-origin sheets, `@import`, or exhausted CSS rule/work/time budgets) as an unresolved classification dependency on text controls inside that root even when `content` is currently `none` (Round 38 P1-3).
+      // Treat incomplete CSS inspection (opaque cross-origin sheets, `@import`, or exhausted CSS rule/work/time budgets) as an unresolved classification dependency on text controls inside that root even when `content` is currently `none`.
       if (state.opaqueRoots.has(root)) return true;
       let entry = state.genContentCache?.get(el);
       if (!entry) {
         entry = { tainted: false, hashPart: '', beforeTexts: [], afterTexts: [] };
-        // Account explicitly for cross-boundary CSS dependencies: ancestor `::part(...)` / opaque sheets styling shadow parts, and shadow-root `::slotted(...)` / opaque sheets styling slotted nodes (Round 42 P1-1).
+        // Account explicitly for cross-boundary CSS dependencies: ancestor `::part(...)` / opaque sheets styling shadow parts, and shadow-root `::slotted(...)` / opaque sheets styling slotted nodes.
         if (root !== document && root.nodeType === 11 && el.hasAttribute?.('part')) {
           let ancRoot = root.host?.getRootNode?.() ?? null;
           let ancHops = 0;
@@ -3002,7 +3002,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
                 const pStyle = globalThis.getComputedStyle(el, pseudo);
                 const raw = pStyle?.content;
                 if (typeof raw !== 'string' || !raw || raw === 'none' || raw === 'normal') continue;
-                // Reject oversized, animated, or dynamic generated content BEFORE retaining or hashing customer text (Round 38 P2-5).
+                // Reject oversized, animated, or dynamic generated content BEFORE retaining or hashing customer text.
                 if (raw.length > 128 || checkElAnim() || hasUnsafeAnimName(pStyle) || isDynamicCssContent(raw)) {
                   entry.tainted = true;
                   break;
@@ -3037,7 +3037,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       }
       return false;
     };
-    // Composed label traversal entering shadow roots and slots, excluding subject/nested control values, preserving word boundaries, classifying verified static generated content with normal secret-name rules while conservatively redacting dynamic/unobservable generated content, matching only whole bounded labels, and separating primary field identity from contextual `aria-describedby` help text (Round 10 P1-2, P2-3, Round 14 P1-2, Round 18 P1-3, P2-5, Round 19 P2-2, Round 20 P2-3, Round 24 P2-5).
+    // Composed label traversal entering shadow roots and slots, excluding subject/nested control values, preserving word boundaries, classifying verified static generated content with normal secret-name rules while conservatively redacting dynamic/unobservable generated content, matching only whole bounded labels, and separating primary field identity from contextual `aria-describedby` help text.
     const labelInfo = (el, trackDeps = false, needHash = true, ordinaryFromAttr = false, ordinaryAddressFromAttr = false) => {
       const { primaryTargets, descTargets, groupTargets, groupLabelEls, truncated } = labelTargetsOf(el);
       if (truncated) return { tainted: true, matched: true, isOrdinary: false, hash: '' };
@@ -3106,7 +3106,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
               if (trackDeps) registerLabelDep(cur, el);
               continue;
             }
-            // Embedded value-bearing controls inside a label contribute `.value` to W3C AccName without firing MutationObserver: treat as unresolved and redact without reading `.value` (Round 41 P1-1).
+            // Embedded value-bearing controls inside a label contribute `.value` to W3C AccName without firing MutationObserver: treat as unresolved and redact without reading `.value`.
             if (isValueBearingControl(cur)) {
               if (trackDeps) registerLabelDep(cur, el);
               return { tainted: true, matched: true, buf: '', sepBuf: '' };
@@ -3164,7 +3164,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
               }
               if (cur.tagName === 'SLOT' && typeof cur.assignedNodes === 'function') {
                 const slotRoot = cur.getRootNode?.();
-                // Manual slot assignment can mutate composed trees via `HTMLSlotElement.assign()` while page listeners suppress `slotchange`: conservatively redact dependent controls (Round 32 P1-1).
+                // Manual slot assignment can mutate composed trees via `HTMLSlotElement.assign()` while page listeners suppress `slotchange`: conservatively redact dependent controls.
                 if (slotRoot?.nodeType === 11 && slotRoot.slotAssignment === 'manual') return { tainted: true, matched: true, buf: '', sepBuf: '' };
                 const slotHost = slotRoot?.host;
                 if (trackDeps && slotHost) registerLabelDep(slotHost, el);
@@ -3226,7 +3226,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         return Boolean(isOrdinaryNorm(nv, allowPersonName) || isPassiveCardOrdinaryNorm(nv));
       };
       const isOrdinary = Boolean(!matched && (ordinaryFromAttr || isOrdPrimBuf(primRes.buf, true) || isOrdPrimBuf(primRes.sepBuf, true)));
-      // Separate descriptive help text from payment-group identity: address/postal fields keep passive payment-group exemption while person-name fields ("Full name") inside a "Credit card" fieldset still redact as cardholder names (Round 29 P1-2).
+      // Separate descriptive help text from payment-group identity: address/postal fields keep passive payment-group exemption while person-name fields ("Full name") inside a "Credit card" fieldset still redact as cardholder names.
       const isOrdinaryAddress = Boolean(!matched && (ordinaryAddressFromAttr || isOrdPrimBuf(primRes.buf, false) || isOrdPrimBuf(primRes.sepBuf, false)));
       const descMatcher = isOrdinary ? strongDescRe : re;
       const groupMatcher = isOrdinaryAddress ? strongDescRe : re;
@@ -3255,7 +3255,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       }
       return { tainted: false, matched, isOrdinary, isOrdinaryAddress, hash: (h >>> 0).toString(16) };
     };
-    // Single primary-attribute classifier shared by `isSecretEl` and `sigOf`: distinguishes specific secret identifiers (always secret) from broad payment-prefixed `name`/`id` attributes (e.g. `payment_card_postal_code`, resolved when an explicit ordinary address/postal label is present, Round 22 P2-4, Round 29 P2-3).
+    // Single primary-attribute classifier shared by `isSecretEl` and `sigOf`: distinguishes specific secret identifiers (always secret) from broad payment-prefixed `name`/`id` attributes (e.g. `payment_card_postal_code`, resolved when an explicit ordinary address/postal label is present).
     const inspectPrimaryAttrs = (el) => {
       let ordinary = false;
       let ordinaryAddress = false;
@@ -3280,7 +3280,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     };
     const isSecretEl = (el, trackDeps = false, forceTextLike = false) => {
       if (el?.nodeType !== 1) return false;
-      // Short-circuit on marked elements and descendants before inspecting attributes or labels (Round 6 P2-3).
+      // Short-circuit on marked elements and descendants before inspecting attributes or labels.
       if (isMarked(el) || hasMarkedAncestor(el)) return true;
       if (el.tagName === 'INPUT' && getShort(el, 'type') === 'password') return true;
       const ac = readAttr(el, 'autocomplete');
@@ -3291,7 +3291,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         ? (el.tagName === 'INPUT' ? isTextLike(el) : true)
         : (isField(el) && isTextLike(el));
       if (classifyAsText) {
-        // Conservatively redact `:defined` custom text-like controls ONLY when their accessible semantics are not overridden by observable DOM `role` + `aria-label`/`aria-labelledby` + `aria-description`/`aria-describedby` (Round 21 P1-1, Round 24 P2-4).
+        // Conservatively redact `:defined` custom text-like controls ONLY when their accessible semantics are not overridden by observable DOM `role` + `aria-label`/`aria-labelledby` + `aria-description`/`aria-describedby`.
         if (!hasObservableCustomSemantics(el)) return true;
         const primary = inspectPrimaryAttrs(el);
         if (primary.secret) return true;
@@ -3306,7 +3306,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       }
       return false;
     };
-    // Retain a streaming fixed-width hash rather than raw label text, fail closed on oversized attributes, and short-circuit explicit secret types/autocomplete/markers BEFORE reading or hashing other attributes (P2-5, Round 6 P2-3, Round 9 P1-1, Round 23 P2-4).
+    // Retain a streaming fixed-width hash rather than raw label text, fail closed on oversized attributes, and short-circuit explicit secret types/autocomplete/markers BEFORE reading or hashing other attributes.
     const sigOf = (el, trackDeps = false) => {
       if (isMarked(el) || hasMarkedAncestor(el)) return 'tainted';
       if (el.tagName === 'INPUT' && getShort(el, 'type') === 'password') return 'tainted';
@@ -3370,7 +3370,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       if (node.nodeType === 1 && (isField(node) || isCustomEl(node) || node.tagName === 'LABEL' || node.tagName === 'TITLE' || node.tagName === 'STYLE' || node.tagName === 'LINK')) return true;
       return false;
     };
-    // Scope non-watched visual attribute mutations (`style`/`class`/etc.) to affected classification dependencies instead of permanently withholding unrelated page content (Round 26 P2-3).
+    // Scope non-watched visual attribute mutations (`style`/`class`/etc.) to affected classification dependencies instead of permanently withholding unrelated page content.
     const flagNonWatchedTarget = (target) => {
       if (state.observedControls.size === 0) return;
       if (!target || state.cssMayCrossElements || state.cssOpaque || target === document || target === document.documentElement || target === document.body || (target.nodeType === 1 && (target.tagName === 'STYLE' || target.tagName === 'LINK'))) {
@@ -3413,7 +3413,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     const isSensitiveMutation = (rec) => {
       if (!rec) return true;
       if (rec.target && (isMarked(rec.target) || hasMarkedAncestor(rec.target) || state.markedAncestors.has(rec.target) || state.secret.has(rec.target) || state.markedWrappers.has(rec.target))) return true;
-      // Watched classification/marking/label attributes and non-watched attributes when cross-element CSS selectors cannot be excluded or on labels/controls/document ancestors prohibit history-free retries (Round 13 P1-1, Round 17 P2-3, Round 18 P1-2).
+      // Watched classification/marking/label attributes and non-watched attributes when cross-element CSS selectors cannot be excluded or on labels/controls/document ancestors prohibit history-free retries.
       if (rec.type === 'attributes') return Boolean(watchAttrSet.has(rec.attributeName) || state.cssMayCrossElements || isLabelOrControlAncestor(rec.target));
       if (rec.type === 'characterData') {
         let cur = rec.target;
@@ -3466,7 +3466,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
             if (rec.attributeName !== 'slot' && rec.attributeName !== 'aria-owns' && rec.attributeName !== 'id' && rec.attributeName !== 'for' && isField(rec.target) && state.flagged?.has(rec.target)) continue;
           }
           if (rec.type === 'characterData') {
-            // During `checking`, the AX tree is already captured; only characterData inside a label dependency, `<label>`, `<title>`, or unflagged field can change classification (Round 10 P2-4).
+            // During `checking`, the AX tree is already captured; only characterData inside a label dependency, `<label>`, `<title>`, or unflagged field can change classification.
             let cur = rec.target;
             let hops = 0;
             let unsafe = false;
@@ -3482,7 +3482,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
             }
             if (hops <= 200 && !unsafe) continue;
           }
-          // Any childList/reparenting, wrapper, CSS-selector attribute, or unflagged-field mutation while checks run invalidates the read (P1-1, Round 16 P1-2).
+          // Any childList/reparenting, wrapper, CSS-selector attribute, or unflagged-field mutation while checks run invalidates the read.
           state.invalidated = true;
           if (isSensitiveMutation(rec)) { state.unsafeToRetry = true; return; }
         }
@@ -3510,7 +3510,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
             }
           }
           if (!watchAttrSet.has(rec.attributeName)) {
-            // Scope non-watched visual updates to affected controls (or all controls when cross-element/opaque CSS prevents isolating dependencies) while keeping independently verified non-control content readable (Round 26 P2-3).
+            // Scope non-watched visual updates to affected controls (or all controls when cross-element/opaque CSS prevents isolating dependencies) while keeping independently verified non-control content readable.
             flagNonWatchedTarget(rec.target);
             continue;
           }
@@ -3535,8 +3535,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
             if (rec.target.tagName === 'LABEL' && rec.target.control) addFlag(state.mutated, rec.target.control);
           }
         } else if (rec.type === 'childList') {
-          // Any structural mutation (element or text-node move/add/remove) during the snapshot window invalidates the read so former secret ancestry can never be lost (Round 6 P1-1).
-          // Mutations touching marked wrappers, shadow hosts, or fields are marked `unsafeToRetry` so auto-retry can never read a reparented secret on a subsequent attempt (Round 11).
+          // Any structural mutation (element or text-node move/add/remove) during the snapshot window invalidates the read so former secret ancestry can never be lost.
+          // Mutations touching marked wrappers, shadow hosts, or fields are marked `unsafeToRetry` so auto-retry can never read a reparented secret on a subsequent attempt.
           state.invalidated = true;
           if (isSensitiveMutation(rec)) { state.unsafeToRetry = true; return; }
         }
@@ -3560,13 +3560,13 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
             hasStandardProp = true;
           }
         }
-        // Keyframes with no visible standard CSS properties may animate unregistered custom properties (`--*`) consumed by `::before`/`::after` `content: var(...)` (Round 17 P1-1).
+        // Keyframes with no visible standard CSS properties may animate unregistered custom properties (`--*`) consumed by `::before`/`::after` `content: var(...)`.
         return !hasStandardProp;
       } catch {
         return true;
       }
     };
-    // Inspect active Web Animations across document + open shadow roots without unsupported CDP Animation commands or playback-rate mutation, covering direct control targets and full dependency ancestors (Round 17 P1-1, P2-6, Round 29 P1-1).
+    // Inspect active Web Animations across document + open shadow roots without unsupported CDP Animation commands or playback-rate mutation, covering direct control targets and full dependency ancestors.
     const affectedControlsForAnimTarget = (target) => {
       if (!target || state.cssMayCrossElements || state.cssOpaque || target === document || target === document.documentElement || target === document.body) {
         return state.observedControls;
@@ -3651,7 +3651,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       observedRoots.add(root);
       analyzeRootCss(root);
       if (typeof MutationObserver === 'function') {
-        // Observe ALL attributes with attributeOldValue: false (so selector/style/attr() generated-label races are caught without ever copying secret attribute values) plus `id`/`for` oldValue (Round 7 P2-5, Round 16 P1-2).
+        // Observe ALL attributes with attributeOldValue: false (so selector/style/attr() generated-label races are caught without ever copying secret attribute values) plus `id`/`for` oldValue.
         const moMain = new MutationObserver(onMutation);
         moMain.observe(root, { attributes: true, attributeOldValue: false, characterData: true, subtree: true, childList: true });
         observers.push(moMain);
@@ -3697,7 +3697,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         const ownMarked = isMarked(el);
         const nextMarked = markedNow || ownMarked;
         if (!nextMarked) {
-          // Record bounded pre-snapshot AX ownership (`aria-owns` and reflected `ariaOwnsElements`), failing closed on oversized attributes or retained ID budget overflow (Round 19 P1-1, Round 30 P2-2, Round 43 P2-2).
+          // Record bounded pre-snapshot AX ownership (`aria-owns` and reflected `ariaOwnsElements`), failing closed on oversized attributes or retained ID budget overflow.
           const ownsAttr = readAttr(el, 'aria-owns');
           if (ownsAttr.overflow) { state.overflow = true; break; }
           const ownsEls = el.ariaOwnsElements;
@@ -3745,12 +3745,12 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         } else if (!markedNow && isField(el)) {
           state.fields.add(el);
         } else if (!markedNow && (el.tagName?.includes('-') || el.hasAttribute?.('is'))) {
-          // Track custom elements (e.g. ElementInternals textboxes) for pre-snapshot label & attribute observation (Round 12 P1-2).
+          // Track custom elements (e.g. ElementInternals textboxes) for pre-snapshot label & attribute observation.
           state.customCandidates.add(el);
         }
         if (el.shadowRoot) {
           state.hadOpenShadow.add(el);
-          // Manual slot assignment lacks page-unstoppable continuous observation: conservatively redact the host and its composed subtree (Round 32 P1-1).
+          // Manual slot assignment lacks page-unstoppable continuous observation: conservatively redact the host and its composed subtree.
           if (el.shadowRoot.slotAssignment === 'manual') {
             recordMarkedAncestors(el);
             addFlag(state.secret, el);
@@ -3763,7 +3763,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         }
       }
     }
-    // Pass 2: classify uncovered fields once `markedAncestors` is complete; skip descendants covered via slot/shadow marked ancestry without reading their attributes (Round 5 P1-2, P1-3, Round 6 P2-3, Round 7 P1-3, P1-4).
+    // Pass 2: classify uncovered fields once `markedAncestors` is complete; skip descendants covered via slot/shadow marked ancestry without reading their attributes.
     for (const el of state.fields) {
       if (state.overflow || state.invalidated) break;
       if (isMarked(el) || hasMarkedAncestor(el)) continue;
@@ -3780,7 +3780,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         else state.sigs.set(el, sig);
       }
     }
-    // Register pre-snapshot label dependencies & signatures for custom elements so AX-only ElementInternals controls are continuously observed (Round 12 P1-2).
+    // Register pre-snapshot label dependencies & signatures for custom elements so AX-only ElementInternals controls are continuously observed.
     for (const el of state.customCandidates) {
       if (state.overflow || state.invalidated) break;
       if (isMarked(el) || hasMarkedAncestor(el)) continue;
@@ -3794,7 +3794,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       if (sig === 'tainted') addFlag(state.secret, el);
       else state.sigs.set(el, sig);
     }
-    // Check active Web Animations touching `content`, `--*`, or `::before`/`::after` on label deps/ancestors (Round 17 P1-1).
+    // Check active Web Animations touching `content`, `--*`, or `::before`/`::after` on label deps/ancestors.
     if (!state.overflow && !state.invalidated) checkAnimations('arm');
     if (state.overflow || state.invalidated) {
       disconnectAll();
@@ -3814,7 +3814,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
 /**
  * Drains snapshot-window mutations and computes finalized `flagged`/`markedWrappers` Sets while KEEPING
  * observers armed (`state.checking = true`) through membership resolution and `withoutSecrets` DOM descriptions
- * so any light-DOM reparenting or attribute flip during those async steps invalidates the read on seal (P1-1).
+ * so any light-DOM reparenting or attribute flip during those async steps invalidates the read on seal.
  */
 function finishTreeGuardInWorld(token, maxFlagged) {
   const KEY = '__impeccableTreeGuards';
@@ -3949,7 +3949,7 @@ function finishTreeGuardInWorld(token, maxFlagged) {
         }
       }
     }
-    // Verify pre-snapshot AX ownership (`aria-owns` and `ariaOwnsElements`) did not change during the snapshot window (Round 19 P1-1).
+    // Verify pre-snapshot AX ownership (`aria-owns` and `ariaOwnsElements`) did not change during the snapshot window.
     if (!state.overflow && !state.invalidated && state.ownsTargets instanceof Map) {
       if (postOwnsTargets.size !== state.ownsTargets.size) {
         state.invalidated = true;
@@ -3965,7 +3965,7 @@ function finishTreeGuardInWorld(token, maxFlagged) {
     }
     state.forLabels = postForLabels;
     state.markedAncestors = markedAncestors;
-    // Never recompute signatures or read metadata for controls already flagged secret (Round 23 P2-4).
+    // Never recompute signatures or read metadata for controls already flagged secret.
     for (const el of postFields) {
       if (state.overflow || state.invalidated) break;
       if (flagged.has(el) || state.hasMarkedAncestor(el)) continue;
@@ -3979,7 +3979,7 @@ function finishTreeGuardInWorld(token, maxFlagged) {
       if (state.isMarked(el) || state.hasMarkedAncestor(el)) { addOut(el); continue; }
       if (state.sigOf(el) !== prevSig) addOut(el);
     }
-    // Flag dedicated external label/description targets of secret/flagged fields so their text-bearing subtrees are also redacted even when Blink omits AX `relatedNodes` (Round 31 P1-3).
+    // Flag dedicated external label/description targets of secret/flagged fields so their text-bearing subtrees are also redacted even when Blink omits AX `relatedNodes`.
     if (!state.overflow && !state.invalidated && flagged.size > 0) {
       const controlStrictAncestors = new Set();
       const recordControlAncs = (ctrl) => {
@@ -4011,7 +4011,7 @@ function finishTreeGuardInWorld(token, maxFlagged) {
         if (el.labels) {
           for (let i = 0; i < el.labels.length; i++) if (el.labels[i]) extLabelCandidates.add(el.labels[i]);
         }
-        // Carry forward enclosing `<label>` ancestors for custom controls (e.g. contenteditable / role="textbox" inside `<label><div role="group">...</div></label>`) even when Blink emits no native `.labels` or AX `relatedNodes` (Round 36 P1-1, Round 43 P1-1).
+        // Carry forward enclosing `<label>` ancestors for custom controls (e.g. contenteditable / role="textbox" inside `<label><div role="group">...</div></label>`) even when Blink emits no native `.labels` or AX `relatedNodes`.
         let ancLbl = el.assignedSlot ?? el.parentNode ?? el.host ?? null;
         let lblHops = 0;
         while (ancLbl && ++lblHops <= 100) {
@@ -4086,7 +4086,7 @@ function finishTreeGuardInWorld(token, maxFlagged) {
     state.forLabels = postForLabels;
     state.markedAncestors = markedAncestors;
     state.flaggedAncestors = flaggedAncestors;
-    // Keep observers armed (`checking = true`) through membership resolution & DOM descriptions until `sealTreeGuardInWorld` (P1-1).
+    // Keep observers armed (`checking = true`) through membership resolution & DOM descriptions until `sealTreeGuardInWorld`.
     state.checking = true;
     const checkAll = markedWrappers.size > 0 || state.hasNonFieldFlag;
     return {
@@ -4103,7 +4103,7 @@ function finishTreeGuardInWorld(token, maxFlagged) {
 
 /**
  * Continuously re-arms an already-live tree guard for a retry attempt WITHOUT disconnecting observers
- * or discarding accumulated taint (Round 14 P1-1). Any sensitive mutation that arrived during turnaround
+ * or discarding accumulated taint. Any sensitive mutation that arrived during turnaround
  * immediately fails closed and disconnects.
  */
 function rearmTreeGuardInWorld(token) {
@@ -4177,7 +4177,7 @@ function rearmTreeGuardInWorld(token) {
 }
 
 /**
- * Final validation run AFTER all frame reads, membership resolution, and `withoutSecrets` complete (P1-1, Round 16 P1-1).
+ * Final validation run AFTER all frame reads, membership resolution, and `withoutSecrets` complete.
  * Always drains pending mutations, revalidates unflagged control signatures, and disconnects synchronously so no
  * post-seal invalidation is ever silently discarded.
  */
@@ -4200,7 +4200,7 @@ function sealTreeGuardInWorld(token) {
       const recs = mo.takeRecords();
       if (recs.length) state.onMutation(recs);
     }
-    // Revalidate stored signatures and active content-affecting animations before final sealing (Round 15 P1-3, Round 17 P1-1).
+    // Revalidate stored signatures and active content-affecting animations before final sealing.
     if (!state.overflow && !state.invalidated && typeof state.checkAnimations === 'function') {
       state.checkAnimations('seal');
     }
@@ -4234,7 +4234,7 @@ function sealTreeGuardInWorld(token) {
 /**
  * Batched in-world membership predicate invoked via `Runtime.callFunctionOn` with `this` + `arguments[1..N]` as
  * resolved DOM nodes, returning an integer code per node (`2` direct flagged, `1` containsFlagged ancestor, `0` clean)
- * without ever rereading secret AX payloads or DOM attributes across CDP (Round 17 P2-4, Round 16 P2-5).
+ * without ever rereading secret AX payloads or DOM attributes across CDP.
  */
 function classifyFlaggedBatchInWorld(token) {
   const guards = globalThis.__impeccableTreeGuards;
@@ -4265,7 +4265,7 @@ function classifyFlaggedBatchInWorld(token) {
 
 /**
  * In-world node classifier invoked via `Runtime.callFunctionOn` on resolved AX nodes (`this`), returning
- * `{ secret, marked }` booleans without copying arbitrary DOM attributes across CDP (Round 9 P2-4).
+ * `{ secret, marked }` booleans without copying arbitrary DOM attributes across CDP.
  */
 function classifyNodeInWorld(token, label, textLike, description, checkGroup = false) {
   const guards = globalThis.__impeccableTreeGuards;
@@ -4277,14 +4277,14 @@ function classifyNodeInWorld(token, label, textLike, description, checkGroup = f
   const marked = Boolean(st.isMarked?.(this) || st.hasMarkedAncestor?.(this));
   if (marked) return { secret: true, marked: true };
   if (checkGroup) {
-    // Reject `:defined` custom group providers whose accessible group name can come from unobservable `ElementInternals` (Round 24 P1-2).
+    // Reject `:defined` custom group providers whose accessible group name can come from unobservable `ElementInternals`.
     const okGroup = typeof st.hasObservableCustomGroupName === 'function' ? st.hasObservableCustomGroupName(this) : true;
     return { secret: !okGroup, marked: false };
   }
   const input = this.tagName === 'INPUT';
   const namedField = input ? Boolean(st.isTextLike?.(this)) : Boolean(textLike);
   if (namedField) {
-    // Require observable native/ARIA DOM control semantics and pre-snapshot coverage; conservatively redact controls relying on unobservable ElementInternals (Round 13 P1-4, Round 14 P2-3, Round 24 P2-4).
+    // Require observable native/ARIA DOM control semantics and pre-snapshot coverage; conservatively redact controls relying on unobservable ElementInternals.
     const domField = Boolean(st.isField?.(this));
     const observed = Boolean(st.observedControls?.has(this) || domField);
     if (!domField || !observed || st.flaggedAncestors?.has(this) || st.markedAncestors?.has(this)) return { secret: true, marked: false };
@@ -4359,7 +4359,7 @@ function classifyNodeInWorld(token, label, textLike, description, checkGroup = f
   return { secret: false, marked: false, hidden };
 }
 
-/** Registers verified-clean external `<link>` owner elements inside the isolated world, bound 1-to-1 to a single guard token (Round 41 P1-3). */
+/** Registers verified-clean external `<link>` owner elements inside the isolated world, bound 1-to-1 to a single guard token. */
 function registerCleanSheetOwnersInWorld(token) {
   const KEY = '__impeccableCleanSheetOwners';
   const map = (globalThis[KEY] instanceof Map) ? globalThis[KEY] : (globalThis[KEY] = new Map());
@@ -4377,7 +4377,7 @@ function registerCleanSheetOwnersInWorld(token) {
   return set.size;
 }
 
-/** Idempotent cleanup invoked from `finally` to release guard state, timers and observers (P2-7, P2-9). */
+/** Idempotent cleanup invoked from `finally` to release guard state, timers and observers. */
 function cancelTreeGuardInWorld(token) {
   const owners = globalThis.__impeccableCleanSheetOwners;
   if (owners instanceof Map) owners.delete(token);
@@ -4394,9 +4394,9 @@ function cancelTreeGuardInWorld(token) {
 /**
  * Paired pre-snapshot closed-shadow-root guard run via `chrome.scripting.executeScript` (which has
  * `chrome.dom.openOrClosedShadowRoot`). Uses the exact same origin policy as `hearTree` (`about:blank`,
- * `about:srcdoc`, or `location.origin === homeOrigin`, P2-4), fails closed if `chrome.dom.openOrClosedShadowRoot`
- * is absent (P2-6), applies full observation to closed roots AND open shadow roots nested beneath them (P1-1),
- * and arms an automatic expiry timer (P2-7).
+ * `about:srcdoc`, or `location.origin === homeOrigin`), fails closed if `chrome.dom.openOrClosedShadowRoot`
+ * is absent, applies full observation to closed roots AND open shadow roots nested beneath them,
+ * and arms an automatic expiry timer.
  */
 function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries, ttlMs, strongDescPattern = '') {
   const KEY = '__impeccableClosedGuards';
@@ -4429,7 +4429,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     const docToken = `${token}:${Math.random().toString(36).slice(2, 10)}`;
     const href = String(globalThis.location?.href ?? '');
     const origin = String(globalThis.location?.origin ?? '');
-    // Match `hearTree`'s `ours(url)` policy so inherited-origin `about:blank`/`about:srcdoc` frames stay correlated (P2-4).
+    // Match `hearTree`'s `ours(url)` policy so inherited-origin `about:blank`/`about:srcdoc` frames stay correlated.
     const sameOrigin = !href || href === 'about:blank' || href === 'about:srcdoc' || (homeOrigin !== null && origin === homeOrigin);
     if (!sameOrigin) {
       const exState = { token, docToken, armedAt: now, timer: null, excluded: true, observers: [], listeners: [] };
@@ -4497,7 +4497,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     const closedWatchAttrs = ['type', 'autocomplete', 'name', 'placeholder', 'contenteditable', 'role', ...labelWatchAttrs];
     const LABEL_TEXT_MAX = 4_096;
     const ATTR_MAX = 4_096;
-    // Bounded, fail-closed attribute reader: never silently truncates attributes used for classification (Round 9 P1-1).
+    // Bounded, fail-closed attribute reader: never silently truncates attributes used for classification.
     const readAttr = (el, k) => {
       const raw = el.getAttribute?.(k);
       if (raw == null) return { overflow: false, value: '' };
@@ -4553,7 +4553,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       if (typeof node.matches !== 'function') return true;
       try { return Boolean(node.matches(':defined')); } catch { return true; }
     };
-    // Bounded, control-excluding observable-text check for custom ARIA overrides in closed-root guard (Round 25 P1-2, Round 27 P2-2).
+    // Bounded, control-excluding observable-text check for custom ARIA overrides in closed-root guard.
     const hasObservableNodeText = (node, subjectNode = null) => {
       if (!node || node.nodeType !== 1) return false;
       if (isMarked(node) || hasMarkedAncestor(node)) return false;
@@ -5048,7 +5048,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         if (state.overflow || state.tainted) return;
         if (rec.type === 'attributes') {
           const target = rec.target;
-          // Scope light-DOM/open-shadow attribute invalidations to closed-host ancestors, actual closed label deps/ancestors, slotting into closed hosts, stylesheets, cross-element CSS on closed labels, or IDREFs targeting closed-host ancestors (Round 21 P2-4).
+          // Scope light-DOM/open-shadow attribute invalidations to closed-host ancestors, actual closed label deps/ancestors, slotting into closed hosts, stylesheets, cross-element CSS on closed labels, or IDREFs targeting closed-host ancestors.
           if (
             state.hadClosed.has(target)
             || state.closedHostAncestors.has(target)
@@ -5107,7 +5107,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           continue;
         }
         if (rec.type === 'characterData') {
-          // Allow harmless closed-shadow text updates (e.g. clocks/counters) that do not touch labels, titles, or fields (Round 14 P2-4).
+          // Allow harmless closed-shadow text updates (e.g. clocks/counters) that do not touch labels, titles, or fields.
           let cur = rec.target;
           let hops = 0;
           while (cur && ++hops <= 200) {
@@ -5138,7 +5138,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       }
       collectClosedContentRules(root);
     };
-    // Continuously observe external roots (document + open shadow roots) that supply labels or slotted nodes to closed-root fields (Round 8 P1-1, P1-2).
+    // Continuously observe external roots (document + open shadow roots) that supply labels or slotted nodes to closed-root fields.
     const observeLabelRoot = (root) => {
       if (!root || state.observedClosed.has(root) || state.observedLabelRoots.has(root)) return;
       if (typeof MutationObserver !== 'function') { state.tainted = true; return; }
@@ -5249,7 +5249,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           } else if (cur.nodeType === 1) {
             if (!hasObservableCustomGroupName(cur)) return true;
             if (cur !== t && !feedBoundary(isBlockBoundary(cur))) return true;
-            // Follow transitive accessible-name references (`aria-labelledby`, `aria-describedby`, `*Elements`) inside closed/native labels (Round 17 P1-2).
+            // Follow transitive accessible-name references (`aria-labelledby`, `aria-describedby`, `*Elements`) inside closed/native labels.
             const curRoot = cur.getRootNode?.() ?? document;
             for (const attr of ['aria-labelledby', 'aria-describedby']) {
               const full = String(cur.getAttribute?.(attr) ?? '');
@@ -5417,7 +5417,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         const ids = full.split(/\s+/).filter(Boolean);
         if (ids.length > 64) return true;
         for (const id of ids) {
-          // Resolve IDs strictly within the element's own tree scope (never cross shadow boundaries to document, Round 12 P2-3).
+          // Resolve IDs strictly within the element's own tree scope (never cross shadow boundaries to document).
           const t = typeof srcRoot.getElementById === 'function' ? srcRoot.getElementById(id) : null;
           if (t && !addClosedTarget(set, into, t)) return true;
         }
@@ -5511,7 +5511,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       if (records && records.length > 0 && !state.overflow) state.tainted = true;
     };
     state.onLightMarkerChange = onLightMarkerChange;
-    // Bridge light-DOM / open-shadow-DOM observation from t0 (synchronous with closed-root observation) until the reader tree guard completes and `verifyClosedGuardInExtWorld` drains & hands off, covering ALL controls' ARIA/label text and attribute dependencies with zero unobserved interval (Round 25 P1-1, Round 26 P1-1).
+    // Bridge light-DOM / open-shadow-DOM observation from t0 (synchronous with closed-root observation) until the reader tree guard completes and `verifyClosedGuardInExtWorld` drains & hands off, covering ALL controls' ARIA/label text and attribute dependencies with zero unobserved interval.
     const onPreReaderMutation = (records) => {
       for (const rec of records ?? []) {
         if (state.overflow || state.tainted) return;
@@ -5556,11 +5556,11 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       const mo = new MutationObserver(onHostChange);
       mo.observe(root, { childList: true, subtree: true });
       observers.push({ mo, kind: 'structure' });
-      // Track light-DOM secret marker & password/autocomplete attribute changes continuously from the very first scan (Round 22 P1-1).
+      // Track light-DOM secret marker & password/autocomplete attribute changes continuously from the very first scan.
       const moMark = new MutationObserver(onLightMarkerChange);
       moMark.observe(root, { attributes: true, attributeFilter: ['data-impeccable-secret-field', 'data-impeccable-secret-maybe', 'type', 'autocomplete'], attributeOldValue: false, subtree: true });
       observers.push({ mo: moMark, kind: 'light-marker' });
-      // Continuously observe light/open roots until `verifyClosedGuardInExtWorld` confirms `armTreeGuardInWorld` handoff (Round 25 P1-1).
+      // Continuously observe light/open roots until `verifyClosedGuardInExtWorld` confirms `armTreeGuardInWorld` handoff.
       const moPre = new MutationObserver(onPreReaderMutation);
       moPre.observe(root, { attributes: true, attributeOldValue: false, characterData: true, childList: true, subtree: true });
       observers.push({ mo: moPre, kind: 'pre-reader' });
@@ -5574,7 +5574,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         if (++state.budget > maxNodes) { state.overflow = true; return; }
         if (isMarked(cur) || state.lightMarked.has(cur)) { state.tainted = true; return; }
         if (cur.shadowRoot) {
-          // Any added or removed subtree containing an unobserved open shadow root lacks continuous history (Round 5 P1-1).
+          // Any added or removed subtree containing an unobserved open shadow root lacks continuous history.
           if (!state.observedOpen.has(cur.shadowRoot)) { state.tainted = true; return; }
           for (let c = cur.shadowRoot.firstElementChild; c; c = c.nextElementSibling) stack.push(c);
         } else {
@@ -5662,7 +5662,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         stack.push([c, closedNow, nextMarked]);
       }
     }
-    // Build one bounded, transitive label/description dependency graph for ALL controls in the initial synchronous scan so both `pre-reader` ARIA text/attribute observation (Round 26 P1-1) and closed-root label participation (Round 9 P2-3, Round 18 P1-1, Round 25 P2-4) share complete coverage.
+    // Build one bounded, transitive label/description dependency graph for ALL controls in the initial synchronous scan so both `pre-reader` ARIA text/attribute observation and closed-root label participation share complete coverage.
     if (!state.overflow && !state.tainted && (allFields.length > 0 || closedHosts.length > 0)) {
       if (closedHosts.length > 0) {
         for (const hostEl of closedHosts) {
@@ -5717,10 +5717,10 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         const markTargetUse = (target, kind) => {
           if (!target) return;
           const prev = targetUses.get(target);
-          // 'primary' overrides 'ordinary-desc' so a target shared with a non-ordinary field or used as a primary label always gets the broad matcher (Round 25 P2-4).
+          // 'primary' overrides 'ordinary-desc' so a target shared with a non-ordinary field or used as a primary label always gets the broad matcher.
           if (prev !== 'primary') targetUses.set(target, kind);
         };
-        // Bounded, marker-aware traversal for classifying an open field's own primary label without ever calling unbounded `textContent` or reading marked descendants / nested controls (Round 26 P2-2).
+        // Bounded, marker-aware traversal for classifying an open field's own primary label without ever calling unbounded `textContent` or reading marked descendants / nested controls.
         const readSafeOrdinaryOpenText = (seed, subjectField) => {
           if (!seed || seed.nodeType !== 1) return null;
           if (isMarked(seed) || isInLightMarked(seed)) return null;
@@ -5762,7 +5762,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           return buf.trim();
         };
         const isOrdinaryOpenField = (f, openPrimarySeeds, allowPersonName = true) => {
-          // Short-circuit explicit secrets (markers, password inputs, secret autocomplete tokens) BEFORE reading names or label text (Round 30 P2-3).
+          // Short-circuit explicit secrets (markers, password inputs, secret autocomplete tokens) BEFORE reading names or label text.
           if (isMarked(f) || isInLightMarked(f)) return false;
           if (f.tagName === 'INPUT' && getShort(f, 'type') === 'password') return false;
           const ac = readAttr(f, 'autocomplete');
@@ -5874,7 +5874,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           for (const s of descSeeds) markTargetUse(s, ordDescField ? 'ordinary-desc' : 'primary');
           for (const s of groupSeeds) markTargetUse(s, ordGroupField ? 'ordinary-desc' : 'primary');
         }
-        // Account for light-DOM controls slotted into a closed shadow root surrounded by a `<fieldset>` / `role="group"` / `<label>` inside that closed shadow root (Round 43 P1-1).
+        // Account for light-DOM controls slotted into a closed shadow root surrounded by a `<fieldset>` / `role="group"` / `<label>` inside that closed shadow root.
         for (const slotEl of closedSlots) {
           if (state.tainted || state.overflow) break;
           const assigned = typeof slotEl.assignedNodes === 'function' ? slotEl.assignedNodes({ flatten: true }) : [];
@@ -5910,7 +5910,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           }
           if (hops > 100) { state.tainted = true; break; }
         }
-        // Walk each top-level label target once to record `preReaderLabelNodes`/`preReaderLabelAncestors` for ALL open controls AND detect closed-root participation (Round 18 P1-1, P2-5, Round 25 P2-4, Round 26 P1-1).
+        // Walk each top-level label target once to record `preReaderLabelNodes`/`preReaderLabelAncestors` for ALL open controls AND detect closed-root participation.
         let totalDepVisits = 0;
         for (const [topTarget, useKind] of targetUses) {
           if (state.overflow || state.tainted) break;
@@ -5972,14 +5972,14 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         }
       }
     }
-    // Classify fields inside closed roots (and closed roots participating in labels) while continuously observing all external dependencies (Round 6 P1-2, Round 8 P1-1, P1-2).
+    // Classify fields inside closed roots (and closed roots participating in labels) while continuously observing all external dependencies.
     if (!state.overflow && !state.tainted) {
       for (const el of state.closedFields) {
         if (state.overflow || state.tainted) break;
         if (isSecretClosedField(el, true)) state.tainted = true;
       }
     }
-    // Single shared closed-target classification helper used identically by arm & finish phases (Round 32 P2-2).
+    // Single shared closed-target classification helper used identically by arm & finish phases.
     const checkClosedTargets = (trackDeps) => {
       for (const target of state.closedPrimaryTargets) {
         if (state.overflow || state.tainted) return;
@@ -5995,7 +5995,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     if (!state.overflow && !state.tainted && (state.closedPrimaryTargets.size > 0 || state.closedOrdinaryDescTargets.size > 0)) {
       checkClosedTargets(true);
     }
-    // Inspect active Web Animations touching `content`, `--*`, or `::before`/`::after` on closed roots or open label roots without CDP Animation commands (Round 17 P1-1).
+    // Inspect active Web Animations touching `content`, `--*`, or `::before`/`::after` on closed roots or open label roots without CDP Animation commands.
     const ANIM_META_KEYS = new Set(['offset', 'computedOffset', 'easing', 'composite']);
     const hasContentAffectingAnim = () => {
       if (state.closedFields.length === 0 && state.closedLabelTargets.size === 0) return false;
@@ -6040,7 +6040,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
   }
 }
 
-/** Paired post-snapshot closed-shadow-root drain & check (P1-1, P1-4, P1-5, P2-4, P2-6, Round 8 P1-1, P1-2). */
+/** Paired post-snapshot closed-shadow-root drain & check. */
 function finishClosedRootGuard(token, maxNodes) {
   const KEY = '__impeccableClosedGuards';
   const guards = globalThis[KEY];
@@ -6149,7 +6149,7 @@ function finishClosedRootGuard(token, maxNodes) {
   }
 }
 
-/** Idempotent cleanup invoked if `finishClosedRootGuard` fails to drain a frame's closed-root guard (P2-7, P2-9). */
+/** Idempotent cleanup invoked if `finishClosedRootGuard` fails to drain a frame's closed-root guard. */
 function cancelClosedRootGuard(token) {
   const guards = globalThis.__impeccableClosedGuards;
   if (!(guards instanceof Map)) return;
@@ -6161,14 +6161,14 @@ function cancelClosedRootGuard(token) {
   for (const l of state.listeners ?? []) { try { l.target.removeEventListener(l.type ?? 'slotchange', l.fn, true); } catch {} }
 }
 
-/** Zero-DOM-work tagger used only when multiple sibling frames share the same parent + URL (Round 8 P2-5). */
+/** Zero-DOM-work tagger used only when multiple sibling frames share the same parent + URL. */
 function probeFrameBind(bindToken) {
   const id = `${bindToken}:${Math.random().toString(36).slice(2, 10)}`;
   globalThis.__impeccableFrameBind = { bindToken, id };
   return id;
 }
 
-/** Reads and clears the tag planted by `probeFrameBind` inside a specific CDP frame's extension world (Round 8 P2-5). */
+/** Reads and clears the tag planted by `probeFrameBind` inside a specific CDP frame's extension world. */
 function readFrameBind(bindToken) {
   try {
     const b = globalThis.__impeccableFrameBind;
@@ -6183,7 +6183,7 @@ function readFrameBind(bindToken) {
 /**
  * Evaluates in the extension's own `ISOLATED` world for a specific CDP `frameId` to prove that exact
  * document holds an active, non-excluded, untainted closed-root guard for `closedToken` and still matches
- * `homeOrigin` (Round 7 P1-2). Page scripts cannot access or forge `globalThis.__impeccableClosedGuards`.
+ * `homeOrigin`. Page scripts cannot access or forge `globalThis.__impeccableClosedGuards`.
  */
 function verifyClosedGuardInExtWorld(closedToken, homeOrigin) {
   try {
@@ -6192,7 +6192,7 @@ function verifyClosedGuardInExtWorld(closedToken, homeOrigin) {
     if (!st || st.token !== closedToken || st.excluded || typeof st.docToken !== 'string' || !st.docToken) {
       return null;
     }
-    // Drain and hand off `pre-reader` observers synchronously AFTER the reader tree guard is armed so `[t0, t1+]` overlaps `[t1, seal]` with zero unobserved interval across light DOM, open shadow DOM, and closed shadow DOM (Round 25 P1-1).
+    // Drain and hand off `pre-reader` observers synchronously AFTER the reader tree guard is armed so `[t0, t1+]` overlaps `[t1, seal]` with zero unobserved interval across light DOM, open shadow DOM, and closed shadow DOM.
     if (Array.isArray(st.observers)) {
       const keep = [];
       for (const entry of st.observers) {
@@ -6222,7 +6222,7 @@ function verifyClosedGuardInExtWorld(closedToken, homeOrigin) {
  * in-world integer checks (`classifyFlaggedBatchInWorld`) using `DOM.resolveNode` + `objectGroup` cleanup.
  * Never rereads AX payloads (`getPartialAXTree`) or DOM attributes (`describeNode`), prunes clean subtrees
  * (`0`) in O(flagged depth) on large pages, and withholds unverified frontier branches if the check budget is
- * exceeded while preserving explicitly verified clean branches (Round 16 P2-5, Round 17 P2-4, P2-5).
+ * exceeded while preserving explicitly verified clean branches.
  */
 async function resolveGuardResult(contextId, token, rawNodes, deadlineAt) {
   const emptyFail = { flaggedIds: new Set(), taintedOnlyIds: new Set(), enclosingSourceIds: new Set(), failed: true, rootTitleSecret: true, sealed: false };
@@ -6273,7 +6273,7 @@ async function resolveGuardResult(contextId, token, rawNodes, deadlineAt) {
       }
     }
   }
-  // Classify a batch of unique backendNodeIds in ONE `Runtime.callFunctionOn` call using an explicit `objectGroup` (Round 17 P2-4, P2-5).
+  // Classify a batch of unique backendNodeIds in ONE `Runtime.callFunctionOn` call using an explicit `objectGroup`.
   const classifyBatch = async (backendIds) => {
     const unique = [];
     const seen = new Set();
@@ -6336,7 +6336,7 @@ async function resolveGuardResult(contextId, token, rawNodes, deadlineAt) {
     }
   };
   try {
-    // 1. Top-down BFS pruning from AX tree roots AND every AX `owns` target in the captured snapshot (never assuming clean DOM ancestry on an owner proves an AX-owned subtree is clean, Round 19 P1-1).
+    // 1. Top-down BFS pruning from AX tree roots AND every AX `owns` target in the captured snapshot (never assuming clean DOM ancestry on an owner proves an AX-owned subtree is clean).
     const hasParent = new Set();
     for (const n of nodesList) {
       if (n.parentId !== undefined && byId.has(n.parentId)) hasParent.add(n.nodeId);
@@ -6398,7 +6398,7 @@ async function resolveGuardResult(contextId, token, rawNodes, deadlineAt) {
       for (const ownedNode of byBackend.get(bid) ?? []) initialSeeds.push(ownedNode);
     }
     await expandFrontier(initialSeeds);
-    // 2. Check cross-branch `relatedNodes` targets (e.g. `aria-labelledby`/`describedby`/`owns`) AND expand any `1` (`containsFlagged`) AX subtrees reached through them (Round 19 P1-1).
+    // 2. Check cross-branch `relatedNodes` targets (e.g. `aria-labelledby`/`describedby`/`owns`) AND expand any `1` (`containsFlagged`) AX subtrees reached through them.
     const uncheckedRefs = Array.from(relatedTargets).filter((id) => !checkedBackend.has(id));
     for (let i = 0; i < uncheckedRefs.length && !failed; i += GUARD_RESOLVE_CONCURRENCY) {
       if (budgetExhausted) {
@@ -6446,9 +6446,9 @@ async function resolveGuardResult(contextId, token, rawNodes, deadlineAt) {
 /**
  * A tree without what a secret field or marked secret container holds: it keeps its role and its states alone.
  * Its name, description, value and text-bearing properties go too, as a page may set any of them from the secret
- * (REN-2935), and so does the text inside it. Ancestors and controls whose accessible name/description/value
- * transitively depends on secret or DOM-flagged nodes are scrubbed to a fixed point (P1-1, P1-2). Root metadata
- * (`RootWebArea.name`/`description`) is scrubbed whenever `html`/`head`/`title` is marked or referenced (Round 4 P1-2).
+ *, and so does the text inside it. Ancestors and controls whose accessible name/description/value
+ * transitively depends on secret or DOM-flagged nodes are scrubbed to a fixed point. Root metadata
+ * (`RootWebArea.name`/`description`) is scrubbed whenever `html`/`head`/`title` is marked or referenced.
  */
 async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null, enclosingSourceIds = null, failed = false, rootTitleSecret = false, deadlineAt = null, classifyNode = null } = {}) {
   if (failed) return [];
@@ -6492,7 +6492,7 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
   if (taintedOnlyIds?.size) {
     for (const id of taintedOnlyIds) {
       if (Number.isInteger(id)) taintedBackends.add(id);
-      // Scrub metadata (name/value/description) on any AX node whose DOM subtree contains a flagged descendant (Round 12 P1-1).
+      // Scrub metadata (name/value/description) on any AX node whose DOM subtree contains a flagged descendant.
       for (const nid of byBackend.get(id) ?? []) {
         const node = byId.get(nid);
         if (!node || secret.has(nid)) continue;
@@ -6522,12 +6522,12 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
       }
     }
   };
-  // Compute covered descendants of already-flagged secret wrappers BEFORE field classification so covered secret descendants are never inspected, cached, or sent across CDP (Round 20 P2-2).
+  // Compute covered descendants of already-flagged secret wrappers BEFORE field classification so covered secret descendants are never inspected, cached, or sent across CDP.
   for (const id of secret) {
     addTaint(byId.get(id));
     under(id);
   }
-  // Classify uncovered fields and ancestors strictly in-world via boolean `{ secret, marked }` results, keying cache by node identity/mode without raw customer text (Round 9 P2-4, Round 20 P2-2).
+  // Classify uncovered fields and ancestors strictly in-world via boolean `{ secret, marked }` results, keying cache by node identity/mode without raw customer text.
   const classified = new Map();
   const classifyOnce = (cacheKey, backendNodeId, hasLabel, textLike, hasDesc = false, checkGroup = false) => {
     if (!classified.has(cacheKey)) {
@@ -6602,7 +6602,7 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
         secret.add(n.nodeId);
         return;
       }
-      // Verify enclosing AX group/fieldset providers are not unobservable `:defined` custom `ElementInternals` group providers (Round 24 P1-2).
+      // Verify enclosing AX group/fieldset providers are not unobservable `:defined` custom `ElementInternals` group providers.
       if (textLike && groupBackends.length > 0) {
         for (const gb of groupBackends) {
           const gv = await classifyOnce(`g:${gb}`, gb, false, false, false, true);
@@ -6672,7 +6672,7 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
       cur = parentOf.get(cur);
     }
   }
-  // Build reverse-dependency index once (`backendDOMNodeId -> referencing AX nodeIds`) so transitive taint propagation runs in O(N + E) with bounded work/deadline checks (Round 35 P2-3, Round 36 P2-4).
+  // Build reverse-dependency index once (`backendDOMNodeId -> referencing AX nodeIds`) so transitive taint propagation runs in O(N + E) with bounded work/deadline checks.
   const refsByBackend = new Map();
   const refBudget = { edges: 0, maxEdges: AX_REF_EDGES_MAX, exceeded: false };
   for (let i = 0; i < nodes.length; i++) {
@@ -6888,8 +6888,8 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
 /**
  * Installs closed-root + overlapping pre-reader light-DOM observation synchronously in one extension-world scan (`t0`),
  * arms the isolated-world reader guard (`t1`), and drains & hands off pre-reader observation via `verifyClosedGuardInExtWorld` (`t1+`)
- * so `[t0, t1+] ∪ [t1, seal]` leaves zero unobserved interval across light DOM, open shadow DOM, and closed shadow DOM (Round 25 P1-1)
- * WITHOUT taking `Accessibility.getFullAXTree` yet so all included frames are continuously observed before the first AX snapshot (Round 31 P1-2).
+ * so `[t0, t1+] ∪ [t1, seal]` leaves zero unobserved interval across light DOM, open shadow DOM, and closed shadow DOM
+ * WITHOUT taking `Accessibility.getFullAXTree` yet so all included frames are continuously observed before the first AX snapshot.
  */
 async function armTreeFrame(frameId, targetFrameId, extFrameId, armClosedAndVerifyFrame, closedToken, homeOrigin, usedDocTokens, deadlineAt, cleanOwnerNodeIds = []) {
   const empty = { failed: true, contextId: null, token: null, docToken: null, extFrameId: extFrameId ?? null, frameId, cdpFrameId: targetFrameId, raw: null, cleaned: null, sealed: true, armAttempted: false, invalidated: false };
@@ -6934,7 +6934,7 @@ async function armTreeFrame(frameId, targetFrameId, extFrameId, armClosedAndVeri
       }
     }
   }
-  // Track attempted arms separately from confirmed cleanup and cancel late-resolving timed-out arms (Round 10 P3-5).
+  // Track attempted arms separately from confirmed cleanup and cancel late-resolving timed-out arms.
   let armTimedOut = false;
   const armPromise = cmd('Runtime.evaluate', {
     expression: `(${armTreeGuardInWorld})(${JSON.stringify(token)}, ${JSON.stringify(homeOrigin)}, ${JSON.stringify(SECRET_NAME.source)}, (${normalizeSecretText}), ${GUARD_NODES_MAX}, ${GUARD_FLAGGED_MAX}, ${GUARD_ENTRIES_MAX}, ${GUARD_TTL_MS}, ${JSON.stringify(STRONG_SECRET_DESC.source)}, (${isOrdinaryFieldName}))`,
@@ -6957,7 +6957,7 @@ async function armTreeFrame(frameId, targetFrameId, extFrameId, armClosedAndVeri
     const confirmedDisconnected = Boolean(preVal && preVal.token === token && (preVal.armed === false || preVal.overflow === true));
     return { failed: true, contextId, token, docToken: null, extFrameId, frameId, cdpFrameId: targetFrameId, raw: null, cleaned: null, sealed: confirmedDisconnected, armAttempted: true, invalidated: false };
   }
-  // Verify document-identity binding AND drain/hand off `pre-reader` observers AFTER `armTreeGuardInWorld` is armed so zero unobserved gap exists (Round 7 P1-2, Round 25 P1-1).
+  // Verify document-identity binding AND drain/hand off `pre-reader` observers AFTER `armTreeGuardInWorld` is armed so zero unobserved gap exists.
   const extIds = walk?.extContexts?.get(targetFrameId);
   if (!extIds?.size) return { failed: true, contextId, token, docToken: null, extFrameId, frameId, cdpFrameId: targetFrameId, raw: null, cleaned: null, sealed: false, armAttempted: true, invalidated: false };
   let docToken = null;
@@ -6982,10 +6982,10 @@ async function armTreeFrame(frameId, targetFrameId, extFrameId, armClosedAndVeri
 /**
  * The walked tab's accessibility tree, as a screen reader starts from it: the top document's, and each frame's of the
  * same site by its frame element (another site's is listed as null, never read), with each secret field by its role only.
- * Serialized per worker; enforces a real end-to-end timeout and bounded cleanup (P2-7), arms closed-root guards per
- * selected frame (top frame first, then up to `FRAMES_MAX` visible same-origin children, Round 8 P2-5), binds every
- * read CDP frame 1-to-1 to its own closed-root guard document token (Round 7 P1-2), keeps parent observers armed until
- * final seal (P1-1, P2-6), contains child-frame failures to their branches, and reports `titleRedacted` (P1-4).
+ * Serialized per worker; enforces a real end-to-end timeout and bounded cleanup, arms closed-root guards per
+ * selected frame (top frame first, then up to `FRAMES_MAX` visible same-origin children), binds every
+ * read CDP frame 1-to-1 to its own closed-root guard document token, keeps parent observers armed until
+ * final seal, contains child-frame failures to their branches, and reports `titleRedacted`.
  */
 function hearTree() {
   const HEAR_TREE_ATTEMPTS = 3;
@@ -7140,7 +7140,7 @@ function hearTree() {
       'counter-reset', 'counter-increment', 'counter-set', 'quotes',
       'animation', 'animation-name', 'transition', 'transition-property',
     ]);
-    // Bounded CSS Syntax Level 3 tokenizer with escape decoding, strict at-rule allowlist, stateful benign `@keyframes` verification, and balanced delimiters: rejects any `@import`, `content:`, `all:`, counter/quote properties, unsafe/empty `@keyframes`, or syntax/escape anomalies (Round 41 P1-2, Round 42 P2-2).
+    // Bounded CSS Syntax Level 3 tokenizer with escape decoding, strict at-rule allowlist, stateful benign `@keyframes` verification, and balanced delimiters: rejects any `@import`, `content:`, `all:`, counter/quote properties, unsafe/empty `@keyframes`, or syntax/escape anomalies.
     const isCleanExternalCssText = (text) => {
       if (typeof text !== 'string' || text.length > 256_000 || text.includes('\0')) return false;
       const len = text.length;
@@ -7360,7 +7360,7 @@ function hearTree() {
       }
       return braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && !keyframesPending && keyframesBraceDepth === -1;
     };
-    // Verify cross-origin external `<link>` stylesheets strictly by unambiguous DOM `ownerNode` identity (rejecting source-comment URLs, inline sheets, non-regular origins, and multi-sheet owners, Round 41 P1-3).
+    // Verify cross-origin external `<link>` stylesheets strictly by unambiguous DOM `ownerNode` identity (rejecting source-comment URLs, inline sheets, non-regular origins, and multi-sheet owners).
     const verifyCleanExternalSheetsForFrame = async (targetFrameId, frameOrigin) => {
       const sheetMap = targetFrameId ? sheetsByFrame.get(targetFrameId) : null;
       if (!sheetMap || sheetMap.size === 0 || Date.now() > deadlineAt || isFrameCssDirty(targetFrameId)) return [];
@@ -7454,7 +7454,7 @@ function hearTree() {
     };
     hooks.event.push(onCdpEvent);
     try {
-      // Enable CDP CSSOM observation (`DOM` + `CSS`) before arming any guard, binding late-completion disable to the original debugger target & read epoch so timed-out enables never leak enabled domains or clobber a newer read (Round 16 P1-2, Round 17 P1-1, P2-6, Round 24 P2-6, Round 29 P2-4).
+      // Enable CDP CSSOM observation (`DOM` + `CSS`) before arming any guard, binding late-completion disable to the original debugger target & read epoch so timed-out enables never leak enabled domains or clobber a newer read.
       let domEnableTimedOut = false;
       const domEnablePromise = Promise.resolve().then(() => sendForOwner('DOM.enable')).then((r) => {
         if (domEnableTimedOut && domCssEpoch === readEpoch) void sendForOwner('DOM.disable').catch(() => undefined);
@@ -7497,7 +7497,7 @@ function hearTree() {
         }
         return Boolean(home && home !== 'null' && webOrigin(url) === home);
       };
-      // Classify one backendNodeId inside its frame's isolated world without copying DOM attributes across CDP (Round 9 P2-4).
+      // Classify one backendNodeId inside its frame's isolated world without copying DOM attributes across CDP.
       const makeClassifier = (contextId, token) => async (backendNodeId, label, textLike, description = '', checkGroup = false) => {
         if (Date.now() > deadlineAt) return null;
         let timedOut = false;
@@ -7573,10 +7573,10 @@ function hearTree() {
       };
       const preArmedChildren = new Map();
       const usedEntries = new Set();
-      // Pre-arm frame 0 AND every non-marked same-origin child frame BEFORE taking the very first `Accessibility.getFullAXTree` snapshot, keeping all guards continuously armed across benign top-frame retries until final seal (Round 14 P1-1, Round 23 P1-1, Round 31 P1-2).
+      // Pre-arm frame 0 AND every non-marked same-origin child frame BEFORE taking the very first `Accessibility.getFullAXTree` snapshot, keeping all guards continuously armed across benign top-frame retries until final seal.
       if (topReady && Date.now() <= deadlineAt) {
         for (let attempt = 0; attempt < HEAR_TREE_ATTEMPTS && Date.now() <= deadlineAt; attempt++) {
-          // Reset attempt-scoped retry permission so an earlier benign retry can NEVER override a later sensitive failure (Round 15 P1-1).
+          // Reset attempt-scoped retry permission so an earlier benign retry can NEVER override a later sensitive failure.
           lastUnstable = false;
           lastRetryable = false;
           if (attempt === 0) {
@@ -7584,7 +7584,7 @@ function hearTree() {
             topEntry = await armTreeFrame(undefined, initRes.frameTree.frame.id, 0, async () => {
               const topClosed = await armClosedForFrame(0);
               if (!topClosed) return null;
-              // Re-read Page.getFrameTree AFTER arming frame 0 so Runtime.executionContextCreated events arrive FIFO and URLs/origins/loaderIds are fresh (Round 7 P1-2).
+              // Re-read Page.getFrameTree AFTER arming frame 0 so Runtime.executionContextCreated events arrive FIFO and URLs/origins/loaderIds are fresh.
               const frameRes = await withTimeout(cmd('Page.getFrameTree'), deadlineAt - Date.now(), null);
               if (frameRes?.frameTree) indexFrames(frameRes.frameTree);
               if (!frameRes?.frameTree || frameRes.frameTree.frame.id !== initRes.frameTree.frame.id || frameRes.frameTree.frame.loaderId !== initRes.frameTree.frame.loaderId) return null;
@@ -7690,7 +7690,7 @@ function hearTree() {
             if (frameId && ours(curInfo)) {
               const pre = preArmedChildren.get(frameId);
               if (!pre || !pre.entry || pre.entry.failed || pre.prevLoaderId !== curInfo?.loaderId || pre.entry.raw !== null) {
-                // Withhold any same-origin frame discovered after pre-arming, navigated since pre-arming, or whose pre-arm failed (Round 31 P1-2).
+                // Withhold any same-origin frame discovered after pre-arming, navigated since pre-arming, or whose pre-arm failed.
                 childSpecs.push({ parent, el, entry: { failed: true } });
                 continue;
               }
@@ -7708,7 +7708,7 @@ function hearTree() {
               childSpecs.push({ parent, el, entry: null });
             }
           }
-          // Unified finalization boundary AFTER all DOM/AX reads finish (Round 16 P1-1, P1-2):
+          // Unified finalization boundary AFTER all DOM/AX reads finish:
           // 1. Seal and disconnect EVERY used armed open-DOM guard in parallel (draining mutations + revalidating signatures; unused pre-armed entries are cancelled in `finally`).
           await Promise.all(Array.from(usedEntries).map(async (entry) => {
             if (entry.sealed || entry.failed || entry.post?.failed || !entry.token || entry.contextId === null) return;
@@ -7737,7 +7737,7 @@ function hearTree() {
           }));
           // 2. Finalize and disconnect ALL closed-root guards AFTER open-DOM signature revalidation while closed observers stayed continuously armed.
           await finalizeClosedGuards();
-          // 3. Drain in-flight CDP CSS events via an acknowledged FIFO barrier (`CSS.disable`) before evaluating `cssDirty` (Round 18 P2-4).
+          // 3. Drain in-flight CDP CSS events via an acknowledged FIFO barrier (`CSS.disable`) before evaluating `cssDirty`.
           const cssDrained = await drainCssBarrier();
           watchingCss = false;
           if (!cssDrained) {
@@ -7760,7 +7760,7 @@ function hearTree() {
           break;
         }
       }
-      // On early/retry-exhausted exit: drain the still-armed top tree guard, finalize closed-root guards, and require acknowledged CDP CSS barrier completion so unconfirmed or late CSS mutations revoke retryability (Round 15 P1-1, Round 16 P1-1, Round 18 P2-4).
+      // On early/retry-exhausted exit: drain the still-armed top tree guard, finalize closed-root guards, and require acknowledged CDP CSS barrier completion so unconfirmed or late CSS mutations revoke retryability.
       if (lastRetryable && topEntry && !topEntry.sealed && topEntry.contextId !== null && topEntry.token) {
         const drainedRes = await withTimeout(cmd('Runtime.evaluate', {
           expression: `(${sealTreeGuardInWorld})(${JSON.stringify(topEntry.token)})`,
@@ -7805,7 +7805,7 @@ function hearTree() {
         contextId: e.contextId,
         returnByValue: true,
       }).catch(() => undefined))), GUARD_CLEANUP_MS, undefined);
-      // Cancel every attempted closed-root guard (timed-out arming, unreached finalization, or partial finalization response) lacking confirmed cleanup (Round 12 P3-5, Round 34 P3-3).
+      // Cancel every attempted closed-root guard (timed-out arming, unreached finalization, or partial finalization response) lacking confirmed cleanup.
       const uncleanedClosedIds = Array.from(attemptedClosedFrameIds).filter((fid) => !finalizedClosedFrameIds.has(fid));
       if (uncleanedClosedIds.length > 0) {
         await withTimeout(chrome.scripting.executeScript({
@@ -7816,12 +7816,12 @@ function hearTree() {
         }), GUARD_CLEANUP_MS, undefined);
       }
     }
-    // Top-level failure empties the tree; child-frame failures are contained to their own `[el, []]` branches (Round 7 P1-2, Round 8 P2-5, Round 39 P2-3).
+    // Top-level failure empties the tree; child-frame failures are contained to their own `[el, []]` branches.
     const finalTopCssDirty = isFrameCssDirty(topEntry?.cdpFrameId);
     if (finalTopCssDirty || Date.now() > deadlineAt || !topEntry || topEntry.failed || topEntry.post?.failed || !topEntry.cleaned || !topEntry.docToken || !postOkDocTokens.has(topEntry.docToken)) {
       const closedOk = Boolean(topEntry?.docToken && postOkDocTokens.has(topEntry.docToken));
       const unstable = Boolean(finalTopCssDirty || lastUnstable || topEntry?.invalidated || topEntry?.post?.invalidated);
-      // Authoritative retryability strictly from the final drained guard state (Round 15 P1-1).
+      // Authoritative retryability strictly from the final drained guard state.
       const retryable = Boolean(!finalTopCssDirty && closedOk && lastRetryable && Date.now() < deadlineAt);
       return unstable
         ? { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable }

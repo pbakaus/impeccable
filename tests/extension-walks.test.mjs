@@ -1187,7 +1187,7 @@ describe('walk worker', () => {
     }
   });
 
-  // REN-3303 & REN-3304: marked wrappers/shadow hosts, unmarked card/PIN/code fields, fixed-point value & reference
+  // Marked wrappers/shadow hosts, unmarked card/PIN/code fields, fixed-point value & reference
   // scrubbing, redacted-iframe blocking, frame lifecycle validation, shallow DOM reads, guard cleanup, and VM guard checks.
   it('redacts marked secret wrappers, unmarked card or code fields, derived names, and fails closed on guard errors', async () => {
     const { ops } = await walked();
@@ -1215,12 +1215,12 @@ describe('walk worker', () => {
       { nodeId: '31', role: { value: 'textbox' }, name: { value: 'Authenticator code' }, value: { value: '654321' }, backendDOMNodeId: 229, childIds: [] },
       { nodeId: '33', role: { value: 'textbox' }, name: { value: 'Number' }, value: { value: '5425 2334' }, backendDOMNodeId: 231, childIds: [] },
       { nodeId: '34', role: { value: 'textbox' }, name: { value: 'Number' }, value: { value: '3714 4963' }, backendDOMNodeId: 232, childIds: [] },
-      // Round 5 P1-5: "PIN (optional)", "Verification number", bare "Expiry", "MM/YY".
+      // "PIN (optional)", "Verification number", bare "Expiry", "MM/YY".
       { nodeId: '35', role: { value: 'textbox' }, name: { value: 'PIN (optional)' }, value: { value: '9301' }, backendDOMNodeId: 233, childIds: [] },
       { nodeId: '36', role: { value: 'textbox' }, name: { value: 'Verification number' }, value: { value: '629104' }, backendDOMNodeId: 234, childIds: [] },
       { nodeId: '37', role: { value: 'textbox' }, name: { value: 'Expiry' }, value: { value: '11/28' }, backendDOMNodeId: 235, childIds: [] },
       { nodeId: '38', role: { value: 'textbox' }, name: { value: 'MM/YY' }, value: { value: '12/30' }, backendDOMNodeId: 236, childIds: [] },
-      // Round 5 P1-2: button labelled by hidden unmarked container (backend 237) wrapping a marked/secret descendant.
+      // Button labelled by hidden unmarked container (backend 237) wrapping a marked/secret descendant.
       { nodeId: '39', role: { value: 'button' }, name: { value: 'Hidden container 7171 8282' }, properties: [{ name: 'labelledby', value: { type: 'idrefList', relatedNodes: [{ backendDOMNodeId: 237 }] } }], backendDOMNodeId: 238, childIds: [] },
       // Ordinary non-secret fields (including `Postcard number`, `Pin note`, `CC email`, `Pin to top`, `Map pin`) that must NOT be redacted.
       { nodeId: '9', role: { value: 'textbox' }, name: { value: 'Postal code' }, value: { value: '94107' }, backendDOMNodeId: 206, childIds: [] },
@@ -1233,14 +1233,14 @@ describe('walk worker', () => {
       { nodeId: '41', role: { value: 'textbox' }, name: { value: 'SMS PIN' }, value: { value: '771920' }, backendDOMNodeId: 241, childIds: [] },
       { nodeId: '42', role: { value: 'textbox' }, name: { value: 'Pin to top' }, value: { value: 'Featured' }, backendDOMNodeId: 242, childIds: [] },
       { nodeId: '43', role: { value: 'textbox' }, name: { value: 'Map pin' }, value: { value: 'Pier 39' }, backendDOMNodeId: 243, childIds: [] },
-      // Numbered OTP / card identifiers and reversed card-label phrases across input, textarea, contenteditable, and ARIA textbox (Round 9 P1-2).
+      // Numbered OTP / card identifiers and reversed card-label phrases across input, textarea, contenteditable, and ARIA textbox.
       { nodeId: '46', role: { value: 'textbox' }, name: { value: 'Digit 1' }, value: { value: '9' }, backendDOMNodeId: 246, childIds: [] },
       { nodeId: '47', role: { value: 'textbox' }, name: { value: 'Digit 2' }, value: { value: '4' }, backendDOMNodeId: 247, childIds: [] },
       { nodeId: '48', role: { value: 'textbox' }, name: { value: 'Part 1' }, value: { value: '4111' }, backendDOMNodeId: 248, childIds: [] },
       { nodeId: '49', role: { value: 'textbox' }, name: { value: 'Number on card' }, value: { value: '5105 1051' }, backendDOMNodeId: 249, childIds: [] },
       { nodeId: '50', role: { value: 'textbox' }, name: { value: 'Name on card' }, value: { value: 'GRACE HOPPER' }, backendDOMNodeId: 250, childIds: [] },
       { nodeId: '51', role: { value: 'textbox' }, name: { value: 'Text on card' }, value: { value: 'Happy birthday' }, backendDOMNodeId: 251, childIds: [] },
-      // Superseded `name.sources` carrying secret text from a hidden marked container + unused AX metadata must be stripped and tainted (Round 8 P1-3).
+      // Superseded `name.sources` carrying secret text from a hidden marked container + unused AX metadata must be stripped and tainted.
       {
         nodeId: '44',
         role: { value: 'button' },
@@ -1257,7 +1257,7 @@ describe('walk worker', () => {
         backendDOMNodeId: 244,
         childIds: [],
       },
-      // Unflagged button with diagnostic `name.sources` must still have `sources`, `description`, and `chromeRole` stripped by the explicit output schema (Round 8 P1-3).
+      // Unflagged button with diagnostic `name.sources` must still have `sources`, `description`, and `chromeRole` stripped by the explicit output schema.
       {
         nodeId: '45',
         role: { value: 'button' },
@@ -1270,20 +1270,20 @@ describe('walk worker', () => {
         backendDOMNodeId: 245,
         childIds: [],
       },
-      // Race case (REN-3304): autocomplete="cc-number" stripped right after getFullAXTree so DOM.describeNode sees plain INPUT.
+      // Race case: autocomplete="cc-number" stripped right after getFullAXTree so DOM.describeNode sees plain INPUT.
       { nodeId: '12', role: { value: 'textbox' }, name: { value: '4000 0000 0000 0002' }, value: { value: '4000 0000 0000 0002' }, backendDOMNodeId: 209, childIds: [] },
-      // Derived ancestor name (P1-5) + multi-hop reference (Round 2 P1-2): container wraps secret span, button references container.
+      // Derived ancestor name + multi-hop reference: container wraps secret span, button references container.
       { nodeId: '13', role: { value: 'button' }, name: { value: 'Use card 6011 9999' }, backendDOMNodeId: 210, childIds: ['14'] },
       { nodeId: '14', role: { value: 'StaticText' }, name: { value: '6011 9999' }, backendDOMNodeId: 211, childIds: [] },
       { nodeId: '26', role: { value: 'button' }, name: { value: 'Confirm 6011 9999' }, properties: [{ name: 'labelledby', value: { type: 'idrefList', relatedNodes: [{ backendDOMNodeId: 210 }] } }], backendDOMNodeId: 223, childIds: [] },
       // Outside control referencing a secret node via labelledby relatedNodes.
       { nodeId: '15', role: { value: 'button' }, name: { value: 'Pay 4242 4242 4242 4242' }, properties: [{ name: 'labelledby', value: { type: 'idrefList', relatedNodes: [{ backendDOMNodeId: 200 }] } }], backendDOMNodeId: 212, childIds: [] },
-      // Contenteditable ancestor textbox containing a marked secret span (Round 2 P1-1): textbox value must be stripped too.
+      // Contenteditable ancestor textbox containing a marked secret span: textbox value must be stripped too.
       { nodeId: '19', role: { value: 'textbox' }, name: { value: 'Notes 3782 1111' }, value: { value: 'Prefix 3782 1111' }, properties: [{ name: 'editable', value: { type: 'string', value: 'richtext' } }, { name: 'focusable', value: { type: 'booleanOrUndefined', value: true } }, { name: 'valuetext', value: { type: 'string', value: '3782 1111' } }], backendDOMNodeId: 216, childIds: ['20'] },
       { nodeId: '20', role: { value: 'StaticText' }, name: { value: '3782 1111' }, backendDOMNodeId: 217, childIds: [] },
-      // Control referencing a DOM-only flagged backend ID (218) that has NO AX node (Round 2 P1-2).
+      // Control referencing a DOM-only flagged backend ID (218) that has NO AX node.
       { nodeId: '21', role: { value: 'button' }, name: { value: 'Hidden label 9090 1234' }, properties: [{ name: 'labelledby', value: { type: 'idrefList', relatedNodes: [{ backendDOMNodeId: 218 }] } }], backendDOMNodeId: 224, childIds: [] },
-      // Marked same-origin iframe (Round 2 P1-6): redacted node must NOT be followed into `frames`.
+      // Marked same-origin iframe: redacted node must NOT be followed into `frames`.
       { nodeId: '27', role: { value: 'Iframe' }, backendDOMNodeId: 225, childIds: [] },
       // Normal same-origin iframe: still read in `frames`.
       { nodeId: '28', role: { value: 'Iframe' }, backendDOMNodeId: 226, childIds: [] },
@@ -1356,7 +1356,7 @@ describe('walk worker', () => {
       });
     };
     let topToken = null;
-    // Execute the REAL production `armTreeGuardInWorld` and `classifyNodeInWorld` in a VM sandbox so the test harness never diverges from production (Round 10 P1-1).
+    // Execute the REAL production `armTreeGuardInWorld` and `classifyNodeInWorld` in a VM sandbox so the test harness never diverges from production.
     const unrefTimer = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; };
     const prodSandbox = vm.createContext({
       globalThis: null,
@@ -1453,28 +1453,28 @@ describe('walk worker', () => {
     });
     try {
       const { value } = await ops.hear({ what: 'tree' });
-      // All included frames (top + non-marked same-origin children) are armed BEFORE the first AX snapshot, and every read frame stays armed until unified final seal (Round 5 P2-6, Round 31 P1-2).
+      // All included frames (top + non-marked same-origin children) are armed BEFORE the first AX snapshot, and every read frame stays armed until unified final seal.
       assert.deepEqual(lifecycleOrder, ['arm:top', 'arm:child', 'ax:top', 'fin:top', 'ax:open-frame', 'fin:child', 'seal:top', 'seal:child']);
       const byId = new Map(value.nodes.map((n) => [n.nodeId, n]));
       assert.doesNotMatch(JSON.stringify(value), /4242|5555|918273|4111|4916 1111|842|654321|739|09\/29|ADA LOVELACE|4821|7741|884|4000 0000|6011 9999|3782 1111|9090 1234|5425 2334|3714 4963|9301|629104|11\/28|12\/30|7171 8282|839201|771920|5105 1051|GRACE HOPPER|SUP_IGNORED_SECRET|SUP_NATIVE_SECRET_4499|DESC_SECRET_4499|DESC_ATTR_SECRET_4499|UNFLAGGED_SUP_SOURCE_5599|UNFLAGGED_DESC_5599|LEAKED_IFRAME_SECRET/);
       assert.deepEqual([byId.get('2').secret, byId.has('3'), byId.get('4').secret, byId.has('5')], [true, false, true, false]);
       assert.deepEqual([byId.get('6').secret, byId.get('7').secret, byId.get('8').secret, byId.get('12').secret, byId.get('16').secret, byId.get('17').secret, byId.get('18').secret, byId.get('22').secret, byId.get('23').secret, byId.get('29').secret, byId.get('30').secret, byId.get('31').secret, byId.get('33').secret, byId.get('34').secret, byId.get('35').secret, byId.get('36').secret, byId.get('37').secret, byId.get('38').secret, byId.get('40').secret, byId.get('41').secret, byId.get('46').secret, byId.get('47').secret, byId.get('48').secret, byId.get('49').secret, byId.get('50').secret], [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
-      // Contenteditable textbox ancestor of a secret span is promoted to secret with value/name/text properties stripped (P1-1).
+      // Contenteditable textbox ancestor of a secret span is promoted to secret with value/name/text properties stripped.
       assert.deepEqual([byId.get('19').secret, byId.get('19').value, byId.get('19').name, byId.has('20'), byId.get('19').properties.map((p) => p.name)], [true, undefined, undefined, false, ['editable', 'focusable']]);
-      // Ancestor button, multi-hop labelledby button, direct labelledby button, DOM-only labelledby button, hidden-container button, and superseded-source button all scrubbed (P1-2, Round 8 P1-3).
+      // Ancestor button, multi-hop labelledby button, direct labelledby button, DOM-only labelledby button, hidden-container button, and superseded-source button all scrubbed.
       assert.deepEqual([byId.get('13').name, byId.get('15').name, byId.get('21').name, byId.get('26').name, byId.get('39').name, byId.get('44').name, byId.get('44').description, byId.get('44').chromeRole, byId.get('44').ignoredReasons], [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
-      // Unflagged button keeps only its effective name value; diagnostic `sources`, `description`, and `chromeRole` are stripped (Round 8 P1-3).
+      // Unflagged button keeps only its effective name value; diagnostic `sources`, `description`, and `chromeRole` are stripped.
       assert.deepEqual([byId.get('45').name, byId.get('45').description, byId.get('45').chromeRole], [{ value: 'Help' }, undefined, undefined]);
-      // Marked iframe is redacted and NOT followed into `frames`; ordinary same-origin iframe IS read (P1-6).
+      // Marked iframe is redacted and NOT followed into `frames`; ordinary same-origin iframe IS read.
       assert.equal(byId.get('27').secret, true);
       assert.deepEqual(value.frames.map(([el]) => el), [226]);
-      // Document root keeps its title and ordinary fields (including Postcard number, Pin note, CC email, Pin to top, Map pin, Text on card) stay intact (P1-3, P1-7, Round 8 P1-4, Round 9 P1-2).
+      // Document root keeps its title and ordinary fields (including Postcard number, Pin note, CC email, Pin to top, Map pin, Text on card) stay intact.
       assert.equal(byId.get('1').name.value, 'Checkout');
       assert.deepEqual([byId.get('9').value.value, byId.get('10').value.value, byId.get('11').value.value, byId.get('24').value.value, byId.get('25').value.value, byId.get('32').value.value, byId.get('42').value.value, byId.get('43').value.value, byId.get('51').value.value], ['94107', 'SAVE10', 'Q4 roadmap', 'PC-88', 'Top of list', 'ada@example.com', 'Featured', 'Pier 39', 'Happy birthday']);
-      // Zero DOM.describeNode calls in hearTree: fields, ancestors, and iframe ownership never import raw DOM attribute arrays over CDP (Round 9 P2-4).
-      assert.equal(describeParamsSeen.length, 0, 'hearTree never calls DOM.describeNode or imports raw DOM attribute arrays (Round 9 P2-4)');
+      // Zero DOM.describeNode calls in hearTree: fields, ancestors, and iframe ownership never import raw DOM attribute arrays over CDP.
+      assert.equal(describeParamsSeen.length, 0, 'hearTree never calls DOM.describeNode or imports raw DOM attribute arrays');
 
-      // DOM-only flagged backend ID + marked root/title redaction (Round 4 P1-2) + role-mutated input checked even when AX role is button (Round 7 P1-1).
+      // DOM-only flagged backend ID + marked root/title redaction + role-mutated input checked even when AX role is button.
       const domOnlyTree = [
         { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Secret Account 9876' }, childIds: ['2', '3'] },
         { nodeId: '2', role: { value: 'button' }, name: { value: 'DOM-only 1357 2468' }, properties: [{ name: 'labelledby', value: { type: 'idrefList', relatedNodes: [{ backendDOMNodeId: 218 }] } }], backendDOMNodeId: 224, childIds: [] },
@@ -1500,9 +1500,9 @@ describe('walk worker', () => {
       assert.equal(domOnly.value.titleRedacted, true);
       assert.equal(domOnly.value.nodes.find((n) => n.nodeId === '1').name, undefined);
       assert.equal(domOnly.value.nodes.find((n) => n.nodeId === '2').name, undefined);
-      assert.equal(domOnly.value.nodes.find((n) => n.nodeId === '3').secret, true, 'input mutated to AX button is still checked and redacted (Round 7 P1-1)');
+      assert.equal(domOnly.value.nodes.find((n) => n.nodeId === '3').secret, true, 'input mutated to AX button is still checked and redacted');
 
-      // Child frame excluded by closed-root guard CANNOT be read even if another hidden same-origin iframe pads preFrames count (Round 7 P1-2).
+      // Child frame excluded by closed-root guard CANNOT be read even if another hidden same-origin iframe pads preFrames count.
       answers['Accessibility.getFullAXTree'] = (p) => ({
         nodes: p?.frameId === 'open-frame' ? [text('1', 'LEAKED_EXCLUDED_CHILD')] : [
           { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Top' }, childIds: ['2'] },
@@ -1536,10 +1536,10 @@ describe('walk worker', () => {
         return { result: { value: page.seen } };
       };
       const excludedChild = await ops.hear({ what: 'tree' });
-      assert.doesNotMatch(JSON.stringify(excludedChild.value), /LEAKED_EXCLUDED_CHILD/, 'excluded child frame is never read even with extra guarded frame padding count (Round 7 P1-2)');
+      assert.doesNotMatch(JSON.stringify(excludedChild.value), /LEAKED_EXCLUDED_CHILD/, 'excluded child frame is never read even with extra guarded frame padding count');
       assert.deepEqual(excludedChild.value.frames, [[226, []]]);
 
-      // Cross-origin excluded iframe in closed-root guard does NOT suppress the top same-origin tree (Round 3 P2-5).
+      // Cross-origin excluded iframe in closed-root guard does NOT suppress the top same-origin tree.
       answers['Accessibility.getFullAXTree'] = () => ({ nodes: domOnlyTree });
       chrome.scripting.executeScript = async ({ func, args: callArgs }) => {
         if (['armClosedRootGuard', 'finishClosedRootGuard'].includes(func?.name)) {
@@ -1556,7 +1556,7 @@ describe('walk worker', () => {
       const withThirdParty = await ops.hear({ what: 'tree' });
       assert.equal(withThirdParty.value.nodes.length, 3, 'excluded cross-origin iframe does not suppress same-origin tree');
 
-      // Fail-closed checks (P1-1, P1-5, P2-6, P2-9): failed status, exceptionDetails (triggers cancelTreeGuardInWorld),
+      // Fail-closed checks: failed status, exceptionDetails (triggers cancelTreeGuardInWorld),
       // missing state, failed callFunctionOn, failed createIsolatedWorld, missing/replaced frame in closedPost, and missing executeScript.
       answers['Accessibility.getFullAXTree'] = () => ({ nodes: tree });
       let cancelSrc = null;
@@ -1595,7 +1595,7 @@ describe('walk worker', () => {
           };
         },
         () => {
-          // Missing top frame in finishClosedRootGuard fails the whole read (P1-5).
+          // Missing top frame in finishClosedRootGuard fails the whole read.
           chrome.scripting.executeScript = async ({ target, func, args: callArgs }) => {
             if (func?.name === 'armClosedRootGuard') {
               return (target?.frameIds ?? [0]).map((fid) => ({
@@ -1608,7 +1608,7 @@ describe('walk worker', () => {
           };
         },
         () => {
-          // Replaced document (mismatched docToken) in finishClosedRootGuard (P1-5).
+          // Replaced document (mismatched docToken) in finishClosedRootGuard.
           chrome.scripting.executeScript = async ({ target, func, args: callArgs }) => {
             if (func?.name === 'armClosedRootGuard') {
               return [{ frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:a`, excluded: false, closedTainted: false, hasClosedRoots: false } }];
@@ -1620,7 +1620,7 @@ describe('walk worker', () => {
           };
         },
         () => {
-          // Missing chrome.scripting.executeScript fails closed (Round 3 P2-6).
+          // Missing chrome.scripting.executeScript fails closed.
           chrome.scripting.executeScript = undefined;
         },
       ]) {
@@ -1637,9 +1637,9 @@ describe('walk worker', () => {
         const withheld = await ops.hear({ what: 'tree' });
         assert.deepEqual(withheld.value, { nodes: [], frames: [], titleRedacted: true, unavailable: true, retryable: false });
       }
-      assert.ok(cancelledTokens.length > beforeCancels, 'failed finish invokes cancelTreeGuardInWorld in finally (P2-9)');
+      assert.ok(cancelledTokens.length > beforeCancels, 'failed finish invokes cancelTreeGuardInWorld in finally');
 
-      // Per-frame closed-root containment (Round 8 P2-5): an unread hidden iframe is never armed, and a failing child frame fails ONLY its branch without suppressing the top-level tree.
+      // Per-frame closed-root containment: an unread hidden iframe is never armed, and a failing child frame fails ONLY its branch without suppressing the top-level tree.
       const armedClosedFrameIds = [];
       const cancelledClosedFrameIds = [];
       chrome.webNavigation.frames = [
@@ -1680,11 +1680,11 @@ describe('walk worker', () => {
         return { result: { value: { direct: flaggedSet.has(id), containsFlagged: false } } };
       };
       const contained = await ops.hear({ what: 'tree' });
-      assert.equal(armedClosedFrameIds.includes(9), false, 'unread hidden same-origin iframe is never armed or scanned (Round 8 P2-5)');
-      assert.ok(contained.value.nodes.length > 0, 'child-frame closed-guard failure does not suppress the top-level tree (Round 8 P2-5)');
-      assert.deepEqual(contained.value.frames, [[226, []]], 'missing child frame in finishClosedRootGuard is contained to its own branch (Round 8 P2-5)');
-      assert.equal(cancelledClosedFrameIds.includes(1), true, 'unacknowledged child frame from partial closed-guard finalization is explicitly cancelled in finally (Round 34 P3-3)');
-      assert.equal(cancelledClosedFrameIds.includes(0), false, 'acknowledged frame 0 does not need duplicate cancellation (Round 34 P3-3)');
+      assert.equal(armedClosedFrameIds.includes(9), false, 'unread hidden same-origin iframe is never armed or scanned');
+      assert.ok(contained.value.nodes.length > 0, 'child-frame closed-guard failure does not suppress the top-level tree');
+      assert.deepEqual(contained.value.frames, [[226, []]], 'missing child frame in finishClosedRootGuard is contained to its own branch');
+      assert.equal(cancelledClosedFrameIds.includes(1), true, 'unacknowledged child frame from partial closed-guard finalization is explicitly cancelled in finally');
+      assert.equal(cancelledClosedFrameIds.includes(0), false, 'acknowledged frame 0 does not need duplicate cancellation');
       chrome.webNavigation.frames = [{ frameId: 0, parentFrameId: -1, cdpFrameId: 'main' }, { frameId: 1, parentFrameId: 0, cdpFrameId: 'open-frame' }];
 
       // Real VM execution of tree guard (`isNodeFlaggedInWorld`, `sealTreeGuardInWorld`, marked-label non-read,
@@ -1757,7 +1757,7 @@ describe('walk worker', () => {
       let secretTextRead = false;
       const markedDescText = { nodeType: 3, get nodeValue() { secretTextRead = true; return 'SECRET_SUMMARY_999'; }, parentElement: null, parentNode: null, nextSibling: null };
       const markedDescEl = makeEl('span', { id: 'sec-desc', 'data-impeccable-secret-field': '' }, [markedDescText]);
-      // Round 5 P1-2 + P1-3: long (>300-char) ordinary intro followed by a marked span inside an unmarked hidden wrapper.
+      // + : long (>300-char) ordinary intro followed by a marked span inside an unmarked hidden wrapper.
       const longIntroText = { nodeType: 3, nodeValue: 'A'.repeat(450), parentElement: null, parentNode: null, nextSibling: null };
       const trailingMarkedText = { nodeType: 3, get nodeValue() { secretTextRead = true; return 'TRAILING_SECRET_888'; }, parentElement: null, parentNode: null, nextSibling: null };
       const trailingMarkedEl = makeEl('span', { 'data-impeccable-secret-field': '' }, [trailingMarkedText]);
@@ -1769,20 +1769,20 @@ describe('walk worker', () => {
       const slotEl = makeEl('slot', {});
       slotEl.assignedNodes = () => [slottedText];
       slottedText.assignedSlot = slotEl;
-      // Round 6 P2-3: input inside a marked wrapper must NEVER have its secret aria-label read or hashed.
+      // Input inside a marked wrapper must NEVER have its secret aria-label read or hashed.
       let coveredAttrRead = false;
       const coveredInput = makeEl('input', { type: 'text', 'aria-label': '4242 4242 4242 4242' });
       const origCoveredGetAttr = coveredInput.getAttribute;
       coveredInput.getAttribute = (k) => { if (k === 'aria-label' || k === 'placeholder' || k === 'name') coveredAttrRead = true; return origCoveredGetAttr(k); };
       const markedWrap = makeEl('div', { 'data-impeccable-secret-field': '' }, [slotEl, coveredInput]);
-      // Round 7 P1-3: >300-char ordinary explanation followed by "Card number" in a native <label>, plus >4096-char fail-closed label.
+      // >300-char ordinary explanation followed by "Card number" in a native <label>, plus >4096-char fail-closed label.
       const longSecretLbl = makeEl('label', { for: 'long-card' }, [{ nodeType: 3, nodeValue: `${'Explanation text. '.repeat(35)}Card number`, parentElement: null, parentNode: null, nextSibling: null }]);
       const longCardInput = makeEl('input', { id: 'long-card', 'aria-label': '4532 1111' });
       longCardInput.labels = [longSecretLbl];
       const hugeLbl = makeEl('label', { for: 'huge-lbl-in' }, [{ nodeType: 3, nodeValue: 'B'.repeat(4_500), parentElement: null, parentNode: null, nextSibling: null }]);
       const hugeLblInput = makeEl('input', { id: 'huge-lbl-in', 'aria-label': 'Unknown' });
       hugeLblInput.labels = [hugeLbl];
-      // Round 7 P1-4: open-shadow <label><slot></slot></label> projecting light-DOM "Verification code" text + mutable slotted label text.
+      // Open-shadow <label><slot></slot></label> projecting light-DOM "Verification code" text + mutable slotted label text.
       const slottedLblText = { nodeType: 3, nodeValue: 'Verification code', parentElement: null, parentNode: null, nextSibling: null, assignedSlot: null };
       const slottedLblSlot = makeEl('slot', {});
       slottedLblSlot.assignedNodes = () => [slottedLblText];
@@ -1829,9 +1829,9 @@ describe('walk worker', () => {
       const cancelFn = vm.runInContext(`(${cancelSrc})`, guardCtx);
       // Concurrent tokens t1, t2, t3 coexist without clobbering.
       assert.equal(armFn('t1', 'http://localhost:3000', 'passw|card|verification\\s+code', normFn, 50_000, 500, 16, 30_000).armed, true);
-      // Round 7 P2-5: attributeOldValue is enabled ONLY on id/for observer, never on aria-label/placeholder observer.
+      // AttributeOldValue is enabled ONLY on id/for observer, never on aria-label/placeholder observer.
       assert.ok(activeObservers.some((mo) => mo.opts?.attributeOldValue === true && mo.opts?.attributeFilter?.every((a) => a === 'id' || a === 'for')), 'oldValue observer restricted to id/for');
-      assert.ok(activeObservers.every((mo) => !(mo.opts?.attributeOldValue === true && (mo.opts?.attributeFilter?.includes('aria-label') || mo.opts?.attributeFilter?.includes('placeholder')))), 'aria-label/placeholder never capture attributeOldValue (Round 7 P2-5)');
+      assert.ok(activeObservers.every((mo) => !(mo.opts?.attributeOldValue === true && (mo.opts?.attributeFilter?.includes('aria-label') || mo.opts?.attributeFilter?.includes('placeholder')))), 'aria-label/placeholder never capture attributeOldValue');
       const t2ObsStart = activeObservers.length;
       assert.equal(armFn('t2', 'http://localhost:3000', 'passw|card|verification\\s+code', normFn, 50_000, 500, 16, 30_000).armed, true);
       assert.equal(armFn('t3', 'http://localhost:3000', 'passw|card|verification\\s+code', normFn, 50_000, 500, 16, 30_000).armed, true);
@@ -1839,31 +1839,31 @@ describe('walk worker', () => {
       activeObservers[0].queue.push({ type: 'characterData', target: labelTextNode, addedNodes: [], removedNodes: [] });
       activeObservers[0].queue.push({ type: 'characterData', target: slottedDynText, addedNodes: [], removedNodes: [] });
       assert.equal(finFn('t1', 500).status, 'check');
-      assert.equal(activeObservers[0].disconnected, false, 'observer stays armed through membership checks until seal (Round 4 P1-1)');
+      assert.equal(activeObservers[0].disconnected, false, 'observer stays armed through membership checks until seal');
       assert.equal(isFlaggedFn.call(inputEl, 't1').direct, true, 'label characterData mutation flags dependent field');
       assert.equal(isFlaggedFn.call(describedInput, 't1').direct, true, 'aria-describedby into marked subtree taints field without reading text');
-      assert.equal(isFlaggedFn.call(longDescribedInput, 't1').direct, true, 'long >300-char intro + trailing marked span still taints field (Round 5 P1-3)');
-      assert.equal(isFlaggedFn.call(longCardInput, 't1').direct, true, '>300-char explanation + trailing "Card number" classifies as secret (Round 7 P1-3)');
-      assert.equal(isFlaggedFn.call(hugeLblInput, 't1').direct, true, '>4096-char label fails closed as secret (Round 7 P1-3)');
-      assert.equal(isFlaggedFn.call(shadowOtpInput, 't1').direct, true, 'slotted "Verification code" label inside open shadow classifies as secret (Round 7 P1-4)');
-      assert.equal(isFlaggedFn.call(shadowDynInput, 't1').direct, true, 'characterData on slotted light-DOM label text flags shadow input (Round 7 P1-4)');
-      assert.deepEqual({ ...isFlaggedFn.call(unmarkedSiblingWrap, 't1') }, { direct: false, containsFlagged: true }, 'unmarked container wrapping marked span reports containsFlagged without dropping sibling content (Round 5 P1-2)');
-      assert.equal(isFlaggedFn.call(hiddenContainerEl, 't1').direct, true, 'aria-describedby source of secret field is directly flagged so its text redacts too (Round 31 P1-3)');
+      assert.equal(isFlaggedFn.call(longDescribedInput, 't1').direct, true, 'long >300-char intro + trailing marked span still taints field');
+      assert.equal(isFlaggedFn.call(longCardInput, 't1').direct, true, '>300-char explanation + trailing "Card number" classifies as secret');
+      assert.equal(isFlaggedFn.call(hugeLblInput, 't1').direct, true, '>4096-char label fails closed as secret');
+      assert.equal(isFlaggedFn.call(shadowOtpInput, 't1').direct, true, 'slotted "Verification code" label inside open shadow classifies as secret');
+      assert.equal(isFlaggedFn.call(shadowDynInput, 't1').direct, true, 'characterData on slotted light-DOM label text flags shadow input');
+      assert.deepEqual({...isFlaggedFn.call(unmarkedSiblingWrap, 't1') }, { direct: false, containsFlagged: true }, 'unmarked container wrapping marked span reports containsFlagged without dropping sibling content');
+      assert.equal(isFlaggedFn.call(hiddenContainerEl, 't1').direct, true, 'aria-describedby source of secret field is directly flagged so its text redacts too');
       assert.equal(isFlaggedFn.call(slottedText, 't1').direct, true, 'slotted light-DOM text flagged via assignedSlot');
       assert.equal(isFlaggedFn.call(coveredInput, 't1').direct, true, 'input inside marked wrapper flagged via ancestor');
-      assert.equal(secretTextRead, false, 'marked secret text nodeValue is never read (Round 4 P2-5)');
-      assert.equal(coveredAttrRead, false, 'marked-wrapper descendant attributes are never read or hashed (Round 6 P2-3)');
-      // Reparenting during membership check causes sealTreeGuardInWorld to fail closed (Round 4 P1-1).
+      assert.equal(secretTextRead, false, 'marked secret text nodeValue is never read');
+      assert.equal(coveredAttrRead, false, 'marked-wrapper descendant attributes are never read or hashed');
+      // Reparenting during membership check causes sealTreeGuardInWorld to fail closed.
       activeObservers[0].queue.push({ type: 'childList', target: rootEl, addedNodes: [slottedText], removedNodes: [] });
       assert.equal(sealFn('t1').ok, false, 'mutation during membership check fails seal');
       assert.equal(activeObservers[0].disconnected, true);
-      // Transient wrapper marker toggle invalidates snapshot (P1-3).
+      // Transient wrapper marker toggle invalidates snapshot.
       activeObservers[t2ObsStart].queue.push({ type: 'attributes', attributeName: 'data-impeccable-secret-field', oldValue: '', target: transientWrap, addedNodes: [], removedNodes: [] });
       assert.equal(finFn('t2', 500).status, 'failed', 'transient wrapper marker invalidates snapshot');
-      // Cancel cleans up t3 observers & listeners idempotently (P2-9).
+      // Cancel cleans up t3 observers & listeners idempotently.
       cancelFn('t3');
       assert.equal(finFn('t3', 500).status, 'missing');
-      // `slotchange` invalidates snapshot (P1-3).
+      // `slotchange` invalidates snapshot.
       assert.equal(armFn('t4', 'http://localhost:3000', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, true);
       for (const fn of docListeners.get('slotchange') ?? []) fn();
       assert.equal(finFn('t4', 500).status, 'failed', 'slotchange invalidates snapshot');
@@ -1873,20 +1873,20 @@ describe('walk worker', () => {
       hostEl.shadowRoot = { firstChild: newSecretInput, firstElementChild: newSecretInput };
       assert.equal(finFn('t5', 500).status, 'failed', 'newly attached open shadow root fails closed');
       hostEl.shadowRoot = null;
-      // Any snapshot-window structural mutation (including text-node move or reparenting out of a marked wrapper) invalidates the tree guard (Round 5 P1-1, Round 6 P1-1).
+      // Any snapshot-window structural mutation (including text-node move or reparenting out of a marked wrapper) invalidates the tree guard.
       const beforeT6 = activeObservers.length;
       assert.equal(armFn('t6', 'http://localhost:3000', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, true);
       const transientOpenHost = makeEl('x-transient-open', {});
       transientOpenHost.shadowRoot = { firstChild: makeEl('span', {}), firstElementChild: makeEl('span', {}) };
       activeObservers[beforeT6].queue.push({ type: 'childList', target: rootEl, addedNodes: [transientOpenHost], removedNodes: [transientOpenHost] });
-      assert.equal(finFn('t6', 500).status, 'failed', 'added/removed host with unfamiliar open shadow root fails closed (Round 5 P1-1)');
+      assert.equal(finFn('t6', 500).status, 'failed', 'added/removed host with unfamiliar open shadow root fails closed');
       const beforeT7 = activeObservers.length;
       assert.equal(armFn('t7', 'http://localhost:3000', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, true);
       activeObservers[beforeT7].queue.push({ type: 'childList', target: markedWrap, addedNodes: [], removedNodes: [{ nodeType: 3, nodeValue: 'moved' }] });
-      assert.equal(finFn('t7', 500).status, 'failed', 'snapshot-window text-node reparenting fails closed (Round 6 P1-1)');
-      // Cross-origin document rejected inside armTreeGuardInWorld itself (Round 7 P1-2).
+      assert.equal(finFn('t7', 500).status, 'failed', 'snapshot-window text-node reparenting fails closed');
+      // Cross-origin document rejected inside armTreeGuardInWorld itself.
       assert.equal(armFn('t8', 'https://other.example', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, false, 'cross-origin mismatch fails closed in armTreeGuardInWorld');
-      // Native `<label>` containing an open-shadow web component rendering "Card number" with overriding innocuous `aria-label` is flagged by `armTreeGuardInWorld` (Round 8 P1-2).
+      // Native `<label>` containing an open-shadow web component rendering "Card number" with overriding innocuous `aria-label` is flagged by `armTreeGuardInWorld`.
       const openCompText = { nodeType: 3, nodeValue: 'Card number', parentElement: null, parentNode: null, nextSibling: null };
       const openCompSpan = makeEl('span', {}, [openCompText]);
       const openCompHost = makeEl('x-open-card-lbl', {});
@@ -1900,10 +1900,10 @@ describe('walk worker', () => {
       rootEl.firstElementChild = openCompLbl;
       assert.equal(armFn('t9', 'http://localhost:3000', 'passw|card\\s+number', normFn, 50_000, 500, 16, 30_000).armed, true);
       assert.equal(finFn('t9', 500).status, 'check');
-      assert.equal(isFlaggedFn.call(openCompInput, 't9').direct, true, 'open-shadow web component inside <label> flags input despite overriding aria-label (Round 8 P1-2)');
+      assert.equal(isFlaggedFn.call(openCompInput, 't9').direct, true, 'open-shadow web component inside <label> flags input despite overriding aria-label');
       assert.equal(sealFn('t9').ok, true);
       rootEl.firstElementChild = prevFirst;
-      // Long (>300-char) and oversized (>4096-char) aria-label attributes on <label> or <input> fail closed rather than silently truncating (Round 9 P1-1).
+      // Long (>300-char) and oversized (>4096-char) aria-label attributes on <label> or <input> fail closed rather than silently truncating.
       const longAttrLbl = makeEl('label', { for: 'long-attr-pay', 'aria-label': `${'Please verify your statement. '.repeat(20)}Card number` }, []);
       const longAttrInput = makeEl('input', { id: 'long-attr-pay', 'aria-label': 'Payment details' });
       longAttrInput.labels = [longAttrLbl];
@@ -1914,18 +1914,18 @@ describe('walk worker', () => {
       rootEl.firstElementChild = longAttrLbl;
       assert.equal(armFn('t10', 'http://localhost:3000', 'passw|card\\s+number', normFn, 50_000, 500, 16, 30_000).armed, true);
       assert.equal(finFn('t10', 500).status, 'check');
-      assert.equal(isFlaggedFn.call(longAttrInput, 't10').direct, true, '>300-char aria-label on <label> ending in "Card number" flags input (Round 9 P1-1)');
-      assert.equal(isFlaggedFn.call(hugeAttrInput, 't10').direct, true, '>4096-char aria-label fails closed (Round 9 P1-1)');
+      assert.equal(isFlaggedFn.call(longAttrInput, 't10').direct, true, '>300-char aria-label on <label> ending in "Card number" flags input');
+      assert.equal(isFlaggedFn.call(hugeAttrInput, 't10').direct, true, '>4096-char aria-label fails closed');
       assert.equal(sealFn('t10').ok, true);
       rootEl.firstElementChild = prevFirst;
       assert.ok(activeObservers.every((mo) => mo.disconnected), 'every tree MutationObserver disconnected');
 
       // Real VM execution of closed-shadow-root guard:
-      // (a) mixed open-inside-closed gets FULL attributes+characterData observation (Round 3 P1-1);
-      // (b) short-lived detached closed host taints frame (P1-4);
-      // (c) inherited-origin about:srcdoc frame with origin:'null' stays guarded (Round 4 P2-4);
-      // (d) true cross-origin frame returns excluded: true without scanning (Round 3 P2-5);
-      // (e) missing chrome.dom.openOrClosedShadowRoot fails closed (Round 3 P2-6).
+      // (a) mixed open-inside-closed gets FULL attributes+characterData observation;
+      // (b) short-lived detached closed host taints frame;
+      // (c) inherited-origin about:srcdoc frame with origin'null' stays guarded;
+      // (d) true cross-origin frame returns excluded: true without scanning;
+      // (e) missing chrome.dom.openOrClosedShadowRoot fails closed.
       const closedMap = new WeakMap();
       const closedObservers = [];
       class FakeClosedMO {
@@ -1956,13 +1956,13 @@ describe('walk worker', () => {
       assert.equal(preMixed.ok, true);
       assert.equal(preMixed.closedTainted, false);
       const nestedObs = closedObservers.find((mo) => mo.target === nestedOpenRoot);
-      assert.ok(nestedObs && nestedObs.opts?.attributes === true && nestedObs.opts?.characterData === true, 'open shadow root inside closed root gets full attribute+characterData observation (P1-1)');
+      assert.ok(nestedObs && nestedObs.opts?.attributes === true && nestedObs.opts?.characterData === true, 'open shadow root inside closed root gets full attribute+characterData observation');
       nestedObs.queue.push({ type: 'attributes', target: nestedOpenInput, addedNodes: [], removedNodes: [] });
       const postMixed = runClosedFin('c-mixed', 50_000);
       assert.equal(postMixed.closedTainted, true, 'attribute mutation in open root under closed root taints frame');
       assert.equal(postMixed.docToken, preMixed.docToken);
 
-      // Stable unmarked card input inside a closed root whose >300-char native <label> ends with "Card number" and is overridden by aria-label taints closed guard (Round 6 P1-2, Round 7 P1-3).
+      // Stable unmarked card input inside a closed root whose >300-char native <label> ends with "Card number" and is overridden by aria-label taints closed guard.
       const closedLbl = makeEl('label', { for: 'c-num' }, [{ nodeType: 3, nodeValue: `${'Long explanation text. '.repeat(25)}Card number`, parentElement: null, parentNode: null, nextSibling: null }]);
       const closedCardInput = makeEl('input', { id: 'c-num', 'aria-label': '4111 2222 3333 4444' });
       closedCardInput.labels = [closedLbl];
@@ -1972,10 +1972,10 @@ describe('walk worker', () => {
       const cardBody = makeEl('body', {}, [cardClosedHost]);
       closedCtx.document = { firstElementChild: cardBody };
       const preClosedCard = runClosedArm('c-card', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
-      assert.equal(preClosedCard.closedTainted, true, 'long label-overridden card input inside closed root taints closed guard (Round 6 P1-2, Round 7 P1-3)');
+      assert.equal(preClosedCard.closedTainted, true, 'long label-overridden card input inside closed root taints closed guard');
       runClosedFin('c-card', 50_000);
 
-      // Slotted light-DOM label mutation during snapshot continuously taints closed guard (Round 8 P1-1).
+      // Slotted light-DOM label mutation during snapshot continuously taints closed guard.
       closedObservers.length = 0;
       const closedSlottedText = { nodeType: 3, nodeValue: 'Reference', parentElement: null, parentNode: null, nextSibling: null, getRootNode: () => closedSlotDoc };
       const closedSlottedSpan = makeEl('span', {}, [closedSlottedText]);
@@ -2001,11 +2001,11 @@ describe('walk worker', () => {
       const preSlotClosed = runClosedArm('c-slot-mut', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
       assert.equal(preSlotClosed.closedTainted, false, 'innocuous slotted label starts untainted');
       const docLabelObs = closedObservers.find((mo) => mo.target === closedSlotDoc && mo.opts?.characterData === true);
-      assert.ok(docLabelObs, 'closed guard continuously observes light-DOM root supplying slotted label (Round 8 P1-1)');
+      assert.ok(docLabelObs, 'closed guard continuously observes light-DOM root supplying slotted label');
       docLabelObs.queue.push({ type: 'characterData', target: closedSlottedText, addedNodes: [], removedNodes: [] });
-      assert.equal(runClosedFin('c-slot-mut', 50_000).closedTainted, true, 'transient slotted label characterData mutation taints closed guard (Round 8 P1-1)');
+      assert.equal(runClosedFin('c-slot-mut', 50_000).closedTainted, true, 'transient slotted label characterData mutation taints closed guard');
 
-      // Light-DOM `<label>` containing a closed-shadow web component rendering "Card number" taints closed guard (Round 8 P1-2).
+      // Light-DOM `<label>` containing a closed-shadow web component rendering "Card number" taints closed guard.
       const closedCompText = { nodeType: 3, nodeValue: 'Card number', parentElement: null, parentNode: null, nextSibling: null };
       const closedCompSpan = makeEl('span', {}, [closedCompText]);
       const closedCompHost = makeEl('x-card-label', {});
@@ -2017,10 +2017,10 @@ describe('walk worker', () => {
       const lightCompBody = makeEl('body', {}, [lightCompLbl, lightPayInput]);
       closedCtx.document = { firstElementChild: lightCompBody };
       const preLightComp = runClosedArm('c-comp-lbl', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
-      assert.equal(preLightComp.closedTainted, true, 'closed shadow root inside light-DOM label rendering "Card number" taints closed guard (Round 8 P1-2)');
+      assert.equal(preLightComp.closedTainted, true, 'closed shadow root inside light-DOM label rendering "Card number" taints closed guard');
       runClosedFin('c-comp-lbl', 50_000);
 
-      // Long (>300-char) and >4096-char aria-label attributes inside closed roots fail closed (Round 9 P1-1).
+      // Long (>300-char) and >4096-char aria-label attributes inside closed roots fail closed.
       const closedLongAttrLbl = makeEl('label', { for: 'c-la', 'aria-label': `${'Please verify your statement. '.repeat(20)}Card number` }, []);
       const closedLongAttrIn = makeEl('input', { id: 'c-la', 'aria-label': 'Payment details' });
       closedLongAttrIn.labels = [closedLongAttrLbl];
@@ -2028,10 +2028,10 @@ describe('walk worker', () => {
       const closedLaHost = makeEl('x-closed-la', {});
       closedMap.set(closedLaHost, { nodeType: 11, host: closedLaHost, firstElementChild: closedLongAttrLbl });
       closedCtx.document = { firstElementChild: makeEl('body', {}, [closedLaHost]) };
-      assert.equal(runClosedArm('c-la', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000).closedTainted, true, '>300-char aria-label on closed-root label fails closed (Round 9 P1-1)');
+      assert.equal(runClosedArm('c-la', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000).closedTainted, true, '>300-char aria-label on closed-root label fails closed');
       runClosedFin('c-la', 50_000);
 
-      // Harmless closed-root badge inside an unreferenced ID-bearing app container (>4096 chars + prose mentioning password) stays UNTAINTED, whereas an aria-labelledby-referenced container DOES taint (Round 9 P2-3).
+      // Harmless closed-root badge inside an unreferenced ID-bearing app container (>4096 chars + prose mentioning password) stays UNTAINTED, whereas an aria-labelledby-referenced container DOES taint.
       const badgeHost = makeEl('x-badge', {});
       closedMap.set(badgeHost, { nodeType: 11, host: badgeHost, childNodes: [{ nodeType: 3, nodeValue: 'Pro' }], firstElementChild: makeEl('span', {}, [{ nodeType: 3, nodeValue: 'Pro' }]) });
       const appProse = { nodeType: 3, nodeValue: `${'Ordinary documentation about password resets. '.repeat(120)}`, parentElement: null, parentNode: null, nextSibling: null };
@@ -2039,7 +2039,7 @@ describe('walk worker', () => {
       const unrelatedInput = makeEl('input', { 'aria-label': 'Search' });
       closedCtx.document = { firstElementChild: makeEl('body', {}, [appShell, unrelatedInput]) };
       const preHarmless = runClosedArm('c-harmless', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
-      assert.equal(preHarmless.closedTainted, false, 'harmless closed-root badge inside unreferenced ID-bearing container does not taint frame (Round 9 P2-3)');
+      assert.equal(preHarmless.closedTainted, false, 'harmless closed-root badge inside unreferenced ID-bearing container does not taint frame');
       runClosedFin('c-harmless', 50_000);
       const refCompHost = makeEl('x-ref-card', {});
       closedMap.set(refCompHost, { nodeType: 11, host: refCompHost, childNodes: [makeEl('span', {}, [{ nodeType: 3, nodeValue: 'Card number' }])], firstElementChild: makeEl('span', {}, [{ nodeType: 3, nodeValue: 'Card number' }]) });
@@ -2049,9 +2049,9 @@ describe('walk worker', () => {
       refDiv.getRootNode = () => refDoc;
       refInput.getRootNode = () => refDoc;
       closedCtx.document = refDoc;
-      assert.equal(runClosedArm('c-ref-lbl', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000).closedTainted, true, 'aria-labelledby-referenced container with closed-root "Card number" taints frame (Round 9 P2-3)');
+      assert.equal(runClosedArm('c-ref-lbl', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000).closedTainted, true, 'aria-labelledby-referenced container with closed-root "Card number" taints frame');
       runClosedFin('c-ref-lbl', 50_000);
-      // Round 18 P1-1: Reflected `ariaLabelledByElements` and indirect `aria-labelledby` chain reaching a node inside a closed shadow root registers closed-root text in `state.labelDeps` so characterData mutations taint the guard!
+      // Reflected `ariaLabelledByElements` and indirect `aria-labelledby` chain reaching a node inside a closed shadow root registers closed-root text in `state.labelDeps` so characterData mutations taint the guard!
       const closedLblText = { nodeType: 3, nodeValue: 'Note', parentElement: null, parentNode: null, nextSibling: null };
       const closedLblSpan = makeEl('span', { id: 'inner-lbl' }, [closedLblText]);
       const reflHost = makeEl('x-refl-lbl', {});
@@ -2071,19 +2071,19 @@ describe('walk worker', () => {
       const preRefl = runClosedArm('c-refl-lbl', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
       assert.equal(preRefl.closedTainted, false, 'ordinary indirect closed-root label starts untainted');
       const reflGuard = closedCtx.__impeccableClosedGuards.get('c-refl-lbl');
-      assert.equal(reflGuard.labelDeps.has(closedLblSpan), true, 'closed-root span reached via indirect aria-labelledby + ariaLabelledByElements enters state.labelDeps (Round 18 P1-1)');
+      assert.equal(reflGuard.labelDeps.has(closedLblSpan), true, 'closed-root span reached via indirect aria-labelledby + ariaLabelledByElements enters state.labelDeps');
       reflGuard.onClosedMutation([{ type: 'characterData', target: closedLblText }]);
-      assert.equal(runClosedFin('c-refl-lbl', 50_000).closedTainted, true, 'characterData inside indirectly referenced closed-root label taints guard (Round 18 P1-1)');
+      assert.equal(runClosedFin('c-refl-lbl', 50_000).closedTainted, true, 'characterData inside indirectly referenced closed-root label taints guard');
       closedCtx.document = closedDoc;
 
-      // Inherited-origin about:srcdoc (origin === 'null') stays guarded rather than excluded (Round 4 P2-4).
+      // Inherited-origin about:srcdoc (origin === 'null') stays guarded rather than excluded.
       closedCtx.location = { href: 'about:srcdoc', origin: 'null' };
       const srcdocPre = runClosedArm('c-srcdoc', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
       assert.equal(srcdocPre.excluded, false);
       assert.equal(runClosedFin('c-srcdoc', 50_000).excluded, false);
       closedCtx.location = { href: 'http://localhost:3000/', origin: 'http://localhost:3000' };
 
-      // Short-lived detached closed host taints frame (P1-4).
+      // Short-lived detached closed host taints frame.
       closedObservers.length = 0;
       const preShort = runClosedArm('c-short', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
       const ephemeralHost = makeEl('x-card', {});
@@ -2092,29 +2092,29 @@ describe('walk worker', () => {
       assert.equal(runClosedFin('c-short', 50_000).closedTainted, true, 'detached short-lived closed-root host taints frame');
       assert.equal(preShort.ok, true);
 
-      // Added/removed host carrying an unfamiliar open shadow root also taints closed-root guard (Round 5 P1-1).
+      // Added/removed host carrying an unfamiliar open shadow root also taints closed-root guard.
       closedObservers.length = 0;
       const preOpenDetached = runClosedArm('c-open-detached', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
       const ephemeralOpenHost = makeEl('x-open-card', {});
       ephemeralOpenHost.shadowRoot = { firstElementChild: makeEl('div', {}) };
       closedObservers[0].queue.push({ type: 'childList', target: cleanBody, addedNodes: [ephemeralOpenHost], removedNodes: [ephemeralOpenHost] });
       assert.equal(preOpenDetached.ok, true);
-      assert.equal(runClosedFin('c-open-detached', 50_000).closedTainted, true, 'unfamiliar open shadow root in childList taints closed-root guard (Round 5 P1-1)');
+      assert.equal(runClosedFin('c-open-detached', 50_000).closedTainted, true, 'unfamiliar open shadow root in childList taints closed-root guard');
 
-      // Cross-origin frame excluded without walking DOM (Round 3 P2-5).
+      // Cross-origin frame excluded without walking DOM.
       const crossPre = runClosedArm('c-xorigin', 'https://other.example', 'passw|card\\s+number', 50_000, 16, 30_000);
       assert.equal(crossPre.excluded, true);
       assert.equal(crossPre.closedTainted, false);
       assert.equal(runClosedFin('c-xorigin', 50_000).excluded, true);
 
-      // Missing chrome.dom.openOrClosedShadowRoot fails closed (Round 3 P2-6).
+      // Missing chrome.dom.openOrClosedShadowRoot fails closed.
       closedCtx.chrome = {};
       const noCap = runClosedArm('c-nocap', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
       assert.equal(noCap.ok, false);
       assert.equal(noCap.closedTainted, true);
       assert.ok(closedObservers.every((mo) => mo.disconnected), 'every closed-root MutationObserver disconnected');
 
-      // Timed-out DOM.resolveNode releases any late-arriving remote object handle (Round 6 P2-4).
+      // Timed-out DOM.resolveNode releases any late-arriving remote object handle.
       const releasedLate = [];
       let resolveLateNode = null;
       const realNow = Date.now;
@@ -2148,12 +2148,12 @@ describe('walk worker', () => {
         assert.ok(resolveLateNode, 'DOM.resolveNode was started');
         resolveLateNode({ object: { objectId: 'late-obj-999' } });
         await settle(5);
-        assert.deepEqual(releasedLate, ['late-obj-999'], 'late-resolving remote object handle is released after timeout (Round 6 P2-4)');
+        assert.deepEqual(releasedLate, ['late-obj-999'], 'late-resolving remote object handle is released after timeout');
       } finally {
         Date.now = realNow;
       }
 
-      // Round 10 P1-1, P1-2, P2-3, P2-4, P3-5 regressions against REAL production in-world functions:
+      // Regressions against REAL production in-world functions:
       {
         const driverSrc = readFileSync(path.join(ROOT, 'extension/walks/driver.js'), 'utf8');
         const extractFn = (name) => {
@@ -2290,17 +2290,17 @@ describe('walk worker', () => {
         const armed = vm.runInContext(`(${armSrc})("r10", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, sb);
         assert.equal(armed.armed, true);
         const st = sb.__impeccableTreeGuards.get('r10');
-        // P1-1: fallback ARIA role detected during initial arm scan AND via classifyNodeInWorld; ElementInternals AX textbox detected via classifyNodeInWorld!
-        assert.equal(st.secret.has(fallbackRoleBox), true, 'role="foo textbox" with secret id is flagged during initial arm (Round 10 P1-1)');
+        // - fallback ARIA role detected during initial arm scan AND via classifyNodeInWorld; ElementInternals AX textbox detected via classifyNodeInWorld!
+        assert.equal(st.secret.has(fallbackRoleBox), true, 'role="foo textbox" with secret id is flagged during initial arm');
         const clsInternals = vm.runInContext(`(${classifySrc})`, sb).call(internalsBox, 'r10', 'Entry', true);
-        assert.deepEqual({ ...clsInternals }, { secret: true, marked: false }, 'AX-confirmed textLike control triggers full attribute classification even without raw role attribute (Round 10 P1-1)');
-        // P1-2: fragmented native label `<span>Credit</span><span>card</span>` with overriding innocuous `aria-label` is flagged!
-        assert.equal(st.secret.has(fragInput), true, 'fragmented <span>Credit</span><span>card</span> label is recognized as Credit card despite overriding aria-label (Round 10 P1-2)');
-        // P2-3: implicit `<label>Card number <textarea>4242...</textarea></label>` flags textarea WITHOUT EVER reading textarea value text node or trailing text after match!
+        assert.deepEqual({...clsInternals }, { secret: true, marked: false }, 'AX-confirmed textLike control triggers full attribute classification even without raw role attribute');
+        // - fragmented native label `<span>Credit</span><span>card</span>` with overriding innocuous `aria-label` is flagged!
+        assert.equal(st.secret.has(fragInput), true, 'fragmented <span>Credit</span><span>card</span> label is recognized as Credit card despite overriding aria-label');
+        // - implicit `<label>Card number <textarea>4242...</textarea></label>` flags textarea WITHOUT EVER reading textarea value text node or trailing text after match!
         assert.equal(st.secret.has(wrappedTextarea), true, 'wrapped textarea inside implicit Card number label is flagged');
-        assert.equal(textareaValueReads, 0, 'label traversal NEVER reads the wrapped subject textarea value text node (Round 10 P2-3)');
-        // Whole-label matching (Round 18 P2-5) reads the bounded complete label before evaluating anchored alternatives, while still never reading control values.
-        assert.ok(trailingLabelReads > 0, 'bounded complete label is collected before matching whole-label alternatives (Round 18 P2-5)');
+        assert.equal(textareaValueReads, 0, 'label traversal NEVER reads the wrapped subject textarea value text node');
+        // Whole-label matching reads the bounded complete label before evaluating anchored alternatives, while still never reading control values.
+        assert.ok(trailingLabelReads > 0, 'bounded complete label is collected before matching whole-label alternatives');
         // Also verify armClosedRootGuard does not read wrapped textarea value and recognizes fallback role + fragmented label!
         const closedSb = vm.createContext({
           globalThis: null,
@@ -2324,18 +2324,18 @@ describe('walk worker', () => {
         const closedArmed = vm.runInContext(`(${closedArmSrc})("c10", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, closedSb);
         assert.equal(closedArmed.ok, true);
         const closedSt = closedSb.__impeccableClosedGuards.get('c10');
-        assert.equal(closedSt.isSecretClosedField(fallbackRoleBox, false), true, 'closed guard recognizes fallback ARIA role (Round 10 P1-1)');
-        assert.equal(closedSt.isSecretClosedField(fragInput, false), true, 'closed guard recognizes fragmented label boundary (Round 10 P1-2)');
+        assert.equal(closedSt.isSecretClosedField(fallbackRoleBox, false), true, 'closed guard recognizes fallback ARIA role');
+        assert.equal(closedSt.isSecretClosedField(fragInput, false), true, 'closed guard recognizes fragmented label boundary');
         assert.equal(closedSt.isSecretClosedField(wrappedTextarea, false), true, 'closed guard flags wrapped textarea');
-        assert.equal(textareaValueReads, 0, 'closed guard label traversal NEVER reads wrapped textarea value (Round 10 P2-3)');
-        // P2-4: unrelated characterData mutation during `checking` does NOT invalidate the read!
+        assert.equal(textareaValueReads, 0, 'closed guard label traversal NEVER reads wrapped textarea value');
+        // - unrelated characterData mutation during `checking` does NOT invalidate the read!
         const fin = vm.runInContext(`(${finSrc})("r10", 1000)`, sb);
         assert.equal(fin.status, 'check');
         st.onMutation([{ type: 'characterData', target: statusText }]);
         const sealed = vm.runInContext(`(${sealSrc})("r10")`, sb);
-        assert.equal(sealed.ok, true, 'unrelated characterData during checking does not invalidate snapshot (Round 10 P2-4)');
+        assert.equal(sealed.ok, true, 'unrelated characterData during checking does not invalidate snapshot');
 
-        // Round 11 P1-2: normalization-aligned secret names (`pass_code`, `passCode`, `passWord`, `pass_word`, `6-digit code`, `4-digit PIN`) vs safe negatives!
+        // Normalization-aligned secret names (`pass_code`, `passCode`, `passWord`, `pass_word`, `6-digit code`, `4-digit PIN`) vs safe negatives!
         const r11Positives = [
           makeEl('input', { type: 'text', name: 'pass_code', 'aria-label': 'Entry' }),
           makeEl('input', { type: 'text', id: 'passCode', 'aria-label': 'Entry' }),
@@ -2352,7 +2352,7 @@ describe('walk worker', () => {
           makeEl('input', { type: 'text', 'aria-label': '5-digit zip code' }),
           makeEl('input', { type: 'text', 'aria-label': '10-digit phone number' }),
         ];
-        // Round 11 P2-3: aria-labelledby pointing directly to a secret <textarea> or ARIA textbox must taint WITHOUT reading their text children!
+        // Aria-labelledby pointing directly to a secret <textarea> or ARIA textbox must taint WITHOUT reading their text children!
         let refTextareaReads = 0;
         let refAriaBoxReads = 0;
         const refSecretTa = makeEl('textarea', { id: 'ref-ta', autocomplete: 'one-time-code' }, [makeText('918273', () => { refTextareaReads++; })]);
@@ -2378,17 +2378,17 @@ describe('walk worker', () => {
         const r11St = r11Sb.__impeccableTreeGuards.get('r11');
         const r11Cls = vm.runInContext(`(${classifySrc})`, r11Sb);
         for (const pos of r11Positives) {
-          assert.equal(r11St.secret.has(pos), true, `positive ${pos.getAttribute('name') || pos.getAttribute('id') || pos.getAttribute('aria-label')} flagged in arm (Round 11 P1-2)`);
-          assert.equal(r11Cls.call(pos, 'r11', pos.getAttribute('aria-label') ?? '', true).secret, true, 'positive flagged in classifyNodeInWorld (Round 11 P1-2)');
+          assert.equal(r11St.secret.has(pos), true, `positive ${pos.getAttribute('name') || pos.getAttribute('id') || pos.getAttribute('aria-label')} flagged in arm`);
+          assert.equal(r11Cls.call(pos, 'r11', pos.getAttribute('aria-label') ?? '', true).secret, true, 'positive flagged in classifyNodeInWorld');
         }
         for (const neg of r11Negatives) {
-          assert.equal(r11St.secret.has(neg), false, `negative ${neg.getAttribute('aria-label')} not false-positived in arm (Round 11 P1-2)`);
-          assert.equal(r11Cls.call(neg, 'r11', neg.getAttribute('aria-label') ?? '', true).secret, false, 'negative not false-positived in classifyNodeInWorld (Round 11 P1-2)');
+          assert.equal(r11St.secret.has(neg), false, `negative ${neg.getAttribute('aria-label')} not false-positived in arm`);
+          assert.equal(r11Cls.call(neg, 'r11', neg.getAttribute('aria-label') ?? '', true).secret, false, 'negative not false-positived in classifyNodeInWorld');
         }
-        assert.equal(r11St.secret.has(refTargetInput1), true, 'input referencing secret textarea via aria-labelledby is tainted (Round 11 P2-3)');
-        assert.equal(r11St.secret.has(refTargetInput2), true, 'input referencing secret ARIA textbox via aria-labelledby is tainted (Round 11 P2-3)');
-        assert.equal(refTextareaReads, 0, 'aria-labelledby traversal NEVER reads referenced textarea text children (Round 11 P2-3)');
-        assert.equal(refAriaBoxReads, 0, 'aria-labelledby traversal NEVER reads referenced ARIA textbox text children (Round 11 P2-3)');
+        assert.equal(r11St.secret.has(refTargetInput1), true, 'input referencing secret textarea via aria-labelledby is tainted');
+        assert.equal(r11St.secret.has(refTargetInput2), true, 'input referencing secret ARIA textbox via aria-labelledby is tainted');
+        assert.equal(refTextareaReads, 0, 'aria-labelledby traversal NEVER reads referenced textarea text children');
+        assert.equal(refAriaBoxReads, 0, 'aria-labelledby traversal NEVER reads referenced ARIA textbox text children');
         // Verify closed-root guard also excludes referenced textarea & ARIA textbox text children!
         const r11ClosedSb = vm.createContext({
           globalThis: null, document: r11Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
@@ -2400,10 +2400,10 @@ describe('walk worker', () => {
         const r11ClosedSt = r11ClosedSb.__impeccableClosedGuards.get('c11');
         assert.equal(r11ClosedSt.isSecretClosedField(refTargetInput1, false), true, 'closed guard taints input referencing secret textarea');
         assert.equal(r11ClosedSt.isSecretClosedField(refTargetInput2, false), true, 'closed guard taints input referencing secret ARIA textbox');
-        assert.equal(refTextareaReads, 0, 'closed guard NEVER reads referenced textarea text children (Round 11 P2-3)');
-        assert.equal(refAriaBoxReads, 0, 'closed guard NEVER reads referenced ARIA textbox text children (Round 11 P2-3)');
+        assert.equal(refTextareaReads, 0, 'closed guard NEVER reads referenced textarea text children');
+        assert.equal(refAriaBoxReads, 0, 'closed guard NEVER reads referenced ARIA textbox text children');
 
-        // Round 11 P1-1: Real observer-to-retry path!
+        // Real observer-to-retry path!
         // (a) Page with a secret field that loses autocomplete while an unrelated status span has a childList update MUST return retryable: false (never discards secret history)!
         const secretCheckoutInput = makeEl('input', { type: 'text', autocomplete: 'cc-number' });
         const unrelatedStatus = makeEl('div', { id: 'live-status' }, [makeText('Ready')]);
@@ -2421,7 +2421,7 @@ describe('walk worker', () => {
         const checkoutFin = vm.runInContext(`(${finSrc})("r11-sec", 1000)`, checkoutSb);
         assert.equal(checkoutFin.status, 'failed');
         assert.equal(checkoutFin.invalidated, true);
-        assert.equal(checkoutFin.retryable, false, 'attempt that observed a secret field NEVER permits retry after unrelated childList (Round 11 P1-1)');
+        assert.equal(checkoutFin.retryable, false, 'attempt that observed a secret field NEVER permits retry after unrelated childList');
 
         // (b) Secret-free page with a benign unrelated childList update returns retryable: true, and hearTree recovers through the real observer-to-retry path!
         const cleanStatus = makeEl('div', { id: 'clean-status' }, [makeText('Idle')]);
@@ -2461,7 +2461,7 @@ describe('walk worker', () => {
           return { result: { value: page.seen } };
         };
         const realRetryRes = await ops.hear({ what: 'tree' });
-        assert.equal(obsAttempts, 2, 'real observer-to-retry path recovers on attempt 2 for benign secret-free childList (Round 11 P1-1)');
+        assert.equal(obsAttempts, 2, 'real observer-to-retry path recovers on attempt 2 for benign secret-free childList');
         assert.equal(realRetryRes.value.nodes.length, 2);
 
         // (c) Closed-root post-check failure NEVER retries even if main-world guard marked retryable!
@@ -2482,10 +2482,10 @@ describe('walk worker', () => {
           return { nodes: [{ nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Clean' }, childIds: ['2'] }, text('2', 'Live')] };
         };
         const closedTaintNoRetry = await ops.hear({ what: 'tree' });
-        assert.equal(closedFailAttempts, 1, 'closed-root post-check failure prohibits retries (Round 11 P1-1)');
+        assert.equal(closedFailAttempts, 1, 'closed-root post-check failure prohibits retries');
         assert.deepEqual(closedTaintNoRetry.value, { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable: false });
 
-        // Round 12 P1-1: DOM ancestor taint (`containsFlagged: true`) scrubs collapsed native <option>/<button> names and promotes <select> to secret while keeping unrelated siblings!
+        // DOM ancestor taint (`containsFlagged: true`) scrubs collapsed native <option>/<button> names and promotes <select> to secret while keeping unrelated siblings!
         chrome.scripting.executeScript = ({ func, args: callArgs }) => {
           if (func?.name === 'armClosedRootGuard') return [{ frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } }];
           if (func?.name === 'finishClosedRootGuard') return [{ frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } }];
@@ -2528,10 +2528,10 @@ describe('walk worker', () => {
         answers['DOM.resolveNode'] = prevResolve;
         answers['Runtime.callFunctionOn'] = prevCallFn;
         const collapsedJson = JSON.stringify(collapsedRes.value);
-        assert.doesNotMatch(collapsedJson, /OPT_SECRET_4242|BTN_SECRET_918273/, 'containsFlagged scrubs collapsed option/button names and promotes select to secret (Round 12 P1-1)');
+        assert.doesNotMatch(collapsedJson, /OPT_SECRET_4242|BTN_SECRET_918273/, 'containsFlagged scrubs collapsed option/button names and promotes select to secret');
         assert.match(collapsedJson, /Public sibling/, 'unrelated sibling text remains intact');
 
-        // Round 12 P1-2: ElementInternals custom element gets pre-snapshot observation so mutating describedby hint flags it, AND unobserved AX controls fail closed!
+        // ElementInternals custom element gets pre-snapshot observation so mutating describedby hint flags it, AND unobserved AX controls fail closed!
         const hintText = makeText('Verification code');
         const hintSpan = makeEl('span', { id: 'ei-hint' }, [hintText]);
         const eiCustom = makeEl('x-code-box', { id: 'ei-box', 'aria-describedby': 'ei-hint', 'aria-label': 'Entry' });
@@ -2549,17 +2549,17 @@ describe('walk worker', () => {
         eiSb.globalThis = eiSb;
         assert.equal(vm.runInContext(`(${armSrc})("r12-ei", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, eiSb).armed, true);
         const eiSt = eiSb.__impeccableTreeGuards.get('r12-ei');
-        assert.equal(eiSt.observedControls.has(eiCustom), true, 'custom element registered in observedControls pre-snapshot (Round 12 P1-2)');
+        assert.equal(eiSt.observedControls.has(eiCustom), true, 'custom element registered in observedControls pre-snapshot');
         // Mutate the describedby hint during capture!
         eiSt.onMutation([{ type: 'characterData', target: hintText }]);
-        assert.equal(eiSt.mutated.has(eiCustom), true, 'mutating describedby hint flags ElementInternals custom element (Round 12 P1-2)');
+        assert.equal(eiSt.mutated.has(eiCustom), true, 'mutating describedby hint flags ElementInternals custom element');
         const eiCls = vm.runInContext(`(${classifySrc})`, eiSb);
         // Unobserved non-field element reporting AX textLike=true fails closed!
-        assert.equal(eiCls.call(unobservedDiv, 'r12-ei', 'Entry', true, '').secret, true, 'unobserved AX-only control fails closed in classifyNodeInWorld (Round 12 P1-2)');
+        assert.equal(eiCls.call(unobservedDiv, 'r12-ei', 'Entry', true, '').secret, true, 'unobserved AX-only control fails closed in classifyNodeInWorld');
         // AX description alone triggers secret classification even when name is neutral!
-        assert.equal(eiCls.call(eiCustom, 'r12-ei', 'Entry', true, 'Enter your 6-digit code').secret, true, 'AX description classified in classifyNodeInWorld (Round 12 P1-2)');
+        assert.equal(eiCls.call(eiCustom, 'r12-ei', 'Entry', true, 'Enter your 6-digit code').secret, true, 'AX description classified in classifyNodeInWorld');
 
-        // Round 18 P1-2: Sibling class mutation is NON-RETRYABLE when a stylesheet has cross-element CSS selectors (`:has()`, `~`, `+`), and RETRYABLE only when stylesheet analysis excludes cross-element rules!
+        // Sibling class mutation is NON-RETRYABLE when a stylesheet has cross-element CSS selectors (`:has()`, `~`, `+`), and RETRYABLE only when stylesheet analysis excludes cross-element rules!
         const makeStyleRule = (selectorText, props) => {
           const keys = Object.keys(props);
           const style = Object.assign([...keys], { getPropertyValue: (p) => props[p] ?? '' });
@@ -2583,9 +2583,9 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${armSrc})("r18-has", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, sibHasSb).armed, true);
         sibHasSb.__impeccableTreeGuards.get('r18-has').onMutation([{ type: 'attributes', attributeName: 'class', target: sibBtn }]);
         const sibHasFin = vm.runInContext(`(${finSrc})("r18-has", 1000)`, sibHasSb);
-        assert.equal(sibHasFin.status, 'check', 'sibling class mutation with :has() rule withholds controls instead of rejecting entire page (Round 26 P2-3)');
-        assert.equal(sibHasSb.__impeccableTreeGuards.get('r18-has').flagged.has(sibIn), true, 'control is withheld when :has() sibling class changes (Round 18 P1-2, Round 26 P2-3)');
-        // And after an invalidation, a :has() sibling class mutation still prohibits history-free retry (Round 18 P1-2):
+        assert.equal(sibHasFin.status, 'check', 'sibling class mutation with :has() rule withholds controls instead of rejecting entire page');
+        assert.equal(sibHasSb.__impeccableTreeGuards.get('r18-has').flagged.has(sibIn), true, 'control is withheld when :has() sibling class changes');
+        // And after an invalidation, a :has() sibling class mutation still prohibits history-free retry:
         assert.equal(vm.runInContext(`(${armSrc})("r18-has-retry", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, sibHasSb).armed, true);
         sibHasSb.__impeccableTreeGuards.get('r18-has-retry').onMutation([
           { type: 'childList', target: sibBtn, addedNodes: [], removedNodes: [] },
@@ -2593,7 +2593,7 @@ describe('walk worker', () => {
         ]);
         const sibHasRetryFin = vm.runInContext(`(${finSrc})("r18-has-retry", 1000)`, sibHasSb);
         assert.equal(sibHasRetryFin.status, 'failed');
-        assert.equal(sibHasRetryFin.retryable, false, 'sibling class mutation with :has() stylesheet rule remains non-retryable after invalidation (Round 18 P1-2)');
+        assert.equal(sibHasRetryFin.retryable, false, 'sibling class mutation with :has() stylesheet rule remains non-retryable after invalidation');
 
         const sibDocSafe = {
           nodeType: 9,
@@ -2611,9 +2611,9 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${armSrc})("r18-safe", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, sibSafeSb).armed, true);
         sibSafeSb.__impeccableTreeGuards.get('r18-safe').onMutation([{ type: 'attributes', attributeName: 'style', target: sibBtn }]);
         const sibSafeFin = vm.runInContext(`(${finSrc})("r18-safe", 1000)`, sibSafeSb);
-        assert.equal(sibSafeFin.status, 'empty', 'unrelated sibling style mutation with no cross-element CSS rules does not reject or flag controls (Round 18 P1-2, Round 26 P2-3)');
+        assert.equal(sibSafeFin.status, 'empty', 'unrelated sibling style mutation with no cross-element CSS rules does not reject or flag controls');
 
-        // Round 18 P1-3 & P2-5: Generated-content-dependent labels (`::after` or `content: var(--missing)` rule) are conservatively redacted, while multi-span ordinary `"Pin" + "to top"` is NOT false-positived by incremental matching!
+        // & : Generated-content-dependent labels (`::after` or `content: var(--missing)` rule) are conservatively redacted, while multi-span ordinary `"Pin" + "to top"` is NOT false-positived by incremental matching!
         const splitPinLbl = makeEl('label', { for: 'pin-top' }, [
           makeEl('span', {}, [makeText('Pin')]),
           makeText(' '),
@@ -2642,10 +2642,10 @@ describe('walk worker', () => {
         r18Sb.globalThis = r18Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r18-lbl", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r18Sb).armed, true);
         const r18St = r18Sb.__impeccableTreeGuards.get('r18-lbl');
-        assert.equal(r18St.secret.has(splitPinIn), false, 'multi-span "Pin" + "to top" label is NOT false-positived as bare PIN (Round 18 P2-5)');
-        assert.equal(r18St.secret.has(varIn), true, 'label matching CSS `content: var(--missing)` rule is conservatively redacted (Round 18 P1-3)');
+        assert.equal(r18St.secret.has(splitPinIn), false, 'multi-span "Pin" + "to top" label is NOT false-positived as bare PIN');
+        assert.equal(r18St.secret.has(varIn), true, 'label matching CSS `content: var(--missing)` rule is conservatively redacted');
 
-        // Round 18 P2-4: Failed `CSS.disable` finalization barrier withholds the tree, revokes retryability, and leaves cleanup enabled for `finally`!
+        // Failed `CSS.disable` finalization barrier withholds the tree, revokes retryability, and leaves cleanup enabled for `finally`!
         let cssDisableCalls = 0;
         const prevCssDisable = answers['CSS.disable'];
         answers['CSS.disable'] = () => {
@@ -2657,10 +2657,10 @@ describe('walk worker', () => {
         });
         const cssFailRes = await ops.hear({ what: 'tree' });
         answers['CSS.disable'] = prevCssDisable;
-        assert.deepEqual(cssFailRes.value, { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable: false }, 'failed CSS.disable barrier withholds tree and revokes retryability (Round 18 P2-4)');
-        assert.equal(cssDisableCalls, 2, 'failed CSS.disable keeps cssEnabled set so finally retries cleanup (Round 18 P2-4)');
+        assert.deepEqual(cssFailRes.value, { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable: false }, 'failed CSS.disable barrier withholds tree and revokes retryability');
+        assert.equal(cssDisableCalls, 2, 'failed CSS.disable keeps cssEnabled set so finally retries cleanup');
 
-        // Round 19 P1-1: `aria-owns` mutations invalidate non-retryably even on control-free pages, AND `resolveGuardResult` seeds/expands AX `owns` targets even when the former owner classifies as `0`!
+        // `aria-owns` mutations invalidate non-retryably even on control-free pages, AND `resolveGuardResult` seeds/expands AX `owns` targets even when the former owner classifies as `0`!
         const r19OwnedSecret = makeEl('span', { 'data-impeccable-secret-field': '' }, [makeText('OWNS_SECRET_99')]);
         const r19OwnedBox = makeEl('div', { id: 'owned-box' }, [r19OwnedSecret]);
         const r19Group = makeEl('div', { role: 'group', 'aria-owns': 'owned-box' }, []);
@@ -2679,7 +2679,7 @@ describe('walk worker', () => {
         r19OwnsSb.__impeccableTreeGuards.get('r19-owns').onMutation([{ type: 'attributes', attributeName: 'aria-owns', target: r19Group }]);
         const r19OwnsFin = vm.runInContext(`(${finSrc})("r19-owns", 1000)`, r19OwnsSb);
         assert.equal(r19OwnsFin.status, 'failed');
-        assert.equal(r19OwnsFin.retryable, false, 'aria-owns mutation on control-free page invalidates non-retryably (Round 19 P1-1)');
+        assert.equal(r19OwnsFin.retryable, false, 'aria-owns mutation on control-free page invalidates non-retryably');
         // Also verify resolveGuardResult expands AX `owns` targets even if the former owner classifies as clean (`0`)!
         answers['Accessibility.getFullAXTree'] = () => ({
           nodes: [
@@ -2702,9 +2702,9 @@ describe('walk worker', () => {
         const r19OwnsTreeRes = await ops.hear({ what: 'tree' });
         answers['DOM.resolveNode'] = prevResolveR19;
         answers['Runtime.callFunctionOn'] = prevCallFnR19;
-        assert.doesNotMatch(JSON.stringify(r19OwnsTreeRes.value), /OWNED_SECRET_TEXT_703/, 'resolveGuardResult expands AX owns targets even when former owner classifies as 0 (Round 19 P1-1)');
+        assert.doesNotMatch(JSON.stringify(r19OwnsTreeRes.value), /OWNED_SECRET_TEXT_703/, 'resolveGuardResult expands AX owns targets even when former owner classifies as 0');
 
-        // Round 19 P2-2: Actual pseudo-element coverage: static nonsemantic `::after { content: " *"; }` and `content: ""` preserve ordinary fields in BOTH open DOM and closed shadow DOM, while semantic/variable generated content or opaque stylesheets conservatively redact!
+        // Actual pseudo-element coverage: static nonsemantic `::after { content: " *"; }` and `content: ""` preserve ordinary fields in BOTH open DOM and closed shadow DOM, while semantic/variable generated content or opaque stylesheets conservatively redact!
         const reqZipLbl = makeEl('label', { for: 'r19-zip' }, [makeText('Postal code')]);
         const reqZipIn = makeEl('input', { id: 'r19-zip', type: 'text' });
         reqZipIn.labels = [reqZipLbl];
@@ -2734,9 +2734,9 @@ describe('walk worker', () => {
         r19DecSb.globalThis = r19DecSb;
         assert.equal(vm.runInContext(`(${armSrc})("r19-dec", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r19DecSb).armed, true);
         const r19DecSt = r19DecSb.__impeccableTreeGuards.get('r19-dec');
-        assert.equal(r19DecSt.secret.has(reqZipIn), false, 'ordinary "Postal code" with static `::after { content: " *"; }` is preserved (Round 19 P2-2)');
-        assert.equal(r19DecSt.secret.has(emptyIconIn), false, 'ordinary "Promo code" with static empty `::before { content: ""; }` is preserved (Round 19 P2-2)');
-        assert.equal(r19DecSt.secret.has(semIn), false, 'field with verified static ordinary generated `::after { content: "Note"; }` is preserved (Round 24 P2-5)');
+        assert.equal(r19DecSt.secret.has(reqZipIn), false, 'ordinary "Postal code" with static `::after { content: " *"; }` is preserved');
+        assert.equal(r19DecSt.secret.has(emptyIconIn), false, 'ordinary "Promo code" with static empty `::before { content: ""; }` is preserved');
+        assert.equal(r19DecSt.secret.has(semIn), false, 'field with verified static ordinary generated `::after { content: "Note"; }` is preserved');
         // Closed shadow root with static `label.req::after { content: " *"; }` stays untainted (does NOT withhold the frame)!
         const closedReqLbl = makeEl('label', { for: 'c-r19-zip' }, [makeText('Postal code')]);
         const closedReqIn = makeEl('input', { id: 'c-r19-zip', type: 'text' });
@@ -2759,9 +2759,9 @@ describe('walk worker', () => {
           MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
         });
         r19ClosedSb.globalThis = r19ClosedSb;
-        assert.equal(vm.runInContext(`(${closedArmSrc})("c19-dec", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r19ClosedSb).closedTainted, false, 'closed root with static `::after { content: " *"; }` stays untainted (Round 19 P2-2)');
+        assert.equal(vm.runInContext(`(${closedArmSrc})("c19-dec", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r19ClosedSb).closedTainted, false, 'closed root with static `::after { content: " *"; }` stays untainted');
 
-        // Round 19 P2-3: `cancelTreeGuardInWorld` and `cancelClosedRootGuard` remove EVERY registered listener (`slotchange` + all 8 animation/transition events)!
+        // `cancelTreeGuardInWorld` and `cancelClosedRootGuard` remove EVERY registered listener (`slotchange` + all 8 animation/transition events)!
         const cancelOpenSrc = extractFn('cancelTreeGuardInWorld');
         const cancelClosedSrc = extractFn('cancelClosedRootGuard');
         const makeListenerSpy = () => {
@@ -2789,8 +2789,8 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${armSrc})("r19-cancel", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, cancelOpenSb).armed, true);
         assert.ok(openDocSpy.active.size >= 9 && openWinSpy.active.size >= 8, 'open guard registered slotchange + animation/transition listeners');
         vm.runInContext(`(${cancelOpenSrc})("r19-cancel")`, cancelOpenSb);
-        assert.equal(openDocSpy.active.size, 0, 'cancelTreeGuardInWorld removes every document listener including animation/transition events (Round 19 P2-3)');
-        assert.equal(openWinSpy.active.size, 0, 'cancelTreeGuardInWorld removes every window animation/transition listener (Round 19 P2-3)');
+        assert.equal(openDocSpy.active.size, 0, 'cancelTreeGuardInWorld removes every document listener including animation/transition events');
+        assert.equal(openWinSpy.active.size, 0, 'cancelTreeGuardInWorld removes every window animation/transition listener');
 
         const closedRootSpy = makeListenerSpy();
         const closedCancelHost = makeEl('x-c19-cancel', {});
@@ -2809,9 +2809,9 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${closedArmSrc})("c19-cancel", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, cancelClosedSb).ok, true);
         assert.ok(closedRootSpy.active.size >= 9, 'closed guard registered slotchange + animation/transition listeners');
         vm.runInContext(`(${cancelClosedSrc})("c19-cancel")`, cancelClosedSb);
-        assert.equal(closedRootSpy.active.size, 0, 'cancelClosedRootGuard removes every closed-root listener including animation/transition events (Round 19 P2-3)');
+        assert.equal(closedRootSpy.active.size, 0, 'cancelClosedRootGuard removes every closed-root listener including animation/transition events');
 
-        // Round 20 P1-1 & P2-3: Common PIN prompts + localized payment/password labels via attributes AND `<label>`s, safe PIN negatives, and ordinary "Postal code" with billing credit-card help text!
+        // & : Common PIN prompts + localized payment/password labels via attributes AND `<label>`s, safe PIN negatives, and ordinary "Postal code" with billing credit-card help text!
         const r20PosSpecs = [
           ['attr', 'Enter the PIN'],
           ['attr', 'PIN entry'],
@@ -2854,7 +2854,7 @@ describe('walk worker', () => {
           r20NegInputs.push([textLabel, inp]);
           r20Children.push(lbl, inp);
         }
-        // Round 20 P2-3: Ordinary "Postal code" with contextual billing credit-card help text stays readable, while generic "Entry" with credit-card help or Postal code with explicit CVV token is redacted!
+        // Ordinary "Postal code" with contextual billing credit-card help text stays readable, while generic "Entry" with credit-card help or Postal code with explicit CVV token is redacted!
         const billingZipLbl = makeEl('label', { for: 'r20-zip' }, [makeText('Postal code')]);
         const billingZipHelp = makeEl('span', { id: 'r20-zip-help' }, [makeText('Postal code for the billing address of your credit card')]);
         const billingZipIn = makeEl('input', { id: 'r20-zip', type: 'text', 'aria-describedby': 'r20-zip-help' });
@@ -2885,16 +2885,16 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${armSrc})("r20", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r20Sb).armed, true);
         const r20St = r20Sb.__impeccableTreeGuards.get('r20');
         for (const [labelTxt, inp] of r20PosInputs) {
-          assert.equal(r20St.secret.has(inp), true, `positive "${labelTxt}" flagged (Round 20 P1-1)`);
+          assert.equal(r20St.secret.has(inp), true, `positive "${labelTxt}" flagged`);
         }
         for (const [labelTxt, inp] of r20NegInputs) {
-          assert.equal(r20St.secret.has(inp), false, `negative "${labelTxt}" preserved (Round 20 P1-1)`);
+          assert.equal(r20St.secret.has(inp), false, `negative "${labelTxt}" preserved`);
         }
-        assert.equal(r20St.secret.has(billingZipIn), false, 'ordinary "Postal code" with billing credit-card help text stays unflagged (Round 20 P2-3)');
-        assert.equal(r20St.secret.has(genericDescIn), true, 'generic "Entry" with credit-card help text is flagged (Round 20 P2-3)');
-        assert.equal(r20St.secret.has(strongCvvZipIn), true, 'explicit CVV token in description still flags field (Round 20 P2-3)');
+        assert.equal(r20St.secret.has(billingZipIn), false, 'ordinary "Postal code" with billing credit-card help text stays unflagged');
+        assert.equal(r20St.secret.has(genericDescIn), true, 'generic "Entry" with credit-card help text is flagged');
+        assert.equal(r20St.secret.has(strongCvvZipIn), true, 'explicit CVV token in description still flags field');
 
-        // Round 20 P2-2: Already-covered descendants of a flagged secret wrapper are pruned BEFORE field classification and NEVER sent to `classifyNodeInWorld`, and NO raw customer text is sent in `Runtime.callFunctionOn` arguments!
+        // Already-covered descendants of a flagged secret wrapper are pruned BEFORE field classification and NEVER sent to `classifyNodeInWorld`, and NO raw customer text is sent in `Runtime.callFunctionOn` arguments!
         const classifyCallsR20 = [];
         answers['Accessibility.getFullAXTree'] = () => ({
           nodes: [
@@ -2921,12 +2921,12 @@ describe('walk worker', () => {
         const r20PruneRes = await ops.hear({ what: 'tree' });
         answers['DOM.resolveNode'] = prevResolveR20;
         answers['Runtime.callFunctionOn'] = prevCallFnR20;
-        assert.equal(classifyCallsR20.some((c) => c.objectId === 'el-802'), false, 'covered descendant field 802 inside flagged wrapper 801 is NEVER classified across CDP (Round 20 P2-2)');
-        assert.doesNotMatch(JSON.stringify(classifyCallsR20), /COVERED_WRAPPER_LABEL_802|COVERED_DESC_802|Postal code|billing address/, 'no raw customer label or description text is transmitted in classifyNodeInWorld arguments (Round 20 P2-2)');
-        assert.match(JSON.stringify(r20PruneRes.value), /94107/, 'ordinary Postal code with billing credit-card description stays intact in withoutSecrets (Round 20 P2-3)');
+        assert.equal(classifyCallsR20.some((c) => c.objectId === 'el-802'), false, 'covered descendant field 802 inside flagged wrapper 801 is NEVER classified across CDP');
+        assert.doesNotMatch(JSON.stringify(classifyCallsR20), /COVERED_WRAPPER_LABEL_802|COVERED_DESC_802|Postal code|billing address/, 'no raw customer label or description text is transmitted in classifyNodeInWorld arguments');
+        assert.match(JSON.stringify(r20PruneRes.value), /94107/, 'ordinary Postal code with billing credit-card description stays intact in withoutSecrets');
         assert.doesNotMatch(JSON.stringify(r20PruneRes.value), /4242-802|COVERED_WRAPPER_LABEL_802/, 'covered wrapper descendant is dropped');
 
-        // Round 21 P1-1: `:defined` custom elements that are text-like controls are conservatively redacted (unobservable ElementInternals), while undefined custom elements stay readable until upgraded (mid-read upgrade fails closed at seal)!
+        // `:defined` custom elements that are text-like controls are conservatively redacted (unobservable ElementInternals), while undefined custom elements stay readable until upgraded (mid-read upgrade fails closed at seal)!
         let r21DefinedUpgrade = false;
         const r21DefinedBox = makeEl('x-ei-defined', { role: 'textbox', title: 'Help' });
         r21DefinedBox.matches = (sel) => sel === ':defined';
@@ -2953,12 +2953,12 @@ describe('walk worker', () => {
         const r21JaCssLbl = makeEl('label', { for: 'r21-ja-css' }, []);
         const r21JaCssIn = makeEl('input', { type: 'text', id: 'r21-ja-css' });
         r21JaCssIn.labels = [r21JaCssLbl];
-        // Round 22 P1-2: Enclosing `<label>` around contenteditable span and ARIA textbox (no native `.labels`).
+        // Enclosing `<label>` around contenteditable span and ARIA textbox (no native `.labels`).
         const r22EditableSpan = makeEl('span', { contenteditable: 'true' }, [makeText('4242-EDIT')]);
         const r22EnclosingLbl1 = makeEl('label', {}, [makeText('Card number '), r22EditableSpan]);
         const r22RoleBox = makeEl('div', { role: 'textbox' }, [makeText('918273-ROLE')]);
         const r22EnclosingLbl2 = makeEl('label', {}, [makeText('Verification code '), r22RoleBox]);
-        // Round 22 P1-3 & P2-4: Ordinary field with explicit secret description MUST redact, while attribute-labelled "Postal code" with passive credit-card billing guidance stays intact in BOTH isSecretEl AND sigOf!
+        // & : Ordinary field with explicit secret description MUST redact, while attribute-labelled "Postal code" with passive credit-card billing guidance stays intact in BOTH isSecretEl AND sigOf!
         const r22EmailOtp = makeEl('input', { type: 'text', 'aria-label': 'Email', 'aria-description': 'Enter the verification code sent to your email' });
         const r22ZipPin = makeEl('input', { type: 'text', 'aria-label': 'Postal code', 'aria-description': 'Enter your security PIN' });
         const r22ZipCardNum = makeEl('input', { type: 'text', 'aria-label': 'Postal code', 'aria-description': 'Enter your card number' });
@@ -2984,36 +2984,36 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${armSrc})("r21", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r21Sb).armed, true);
         const r21St = r21Sb.__impeccableTreeGuards.get('r21');
         const r21Cls = vm.runInContext(`(${classifySrc})`, r21Sb);
-        assert.equal(r21St.secret.has(r21DefinedBox), true, ':defined custom textbox is conservatively flagged pre-snapshot (Round 21 P1-1)');
-        assert.equal(r21Cls.call(r21DefinedBox, 'r21', true, true, true).secret, true, ':defined custom textbox is conservatively redacted in classifyNodeInWorld (Round 21 P1-1)');
-        assert.equal(r21St.secret.has(r21UndefBox), false, 'undefined custom textbox with observable DOM label stays unflagged (Round 21 P1-1)');
-        assert.equal(r21Cls.call(r21UndefBox, 'r21', true, true, false).secret, false, 'undefined custom textbox stays readable in classifyNodeInWorld (Round 21 P1-1)');
-        assert.equal(r21St.secret.has(r21WrapHost), false, ':defined custom wrapper around native input stays unflagged (Round 21 P1-1)');
-        assert.equal(r21St.secret.has(r21NativeIn), false, 'native input inside :defined custom shadow root stays unflagged (Round 21 P1-1)');
-        // Round 21 P1-2 + Round 22 P2-5: Localized non-Latin secret labels redact while ordinary non-Latin fields & non-Latin IDs stay readable!
+        assert.equal(r21St.secret.has(r21DefinedBox), true, ':defined custom textbox is conservatively flagged pre-snapshot');
+        assert.equal(r21Cls.call(r21DefinedBox, 'r21', true, true, true).secret, true, ':defined custom textbox is conservatively redacted in classifyNodeInWorld');
+        assert.equal(r21St.secret.has(r21UndefBox), false, 'undefined custom textbox with observable DOM label stays unflagged');
+        assert.equal(r21Cls.call(r21UndefBox, 'r21', true, true, false).secret, false, 'undefined custom textbox stays readable in classifyNodeInWorld');
+        assert.equal(r21St.secret.has(r21WrapHost), false, ':defined custom wrapper around native input stays unflagged');
+        assert.equal(r21St.secret.has(r21NativeIn), false, 'native input inside :defined custom shadow root stays unflagged');
+        // + : Localized non-Latin secret labels redact while ordinary non-Latin fields & non-Latin IDs stay readable!
         for (const [el, desc] of [[r21JaCard, 'カード番号'], [r21JaOtp, '認証コード'], [r21ZhPwd, '密码'], [r21KoPwd, '비밀번호'], [r21RuPwd, 'Пароль'], [r21ArPwd, 'كلمة المرور'], [r21EsCard, 'Número de tarjeta'], [r21JaCssIn, '::before カード番号']]) {
-          assert.equal(r21St.secret.has(el), true, `non-Latin / localized label "${desc}" flagged (Round 21 P1-2)`);
+          assert.equal(r21St.secret.has(el), true, `non-Latin / localized label "${desc}" flagged`);
         }
         for (const [el, desc] of [[r21JaZip, 'Postal code w/ Japanese id'], [r21JaSearch, '検索'], [r21ZhZip, '邮政编码'], [r21KoZip, '우편번호'], [r21RuZip, 'Почтовый индекс'], [r21DeOk, 'Überweisung'], [r22AttrZipOk, 'aria-label Postal code w/ billing credit-card help'], [r22JaZipBillingOk, '郵便番号 w/ passive credit-card help']]) {
-          assert.equal(r21St.secret.has(el), false, `ordinary localized / attribute-labelled field "${desc}" stays unflagged in BOTH isSecretEl and sigOf (Round 22 P2-4, P2-5)`);
+          assert.equal(r21St.secret.has(el), false, `ordinary localized / attribute-labelled field "${desc}" stays unflagged in BOTH isSecretEl and sigOf`);
         }
-        // Round 22 P1-2: Enclosing `<label>` semantics on custom controls without native `.labels`!
-        assert.equal(r21St.secret.has(r22EditableSpan), true, 'contenteditable span inside `<label>Card number</label>` is flagged pre-snapshot (Round 22 P1-2)');
-        assert.equal(r21St.secret.has(r22RoleBox), true, 'role="textbox" div inside `<label>Verification code</label>` is flagged pre-snapshot (Round 22 P1-2)');
-        assert.ok(r21St.labelDeps.get(r22EnclosingLbl1)?.has(r22EditableSpan), 'enclosing label registered as mutation dependency for contenteditable control (Round 22 P1-2)');
-        // Round 22 P1-3: Ordinary primary names do NOT override explicit secret instructions in descriptions!
-        assert.equal(r21St.secret.has(r22EmailOtp), true, '"Email" with verification-code description is flagged (Round 22 P1-3)');
-        assert.equal(r21St.secret.has(r22ZipPin), true, '"Postal code" with security-PIN description is flagged (Round 22 P1-3)');
-        assert.equal(r21St.secret.has(r22ZipCardNum), true, '"Postal code" with card-number description is flagged (Round 22 P1-3)');
+        // Enclosing `<label>` semantics on custom controls without native `.labels`!
+        assert.equal(r21St.secret.has(r22EditableSpan), true, 'contenteditable span inside `<label>Card number</label>` is flagged pre-snapshot');
+        assert.equal(r21St.secret.has(r22RoleBox), true, 'role="textbox" div inside `<label>Verification code</label>` is flagged pre-snapshot');
+        assert.ok(r21St.labelDeps.get(r22EnclosingLbl1)?.has(r22EditableSpan), 'enclosing label registered as mutation dependency for contenteditable control');
+        // Ordinary primary names do NOT override explicit secret instructions in descriptions!
+        assert.equal(r21St.secret.has(r22EmailOtp), true, '"Email" with verification-code description is flagged');
+        assert.equal(r21St.secret.has(r22ZipPin), true, '"Postal code" with security-PIN description is flagged');
+        assert.equal(r21St.secret.has(r22ZipCardNum), true, '"Postal code" with card-number description is flagged');
         // Simulate mid-read customElements.define() upgrade on r21UndefBox -> sealTreeGuardInWorld must fail closed!
         const r21Fin = vm.runInContext(`(${finSrc})("r21", 1000)`, r21Sb);
         assert.equal(r21Fin.status, 'check');
         r21DefinedUpgrade = true;
         const r21Seal = vm.runInContext(`(${sealSrc})("r21")`, r21Sb);
-        assert.equal(r21Seal.ok, false, 'mid-read custom element upgrade invalidates at seal (Round 21 P1-1)');
-        assert.equal(r21Seal.retryable, false, 'mid-read custom element upgrade is non-retryable (Round 21 P1-1)');
+        assert.equal(r21Seal.ok, false, 'mid-read custom element upgrade invalidates at seal');
+        assert.equal(r21Seal.retryable, false, 'mid-read custom element upgrade is non-retryable');
 
-        // Round 21 P2-3: AX diagnostic `name.sources` repeating "Postal code" must not defeat ORDINARY_FIELD_NAME, while a superseded secret source must still redact!
+        // AX diagnostic `name.sources` repeating "Postal code" must not defeat ORDINARY_FIELD_NAME, while a superseded secret source must still redact!
         answers['Accessibility.getFullAXTree'] = () => ({
           nodes: [
             { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Checkout' }, childIds: ['2', '3'] },
@@ -3048,10 +3048,10 @@ describe('walk worker', () => {
         const r21SourcesRes = await ops.hear({ what: 'tree' });
         answers['DOM.resolveNode'] = prevResolveR21;
         answers['Runtime.callFunctionOn'] = prevCallFnR21;
-        assert.match(JSON.stringify(r21SourcesRes.value), /94107/, 'repeated Postal code AX diagnostic sources keep ordinary field intact (Round 21 P2-3)');
-        assert.doesNotMatch(JSON.stringify(r21SourcesRes.value), /4242-812/, 'superseded secret AX source still redacts field (Round 21 P2-3)');
+        assert.match(JSON.stringify(r21SourcesRes.value), /94107/, 'repeated Postal code AX diagnostic sources keep ordinary field intact');
+        assert.doesNotMatch(JSON.stringify(r21SourcesRes.value), /4242-812/, 'superseded secret AX source still redacts field');
 
-        // Round 21 P2-4: Unrelated light-DOM attribute updates (e.g. `<button title="Save">`) must not taint a harmless closed shadow badge, while closed-host ancestor mutations and IDREFs to closed-host ancestors MUST taint!
+        // Unrelated light-DOM attribute updates (e.g. `<button title="Save">`) must not taint a harmless closed shadow badge, while closed-host ancestor mutations and IDREFs to closed-host ancestors MUST taint!
         const r21BadgeSpan = makeEl('span', {}, [makeText('Pro')]);
         const r21BadgeHost = makeEl('x-closed-badge', {}, []);
         const r21BadgeWrap = makeEl('div', { id: 'badge-wrap-21' }, [r21BadgeHost]);
@@ -3088,15 +3088,15 @@ describe('walk worker', () => {
         assert.ok(r21LabelMo, 'document label observer registered');
         // Unrelated light-DOM button title update must NOT taint!
         r21LabelMo.cb([{ type: 'attributes', target: r21UnrelBtn, attributeName: 'title' }]);
-        assert.equal(r21ClosedSb.__impeccableClosedGuards.get('r21c-ok').tainted, false, 'unrelated light-DOM button title update does not taint harmless closed root (Round 21 P2-4)');
+        assert.equal(r21ClosedSb.__impeccableClosedGuards.get('r21c-ok').tainted, false, 'unrelated light-DOM button title update does not taint harmless closed root');
         // Unrelated aria-labelledby pointing to non-closed-ancestor ID must NOT taint!
         r21LightIn.setAttribute('aria-labelledby', 'other-id');
         r21LabelMo.cb([{ type: 'attributes', target: r21LightIn, attributeName: 'aria-labelledby' }]);
-        assert.equal(r21ClosedSb.__impeccableClosedGuards.get('r21c-ok').tainted, false, 'unrelated aria-labelledby does not taint harmless closed root (Round 21 P2-4)');
+        assert.equal(r21ClosedSb.__impeccableClosedGuards.get('r21c-ok').tainted, false, 'unrelated aria-labelledby does not taint harmless closed root');
         // Pointing aria-labelledby to a closed-host ancestor ID MUST taint!
         r21LightIn.setAttribute('aria-labelledby', 'badge-wrap-21');
         r21LabelMo.cb([{ type: 'attributes', target: r21LightIn, attributeName: 'aria-labelledby' }]);
-        assert.equal(r21ClosedSb.__impeccableClosedGuards.get('r21c-ok').tainted, true, 'aria-labelledby referencing closed-host ancestor ID taints closed guard (Round 21 P2-4)');
+        assert.equal(r21ClosedSb.__impeccableClosedGuards.get('r21c-ok').tainted, true, 'aria-labelledby referencing closed-host ancestor ID taints closed guard');
         // Clean up and verify mutating an attribute on a closed-host ancestor itself MUST taint!
         vm.runInContext(`(${closedFinSrc})("r21c-ok", 5000)`, r21ClosedSb);
         r21ClosedMos.length = 0;
@@ -3104,10 +3104,10 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${closedArmSrc})("r21c-anc", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r21ClosedSb).closedTainted, false);
         const r21LabelMo2 = r21ClosedMos.find((m) => m.target === r21ClosedDoc && m.cb === r21ClosedSb.__impeccableClosedGuards.get('r21c-anc').onLabelDepMutation);
         r21LabelMo2.cb([{ type: 'attributes', target: r21BadgeWrap, attributeName: 'data-impeccable-secret-field' }]);
-        assert.equal(r21ClosedSb.__impeccableClosedGuards.get('r21c-anc').tainted, true, 'mutating closed-host ancestor taints closed guard (Round 21 P2-4)');
+        assert.equal(r21ClosedSb.__impeccableClosedGuards.get('r21c-anc').tainted, true, 'mutating closed-host ancestor taints closed guard');
         vm.runInContext(`(${closedFinSrc})("r21c-anc", 5000)`, r21ClosedSb);
 
-        // Round 22 P1-1: Light-DOM marked wrapper stripped between `armClosedRootGuard` and `armTreeGuardInWorld` is caught continuously by `armClosedRootGuard`!
+        // Light-DOM marked wrapper stripped between `armClosedRootGuard` and `armTreeGuardInWorld` is caught continuously by `armClosedRootGuard`!
         const r22LightMarkedWrap = makeEl('div', { 'data-impeccable-secret-field': '' }, [makeEl('span', {}, [makeText('4242-LIGHT-STRIP')])]);
         const r22LightBody = makeEl('body', {}, [r22LightMarkedWrap]);
         const r22LightDoc = { nodeType: 9, firstElementChild: makeEl('html', {}, [r22LightBody]), body: r22LightBody, getElementById: () => null };
@@ -3128,17 +3128,17 @@ describe('walk worker', () => {
         r22LightSb.globalThis = r22LightSb;
         // Static light-DOM marked wrapper stays untainted (handled by armTreeGuardInWorld).
         assert.equal(vm.runInContext(`(${closedArmSrc})("r22l-static", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r22LightSb).closedTainted, false);
-        assert.equal(vm.runInContext(`(${closedFinSrc})("r22l-static", 5000)`, r22LightSb).closedTainted, false, 'static light-DOM marked wrapper stays untainted in closed guard (Round 22 P1-1)');
+        assert.equal(vm.runInContext(`(${closedFinSrc})("r22l-static", 5000)`, r22LightSb).closedTainted, false, 'static light-DOM marked wrapper stays untainted in closed guard');
         // Stripping the light-DOM marker right after `armClosedRootGuard` taints even without any closed root!
         r22LightMos.length = 0;
         assert.equal(vm.runInContext(`(${closedArmSrc})("r22l-strip", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r22LightSb).closedTainted, false);
         const r22MarkMo = r22LightMos.find((m) => m.opts?.attributeFilter?.includes('data-impeccable-secret-field'));
-        assert.ok(r22MarkMo, 'light-DOM marker observer armed atomically with first scan (Round 22 P1-1)');
+        assert.ok(r22MarkMo, 'light-DOM marker observer armed atomically with first scan');
         r22LightMarkedWrap.removeAttribute('data-impeccable-secret-field');
         r22MarkMo.cb([{ type: 'attributes', target: r22LightMarkedWrap, attributeName: 'data-impeccable-secret-field' }]);
-        assert.equal(vm.runInContext(`(${closedFinSrc})("r22l-strip", 5000)`, r22LightSb).closedTainted, true, 'stripping light-DOM secret marker after first guard scan taints read (Round 22 P1-1)');
+        assert.equal(vm.runInContext(`(${closedFinSrc})("r22l-strip", 5000)`, r22LightSb).closedTainted, true, 'stripping light-DOM secret marker after first guard scan taints read');
 
-        // Round 23 P1-2, P1-3, P2-4:
+        //
         // - Group-labelled split OTP inputs inside `<fieldset><legend>Verification code</legend>` and `<div role="group" aria-label="Verification code">` are flagged pre-snapshot while passive `<fieldset><legend>Credit card</legend>` preserves ordinary "Postal code" AND descendant status text mutation inside `<fieldset>` does NOT false-positive!
         // - IDL-only `ariaLabelledByElements` (without non-empty `aria-labelledby` attribute) is conservatively redacted while normal HTML `aria-labelledby="id"` (with reflected `ariaLabelledByElements`) stays readable!
         // - `finishTreeGuardInWorld` and `sigOf` skip reading/hashing `aria-label` on controls already flagged secret or carrying `type="password"` / `autocomplete="cc-number"`!
@@ -3178,11 +3178,11 @@ describe('walk worker', () => {
         r23Sb.globalThis = r23Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r23", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r23Sb).armed, true);
         const r23St = r23Sb.__impeccableTreeGuards.get('r23');
-        assert.equal(r23St.secret.has(r23OtpDigit1), true, 'split OTP digit inside `<fieldset><legend>Verification code</legend>` flagged pre-snapshot (Round 23 P1-3)');
-        assert.equal(r23St.secret.has(r23GrpDigit2), true, 'split OTP digit inside `[role="group" aria-label="Verification code"]` flagged pre-snapshot (Round 23 P1-3)');
-        assert.equal(r23St.secret.has(r23CardZip), false, 'ordinary "Postal code" inside `<fieldset><legend>Credit card</legend>` stays unflagged (Round 23 P1-3)');
-        assert.equal(r23St.secret.has(r23IdlOnlyIn), false, 'ordinary native input labelled "City" via reflected ariaLabelledByElements stays readable (Round 24 P2-4)');
-        assert.equal(r23St.secret.has(r23HtmlRefIn), false, 'HTML aria-labelledby="r23-ok-lbl" with reflected ariaLabelledByElements stays readable (Round 23 P1-2)');
+        assert.equal(r23St.secret.has(r23OtpDigit1), true, 'split OTP digit inside `<fieldset><legend>Verification code</legend>` flagged pre-snapshot');
+        assert.equal(r23St.secret.has(r23GrpDigit2), true, 'split OTP digit inside `[role="group" aria-label="Verification code"]` flagged pre-snapshot');
+        assert.equal(r23St.secret.has(r23CardZip), false, 'ordinary "Postal code" inside `<fieldset><legend>Credit card</legend>` stays unflagged');
+        assert.equal(r23St.secret.has(r23IdlOnlyIn), false, 'ordinary native input labelled "City" via reflected ariaLabelledByElements stays readable');
+        assert.equal(r23St.secret.has(r23HtmlRefIn), false, 'HTML aria-labelledby="r23-ok-lbl" with reflected ariaLabelledByElements stays readable');
         assert.equal(r23St.secret.has(r23FlipCardIn), false);
         // Flip r23FlipCardIn into a card input with a numeric aria-label BEFORE finishTreeGuardInWorld: neither finish nor sigOf may read its aria-label!
         r23FlipCardIn.setAttribute('autocomplete', 'cc-number');
@@ -3191,13 +3191,13 @@ describe('walk worker', () => {
         const r23Fin = vm.runInContext(`(${finSrc})("r23", 1000)`, r23Sb);
         assert.equal(r23Fin.status, 'check');
         assert.equal(r23St.flagged.has(r23FlipCardIn), true, 'flipped cc-number input flagged in finish');
-        assert.equal(r23SecretLabelReads, 0, 'finishTreeGuardInWorld and sigOf never read aria-label of already-secret autocomplete="cc-number" control (Round 23 P2-4)');
+        assert.equal(r23SecretLabelReads, 0, 'finishTreeGuardInWorld and sigOf never read aria-label of already-secret autocomplete="cc-number" control');
         // Mutating unrelated status text inside `<fieldset>` during checking must NOT invalidate!
         r23St.onMutation([{ type: 'characterData', target: r23CardStatus.childNodes[0], addedNodes: [], removedNodes: [] }]);
-        assert.equal(r23St.invalidated, false, 'unrelated status text inside `<fieldset>` does not invalidate checking (Round 23 P1-3)');
+        assert.equal(r23St.invalidated, false, 'unrelated status text inside `<fieldset>` does not invalidate checking');
         vm.runInContext(`(${sealSrc})("r23")`, r23Sb);
 
-        // Round 23 P1-3: `withoutSecrets` AX group ancestor context redacts split OTP digit even without DOM guard flags!
+        // `withoutSecrets` AX group ancestor context redacts split OTP digit even without DOM guard flags!
         answers['Accessibility.getFullAXTree'] = () => ({
           nodes: [
             { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Verify' }, childIds: ['2', '4'] },
@@ -3219,10 +3219,10 @@ describe('walk worker', () => {
         const r23GrpRes = await ops.hear({ what: 'tree' });
         answers['DOM.resolveNode'] = prevResolveR23;
         answers['Runtime.callFunctionOn'] = prevCallFnR23;
-        assert.doesNotMatch(JSON.stringify(r23GrpRes.value), /9_OTP_GROUP_SECRET/, 'split OTP digit inside AX group "Verification code" redacted in withoutSecrets (Round 23 P1-3)');
-        assert.match(JSON.stringify(r23GrpRes.value), /94107_GRP_ZIP_OK/, 'ordinary Postal code inside passive "Credit card" AX group stays intact (Round 23 P1-3)');
+        assert.doesNotMatch(JSON.stringify(r23GrpRes.value), /9_OTP_GROUP_SECRET/, 'split OTP digit inside AX group "Verification code" redacted in withoutSecrets');
+        assert.match(JSON.stringify(r23GrpRes.value), /94107_GRP_ZIP_OK/, 'ordinary Postal code inside passive "Credit card" AX group stays intact');
 
-        // Round 24 P1-1, P1-2, P1-3, P2-4, P2-5, P2-6:
+        //
         // - Deeply nested (>12 hops) split OTP input under `<fieldset><legend>Verification code</legend>` is flagged (no fail-open 12-hop cap)!
         // - `:defined` custom group provider without DOM `aria-label` flags descendant inputs; `classifyNodeInWorld(..., checkGroup=true)` catches AX-only `ElementInternals.role='group'` custom providers!
         // - "Code sent by SMS", "Code sent to your phone", "Code sent to your email", "E-mail code" are flagged while ordinary codes stay readable!
@@ -3279,22 +3279,22 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${armSrc})("r24", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r24Sb).armed, true);
         const r24St = r24Sb.__impeccableTreeGuards.get('r24');
         const r24Cls = vm.runInContext(`(${classifySrc})`, r24Sb);
-        assert.equal(r24St.secret.has(r24DeepDigit), true, 'split OTP digit nested >12 levels inside Verification code fieldset is flagged (Round 24 P1-1)');
-        assert.equal(r24St.secret.has(r24CustomGrpChild), true, 'input inside :defined custom group without DOM aria-label is flagged (Round 24 P1-2)');
-        assert.equal(r24St.secret.has(r24ObsCustomGrpChild), false, 'input inside :defined custom group WITH explicit ordinary DOM aria-label stays readable (Round 24 P1-2)');
-        assert.equal(r24Cls.call(r24CustomGrp, 'r24', false, false, false, true).secret, true, 'classifyNodeInWorld(checkGroup=true) flags unobservable custom group provider (Round 24 P1-2)');
-        assert.equal(r24Cls.call(r24ObsCustomGrp, 'r24', false, false, false, true).secret, false, 'classifyNodeInWorld(checkGroup=true) accepts observable custom group provider (Round 24 P1-2)');
-        assert.equal(r24St.secret.has(r24SmsCode), true, '"Code sent by SMS" flagged (Round 24 P1-3)');
-        assert.equal(r24St.secret.has(r24PhoneCode), true, '"Code sent to your phone" flagged (Round 24 P1-3)');
-        assert.equal(r24St.secret.has(r24EmailHyphenCode), true, '"E-mail code" flagged (Round 24 P1-3)');
-        assert.equal(r24St.secret.has(r24IdlSecIn), true, 'secret IDL ariaLabelledByElements input flagged (Round 24 P2-4)');
-        assert.equal(r24St.secret.has(r24DefinedObsBox), false, ':defined custom textbox with observable DOM role + aria-label + aria-description stays readable (Round 24 P2-4)');
-        assert.equal(r24Cls.call(r24DefinedObsBox, 'r24', true, true, true).secret, false, 'classifyNodeInWorld preserves observable :defined custom textbox (Round 24 P2-4)');
-        assert.equal(r24St.secret.has(r24ReqZip), false, 'static CSS ::after content " (required)" on ordinary Postal code label stays readable (Round 24 P2-5)');
-        assert.equal(r24St.secret.has(r24SecGenIn), true, 'static CSS ::after content "Password" is still flagged (Round 24 P2-5)');
+        assert.equal(r24St.secret.has(r24DeepDigit), true, 'split OTP digit nested >12 levels inside Verification code fieldset is flagged');
+        assert.equal(r24St.secret.has(r24CustomGrpChild), true, 'input inside :defined custom group without DOM aria-label is flagged');
+        assert.equal(r24St.secret.has(r24ObsCustomGrpChild), false, 'input inside :defined custom group WITH explicit ordinary DOM aria-label stays readable');
+        assert.equal(r24Cls.call(r24CustomGrp, 'r24', false, false, false, true).secret, true, 'classifyNodeInWorld(checkGroup=true) flags unobservable custom group provider');
+        assert.equal(r24Cls.call(r24ObsCustomGrp, 'r24', false, false, false, true).secret, false, 'classifyNodeInWorld(checkGroup=true) accepts observable custom group provider');
+        assert.equal(r24St.secret.has(r24SmsCode), true, '"Code sent by SMS" flagged');
+        assert.equal(r24St.secret.has(r24PhoneCode), true, '"Code sent to your phone" flagged');
+        assert.equal(r24St.secret.has(r24EmailHyphenCode), true, '"E-mail code" flagged');
+        assert.equal(r24St.secret.has(r24IdlSecIn), true, 'secret IDL ariaLabelledByElements input flagged');
+        assert.equal(r24St.secret.has(r24DefinedObsBox), false, ':defined custom textbox with observable DOM role + aria-label + aria-description stays readable');
+        assert.equal(r24Cls.call(r24DefinedObsBox, 'r24', true, true, true).secret, false, 'classifyNodeInWorld preserves observable :defined custom textbox');
+        assert.equal(r24St.secret.has(r24ReqZip), false, 'static CSS ::after content " (required)" on ordinary Postal code label stays readable');
+        assert.equal(r24St.secret.has(r24SecGenIn), true, 'static CSS ::after content "Password" is still flagged');
         vm.runInContext(`(${sealSrc})("r24")`, r24Sb);
 
-        // Round 24 P2-6: Verify `hearTree` balances `DOM.enable` with `DOM.disable` after `CSS.disable`!
+        // Verify `hearTree` balances `DOM.enable` with `DOM.disable` after `CSS.disable`!
         let domEnCount = 0;
         let domDisCount = 0;
         const prevDomEn24 = answers['DOM.enable'];
@@ -3305,13 +3305,13 @@ describe('walk worker', () => {
         answers['DOM.enable'] = prevDomEn24;
         answers['DOM.disable'] = prevDomDis24;
         assert.equal(domEnCount, 1, 'DOM.enable called once');
-        assert.equal(domDisCount, 1, 'DOM.disable balances DOM.enable after CSS teardown (Round 24 P2-6)');
+        assert.equal(domDisCount, 1, 'DOM.disable balances DOM.enable after CSS teardown');
 
-        // Round 25 P1-1, P1-2, P1-3, P2-4:
-        // - P1-1: `armClosedRootGuard` installs `pre-reader` observer synchronously at t0 alongside closed-root observers, and `verifyClosedGuardInExtWorld` drains & hands off AFTER `armTreeGuardInWorld` so light-DOM label/marker mutations during [t0, t1] taint!
-        // - P1-2: Dangling or empty `aria-labelledby`/`aria-describedby` on `:defined` custom group/control does NOT prove observable override (still redacted), while resolved non-empty target DOES!
-        // - P1-3: External `<label for="ce25">Verification code</label><div id="ce25" role="textbox" contenteditable="true">` (lacking native `.labels`) is flagged via tree-scoped `forLabels`!
-        // - P2-4: Ordinary `"Postal code"` described by closed-shadow passive credit-card billing guidance stays untainted (`closedTainted: false`), while explicit verification-code description in closed shadow still taints!
+        //
+        // - `armClosedRootGuard` installs `pre-reader` observer synchronously at t0 alongside closed-root observers, and `verifyClosedGuardInExtWorld` drains & hands off AFTER `armTreeGuardInWorld` so light-DOM label/marker mutations during [t0, t1] taint!
+        // - Dangling or empty `aria-labelledby`/`aria-describedby` on `:defined` custom group/control does NOT prove observable override (still redacted), while resolved non-empty target DOES!
+        // - External `<label for="ce25">Verification code</label><div id="ce25" role="textbox" contenteditable="true">` (lacking native `.labels`) is flagged via tree-scoped `forLabels`!
+        // - Ordinary `"Postal code"` described by closed-shadow passive credit-card billing guidance stays untainted (`closedTainted: false`), while explicit verification-code description in closed shadow still taints!
         const verifyClosedSrc = extractFn('verifyClosedGuardInExtWorld');
         const r25ForLbl = makeEl('label', { for: 'r25-ce' }, [makeText('Verification code')]);
         const r25CeBox = makeEl('div', { id: 'r25-ce', role: 'textbox', contenteditable: 'true' }, [makeText('918273')]);
@@ -3342,13 +3342,13 @@ describe('walk worker', () => {
         r25Sb.globalThis = r25Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r25", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r25Sb).armed, true);
         const r25St = r25Sb.__impeccableTreeGuards.get('r25');
-        assert.equal(r25St.secret.has(r25CeBox), true, 'external `<label for="r25-ce">Verification code</label>` flags contenteditable/ARIA textbox (Round 25 P1-3)');
-        assert.equal(r25St.secret.has(r25DanglingGrpChild), true, 'dangling aria-labelledby on :defined custom group does not bypass ElementInternals guard (Round 25 P1-2)');
-        assert.equal(r25St.secret.has(r25EmptyGrpChild), true, 'whitespace-only aria-labelledby target on :defined custom group does not bypass ElementInternals guard (Round 25 P1-2)');
-        assert.equal(r25St.secret.has(r25ResolvedGrpChild), false, 'resolved non-empty aria-labelledby target on :defined custom group stays readable (Round 25 P1-2)');
+        assert.equal(r25St.secret.has(r25CeBox), true, 'external `<label for="r25-ce">Verification code</label>` flags contenteditable/ARIA textbox');
+        assert.equal(r25St.secret.has(r25DanglingGrpChild), true, 'dangling aria-labelledby on :defined custom group does not bypass ElementInternals guard');
+        assert.equal(r25St.secret.has(r25EmptyGrpChild), true, 'whitespace-only aria-labelledby target on :defined custom group does not bypass ElementInternals guard');
+        assert.equal(r25St.secret.has(r25ResolvedGrpChild), false, 'resolved non-empty aria-labelledby target on :defined custom group stays readable');
         vm.runInContext(`(${sealSrc})("r25")`, r25Sb);
 
-        // Round 25 P1-1 & P2-4: `armClosedRootGuard` preserves ordinary-field exception for closed-shadow billing descriptions AND catches light-DOM `aria-label` flips during [t0, t1] via `pre-reader` handoff!
+        // & : `armClosedRootGuard` preserves ordinary-field exception for closed-shadow billing descriptions AND catches light-DOM `aria-label` flips during [t0, t1] via `pre-reader` handoff!
         const r25ClosedHelpText = makeText('Use the billing address associated with your credit card');
         const r25ClosedHelpSpan = makeEl('span', {}, [r25ClosedHelpText]);
         const r25ClosedHelpHost = makeEl('div', { id: 'r25-closed-help' }, []);
@@ -3378,23 +3378,23 @@ describe('walk worker', () => {
         });
         r25ClosedSb.globalThis = r25ClosedSb;
         const r25ArmOk = vm.runInContext(`(${closedArmSrc})("r25c-ok", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r25ClosedSb);
-        assert.equal(r25ArmOk.closedTainted, false, 'ordinary Postal code with closed-shadow passive credit-card billing help stays untainted (Round 25 P2-4)');
+        assert.equal(r25ArmOk.closedTainted, false, 'ordinary Postal code with closed-shadow passive credit-card billing help stays untainted');
         const r25VerifyOk = vm.runInContext(`(${verifyClosedSrc})("r25c-ok", "http://localhost:3000")`, r25ClosedSb);
-        assert.equal(r25VerifyOk?.ok, true, 'verifyClosedGuardInExtWorld succeeds and hands off pre-reader observers when [t0, t1] is clean (Round 25 P1-1)');
+        assert.equal(r25VerifyOk?.ok, true, 'verifyClosedGuardInExtWorld succeeds and hands off pre-reader observers when [t0, t1] is clean');
         assert.equal(vm.runInContext(`(${closedFinSrc})("r25c-ok", 5000)`, r25ClosedSb).closedTainted, false);
         // Now verify a light-DOM aria-label flip during [t0, t1] is caught by pre-reader drain in verifyClosedGuardInExtWorld!
         r25PreMos.length = 0;
         assert.equal(vm.runInContext(`(${closedArmSrc})("r25c-flip", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r25ClosedSb).closedTainted, false);
         const r25PreMo = r25PreMos.find((m) => m.opts?.attributes && m.opts?.characterData && m.opts?.childList && !m.opts?.attributeFilter);
-        assert.ok(r25PreMo, 'pre-reader observer armed synchronously with closed guard (Round 25 P1-1)');
+        assert.ok(r25PreMo, 'pre-reader observer armed synchronously with closed guard');
         r25PreMo.recs.push({ type: 'attributes', target: r25ZipWithClosedDesc, attributeName: 'aria-label' });
-        assert.equal(vm.runInContext(`(${verifyClosedSrc})("r25c-flip", "http://localhost:3000")`, r25ClosedSb), null, 'light-DOM aria-label flip during [t0, t1] fails closed in verifyClosedGuardInExtWorld (Round 25 P1-1)');
+        assert.equal(vm.runInContext(`(${verifyClosedSrc})("r25c-flip", "http://localhost:3000")`, r25ClosedSb), null, 'light-DOM aria-label flip during [t0, t1] fails closed in verifyClosedGuardInExtWorld');
         vm.runInContext(`(${closedFinSrc})("r25c-flip", 5000)`, r25ClosedSb);
 
-        // Round 26 regressions:
-        // - P1-1: `characterData` on an ARIA-referenced `<span>` text node during [t0, t1+] taints `pre-reader` (even with zero closed shadow roots), while unrelated `<span>` text does not!
-        // - P2-2: `isOrdinaryOpenField` uses bounded, marker-aware traversal and NEVER calls `.textContent` or reads marked descendants / nested controls!
-        // - P2-3: Non-watched visual updates (`style`) on unrelated progress indicators with `cssMayCrossElements = true` withhold only controls without rejecting the whole page (even on repeated ticks during `checking`), and with clean CSS do not flag unrelated controls at all!
+        //
+        // - `characterData` on an ARIA-referenced `<span>` text node during [t0, t1+] taints `pre-reader` (even with zero closed shadow roots), while unrelated `<span>` text does not!
+        // - `isOrdinaryOpenField` uses bounded, marker-aware traversal and NEVER calls `.textContent` or reads marked descendants / nested controls!
+        // - Non-watched visual updates (`style`) on unrelated progress indicators with `cssMayCrossElements = true` withhold only controls without rejecting the whole page (even on repeated ticks during `checking`), and with clean CSS do not flag unrelated controls at all!
         const r26AriaText = makeText('Verification code');
         const r26AriaSpan = makeEl('span', { id: 'r26-aria-lbl' }, [r26AriaText]);
         const r26UnrelText = makeText('12:00:01');
@@ -3421,17 +3421,17 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${closedArmSrc})("r26-unrel", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r26PreSb).closedTainted, false);
         const r26MoUnrel = r26PreMos.find((m) => m.opts?.attributes && m.opts?.characterData && m.opts?.childList && !m.opts?.attributeFilter);
         r26MoUnrel.recs.push({ type: 'characterData', target: r26UnrelText });
-        assert.equal(vm.runInContext(`(${verifyClosedSrc})("r26-unrel", "http://localhost:3000")`, r26PreSb)?.ok, true, 'unrelated span characterData during [t0, t1+] does not taint pre-reader (Round 26 P1-1)');
+        assert.equal(vm.runInContext(`(${verifyClosedSrc})("r26-unrel", "http://localhost:3000")`, r26PreSb)?.ok, true, 'unrelated span characterData during [t0, t1+] does not taint pre-reader');
         vm.runInContext(`(${closedFinSrc})("r26-unrel", 5000)`, r26PreSb);
         // ARIA-referenced span characterData DOES taint pre-reader:
         r26PreMos.length = 0;
         assert.equal(vm.runInContext(`(${closedArmSrc})("r26-aria", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r26PreSb).closedTainted, false);
         const r26MoAria = r26PreMos.find((m) => m.opts?.attributes && m.opts?.characterData && m.opts?.childList && !m.opts?.attributeFilter);
         r26MoAria.recs.push({ type: 'characterData', target: r26AriaText });
-        assert.equal(vm.runInContext(`(${verifyClosedSrc})("r26-aria", "http://localhost:3000")`, r26PreSb), null, 'ARIA-referenced span characterData during [t0, t1+] fails closed in pre-reader handoff (Round 26 P1-1)');
+        assert.equal(vm.runInContext(`(${verifyClosedSrc})("r26-aria", "http://localhost:3000")`, r26PreSb), null, 'ARIA-referenced span characterData during [t0, t1+] fails closed in pre-reader handoff');
         vm.runInContext(`(${closedFinSrc})("r26-aria", 5000)`, r26PreSb);
 
-        // P2-2: Unrelated closed shadow widget + open field whose label contains a marked secret descendant and nested textarea MUST NOT call `.textContent` or read marked/control descendants!
+        // - Unrelated closed shadow widget + open field whose label contains a marked secret descendant and nested textarea MUST NOT call `.textContent` or read marked/control descendants!
         let r26ForbiddenReads = 0;
         const r26MarkedSecretText = makeText('SECRET_INSIDE_MARKED_LABEL', () => { r26ForbiddenReads++; });
         const r26MarkedSpan = makeEl('span', { 'data-impeccable-secret-field': '' }, [r26MarkedSecretText]);
@@ -3455,10 +3455,10 @@ describe('walk worker', () => {
         });
         r26P2Sb.globalThis = r26P2Sb;
         vm.runInContext(`(${closedArmSrc})("r26-p2", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r26P2Sb);
-        assert.equal(r26ForbiddenReads, 0, 'isOrdinaryOpenField never invokes unbounded textContent or reads marked/nested-control text (Round 26 P2-2)');
+        assert.equal(r26ForbiddenReads, 0, 'isOrdinaryOpenField never invokes unbounded textContent or reads marked/nested-control text');
         vm.runInContext(`(${closedFinSrc})("r26-p2", 5000)`, r26P2Sb);
 
-        // P2-3: Unrelated progress indicator `style` mutation with sibling CSS rule (`cssMayCrossElements = true`) withholds only controls without rejecting the whole read, even across repeated ticks during `checking`!
+        // - Unrelated progress indicator `style` mutation with sibling CSS rule (`cssMayCrossElements = true`) withholds only controls without rejecting the whole read, even across repeated ticks during `checking`!
         const r26DashH1 = makeEl('h1', {}, [makeText('Dashboard')]);
         const r26DashSearch = makeEl('input', { type: 'text', 'aria-label': 'Search' });
         const r26DashBar = makeEl('div', { id: 'r26-bar', style: 'width: 10%' });
@@ -3482,27 +3482,27 @@ describe('walk worker', () => {
         const r26MainMo = r26DashMos.find((m) => m.opts?.attributes && !m.opts?.attributeFilter);
         r26MainMo.recs.push({ type: 'attributes', target: r26DashBar, attributeName: 'style' });
         const r26Fin = vm.runInContext(`(${finSrc})("r26-dash", 512)`, r26DashSb);
-        assert.equal(r26Fin.status, 'check', 'unrelated style update with sibling CSS withholds controls without rejecting entire tree (Round 26 P2-3)');
+        assert.equal(r26Fin.status, 'check', 'unrelated style update with sibling CSS withholds controls without rejecting entire tree');
         const r26St = r26DashSb.__impeccableTreeGuards.get('r26-dash');
-        assert.equal(r26St.flagged.has(r26DashSearch), true, 'control is withheld when sibling CSS prevents ruling out cross-element effect (Round 26 P2-3)');
-        assert.equal(r26St.flagged.has(r26DashH1), false, 'independent heading stays readable (Round 26 P2-3)');
+        assert.equal(r26St.flagged.has(r26DashSearch), true, 'control is withheld when sibling CSS prevents ruling out cross-element effect');
+        assert.equal(r26St.flagged.has(r26DashH1), false, 'independent heading stays readable');
         // A second style tick during `checking` does not invalidate because all controls are already withheld:
         r26MainMo.recs.push({ type: 'attributes', target: r26DashBar, attributeName: 'style' });
         const r26Seal = vm.runInContext(`(${sealSrc})("r26-dash")`, r26DashSb);
-        assert.equal(r26Seal.ok, true, 'repeated progress style ticks during checking keep read alive once controls are withheld (Round 26 P2-3)');
+        assert.equal(r26Seal.ok, true, 'repeated progress style ticks during checking keep read alive once controls are withheld');
         // And WITHOUT cross-element CSS, unrelated progress style update does not even flag the search input:
         r26DashDoc.styleSheets = [];
         r26DashMos.length = 0;
         assert.equal(vm.runInContext(`(${armSrc})("r26-clean", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r26DashSb).armed, true);
         const r26CleanMo = r26DashMos.find((m) => m.opts?.attributes && !m.opts?.attributeFilter);
         r26CleanMo.recs.push({ type: 'attributes', target: r26DashBar, attributeName: 'style' });
-        assert.equal(vm.runInContext(`(${finSrc})("r26-clean", 512)`, r26DashSb).status, 'empty', 'unrelated style update with clean CSS does not flag unrelated controls (Round 26 P2-3)');
+        assert.equal(vm.runInContext(`(${finSrc})("r26-clean", 512)`, r26DashSb).status, 'empty', 'unrelated style update with clean CSS does not flag unrelated controls');
         assert.equal(vm.runInContext(`(${sealSrc})("r26-clean")`, r26DashSb).ok, true);
 
-        // Round 27 regressions:
-        // - P1-1: Explicit secret-field labels ("Single-use code", "Text message code", "Card owner name") redact in both DOM guard and AX sanitizer while ordinary codes & card titles stay readable.
-        // - P2-2: `hasObservableNodeText` skips value-bearing controls (rejecting sensitive nested textareas without reading their text) and rejects oversized text nodes (> 4096 chars) before accessing `nodeValue`, in BOTH open-DOM and closed-root guards.
-        // - P2-3: Combined/qualified ordinary labels ("ZIP / Postal code", "Postal code (billing address)") preserve passive credit-card billing help while still redacting explicit secret-entry instructions.
+        //
+        // - Explicit secret-field labels ("Single-use code", "Text message code", "Card owner name") redact in both DOM guard and AX sanitizer while ordinary codes & card titles stay readable.
+        // - `hasObservableNodeText` skips value-bearing controls (rejecting sensitive nested textareas without reading their text) and rejects oversized text nodes (> 4096 chars) before accessing `nodeValue`, in BOTH open-DOM and closed-root guards.
+        // - Combined/qualified ordinary labels ("ZIP / Postal code", "Postal code (billing address)") preserve passive credit-card billing help while still redacting explicit secret-entry instructions.
         const r27SingleUse = makeEl('input', { type: 'text', 'aria-label': 'Single-use code' });
         const r27TextMsg = makeEl('input', { type: 'text', 'aria-label': 'Text message code' });
         const r27CardOwner = makeEl('input', { type: 'text', 'aria-label': 'Card owner name' });
@@ -3550,17 +3550,17 @@ describe('walk worker', () => {
         r27Sb.globalThis = r27Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r27", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r27Sb).armed, true);
         const r27St = r27Sb.__impeccableTreeGuards.get('r27');
-        assert.equal(r27St.secret.has(r27SingleUse), true, 'Single-use code redacts in DOM guard (Round 27 P1-1)');
-        assert.equal(r27St.secret.has(r27TextMsg), true, 'Text message code redacts in DOM guard (Round 27 P1-1)');
-        assert.equal(r27St.secret.has(r27CardOwner), true, 'Card owner name redacts in DOM guard (Round 27 P1-1)');
-        assert.equal(r27St.secret.has(r27Promo), false, 'Promo code stays readable (Round 27 P1-1)');
-        assert.equal(r27St.secret.has(r27CardTitle), false, 'Card title stays readable (Round 27 P1-1)');
-        assert.equal(r27St.secret.has(r27ZipSlash), false, 'ZIP / Postal code with passive credit-card help stays readable (Round 27 P2-3)');
-        assert.equal(r27St.secret.has(r27PostalQual), false, 'Postal code (billing address) with passive credit-card help stays readable (Round 27 P2-3)');
-        assert.equal(r27St.secret.has(r27ZipSecretHelp), true, 'ZIP / Postal code with explicit single-use code help still redacts (Round 27 P2-3)');
-        assert.equal(r27St.hasObservableCustomSemantics(r27CustomTa), false, 'custom control whose aria-labelledby contains sensitive textarea fails observable override check (Round 27 P2-2)');
-        assert.equal(r27St.hasObservableCustomSemantics(r27CustomBig), false, 'custom control whose aria-labelledby contains oversized text node fails observable override check (Round 27 P2-2)');
-        assert.equal(r27ForbiddenReads, 0, 'hasObservableNodeText never reads nested textarea content or oversized text nodeValue (Round 27 P2-2)');
+        assert.equal(r27St.secret.has(r27SingleUse), true, 'Single-use code redacts in DOM guard');
+        assert.equal(r27St.secret.has(r27TextMsg), true, 'Text message code redacts in DOM guard');
+        assert.equal(r27St.secret.has(r27CardOwner), true, 'Card owner name redacts in DOM guard');
+        assert.equal(r27St.secret.has(r27Promo), false, 'Promo code stays readable');
+        assert.equal(r27St.secret.has(r27CardTitle), false, 'Card title stays readable');
+        assert.equal(r27St.secret.has(r27ZipSlash), false, 'ZIP / Postal code with passive credit-card help stays readable');
+        assert.equal(r27St.secret.has(r27PostalQual), false, 'Postal code (billing address) with passive credit-card help stays readable');
+        assert.equal(r27St.secret.has(r27ZipSecretHelp), true, 'ZIP / Postal code with explicit single-use code help still redacts');
+        assert.equal(r27St.hasObservableCustomSemantics(r27CustomTa), false, 'custom control whose aria-labelledby contains sensitive textarea fails observable override check');
+        assert.equal(r27St.hasObservableCustomSemantics(r27CustomBig), false, 'custom control whose aria-labelledby contains oversized text node fails observable override check');
+        assert.equal(r27ForbiddenReads, 0, 'hasObservableNodeText never reads nested textarea content or oversized text nodeValue');
         // Verify closed-root guard copy of hasObservableNodeText also never reads nested textarea or oversized text node!
         const r27ClosedHost = makeEl('div', { id: 'r27-ch' });
         const r27ClosedCustom = makeEl('x-r27-cg', { role: 'group', 'aria-labelledby': 'r27-ta-lbl' }, [makeEl('input', { type: 'text', 'aria-label': 'Digit 1' })]);
@@ -3578,13 +3578,13 @@ describe('walk worker', () => {
           MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
         });
         r27ClosedSb.globalThis = r27ClosedSb;
-        assert.equal(vm.runInContext(`(${closedArmSrc})("r27c", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r27ClosedSb).closedTainted, true, 'closed-root custom group with sensitive nested textarea label taints fail-closed (Round 27 P2-2)');
-        assert.equal(r27ForbiddenReads, 0, 'closed-root hasObservableNodeText never reads nested textarea or oversized text nodeValue (Round 27 P2-2)');
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r27c", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r27ClosedSb).closedTainted, true, 'closed-root custom group with sensitive nested textarea label taints fail-closed');
+        assert.equal(r27ForbiddenReads, 0, 'closed-root hasObservableNodeText never reads nested textarea or oversized text nodeValue');
         vm.runInContext(`(${closedFinSrc})("r27c", 5000)`, r27ClosedSb);
 
-        // Round 28 regressions:
-        // - P1-1: Paired PIN-setting form ("PIN" + "PIN confirmation" + "Repeat PIN" + "Re-type PIN") redacts every copy while "Map pin" stays readable.
-        // - P1-2: Deterministic O(n) ordinary-field recognizer rejects adversarial repeated "street address ..." payloads in < 20ms without regex backtracking, and oversized (> 4096 char) labels fail closed promptly.
+        //
+        // - Paired PIN-setting form ("PIN" + "PIN confirmation" + "Repeat PIN" + "Re-type PIN") redacts every copy while "Map pin" stays readable.
+        // - Deterministic O(n) ordinary-field recognizer rejects adversarial repeated "street address..." payloads in < 20ms without regex backtracking, and oversized (> 4096 char) labels fail closed promptly.
         const r28Pin = makeEl('input', { type: 'text', 'aria-label': 'PIN' });
         const r28PinConfirm = makeEl('input', { type: 'text', 'aria-label': 'PIN confirmation' });
         const r28PinRepeat = makeEl('input', { type: 'text', 'aria-label': 'Repeat PIN' });
@@ -3602,22 +3602,22 @@ describe('walk worker', () => {
         r28Sb.globalThis = r28Sb;
         const r28Start = Date.now();
         assert.equal(vm.runInContext(`(${armSrc})("r28", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r28Sb).armed, true);
-        assert.ok(Date.now() - r28Start < 500, 'deterministic O(n) ordinary-field recognizer completes promptly on repeated ambiguous phrases (Round 28 P1-2)');
+        assert.ok(Date.now() - r28Start < 500, 'deterministic O(n) ordinary-field recognizer completes promptly on repeated ambiguous phrases');
         const r28St = r28Sb.__impeccableTreeGuards.get('r28');
-        assert.equal(r28St.secret.has(r28Pin), true, 'PIN redacts (Round 28 P1-1)');
-        assert.equal(r28St.secret.has(r28PinConfirm), true, 'PIN confirmation redacts (Round 28 P1-1)');
-        assert.equal(r28St.secret.has(r28PinRepeat), true, 'Repeat PIN redacts (Round 28 P1-1)');
-        assert.equal(r28St.secret.has(r28PinRetype), true, 'Re-type PIN redacts (Round 28 P1-1)');
-        assert.equal(r28St.secret.has(r28MapPin), false, 'Map pin stays readable (Round 28 P1-1)');
-        assert.equal(r28St.secret.has(r28Huge), true, 'oversized >4096 char label fails closed as secret (Round 28 P1-2)');
-        assert.equal(r28St.isOrdinaryText(`${'street address '.repeat(80)}!`), false, 'adversarial repeated street-address string rejected in O(n) (Round 28 P1-2)');
-        assert.equal(r28St.isOrdinaryText('ZIP / Postal code'), true, 'ZIP / Postal code recognized by O(n) tokenizer (Round 28 P1-2)');
-        assert.equal(r28St.isOrdinaryText('Postal code (billing address)'), true, 'Postal code (billing address) recognized by O(n) tokenizer (Round 28 P1-2)');
+        assert.equal(r28St.secret.has(r28Pin), true, 'PIN redacts');
+        assert.equal(r28St.secret.has(r28PinConfirm), true, 'PIN confirmation redacts');
+        assert.equal(r28St.secret.has(r28PinRepeat), true, 'Repeat PIN redacts');
+        assert.equal(r28St.secret.has(r28PinRetype), true, 'Re-type PIN redacts');
+        assert.equal(r28St.secret.has(r28MapPin), false, 'Map pin stays readable');
+        assert.equal(r28St.secret.has(r28Huge), true, 'oversized >4096 char label fails closed as secret');
+        assert.equal(r28St.isOrdinaryText(`${'street address '.repeat(80)}!`), false, 'adversarial repeated street-address string rejected in O(n)');
+        assert.equal(r28St.isOrdinaryText('ZIP / Postal code'), true, 'ZIP / Postal code recognized by O(n) tokenizer');
+        assert.equal(r28St.isOrdinaryText('Postal code (billing address)'), true, 'Postal code (billing address) recognized by O(n) tokenizer');
 
-        // Round 29 regressions:
-        // - P1-1: Direct-control Web Animation (`effect.target === customBox`) is caught in BOTH `arm` and `seal` even when the control has no external `labelDeps`!
-        // - P1-2: `<fieldset><legend>Credit card</legend>` redacts `"Full name"` (cardholder name) while preserving `"Postal code"` across open DOM, closed shadow DOM, and AX!
-        // - P2-3: Payment-prefixed `name="payment_card_postal_code"` with explicit `"Postal code"` label stays readable, while specific `payment_card_number` and `payment_card_full_name` (`Full name`) still redact!
+        //
+        // - Direct-control Web Animation (`effect.target === customBox`) is caught in BOTH `arm` and `seal` even when the control has no external `labelDeps`!
+        // - `<fieldset><legend>Credit card</legend>` redacts `"Full name"` (cardholder name) while preserving `"Postal code"` across open DOM, closed shadow DOM, and AX!
+        // - Payment-prefixed `name="payment_card_postal_code"` with explicit `"Postal code"` label stays readable, while specific `payment_card_number` and `payment_card_full_name` (`Full name`) still redact!
         const r29AnimCtrl = makeEl('div', { role: 'textbox', 'aria-label': 'Note' });
         const r29PlainCtrl = makeEl('input', { type: 'text', 'aria-label': 'Search' });
         const r29Legend = makeEl('legend', {}, [makeText('Credit card')]);
@@ -3645,14 +3645,14 @@ describe('walk worker', () => {
         r29Sb.globalThis = r29Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r29", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r29Sb).armed, true);
         const r29St = r29Sb.__impeccableTreeGuards.get('r29');
-        assert.equal(r29St.secret.has(r29AnimCtrl), true, 'direct-control content-affecting animation flags control at arm without needing external labelDeps (Round 29 P1-1)');
-        assert.equal(r29St.secret.has(r29PlainCtrl), false, 'unrelated plain control stays readable alongside direct-animated control (Round 29 P1-1)');
-        assert.equal(r29St.secret.has(r29CardName), true, 'Full name inside Credit card fieldset redacts as cardholder name (Round 29 P1-2)');
-        assert.equal(r29St.secret.has(r29CardZip), false, 'Postal code inside Credit card fieldset stays readable (Round 29 P1-2)');
-        assert.equal(r29St.secret.has(r29PrefixZip), false, 'payment_card_postal_code with explicit Postal code label stays readable (Round 29 P2-3)');
-        assert.equal(r29St.secret.has(r29PrefixNum), true, 'specific payment_card_number always redacts even with Postal code label (Round 29 P2-3)');
-        assert.equal(r29St.secret.has(r29PrefixFullName), true, 'payment_card_full_name with Full name label redacts (Round 29 P2-3)');
-        assert.equal(r29St.secret.has(r29BareCard), true, 'bare name=payment_card without ordinary address label redacts (Round 29 P2-3)');
+        assert.equal(r29St.secret.has(r29AnimCtrl), true, 'direct-control content-affecting animation flags control at arm without needing external labelDeps');
+        assert.equal(r29St.secret.has(r29PlainCtrl), false, 'unrelated plain control stays readable alongside direct-animated control');
+        assert.equal(r29St.secret.has(r29CardName), true, 'Full name inside Credit card fieldset redacts as cardholder name');
+        assert.equal(r29St.secret.has(r29CardZip), false, 'Postal code inside Credit card fieldset stays readable');
+        assert.equal(r29St.secret.has(r29PrefixZip), false, 'payment_card_postal_code with explicit Postal code label stays readable');
+        assert.equal(r29St.secret.has(r29PrefixNum), true, 'specific payment_card_number always redacts even with Postal code label');
+        assert.equal(r29St.secret.has(r29PrefixFullName), true, 'payment_card_full_name with Full name label redacts');
+        assert.equal(r29St.secret.has(r29BareCard), true, 'bare name=payment_card without ordinary address label redacts');
         // Verify closed-root guard also redacts Full name inside Credit card fieldset while preserving Postal code!
         const r29ChHost = makeEl('div', { id: 'r29-ch' });
         const r29ChLegend = makeEl('legend', {}, [makeText('Credit card')]);
@@ -3670,13 +3670,13 @@ describe('walk worker', () => {
           MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
         });
         r29ChSb.globalThis = r29ChSb;
-        assert.equal(vm.runInContext(`(${closedArmSrc})("r29c", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r29ChSb).closedTainted, true, 'closed-root Full name inside Credit card fieldset taints as cardholder (Round 29 P1-2)');
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r29c", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r29ChSb).closedTainted, true, 'closed-root Full name inside Credit card fieldset taints as cardholder');
         vm.runInContext(`(${closedFinSrc})("r29c", 5000)`, r29ChSb);
 
-        // Round 30 regressions:
-        // - P1-1: "Card account number", "3D Secure code", "SecureCode", "Transaction PIN", "UPI PIN" redact across attribute/native/aria-labelledby labels and input/textarea/contenteditable controls, while ordinary labels stay readable.
-        // - P2-2: Oversized single-token `aria-owns` (> 4096 chars) on a generic `<div>` overflows and fails closed in `armTreeGuardInWorld`.
-        // - P2-3: Open-DOM `autocomplete="one-time-code"` / `type="password"` fields short-circuit in `isOrdinaryOpenField` BEFORE reading `name`/`id`/`placeholder`/`aria-label` or primary label text when an unrelated closed root exists.
+        //
+        // - "Card account number", "3D Secure code", "SecureCode", "Transaction PIN", "UPI PIN" redact across attribute/native/aria-labelledby labels and input/textarea/contenteditable controls, while ordinary labels stay readable.
+        // - Oversized single-token `aria-owns` (> 4096 chars) on a generic `<div>` overflows and fails closed in `armTreeGuardInWorld`.
+        // - Open-DOM `autocomplete="one-time-code"` / `type="password"` fields short-circuit in `isOrdinaryOpenField` BEFORE reading `name`/`id`/`placeholder`/`aria-label` or primary label text when an unrelated closed root exists.
         const r30CardAcct = makeEl('input', { type: 'text', 'aria-label': 'Card account number' });
         const r30ThreeDsLbl = makeEl('label', { for: 'r30-3ds' }, [makeText('3D Secure code')]);
         const r30ThreeDs = makeEl('input', { id: 'r30-3ds', type: 'text' });
@@ -3696,13 +3696,13 @@ describe('walk worker', () => {
         r30Sb.globalThis = r30Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r30", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r30Sb).armed, true);
         const r30St = r30Sb.__impeccableTreeGuards.get('r30');
-        assert.equal(r30St.secret.has(r30CardAcct), true, 'Card account number redacts (Round 30 P1-1)');
-        assert.equal(r30St.secret.has(r30ThreeDs), true, '3D Secure code native label redacts (Round 30 P1-1)');
-        assert.equal(r30St.secret.has(r30SecCode), true, 'SecureCode aria-labelledby contenteditable redacts (Round 30 P1-1)');
-        assert.equal(r30St.secret.has(r30TxPin), true, 'Transaction PIN textarea redacts (Round 30 P1-1)');
-        assert.equal(r30St.secret.has(r30UpiPin), true, 'UPI PIN redacts (Round 30 P1-1)');
-        assert.equal(r30St.secret.has(r30Postal), false, 'Postal code stays readable (Round 30 P1-1)');
-        // P2-2: Oversized single-token `aria-owns` (> 4096 chars) fails closed with `overflow: true`!
+        assert.equal(r30St.secret.has(r30CardAcct), true, 'Card account number redacts');
+        assert.equal(r30St.secret.has(r30ThreeDs), true, '3D Secure code native label redacts');
+        assert.equal(r30St.secret.has(r30SecCode), true, 'SecureCode aria-labelledby contenteditable redacts');
+        assert.equal(r30St.secret.has(r30TxPin), true, 'Transaction PIN textarea redacts');
+        assert.equal(r30St.secret.has(r30UpiPin), true, 'UPI PIN redacts');
+        assert.equal(r30St.secret.has(r30Postal), false, 'Postal code stays readable');
+        // - Oversized single-token `aria-owns` (> 4096 chars) fails closed with `overflow: true`!
         const r30BigOwns = makeEl('div', { 'aria-owns': 'x'.repeat(6_000) });
         const r30OwnsBody = makeEl('body', {}, [r30BigOwns]);
         const r30OwnsDoc = { firstElementChild: r30OwnsBody, documentElement: r30OwnsBody, body: r30OwnsBody, getElementById: () => null };
@@ -3713,8 +3713,8 @@ describe('walk worker', () => {
           MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
         });
         r30OwnsSb.globalThis = r30OwnsSb;
-        assert.equal(vm.runInContext(`(${armSrc})("r30-owns", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r30OwnsSb).overflow, true, 'oversized single-token aria-owns fails closed on overflow (Round 30 P2-2)');
-        // P2-3: Open-DOM `autocomplete="one-time-code"` with `aria-describedby` + unrelated closed-shadow widget NEVER reads `aria-label`/`name`/`placeholder` or primary label text during closed-root preprocessing!
+        assert.equal(vm.runInContext(`(${armSrc})("r30-owns", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r30OwnsSb).overflow, true, 'oversized single-token aria-owns fails closed on overflow');
+        // - Open-DOM `autocomplete="one-time-code"` with `aria-describedby` + unrelated closed-shadow widget NEVER reads `aria-label`/`name`/`placeholder` or primary label text during closed-root preprocessing!
         let r30ExplicitSecretReads = 0;
         const r30OtpLblText = makeText('918273 echoed in label', () => { r30ExplicitSecretReads++; });
         const r30OtpLbl = makeEl('label', { id: 'r30-otp-lbl' }, [r30OtpLblText]);
@@ -3739,13 +3739,13 @@ describe('walk worker', () => {
         });
         r30ClosedSb.globalThis = r30ClosedSb;
         assert.equal(vm.runInContext(`(${closedArmSrc})("r30c", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r30ClosedSb).closedTainted, false);
-        assert.equal(r30ExplicitSecretReads, 0, 'isOrdinaryOpenField short-circuits explicit autocomplete=one-time-code before reading names or label text (Round 30 P2-3)');
+        assert.equal(r30ExplicitSecretReads, 0, 'isOrdinaryOpenField short-circuits explicit autocomplete=one-time-code before reading names or label text');
         vm.runInContext(`(${closedFinSrc})("r30c", 5000)`, r30ClosedSb);
 
-        // Round 31 regressions:
-        // - P1-1: "Enter the six-digit code", "Code sent to your inbox", "Two-step verification" redact even on name="code" inputs, while bare Postal/Promo/Referral codes stay readable.
-        // - P1-3: Dedicated external label/description elements of secret fields are flagged in `finishTreeGuardInWorld` so their text-bearing subtrees redact too.
-        // - P2-4: "Postal code (as on your credit card)" stays readable in both open-DOM and closed-root guards, while "Full name (as on your credit card)", "Credit card", "Postal code (enter your CVV)", and "Postal code (as on your credit card 4242)" still redact.
+        //
+        // - "Enter the six-digit code", "Code sent to your inbox", "Two-step verification" redact even on name="code" inputs, while bare Postal/Promo/Referral codes stay readable.
+        // - Dedicated external label/description elements of secret fields are flagged in `finishTreeGuardInWorld` so their text-bearing subtrees redact too.
+        // - "Postal code (as on your credit card)" stays readable in both open-DOM and closed-root guards, while "Full name (as on your credit card)", "Credit card", "Postal code (enter your CVV)", and "Postal code (as on your credit card 4242)" still redact.
         const r31SixLbl = makeEl('label', { for: 'r31-six' }, [makeText('Enter the six-digit code: 616161')]);
         const r31Six = makeEl('input', { id: 'r31-six', type: 'text', name: 'code' });
         r31Six.labels = [r31SixLbl];
@@ -3771,23 +3771,23 @@ describe('walk worker', () => {
         r31Sb.globalThis = r31Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r31", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r31Sb).armed, true);
         const r31St = r31Sb.__impeccableTreeGuards.get('r31');
-        assert.equal(r31St.secret.has(r31Six), true, 'Enter the six-digit code redacts (Round 31 P1-1)');
-        assert.equal(r31St.secret.has(r31Inbox), true, 'Code sent to your inbox redacts (Round 31 P1-1)');
-        assert.equal(r31St.secret.has(r31TwoStep), true, 'Two-step verification redacts (Round 31 P1-1)');
-        assert.equal(r31St.secret.has(r31PostalCard), false, 'Postal code (as on your credit card) stays readable (Round 31 P2-4)');
-        assert.equal(r31St.secret.has(r31FullNameCard), true, 'Full name (as on your credit card) still redacts (Round 31 P2-4)');
-        assert.equal(r31St.secret.has(r31BareCard), true, 'Credit card still redacts (Round 31 P2-4)');
-        assert.equal(r31St.secret.has(r31ZipCvv), true, 'Postal code (enter your CVV) still redacts (Round 31 P2-4)');
-        assert.equal(r31St.secret.has(r31ZipDigits), true, 'Postal code (as on your credit card 4242) still redacts (Round 31 P2-4)');
-        assert.equal(r31St.secret.has(r31Promo), false, 'Promo code stays readable (Round 31 P1-1)');
-        assert.equal(r31St.secret.has(r31Referral), false, 'Referral code stays readable (Round 31 P1-1)');
+        assert.equal(r31St.secret.has(r31Six), true, 'Enter the six-digit code redacts');
+        assert.equal(r31St.secret.has(r31Inbox), true, 'Code sent to your inbox redacts');
+        assert.equal(r31St.secret.has(r31TwoStep), true, 'Two-step verification redacts');
+        assert.equal(r31St.secret.has(r31PostalCard), false, 'Postal code (as on your credit card) stays readable');
+        assert.equal(r31St.secret.has(r31FullNameCard), true, 'Full name (as on your credit card) still redacts');
+        assert.equal(r31St.secret.has(r31BareCard), true, 'Credit card still redacts');
+        assert.equal(r31St.secret.has(r31ZipCvv), true, 'Postal code (enter your CVV) still redacts');
+        assert.equal(r31St.secret.has(r31ZipDigits), true, 'Postal code (as on your credit card 4242) still redacts');
+        assert.equal(r31St.secret.has(r31Promo), false, 'Promo code stays readable');
+        assert.equal(r31St.secret.has(r31Referral), false, 'Referral code stays readable');
         const r31Fin = vm.runInContext(`(${finSrc})("r31", 512)`, r31Sb);
         assert.equal(r31Fin.status, 'check');
-        assert.equal(r31St.flagged.has(r31SixLbl), true, 'external label of secret field is flagged in finishTreeGuardInWorld (Round 31 P1-3)');
-        assert.equal(r31St.flagged.has(r31InboxDesc), true, 'external aria-describedby source of secret field is flagged in finishTreeGuardInWorld (Round 31 P1-3)');
-        assert.equal(r31St.flagged.has(r31PostalCardLbl), false, 'label of ordinary decorated postal field stays unflagged (Round 31 P2-4)');
+        assert.equal(r31St.flagged.has(r31SixLbl), true, 'external label of secret field is flagged in finishTreeGuardInWorld');
+        assert.equal(r31St.flagged.has(r31InboxDesc), true, 'external aria-describedby source of secret field is flagged in finishTreeGuardInWorld');
+        assert.equal(r31St.flagged.has(r31PostalCardLbl), false, 'label of ordinary decorated postal field stays unflagged');
         vm.runInContext(`(${sealSrc})("r31")`, r31Sb);
-        // Closed-root parity for Round 31 P2-4: "Postal code (as on your credit card)" inside closed shadow root does NOT taint, whereas "Full name (as on your credit card)" DOES taint.
+        // Closed-root parity for : "Postal code (as on your credit card)" inside closed shadow root does NOT taint, whereas "Full name (as on your credit card)" DOES taint.
         const r31ClosedZipHost = makeEl('div', {});
         const r31ClosedZipIn = makeEl('input', { type: 'text', 'aria-label': 'Postal code (as on your credit card)' });
         const r31ClosedZipRoot = { nodeType: 11, host: r31ClosedZipHost, firstElementChild: r31ClosedZipIn, childNodes: [r31ClosedZipIn], getElementById: () => null };
@@ -3802,13 +3802,13 @@ describe('walk worker', () => {
           MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
         });
         r31ClosedZipSb.globalThis = r31ClosedZipSb;
-        assert.equal(vm.runInContext(`(${closedArmSrc})("r31cz", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r31ClosedZipSb).closedTainted, false, 'closed-root Postal code (as on your credit card) stays untainted (Round 31 P2-4)');
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r31cz", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r31ClosedZipSb).closedTainted, false, 'closed-root Postal code (as on your credit card) stays untainted');
         vm.runInContext(`(${closedFinSrc})("r31cz", 5000)`, r31ClosedZipSb);
 
-        // Round 32 regressions:
-        // - P1-1: Manual slot assignment (`slotAssignment === 'manual'`) conservatively redacts host + dependent controls in both open and closed guards, while standard `named` slots stay readable.
-        // - P2-2: Arm-to-finish closed-root parity for ordinary primary labels decorated with passive card guidance ("Postal code for credit card", "Billing address for credit card").
-        // - P2-4: Shared adopted stylesheet caching (500 roots sharing 1,000-rule sheet stays fast & non-opaque) + frame-wide CSS budget enforcement (distinct sheets exceeding 5,000 rules fail closed).
+        //
+        // - Manual slot assignment (`slotAssignment === 'manual'`) conservatively redacts host + dependent controls in both open and closed guards, while standard `named` slots stay readable.
+        // - Arm-to-finish closed-root parity for ordinary primary labels decorated with passive card guidance ("Postal code for credit card", "Billing address for credit card").
+        // - Shared adopted stylesheet caching (500 roots sharing 1,000-rule sheet stays fast & non-opaque) + frame-wide CSS budget enforcement (distinct sheets exceeding 5,000 rules fail closed).
         const r32ManSlot = makeEl('slot', {});
         const r32ManHost = makeEl('x-r32-manual', {}, [makeEl('input', { type: 'text', 'aria-label': 'Notes' })]);
         const r32ManRoot = { nodeType: 11, slotAssignment: 'manual', host: r32ManHost, firstElementChild: r32ManSlot, childNodes: [r32ManSlot], getElementById: () => null };
@@ -3836,13 +3836,13 @@ describe('walk worker', () => {
         r32Sb.globalThis = r32Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r32", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r32Sb).armed, true);
         const r32St = r32Sb.__impeccableTreeGuards.get('r32');
-        assert.equal(r32St.secret.has(r32ManHost), true, 'open manual-slot shadow host is conservatively flagged (Round 32 P1-1)');
-        assert.equal(r32St.secret.has(r32ExtManIn), true, 'control labelled by manual-slot shadow host is conservatively flagged (Round 32 P1-1)');
-        assert.equal(r32St.secret.has(r32NamedHost), false, 'standard named-slot shadow host stays unflagged (Round 32 P1-1)');
-        assert.equal(r32St.secret.has(r32NamedIn), false, 'input inside standard named-slot host stays readable (Round 32 P1-1)');
+        assert.equal(r32St.secret.has(r32ManHost), true, 'open manual-slot shadow host is conservatively flagged');
+        assert.equal(r32St.secret.has(r32ExtManIn), true, 'control labelled by manual-slot shadow host is conservatively flagged');
+        assert.equal(r32St.secret.has(r32NamedHost), false, 'standard named-slot shadow host stays unflagged');
+        assert.equal(r32St.secret.has(r32NamedIn), false, 'input inside standard named-slot host stays readable');
         vm.runInContext(`(${finSrc})("r32", 512)`, r32Sb);
         vm.runInContext(`(${sealSrc})("r32")`, r32Sb);
-        // P1-1 closed manual-slot shadow root taints immediately.
+        // Closed manual-slot shadow root taints immediately.
         const r32ClosedManHost = makeEl('div', {});
         const r32ClosedManRoot = { nodeType: 11, slotAssignment: 'manual', host: r32ClosedManHost, firstElementChild: null, childNodes: [], getElementById: () => null };
         const r32ClosedManBody = makeEl('body', {}, [r32ClosedManHost]);
@@ -3855,9 +3855,9 @@ describe('walk worker', () => {
           MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
         });
         r32ClosedManSb.globalThis = r32ClosedManSb;
-        assert.equal(vm.runInContext(`(${closedArmSrc})("r32cm", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r32ClosedManSb).closedTainted, true, 'closed manual-slot shadow root taints conservatively (Round 32 P1-1)');
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r32cm", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r32ClosedManSb).closedTainted, true, 'closed manual-slot shadow root taints conservatively');
         vm.runInContext(`(${closedFinSrc})("r32cm", 5000)`, r32ClosedManSb);
-        // P2-2: Arm AND finish both accept closed-shadow ordinary primary labels ("Postal code for credit card", "Billing address for credit card").
+        // - Arm AND finish both accept closed-shadow ordinary primary labels ("Postal code for credit card", "Billing address for credit card").
         const r32ClZipHost = makeEl('span', { id: 'r32-cl-zip' });
         const r32ClZipSpan = makeEl('span', {}, [makeText('Postal code for credit card')]);
         const r32ClZipRoot = { nodeType: 11, host: r32ClZipHost, firstElementChild: r32ClZipSpan, childNodes: [r32ClZipSpan], getElementById: () => null };
@@ -3877,9 +3877,9 @@ describe('walk worker', () => {
           MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
         });
         r32ClSb.globalThis = r32ClSb;
-        assert.equal(vm.runInContext(`(${closedArmSrc})("r32cl", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r32ClSb).closedTainted, false, 'arm accepts closed-shadow Postal/Billing address for credit card (Round 32 P2-2)');
-        assert.equal(vm.runInContext(`(${closedFinSrc})("r32cl", 5000)`, r32ClSb).closedTainted, false, 'finish uses identical classifier and accepts closed-shadow Postal/Billing address for credit card (Round 32 P2-2)');
-        // P2-4: 300 shadow roots adopting ONE shared 1,000-rule stylesheet parse it ONCE (fast, non-opaque), while 60 distinct 100-rule sheets (6,000 > 5,000 frame-wide cap) set cssOpaque=true!
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r32cl", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r32ClSb).closedTainted, false, 'arm accepts closed-shadow Postal/Billing address for credit card');
+        assert.equal(vm.runInContext(`(${closedFinSrc})("r32cl", 5000)`, r32ClSb).closedTainted, false, 'finish uses identical classifier and accepts closed-shadow Postal/Billing address for credit card');
+        // - 300 shadow roots adopting ONE shared 1,000-rule stylesheet parse it ONCE (fast, non-opaque), while 60 distinct 100-rule sheets (6,000 > 5,000 frame-wide cap) set cssOpaque=true!
         let r32SharedRuleReads = 0;
         const r32SharedRules = Array.from({ length: 1_000 }, (_, i) => ({
           selectorText: `.c${i}`,
@@ -3903,8 +3903,8 @@ describe('walk worker', () => {
         });
         r32CssSb.globalThis = r32CssSb;
         assert.equal(vm.runInContext(`(${closedArmSrc})("r32css1", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 50000, 64, 5000)`, r32CssSb).closedTainted, false);
-        assert.equal(r32SharedRuleReads, 1, 'shared adopted stylesheet across 300 shadow roots is parsed exactly ONCE (Round 32 P2-4)');
-        assert.equal(r32CssSb.__impeccableClosedGuards.get('r32css1').cssOpaque, false, 'cached shared stylesheet stays within frame-wide CSS budget (Round 32 P2-4)');
+        assert.equal(r32SharedRuleReads, 1, 'shared adopted stylesheet across 300 shadow roots is parsed exactly ONCE');
+        assert.equal(r32CssSb.__impeccableClosedGuards.get('r32css1').cssOpaque, false, 'cached shared stylesheet stays within frame-wide CSS budget');
         vm.runInContext(`(${closedFinSrc})("r32css1", 50000)`, r32CssSb);
         const r32HostsDistinct = Array.from({ length: 60 }, (_, hi) => {
           const h = makeEl('div', {});
@@ -3923,13 +3923,13 @@ describe('walk worker', () => {
         });
         r32DistSb.globalThis = r32DistSb;
         vm.runInContext(`(${closedArmSrc})("r32css2", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 50000, 64, 5000)`, r32DistSb);
-        assert.equal(r32DistSb.__impeccableClosedGuards.get('r32css2').cssOpaque, true, 'frame-wide CSS rule budget caps total work across distinct shadow-root sheets (Round 32 P2-4)');
+        assert.equal(r32DistSb.__impeccableClosedGuards.get('r32css2').cssOpaque, true, 'frame-wide CSS rule budget caps total work across distinct shadow-root sheets');
         vm.runInContext(`(${closedFinSrc})("r32css2", 50000)`, r32DistSb);
 
-        // Round 33 regressions:
-        // - P1-1: "Code for verification", "Code for authentication", "Code de confirmation" redact while Postal/Promo/Referral codes stay readable.
-        // - P2-3: Harmless closed-shadow animations (benign transform @keyframes & border-color transition) do NOT taint the frame, while unsafe keyframes / visibility transitions DO taint.
-        // - P2-4: "Postal code on your credit card" & "ZIP code on card" stay readable while "Code on card", "Full name on your credit card", and "Postal code on card 4242" still redact.
+        //
+        // - "Code for verification", "Code for authentication", "Code de confirmation" redact while Postal/Promo/Referral codes stay readable.
+        // - Harmless closed-shadow animations (benign transform @keyframes & border-color transition) do NOT taint the frame, while unsafe keyframes / visibility transitions DO taint.
+        // - "Postal code on your credit card" & "ZIP code on card" stay readable while "Code on card", "Full name on your credit card", and "Postal code on card 4242" still redact.
         const r33Ver = makeEl('input', { type: 'text', name: 'code', 'aria-label': 'Code for verification' });
         const r33Auth = makeEl('input', { type: 'text', name: 'code', 'aria-label': 'Code for authentication' });
         const r33Fr = makeEl('input', { type: 'text', name: 'code', 'aria-label': 'Code de confirmation' });
@@ -3948,17 +3948,17 @@ describe('walk worker', () => {
         r33Sb.globalThis = r33Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r33", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r33Sb).armed, true);
         const r33St = r33Sb.__impeccableTreeGuards.get('r33');
-        assert.equal(r33St.secret.has(r33Ver), true, 'Code for verification redacts (Round 33 P1-1)');
-        assert.equal(r33St.secret.has(r33Auth), true, 'Code for authentication redacts (Round 33 P1-1)');
-        assert.equal(r33St.secret.has(r33Fr), true, 'Code de confirmation redacts (Round 33 P1-1)');
-        assert.equal(r33St.secret.has(r33PostalOnCard), false, 'Postal code on your credit card stays readable (Round 33 P2-4)');
-        assert.equal(r33St.secret.has(r33ZipOnCard), false, 'ZIP code on card stays readable (Round 33 P2-4)');
-        assert.equal(r33St.secret.has(r33CodeOnCard), true, 'Code on card still redacts (Round 33 P2-4)');
-        assert.equal(r33St.secret.has(r33FullNameOnCard), true, 'Full name on your credit card still redacts (Round 33 P2-4)');
-        assert.equal(r33St.secret.has(r33ZipDigitsOnCard), true, 'Postal code on card 4242 still redacts (Round 33 P2-4)');
+        assert.equal(r33St.secret.has(r33Ver), true, 'Code for verification redacts');
+        assert.equal(r33St.secret.has(r33Auth), true, 'Code for authentication redacts');
+        assert.equal(r33St.secret.has(r33Fr), true, 'Code de confirmation redacts');
+        assert.equal(r33St.secret.has(r33PostalOnCard), false, 'Postal code on your credit card stays readable');
+        assert.equal(r33St.secret.has(r33ZipOnCard), false, 'ZIP code on card stays readable');
+        assert.equal(r33St.secret.has(r33CodeOnCard), true, 'Code on card still redacts');
+        assert.equal(r33St.secret.has(r33FullNameOnCard), true, 'Full name on your credit card still redacts');
+        assert.equal(r33St.secret.has(r33ZipDigitsOnCard), true, 'Postal code on card 4242 still redacts');
         vm.runInContext(`(${finSrc})("r33", 512)`, r33Sb);
         vm.runInContext(`(${sealSrc})("r33")`, r33Sb);
-        // P2-3: Benign transform @keyframes & border-color transition inside closed shadow root do NOT taint, whereas unsafe visibility transition DOES taint.
+        // - Benign transform @keyframes & border-color transition inside closed shadow root do NOT taint, whereas unsafe visibility transition DOES taint.
         const r33ClListeners = new Map();
         const r33ClHost = makeEl('div', {});
         const r33ClCity = makeEl('input', { type: 'text', 'aria-label': 'City' });
@@ -3986,14 +3986,14 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${closedArmSrc})("r33anim", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r33ClSb).closedTainted, false);
         for (const fn of r33ClListeners.get('animationiteration') ?? []) fn({ type: 'animationiteration', animationName: 'spin33', target: r33ClSpin, pseudoElement: '' });
         for (const fn of r33ClListeners.get('transitionend') ?? []) fn({ type: 'transitionend', propertyName: 'border-color', target: r33ClCity, pseudoElement: '' });
-        assert.equal(r33ClSb.__impeccableClosedGuards.get('r33anim').tainted, false, 'benign closed-root spinner animation & border-color transition stay untainted (Round 33 P2-3)');
+        assert.equal(r33ClSb.__impeccableClosedGuards.get('r33anim').tainted, false, 'benign closed-root spinner animation & border-color transition stay untainted');
         for (const fn of r33ClListeners.get('transitionend') ?? []) fn({ type: 'transitionend', propertyName: 'visibility', target: r33ClCity, pseudoElement: '' });
-        assert.equal(r33ClSb.__impeccableClosedGuards.get('r33anim').tainted, true, 'visibility transition inside closed root still taints (Round 33 P2-3)');
+        assert.equal(r33ClSb.__impeccableClosedGuards.get('r33anim').tainted, true, 'visibility transition inside closed root still taints');
         vm.runInContext(`(${closedFinSrc})("r33anim", 5000)`, r33ClSb);
 
-        // Round 34 regressions:
-        // - P1-1: Person-name fields ("Full name") with payment context in `title`, `aria-description`, or `aria-describedby` redact across open DOM and closed shadow roots, while plain "Full name" and "Postal code" with passive card help stay readable.
-        // - P2-2: Expanded dynamic-content selector cap (> 64 selectors) sets `dynamicSelsTruncated = true` and wide sibling queue cap (`> maxNodes`) overflows immediately.
+        //
+        // - Person-name fields ("Full name") with payment context in `title`, `aria-description`, or `aria-describedby` redact across open DOM and closed shadow roots, while plain "Full name" and "Postal code" with passive card help stay readable.
+        // - Expanded dynamic-content selector cap (> 64 selectors) sets `dynamicSelsTruncated = true` and wide sibling queue cap (`> maxNodes`) overflows immediately.
         const r34CardDesc = makeEl('p', { id: 'r34-card-desc' }, [makeText('As shown on your credit card')]);
         const r34FnDescribed = makeEl('input', { type: 'text', 'aria-label': 'Full name', 'aria-describedby': 'r34-card-desc' });
         const r34FnTitle = makeEl('input', { type: 'text', 'aria-label': 'Full name', title: 'As shown on your credit card' });
@@ -4010,14 +4010,14 @@ describe('walk worker', () => {
         r34Sb.globalThis = r34Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r34", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r34Sb).armed, true);
         const r34St = r34Sb.__impeccableTreeGuards.get('r34');
-        assert.equal(r34St.secret.has(r34FnDescribed), true, 'Full name with credit-card aria-describedby redacts (Round 34 P1-1)');
-        assert.equal(r34St.secret.has(r34FnTitle), true, 'Full name with credit-card title redacts (Round 34 P1-1)');
-        assert.equal(r34St.secret.has(r34FnAriaDesc), true, 'Full name with credit-card aria-description redacts (Round 34 P1-1)');
-        assert.equal(r34St.secret.has(r34FnPlain), false, 'plain Full name without payment context stays readable (Round 34 P1-1)');
-        assert.equal(r34St.secret.has(r34ZipDescribed), false, 'Postal code with credit-card aria-describedby stays readable (Round 34 P1-1)');
+        assert.equal(r34St.secret.has(r34FnDescribed), true, 'Full name with credit-card aria-describedby redacts');
+        assert.equal(r34St.secret.has(r34FnTitle), true, 'Full name with credit-card title redacts');
+        assert.equal(r34St.secret.has(r34FnAriaDesc), true, 'Full name with credit-card aria-description redacts');
+        assert.equal(r34St.secret.has(r34FnPlain), false, 'plain Full name without payment context stays readable');
+        assert.equal(r34St.secret.has(r34ZipDescribed), false, 'Postal code with credit-card aria-describedby stays readable');
         vm.runInContext(`(${finSrc})("r34", 512)`, r34Sb);
         vm.runInContext(`(${sealSrc})("r34")`, r34Sb);
-        // Closed-root parity for Round 34 P1-1: closed-shadow Full name with credit-card description taints!
+        // Closed-root parity for : closed-shadow Full name with credit-card description taints!
         const r34ClHost = makeEl('div', {});
         const r34ClFn = makeEl('input', { type: 'text', 'aria-label': 'Full name', 'aria-description': 'As shown on your credit card' });
         const r34ClRoot = { nodeType: 11, host: r34ClHost, firstElementChild: r34ClFn, childNodes: [r34ClFn], getElementById: () => null };
@@ -4032,9 +4032,9 @@ describe('walk worker', () => {
           MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
         });
         r34ClSb.globalThis = r34ClSb;
-        assert.equal(vm.runInContext(`(${closedArmSrc})("r34cl", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r34ClSb).closedTainted, true, 'closed-root Full name with credit-card description taints (Round 34 P1-1)');
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r34cl", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r34ClSb).closedTainted, true, 'closed-root Full name with credit-card description taints');
         vm.runInContext(`(${closedFinSrc})("r34cl", 5000)`, r34ClSb);
-        // P2-2: Oversized dynamic selector list (> 64 selectors) sets `dynamicSelsTruncated = true` and wide sibling list overflows cleanly at `maxNodes`.
+        // - Oversized dynamic selector list (> 64 selectors) sets `dynamicSelsTruncated = true` and wide sibling list overflows cleanly at `maxNodes`.
         const r34HugeSel = Array.from({ length: 80 }, (_, i) => `.s${i}::after`).join(', ');
         const r34DynSheet = { cssRules: [{ selectorText: r34HugeSel, style: Object.assign(['content'], { getPropertyValue: () => 'var(--lbl)' }) }] };
         const r34DynBody = makeEl('body', {}, [makeEl('input', { type: 'text', 'aria-label': 'City' })]);
@@ -4047,7 +4047,7 @@ describe('walk worker', () => {
         });
         r34DynSb.globalThis = r34DynSb;
         vm.runInContext(`(${armSrc})("r34dyn", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r34DynSb);
-        assert.equal(r34DynSb.__impeccableTreeGuards.get('r34dyn').dynamicSelsTruncated, true, 'expanded dynamic selector list > 64 sets dynamicSelsTruncated (Round 34 P2-2)');
+        assert.equal(r34DynSb.__impeccableTreeGuards.get('r34dyn').dynamicSelsTruncated, true, 'expanded dynamic selector list > 64 sets dynamicSelsTruncated');
         vm.runInContext(`(${sealSrc})("r34dyn")`, r34DynSb);
         const r34WideChildren = Array.from({ length: 200 }, () => makeEl('span', {}));
         const r34WideBody = makeEl('body', {}, r34WideChildren);
@@ -4058,10 +4058,10 @@ describe('walk worker', () => {
           MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
         });
         r34WideSb.globalThis = r34WideSb;
-        assert.equal(vm.runInContext(`(${armSrc})("r34wide", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 50, 512, 16, 5000)`, r34WideSb).overflow, true, 'wide sibling list exceeding maxNodes overflows during enqueue (Round 34 P2-2)');
+        assert.equal(vm.runInContext(`(${armSrc})("r34wide", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 50, 512, 16, 5000)`, r34WideSb).overflow, true, 'wide sibling list exceeding maxNodes overflows during enqueue');
 
-        // Round 35 regressions:
-        // P1-1: State-dependent (`:hover`, `:focus`, `:state(...)`) and conditional (`@media`) CSS generated `content` redacts dependent controls even when currently inactive, while unconditional static `label.req::after { content: " (required)"; }` stays readable.
+        //
+        // - State-dependent (`:hover`, `:focus`, `:state(...)`) and conditional (`@media`) CSS generated `content` redacts dependent controls even when currently inactive, while unconditional static `label.req::after { content: " (required)"; }` stays readable.
         const r35HoverLbl = makeEl('label', { class: 'h35', for: 'in-h35' }, [makeText('Code')]);
         const r35HoverIn = makeEl('input', { type: 'text', id: 'in-h35' });
         r35HoverIn.labels = [r35HoverLbl];
@@ -4100,13 +4100,13 @@ describe('walk worker', () => {
         r35Sb.globalThis = r35Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r35css", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r35Sb).armed, true);
         const r35St = r35Sb.__impeccableTreeGuards.get('r35css');
-        assert.equal(r35St.secret.has(r35HoverIn), true, ':hover::after generated content redacts control even when not hovered (Round 35 P1-1)');
-        assert.equal(r35St.secret.has(r35MediaIn), true, '@media conditional ::after generated content redacts control even when media is inactive (Round 35 P1-1)');
-        assert.equal(r35St.secret.has(r35StateIn), true, ':state(...) generated content redacts control even when custom state is inactive (Round 35 P1-1)');
-        assert.equal(r35St.secret.has(r35StaticIn), false, 'unconditional static label.req::after stays readable (Round 35 P1-1)');
+        assert.equal(r35St.secret.has(r35HoverIn), true, ':hover::after generated content redacts control even when not hovered');
+        assert.equal(r35St.secret.has(r35MediaIn), true, '@media conditional ::after generated content redacts control even when media is inactive');
+        assert.equal(r35St.secret.has(r35StateIn), true, ':state(...) generated content redacts control even when custom state is inactive');
+        assert.equal(r35St.secret.has(r35StaticIn), false, 'unconditional static label.req::after stays readable');
         vm.runInContext(`(${sealSrc})("r35css")`, r35Sb);
 
-        // P2-2: Each guard phase (`arm`, `finish`, `seal`) resets its own 1.5s deadline so a slow snapshot taking >1.5s wall time on an unchanged page succeeds at seal instead of falsely invalidating!
+        // - Each guard phase (`arm`, `finish`, `seal`) resets its own 1.5s deadline so a slow snapshot taking >1.5s wall time on an unchanged page succeeds at seal instead of falsely invalidating!
         let r35Clock = 1_000;
         const FakeDate35 = { now: () => r35Clock };
         const r35SlowIn = makeEl('input', { type: 'text', 'aria-label': 'City' });
@@ -4126,9 +4126,9 @@ describe('walk worker', () => {
         assert.equal(r35Fin.status, 'empty', 'finish succeeds cleanly on unchanged page');
         r35Clock += 2_000;
         const r35Seal = vm.runInContext(`(${sealSrc})("r35clk")`, r35ClockSb);
-        assert.equal(r35Seal.ok, true, 'seal after >1.5s wall time on unchanged page succeeds with fresh phase deadline (Round 35 P2-2)');
+        assert.equal(r35Seal.ok, true, 'seal after >1.5s wall time on unchanged page succeeds with fresh phase deadline');
 
-        // P2-3: `withoutSecrets` handles a 500-node reverse-ordered dependency chain in linear time and fails closed immediately on oversized AX snapshots (> 50,000 nodes).
+        // - `withoutSecrets` handles a 500-node reverse-ordered dependency chain in linear time and fails closed immediately on oversized AX snapshots (> 50,000 nodes).
         const r35ChainNodes = [{ nodeId: 'root', role: { value: 'RootWebArea' }, name: { value: 'Chain' }, childIds: [] }];
         for (let i = 1; i <= 500; i++) {
           const nid = `n${i}`;
@@ -4150,16 +4150,16 @@ describe('walk worker', () => {
         const t35ChainStart = Date.now();
         const r35ChainRes = await ops.hear({ what: 'tree' });
         const t35ChainMs = Date.now() - t35ChainStart;
-        assert.ok(t35ChainMs < 500, `500-node reverse dependency chain completes in linear time (${t35ChainMs}ms, Round 35 P2-3)`);
+        assert.ok(t35ChainMs < 500, `500-node reverse dependency chain completes in linear time (${t35ChainMs}ms)`);
         const r35ChainJson = JSON.stringify(r35ChainRes.value);
-        assert.doesNotMatch(r35ChainJson, /CHAIN_SECRET_500|REF_LEAK_1"|REF_LEAK_250"|REF_LEAK_499"/, 'every transitive node in 500-node reverse chain is scrubbed (Round 35 P2-3)');
+        assert.doesNotMatch(r35ChainJson, /CHAIN_SECRET_500|REF_LEAK_1"|REF_LEAK_250"|REF_LEAK_499"/, 'every transitive node in 500-node reverse chain is scrubbed');
         answers['Accessibility.getFullAXTree'] = () => ({ nodes: Array.from({ length: 50_005 }, (_, idx) => ({ nodeId: `b${idx}`, role: { value: 'StaticText' }, name: { value: 'x' }, childIds: [] })) });
         const r35HugeRes = await ops.hear({ what: 'tree' });
-        assert.deepEqual(r35HugeRes.value.nodes, [], 'oversized AX snapshot (> 50,000 nodes) fails closed immediately (Round 35 P2-3)');
+        assert.deepEqual(r35HugeRes.value.nodes, [], 'oversized AX snapshot (> 50,000 nodes) fails closed immediately');
         answers['Accessibility.getFullAXTree'] = prevAxR35;
 
-        // Round 36 regressions:
-        // P1-1: Enclosing `<label>` around custom control inside an intervening `<div role="group">` is recorded in `state.enclosingSources`, returns code `3` in `classifyFlaggedBatchInWorld`, and scrubs sibling text in `withoutSecrets` even without Blink AX `relatedNodes` or `LabelText` role!
+        //
+        // - Enclosing `<label>` around custom control inside an intervening `<div role="group">` is recorded in `state.enclosingSources`, returns code `3` in `classifyFlaggedBatchInWorld`, and scrubs sibling text in `withoutSecrets` even without Blink AX `relatedNodes` or `LabelText` role!
         const r36CustomBox = makeEl('div', { role: 'textbox', contenteditable: 'true' }, [makeText('918273-CUSTOM-VAL')]);
         const r36Group = makeEl('div', { role: 'group' }, [r36CustomBox]);
         const r36EncLbl = makeEl('label', {}, [makeText('Verification code: 918273-ENC-TEXT '), r36Group]);
@@ -4196,22 +4196,22 @@ describe('walk worker', () => {
         r36Sb.globalThis = r36Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r36", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r36Sb).armed, true);
         const r36St = r36Sb.__impeccableTreeGuards.get('r36');
-        assert.equal(r36St.secret.has(r36CustomBox), true, 'custom textbox inside <label><div role="group">...</div></label> flagged (Round 36 P1-1)');
-        assert.equal(r36St.secret.has(r36ActIn), true, 'Activation code redacts (Round 36 P1-2)');
-        assert.equal(r36St.secret.has(r36ValIn), true, 'Validation code redacts (Round 36 P1-2)');
-        assert.equal(r36St.secret.has(r36ChgIn), true, 'Challenge code redacts (Round 36 P1-2)');
-        assert.equal(r36St.secret.has(r36PromoIn), false, 'Promo code stays readable (Round 36 P1-2)');
-        assert.equal(r36St.secret.has(r36RefIn), false, 'Referral code stays readable (Round 36 P1-2)');
-        assert.equal(r36St.secret.has(r36MediaReqIn), false, '@media static "(required)" on Postal code stays readable (Round 36 P2-3)');
-        assert.equal(r36St.secret.has(r36SplitIn), true, 'split-word "Pass" + :hover::after "word" still redacts when inactive (Round 36 P2-3)');
+        assert.equal(r36St.secret.has(r36CustomBox), true, 'custom textbox inside <label><div role="group">...</div></label> flagged');
+        assert.equal(r36St.secret.has(r36ActIn), true, 'Activation code redacts');
+        assert.equal(r36St.secret.has(r36ValIn), true, 'Validation code redacts');
+        assert.equal(r36St.secret.has(r36ChgIn), true, 'Challenge code redacts');
+        assert.equal(r36St.secret.has(r36PromoIn), false, 'Promo code stays readable');
+        assert.equal(r36St.secret.has(r36RefIn), false, 'Referral code stays readable');
+        assert.equal(r36St.secret.has(r36MediaReqIn), false, '@media static "(required)" on Postal code stays readable');
+        assert.equal(r36St.secret.has(r36SplitIn), true, 'split-word "Pass" + :hover::after "word" still redacts when inactive');
         const r36Fin = vm.runInContext(`(${finSrc})("r36", 512)`, r36Sb);
         assert.equal(r36Fin.status, 'check');
-        assert.equal(r36St.enclosingSources.has(r36EncLbl), true, 'finishTreeGuardInWorld records enclosing <label> in state.enclosingSources (Round 36 P1-1)');
+        assert.equal(r36St.enclosingSources.has(r36EncLbl), true, 'finishTreeGuardInWorld records enclosing <label> in state.enclosingSources');
         const r36BatchFn = vm.runInContext(`(${batchSrc})`, r36Sb);
-        assert.deepEqual(Array.from(r36BatchFn.call(r36EncLbl, 'r36', r36Group, r36CustomBox)), [3, 1, 2], 'classifyFlaggedBatchInWorld returns code 3 for enclosing <label>, 1 for group, 2 for custom textbox (Round 36 P1-1)');
+        assert.deepEqual(Array.from(r36BatchFn.call(r36EncLbl, 'r36', r36Group, r36CustomBox)), [3, 1, 2], 'classifyFlaggedBatchInWorld returns code 3 for enclosing <label>, 1 for group, 2 for custom textbox');
         vm.runInContext(`(${sealSrc})("r36")`, r36Sb);
 
-        // Closed-root parity for Round 36 P2-3: `@media { label.req::after { content: " (required)"; } }` on Postal code inside closed root does NOT taint!
+        // Closed-root parity for : `@media { label.req::after { content: " (required)"; } }` on Postal code inside closed root does NOT taint!
         const r36ClLbl = makeEl('label', { class: 'mreq36', for: 'cl-zip36' }, [makeText('Postal code')]);
         const r36ClIn = makeEl('input', { type: 'text', id: 'cl-zip36' });
         r36ClIn.labels = [r36ClLbl];
@@ -4238,10 +4238,10 @@ describe('walk worker', () => {
           MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
         });
         r36ClSb.globalThis = r36ClSb;
-        assert.equal(vm.runInContext(`(${closedArmSrc})("r36cl", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r36ClSb).closedTainted, false, 'closed-root @media static "(required)" on Postal code stays untainted (Round 36 P2-3)');
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r36cl", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r36ClSb).closedTainted, false, 'closed-root @media static "(required)" on Postal code stays untainted');
         vm.runInContext(`(${closedFinSrc})("r36cl", 5000)`, r36ClSb);
 
-        // P2-4: Single node with >200,000 `relatedNodes` aborts inside `collectAxValueRefs` before `DOM.resolveNode`!
+        // - Single node with >200,000 `relatedNodes` aborts inside `collectAxValueRefs` before `DOM.resolveNode`!
         let r36ResolveCalled = false;
         const prevResolveR36 = answers['DOM.resolveNode'];
         answers['DOM.resolveNode'] = (p) => { r36ResolveCalled = true; return prevResolveR36(p); };
@@ -4255,13 +4255,13 @@ describe('walk worker', () => {
         const r36HugeRefsRes = await ops.hear({ what: 'tree' });
         answers['DOM.resolveNode'] = prevResolveR36;
         answers['Accessibility.getFullAXTree'] = prevAxR35;
-        assert.deepEqual(r36HugeRefsRes.value.nodes, [], 'oversized AX reference edges (>200,000) fail closed (Round 36 P2-4)');
-        assert.equal(r36ResolveCalled, false, 'oversized AX reference edges abort before DOM.resolveNode preprocessing (Round 36 P2-4)');
+        assert.deepEqual(r36HugeRefsRes.value.nodes, [], 'oversized AX reference edges (>200,000) fail closed');
+        assert.equal(r36ResolveCalled, false, 'oversized AX reference edges abort before DOM.resolveNode preprocessing');
 
-        // Round 37 regressions:
-        // P1-1: Punctuated & spaced credential acronyms (`C.V.V.`, `C.V.C.`, `C.S.C.`, `C-V-V`, `P.I.N.`, `O.T.P.`, `S.S.N.`) across attribute, native label, and `aria-labelledby` redact while `U.S. Postal code` stays readable.
-        // P2-3: Unused `@keyframes` declaration with `visibility` does NOT taint static `label.req::after { content: " *"; }` on Postal code, while an element actually applying an unsafe animation STILL redacts.
-        // P2-4: Ordinary fields with routine help text (`Promo code` + `Valid through December 31`, `Postal code` + `Enter the six digit code`, `Card title` + `Expiration date for this task`) stay readable while explicit card-expiry / OTP / verification-code descriptions still redact.
+        //
+        // - Punctuated & spaced credential acronyms (`C.V.V.`, `C.V.C.`, `C.S.C.`, `C-V-V`, `P.I.N.`, `O.T.P.`, `S.S.N.`) across attribute, native label, and `aria-labelledby` redact while `U.S. Postal code` stays readable.
+        // - Unused `@keyframes` declaration with `visibility` does NOT taint static `label.req::after { content: " *"; }` on Postal code, while an element actually applying an unsafe animation STILL redacts.
+        // - Ordinary fields with routine help text (`Promo code` + `Valid through December 31`, `Postal code` + `Enter the six digit code`, `Card title` + `Expiration date for this task`) stay readable while explicit card-expiry / OTP / verification-code descriptions still redact.
         const r37CvvAttr = makeEl('input', { type: 'text', 'aria-label': 'C.V.V.' });
         const r37CvcLbl = makeEl('label', { for: 'in-r37-cvc' }, [makeText('C.V.C.')]);
         const r37CvcIn = makeEl('input', { type: 'text', id: 'in-r37-cvc' });
@@ -4308,23 +4308,23 @@ describe('walk worker', () => {
         r37Sb.globalThis = r37Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r37", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r37Sb).armed, true);
         const r37St = r37Sb.__impeccableTreeGuards.get('r37');
-        assert.equal(r37St.secret.has(r37CvvAttr), true, 'C.V.V. attribute label redacts (Round 37 P1-1)');
-        assert.equal(r37St.secret.has(r37CvcIn), true, 'C.V.C. native label redacts (Round 37 P1-1)');
-        assert.equal(r37St.secret.has(r37CscIn), true, 'C.S.C. aria-labelledby redacts (Round 37 P1-1)');
-        assert.equal(r37St.secret.has(r37DashCvv), true, 'C-V-V redacts (Round 37 P1-1)');
-        assert.equal(r37St.secret.has(r37PinDots), true, 'P.I.N. redacts (Round 37 P1-1)');
-        assert.equal(r37St.secret.has(r37OtpDots), true, 'O.T.P. redacts (Round 37 P1-1)');
-        assert.equal(r37St.secret.has(r37UsZip), false, 'U.S. Postal code stays readable (Round 37 P1-1)');
-        assert.equal(r37St.secret.has(r37ReqIn), false, 'unused @keyframes visibility declaration does not taint Postal code with static * (Round 37 P2-3)');
-        assert.equal(r37St.secret.has(r37AnimIn), true, 'label actually applying unsafe @keyframes animation still redacts (Round 37 P2-3)');
-        assert.equal(r37St.secret.has(r37PromoValid), false, 'Promo code + Valid through December 31 stays readable (Round 37 P2-4)');
-        assert.equal(r37St.secret.has(r37ZipSix), false, 'Postal code + Enter the six digit code stays readable (Round 37 P2-4)');
-        assert.equal(r37St.secret.has(r37CardTaskExp), false, 'Card title + Expiration date for this task stays readable (Round 37 P2-4)');
-        assert.equal(r37St.secret.has(r37ZipCardExp), true, 'Postal code + card expiration date still redacts (Round 37 P2-4)');
-        assert.equal(r37St.secret.has(r37ZipSixOtp), true, 'Postal code + six digit OTP still redacts (Round 37 P2-4)');
+        assert.equal(r37St.secret.has(r37CvvAttr), true, 'C.V.V. attribute label redacts');
+        assert.equal(r37St.secret.has(r37CvcIn), true, 'C.V.C. native label redacts');
+        assert.equal(r37St.secret.has(r37CscIn), true, 'C.S.C. aria-labelledby redacts');
+        assert.equal(r37St.secret.has(r37DashCvv), true, 'C-V-V redacts');
+        assert.equal(r37St.secret.has(r37PinDots), true, 'P.I.N. redacts');
+        assert.equal(r37St.secret.has(r37OtpDots), true, 'O.T.P. redacts');
+        assert.equal(r37St.secret.has(r37UsZip), false, 'U.S. Postal code stays readable');
+        assert.equal(r37St.secret.has(r37ReqIn), false, 'unused @keyframes visibility declaration does not taint Postal code with static *');
+        assert.equal(r37St.secret.has(r37AnimIn), true, 'label actually applying unsafe @keyframes animation still redacts');
+        assert.equal(r37St.secret.has(r37PromoValid), false, 'Promo code + Valid through December 31 stays readable');
+        assert.equal(r37St.secret.has(r37ZipSix), false, 'Postal code + Enter the six digit code stays readable');
+        assert.equal(r37St.secret.has(r37CardTaskExp), false, 'Card title + Expiration date for this task stays readable');
+        assert.equal(r37St.secret.has(r37ZipCardExp), true, 'Postal code + card expiration date still redacts');
+        assert.equal(r37St.secret.has(r37ZipSixOtp), true, 'Postal code + six digit OTP still redacts');
         vm.runInContext(`(${sealSrc})("r37")`, r37Sb);
 
-        // P2-2: 100 ordinary inputs + 10 unrelated conditional generated-content rules succeed across arm -> finish -> seal via per-phase caching (distinct work = 1,000, NOT 3,000!).
+        // - 100 ordinary inputs + 10 unrelated conditional generated-content rules succeed across arm -> finish -> seal via per-phase caching (distinct work = 1,000, NOT 3,000!).
         let r37MatchCalls = 0;
         const r37ManyInputs = Array.from({ length: 100 }, (_, i) => {
           const inp = makeEl('input', { type: 'text', 'aria-label': `City ${i}` });
@@ -4346,18 +4346,18 @@ describe('walk worker', () => {
           MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
         });
         r37ManySb.globalThis = r37ManySb;
-        assert.equal(vm.runInContext(`(${armSrc})("r37many", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r37ManySb).overflow, false, '100 inputs + 10 conditional rules arm without overflow (Round 37 P2-2)');
-        assert.equal(r37MatchCalls, 1000, 'per-phase cache eliminates repeated el.matches() calls between isSecretEl and sigOf (Round 37 P2-2)');
+        assert.equal(vm.runInContext(`(${armSrc})("r37many", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r37ManySb).overflow, false, '100 inputs + 10 conditional rules arm without overflow');
+        assert.equal(r37MatchCalls, 1000, 'per-phase cache eliminates repeated el.matches() calls between isSecretEl and sigOf');
         const r37ManyFin = vm.runInContext(`(${finSrc})("r37many", 512)`, r37ManySb);
-        assert.equal(r37ManyFin.status, 'empty', '100 inputs + 10 conditional rules finish cleanly with status empty (Round 37 P2-2)');
+        assert.equal(r37ManyFin.status, 'empty', '100 inputs + 10 conditional rules finish cleanly with status empty');
         const r37ManySeal = vm.runInContext(`(${sealSrc})("r37many")`, r37ManySb);
-        assert.equal(r37ManySeal.ok, true, '100 inputs + 10 conditional rules seal cleanly (Round 37 P2-2)');
+        assert.equal(r37ManySeal.ok, true, '100 inputs + 10 conditional rules seal cleanly');
 
-        // Round 38 regressions:
-        // P1-1: "Log-in code", "Log in code", and "Authorization code" redact across attribute, native label, and aria-labelledby.
-        // P1-2: `:focus-within` and `:focus-visible` strip completely (not to `-within`/`-visible`) and redact even with an overriding neutral `aria-label`.
-        // P2-4: Generated secret label on the control itself does not hit TDZ ReferenceError and redacts only that control.
-        // P2-5: Oversized generated content (> 128 chars) is rejected before caching/hashing `hashPart`.
+        //
+        // - "Log-in code", "Log in code", and "Authorization code" redact across attribute, native label, and aria-labelledby.
+        // - `:focus-within` and `:focus-visible` strip completely (not to `-within`/`-visible`) and redact even with an overriding neutral `aria-label`.
+        // - Generated secret label on the control itself does not hit TDZ ReferenceError and redacts only that control.
+        // - Oversized generated content (> 128 chars) is rejected before caching/hashing `hashPart`.
         const r38LogInAttr = makeEl('input', { type: 'text', 'aria-label': 'Log-in code' });
         const r38LogInLbl = makeEl('label', { for: 'in-r38-login' }, [makeText('Log in code')]);
         const r38LogInIn = makeEl('input', { type: 'text', id: 'in-r38-login' });
@@ -4400,21 +4400,21 @@ describe('walk worker', () => {
         });
         r38Sb.globalThis = r38Sb;
         const r38Arm = vm.runInContext(`(${armSrc})("r38", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r38Sb);
-        assert.equal(r38Arm.armed, true, 'self-pseudo secret control does not throw TDZ ReferenceError during arm (Round 38 P2-4)');
+        assert.equal(r38Arm.armed, true, 'self-pseudo secret control does not throw TDZ ReferenceError during arm');
         assert.equal(r38Arm.overflow, false);
         const r38St = r38Sb.__impeccableTreeGuards.get('r38');
-        assert.equal(r38St.secret.has(r38LogInAttr), true, 'Log-in code redacts (Round 38 P1-1)');
-        assert.equal(r38St.secret.has(r38LogInIn), true, 'Log in code native label redacts (Round 38 P1-1)');
-        assert.equal(r38St.secret.has(r38AuthIn), true, 'Authorization code aria-labelledby redacts (Round 38 P1-1)');
-        assert.equal(r38St.secret.has(r38FwIn), true, ':focus-within::after strips cleanly to label.fw38 and redacts even with neutral aria-label (Round 38 P1-2)');
-        assert.equal(r38St.secret.has(r38FvIn), true, ':focus-visible::after strips cleanly to label.fv38 and redacts even with neutral aria-label (Round 38 P1-2)');
-        assert.equal(r38St.secret.has(r38SelfGen), true, 'control with own ::after Password redacts cleanly (Round 38 P2-4)');
-        assert.equal(r38St.secret.has(r38OkCity), false, 'sibling City input stays readable (Round 38 P2-4)');
-        assert.equal(r38St.secret.has(r38BigGenIn), true, 'oversized generated label redacts control (Round 38 P2-5)');
-        assert.equal(r38St.genContentCache.get(r38BigGenLbl)?.hashPart, '', 'oversized generated content is NOT retained in genContentCache.hashPart (Round 38 P2-5)');
+        assert.equal(r38St.secret.has(r38LogInAttr), true, 'Log-in code redacts');
+        assert.equal(r38St.secret.has(r38LogInIn), true, 'Log in code native label redacts');
+        assert.equal(r38St.secret.has(r38AuthIn), true, 'Authorization code aria-labelledby redacts');
+        assert.equal(r38St.secret.has(r38FwIn), true, ':focus-within::after strips cleanly to label.fw38 and redacts even with neutral aria-label');
+        assert.equal(r38St.secret.has(r38FvIn), true, ':focus-visible::after strips cleanly to label.fv38 and redacts even with neutral aria-label');
+        assert.equal(r38St.secret.has(r38SelfGen), true, 'control with own ::after Password redacts cleanly');
+        assert.equal(r38St.secret.has(r38OkCity), false, 'sibling City input stays readable');
+        assert.equal(r38St.secret.has(r38BigGenIn), true, 'oversized generated label redacts control');
+        assert.equal(r38St.genContentCache.get(r38BigGenLbl)?.hashPart, '', 'oversized generated content is NOT retained in genContentCache.hashPart');
         vm.runInContext(`(${sealSrc})("r38")`, r38Sb);
 
-        // P1-3: Opaque stylesheet (cross-origin SecurityError or >5,000 rules) fails closed on text fields inside that root even when `content` is currently `none`!
+        // - Opaque stylesheet (cross-origin SecurityError or >5,000 rules) fails closed on text fields inside that root even when `content` is currently `none`!
         const r38OpIn = makeEl('input', { type: 'text', 'aria-label': 'Entry' });
         const r38OpBody = makeEl('body', {}, [r38OpIn]);
         const r38OpDoc = {
@@ -4431,13 +4431,13 @@ describe('walk worker', () => {
         });
         r38OpSb.globalThis = r38OpSb;
         assert.equal(vm.runInContext(`(${armSrc})("r38op", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r38OpSb).armed, true);
-        assert.equal(r38OpSb.__impeccableTreeGuards.get('r38op').secret.has(r38OpIn), true, 'opaque root stylesheet withholds text control even when content is currently none (Round 38 P1-3)');
+        assert.equal(r38OpSb.__impeccableTreeGuards.get('r38op').secret.has(r38OpIn), true, 'opaque root stylesheet withholds text control even when content is currently none');
         vm.runInContext(`(${sealSrc})("r38op")`, r38OpSb);
 
-        // Round 39 regressions:
-        // P1-1: "Number" inside "Card" / "Card details" fieldset and "Digit 1" inside "Verification" group redact in BOTH DOM guard and full hearTree AX path, while "Postal code", "Promo code", and "Card title" stay readable!
-        // P2-2 / Round 41 P1-3: Verified-clean cross-origin `<link>` bound strictly by DOM `ownerNode` identity (`registerCleanSheetOwnersInWorld`) and readable `@import` do NOT redact ordinary fields.
-        // P2-4: `CSSLayerBlockRule` detection NEVER reads `rule.cssText` (verified via getter trap!).
+        //
+        // - "Number" inside "Card" / "Card details" fieldset and "Digit 1" inside "Verification" group redact in BOTH DOM guard and full hearTree AX path, while "Postal code", "Promo code", and "Card title" stay readable!
+        // / : Verified-clean cross-origin `<link>` bound strictly by DOM `ownerNode` identity (`registerCleanSheetOwnersInWorld`) and readable `@import` do NOT redact ordinary fields.
+        // - `CSSLayerBlockRule` detection NEVER reads `rule.cssText` (verified via getter trap!).
         const regOwnersSrc = extractFn('registerCleanSheetOwnersInWorld');
         const r39CardLegend = makeEl('legend', {}, [makeText('Card')]);
         const r39CardNumIn = makeEl('input', { type: 'text', 'aria-label': 'Number' });
@@ -4480,22 +4480,22 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${regOwnersSrc}).call(r39Link, "r39")`, r39Sb), 1);
         assert.equal(vm.runInContext(`(${armSrc})("r39", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r39Sb).armed, true);
         const r39St = r39Sb.__impeccableTreeGuards.get('r39');
-        assert.equal(r39CssTextRead, false, 'CSSLayerBlockRule check never serializes rule.cssText (Round 39 P2-4)');
-        assert.equal(r39St.opaqueRoots.has(r39Doc), false, 'verified-clean CDN stylesheet bound by exact ownerNode + readable @import do not mark document opaque (Round 41 P1-3)');
-        assert.equal(r39St.cssMayCrossElements, true, 'verified external stylesheet conservatively keeps cssMayCrossElements=true (Round 41 P1-2)');
-        assert.equal(r39St.secret.has(r39CardNumIn), true, '"Number" inside "Card" fieldset redacts (Round 39 P1-1)');
-        assert.equal(r39St.secret.has(r39DetNumIn), true, '"Number" inside "Card details" fieldset redacts (Round 39 P1-1)');
-        assert.equal(r39St.secret.has(r39VerDigit), true, '"Digit 1" inside "Verification" group redacts (Round 39 P1-1)');
-        assert.equal(r39St.secret.has(r39CardZipIn), false, '"Postal code" inside "Card" fieldset stays readable (Round 39 P1-1)');
-        assert.equal(r39St.secret.has(r39CardTitle), false, '"Card title" stays readable even with verified-clean CDN stylesheet (Round 39 P1-1, P2-2)');
-        assert.equal(r39St.secret.has(r39Promo), false, '"Promo code" stays readable even with verified-clean CDN stylesheet (Round 39 P1-1, P2-2)');
+        assert.equal(r39CssTextRead, false, 'CSSLayerBlockRule check never serializes rule.cssText');
+        assert.equal(r39St.opaqueRoots.has(r39Doc), false, 'verified-clean CDN stylesheet bound by exact ownerNode + readable @import do not mark document opaque');
+        assert.equal(r39St.cssMayCrossElements, true, 'verified external stylesheet conservatively keeps cssMayCrossElements=true');
+        assert.equal(r39St.secret.has(r39CardNumIn), true, '"Number" inside "Card" fieldset redacts');
+        assert.equal(r39St.secret.has(r39DetNumIn), true, '"Number" inside "Card details" fieldset redacts');
+        assert.equal(r39St.secret.has(r39VerDigit), true, '"Digit 1" inside "Verification" group redacts');
+        assert.equal(r39St.secret.has(r39CardZipIn), false, '"Postal code" inside "Card" fieldset stays readable');
+        assert.equal(r39St.secret.has(r39CardTitle), false, '"Card title" stays readable even with verified-clean CDN stylesheet');
+        assert.equal(r39St.secret.has(r39Promo), false, '"Promo code" stays readable even with verified-clean CDN stylesheet');
         vm.runInContext(`(${sealSrc})("r39")`, r39Sb);
 
-        // Round 41 regressions:
-        // P1-1: Embedded value-bearing controls inside labels redact dependent fields in BOTH open and closed guards, while wrapped subject (`cur === el`) and hidden inputs stay readable.
-        // P1-3: A second cross-origin `<link>` sharing the exact same URL as a verified `<link>` is NOT exempted (identity is strictly by DOM `ownerNode` + `owner.sheet === sheet`).
-        // P2-4: Fragmented label with `> maxNodes` text nodes and `> 64` labels overflow/truncate before allocating oversized stacks.
-        // P2-5: Routine format hints ("Postal code (5 digits)", "Promo code (optional, 6 characters)") inside "Card" stay readable, while "Postal code 4242", "6 digits", "Postal code (6-digit code)", and "Verification code (6 digits)" redact.
+        //
+        // - Embedded value-bearing controls inside labels redact dependent fields in BOTH open and closed guards, while wrapped subject (`cur === el`) and hidden inputs stay readable.
+        // - A second cross-origin `<link>` sharing the exact same URL as a verified `<link>` is NOT exempted (identity is strictly by DOM `ownerNode` + `owner.sheet === sheet`).
+        // - Fragmented label with `> maxNodes` text nodes and `> 64` labels overflow/truncate before allocating oversized stacks.
+        // - Routine format hints ("Postal code (5 digits)", "Promo code (optional, 6 characters)") inside "Card" stay readable, while "Postal code 4242", "6 digits", "Postal code (6-digit code)", and "Verification code (6 digits)" redact.
         const r41EmbOther = makeEl('input', { type: 'text', value: 'verification' });
         const r41EmbLbl = makeEl('label', { for: 'r41-target' }, [makeText('Enter '), r41EmbOther, makeText(' code')]);
         const r41EmbTarget = makeEl('input', { type: 'text', id: 'r41-target' });
@@ -4534,19 +4534,19 @@ describe('walk worker', () => {
         r41Sb.globalThis = r41Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r41", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r41Sb).armed, true);
         const r41St = r41Sb.__impeccableTreeGuards.get('r41');
-        assert.equal(r41St.secret.has(r41EmbTarget), true, 'embedded value-bearing input inside label redacts dependent field (Round 41 P1-1)');
-        assert.equal(r41St.secret.has(r41WrapIn), false, 'subject control wrapped inside its own ordinary label stays readable (Round 41 P1-1)');
-        assert.equal(r41St.secret.has(r41ChkIn), false, 'hidden input paired with checkbox inside ordinary label stays readable (Round 41 P1-1)');
-        assert.equal(r41St.secret.has(r41ZipFmt), false, '"Postal code (5 digits)" inside "Card" stays readable (Round 41 P2-5)');
-        assert.equal(r41St.secret.has(r41PromoFmt), false, '"Promo code (optional, 6 characters)" inside "Card" stays readable (Round 41 P2-5)');
-        assert.equal(r41St.secret.has(r41Zip4242), true, '"Postal code 4242" inside "Card" redacts (Round 41 P2-5)');
-        assert.equal(r41St.secret.has(r41SixOnly), true, '"6 digits" inside "Card" redacts (Round 41 P2-5)');
-        assert.equal(r41St.secret.has(r41SixCode), true, '"Postal code (6-digit code)" redacts (Round 41 P2-5)');
-        assert.equal(r41St.secret.has(r41VerFmt), true, '"Verification code (6 digits)" redacts (Round 41 P2-5)');
-        assert.equal(r41St.secret.has(r41ManyLblIn), true, 'control with >64 native labels truncates & redacts (Round 41 P2-4)');
+        assert.equal(r41St.secret.has(r41EmbTarget), true, 'embedded value-bearing input inside label redacts dependent field');
+        assert.equal(r41St.secret.has(r41WrapIn), false, 'subject control wrapped inside its own ordinary label stays readable');
+        assert.equal(r41St.secret.has(r41ChkIn), false, 'hidden input paired with checkbox inside ordinary label stays readable');
+        assert.equal(r41St.secret.has(r41ZipFmt), false, '"Postal code (5 digits)" inside "Card" stays readable');
+        assert.equal(r41St.secret.has(r41PromoFmt), false, '"Promo code (optional, 6 characters)" inside "Card" stays readable');
+        assert.equal(r41St.secret.has(r41Zip4242), true, '"Postal code 4242" inside "Card" redacts');
+        assert.equal(r41St.secret.has(r41SixOnly), true, '"6 digits" inside "Card" redacts');
+        assert.equal(r41St.secret.has(r41SixCode), true, '"Postal code (6-digit code)" redacts');
+        assert.equal(r41St.secret.has(r41VerFmt), true, '"Verification code (6 digits)" redacts');
+        assert.equal(r41St.secret.has(r41ManyLblIn), true, 'control with >64 native labels truncates & redacts');
         vm.runInContext(`(${sealSrc})("r41")`, r41Sb);
 
-        // Round 41 P1-1 in closed-root guard: embedded value-bearing input inside a closed-shadow label taints the guard!
+        // In closed-root guard: embedded value-bearing input inside a closed-shadow label taints the guard!
         const r41ClosedHost = makeEl('x-r41-closed', {});
         const r41ClosedEmb = makeEl('input', { type: 'text', value: 'OTP' });
         const r41ClosedLbl = makeEl('label', { for: 'r41-cf' }, [makeText('Enter '), r41ClosedEmb]);
@@ -4570,10 +4570,10 @@ describe('walk worker', () => {
         });
         r41ClosedSb.globalThis = r41ClosedSb;
         const r41ClosedRes = vm.runInContext(`(${closedArmSrc})("r41c", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 16, 5000)`, r41ClosedSb);
-        assert.equal(r41ClosedRes.closedTainted, true, 'closed-root guard taints when a label embeds another value-bearing control (Round 41 P1-1)');
+        assert.equal(r41ClosedRes.closedTainted, true, 'closed-root guard taints when a label embeds another value-bearing control');
         vm.runInContext(`(${cancelClosedSrc})("r41c")`, r41ClosedSb);
 
-        // Round 41 P1-3: Same URL on a second unverified `<link>` stays opaque (cannot piggyback on verified link's URL!).
+        // Same URL on a second unverified `<link>` stays opaque (cannot piggyback on verified link's URL!).
         const r41LinkOk = makeEl('link', { rel: 'stylesheet', href: 'https://cdn.example.com/shared.css' });
         const r41LinkEvil = makeEl('link', { rel: 'stylesheet', href: 'https://cdn.example.com/shared.css' });
         const r41SheetOk = { href: 'https://cdn.example.com/shared.css', ownerNode: r41LinkOk, get cssRules() { throw new Error('SecurityError'); } };
@@ -4595,11 +4595,11 @@ describe('walk worker', () => {
         vm.runInContext(`(${regOwnersSrc}).call(r41LinkOk, "r41id")`, r41IdSb);
         assert.equal(vm.runInContext(`(${armSrc})("r41id", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r41IdSb).armed, true);
         const r41IdSt = r41IdSb.__impeccableTreeGuards.get('r41id');
-        assert.equal(r41IdSt.opaqueRoots.has(r41IdDoc), true, 'unverified <link> sharing URL with verified <link> keeps document opaque (Round 41 P1-3)');
-        assert.equal(r41IdSt.secret.has(r41IdBody.childNodes[2]), true, 'ordinary field redacts when second same-URL <link> is unverified (Round 41 P1-3)');
+        assert.equal(r41IdSt.opaqueRoots.has(r41IdDoc), true, 'unverified <link> sharing URL with verified <link> keeps document opaque');
+        assert.equal(r41IdSt.secret.has(r41IdBody.childNodes[2]), true, 'ordinary field redacts when second same-URL <link> is unverified');
         vm.runInContext(`(${sealSrc})("r41id")`, r41IdSb);
 
-        // Round 41 P2-4: Label with >maxNodes fragmented text nodes fails closed via pre-enqueue budget before allocating oversized stack.
+        // Label with >maxNodes fragmented text nodes fails closed via pre-enqueue budget before allocating oversized stack.
         const r41FragTextNodes = Array.from({ length: 120 }, () => makeText('a'));
         const r41FragLbl = makeEl('label', { for: 'r41-frag' }, r41FragTextNodes);
         const r41FragIn = makeEl('input', { type: 'text', id: 'r41-frag' });
@@ -4614,9 +4614,9 @@ describe('walk worker', () => {
         });
         r41FragSb.globalThis = r41FragSb;
         const r41FragRes = vm.runInContext(`(${armSrc})("r41frag", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 50, 512, 16, 5000)`, r41FragSb);
-        assert.equal(r41FragRes.overflow, true, 'fragmented label exceeding maxNodes overflows before enqueueing children (Round 41 P2-4)');
+        assert.equal(r41FragRes.overflow, true, 'fragmented label exceeding maxNodes overflows before enqueueing children');
 
-        // Round 41 P1-2 & P1-3 through full `hearTree` CDP verification:
+        // & through full `hearTree` CDP verification:
         // Escaped `\63 ontent:`, `@\69 mport`, `hasSourceURL: true`, and duplicate `ownerNode` NEVER pass verification; only clean regular external `<link>` with unique `ownerNode` is resolved!
         const prevCssEnableR41 = answers['CSS.enable'];
         const prevCssTextR41 = answers['CSS.getStyleSheetText'];
@@ -4646,10 +4646,10 @@ describe('walk worker', () => {
         answers['CSS.enable'] = prevCssEnableR41;
         answers['CSS.getStyleSheetText'] = prevCssTextR41;
         answers['DOM.resolveNode'] = prevResolveR41;
-        assert.deepEqual(r41ResolvedOwners, [705], 'only clean regular external <link> with unique ownerNode and no CSS escapes/hasSourceURL is approved (Round 41 P1-2, P1-3)');
+        assert.deepEqual(r41ResolvedOwners, [705], 'only clean regular external <link> with unique ownerNode and no CSS escapes/hasSourceURL is approved');
 
-        // Round 42 regressions:
-        // P1-1: Cross-boundary `::part(...)` and `::slotted(...)` generated-content rules redact affected controls across tree scopes while unrelated controls stay readable.
+        //
+        // - Cross-boundary `::part(...)` and `::slotted(...)` generated-content rules redact affected controls across tree scopes while unrelated controls stay readable.
         const r42PartHost = makeEl('x-part42', {});
         const r42PartLbl = makeEl('label', { part: 'lbl', for: 'p42' }, [makeText('City')]);
         const r42PartIn = makeEl('input', { type: 'text', id: 'p42' });
@@ -4699,12 +4699,12 @@ describe('walk worker', () => {
         r42Sb.globalThis = r42Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r42", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r42Sb).armed, true);
         const r42St = r42Sb.__impeccableTreeGuards.get('r42');
-        assert.equal(r42St.secret.has(r42PartIn), true, 'shadow control labeled by ::part()-styled label redacts (Round 42 P1-1)');
-        assert.equal(r42St.secret.has(r42PlainIn), false, 'ordinary shadow control without part attribute stays readable (Round 42 P1-1)');
-        assert.equal(r42St.secret.has(r42SlottedIn), true, 'light-DOM control labeled by ::slotted()-styled label redacts (Round 42 P1-1)');
+        assert.equal(r42St.secret.has(r42PartIn), true, 'shadow control labeled by ::part()-styled label redacts');
+        assert.equal(r42St.secret.has(r42PlainIn), false, 'ordinary shadow control without part attribute stays readable');
+        assert.equal(r42St.secret.has(r42SlottedIn), true, 'light-DOM control labeled by ::slotted()-styled label redacts');
         vm.runInContext(`(${sealSrc})("r42")`, r42Sb);
 
-        // Round 42 P2-2: External CSS tokenizer approves benign transform-only `@keyframes` while rejecting unsafe/escaped/empty `@keyframes`.
+        // External CSS tokenizer approves benign transform-only `@keyframes` while rejecting unsafe/escaped/empty `@keyframes`.
         const prevCssEnableR42 = answers['CSS.enable'];
         const prevCssTextR42 = answers['CSS.getStyleSheetText'];
         const prevResolveR42 = answers['DOM.resolveNode'];
@@ -4731,9 +4731,9 @@ describe('walk worker', () => {
         answers['CSS.enable'] = prevCssEnableR42;
         answers['CSS.getStyleSheetText'] = prevCssTextR42;
         answers['DOM.resolveNode'] = prevResolveR42;
-        assert.deepEqual(r42ResolvedOwners, [801], 'external CSS verifier approves benign transform-only @keyframes and rejects display/var/empty @keyframes (Round 42 P2-2)');
+        assert.deepEqual(r42ResolvedOwners, [801], 'external CSS verifier approves benign transform-only @keyframes and rejects display/var/empty @keyframes');
 
-        // Round 42 P2-3 & Round 43 P2-2: Neither `armClosedRootGuard`, `armTreeGuardInWorld`, nor `finishTreeGuardInWorld` reads covered control/label/owns attributes inside an already-marked wrapper, and unrelated controls stay readable through the full arm -> finish -> seal lifecycle!
+        // & : Neither `armClosedRootGuard`, `armTreeGuardInWorld`, nor `finishTreeGuardInWorld` reads covered control/label/owns attributes inside an already-marked wrapper, and unrelated controls stay readable through the full arm -> finish -> seal lifecycle!
         let r42CoveredAttrReads = 0;
         const r42CovIn = makeEl('input', { type: 'text', 'aria-labelledby': 'x'.repeat(5000), 'aria-owns': 'z'.repeat(5000) });
         const origCovInGet = r42CovIn.getAttribute.bind(r42CovIn);
@@ -4755,20 +4755,20 @@ describe('walk worker', () => {
         });
         r42CovSb.globalThis = r42CovSb;
         const r42CovRes = vm.runInContext(`(${closedArmSrc})("r42cov", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 16, 5000)`, r42CovSb);
-        assert.equal(r42CovRes.closedTainted, false, 'oversized reference attrs inside already-marked wrapper do not taint closed-root pre-scan (Round 42 P2-3)');
+        assert.equal(r42CovRes.closedTainted, false, 'oversized reference attrs inside already-marked wrapper do not taint closed-root pre-scan');
         const r42CovArm = vm.runInContext(`(${armSrc})("r42cov-open", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r42CovSb);
-        assert.equal(r42CovArm.armed, true, 'armTreeGuardInWorld succeeds without reading covered wrapper attrs (Round 43 P2-2)');
-        assert.equal(r42CovArm.overflow, false, 'armTreeGuardInWorld does not overflow on covered wrapper attrs (Round 43 P2-2)');
+        assert.equal(r42CovArm.armed, true, 'armTreeGuardInWorld succeeds without reading covered wrapper attrs');
+        assert.equal(r42CovArm.overflow, false, 'armTreeGuardInWorld does not overflow on covered wrapper attrs');
         const r42CovFin = vm.runInContext(`(${finSrc})("r42cov-open", 512)`, r42CovSb);
-        assert.equal(r42CovFin.status, 'check', 'finishTreeGuardInWorld completes cleanly without overflowing on covered <label for> / aria-owns (Round 43 P2-2)');
+        assert.equal(r42CovFin.status, 'check', 'finishTreeGuardInWorld completes cleanly without overflowing on covered <label for> / aria-owns');
         const r42CovOpenSt = r42CovSb.__impeccableTreeGuards.get('r42cov-open');
-        assert.equal(r42CovOpenSt.flagged.has(r42CityIn), false, 'unrelated City input stays unflagged across finishTreeGuardInWorld (Round 43 P2-2)');
+        assert.equal(r42CovOpenSt.flagged.has(r42CityIn), false, 'unrelated City input stays unflagged across finishTreeGuardInWorld');
         const r42CovSeal = vm.runInContext(`(${sealSrc})("r42cov-open")`, r42CovSb);
-        assert.equal(r42CovSeal.ok, true, 'sealTreeGuardInWorld succeeds cleanly (Round 43 P2-2)');
-        assert.equal(r42CoveredAttrReads, 0, 'zero covered control/label/owns attribute reads across armClosedRootGuard + armTreeGuardInWorld + finishTreeGuardInWorld (Round 43 P2-2)');
+        assert.equal(r42CovSeal.ok, true, 'sealTreeGuardInWorld succeeds cleanly');
+        assert.equal(r42CoveredAttrReads, 0, 'zero covered control/label/owns attribute reads across armClosedRootGuard + armTreeGuardInWorld + finishTreeGuardInWorld');
         vm.runInContext(`(${cancelClosedSrc})("r42cov")`, r42CovSb);
 
-        // Round 43 P1-1: Group-label history is discovered & observed across composed shadow boundaries (both slotted control inside shadow `<fieldset>` and shadow control inside light-DOM `<fieldset>`, plus closed-shadow `<fieldset><slot>`).
+        // Group-label history is discovered & observed across composed shadow boundaries (both slotted control inside shadow `<fieldset>` and shadow control inside light-DOM `<fieldset>`, plus closed-shadow `<fieldset><slot>`).
         const r43SlotHost = makeEl('x-grp43', {});
         let r43SlotCap = 'Verification code';
         const r43SlotLegendText = { nodeType: 3, get nodeValue() { return r43SlotCap; }, get length() { return r43SlotCap.length; }, substringData: (a, b) => r43SlotCap.slice(a, a + b) };
@@ -4807,15 +4807,15 @@ describe('walk worker', () => {
         r43Sb.globalThis = r43Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r43", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r43Sb).armed, true);
         const r43St = r43Sb.__impeccableTreeGuards.get('r43');
-        assert.equal(r43St.secret.has(r43SlottedDigit), true, 'slotted control inside shadow <fieldset><legend>Verification code</legend> flags at arm time (Round 43 P1-1)');
-        assert.equal(r43St.secret.has(r43InnerDigit), true, 'shadow control inside light-DOM <fieldset><legend>Verification code</legend> flags at arm time (Round 43 P1-1)');
+        assert.equal(r43St.secret.has(r43SlottedDigit), true, 'slotted control inside shadow <fieldset><legend>Verification code</legend> flags at arm time');
+        assert.equal(r43St.secret.has(r43InnerDigit), true, 'shadow control inside light-DOM <fieldset><legend>Verification code</legend> flags at arm time');
         // Mutate both legends to benign "Notes" before finish: both controls MUST remain flagged!
         r43SlotCap = 'Notes';
         r43OuterCap = 'Notes';
         const r43Fin = vm.runInContext(`(${finSrc})("r43", 512)`, r43Sb);
         assert.equal(r43Fin.status, 'check');
-        assert.equal(r43St.flagged.has(r43SlottedDigit), true, 'slotted control stays flagged after shadow legend changes to Notes (Round 43 P1-1)');
-        assert.equal(r43St.flagged.has(r43InnerDigit), true, 'shadow control stays flagged after outer legend changes to Notes (Round 43 P1-1)');
+        assert.equal(r43St.flagged.has(r43SlottedDigit), true, 'slotted control stays flagged after shadow legend changes to Notes');
+        assert.equal(r43St.flagged.has(r43InnerDigit), true, 'shadow control stays flagged after outer legend changes to Notes');
         vm.runInContext(`(${sealSrc})("r43")`, r43Sb);
 
         // Closed shadow root wrapping a slotted light-DOM input inside `<fieldset><legend>Verification code</legend><slot></slot></fieldset>`:
@@ -4842,10 +4842,10 @@ describe('walk worker', () => {
         });
         r43ClosedSb.globalThis = r43ClosedSb;
         const r43ClosedRes = vm.runInContext(`(${closedArmSrc})("r43c", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 16, 5000)`, r43ClosedSb);
-        assert.equal(r43ClosedRes.closedTainted, true, 'closed shadow <fieldset><legend>Verification code</legend><slot></slot></fieldset> taints when light-DOM control is slotted (Round 43 P1-1)');
+        assert.equal(r43ClosedRes.closedTainted, true, 'closed shadow <fieldset><legend>Verification code</legend><slot></slot></fieldset> taints when light-DOM control is slotted');
         vm.runInContext(`(${cancelClosedSrc})("r43c")`, r43ClosedSb);
 
-        // Full `hearTree` path for Round 39 P1-1 & P2-3 (unrelated frame CSS event does NOT invalidate top document):
+        // Full `hearTree` path for & (unrelated frame CSS event does NOT invalidate top document):
         const prevAxR39 = answers['Accessibility.getFullAXTree'];
         answers['Accessibility.getFullAXTree'] = () => {
           // Simulate an unrelated iframe loading a stylesheet mid-read -> must NOT fail top document!
@@ -4866,13 +4866,13 @@ describe('walk worker', () => {
         const r39TreeRes = await ops.hear({ what: 'tree' });
         answers['Accessibility.getFullAXTree'] = prevAxR39;
         const r39Json = JSON.stringify(r39TreeRes.value);
-        assert.ok(r39TreeRes.value.nodes.length > 0, 'unrelated frame stylesheet addition does not invalidate top document (Round 39 P2-3)');
-        assert.doesNotMatch(r39Json, /4242-GRP-CARD|7-GRP-VER/, '"Number" in "Card" group and "Digit 1" in "Verification" group redact in full hearTree (Round 39 P1-1)');
-        assert.match(r39Json, /94107-GRP-ZIP/, '"Postal code" in "Card" group stays readable (Round 39 P1-1)');
-        assert.match(r39Json, /TITLE-915-OK/, '"Card title" stays readable (Round 39 P1-1)');
-        assert.match(r39Json, /PROMO-916-OK/, '"Promo code" stays readable (Round 39 P1-1)');
+        assert.ok(r39TreeRes.value.nodes.length > 0, 'unrelated frame stylesheet addition does not invalidate top document');
+        assert.doesNotMatch(r39Json, /4242-GRP-CARD|7-GRP-VER/, '"Number" in "Card" group and "Digit 1" in "Verification" group redact in full hearTree');
+        assert.match(r39Json, /94107-GRP-ZIP/, '"Postal code" in "Card" group stays readable');
+        assert.match(r39Json, /TITLE-915-OK/, '"Card title" stays readable');
+        assert.match(r39Json, /PROMO-916-OK/, '"Promo code" stays readable');
 
-        // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
+        // Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
         const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });
         const docDupSpan = makeEl('span', { id: 'dup-lbl' }, [docDupText]);
@@ -4904,13 +4904,13 @@ describe('walk worker', () => {
         const scopeClosedRes = vm.runInContext(`(${closedArmSrc})("c12-scope", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, scopeClosedSb);
         assert.equal(scopeClosedRes.ok, true);
         assert.equal(scopeClosedRes.closedTainted, false, 'unresolved closed-root ID does not cross shadow boundary to document');
-        assert.equal(docMarkedSecretReads, 0, 'closed-root label traversal NEVER reads unrelated document marked text (Round 12 P2-3)');
+        assert.equal(docMarkedSecretReads, 0, 'closed-root label traversal NEVER reads unrelated document marked text');
         // Even if a label target IS inside a marked ancestor in the same root, closed-root checks hasMarkedAncestor BEFORE reading its text!
         const scopeClosedSt = scopeClosedSb.__impeccableClosedGuards.get('c12-scope');
         assert.equal(scopeClosedSt.readClosedLabelTargets([docDupSpan], true, false, null), true, 'marked ancestor taints closed-root label target');
-        assert.equal(docMarkedSecretReads, 0, 'closed-root checks marked ancestor BEFORE reading text node (Round 12 P2-3)');
+        assert.equal(docMarkedSecretReads, 0, 'closed-root checks marked ancestor BEFORE reading text node');
 
-        // Round 13 P1-1: benign childList invalidation FIRST, followed by a previously ordinary input gaining autocomplete="cc-number" (or label text changing), MUST set unsafeToRetry and prohibit retries!
+        // Benign childList invalidation FIRST, followed by a previously ordinary input gaining autocomplete="cc-number" (or label text changing), MUST set unsafeToRetry and prohibit retries!
         const r13Status = makeEl('div', { id: 'r13-live' }, [makeText('Idle')]);
         const r13Input = makeEl('input', { type: 'text', id: 'r13-plain', 'aria-labelledby': 'r13-lbl' });
         const r13LblText = makeText('Notes');
@@ -4935,15 +4935,15 @@ describe('walk worker', () => {
         r13Sb.globalThis = r13Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r13-p1", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r13Sb).armed, true);
         const r13St = r13Sb.__impeccableTreeGuards.get('r13-p1');
-        // Round 13 P1-3: title and aria-description classified pre-snapshot!
-        assert.equal(r13St.secret.has(r13TitleInput), true, 'title="Card number" flagged pre-snapshot (Round 13 P1-3)');
-        assert.equal(r13St.secret.has(r13DescInput), true, 'aria-description="Verification code" flagged pre-snapshot (Round 13 P1-3)');
-        // Round 13 P1-4: IDL ariaDescribedByElements tracked pre-snapshot; custom text-like element conservatively redacted while non-text custom element stays plain!
-        assert.equal(r13St.secret.has(r13IdlInput), true, 'ariaDescribedByElements hint flagged pre-snapshot (Round 13 P1-4)');
+        // Title and aria-description classified pre-snapshot!
+        assert.equal(r13St.secret.has(r13TitleInput), true, 'title="Card number" flagged pre-snapshot');
+        assert.equal(r13St.secret.has(r13DescInput), true, 'aria-description="Verification code" flagged pre-snapshot');
+        // IDL ariaDescribedByElements tracked pre-snapshot; custom text-like element conservatively redacted while non-text custom element stays plain!
+        assert.equal(r13St.secret.has(r13IdlInput), true, 'ariaDescribedByElements hint flagged pre-snapshot');
         const r13Cls = vm.runInContext(`(${classifySrc})`, r13Sb);
-        assert.equal(r13Cls.call(r13CustomBox, 'r13-p1', 'Entry', true, '').secret, true, 'ElementInternals-only custom textbox (no DOM role) conservatively redacted (Round 13 P1-4, Round 14 P2-3)');
-        assert.equal(r13Cls.call(r13CustomCard, 'r13-p1', 'Public card', false, '').secret, false, 'non-text custom element stays intact (Round 13 P1-4)');
-        // Round 14 P2-3: ordinary custom ARIA textbox with observable DOM attributes is preserved, while ElementInternals-sourced AX description is redacted!
+        assert.equal(r13Cls.call(r13CustomBox, 'r13-p1', 'Entry', true, '').secret, true, 'ElementInternals-only custom textbox (no DOM role) conservatively redacted');
+        assert.equal(r13Cls.call(r13CustomCard, 'r13-p1', 'Public card', false, '').secret, false, 'non-text custom element stays intact');
+        // Ordinary custom ARIA textbox with observable DOM attributes is preserved, while ElementInternals-sourced AX description is redacted!
         const r14PostalCustom = makeEl('x-postal-box', { role: 'textbox', 'aria-label': 'Postal code' });
         r14PostalCustom.matches = () => false;
         const r14EiDescCustom = makeEl('x-ei-desc', { role: 'textbox', 'aria-label': 'Entry' });
@@ -4966,10 +4966,10 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${armSrc})("r14", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r14Sb).armed, true);
         const r14St = r14Sb.__impeccableTreeGuards.get('r14');
         const r14Cls = vm.runInContext(`(${classifySrc})`, r14Sb);
-        assert.equal(r14Cls.call(r14PostalCustom, 'r14', 'Postal code', true, '').secret, false, 'ordinary custom ARIA textbox with observable DOM attributes is preserved (Round 14 P2-3)');
-        assert.equal(r14Cls.call(r14EiDescCustom, 'r14', 'Entry', true, 'Ordinary hint from internals').secret, true, 'custom textbox with unobservable ElementInternals AX description is conservatively redacted (Round 14 P2-3)');
-        assert.equal(r14St.secret.has(r14GenIn), true, 'CSS ::before generated native label text flags overridden input pre-snapshot (Round 14 P1-2)');
-        // Round 15 P1-2, P1-3, P2-4: Card identification number / Primary account number / CID / PAN, native <input type="date">, and sealTreeGuardInWorld CSSOM ::before revalidation!
+        assert.equal(r14Cls.call(r14PostalCustom, 'r14', 'Postal code', true, '').secret, false, 'ordinary custom ARIA textbox with observable DOM attributes is preserved');
+        assert.equal(r14Cls.call(r14EiDescCustom, 'r14', 'Entry', true, 'Ordinary hint from internals').secret, true, 'custom textbox with unobservable ElementInternals AX description is conservatively redacted');
+        assert.equal(r14St.secret.has(r14GenIn), true, 'CSS ::before generated native label text flags overridden input pre-snapshot');
+        // Card identification number / Primary account number / CID / PAN, native <input type="date">, and sealTreeGuardInWorld CSSOM ::before revalidation!
         const r15CidIn = makeEl('input', { type: 'text', 'aria-label': 'Card identification number' });
         const r15PanIn = makeEl('input', { type: 'text', 'aria-label': 'Primary account number' });
         const r15ShortCid = makeEl('input', { type: 'text', name: 'cid' });
@@ -4995,35 +4995,35 @@ describe('walk worker', () => {
         r15Sb.globalThis = r15Sb;
         assert.equal(vm.runInContext(`(${armSrc})("r15", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r15Sb).armed, true);
         const r15St = r15Sb.__impeccableTreeGuards.get('r15');
-        assert.equal(r15St.secret.has(r15CidIn), true, 'Card identification number flagged (Round 15 P1-2)');
-        assert.equal(r15St.secret.has(r15PanIn), true, 'Primary account number flagged (Round 15 P1-2)');
-        assert.equal(r15St.secret.has(r15ShortCid), true, 'CID flagged (Round 15 P1-2)');
-        assert.equal(r15St.secret.has(r15ShortPan), true, 'PAN flagged (Round 15 P1-2)');
-        assert.equal(r15St.secret.has(r15PanelIn), false, 'Panel name stays ordinary (Round 15 P1-2)');
-        assert.equal(r15St.secret.has(r15ExpDate), true, 'native date input labelled Card expiration date flagged (Round 15 P2-4)');
-        assert.equal(r15St.secret.has(r15StartDate), false, 'native date input labelled Start date stays ordinary (Round 15 P2-4)');
+        assert.equal(r15St.secret.has(r15CidIn), true, 'Card identification number flagged');
+        assert.equal(r15St.secret.has(r15PanIn), true, 'Primary account number flagged');
+        assert.equal(r15St.secret.has(r15ShortCid), true, 'CID flagged');
+        assert.equal(r15St.secret.has(r15ShortPan), true, 'PAN flagged');
+        assert.equal(r15St.secret.has(r15PanelIn), false, 'Panel name stays ordinary');
+        assert.equal(r15St.secret.has(r15ExpDate), true, 'native date input labelled Card expiration date flagged');
+        assert.equal(r15St.secret.has(r15StartDate), false, 'native date input labelled Start date stays ordinary');
         assert.equal(r15St.secret.has(r15CssIn), false, 'plain label starts unflagged');
         // Inject CSSOM ::before content AFTER arming and verify sealTreeGuardInWorld catches signature drift with retryable: false!
         r15InjectedBefore = true;
         const r15Seal = vm.runInContext(`(${sealSrc})("r15", false)`, r15Sb);
-        assert.equal(r15Seal.ok, false, 'CSSOM generated-label injection before final seal fails closed (Round 15 P1-3)');
-        assert.equal(r15Seal.retryable, false, 'CSSOM generated-label drift is non-retryable (Round 15 P1-3)');
+        assert.equal(r15Seal.ok, false, 'CSSOM generated-label injection before final seal fails closed');
+        assert.equal(r15Seal.retryable, false, 'CSSOM generated-label drift is non-retryable');
 
-        // Round 14 P1-1: continuous observation across retry catches sensitive mutation arriving between benign childList invalidation and rearmTreeGuardInWorld!
+        // Continuous observation across retry catches sensitive mutation arriving between benign childList invalidation and rearmTreeGuardInWorld!
         const rearmSrc = extractFn('rearmTreeGuardInWorld');
         assert.equal(vm.runInContext(`(${armSrc})("r14-cont", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, cleanSb).armed, true);
         const contSt = cleanSb.__impeccableTreeGuards.get('r14-cont');
         contSt.onMutation([{ type: 'childList', target: cleanStatus, addedNodes: [makeEl('span', {}, [makeText('Tick')])], removedNodes: [] }]);
         const contFin = vm.runInContext(`(${finSrc})("r14-cont", 1000)`, cleanSb);
         assert.equal(contFin.retryable, true);
-        assert.equal(contFin.keptArmed, true, 'retryable invalidation keeps guard armed continuously (Round 14 P1-1)');
-        assert.equal(cleanSb.__impeccableTreeGuards.has('r14-cont'), true, 'guard stays live between retry attempts (Round 14 P1-1)');
+        assert.equal(contFin.keptArmed, true, 'retryable invalidation keeps guard armed continuously');
+        assert.equal(cleanSb.__impeccableTreeGuards.has('r14-cont'), true, 'guard stays live between retry attempts');
         // Sensitive mutation arrives during the retry turnaround before rearm!
         contSt.onMutation([{ type: 'attributes', target: cleanStatus, attributeName: 'data-impeccable-secret-field' }]);
         const contRearm = vm.runInContext(`(${rearmSrc})("r14-cont")`, cleanSb);
-        assert.equal(contRearm.armed, false, 'sensitive mutation during retry turnaround aborts rearmTreeGuardInWorld (Round 14 P1-1)');
+        assert.equal(contRearm.armed, false, 'sensitive mutation during retry turnaround aborts rearmTreeGuardInWorld');
         assert.equal(contRearm.retryable, false);
-        // Round 13 P1-1: test on a secret-free doc where benign childList invalidates FIRST, then ordinary input mutates autocomplete="cc-number"!
+        // Test on a secret-free doc where benign childList invalidates FIRST, then ordinary input mutates autocomplete="cc-number"!
         const r13CleanDoc = {
           nodeType: 9,
           firstElementChild: makeEl('html', {}, [makeEl('body', {}, [r13Status, r13Lbl, r13Input])]),
@@ -5044,7 +5044,7 @@ describe('walk worker', () => {
         const r13SeqFin = vm.runInContext(`(${finSrc})("r13-seq", 1000)`, r13CleanSb);
         assert.equal(r13SeqFin.status, 'failed');
         assert.equal(r13SeqFin.invalidated, true);
-        assert.equal(r13SeqFin.retryable, false, 'classification attribute change AFTER benign childList invalidation prohibits retry (Round 13 P1-1)');
+        assert.equal(r13SeqFin.retryable, false, 'classification attribute change AFTER benign childList invalidation prohibits retry');
         // Same check for label-dependency characterData change AFTER benign childList invalidation!
         assert.equal(vm.runInContext(`(${armSrc})("r13-lblseq", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r13CleanSb).armed, true);
         const r13LblSeqSt = r13CleanSb.__impeccableTreeGuards.get('r13-lblseq');
@@ -5053,9 +5053,9 @@ describe('walk worker', () => {
           { type: 'characterData', target: r13LblText },
         ]);
         const r13LblSeqFin = vm.runInContext(`(${finSrc})("r13-lblseq", 1000)`, r13CleanSb);
-        assert.equal(r13LblSeqFin.retryable, false, 'label-dependency text change AFTER benign childList invalidation prohibits retry (Round 13 P1-1)');
+        assert.equal(r13LblSeqFin.retryable, false, 'label-dependency text change AFTER benign childList invalidation prohibits retry');
 
-        // Round 12 P3-5: timed-out armClosedRootGuard STILL invokes cancelClosedRootGuard in finally AND after late completion!
+        // Timed-out armClosedRootGuard STILL invokes cancelClosedRootGuard in finally AND after late completion!
         const realNowClosed = Date.now;
         let fakeNowClosed = realNowClosed();
         Date.now = () => fakeNowClosed;
@@ -5078,17 +5078,17 @@ describe('walk worker', () => {
           const closedTimedOut = await ops.hear({ what: 'tree' });
           assert.deepEqual(closedTimedOut.value, { nodes: [], frames: [], titleRedacted: true, unavailable: true, retryable: false });
           assert.ok(closedTokSeen, 'armClosedRootGuard was started');
-          assert.ok(cancelledClosedTokens.includes(closedTokSeen), 'finally cancels attempted closed-root guard token after timeout (Round 12 P3-5)');
+          assert.ok(cancelledClosedTokens.includes(closedTokSeen), 'finally cancels attempted closed-root guard token after timeout');
           const cancelsBeforeLateClosed = cancelledClosedTokens.length;
           resolveLateClosedArm([{ frameId: 0, documentId: 'd0', result: { ok: true, token: closedTokSeen, docToken: `${closedTokSeen}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } }]);
           await settle(5);
-          assert.ok(cancelledClosedTokens.length > cancelsBeforeLateClosed, 'late-resolving armClosedRootGuard triggers follow-up cancellation (Round 12 P3-5)');
+          assert.ok(cancelledClosedTokens.length > cancelsBeforeLateClosed, 'late-resolving armClosedRootGuard triggers follow-up cancellation');
         } finally {
           Date.now = realNowClosed;
         }
       }
 
-      // Round 10 P2-4: hearTree retries on transient snapshot invalidation (recovers on attempt 3) and returns `unstable: true` when invalidation persists!
+      // HearTree retries on transient snapshot invalidation (recovers on attempt 3) and returns `unstable: true` when invalidation persists!
       {
         chrome.webNavigation.frames = [{ frameId: 0, parentFrameId: -1, cdpFrameId: 'main' }];
         chrome.scripting.executeScript = ({ func, args: callArgs }) => {
@@ -5129,7 +5129,7 @@ describe('walk worker', () => {
           return { result: { value: page.seen } };
         };
         const recovered = await ops.hear({ what: 'tree' });
-        assert.equal(finishAttempts, 3, 'hearTree retries up to 3 attempts on snapshot invalidation (Round 10 P2-4)');
+        assert.equal(finishAttempts, 3, 'hearTree retries up to 3 attempts on snapshot invalidation');
         assert.equal(recovered.value.nodes.length, 2, 'recovered read returns full AX tree');
         assert.equal(recovered.value.unstable, undefined);
 
@@ -5155,7 +5155,7 @@ describe('walk worker', () => {
         assert.equal(finishAttempts, 1, 'sensitive invalidation never retries');
         assert.deepEqual(nonRetryableTree.value, { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable: false });
 
-        // Round 15 P1-1: earlier benign retryable failure followed by sensitive seal failure MUST return retryable: false (stale lastRetryable never wins)!
+        // Earlier benign retryable failure followed by sensitive seal failure MUST return retryable: false (stale lastRetryable never wins)!
         finishAttempts = 0;
         answers['Runtime.evaluate'] = (p) => {
           const expr = String(p?.expression ?? '');
@@ -5179,7 +5179,7 @@ describe('walk worker', () => {
         assert.deepEqual(staleRetryOverride.value, { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable: false });
       }
 
-      // Round 10 P3-5: timed-out armTreeGuardInWorld STILL invokes cancelTreeGuardInWorld in finally AND after late arm completion!
+      // Timed-out armTreeGuardInWorld STILL invokes cancelTreeGuardInWorld in finally AND after late arm completion!
       {
         const realNow = Date.now;
         let fakeNow = realNow();
@@ -5206,16 +5206,16 @@ describe('walk worker', () => {
           const armTimedOutTree = await ops.hear({ what: 'tree' });
           assert.deepEqual(armTimedOutTree.value, { nodes: [], frames: [], titleRedacted: true, unavailable: true, retryable: false });
           assert.ok(armedToken, 'armTreeGuardInWorld was started');
-          assert.ok(cancelledOnArmTimeout.includes(armedToken), 'finally cancels attempted guard token even when arm timed out (Round 10 P3-5)');
+          assert.ok(cancelledOnArmTimeout.includes(armedToken), 'finally cancels attempted guard token even when arm timed out');
           const cancelsBeforeLate = cancelledOnArmTimeout.length;
           resolveLateArm({ result: { value: { armed: true, token: armedToken, overflow: false } } });
           await settle(5);
-          assert.ok(cancelledOnArmTimeout.length > cancelsBeforeLate, 'late-resolving armTreeGuardInWorld triggers follow-up cancellation (Round 10 P3-5)');
+          assert.ok(cancelledOnArmTimeout.length > cancelsBeforeLate, 'late-resolving armTreeGuardInWorld triggers follow-up cancellation');
         } finally {
           Date.now = realNow;
         }
       }
-      // Round 16/17 regressions:
+      //
       // 1. Atomic finalization order (sealTreeGuardInWorld runs BEFORE finishClosedRootGuard and disconnects without cancelTreeGuardInWorld on success) + large 5,000-node nested table pruned in < 30 CDP commands with ZERO getPartialAXTree + verified partial output on budget exhaustion.
       {
         const order16 = [];
@@ -5265,14 +5265,14 @@ describe('walk worker', () => {
         const sentBeforeBig = sent.length;
         const bigRes = await ops.hear({ what: 'tree' });
         const bigCdpCount = sent.length - sentBeforeBig;
-        assert.equal(bigRes.value.nodes.length, 5004, 'large 5,000-node table page with 1 password control stays readable via top-down pruning (Round 16 P2-5, Round 17 P2-4)');
+        assert.equal(bigRes.value.nodes.length, 5004, 'large 5,000-node table page with 1 password control stays readable via top-down pruning');
         assert.doesNotMatch(JSON.stringify(bigRes.value), /BIG_PW_SECRET/);
         assert.ok(JSON.stringify(bigRes.value).includes('Cell 4999'));
         assert.ok(bigCdpCount < 30, `expected < 30 CDP commands on 5,000-node page, got ${bigCdpCount}`);
-        assert.deepEqual(order16, ['armClosed', 'sealOpen', 'finishClosed'], 'open guard seals BEFORE closed guard disconnects (Round 16 P1-1)');
-        assert.equal(cancel16, 0, 'success path never leaves guards armed to be silently cancelled (Round 16 P1-1)');
+        assert.deepEqual(order16, ['armClosed', 'sealOpen', 'finishClosed'], 'open guard seals BEFORE closed guard disconnects');
+        assert.equal(cancel16, 0, 'success path never leaves guards armed to be silently cancelled');
 
-        // 1b. Budget-exceeded flat `containsFlagged` frontier withholds unverified nodes while preserving already-verified clean branches (Round 16 P2-5).
+        // 1b. Budget-exceeded flat `containsFlagged` frontier withholds unverified nodes while preserving already-verified clean branches.
         const flatNodes = [
           { nodeId: 'root', role: { value: 'RootWebArea' }, name: { value: 'Mixed' }, childIds: ['clean-sec', 'huge-sec'] },
           { nodeId: 'clean-sec', role: { value: 'region' }, name: { value: 'Public Section' }, backendDOMNodeId: 20001, childIds: ['clean-txt'] },
@@ -5292,7 +5292,7 @@ describe('walk worker', () => {
         assert.ok(partialJson.includes('PUBLIC_PRESERVED_OK'), 'verified clean branch preserved when another branch exceeds resolve budget');
         assert.doesNotMatch(partialJson, /OVER_BUDGET_SECRET_4150/, 'unverified over-budget frontier nodes withheld as secret');
 
-        // 2. CDP CSS.styleSheetChanged fired during read fails closed with unstable: true, retryable: false (Round 16 P1-2).
+        // 2. CDP CSS.styleSheetChanged fired during read fails closed with unstable: true, retryable: false.
         answers['Accessibility.getFullAXTree'] = () => {
           fire('CSS.styleSheetChanged', { styleSheetId: 'ss-1' });
           return { nodes: [{ nodeId: 'root', role: { value: 'RootWebArea' }, name: { value: 'CSS Race' }, childIds: ['t1'] }, { nodeId: 't1', role: { value: 'textbox' }, name: { value: 'Ordinary' }, value: { value: 'CSS_RACE_SECRET' }, backendDOMNodeId: 77, childIds: [] }] };
@@ -5310,7 +5310,7 @@ describe('walk worker', () => {
         const cssRaceRes = await ops.hear({ what: 'tree' });
         assert.deepEqual(cssRaceRes.value, { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable: false });
 
-        // 3. New SECRET_NAME terms + ordinary decorated required asterisk (`*`) preserved in both open & closed guards (Round 16 P1-3, P2-4).
+        // 3. New SECRET_NAME terms + ordinary decorated required asterisk (`*`) preserved in both open & closed guards.
         const driverSrc16 = readFileSync(path.join(ROOT, 'extension/walks/driver.js'), 'utf8');
         const reMatch = driverSrc16.match(/const SECRET_NAME = (\/.+\/iu?);/);
         assert.ok(reMatch, 'found SECRET_NAME');

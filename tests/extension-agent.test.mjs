@@ -106,7 +106,7 @@ describe('agent session', () => {
     { nodeId: '6', role: { value: 'textbox' }, name: { value: '918273' }, description: { value: 'Code 918273' }, value: { value: '918273' }, properties: [{ name: 'focusable', value: { type: 'booleanOrUndefined', value: true } }, { name: 'keyshortcuts', value: { type: 'string', value: '918273' } }, { name: 'describedby', value: { type: 'idrefList', relatedNodes: [{ backendDOMNodeId: 61, text: '918273' }] } }], backendDOMNodeId: 60, childIds: ['7'] },
     { nodeId: '7', role: { value: 'StaticText' }, name: { value: '918273' }, childIds: [] },
     { nodeId: '8', role: { value: 'textbox' }, name: { value: 'Card 4242 4242 4242 4242' }, value: { value: '4242 4242 4242 4242' }, backendDOMNodeId: 80, childIds: [] },
-    // REN-3303: secret marker on a non-field wrapper and an unmarked verification-code input.
+    // Secret marker on a non-field wrapper and an unmarked verification-code input.
     { nodeId: '9', role: { value: 'generic' }, backendDOMNodeId: 90, childIds: ['10'] },
     { nodeId: '10', role: { value: 'StaticText' }, name: { value: '5555 5555 5555 4444' }, childIds: [] },
     { nodeId: '11', role: { value: 'textbox' }, name: { value: 'Verification code' }, value: { value: '847291' }, backendDOMNodeId: 91, childIds: [] },
@@ -647,7 +647,7 @@ describe('agent session', () => {
     await driver.ops.close();
   });
 
-  // Round 12 P2-4: guard failures propagate explicit unstable/unavailable error results with retryability instead of looking like an empty page.
+  // Guard failures propagate explicit unstable/unavailable error results with retryability instead of looking like an empty page.
   it('reports explicit unstable and unavailable tree failures instead of returning a blank success', async () => {
     const { current, driver } = await loaded;
     const origHear = driver.ops.hear;

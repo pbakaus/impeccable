@@ -183,7 +183,7 @@ async function treeText() {
   visit(root, 0, '');
   if (cut) lines.push('… (cut here: scroll, or look at a screenshot)');
   const titleRedacted = Boolean(value?.titleRedacted || !(value?.nodes?.length));
-  // Use only the sanitized title from the same guarded AX snapshot — never a fresh unguarded `chrome.tabs.get` (P1-4).
+  // Use only the sanitized title from the same guarded AX snapshot — never a fresh unguarded `chrome.tabs.get`.
   const title = !titleRedacted && root?.name?.value ? String(root.name.value).replace(/\s+/g, ' ').trim().slice(0, 200) : '';
   return { tree: lines.join('\n'), title, status: 'ok' };
 }
