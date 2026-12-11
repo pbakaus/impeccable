@@ -396,8 +396,10 @@ describe('extension popup scan state', () => {
 
 // Exercise the real content script across the offscreen protocol, including a
 // delayed image read. No generated detector code is replaced in production.
-function contentScanHarness({ visual = true, fail = false } = {}) {
+function contentScanHarness({ visual = true, fail = false, startScan = true, url = 'https://example.test/' } = {}) {
   const messages = [];
+  const windowListeners = new Map();
+  const timers = [];
   let listener;
   let releaseImage;
   const image = new Promise(resolve => { releaseImage = resolve; });
@@ -405,6 +407,7 @@ function contentScanHarness({ visual = true, fail = false } = {}) {
   const initial = [{ selector: '#text', findings: [] }];
   const final = [{ selector: '#text', findings: [{ type: 'low-contrast' }] }];
   const overlay = { remove() {}, clearOverlays() {}, highlight() {}, setFirstScanDone() {}, showPageBanner() {} };
+  const location = { href: url };
   const context = vm.createContext({
     window: {
       __impeccableSnapshot: {
@@ -412,11 +415,14 @@ function contentScanHarness({ visual = true, fail = false } = {}) {
         visualIO: () => ({ loadImage: () => image }),
       },
       __impeccableCreateOverlay: () => overlay,
-      addEventListener() {},
+      addEventListener(type, fn) {
+        if (!windowListeners.has(type)) windowListeners.set(type, []);
+        windowListeners.get(type).push(fn);
+      },
     },
     Event, document: { body: { classList: { toggle() {} } }, documentElement: {}, addEventListener() {}, dispatchEvent() {} },
-    location: { href: 'https://example.test/' }, performance,
-    setTimeout() {},
+    location, performance,
+    setTimeout(fn, delay) { timers.push({ fn, delay }); },
     chrome: { runtime: {
       onMessage: { addListener(fn) { listener = fn; } },
       async sendMessage(msg) {
@@ -434,8 +440,15 @@ function contentScanHarness({ visual = true, fail = false } = {}) {
     } },
   });
   vm.runInContext(readFileSync(path.join(ROOT, 'extension/content/content-script.js'), 'utf8'), context);
-  listener({ action: 'scan' }, {}, () => {});
-  return { messages, releaseImage, listener };
+  if (startScan) listener({ action: 'scan' }, {}, () => {});
+  return {
+    messages,
+    releaseImage,
+    listener,
+    location,
+    fire(type) { for (const fn of windowListeners.get(type) ?? []) fn(); },
+    flushTimers() { for (const { fn } of timers.splice(0)) fn(); },
+  };
 }
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
 
@@ -466,6 +479,39 @@ describe('content script scan completion', () => {
     await nextTurn();
     assert.equal(h.messages.some(m => m.scanComplete), false);
     assert.equal(h.messages.find(m => m.action === 'detector-error').message, 'Image read failed');
+  });
+
+  it('keeps the snapshot URL on every findings report if the SPA navigates mid-scan', async () => {
+    const h = contentScanHarness({ startScan: false, url: 'https://example.test/' });
+    // Simulate pushState to a sub-page before scanning starts.
+    h.location.href = 'https://example.test/pricing?plan=pro';
+    h.listener({ action: 'scan', scanId: 'spa-1' }, {}, () => {});
+    await nextTurn();
+    // Navigate again while the delayed image pass is still pending.
+    h.location.href = 'https://example.test/about';
+    h.releaseImage({});
+    await nextTurn();
+    const reports = h.messages.filter(m => m.action === 'findings');
+    assert.equal(reports.length, 3);
+    assert.deepEqual(reports.map(m => m.url), [
+      'https://example.test/pricing?plan=pro',
+      'https://example.test/pricing?plan=pro',
+      'https://example.test/pricing?plan=pro',
+    ]);
+  });
+
+  it('triggers SPA re-scan when navigating Back to the initial URL after scanning a pushState sub-page', async () => {
+    const h = contentScanHarness({ startScan: false, url: 'https://example.test/' });
+    h.location.href = 'https://example.test/pricing';
+    h.listener({ action: 'scan', scanId: 'spa-2' }, {}, () => {});
+    await nextTurn();
+    h.releaseImage({});
+    await nextTurn();
+    // Navigating Back returns location.href to the initial URL loaded at script startup.
+    h.location.href = 'https://example.test/';
+    h.fire('popstate');
+    h.flushTimers();
+    assert.ok(h.messages.some(m => m.action === 'scan'));
   });
 });
 
