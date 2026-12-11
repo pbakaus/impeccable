@@ -14,6 +14,9 @@ const ASK_BG = '#f59e0b';
 const ASK_INK = '#0b0903';
 let title = null;
 let badged = false;
+let askEpoch = 0;
+/** Tabs whose pre-existing tab-specific badge (from before a worker restart) was temporarily overridden with '!'. */
+const overridden = new Map();
 
 void Promise.resolve(chrome.sidePanel?.setOptions?.({ enabled: true })).catch(() => undefined);
 void Promise.resolve(chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true })).catch(() => undefined);
@@ -29,18 +32,69 @@ const titleFor = (view) => {
   return TITLE;
 };
 
+function paintBadge(badge, tabId) {
+  const scope = typeof tabId === 'number' ? { tabId } : {};
+  const setText = Promise.resolve(chrome.action.setBadgeText({ text: badge.text, ...scope })).catch(() => undefined);
+  void Promise.resolve(chrome.action.setBadgeBackgroundColor({ color: badge.color, ...scope })).catch(() => undefined);
+  if (typeof chrome.action.setBadgeTextColor === 'function') {
+    void Promise.resolve(chrome.action.setBadgeTextColor({ color: badge.textColor, ...scope })).catch(() => undefined);
+  }
+  return setText;
+}
+
+// Chrome lets any tab-specific badge (including '' from a 0-finding scan) hide the global badge. Tabs tracked in the
+// current worker's service-worker.js are refreshed via globalThis.impeccableBadges; any surviving per-tab override from
+// before a worker restart is detected after the global '!' lands and restored once the question clears.
+async function overrideHiddenTabs(epoch, badge, globalReady) {
+  if (typeof chrome.tabs?.query !== 'function' || typeof chrome.action.getBadgeText !== 'function') return;
+  await globalReady;
+  if (epoch !== askEpoch || !badged) return;
+  const tabs = await Promise.resolve(chrome.tabs.query({})).catch(() => []);
+  for (const tab of tabs ?? []) {
+    if (epoch !== askEpoch || !badged) return;
+    if (typeof tab?.id !== 'number' || globalThis.impeccableBadges?.hasTab(tab.id)) continue;
+    const text = await Promise.resolve(chrome.action.getBadgeText({ tabId: tab.id })).catch(() => ASK_BADGE);
+    if (epoch !== askEpoch || !badged) return;
+    if (text === ASK_BADGE) continue;
+    const color = typeof chrome.action.getBadgeBackgroundColor === 'function'
+      ? await Promise.resolve(chrome.action.getBadgeBackgroundColor({ tabId: tab.id })).catch(() => null)
+      : null;
+    const textColor = typeof chrome.action.getBadgeTextColor === 'function'
+      ? await Promise.resolve(chrome.action.getBadgeTextColor({ tabId: tab.id })).catch(() => null)
+      : null;
+    if (epoch !== askEpoch || !badged) return;
+    overridden.set(tab.id, { text, color, textColor });
+    paintBadge(badge, tab.id);
+  }
+}
+
+function restoreOverriddenTabs() {
+  for (const [tabId, prev] of overridden) {
+    overridden.delete(tabId);
+    if (globalThis.impeccableBadges?.hasTab(tabId)) continue;
+    void Promise.resolve(chrome.action.setBadgeText({ text: prev.text, tabId })).catch(() => undefined);
+    if (prev.color) void Promise.resolve(chrome.action.setBadgeBackgroundColor({ color: prev.color, tabId })).catch(() => undefined);
+    if (prev.textColor && typeof chrome.action.setBadgeTextColor === 'function') {
+      void Promise.resolve(chrome.action.setBadgeTextColor({ color: prev.textColor, tabId })).catch(() => undefined);
+    }
+  }
+}
+
 onView((view) => {
   const asking = Boolean(view.ask && view.ask.kind !== 'site');
   if (asking && !badged) {
     badged = true;
-    void Promise.resolve(chrome.action.setBadgeText({ text: ASK_BADGE })).catch(() => undefined);
-    void Promise.resolve(chrome.action.setBadgeBackgroundColor({ color: ASK_BG })).catch(() => undefined);
-    if (typeof chrome.action.setBadgeTextColor === 'function') {
-      void Promise.resolve(chrome.action.setBadgeTextColor({ color: ASK_INK })).catch(() => undefined);
-    }
+    const epoch = ++askEpoch;
+    const badge = { text: ASK_BADGE, color: ASK_BG, textColor: ASK_INK };
+    const globalReady = paintBadge(badge);
+    globalThis.impeccableBadges?.setAsk(badge);
+    void overrideHiddenTabs(epoch, badge, globalReady);
   } else if (!asking && badged) {
     badged = false;
+    askEpoch += 1;
     void Promise.resolve(chrome.action.setBadgeText({ text: '' })).catch(() => undefined);
+    globalThis.impeccableBadges?.setAsk(null);
+    restoreOverriddenTabs();
   }
   const now = titleFor(view);
   if (now !== title) {
@@ -51,10 +105,20 @@ onView((view) => {
 
 // Clear a stale '!' badge if Chrome terminated the worker mid-ask and restarted it.
 if (typeof chrome.action.getBadgeText === 'function') {
-  void ready.then(() => {
+  void ready.then(async () => {
     if (badged) return;
-    return Promise.resolve(chrome.action.getBadgeText({})).then((text) => {
-      if (!badged && text === ASK_BADGE) return chrome.action.setBadgeText({ text: '' });
-    });
+    const text = await Promise.resolve(chrome.action.getBadgeText({})).catch(() => '');
+    if (badged || text !== ASK_BADGE) return;
+    await Promise.resolve(chrome.action.setBadgeText({ text: '' })).catch(() => undefined);
+    if (typeof chrome.tabs?.query !== 'function') return;
+    const tabs = await Promise.resolve(chrome.tabs.query({})).catch(() => []);
+    for (const tab of tabs ?? []) {
+      if (badged) return;
+      if (typeof tab?.id !== 'number') continue;
+      const tabText = await Promise.resolve(chrome.action.getBadgeText({ tabId: tab.id })).catch(() => '');
+      if (!badged && tabText === ASK_BADGE) {
+        void Promise.resolve(chrome.action.setBadgeText({ text: '', tabId: tab.id })).catch(() => undefined);
+      }
+    }
   }).catch(() => undefined);
 }

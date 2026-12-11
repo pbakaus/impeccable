@@ -3748,6 +3748,58 @@ describe('walk worker', () => {
     await ops.open({ url: 'http://localhost:3000/', name: 'Mira', signInPage: true });
   });
 
+  it('overrides pre-existing tab-specific scan badges during an ask and restores them when answered', async () => {
+    const { ops, command } = await walked();
+    const prevBridge = globalThis.impeccableBadges;
+    const prevAction = { ...chrome.action };
+    const prevQuery = chrome.tabs.query;
+    const bridgeCalls = [];
+    const tabBadges = new Map([
+      [101, { text: '5', color: '#ffba00', textColor: '#0b0903' }],
+      [102, { text: '', color: '#ffba00', textColor: '#0b0903' }],
+    ]);
+    let globalText = '';
+    globalThis.impeccableBadges = {
+      setAsk(badge) { bridgeCalls.push(badge); },
+      hasTab() { return false; },
+    };
+    chrome.tabs.query = async () => [{ id: 101 }, { id: 102 }, { id: 103 }];
+    chrome.action.setBadgeText = async ({ text, tabId }) => {
+      if (typeof tabId === 'number') tabBadges.set(tabId, { ...(tabBadges.get(tabId) ?? {}), text });
+      else globalText = text;
+    };
+    chrome.action.setBadgeBackgroundColor = async ({ color, tabId }) => {
+      if (typeof tabId === 'number') tabBadges.set(tabId, { ...(tabBadges.get(tabId) ?? {}), color });
+    };
+    chrome.action.setBadgeTextColor = async ({ color, tabId }) => {
+      if (typeof tabId === 'number') tabBadges.set(tabId, { ...(tabBadges.get(tabId) ?? {}), textColor: color });
+    };
+    chrome.action.getBadgeText = async ({ tabId } = {}) => (typeof tabId === 'number' && tabBadges.has(tabId) ? tabBadges.get(tabId).text : globalText);
+    chrome.action.getBadgeBackgroundColor = async ({ tabId } = {}) => (typeof tabId === 'number' ? tabBadges.get(tabId)?.color ?? null : null);
+    chrome.action.getBadgeTextColor = async ({ tabId } = {}) => (typeof tabId === 'number' ? tabBadges.get(tabId)?.textColor ?? null : null);
+    try {
+      const click = ops.mouse({ action: 'click', x: 5, y: 5, ask: { kind: 'delete', what: 'Delete item' } });
+      await settle(10);
+      assert.equal(globalText, '!');
+      assert.deepEqual(bridgeCalls, [{ text: '!', color: '#f59e0b', textColor: '#0b0903' }]);
+      assert.deepEqual(tabBadges.get(101), { text: '!', color: '#f59e0b', textColor: '#0b0903' }, 'overrides count badge');
+      assert.deepEqual(tabBadges.get(102), { text: '!', color: '#f59e0b', textColor: '#0b0903' }, 'overrides empty 0-finding badge');
+      assert.equal(tabBadges.has(103), false, 'unscanned tab inherits global badge without creating a per-tab override');
+
+      assert.equal(await command('no'), true);
+      await assert.rejects(click, { name: 'Declined' });
+      await settle(5);
+      assert.equal(globalText, '');
+      assert.deepEqual(bridgeCalls.at(-1), null);
+      assert.deepEqual(tabBadges.get(101), { text: '5', color: '#ffba00', textColor: '#0b0903' }, 'restores count badge');
+      assert.deepEqual(tabBadges.get(102), { text: '', color: '#ffba00', textColor: '#0b0903' }, 'restores clean-scan badge');
+    } finally {
+      globalThis.impeccableBadges = prevBridge;
+      Object.assign(chrome.action, prevAction);
+      chrome.tabs.query = prevQuery;
+    }
+  });
+
   // Once a walk ends, the tab is the person's (8 Dec ruling): its end says what the persona typed in, by the fields' names
   // (read as typing starts, never their text), as the page may still save it. Nothing is read of the page after Stop.
   it('says at its end what the persona typed in, by the fields’ names only, reading nothing after Stop', async () => {
