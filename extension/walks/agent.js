@@ -131,6 +131,26 @@ function logged(did) {
 /** The page's accessibility tree as the agent reads it: one line a node, a [ref] on each control, cut at its size. */
 async function treeText() {
   const { value } = await ops.hear({ what: 'tree' });
+  if (value?.unstable) {
+    refs = new Map();
+    return {
+      tree: '',
+      title: '',
+      status: 'unstable',
+      retryable: true,
+      message: 'The page changed while reading its accessibility tree, so the tree was withheld. Wait a moment and try reading again.',
+    };
+  }
+  if (value?.unavailable) {
+    refs = new Map();
+    return {
+      tree: '',
+      title: '',
+      status: 'unavailable',
+      retryable: false,
+      message: 'The page’s accessibility tree could not be verified safely, so it was withheld. Do not retry this read.',
+    };
+  }
   const nodes = new Map((value?.nodes ?? []).map((n) => [n.nodeId, n]));
   const root = value?.nodes?.find((n) => !n.parentId && n.role?.value === 'RootWebArea') ?? value?.nodes?.[0];
   const CONTROLS = new Set(['link', 'button', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'listbox', 'option', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'switch', 'slider', 'spinbutton', 'treeitem']);
@@ -162,14 +182,21 @@ async function treeText() {
   const titleRedacted = Boolean(value?.titleRedacted || !(value?.nodes?.length));
   // Use only the sanitized title from the same guarded AX snapshot — never a fresh unguarded `chrome.tabs.get` (P1-4).
   const title = !titleRedacted && root?.name?.value ? String(root.name.value).replace(/\s+/g, ' ').trim().slice(0, 200) : '';
-  return { tree: lines.join('\n'), title };
+  return { tree: lines.join('\n'), title, status: 'ok' };
 }
 
 /** What the agent reads after a step: where the tab is now, and its tree. */
 async function page(note = '') {
-  const { tree, title } = await treeText();
-  const head = `${title ? `${title}\n` : ''}${walk.url}`;
-  return text(`${note ? `${note}\n` : ''}${head}\n\n${tree}`);
+  const res = await treeText();
+  const head = `${res.title ? `${res.title}\n` : ''}${walk.url}`;
+  if (res.status === 'unstable' || res.status === 'unavailable') {
+    return {
+      ...refused(`${note ? `${note}\n` : ''}${head}\n\n${res.message}`),
+      status: res.status,
+      retryable: res.retryable,
+    };
+  }
+  return text(`${note ? `${note}\n` : ''}${head}\n\n${res.tree}`);
 }
 
 /** Where a control by its ref is, at its middle, once scrolled into view. */

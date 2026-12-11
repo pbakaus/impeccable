@@ -2116,7 +2116,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     };
     const state = {
       token, armedAt: now, timer: null, secret: new Set(), markedWrappers: new Set(), markedAncestors: new Set(),
-      mutated: new Set(), sigs: new Map(), fields: new Set(), hadOpenShadow: new Set(), labelDeps: new Map(), idDeps: new Map(),
+      mutated: new Set(), sigs: new Map(), fields: new Set(), customCandidates: new Set(), observedControls: new Set(),
+      hadOpenShadow: new Set(), labelDeps: new Map(), idDeps: new Map(),
       observers, listeners, overflow: false, invalidated: false, unsafeToRetry: false, checking: false, rootTitleSecret: false,
       hasNonFieldFlag: false, budget: 0, maxNodes, maxFlagged, flagged: null,
       isMarked, hasMarkedAncestor, recordMarkedAncestors: null, isField, isTextLike, matchesBoundedText, isSecretEl: null, sigOf: null, onMutation: null,
@@ -2161,7 +2162,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
           let dep = state.idDeps.get(id);
           if (!dep) { dep = new Set(); state.idDeps.set(id, dep); }
           dep.add(el);
-          const t = root.getElementById?.(id) ?? document.getElementById?.(id);
+          // Resolve IDs strictly within the element's own tree scope (never cross shadow boundaries to document, Round 12 P2-3).
+          const t = typeof root.getElementById === 'function' ? root.getElementById(id) : null;
           if (t) targets.push(t);
         }
       }
@@ -2412,7 +2414,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
               if (cur.nodeType === 1) {
                 if (cur.tagName === 'TITLE') { unsafe = true; break; }
                 if (cur.tagName === 'LABEL' && (!cur.control || !state.flagged?.has(cur.control))) { unsafe = true; break; }
-                if (isField(cur) && !state.flagged?.has(cur)) { unsafe = true; break; }
+                if ((isField(cur) || state.observedControls.has(cur)) && !state.flagged?.has(cur)) { unsafe = true; break; }
               }
               cur = composedParent(cur);
             }
@@ -2504,6 +2506,9 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
           addFlag(state.secret, el);
         } else if (!markedNow && isField(el)) {
           state.fields.add(el);
+        } else if (!markedNow && (el.tagName?.includes('-') || el.hasAttribute?.('is'))) {
+          // Track custom elements (e.g. ElementInternals textboxes) for pre-snapshot label & attribute observation (Round 12 P1-2).
+          state.customCandidates.add(el);
         }
         if (el.shadowRoot) {
           state.hadOpenShadow.add(el);
@@ -2516,6 +2521,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     for (const el of state.fields) {
       if (state.overflow || state.invalidated) break;
       if (isMarked(el) || hasMarkedAncestor(el)) continue;
+      state.observedControls.add(el);
       const { targets, truncated } = labelTargetsOf(el);
       if (truncated) { addFlag(state.secret, el); continue; }
       for (const t of targets) registerLabelDep(t, el);
@@ -2525,6 +2531,18 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         if (sig === 'tainted') addFlag(state.secret, el);
         else state.sigs.set(el, sig);
       }
+    }
+    // Register pre-snapshot label dependencies & signatures for custom elements so AX-only ElementInternals controls are continuously observed (Round 12 P1-2).
+    for (const el of state.customCandidates) {
+      if (state.overflow || state.invalidated) break;
+      if (isMarked(el) || hasMarkedAncestor(el)) continue;
+      state.observedControls.add(el);
+      const { targets, truncated } = labelTargetsOf(el);
+      if (truncated) { addFlag(state.secret, el); continue; }
+      for (const t of targets) registerLabelDep(t, el);
+      const sig = sigOf(el, true);
+      if (sig === 'tainted') addFlag(state.secret, el);
+      else state.sigs.set(el, sig);
     }
     if (state.overflow || state.invalidated) {
       disconnectAll();
@@ -2716,7 +2734,7 @@ function isNodeFlaggedInWorld(token) {
  * In-world node classifier invoked via `Runtime.callFunctionOn` on resolved AX nodes (`this`), returning
  * `{ secret, marked }` booleans without copying arbitrary DOM attributes across CDP (Round 9 P2-4).
  */
-function classifyNodeInWorld(token, label, textLike) {
+function classifyNodeInWorld(token, label, textLike, description) {
   const guards = globalThis.__impeccableTreeGuards;
   const st = (guards instanceof Map) ? guards.get(token) : null;
   if (!st || st.token !== token || !this || this.nodeType !== 1) return null;
@@ -2724,8 +2742,15 @@ function classifyNodeInWorld(token, label, textLike) {
   if (marked) return { secret: true, marked: true };
   const input = this.tagName === 'INPUT';
   const namedField = input ? Boolean(st.isTextLike?.(this)) : Boolean(textLike);
+  if (namedField) {
+    // Require pre-snapshot observation coverage for AX-discovered controls; fail closed if unobserved or ancestor-tainted (Round 12 P1-1, P1-2).
+    const isCustom = Boolean(this.tagName?.includes('-') || this.hasAttribute?.('is'));
+    const observed = Boolean(st.observedControls?.has(this) || (!isCustom && st.isField?.(this)));
+    if (!observed || st.flaggedAncestors?.has(this) || st.markedAncestors?.has(this)) return { secret: true, marked: false };
+  }
   if (st.isSecretEl?.(this, false, namedField)) return { secret: true, marked: false };
   if (namedField && label && st.matchesBoundedText?.(String(label))) return { secret: true, marked: false };
+  if (namedField && description && st.matchesBoundedText?.(String(description))) return { secret: true, marked: false };
   return { secret: false, marked: false };
 }
 
@@ -2850,6 +2875,15 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       overflow: false, budget: 0, onHostChange: null, onLabelDepMutation: null, isSecretClosedField: null, readClosedLabelTargets: null,
     };
     const composedParent = (node) => node?.assignedSlot ?? node?.parentNode ?? node?.host ?? null;
+    const hasMarkedAncestor = (node) => {
+      let cur = node;
+      let hops = 0;
+      while (cur && ++hops <= 200) {
+        if (isMarked(cur)) return true;
+        cur = composedParent(cur);
+      }
+      return hops > 200;
+    };
     const hitsLabelDep = (node) => {
       let cur = node;
       let hops = 0;
@@ -2970,7 +3004,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       for (const t of targets) {
         if (state.overflow) return true;
         registerClosedLabelDep(t, trackDeps);
-        if (isMarked(t)) return true;
+        if (isMarked(t) || hasMarkedAncestor(t)) return true;
         if (totalChars > 0 && !feedBoundary(true)) return true;
         const tStack = [t];
         while (tStack.length && !state.overflow) {
@@ -2978,7 +3012,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           if (!cur || seen.has(cur)) continue;
           seen.add(cur);
           if (++state.budget > maxNodes) { state.overflow = true; return true; }
-          if (isMarked(cur)) return true;
+          if (isMarked(cur) || hasMarkedAncestor(cur)) return true;
           if (cur === subjectEl) continue;
           if (isValueBearingControl(cur)) {
             registerClosedLabelDep(cur, trackDeps);
@@ -3070,7 +3104,8 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         const ids = full.split(/\s+/).filter(Boolean);
         if (ids.length > 64) return true;
         for (const id of ids) {
-          const t = root.getElementById?.(id) ?? document.getElementById?.(id);
+          // Resolve IDs strictly within the element's own tree scope (never cross shadow boundaries to document, Round 12 P2-3).
+          const t = typeof root.getElementById === 'function' ? root.getElementById(id) : null;
           if (t) targets.push(t);
         }
       }
@@ -3124,7 +3159,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       if (++state.budget > maxNodes) { state.overflow = true; break; }
       const nextMarked = markedNow || isMarked(el);
       if (closedNow && nextMarked) state.tainted = true;
-      else if (isField(el)) {
+      else if (isField(el) || el.tagName?.includes('-') || el.hasAttribute?.('is')) {
         allFields.push(el);
         if (closedNow) state.closedFields.push(el);
       }
@@ -3396,7 +3431,8 @@ async function resolveGuardResult(contextId, token, rawNodes, deadlineAt) {
           if (hv) ids.add(backendNodeId);
         } else if (hv && typeof hv === 'object' && typeof hv.direct === 'boolean' && typeof hv.containsFlagged === 'boolean') {
           if (hv.direct) ids.add(backendNodeId);
-          else if (hv.containsFlagged && relatedTargets.has(backendNodeId)) taintedOnlyIds.add(backendNodeId);
+          // Retain ancestor taint for EVERY queried node (including collapsed native option/select/button descendants, Round 12 P1-1).
+          else if (hv.containsFlagged) taintedOnlyIds.add(backendNodeId);
         } else {
           failed = true;
         }
@@ -3435,6 +3471,7 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
   const secret = new Set();
   const taintedBackends = new Set();
   const scrubRoot = new Set();
+  const scrubMeta = new Set();
   const markBackend = (backendId) => {
     if (Number.isInteger(backendId)) taintedBackends.add(backendId);
     for (const nid of byBackend.get(backendId) ?? []) {
@@ -3447,20 +3484,30 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
     for (const id of flaggedIds) markBackend(id);
   }
   if (taintedOnlyIds?.size) {
-    for (const id of taintedOnlyIds) if (Number.isInteger(id)) taintedBackends.add(id);
+    for (const id of taintedOnlyIds) {
+      if (Number.isInteger(id)) taintedBackends.add(id);
+      // Scrub metadata (name/value/description) on any AX node whose DOM subtree contains a flagged descendant (Round 12 P1-1).
+      for (const nid of byBackend.get(id) ?? []) {
+        const node = byId.get(nid);
+        if (!node || secret.has(nid)) continue;
+        if (ROOT_ROLES.has(node.role?.value)) scrubRoot.add(nid);
+        else if (isFieldNode(node)) secret.add(nid);
+        else scrubMeta.add(nid);
+      }
+    }
   }
   if (rootTitleSecret) {
     for (const n of nodes) if (ROOT_ROLES.has(n.role?.value)) scrubRoot.add(n.nodeId);
   }
   // Classify fields and ancestors strictly in-world via boolean `{ secret, marked }` results so arbitrary DOM attributes never cross CDP (Round 9 P2-4).
   const classified = new Map();
-  const classifyOnce = (backendNodeId, label, textLike) => {
-    const key = `${backendNodeId}\0${textLike ? '1' : '0'}\0${label}`;
+  const classifyOnce = (backendNodeId, label, textLike, description = '') => {
+    const key = `${backendNodeId}\0${textLike ? '1' : '0'}\0${label}\0${description}`;
     if (!classified.has(key)) {
       if (typeof classifyNode !== 'function') {
         classified.set(key, Promise.resolve(null));
       } else {
-        const p = Promise.resolve(classifyNode(backendNodeId, label, textLike)).catch(() => null);
+        const p = Promise.resolve(classifyNode(backendNodeId, label, textLike, description)).catch(() => null);
         classified.set(key, deadlineAt ? withTimeout(p, deadlineAt - Date.now(), null) : p);
       }
     }
@@ -3474,7 +3521,8 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
       const role = n.role?.value;
       const textLike = TEXT_FIELD_ROLES.has(role) || editable(n);
       const label = n.name?.value ?? '';
-      const verdict = idx < FIELDS_CHECKED && Number.isInteger(n.backendDOMNodeId) ? await classifyOnce(n.backendDOMNodeId, label, textLike) : null;
+      const description = n.description?.value ?? '';
+      const verdict = idx < FIELDS_CHECKED && Number.isInteger(n.backendDOMNodeId) ? await classifyOnce(n.backendDOMNodeId, label, textLike, description) : null;
       if (!verdict || verdict.secret) secret.add(n.nodeId);
     }));
   }
@@ -3501,7 +3549,7 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
   for (let i = 0; i < ancList.length; i += GUARD_RESOLVE_CONCURRENCY) {
     const batch = ancList.slice(i, i + GUARD_RESOLVE_CONCURRENCY);
     await Promise.all(batch.map(async (backendNodeId) => {
-      const verdict = await classifyOnce(backendNodeId, '', false);
+      const verdict = await classifyOnce(backendNodeId, '', false, '');
       if (!verdict) failedAncestors.add(backendNodeId);
       else if (verdict.marked) markBackend(backendNodeId);
     }));
@@ -3509,7 +3557,7 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
   for (const [fid, ancs] of fieldToAncestors) {
     if (ancs.some((id) => !checkedAncestors.has(id) || failedAncestors.has(id))) secret.add(fid);
   }
-  if (!secret.size && !taintedBackends.size && !scrubRoot.size) return nodes.map((n) => projectAxNode(n, 'plain', null));
+  if (!secret.size && !taintedBackends.size && !scrubRoot.size && !scrubMeta.size) return nodes.map((n) => projectAxNode(n, 'plain', null));
   const drop = new Set();
   const addTaint = (node) => {
     if (Number.isInteger(node?.backendDOMNodeId) && !taintedBackends.has(node.backendDOMNodeId)) {
@@ -3531,7 +3579,6 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
     addTaint(byId.get(id));
     under(id);
   }
-  const scrubMeta = new Set();
   const nodeRefs = new Map(nodes.map((n) => [n.nodeId, collectAxNodeRefs(n)]));
   const referencesTainted = (nodeId) => {
     const refs = nodeRefs.get(nodeId);
@@ -3676,15 +3723,32 @@ function hearTree() {
     const home = webOrigin(initRes.frameTree.frame.url);
     const closedToken = `c${++guardTokenSeq}`;
     const armedClosedFrames = new Map();
+    const attemptedClosedFrameIds = new Set();
     const usedExtFrameIds = new Set([0]);
     const armClosedForFrame = async (extFrameId) => {
       if (!Number.isInteger(extFrameId) || Date.now() > deadlineAt) return null;
-      const res = await withTimeout(chrome.scripting.executeScript({
+      attemptedClosedFrameIds.add(extFrameId);
+      let closedArmTimedOut = false;
+      const execPromise = Promise.resolve(chrome.scripting.executeScript({
         target: { tabId, frameIds: [extFrameId] },
         injectImmediately: true,
         func: armClosedRootGuard,
         args: [closedToken, home, SECRET_NAME.source, GUARD_NODES_MAX, GUARD_ENTRIES_MAX, GUARD_TTL_MS],
-      }), deadlineAt - Date.now(), null);
+      })).then((lateRes) => {
+        if (closedArmTimedOut && Array.isArray(lateRes)) {
+          const hit = lateRes.find((item) => item?.frameId === extFrameId);
+          if (hit?.result?.ok && hit.result.token === closedToken) {
+            void Promise.resolve(chrome.scripting.executeScript({
+              target: { tabId, frameIds: [extFrameId] },
+              injectImmediately: true,
+              func: cancelClosedRootGuard,
+              args: [closedToken],
+            })).catch(() => undefined);
+          }
+        }
+        return lateRes;
+      }, () => null);
+      const res = await withTimeout(execPromise, deadlineAt - Date.now(), null, () => { closedArmTimedOut = true; });
       if (!Array.isArray(res)) return null;
       const r = res.find((item) => item?.frameId === extFrameId);
       if (!r?.result?.ok || r.result.token !== closedToken || typeof r.result.docToken !== 'string' || !r.result.docToken) return null;
@@ -3784,7 +3848,7 @@ function hearTree() {
         return Boolean(home && home !== 'null' && webOrigin(url) === home);
       };
       // Classify one backendNodeId inside its frame's isolated world without copying DOM attributes across CDP (Round 9 P2-4).
-      const makeClassifier = (contextId, token) => async (backendNodeId, label, textLike) => {
+      const makeClassifier = (contextId, token) => async (backendNodeId, label, textLike, description = '') => {
         if (Date.now() > deadlineAt) return null;
         let timedOut = false;
         const resolvePromise = cmd('DOM.resolveNode', { backendNodeId, executionContextId: contextId })
@@ -3800,7 +3864,7 @@ function hearTree() {
           const hit = await withTimeout(cmd('Runtime.callFunctionOn', {
             objectId,
             functionDeclaration: classifyNodeInWorld.toString(),
-            arguments: [{ value: token }, { value: String(label ?? '') }, { value: Boolean(textLike) }],
+            arguments: [{ value: token }, { value: String(label ?? '') }, { value: Boolean(textLike) }, { value: String(description ?? '') }],
             returnByValue: true,
           }), deadlineAt - Date.now(), null);
           const v = hit && !hit.exceptionDetails ? hit.result?.value : null;
@@ -3921,6 +3985,7 @@ function hearTree() {
         returnByValue: true,
       }).catch(() => undefined))), GUARD_CLEANUP_MS, undefined);
       const armedClosedIds = Array.from(armedClosedFrames.keys());
+      const unconfirmedClosedIds = Array.from(attemptedClosedFrameIds).filter((fid) => !armedClosedFrames.has(fid));
       if (armedClosedIds.length > 0) {
         const closedPost = await withTimeout(chrome.scripting.executeScript({
           target: { tabId, frameIds: armedClosedIds },
@@ -3947,6 +4012,15 @@ function hearTree() {
             args: [closedToken],
           }), GUARD_CLEANUP_MS, undefined);
         }
+      }
+      // Cancel any attempted closed-root arms whose initial executeScript timed out before confirming (Round 12 P3-5).
+      if (unconfirmedClosedIds.length > 0) {
+        await withTimeout(chrome.scripting.executeScript({
+          target: { tabId, frameIds: unconfirmedClosedIds },
+          injectImmediately: true,
+          func: cancelClosedRootGuard,
+          args: [closedToken],
+        }), GUARD_CLEANUP_MS, undefined);
       }
     }
     // Top-level failure empties the tree; child-frame failures are contained to their own `[el, []]` branches (Round 7 P1-2, Round 8 P2-5).

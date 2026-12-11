@@ -2093,6 +2093,8 @@ describe('walk worker', () => {
           for (; i < driverSrc.length; i++) {
             const ch = driverSrc[i];
             if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === inStr) inStr = null; continue; }
+            if (ch === '/' && driverSrc[i + 1] === '/') { i = driverSrc.indexOf('\n', i + 2); if (i < 0) break; continue; }
+            if (ch === '/' && driverSrc[i + 1] === '*') { i = driverSrc.indexOf('*/', i + 2); if (i < 0) break; i++; continue; }
             if (ch === '\'' || ch === '"' || ch === '`') { inStr = ch; continue; }
             if (ch === '{') depth++;
             else if (ch === '}' && --depth === 0) return driverSrc.slice(start, i + 1);
@@ -2406,6 +2408,146 @@ describe('walk worker', () => {
         const closedTaintNoRetry = await ops.hear({ what: 'tree' });
         assert.equal(closedFailAttempts, 1, 'closed-root post-check failure prohibits retries (Round 11 P1-1)');
         assert.deepEqual(closedTaintNoRetry.value, { nodes: [], frames: [], titleRedacted: true, unstable: true });
+
+        // Round 12 P1-1: DOM ancestor taint (`containsFlagged: true`) scrubs collapsed native <option>/<button> names and promotes <select> to secret while keeping unrelated siblings!
+        chrome.scripting.executeScript = ({ func, args: callArgs }) => {
+          if (func?.name === 'armClosedRootGuard') return [{ frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } }];
+          if (func?.name === 'finishClosedRootGuard') return [{ frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } }];
+          return [];
+        };
+        answers['Accessibility.getFullAXTree'] = () => ({
+          nodes: [
+            { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Form' }, childIds: ['2', '5', '6'] },
+            { nodeId: '2', role: { value: 'combobox' }, name: { value: 'Saved' }, value: { value: 'OPT_SECRET_4242' }, backendDOMNodeId: 601, childIds: ['3', '4'] },
+            { nodeId: '3', role: { value: 'option' }, name: { value: 'OPT_SECRET_4242' }, backendDOMNodeId: 602, childIds: [] },
+            { nodeId: '4', role: { value: 'option' }, name: { value: 'Plain' }, backendDOMNodeId: 603, childIds: [] },
+            { nodeId: '5', role: { value: 'button' }, name: { value: 'BTN_SECRET_918273' }, backendDOMNodeId: 604, childIds: [] },
+            { nodeId: '6', role: { value: 'StaticText' }, name: { value: 'Public sibling' }, backendDOMNodeId: 605, childIds: [] },
+          ],
+        });
+        answers['Runtime.evaluate'] = (p) => {
+          const expr = String(p?.expression ?? '');
+          const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+          if (expr.includes('verifyClosedGuardInExtWorld') && tok) return { result: { value: { ok: true, docToken: `${tok}:0` } } };
+          if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok } } };
+          if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'check', token: tok, checkAll: true, rootTitleSecret: false } } };
+          if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok } } };
+          if (expr.includes('cancelTreeGuardInWorld')) return { result: { value: undefined } };
+          return { result: { value: page.seen } };
+        };
+        const prevResolve = answers['DOM.resolveNode'];
+        const prevCallFn = answers['Runtime.callFunctionOn'];
+        answers['DOM.resolveNode'] = ({ backendNodeId }) => ({ object: { objectId: `el-${backendNodeId}` } });
+        answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration }) => {
+          const id = Number(String(objectId ?? '').replace('el-', ''));
+          if (String(functionDeclaration ?? '').includes('classifyNodeInWorld')) return { result: { value: { secret: false, marked: false } } };
+          const hasCollapsedMarked = id === 601 || id === 602 || id === 604;
+          return { result: { value: { direct: false, containsFlagged: hasCollapsedMarked } } };
+        };
+        const collapsedRes = await ops.hear({ what: 'tree' });
+        answers['DOM.resolveNode'] = prevResolve;
+        answers['Runtime.callFunctionOn'] = prevCallFn;
+        const collapsedJson = JSON.stringify(collapsedRes.value);
+        assert.doesNotMatch(collapsedJson, /OPT_SECRET_4242|BTN_SECRET_918273/, 'containsFlagged scrubs collapsed option/button names and promotes select to secret (Round 12 P1-1)');
+        assert.match(collapsedJson, /Public sibling/, 'unrelated sibling text remains intact');
+
+        // Round 12 P1-2: ElementInternals custom element gets pre-snapshot observation so mutating describedby hint flags it, AND unobserved AX controls fail closed!
+        const hintText = makeText('Verification code');
+        const hintSpan = makeEl('span', { id: 'ei-hint' }, [hintText]);
+        const eiCustom = makeEl('x-code-box', { id: 'ei-box', 'aria-describedby': 'ei-hint', 'aria-label': 'Entry' });
+        const unobservedDiv = makeEl('div', { id: 'plain-div', 'aria-label': 'Entry' });
+        const eiDoc = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [makeEl('body', {}, [hintSpan, eiCustom, unobservedDiv])]),
+          getElementById: (id) => (id === 'ei-hint' ? hintSpan : id === 'ei-box' ? eiCustom : id === 'plain-div' ? unobservedDiv : null),
+        };
+        for (const n of [hintText, hintSpan, eiCustom, unobservedDiv]) n.getRootNode = () => eiDoc;
+        const eiSb = vm.createContext({
+          globalThis: null, document: eiDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        eiSb.globalThis = eiSb;
+        assert.equal(vm.runInContext(`(${armSrc})("r12-ei", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, eiSb).armed, true);
+        const eiSt = eiSb.__impeccableTreeGuards.get('r12-ei');
+        assert.equal(eiSt.observedControls.has(eiCustom), true, 'custom element registered in observedControls pre-snapshot (Round 12 P1-2)');
+        // Mutate the describedby hint during capture!
+        eiSt.onMutation([{ type: 'characterData', target: hintText }]);
+        assert.equal(eiSt.mutated.has(eiCustom), true, 'mutating describedby hint flags ElementInternals custom element (Round 12 P1-2)');
+        const eiCls = vm.runInContext(`(${classifySrc})`, eiSb);
+        // Unobserved non-field element reporting AX textLike=true fails closed!
+        assert.equal(eiCls.call(unobservedDiv, 'r12-ei', 'Entry', true, '').secret, true, 'unobserved AX-only control fails closed in classifyNodeInWorld (Round 12 P1-2)');
+        // AX description alone triggers secret classification even when name is neutral!
+        assert.equal(eiCls.call(eiCustom, 'r12-ei', 'Entry', true, 'Enter your 6-digit code').secret, true, 'AX description classified in classifyNodeInWorld (Round 12 P1-2)');
+
+        // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
+        let docMarkedSecretReads = 0;
+        const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });
+        const docDupSpan = makeEl('span', { id: 'dup-lbl' }, [docDupText]);
+        const docMarkedWrap = makeEl('div', { 'data-impeccable-secret-field': '' }, [docDupSpan]);
+        const shadowHost = makeEl('x-shadow-host', {});
+        const closedInput = makeEl('input', { type: 'text', 'aria-labelledby': 'dup-lbl' });
+        const closedRoot = {
+          nodeType: 11,
+          host: shadowHost,
+          firstElementChild: closedInput,
+          childNodes: [closedInput],
+          getElementById: () => null,
+        };
+        closedInput.parentNode = closedRoot;
+        closedInput.getRootNode = () => closedRoot;
+        const scopeDoc = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [makeEl('body', {}, [docMarkedWrap, shadowHost])]),
+          getElementById: (id) => (id === 'dup-lbl' ? docDupSpan : null),
+        };
+        for (const n of [docDupText, docDupSpan, docMarkedWrap, shadowHost]) n.getRootNode = () => scopeDoc;
+        const scopeClosedSb = vm.createContext({
+          globalThis: null, document: scopeDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver,
+          chrome: { dom: { openOrClosedShadowRoot: (el) => (el === shadowHost ? closedRoot : null) } },
+          setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        scopeClosedSb.globalThis = scopeClosedSb;
+        const scopeClosedRes = vm.runInContext(`(${closedArmSrc})("c12-scope", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, scopeClosedSb);
+        assert.equal(scopeClosedRes.ok, true);
+        assert.equal(scopeClosedRes.closedTainted, false, 'unresolved closed-root ID does not cross shadow boundary to document');
+        assert.equal(docMarkedSecretReads, 0, 'closed-root label traversal NEVER reads unrelated document marked text (Round 12 P2-3)');
+        // Even if a label target IS inside a marked ancestor in the same root, closed-root checks hasMarkedAncestor BEFORE reading its text!
+        const scopeClosedSt = scopeClosedSb.__impeccableClosedGuards.get('c12-scope');
+        assert.equal(scopeClosedSt.readClosedLabelTargets([docDupSpan], true, false, null), true, 'marked ancestor taints closed-root label target');
+        assert.equal(docMarkedSecretReads, 0, 'closed-root checks marked ancestor BEFORE reading text node (Round 12 P2-3)');
+
+        // Round 12 P3-5: timed-out armClosedRootGuard STILL invokes cancelClosedRootGuard in finally AND after late completion!
+        const realNowClosed = Date.now;
+        let fakeNowClosed = realNowClosed();
+        Date.now = () => fakeNowClosed;
+        const cancelledClosedTokens = [];
+        let resolveLateClosedArm = null;
+        let closedTokSeen = null;
+        try {
+          chrome.scripting.executeScript = ({ func, args: callArgs }) => {
+            if (func?.name === 'armClosedRootGuard') {
+              closedTokSeen = callArgs[0];
+              fakeNowClosed += 6_000;
+              return new Promise((r) => { resolveLateClosedArm = r; });
+            }
+            if (func?.name === 'cancelClosedRootGuard') {
+              cancelledClosedTokens.push(callArgs[0]);
+              return Promise.resolve([]);
+            }
+            return Promise.resolve([]);
+          };
+          const closedTimedOut = await ops.hear({ what: 'tree' });
+          assert.deepEqual(closedTimedOut.value, { nodes: [], frames: [], titleRedacted: true, unavailable: true });
+          assert.ok(closedTokSeen, 'armClosedRootGuard was started');
+          assert.ok(cancelledClosedTokens.includes(closedTokSeen), 'finally cancels attempted closed-root guard token after timeout (Round 12 P3-5)');
+          const cancelsBeforeLateClosed = cancelledClosedTokens.length;
+          resolveLateClosedArm([{ frameId: 0, documentId: 'd0', result: { ok: true, token: closedTokSeen, docToken: `${closedTokSeen}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } }]);
+          await settle(5);
+          assert.ok(cancelledClosedTokens.length > cancelsBeforeLateClosed, 'late-resolving armClosedRootGuard triggers follow-up cancellation (Round 12 P3-5)');
+        } finally {
+          Date.now = realNowClosed;
+        }
       }
 
       // Round 10 P2-4: hearTree retries on transient snapshot invalidation (recovers on attempt 3) and returns `unstable: true` when invalidation persists!
@@ -2431,7 +2573,7 @@ describe('walk worker', () => {
           const expr = String(p?.expression ?? '');
           const tok = expr.match(/\)\("([^"]+)"/)?.[1];
           if (expr.includes('verifyClosedGuardInExtWorld') && tok) return { result: { value: { ok: true, docToken: `${tok}:0` } } };
-          if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: vm.runInContext(expr, prodSandbox) } };
+          if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok } } };
           if (expr.includes('finishTreeGuardInWorld') && tok) {
             finishAttempts++;
             if (alwaysFailInvalidated || finishAttempts < 3) {

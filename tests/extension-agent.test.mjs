@@ -635,6 +635,40 @@ describe('agent session', () => {
     assert.equal(driver.walk.agent, false);
     await driver.ops.close();
   });
+
+  // Round 12 P2-4: guard failures propagate explicit unstable/unavailable error results with retryability instead of looking like an empty page.
+  it('reports explicit unstable and unavailable tree failures instead of returning a blank success', async () => {
+    const { current, driver } = await loaded;
+    const origHear = driver.ops.hear;
+    try {
+      const opening = call('browser_open', { url: 'http://localhost:3000/' });
+      await until(() => current().ask?.kind === 'site' || current().state === 'walking', 'asked or open');
+      if (current().ask) await press('once');
+      assert.equal((await opening).isError, undefined);
+
+      driver.ops.hear = async (req) => (req.what === 'tree'
+        ? { value: { nodes: [], frames: [], titleRedacted: true, unstable: true } }
+        : origHear(req));
+      const unstableRes = await call('browser_look', { kind: 'tree' });
+      assert.equal(unstableRes.isError, true);
+      assert.equal(unstableRes.status, 'unstable');
+      assert.equal(unstableRes.retryable, true);
+      assert.match(said(unstableRes), /changed while reading/i);
+
+      driver.ops.hear = async (req) => (req.what === 'tree'
+        ? { value: { nodes: [], frames: [], titleRedacted: true, unavailable: true } }
+        : origHear(req));
+      const unavailableRes = await call('browser_look', { kind: 'tree' });
+      assert.equal(unavailableRes.isError, true);
+      assert.equal(unavailableRes.status, 'unavailable');
+      assert.equal(unavailableRes.retryable, false);
+      assert.match(said(unavailableRes), /could not be verified safely/i);
+    } finally {
+      driver.ops.hear = origHear;
+      await call('browser_end').catch(() => undefined);
+      toExtension({ type: 'agent-gone' });
+    }
+  });
 });
 
 // Edge 3 of the approved design (Loop answer 01a234ac): align places a small icon by the pixels already drawn on the
