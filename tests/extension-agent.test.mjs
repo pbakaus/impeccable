@@ -182,7 +182,7 @@ describe('agent session', () => {
     },
     tabGroups: { async update() {}, async get() { return { title: 'Impeccable · Claude Code' }; } },
     windows: { async get() { return { focused: true, state: 'normal', width: 800, height: 600 }; }, async getLastFocused() { return { id: 7 }; } },
-    sidePanel: { async open({ windowId }) { panel.opened.push(windowId); }, async close({ windowId }) { panel.closed.push(windowId); }, async setPanelBehavior() {}, async setOptions() {} },
+    sidePanel: { async open({ tabId, windowId }) { panel.opened.push(tabId ?? windowId); }, async close({ tabId, windowId }) { panel.closed.push(tabId ?? windowId); }, async setPanelBehavior() {}, async setOptions() {} },
     offscreen: { async createDocument() {} },
     webNavigation: { frames: [{ frameId: 0, parentFrameId: -1 }], async getAllFrames() { return this.frames; } },
     scripting: { async executeScript({ func }) { return ['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name) ? [{ frameId: 0, result: 0 }] : []; } },
@@ -239,7 +239,7 @@ describe('agent session', () => {
     assert.equal(panel.opened.length, opens);
     for (const listener of listeners['notice-clicked']) listener('impeccable-agent-site');
     await until(() => panel.opened.length > opens, 'the panel to open');
-    assert.deepEqual([panel.opened.at(-1), shown.notices.size, current().ask?.kind], [1, 0, 'site']);
+    assert.deepEqual([panel.opened.at(-1), shown.notices.size, current().ask?.kind], [3, 0, 'site']);
     // A Yes isn't one of a site question's answers: nothing opens on it.
     assert.deepEqual(await press('yes'), { ok: false });
     assert.deepEqual(await press('no'), { ok: true });
@@ -387,6 +387,11 @@ describe('agent session', () => {
     const going = call('browser_act', { op: 'goto', url: 'https://github.com/acme' });
     await until(() => current().ask?.kind === 'site', 'the question');
     assert.equal(current().ask.what, 'github.com');
+    // Clicking the notification while the agent already has a tab opens the panel on the agent's tab (11), not the earlier tab (3).
+    const opens = panel.opened.length;
+    for (const listener of listeners['notice-clicked']) listener('impeccable-agent-site');
+    await until(() => panel.opened.length > opens, 'the panel to open on the agent tab');
+    assert.equal(panel.opened.at(-1), 11);
     assert.deepEqual(await press('once'), { ok: true });
     const result = await going;
     assert.equal(result.isError, undefined, said(result));
@@ -528,12 +533,27 @@ describe('agent session', () => {
     panel.windows = [2];
     let [opens, closes] = [panel.opened.length, panel.closed.length];
     await session();
-    assert.deepEqual([panel.opened.slice(opens), panel.closed.slice(closes), current()], [[1], [1], empty]);
+    assert.deepEqual([panel.opened.slice(opens), panel.closed.slice(closes), current()], [[3], [3], empty]);
     // Open there when it began: neither opened nor closed, and back at its default view.
     panel.windows = [1];
     [opens, closes] = [panel.opened.length, panel.closed.length];
     await session();
     assert.deepEqual([panel.opened.slice(opens), panel.closed.slice(closes), current()], [[], [], empty]);
+    // Open on the initial tab, then notification opens the panel on the agent's own tab (11): only tab 11 closes at session end.
+    panel.windows = [1];
+    [opens, closes] = [panel.opened.length, panel.closed.length];
+    const opening = call('browser_open', { url: 'https://linear.app/acme' });
+    await until(() => current().ask?.kind === 'site' || current().state === 'walking', 'asked or open');
+    if (current().ask) await press('once');
+    assert.equal((await opening).isError, undefined);
+    const going = call('browser_act', { op: 'goto', url: 'https://news.example.com/' });
+    await until(() => current().ask?.kind === 'site', 'second-site question');
+    for (const listener of listeners['notice-clicked']) listener('impeccable-agent-site');
+    await until(() => panel.opened.length > opens, 'agent tab panel opened');
+    await press('no');
+    await going;
+    assert.equal((await call('browser_end')).isError, undefined);
+    assert.deepEqual([panel.opened.slice(opens), panel.closed.slice(closes), current()], [[11], [11], empty]);
     panel.windows = [];
     toExtension({ type: 'agent-gone' });
   });

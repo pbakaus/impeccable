@@ -580,17 +580,25 @@ describe('walk worker', () => {
   const sockets = [];
   globalThis.WebSocket = class { static OPEN = 1; constructor(url, protocols) { Object.assign(this, { url, protocols }); sockets.push(this); } close() {} };
   const toolbar = [];
+  const panelOptions = [];
+  const panelOpened = [];
+  const panelClosed = [];
   const titles = [];
   globalThis.chrome = {
     runtime: {
       id: 'ext', onMessage: event('message'), onConnect: event('connect'), onInstalled: event('installed'), onStartup: event('startup'),
       getURL: (file) => `chrome-extension://ext/${file}`, async sendMessage() {}, getManifest: () => MANIFEST,
     },
-    action: { async setPopup({ popup }) { toolbar.push({ popup }); }, async setBadgeText() {}, async setBadgeBackgroundColor() {}, async setTitle({ title }) { titles.push(title); } },
+    action: { onClicked: event('action-clicked'), async setPopup({ popup }) { toolbar.push({ popup }); }, async setBadgeText() {}, async setBadgeBackgroundColor() {}, async setTitle({ title }) { titles.push(title); } },
     debugger: { onEvent: event('debugger-event'), onDetach: event('detach') },
     storage: { session: area(), local: area(), sync: { async get(defaults) { return defaults; } } },
     tabs: { onRemoved: event('removed'), onReplaced: event('replaced'), onCreated: event('created'), onUpdated: event('updated'), async sendMessage() {} },
-    sidePanel: { async open() {}, async setPanelBehavior({ openPanelOnActionClick }) { toolbar.push({ openPanelOnActionClick }); } },
+    sidePanel: {
+      async open(where) { panelOpened.push(where); },
+      async close(where) { panelClosed.push(where); },
+      async setOptions(options) { panelOptions.push(options); },
+      async setPanelBehavior({ openPanelOnActionClick }) { toolbar.push({ openPanelOnActionClick }); },
+    },
     // The walked tab's frames: the top document alone, unless a test gives it more.
     webNavigation: { frames: [{ frameId: 0, parentFrameId: -1 }], async getAllFrames() { return this.frames; }, onCommitted: event('committed') },
     // The extension's own cover, and its blank fields for a sign-in's still, run in the top document (frame 0); nothing else answers.
@@ -648,12 +656,55 @@ describe('walk worker', () => {
     assert.equal(heard[0].hello.helpers, hashed);
   });
 
-  it('keeps the toolbar icon on the side panel through a walk and after it, never a popup', async () => {
+  it('keeps the side panel tab-scoped from the toolbar icon and outing page, never global or a popup', async () => {
     await loaded;
     // The server calls the walk off.
     sockets.at(-1).onclose({ reason: 'cancelled' });
-    assert.deepEqual(toolbar, [{ openPanelOnActionClick: true }]);
+    assert.deepEqual(toolbar, [{ openPanelOnActionClick: false }]);
+    assert.deepEqual(panelOptions.filter((option) => !('tabId' in option)), [{ enabled: false }]);
     assert.equal('default_popup' in MANIFEST.action, false);
+
+    // Clicking the toolbar icon enables and opens the side panel for that tab only.
+    const [optsBefore, opensBefore, closesBefore] = [panelOptions.length, panelOpened.length, panelClosed.length];
+    for (const listener of listeners['action-clicked']) listener({ id: 4, windowId: 1 });
+    assert.deepEqual(panelOptions.slice(optsBefore), [{ tabId: 4, path: MANIFEST.side_panel.default_path, enabled: true }]);
+    assert.deepEqual(panelOpened.slice(opensBefore), [{ tabId: 4 }]);
+
+    // Once that tab's panel connects, clicking the toolbar icon on that tab toggles it closed and disables it.
+    const portListeners = { message: [], disconnect: [] };
+    const port = {
+      name: 'panel-tab',
+      posted: [],
+      postMessage(msg) { this.posted.push(msg); },
+      onMessage: { addListener: (fn) => portListeners.message.push(fn) },
+      onDisconnect: { addListener: (fn) => portListeners.disconnect.push(fn) },
+    };
+    for (const listener of listeners.connect) listener(port);
+    for (const listener of portListeners.message) listener({ tabId: 4 });
+    for (const listener of listeners['action-clicked']) listener({ id: 4, windowId: 1 });
+    assert.deepEqual(panelOptions.at(-1), { tabId: 4, enabled: false });
+    assert.deepEqual(panelClosed.slice(closesBefore), [{ tabId: 4 }]);
+
+    // Closing a tab's panel via Chrome's close button (port disconnect) disables it for that tab so it does not linger.
+    for (const listener of listeners['action-clicked']) listener({ id: 9, windowId: 1 });
+    assert.deepEqual(panelOpened.at(-1), { tabId: 9 });
+    const otherListeners = { message: [], disconnect: [] };
+    const otherPort = {
+      name: 'panel-tab',
+      postMessage() {},
+      onMessage: { addListener: (fn) => otherListeners.message.push(fn) },
+      onDisconnect: { addListener: (fn) => otherListeners.disconnect.push(fn) },
+    };
+    for (const listener of listeners.connect) listener(otherPort);
+    for (const listener of otherListeners.message) listener({ tabId: 9 });
+    for (const listener of otherListeners.disconnect) listener();
+    assert.deepEqual(panelOptions.at(-1), { tabId: 9, enabled: false });
+
+    // An outing page's open request enables and opens the side panel for its own tab only.
+    const beforePageOpen = panelOpened.length;
+    for (const listener of listeners.message) listener({ panel: 'open' }, fromPage, () => undefined);
+    assert.deepEqual(panelOptions.at(-1), { tabId: 4, path: MANIFEST.side_panel.default_path, enabled: true });
+    assert.deepEqual(panelOpened.slice(beforePageOpen), [{ tabId: 4 }]);
   });
 
   it('ends a walk the server switched off as failed, said once in the panel and the toolbar', async () => {
