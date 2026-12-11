@@ -1217,7 +1217,7 @@ describe('walk worker', () => {
     const { ops } = await walked();
     const longToken = `tok_${'a1b2c3d4'.repeat(18)}`;
     const tree = [
-      { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Verify' }, backendDOMNodeId: 2001, childIds: ['2', '3', '4', '5', '6', '7', '8', '9', '13', '14', '15', '16', '17', '18', '10', '11', '12'] },
+      { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Verify' }, backendDOMNodeId: 2001, childIds: ['2', '3', '4', '5', '6', '7', '8', '9', '13', '14', '15', '16', '17', '18', '19', '10', '11', '12'] },
       { nodeId: '2', role: { value: 'StaticText' }, name: { value: 'Enter code' }, childIds: [] },
       { nodeId: '3', role: { value: 'generic' }, childIds: ['31', '32', '33', '34', '35', '36'] },
       { nodeId: '31', role: { value: 'StaticText' }, name: { value: '1' }, childIds: ['310'] },
@@ -1244,6 +1244,9 @@ describe('walk worker', () => {
       { nodeId: '16', role: { value: 'StaticText' }, name: { value: 'All good' }, childIds: [] },
       { nodeId: '17', role: { value: 'textbox' }, name: { value: 'Access token' }, value: { value: longToken }, backendDOMNodeId: 17, childIds: [] },
       { nodeId: '18', role: { value: 'StaticText' }, name: { value: `Copied: ${longToken}` }, childIds: [] },
+      { nodeId: '19', role: { value: 'heading' }, name: { value: 'Code 123456 Resend code' }, backendDOMNodeId: 19, childIds: ['191', '192'] },
+      { nodeId: '191', role: { value: 'StaticText' }, name: { value: 'Code 123456 ' }, childIds: [] },
+      { nodeId: '192', role: { value: 'link' }, name: { value: 'Resend code' }, backendDOMNodeId: 192, childIds: [] },
       { nodeId: '10', role: { value: 'combobox' }, name: { value: 'Expiry month' }, value: { value: 'Month' }, backendDOMNodeId: 10, childIds: [] },
       { nodeId: '11', role: { value: 'combobox' }, name: { value: 'Expiry year' }, value: { value: '2027' }, backendDOMNodeId: 11, childIds: [] },
       { nodeId: '12', role: { value: 'StaticText' }, name: { value: 'Monthly plan billed through 2027' }, childIds: [] },
@@ -1281,6 +1284,10 @@ describe('walk worker', () => {
       assert.equal(byId.has('152'), false);
       assert.equal(byId.get('16')?.name?.value, 'All good');
       assert.equal(byId.get('18')?.name?.value, 'Copied: (hidden)');
+      assert.equal(byId.get('19')?.name?.value, 'Code (number hidden) Resend code');
+      assert.equal(byId.get('191')?.name?.value, 'Code (number hidden)');
+      assert.equal(byId.get('192')?.name?.value, 'Resend code');
+      assert.equal(byId.get('192')?.backendDOMNodeId, 192);
       assert.equal(byId.get('12')?.name?.value, 'Monthly plan billed through 2027');
 
       // Unchecked fields past 200 stay hidden themselves without teaching their values to redact ordinary page text.

@@ -2008,7 +2008,7 @@ function redactCopiedSecrets(nodes, byId, secret, confirmedTyped, drop, under) {
   if (nodes.length) walk(nodes[0].nodeId);
   for (const n of nodes) if (!visited.has(n.nodeId)) walk(n.nodeId);
   flush();
-  const hasField = (id) => (byId.get(id)?.childIds ?? []).some((c) => { const n = byId.get(c); return Boolean(n && (secret.has(c) || isFieldNode(n) || hasField(c))); });
+  const hasControl = (id) => (byId.get(id)?.childIds ?? []).some((c) => { const n = byId.get(c); return Boolean(n && (secret.has(c) || isFieldNode(n) || TREE_WHOLE.has(axStr(n.role)) || axStr(n.role) === 'treeitem' || hasControl(c))); });
   for (const n of nodes) {
     if (drop.has(n.nodeId) || secret.has(n.nodeId)) continue;
     const patch = patches.get(n.nodeId) ?? {};
@@ -2019,7 +2019,7 @@ function redactCopiedSecrets(nodes, byId, secret, confirmedTyped, drop, under) {
     }
     if (!patch.name && !patch.description && !patch.value) continue;
     patches.set(n.nodeId, patch);
-    if (axStr(n.role) === 'StaticText' || (TREE_WHOLE.has(axStr(n.role)) && !hasField(n.nodeId))) under(n.nodeId);
+    if (axStr(n.role) === 'StaticText' || (TREE_WHOLE.has(axStr(n.role)) && !hasControl(n.nodeId))) under(n.nodeId);
   }
   return patches;
 }
