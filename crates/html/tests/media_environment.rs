@@ -335,6 +335,61 @@ fn no_preference_keeps_recording_dot_animation() {
             .any(|f| f.antipattern == "pulsing-dot" && f.snippet.contains(".rec-mark")),
         "{findings:?}"
     );
+    assert!(
+        findings
+            .iter()
+            .all(|f| f.antipattern != "pulsing-dot" || (!f.snippet.contains(".loader-dots") && !f.snippet.contains(".busy-dot"))),
+        "loader dots in pulsing-dot.html must not flag: {findings:?}"
+    );
+}
+
+#[test]
+fn pulsing_dot_skips_bare_three_dot_loader_but_keeps_lone_role_status_dot() {
+    let bare_loader = r#"<!doctype html><html><head><style>
+        .dots i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; animation: pulse 1.2s infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
+    </style></head><body><div class="mid"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></div></body></html>"#;
+    let f1 = detect_html_source(bare_loader, Path::new("loader.html"), &DetectHtmlOptions::default());
+    assert!(f1.iter().all(|f| f.antipattern != "pulsing-dot"), "{f1:?}");
+
+    let status_dot = r#"<!doctype html><html><head><style>
+        .live { display: inline-block; width: 8px; height: 8px; border-radius: 50%; animation: pulse 2s infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+    </style></head><body><div role="status"><span class="live"></span> All systems operational</div></body></html>"#;
+    let f2 = detect_html_source(status_dot, Path::new("status.html"), &DetectHtmlOptions::default());
+    assert!(f2.iter().any(|f| f.antipattern == "pulsing-dot"), "{f2:?}");
+
+    // Structural pseudo-class matching only 1 of 3 siblings must NOT be treated as a 3-dot loader.
+    let nth_dot = r#"<!doctype html><html><head><style>
+        .dot:nth-child(1) { display: inline-block; width: 8px; height: 8px; border-radius: 50%; animation: pulse 2s infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+    </style></head><body><span class="group"><i class="dot"></i><i class="dot"></i><i class="dot"></i></span></body></html>"#;
+    let f3 = detect_html_source(nth_dot, Path::new("nth.html"), &DetectHtmlOptions::default());
+    assert!(
+        f3.iter().any(|f| f.antipattern == "pulsing-dot"),
+        "nth-child(1) matching 1 of 3 siblings must still flag: {f3:?}"
+    );
+
+    // Tailwind loaders inside aria-busy="true" or bare 3-dot groups are silent; lone Tailwind dots still flag.
+    let tw_busy = r#"<!doctype html><html><body><div aria-busy="true"><span class="animate-pulse w-2 h-2 rounded-full"></span></div></body></html>"#;
+    let f4 = detect_html_source(tw_busy, Path::new("tw-busy.html"), &DetectHtmlOptions::default());
+    assert!(f4.iter().all(|f| f.antipattern != "pulsing-dot"), "{f4:?}");
+
+    let tw_dots = r#"<!doctype html><html><body><span class="dots"><i class="animate-pulse w-1.5 h-1.5 rounded-full"></i><i class="animate-pulse w-1.5 h-1.5 rounded-full"></i><i class="animate-pulse w-1.5 h-1.5 rounded-full"></i></span></body></html>"#;
+    let f5 = detect_html_source(tw_dots, Path::new("tw-dots.html"), &DetectHtmlOptions::default());
+    assert!(f5.iter().all(|f| f.antipattern != "pulsing-dot"), "{f5:?}");
+
+    let tw_lone = r#"<!doctype html><html><body><div role="status"><span class="animate-pulse w-2 h-2 rounded-full"></span> Live</div></body></html>"#;
+    let f6 = detect_html_source(tw_lone, Path::new("tw-lone.html"), &DetectHtmlOptions::default());
+    assert!(f6.iter().any(|f| f.antipattern == "pulsing-dot"), "{f6:?}");
+
+    // Interaction-state pseudo-classes (`:hover`) on a loader inside `aria-busy="true"` are stripped before matching.
+    let hover_loader = r#"<!doctype html><html><head><style>
+        button:hover .busy-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; animation: pulse 1.2s infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
+    </style></head><body><button aria-busy="true"><span class="busy-dot"></span></button></body></html>"#;
+    let f7 = detect_html_source(hover_loader, Path::new("hover-loader.html"), &DetectHtmlOptions::default());
+    assert!(f7.iter().all(|f| f.antipattern != "pulsing-dot"), "{f7:?}");
 }
 
 #[test]

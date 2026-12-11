@@ -1221,6 +1221,23 @@ fn pattern_finding_stands<'s>(
     index: &once_cell::unsync::OnceCell<crate::checks::css_scan::CssHostIndex<'s>>,
 ) -> Option<Option<Vec<ElId>>> {
     let Some(selector) = f.selector.as_deref().filter(|s| !s.is_empty()) else {
+        if f.id == "pulsing-dot" {
+            if let Some(anim) = crate::checks::css_scan::tailwind_pulsing_dot_anim(&f.snippet) {
+                let tw_matches: Vec<ElId> = super::dom::elements_deep(dom)
+                    .into_iter()
+                    .filter(|&el| {
+                        dom.attr(el, "class").is_some_and(|cls| {
+                            crate::checks::css_scan::class_matches_tailwind_pulsing_dot(&cls, anim)
+                        })
+                    })
+                    .collect();
+                if !tw_matches.is_empty()
+                    && tw_matches.iter().all(|&el| live_pulsing_dot_is_loader(dom, el, &tw_matches))
+                {
+                    return None;
+                }
+            }
+        }
         return Some(None);
     };
     // A side bar in a hover or focus state paints on the elements its
@@ -1258,6 +1275,15 @@ fn pattern_finding_stands<'s>(
     // encode data rather than surface ornament (REN-2880).
     if f.id == "repeating-stripes-gradient"
         && matches.iter().all(|&el| live_stripe_is_data_mark_or_legend_pattern(dom, el))
+    {
+        return None;
+    }
+    // Pulsing dots inside an active loading/progress indicator (`aria-busy="true"`,
+    // `role="progressbar"`, or a dedicated 3+ dot empty sibling loader such as
+    // `<span class="dots"><i></i><i></i><i></i></span>`) represent work in
+    // progress rather than a decorative static status dot.
+    if f.id == "pulsing-dot"
+        && matches.iter().all(|&el| live_pulsing_dot_is_loader(dom, el, &matches))
     {
         return None;
     }
@@ -1465,6 +1491,49 @@ fn live_stripe_is_data_mark_or_legend_pattern(dom: &dyn Dom, el: ElId) -> bool {
         }
     }
     false
+}
+
+/// Whether `el` (one of the `matches` of a `pulsing-dot` CSS rule) belongs to
+/// an active loading/progress indicator rather than a decorative status dot:
+/// either it sits inside an `aria-busy="true"` or `role="progressbar"` subtree,
+/// or it is one of 3+ empty identical-tag sibling dots inside a dedicated
+/// non-root wrapper element (e.g. `<span class="dots"><i></i><i></i><i></i></span>`).
+fn live_pulsing_dot_is_loader(dom: &dyn Dom, el: ElId, matches: &[ElId]) -> bool {
+    let mut cur = if el == 0 { None } else { Some(el) };
+    while let Some(c) = cur {
+        if dom.attr(c, "aria-busy").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")) {
+            return true;
+        }
+        if dom
+            .attr(c, "role")
+            .is_some_and(|v| v.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("progressbar")))
+        {
+            return true;
+        }
+        cur = super::dom::composed_parent(dom, c);
+    }
+    if !dom.text_content(el).trim().is_empty() || !dom.children(el).is_empty() {
+        return false;
+    }
+    let Some(parent) = dom.parent(el) else { return false };
+    let parent_tag = tag_lower(dom, parent);
+    if matches!(parent_tag.as_str(), "html" | "body" | "main") {
+        return false;
+    }
+    if !dom.text_content(parent).trim().is_empty() {
+        return false;
+    }
+    let kids = dom.children(parent);
+    if kids.len() < 3 {
+        return false;
+    }
+    let el_tag = tag_lower(dom, el);
+    kids.iter().all(|k| {
+        matches.contains(k)
+            && tag_lower(dom, *k) == el_tag
+            && dom.text_content(*k).trim().is_empty()
+            && dom.children(*k).is_empty()
+    })
 }
 
 /// For each part of a selector list (split on commas outside quotes,
@@ -6402,6 +6471,165 @@ mod page_level_form_tests {
         assert!(
             ds_unfolded.page_level.iter().all(|f| f.type_ != "design-system-font"),
             "Google Fonts page-level check stays deduped when elements already reported the font"
+        );
+    }
+
+    #[test]
+    fn pulsing_dot_skips_active_loaders_and_three_dot_groups_but_keeps_status_dots() {
+        let style_dot = |d: &mut FakeDom, el: ElId, sel: &str| {
+            d.add_selector(el, sel);
+            d.set_rect(el, 20.0, 20.0, 6.0, 6.0);
+            d.set_style(el, "display", "inline-block");
+            d.set_style(el, "visibility", "visible");
+            d.set_style(el, "opacity", "1");
+            d.set_style(el, "backgroundColor", "rgb(34, 197, 94)");
+            d.set_style(el, "animationName", "pulse");
+            d.set_style(el, "animationIterationCount", "infinite");
+        };
+
+        // 1. Three-dot loader inside `role="status" aria-busy="true"` -> silent.
+        let (mut d1, body1) = page(
+            ".dots i{width:6px;height:6px;border-radius:50%;animation:pulse 1.2s infinite}@keyframes pulse{0%,100%{opacity:1}50%{opacity:.2}}",
+        );
+        let status1 = d1.add(Some(body1), "div");
+        d1.set_attr(status1, "role", "status");
+        d1.set_attr(status1, "aria-busy", "true");
+        let wrap1 = d1.add(Some(status1), "span");
+        d1.set_attr(wrap1, "class", "dots");
+        d1.set_attr(wrap1, "aria-hidden", "true");
+        for _ in 0..3 {
+            let dot = d1.add(Some(wrap1), "i");
+            style_dot(&mut d1, dot, ".dots i");
+        }
+        assert!(
+            details(&scan(&d1), "pulsing-dot").is_empty(),
+            "3-dot aria-busy loader should not flag: {:?}",
+            details(&scan(&d1), "pulsing-dot")
+        );
+
+        // 2. Bare 3-dot loader `<span class="dots"><i></i><i></i><i></i></span>`
+        // without `aria-busy` -> still silent.
+        let (mut d2, body2) = page(
+            ".dots i{width:6px;height:6px;border-radius:50%;animation:pulse 1.2s infinite}@keyframes pulse{0%,100%{opacity:1}50%{opacity:.2}}",
+        );
+        let mid2 = d2.add(Some(body2), "div");
+        d2.set_attr(mid2, "class", "mid");
+        let wrap2 = d2.add(Some(mid2), "span");
+        d2.set_attr(wrap2, "class", "dots");
+        for _ in 0..3 {
+            let dot = d2.add(Some(wrap2), "i");
+            style_dot(&mut d2, dot, ".dots i");
+        }
+        assert!(
+            details(&scan(&d2), "pulsing-dot").is_empty(),
+            "bare 3-dot loader should not flag: {:?}",
+            details(&scan(&d2), "pulsing-dot")
+        );
+
+        // 3. Single dot inside `role="progressbar"` -> silent.
+        let (mut d3, body3) = page(
+            ".busy-dot{width:8px;height:8px;border-radius:50%;animation:pulse 1.2s infinite}@keyframes pulse{0%,100%{opacity:1}50%{opacity:.2}}",
+        );
+        let prog3 = d3.add(Some(body3), "div");
+        d3.set_attr(prog3, "role", "progressbar");
+        let dot3 = d3.add(Some(prog3), "span");
+        d3.set_attr(dot3, "class", "busy-dot");
+        style_dot(&mut d3, dot3, ".busy-dot");
+        assert!(
+            details(&scan(&d3), "pulsing-dot").is_empty(),
+            "progressbar dot should not flag: {:?}",
+            details(&scan(&d3), "pulsing-dot")
+        );
+
+        // 4. Lone decorative pulsing dot inside `role="status"` without
+        // `aria-busy="true"` -> MUST STILL FLAG.
+        let (mut d4, body4) = page(
+            ".live-dot{width:8px;height:8px;border-radius:50%;animation:pulse 2s infinite}@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}",
+        );
+        let status4 = d4.add(Some(body4), "div");
+        d4.set_attr(status4, "role", "status");
+        let dot4 = d4.add(Some(status4), "span");
+        d4.set_attr(dot4, "class", "live-dot");
+        style_dot(&mut d4, dot4, ".live-dot");
+        assert!(
+            !details(&scan(&d4), "pulsing-dot").is_empty(),
+            "lone decorative status dot without aria-busy must still flag"
+        );
+
+        // 5. Same selector used on BOTH a 3-dot loader AND a lone status dot ->
+        // MUST STILL FLAG because not every matched element is a loader.
+        let (mut d5, body5) = page(
+            ".dot{width:8px;height:8px;border-radius:50%;animation:pulse 1.5s infinite}@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}",
+        );
+        let wrap5 = d5.add(Some(body5), "span");
+        for _ in 0..3 {
+            let dot = d5.add(Some(wrap5), "i");
+            d5.set_attr(dot, "class", "dot");
+            style_dot(&mut d5, dot, ".dot");
+        }
+        let lone5 = d5.add(Some(body5), "span");
+        d5.set_attr(lone5, "class", "dot");
+        style_dot(&mut d5, lone5, ".dot");
+        assert!(
+            !details(&scan(&d5), "pulsing-dot").is_empty(),
+            "mixed selector matching both a 3-dot loader and a lone dot must still flag"
+        );
+
+        // 6. Three sibling elements that contain child nodes (e.g. icons) are not
+        // empty dot loaders -> MUST STILL FLAG.
+        let (mut d6, body6) = page(
+            ".orb{width:10px;height:10px;border-radius:50%;animation:pulse 1.5s infinite}@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}",
+        );
+        let row6 = d6.add(Some(body6), "div");
+        for _ in 0..3 {
+            let orb = d6.add(Some(row6), "span");
+            d6.set_attr(orb, "class", "orb");
+            d6.add(Some(orb), "svg");
+            style_dot(&mut d6, orb, ".orb");
+        }
+        assert!(
+            !details(&scan(&d6), "pulsing-dot").is_empty(),
+            "3 sibling wrappers containing child elements must not be treated as empty loader dots"
+        );
+
+        // 7. Tailwind `animate-pulse` dot inside `aria-busy="true"` -> silent.
+        let (mut d7, body7) = page("");
+        d7.html_for_patterns = r#"<html><head></head><body><div aria-busy="true"><span class="animate-pulse w-2 h-2 rounded-full"></span></div></body></html>"#.to_string();
+        let busy7 = d7.add(Some(body7), "div");
+        d7.set_attr(busy7, "aria-busy", "true");
+        let dot7 = d7.add(Some(busy7), "span");
+        d7.set_attr(dot7, "class", "animate-pulse w-2 h-2 rounded-full");
+        assert!(
+            details(&scan(&d7), "pulsing-dot").is_empty(),
+            "Tailwind loader inside aria-busy should not flag: {:?}",
+            details(&scan(&d7), "pulsing-dot")
+        );
+
+        // 8. Tailwind bare 3-dot loader -> silent.
+        let (mut d8, body8) = page("");
+        d8.html_for_patterns = r#"<html><head></head><body><span class="dots"><i class="animate-pulse w-1.5 h-1.5 rounded-full"></i><i class="animate-pulse w-1.5 h-1.5 rounded-full"></i><i class="animate-pulse w-1.5 h-1.5 rounded-full"></i></span></body></html>"#.to_string();
+        let wrap8 = d8.add(Some(body8), "span");
+        d8.set_attr(wrap8, "class", "dots");
+        for _ in 0..3 {
+            let dot = d8.add(Some(wrap8), "i");
+            d8.set_attr(dot, "class", "animate-pulse w-1.5 h-1.5 rounded-full");
+        }
+        assert!(
+            details(&scan(&d8), "pulsing-dot").is_empty(),
+            "Tailwind bare 3-dot loader should not flag: {:?}",
+            details(&scan(&d8), "pulsing-dot")
+        );
+
+        // 9. Tailwind lone decorative dot -> MUST STILL FLAG.
+        let (mut d9, body9) = page("");
+        d9.html_for_patterns = r#"<html><head></head><body><div role="status"><span class="animate-pulse w-2 h-2 rounded-full"></span> Online</div></body></html>"#.to_string();
+        let status9 = d9.add(Some(body9), "div");
+        d9.set_attr(status9, "role", "status");
+        let dot9 = d9.add(Some(status9), "span");
+        d9.set_attr(dot9, "class", "animate-pulse w-2 h-2 rounded-full");
+        assert!(
+            !details(&scan(&d9), "pulsing-dot").is_empty(),
+            "Tailwind lone decorative dot must still flag"
         );
     }
 }

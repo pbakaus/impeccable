@@ -3267,6 +3267,42 @@ pub fn scan_css_text_for_pulsing_dot(content: &str, markup: Option<&str>) -> Vec
     findings
 }
 
+/// Extracts `"ping"` or `"pulse"` from a Tailwind `pulsing-dot` finding
+/// snippet (`"animate-<name> on tiny rounded-full element..."`).
+pub fn tailwind_pulsing_dot_anim(snippet: &str) -> Option<&str> {
+    let rest = snippet.strip_prefix("animate-")?;
+    let anim = rest.split_ascii_whitespace().next()?;
+    if matches!(anim, "ping" | "pulse") {
+        Some(anim)
+    } else {
+        None
+    }
+}
+
+/// Whether a `class` attribute value matches the Tailwind `pulsing-dot`
+/// check for the given animation name (`"ping"` or `"pulse"`).
+pub fn class_matches_tailwind_pulsing_dot(cls: &str, anim: &str) -> bool {
+    let matched = match TW_ANIMATE_RE.captures(cls) {
+        Some(c) => match c.get(1) {
+            Some(m) => m.as_str(),
+            None => return false,
+        },
+        None => return false,
+    };
+    if matched != anim || !TW_ROUNDED_FULL_RE.is_match(cls) || !TW_TINY_SIZE_RE.is_match(cls) {
+        return false;
+    }
+    if let (Some(w), Some(h)) = (tw_side_px(cls, "w"), tw_side_px(cls, "h")) {
+        if w < 2.0 || h < 2.0 || w > 16.0 || h > 16.0 {
+            return false;
+        }
+        if math_max(w, h) > PULSE_DOT_MAX_ASPECT * math_min(w, h) {
+            return false;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

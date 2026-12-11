@@ -185,6 +185,11 @@ fn run_rule(
 static PSEUDO_STRIP_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"::?[a-zA-Z-]+(\([^)]*\))?").expect("PSEUDO_STRIP_RE"));
 
+static PSEUDO_ELEM_STRIP_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"::[a-zA-Z-]+(\([^)]*\))?|:(?:before|after|first-line|first-letter)\b")
+        .expect("PSEUDO_ELEM_STRIP_RE")
+});
+
 fn read_source(file_path: &Path) -> Result<String, HtmlEngineError> {
     let bytes = std::fs::read(file_path).map_err(|source| HtmlEngineError::Read {
         path: file_path.to_string_lossy().into_owned(),
@@ -438,6 +443,45 @@ pub fn detect_html_source(
                     }
                     hosts = matches;
                 }
+                if f.id == "pulsing-dot" {
+                    // Preserve structural pseudo-classes (e.g. `:nth-child(1)`)
+                    // when gathering matches for the loader exemption; strip only
+                    // pseudo-elements (and state pseudo-classes if needed).
+                    let no_pseudo_el = PSEUDO_ELEM_STRIP_RE.replace_all(selector, "");
+                    let state_free = impeccable_core::checks::side_bar::without_state_pseudos(
+                        impeccable_core::js::trim(&no_pseudo_el),
+                    );
+                    let query = impeccable_core::js::trim(&state_free);
+                    let loader_matches = if !query.is_empty() && doc.compile(query).is_ok() {
+                        Some(doc.query_selector_all(query))
+                    } else {
+                        None
+                    };
+                    if let Some(lm) = loader_matches {
+                        if !lm.is_empty()
+                            && lm.iter().all(|el| static_pulsing_dot_is_loader(el, &lm))
+                        {
+                            continue;
+                        }
+                    }
+                }
+            } else if f.id == "pulsing-dot" {
+                if let Some(anim) = impeccable_core::checks::css_scan::tailwind_pulsing_dot_anim(&f.snippet) {
+                    let tw_matches: Vec<StaticElement<'_>> = doc
+                        .query_selector_all("[class]")
+                        .into_iter()
+                        .filter(|el| {
+                            el.get_attribute("class").is_some_and(|cls| {
+                                impeccable_core::checks::css_scan::class_matches_tailwind_pulsing_dot(cls, anim)
+                            })
+                        })
+                        .collect();
+                    if !tw_matches.is_empty()
+                        && tw_matches.iter().all(|el| static_pulsing_dot_is_loader(el, &tw_matches))
+                    {
+                        continue;
+                    }
+                }
             }
             // A side bar from the style text stands at 2px, and thinner on
             // a rounded box; a band across the top or bottom only on a card
@@ -629,6 +673,46 @@ fn count_colour_pairs(
             keep
         });
     }
+}
+
+/// Whether a static-HTML `pulsing-dot` match belongs to an active loading or
+/// progress indicator (`aria-busy="true"`, `role="progressbar"`, or a dedicated
+/// 3+ empty identical-tag sibling dot group like `<span class="dots"><i></i><i></i><i></i></span>`).
+fn static_pulsing_dot_is_loader(el: &StaticElement<'_>, matches: &[StaticElement<'_>]) -> bool {
+    let mut cur = Some(*el);
+    while let Some(e) = cur {
+        if e.get_attribute("aria-busy").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")) {
+            return true;
+        }
+        if e.get_attribute("role")
+            .is_some_and(|v| v.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("progressbar")))
+        {
+            return true;
+        }
+        cur = e.parent_element();
+    }
+    if !el.direct_text().trim().is_empty() || !el.children().is_empty() {
+        return false;
+    }
+    let Some(parent) = el.parent_element() else { return false };
+    let parent_tag = parent.tag_lower();
+    if matches!(parent_tag.as_str(), "html" | "body" | "main") {
+        return false;
+    }
+    if !parent.direct_text().trim().is_empty() {
+        return false;
+    }
+    let kids = parent.children();
+    if kids.len() < 3 {
+        return false;
+    }
+    let el_tag = el.tag_lower();
+    kids.iter().all(|k| {
+        matches.iter().any(|m| m.id() == k.id())
+            && k.tag_lower() == el_tag
+            && k.direct_text().trim().is_empty()
+            && k.children().is_empty()
+    })
 }
 
 /// The selectors css-select would refuse that a scan of `html` hits (for the
