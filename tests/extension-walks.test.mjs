@@ -2718,7 +2718,7 @@ describe('walk worker', () => {
         const r19DecSt = r19DecSb.__impeccableTreeGuards.get('r19-dec');
         assert.equal(r19DecSt.secret.has(reqZipIn), false, 'ordinary "Postal code" with static `::after { content: " *"; }` is preserved (Round 19 P2-2)');
         assert.equal(r19DecSt.secret.has(emptyIconIn), false, 'ordinary "Promo code" with static empty `::before { content: ""; }` is preserved (Round 19 P2-2)');
-        assert.equal(r19DecSt.secret.has(semIn), true, 'field with semantic generated `::after { content: "Note"; }` is conservatively redacted (Round 19 P2-2)');
+        assert.equal(r19DecSt.secret.has(semIn), false, 'field with verified static ordinary generated `::after { content: "Note"; }` is preserved (Round 24 P2-5)');
         // Closed shadow root with static `label.req::after { content: " *"; }` stays untainted (does NOT withhold the frame)!
         const closedReqLbl = makeEl('label', { for: 'c-r19-zip' }, [makeText('Postal code')]);
         const closedReqIn = makeEl('input', { id: 'c-r19-zip', type: 'text' });
@@ -3163,7 +3163,7 @@ describe('walk worker', () => {
         assert.equal(r23St.secret.has(r23OtpDigit1), true, 'split OTP digit inside `<fieldset><legend>Verification code</legend>` flagged pre-snapshot (Round 23 P1-3)');
         assert.equal(r23St.secret.has(r23GrpDigit2), true, 'split OTP digit inside `[role="group" aria-label="Verification code"]` flagged pre-snapshot (Round 23 P1-3)');
         assert.equal(r23St.secret.has(r23CardZip), false, 'ordinary "Postal code" inside `<fieldset><legend>Credit card</legend>` stays unflagged (Round 23 P1-3)');
-        assert.equal(r23St.secret.has(r23IdlOnlyIn), true, 'IDL-only ariaLabelledByElements control conservatively redacted (Round 23 P1-2)');
+        assert.equal(r23St.secret.has(r23IdlOnlyIn), false, 'ordinary native input labelled "City" via reflected ariaLabelledByElements stays readable (Round 24 P2-4)');
         assert.equal(r23St.secret.has(r23HtmlRefIn), false, 'HTML aria-labelledby="r23-ok-lbl" with reflected ariaLabelledByElements stays readable (Round 23 P1-2)');
         assert.equal(r23St.secret.has(r23FlipCardIn), false);
         // Flip r23FlipCardIn into a card input with a numeric aria-label BEFORE finishTreeGuardInWorld: neither finish nor sigOf may read its aria-label!
@@ -3203,6 +3203,91 @@ describe('walk worker', () => {
         answers['Runtime.callFunctionOn'] = prevCallFnR23;
         assert.doesNotMatch(JSON.stringify(r23GrpRes.value), /9_OTP_GROUP_SECRET/, 'split OTP digit inside AX group "Verification code" redacted in withoutSecrets (Round 23 P1-3)');
         assert.match(JSON.stringify(r23GrpRes.value), /94107_GRP_ZIP_OK/, 'ordinary Postal code inside passive "Credit card" AX group stays intact (Round 23 P1-3)');
+
+        // Round 24 P1-1, P1-2, P1-3, P2-4, P2-5, P2-6:
+        // - Deeply nested (>12 hops) split OTP input under `<fieldset><legend>Verification code</legend>` is flagged (no fail-open 12-hop cap)!
+        // - `:defined` custom group provider without DOM `aria-label` flags descendant inputs; `classifyNodeInWorld(..., checkGroup=true)` catches AX-only `ElementInternals.role='group'` custom providers!
+        // - "Code sent by SMS", "Code sent to your phone", "Code sent to your email", "E-mail code" are flagged while ordinary codes stay readable!
+        // - `:defined` custom textbox with observable DOM `role` + `aria-label` + `aria-description` stays readable!
+        // - Static generated CSS `content: " (required)"` on ordinary "Postal code" label stays readable while `content: "Password"` is flagged!
+        // - `hearTree` balances `DOM.enable` with `DOM.disable` on completion!
+        const r24DeepDigit = makeEl('input', { type: 'text', 'aria-label': 'Digit 1' });
+        let r24Chain = r24DeepDigit;
+        for (let d = 0; d < 16; d++) r24Chain = makeEl('div', {}, [r24Chain]);
+        const r24DeepFs = makeEl('fieldset', {}, [makeEl('legend', {}, [makeText('Verification code')]), r24Chain]);
+        const r24CustomGrpChild = makeEl('input', { type: 'text', 'aria-label': 'Digit 1' });
+        const r24CustomGrp = makeEl('x-otp-group', { role: 'group' }, [r24CustomGrpChild]);
+        r24CustomGrp.matches = (sel) => sel === ':defined';
+        const r24ObsCustomGrpChild = makeEl('input', { type: 'text', 'aria-label': 'City' });
+        const r24ObsCustomGrp = makeEl('x-ok-group', { role: 'group', 'aria-label': 'Shipping' }, [r24ObsCustomGrpChild]);
+        r24ObsCustomGrp.matches = (sel) => sel === ':defined';
+        const r24DefinedObsBox = makeEl('x-postal-obs', { role: 'textbox', 'aria-label': 'Postal code', 'aria-description': 'ZIP' });
+        r24DefinedObsBox.matches = (sel) => sel === ':defined';
+        const r24SmsCode = makeEl('input', { type: 'text', 'aria-label': 'Code sent by SMS' });
+        const r24PhoneCode = makeEl('input', { type: 'text', 'aria-label': 'Code sent to your phone' });
+        const r24EmailHyphenCode = makeEl('input', { type: 'text', 'aria-label': 'E-mail code' });
+        const r24IdlSecLbl = makeEl('span', {}, [makeText('Card number')]);
+        const r24IdlSecIn = makeEl('input', { type: 'text' });
+        r24IdlSecIn.ariaLabelledByElements = [r24IdlSecLbl];
+        const r24ReqLbl = makeEl('label', { for: 'r24-req-zip' }, [makeText('Postal code')]);
+        const r24ReqZip = makeEl('input', { type: 'text', id: 'r24-req-zip' });
+        r24ReqZip.labels = [r24ReqLbl];
+        const r24SecGenLbl = makeEl('label', { for: 'r24-sec-gen' }, [makeText('Field')]);
+        const r24SecGenIn = makeEl('input', { type: 'text', id: 'r24-sec-gen' });
+        r24SecGenIn.labels = [r24SecGenLbl];
+        const r24Body = makeEl('body', {}, [r24DeepFs, r24CustomGrp, r24ObsCustomGrp, r24DefinedObsBox, r24SmsCode, r24PhoneCode, r24EmailHyphenCode, r24IdlSecLbl, r24IdlSecIn, r24ReqLbl, r24ReqZip, r24SecGenLbl, r24SecGenIn]);
+        const r24Doc = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [r24Body]),
+          body: r24Body,
+          getElementById: (id) => (id === 'r24-req-zip' ? r24ReqZip : id === 'r24-sec-gen' ? r24SecGenIn : null),
+        };
+        const r24WalkSetRoot = (n) => {
+          if (!n || typeof n !== 'object') return;
+          n.getRootNode = () => r24Doc;
+          for (const c of n.childNodes ?? []) r24WalkSetRoot(c);
+        };
+        r24WalkSetRoot(r24Body);
+        const r24Sb = vm.createContext({
+          globalThis: null, document: r24Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: (el, pseudo) => {
+            if (el === r24ReqLbl && pseudo === '::after') return { content: '" (required)"' };
+            if (el === r24SecGenLbl && pseudo === '::after') return { content: '"Password"' };
+            return { content: 'none' };
+          },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r24Sb.globalThis = r24Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r24", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r24Sb).armed, true);
+        const r24St = r24Sb.__impeccableTreeGuards.get('r24');
+        const r24Cls = vm.runInContext(`(${classifySrc})`, r24Sb);
+        assert.equal(r24St.secret.has(r24DeepDigit), true, 'split OTP digit nested >12 levels inside Verification code fieldset is flagged (Round 24 P1-1)');
+        assert.equal(r24St.secret.has(r24CustomGrpChild), true, 'input inside :defined custom group without DOM aria-label is flagged (Round 24 P1-2)');
+        assert.equal(r24St.secret.has(r24ObsCustomGrpChild), false, 'input inside :defined custom group WITH explicit ordinary DOM aria-label stays readable (Round 24 P1-2)');
+        assert.equal(r24Cls.call(r24CustomGrp, 'r24', false, false, false, true).secret, true, 'classifyNodeInWorld(checkGroup=true) flags unobservable custom group provider (Round 24 P1-2)');
+        assert.equal(r24Cls.call(r24ObsCustomGrp, 'r24', false, false, false, true).secret, false, 'classifyNodeInWorld(checkGroup=true) accepts observable custom group provider (Round 24 P1-2)');
+        assert.equal(r24St.secret.has(r24SmsCode), true, '"Code sent by SMS" flagged (Round 24 P1-3)');
+        assert.equal(r24St.secret.has(r24PhoneCode), true, '"Code sent to your phone" flagged (Round 24 P1-3)');
+        assert.equal(r24St.secret.has(r24EmailHyphenCode), true, '"E-mail code" flagged (Round 24 P1-3)');
+        assert.equal(r24St.secret.has(r24IdlSecIn), true, 'secret IDL ariaLabelledByElements input flagged (Round 24 P2-4)');
+        assert.equal(r24St.secret.has(r24DefinedObsBox), false, ':defined custom textbox with observable DOM role + aria-label + aria-description stays readable (Round 24 P2-4)');
+        assert.equal(r24Cls.call(r24DefinedObsBox, 'r24', true, true, true).secret, false, 'classifyNodeInWorld preserves observable :defined custom textbox (Round 24 P2-4)');
+        assert.equal(r24St.secret.has(r24ReqZip), false, 'static CSS ::after content " (required)" on ordinary Postal code label stays readable (Round 24 P2-5)');
+        assert.equal(r24St.secret.has(r24SecGenIn), true, 'static CSS ::after content "Password" is still flagged (Round 24 P2-5)');
+        vm.runInContext(`(${sealSrc})("r24")`, r24Sb);
+
+        // Round 24 P2-6: Verify `hearTree` balances `DOM.enable` with `DOM.disable` after `CSS.disable`!
+        let domEnCount = 0;
+        let domDisCount = 0;
+        const prevDomEn24 = answers['DOM.enable'];
+        const prevDomDis24 = answers['DOM.disable'];
+        answers['DOM.enable'] = () => { domEnCount++; return {}; };
+        answers['DOM.disable'] = () => { domDisCount++; return {}; };
+        await ops.hear({ what: 'tree' });
+        answers['DOM.enable'] = prevDomEn24;
+        answers['DOM.disable'] = prevDomDis24;
+        assert.equal(domEnCount, 1, 'DOM.enable called once');
+        assert.equal(domDisCount, 1, 'DOM.disable balances DOM.enable after CSS teardown (Round 24 P2-6)');
 
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;

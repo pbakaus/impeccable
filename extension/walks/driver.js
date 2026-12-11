@@ -1877,9 +1877,9 @@ function normalizeSecretText(s) {
  * Passive card-mention phrases sit at the end so `STRONG_SECRET_DESC` (used for contextual descriptions on unambiguous ordinary fields)
  * still catches every explicit secret instruction (verification code, PIN, card number, password, CVV, etc.) while allowing passive billing guidance (Round 22 P1-3).
  */
-const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|numero\s+de\s+tarjeta|codigo\s+de\s+(?:seguridad|verificacion)|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+de\s+(?:securite|verification)|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|email|temp(?:orary)?|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|re\s*enter|verify|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|email|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|\d+\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
+const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|numero\s+de\s+tarjeta|codigo\s+de\s+(?:seguridad|verificacion)|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+de\s+(?:securite|verification)|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|e\s*mail|temp(?:orary)?|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\bcode\s+(?:sent\s+(?:by|via|to)\s+(?:sms|text|phone|mobile|e\s*mail|your\s+(?:phone|mobile|e\s*mail|device|app|number))|from\s+(?:(?:your|the)\s+)?(?:sms|text|phone|e\s*mail|authenticator|app|device)|we\s+(?:just\s+)?sent|you\s+received|to\s+(?:confirm|verify|sign\s+in|log\s+in|continue|authenticate|unlock))\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|re\s*enter|verify|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|e\s*mail|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|\d+\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
 /** Unambiguous ordinary field identities whose contextual billing/help descriptions may mention passive credit/debit/payment card context without triggering redaction, while explicit secret instructions still redact (Round 20 P2-3, Round 22 P1-3, P2-5). */
-const ORDINARY_FIELD_NAME = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|email(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\s+postal|direccion(?:\s+de\s+(?:facturacion|envio))?|ciudad|pais|code\s+postal|adresse(?:\s+de\s+(?:facturation|livraison))?|ville|pays|codice\s+postale|indirizzo|citta|cep|endereco|postcode|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\s*주소|검색|почтовый\s+индекс|адрес|город|поиск)(?:\s+(?:optional|required))?$/iu;
+const ORDINARY_FIELD_NAME = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|e\s*mail(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\s+postal|direccion(?:\s+de\s+(?:facturacion|envio))?|ciudad|pais|code\s+postal|adresse(?:\s+de\s+(?:facturation|livraison))?|ville|pays|codice\s+postale|indirizzo|citta|cep|endereco|postcode|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\s*주소|검색|почтовый\s+индекс|адрес|город|поиск)(?:\s+(?:optional|required))?$/iu;
 /** Explicit secret-entry instructions that ALWAYS redact a field's contextual description even when its primary name is ordinary (omits only passive credit/debit/payment card mentions, Round 22 P1-3). */
 const STRONG_SECRET_DESC = new RegExp(SECRET_NAME.source.replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, ''), 'iu');
 /** Maximum DOM nodes walked across one guarded tree read before failing closed. */
@@ -2090,7 +2090,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       guards.delete(oldest);
     }
     const re = new RegExp(namePattern, 'iu');
-    const ordinaryRe = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|email(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\s+postal|direccion(?:\s+de\s+(?:facturacion|envio))?|ciudad|pais|code\s+postal|adresse(?:\s+de\s+(?:facturation|livraison))?|ville|pays|codice\s+postale|indirizzo|citta|cep|endereco|postcode|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\s*주소|검색|почтовый\s+индекс|адрес|город|поиск)(?:\s+(?:optional|required))?$/iu;
+    const ordinaryRe = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|e\s*mail(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\s+postal|direccion(?:\s+de\s+(?:facturacion|envio))?|ciudad|pais|code\s+postal|adresse(?:\s+de\s+(?:facturation|livraison))?|ville|pays|codice\s+postale|indirizzo|citta|cep|endereco|postcode|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\s*주소|검색|почтовый\s+индекс|адрес|город|поиск)(?:\s+(?:optional|required))?$/iu;
     const strongDescRe = typeof strongDescPattern === 'string' && strongDescPattern
       ? new RegExp(strongDescPattern, 'iu')
       : new RegExp(namePattern.replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, ''), 'iu');
@@ -2158,18 +2158,24 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       return roles === null || roles.some((r) => textRoles.has(r));
     };
     const isCustomEl = (node) => Boolean(node?.nodeType === 1 && (node.tagName?.includes('-') || node.hasAttribute?.('is')));
-    // Custom elements matching `:defined` whose host element itself carries a text-like control role can hold unobservable `ElementInternals` accessible names/descriptions; conservatively redact them (Shadow-DOM custom components wrapping native `<input>`/`<textarea>`/`<select>` controls have `isCustomEl === false` on the inner native control and stay readable, Round 21 P1-1, Round 23 P2-5).
+    // Custom elements matching `:defined` can hold unobservable `ElementInternals` accessible semantics unless explicit DOM `role` + `aria-label`/`aria-labelledby` + `aria-description`/`aria-describedby` override them (verified in Chromium AccName precedence, Round 21 P1-1, Round 24 P1-2, P2-4).
     const isDefinedCustomEl = (node) => {
       if (!isCustomEl(node)) return false;
       if (typeof node.matches !== 'function') return true;
       try { return Boolean(node.matches(':defined')); } catch { return true; }
     };
-    // Detect IDL-only element-reference ARIA relationships (`ariaLabelledByElements`/`ariaDescribedByElements` without a matching non-empty IDREF content attribute); Blink synchronously notifies MutationObserver on assignment, and conservatively redacting IDL-only controls covers non-attribute-mutating environments too (Round 23 P1-2).
-    const hasIdlOnlyAriaRef = (node) => Boolean(
-      node?.nodeType === 1
+    const hasObservableCustomGroupName = (node) => !isDefinedCustomEl(node) || Boolean(
+      String(node.getAttribute?.('aria-label') ?? '').trim()
+      || String(node.getAttribute?.('aria-labelledby') ?? '').trim()
+      || (node.ariaLabelledByElements?.length > 0),
+    );
+    const hasObservableCustomSemantics = (node) => !isDefinedCustomEl(node) || Boolean(
+      String(node.getAttribute?.('role') ?? '').trim()
+      && hasObservableCustomGroupName(node)
       && (
-        ((node.ariaLabelledByElements?.length ?? 0) > 0 && !String(node.getAttribute?.('aria-labelledby') ?? '').trim())
-        || ((node.ariaDescribedByElements?.length ?? 0) > 0 && !String(node.getAttribute?.('aria-describedby') ?? '').trim())
+        String(node.getAttribute?.('aria-description') ?? '').trim()
+        || String(node.getAttribute?.('aria-describedby') ?? '').trim()
+        || (node.ariaDescribedByElements?.length > 0)
       ),
     );
     const state = {
@@ -2179,7 +2185,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       observedRoots: new Set(), animatedAnims: new Set(), dynamicContentSelectors: new Map(), benignKeyframes: new Set(), unsafeKeyframes: new Set(), ownsIds: new Set(), ownsTargets: new Map(), cssMayCrossElements: false, cssOpaque: false,
       observers, listeners, overflow: false, invalidated: false, unsafeToRetry: false, checking: false, rootTitleSecret: false,
       hasNonFieldFlag: false, budget: 0, maxNodes, maxFlagged, flagged: null,
-      isMarked, hasMarkedAncestor, recordMarkedAncestors: null, isField, isTextLike, isDefinedCustomEl, hasIdlOnlyAriaRef, matchesBoundedText, isOrdinaryText, strongDescRe, isSecretEl: null, sigOf: null, onMutation: null,
+      isMarked, hasMarkedAncestor, recordMarkedAncestors: null, isField, isTextLike, isDefinedCustomEl, hasObservableCustomGroupName, hasObservableCustomSemantics, matchesBoundedText, isOrdinaryText, strongDescRe, isSecretEl: null, sigOf: null, onMutation: null,
       observeRoot: null, labelTargetsOf: null, registerLabelDep: null, addFlag: null, checkAnimations: null,
     };
     const step = () => { if (++state.budget > maxNodes) { state.overflow = true; return false; } return true; };
@@ -2277,20 +2283,19 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       while (ancLbl && ++lblHops <= 50) {
         if (ancLbl.nodeType === 1) {
           if (ancLbl.tagName === 'LABEL' && !primaryTargets.includes(ancLbl)) primaryTargets.push(ancLbl);
-          if (lblHops <= 12) {
-            const isFs = ancLbl.tagName === 'FIELDSET';
-            const rToks = isFs ? [] : roleTokens(ancLbl);
-            if (rToks === null) groupTruncated = true;
-            const isGrp = isFs || (Array.isArray(rToks) && (rToks.includes('group') || rToks.includes('radiogroup')));
-            if (isGrp) {
-              groupLabelEls.push(ancLbl);
-              const grpRefs = collectAriaRefs(ancLbl, el, ['aria-labelledby'], ['ariaLabelledByElements']);
-              if (grpRefs.truncated) groupTruncated = true;
-              for (const r of grpRefs.refs) if (!groupTargets.includes(r)) groupTargets.push(r);
-              if (isFs) {
-                for (let c = ancLbl.firstElementChild; c; c = c.nextElementSibling) {
-                  if (c.tagName === 'LEGEND' && !groupTargets.includes(c)) groupTargets.push(c);
-                }
+          const isFs = ancLbl.tagName === 'FIELDSET';
+          const rToks = isFs ? [] : roleTokens(ancLbl);
+          if (rToks === null) groupTruncated = true;
+          const isGrp = isFs || (Array.isArray(rToks) && (rToks.includes('group') || rToks.includes('radiogroup')));
+          if (isGrp) {
+            if (!hasObservableCustomGroupName(ancLbl)) groupTruncated = true;
+            groupLabelEls.push(ancLbl);
+            const grpRefs = collectAriaRefs(ancLbl, el, ['aria-labelledby'], ['ariaLabelledByElements']);
+            if (grpRefs.truncated) groupTruncated = true;
+            for (const r of grpRefs.refs) if (!groupTargets.includes(r)) groupTargets.push(r);
+            if (isFs) {
+              for (let c = ancLbl.firstElementChild; c; c = c.nextElementSibling) {
+                if (c.tagName === 'LEGEND' && !groupTargets.includes(c)) groupTargets.push(c);
               }
             }
           }
@@ -2333,15 +2338,14 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     const CSS_RULE_MAX = 5_000;
     let cssRuleCount = 0;
     const CSS_DYNAMIC_CONTENT_RE = /\b(?:var|attr|counter|counters|open-quote|close-quote|no-open-quote|no-close-quote)\s*\(?/i;
-    const isDynamicOrSemanticContent = (raw) => {
+    const isDynamicCssContent = (raw) => {
       if (typeof raw !== 'string' || !raw) return false;
       const trimmed = raw.trim().toLowerCase();
       if (!trimmed || trimmed === 'none' || trimmed === 'normal') return false;
       if (raw.length > 128) return true;
-      if (CSS_DYNAMIC_CONTENT_RE.test(trimmed)) return true;
-      const stripped = raw.replace(/\\([\x22\x27\\])/g, '$1').replace(/[\x22\x27]/g, ' ').replace(/\s+/g, ' ').trim();
-      return /[\p{L}\p{N}]/u.test(stripped);
+      return CSS_DYNAMIC_CONTENT_RE.test(trimmed);
     };
+    const extractStaticCssText = (raw) => String(raw ?? '').replace(/\\([\x22\x27\\])/g, '$1').replace(/[\x22\x27]/g, ' ').replace(/\s+/g, ' ').trim();
     const analyzeRootCss = (root) => {
       if (!root) return;
       const rootDynamicSels = [];
@@ -2394,7 +2398,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
                 touchesDynamicContent = true;
               } else if (prop === 'content') {
                 const val = String(rule.style.getPropertyValue?.(prop) ?? '');
-                if (isDynamicOrSemanticContent(val)) touchesDynamicContent = true;
+                if (isDynamicCssContent(val)) touchesDynamicContent = true;
               }
             }
             if (touchesAffecting) {
@@ -2416,8 +2420,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         walkRules(rules, '');
       }
     };
-    // Distinguish verified static, nonsemantic pseudo-element decorations (e.g. `label.req::after { content: " *"; }` or `content: ""` when stylesheets are readable, no unsafe `@keyframes` exist, and no dynamic/semantic `content:` rule matches) from variable or semantic generated content (Round 18 P1-3, Round 19 P2-2).
-    const inspectGeneratedContent = (el, hashFn = null) => {
+    // Classify verified static pseudo-element text (e.g. `label.req::after { content: " (required)"; }` or `content: "Password"`) through normal label matching while conservatively redacting dynamic/unobservable generated content (Round 18 P1-3, Round 19 P2-2, Round 24 P2-5).
+    const inspectGeneratedContent = (el, hashFn = null, onStaticText = null) => {
       if (!el || el.nodeType !== 1) return false;
       const root = el.getRootNode?.() ?? document;
       const dynSels = state.dynamicContentSelectors.get(root);
@@ -2434,9 +2438,10 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
             const raw = globalThis.getComputedStyle(el, pseudo)?.content;
             if (typeof raw !== 'string' || !raw || raw === 'none' || raw === 'normal') continue;
             if (hashFn) hashFn(`\x1e${pseudo}=${raw}`);
-            // When stylesheets are opaque or unsafe `@keyframes` exist, cannot verify decoration is static.
-            if (state.cssOpaque || state.unsafeKeyframes.size > 0) return true;
-            if (isDynamicOrSemanticContent(raw)) return true;
+            // When stylesheets are opaque, unsafe `@keyframes` exist, or `content:` is dynamic (`var()`/`attr()`/`counter()`), fail closed.
+            if (state.cssOpaque || state.unsafeKeyframes.size > 0 || isDynamicCssContent(raw)) return true;
+            const staticText = extractStaticCssText(raw);
+            if (staticText && typeof onStaticText === 'function' && onStaticText(staticText) === false) return true;
           } catch {
             return true;
           }
@@ -2444,7 +2449,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       }
       return false;
     };
-    // Composed label traversal entering shadow roots and slots, excluding subject/nested control values, preserving word boundaries, preserving verified static nonsemantic decorations while conservatively redacting dynamic/semantic generated content, matching only whole bounded labels, and separating primary field identity from contextual `aria-describedby` help text (Round 10 P1-2, P2-3, Round 14 P1-2, Round 18 P1-3, P2-5, Round 19 P2-2, Round 20 P2-3).
+    // Composed label traversal entering shadow roots and slots, excluding subject/nested control values, preserving word boundaries, classifying verified static generated content with normal secret-name rules while conservatively redacting dynamic/unobservable generated content, matching only whole bounded labels, and separating primary field identity from contextual `aria-describedby` help text (Round 10 P1-2, P2-3, Round 14 P1-2, Round 18 P1-3, P2-5, Round 19 P2-2, Round 20 P2-3, Round 24 P2-5).
     const labelInfo = (el, trackDeps = false, needHash = true, ordinaryFromAttr = false) => {
       const { primaryTargets, descTargets, groupTargets, groupLabelEls, truncated } = labelTargetsOf(el);
       if (truncated) return { tainted: true, matched: true, isOrdinary: false, hash: '' };
@@ -2452,7 +2457,10 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       const hashPiece = (piece) => {
         for (let i = 0; i < piece.length; i++) { h ^= piece.charCodeAt(i); h = Math.imul(h, 0x01000193); }
       };
-      let matched = inspectGeneratedContent(el, needHash ? hashPiece : null);
+      let matched = inspectGeneratedContent(el, needHash ? hashPiece : null, (txt) => {
+        if (matchesBoundedText(txt, re)) matched = true;
+        return true;
+      });
       const walkGroup = (groupTargets, matcher) => {
         let totalChars = 0;
         let buf = '';
@@ -2501,6 +2509,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
               const piece = typeof cur.substringData === 'function' ? cur.substringData(0, len) : String(cur.nodeValue ?? '');
               if (!feed(piece, true)) return { tainted: true, matched: true, buf: '', sepBuf: '' };
             } else if (cur.nodeType === 1) {
+              if (!hasObservableCustomGroupName(cur)) return { tainted: true, matched: true, buf: '', sepBuf: '' };
               if (cur !== t && !feedBoundary(isBlockBoundary(cur))) return { tainted: true, matched: true, buf: '', sepBuf: '' };
               const nested = collectAriaRefs(cur, trackDeps ? el : null);
               if (nested.truncated) return { tainted: true, matched: true, buf: '', sepBuf: '' };
@@ -2509,7 +2518,12 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
                 if (refEl && !seen.has(refEl)) stack.push(refEl);
               }
               if (collectText) {
-                if (inspectGeneratedContent(cur, needHash ? hashPiece : null)) {
+                let genOverflow = false;
+                if (inspectGeneratedContent(cur, needHash ? hashPiece : null, (txt) => {
+                  if (!feed(txt, true)) { genOverflow = true; return false; }
+                  return true;
+                })) {
+                  if (genOverflow) return { tainted: true, matched: true, buf: '', sepBuf: '' };
                   groupMatched = true;
                   if (!needHash) collectText = false;
                 }
@@ -2623,8 +2637,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         ? (el.tagName === 'INPUT' ? isTextLike(el) : true)
         : (isField(el) && isTextLike(el));
       if (classifyAsText) {
-        // Any `:defined` custom element that is itself a text-like control can hold unobservable `ElementInternals` names/descriptions (Round 21 P1-1, Round 23 P2-5); controls using IDL-only element references are also conservatively redacted (Round 23 P1-2).
-        if (isDefinedCustomEl(el) || hasIdlOnlyAriaRef(el)) return true;
+        // Conservatively redact `:defined` custom text-like controls ONLY when their accessible semantics are not overridden by observable DOM `role` + `aria-label`/`aria-labelledby` + `aria-description`/`aria-describedby` (Round 21 P1-1, Round 24 P2-4).
+        if (!hasObservableCustomSemantics(el)) return true;
         const primary = inspectPrimaryAttrs(el);
         if (primary.secret) return true;
         const info = labelInfo(el, trackDeps, false, primary.ordinary);
@@ -2646,7 +2660,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       const acTokens = ac.value.toLowerCase().split(/\s+/);
       if (acTokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return 'tainted';
       const fieldTextLike = isField(el) && isTextLike(el);
-      if (fieldTextLike && (isDefinedCustomEl(el) || hasIdlOnlyAriaRef(el))) return 'tainted';
+      if (fieldTextLike && !hasObservableCustomSemantics(el)) return 'tainted';
       const primary = (!isField(el) || isTextLike(el)) ? inspectPrimaryAttrs(el) : { secret: false, ordinary: false };
       if (primary.secret) return 'tainted';
       const info = labelInfo(el, trackDeps, true, primary.ordinary);
@@ -3424,27 +3438,30 @@ function classifyFlaggedBatchInWorld(token) {
  * In-world node classifier invoked via `Runtime.callFunctionOn` on resolved AX nodes (`this`), returning
  * `{ secret, marked }` booleans without copying arbitrary DOM attributes across CDP (Round 9 P2-4).
  */
-function classifyNodeInWorld(token, label, textLike, description) {
+function classifyNodeInWorld(token, label, textLike, description, checkGroup = false) {
   const guards = globalThis.__impeccableTreeGuards;
   const st = (guards instanceof Map) ? guards.get(token) : null;
   if (!st || st.token !== token || !this || this.nodeType !== 1) return null;
   const marked = Boolean(st.isMarked?.(this) || st.hasMarkedAncestor?.(this));
   if (marked) return { secret: true, marked: true };
+  if (checkGroup) {
+    // Reject `:defined` custom group providers whose accessible group name can come from unobservable `ElementInternals` (Round 24 P1-2).
+    const okGroup = typeof st.hasObservableCustomGroupName === 'function' ? st.hasObservableCustomGroupName(this) : true;
+    return { secret: !okGroup, marked: false };
+  }
   const input = this.tagName === 'INPUT';
   const namedField = input ? Boolean(st.isTextLike?.(this)) : Boolean(textLike);
   if (namedField) {
-    // Require observable native/ARIA DOM control semantics and pre-snapshot coverage; conservatively redact controls relying on unobservable ElementInternals (Round 13 P1-4, Round 14 P2-3).
+    // Require observable native/ARIA DOM control semantics and pre-snapshot coverage; conservatively redact controls relying on unobservable ElementInternals (Round 13 P1-4, Round 14 P2-3, Round 24 P2-4).
     const domField = Boolean(st.isField?.(this));
     const observed = Boolean(st.observedControls?.has(this) || domField);
     if (!domField || !observed || st.flaggedAncestors?.has(this) || st.markedAncestors?.has(this)) return { secret: true, marked: false };
-    if (typeof st.hasIdlOnlyAriaRef === 'function' && st.hasIdlOnlyAriaRef(this)) return { secret: true, marked: false };
     const isCustom = Boolean(this.tagName?.includes('-') || this.hasAttribute?.('is'));
     if (isCustom) {
-      // Any `:defined` custom element that is itself a text-like control can hold unobservable `ElementInternals` names/descriptions (Round 21 P1-1).
-      const isDefined = typeof st.isDefinedCustomEl === 'function'
-        ? st.isDefinedCustomEl(this)
-        : (typeof this.matches === 'function' ? (() => { try { return Boolean(this.matches(':defined')); } catch { return true; } })() : true);
-      if (isDefined) return { secret: true, marked: false };
+      const okCustom = typeof st.hasObservableCustomSemantics === 'function'
+        ? st.hasObservableCustomSemantics(this)
+        : (typeof this.matches === 'function' ? (() => { try { return !this.matches(':defined'); } catch { return false; } })() : false);
+      if (!okCustom) return { secret: true, marked: false };
       const hasDomName = Boolean(
         this.hasAttribute?.('aria-label')
         || this.hasAttribute?.('aria-labelledby')
@@ -3535,7 +3552,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     }
     const html = 'http://www.w3.org/1999/xhtml';
     const re = typeof namePattern === 'string' && namePattern ? new RegExp(namePattern, 'iu') : null;
-    const ordinaryRe = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|email(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\s+postal|direccion(?:\s+de\s+(?:facturacion|envio))?|ciudad|pais|code\s+postal|adresse(?:\s+de\s+(?:facturation|livraison))?|ville|pays|codice\s+postale|indirizzo|citta|cep|endereco|postcode|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\s*주소|검색|почтовый\s+индекс|адрес|город|поиск)(?:\s+(?:optional|required))?$/iu;
+    const ordinaryRe = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|e\s*mail(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\s+postal|direccion(?:\s+de\s+(?:facturacion|envio))?|ciudad|pais|code\s+postal|adresse(?:\s+de\s+(?:facturation|livraison))?|ville|pays|codice\s+postale|indirizzo|citta|cep|endereco|postcode|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\s*주소|검색|почтовый\s+индекс|адрес|город|поиск)(?:\s+(?:optional|required))?$/iu;
     const strongDescRe = typeof strongDescPattern === 'string' && strongDescPattern
       ? new RegExp(strongDescPattern, 'iu')
       : (re ? new RegExp(namePattern.replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, ''), 'iu') : null);
@@ -3589,11 +3606,18 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       if (typeof node.matches !== 'function') return true;
       try { return Boolean(node.matches(':defined')); } catch { return true; }
     };
-    const hasIdlOnlyAriaRef = (node) => Boolean(
-      node?.nodeType === 1
+    const hasObservableCustomGroupName = (node) => !isDefinedCustomEl(node) || Boolean(
+      String(node.getAttribute?.('aria-label') ?? '').trim()
+      || String(node.getAttribute?.('aria-labelledby') ?? '').trim()
+      || (node.ariaLabelledByElements?.length > 0),
+    );
+    const hasObservableCustomSemantics = (node) => !isDefinedCustomEl(node) || Boolean(
+      String(node.getAttribute?.('role') ?? '').trim()
+      && hasObservableCustomGroupName(node)
       && (
-        ((node.ariaLabelledByElements?.length ?? 0) > 0 && !String(node.getAttribute?.('aria-labelledby') ?? '').trim())
-        || ((node.ariaDescribedByElements?.length ?? 0) > 0 && !String(node.getAttribute?.('aria-describedby') ?? '').trim())
+        String(node.getAttribute?.('aria-description') ?? '').trim()
+        || String(node.getAttribute?.('aria-describedby') ?? '').trim()
+        || (node.ariaDescribedByElements?.length > 0)
       ),
     );
     const openClosed = (el) => {
@@ -3640,15 +3664,14 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     const CSS_CLOSED_COUNTER_PROPS = new Set(['counter-reset', 'counter-increment', 'counter-set', 'quotes']);
     const CSS_CLOSED_CROSS_SEL_RE = /[+~]|:has\(|:nth-(?:child|last-child|of-type|last-of-type)\b/i;
     const CSS_CLOSED_DYNAMIC_RE = /\b(?:var|attr|counter|counters|open-quote|close-quote|no-open-quote|no-close-quote)\s*\(?/i;
-    const isClosedDynamicOrSemanticContent = (raw) => {
+    const isClosedDynamicCssContent = (raw) => {
       if (typeof raw !== 'string' || !raw) return false;
       const trimmed = raw.trim().toLowerCase();
       if (!trimmed || trimmed === 'none' || trimmed === 'normal') return false;
       if (raw.length > 128) return true;
-      if (CSS_CLOSED_DYNAMIC_RE.test(trimmed)) return true;
-      const stripped = raw.replace(/\\([\x22\x27\\])/g, '$1').replace(/[\x22\x27]/g, ' ').replace(/\s+/g, ' ').trim();
-      return /[\p{L}\p{N}]/u.test(stripped);
+      return CSS_CLOSED_DYNAMIC_RE.test(trimmed);
     };
+    const extractClosedStaticCssText = (raw) => String(raw ?? '').replace(/\\([\x22\x27\\])/g, '$1').replace(/[\x22\x27]/g, ' ').replace(/\s+/g, ' ').trim();
     const collectClosedContentRules = (root) => {
       if (!root || state.dynamicContentSelectors.has(root)) return;
       const sels = [];
@@ -3688,7 +3711,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
               const prop = String(rule.style[j] ?? '').toLowerCase();
               if (prop.startsWith('--') || CSS_CLOSED_AFFECTING.has(prop)) touchesAffecting = true;
               if (CSS_CLOSED_COUNTER_PROPS.has(prop)) touchesCounter = true;
-              if (prop === 'all' || (prop === 'content' && isClosedDynamicOrSemanticContent(String(rule.style.getPropertyValue?.(prop) ?? '')))) {
+              if (prop === 'all' || (prop === 'content' && isClosedDynamicCssContent(String(rule.style.getPropertyValue?.(prop) ?? '')))) {
                 touchesDynamicContent = true;
               }
             }
@@ -3711,7 +3734,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         walk(rules, '');
       }
     };
-    const hasClosedGeneratedContent = (el) => {
+    const inspectClosedGeneratedContent = (el, onStaticText = null) => {
       if (!el || el.nodeType !== 1) return false;
       const rn = el.getRootNode?.() ?? document;
       collectClosedContentRules(rn);
@@ -3726,8 +3749,9 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           try {
             const raw = globalThis.getComputedStyle(el, pseudo)?.content;
             if (typeof raw !== 'string' || !raw || raw === 'none' || raw === 'normal') continue;
-            if (state.cssOpaque || state.hasUnsafeKeyframes) return true;
-            if (isClosedDynamicOrSemanticContent(raw)) return true;
+            if (state.cssOpaque || state.hasUnsafeKeyframes || isClosedDynamicCssContent(raw)) return true;
+            const staticText = extractClosedStaticCssText(raw);
+            if (staticText && typeof onStaticText === 'function' && onStaticText(staticText) === false) return true;
           } catch { return true; }
         }
       }
@@ -3885,7 +3909,10 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       let totalChars = 0;
       let buf = '';
       let sepBuf = '';
-      let matched = Boolean(textLike && subjectEl && hasClosedGeneratedContent(subjectEl));
+      let matched = Boolean(textLike && subjectEl && inspectClosedGeneratedContent(subjectEl, (txt) => {
+        if (matchesBoundedText(txt, matcher)) matched = true;
+        return true;
+      }));
       let collectText = Boolean(textLike && !matched);
       const feed = (piece, sep = false) => {
         if (!piece || !collectText) return true;
@@ -3929,6 +3956,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
             if (!feed(piece, true)) return true;
             if (matched && !trackDeps) return true;
           } else if (cur.nodeType === 1) {
+            if (!hasObservableCustomGroupName(cur)) return true;
             if (cur !== t && !feedBoundary(isBlockBoundary(cur))) return true;
             // Follow transitive accessible-name references (`aria-labelledby`, `aria-describedby`, `*Elements`) inside closed/native labels (Round 17 P1-2).
             const curRoot = cur.getRootNode?.() ?? document;
@@ -3950,7 +3978,15 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
               }
             }
             if (collectText) {
-              if (hasClosedGeneratedContent(cur)) { matched = true; collectText = false; }
+              let genOverflow = false;
+              if (inspectClosedGeneratedContent(cur, (txt) => {
+                if (!feed(txt, true)) { genOverflow = true; return false; }
+                return true;
+              })) {
+                if (genOverflow) return true;
+                matched = true;
+                collectText = false;
+              }
               for (const k of ['aria-label', 'title', 'aria-description']) {
                 const a = readAttr(cur, k);
                 if (a.overflow) return true;
@@ -4020,7 +4056,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       const tokens = ac.value.toLowerCase().split(/\s+/);
       if (tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return true;
       const textLike = isTextLike(el);
-      if (textLike && (isDefinedCustomEl(el) || hasIdlOnlyAriaRef(el))) return true;
+      if (textLike && !hasObservableCustomSemantics(el)) return true;
       let ordinaryAttr = false;
       if (textLike && re) {
         for (const k of ['name', 'id', 'placeholder', 'aria-label']) {
@@ -4061,23 +4097,23 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       while (ancLbl && ++lblHops <= 50) {
         if (ancLbl.nodeType === 1) {
           if (ancLbl.tagName === 'LABEL' && !primaryTargets.includes(ancLbl)) primaryTargets.push(ancLbl);
-          if (lblHops <= 12) {
-            const isFs = ancLbl.tagName === 'FIELDSET';
-            const rToks = isFs ? [] : roleTokens(ancLbl);
-            if (rToks === null) return true;
-            if (isFs || (Array.isArray(rToks) && (rToks.includes('group') || rToks.includes('radiogroup')))) {
-              groupLabelEls.push(ancLbl);
-              if (collectInto.call(null, 'aria-labelledby', 'ariaLabelledByElements', descTargets, ancLbl)) return true;
-              if (isFs) {
-                for (let c = ancLbl.firstElementChild; c; c = c.nextElementSibling) {
-                  if (c.tagName === 'LEGEND' && !descTargets.includes(c)) descTargets.push(c);
-                }
+          const isFs = ancLbl.tagName === 'FIELDSET';
+          const rToks = isFs ? [] : roleTokens(ancLbl);
+          if (rToks === null) return true;
+          if (isFs || (Array.isArray(rToks) && (rToks.includes('group') || rToks.includes('radiogroup')))) {
+            if (!hasObservableCustomGroupName(ancLbl)) return true;
+            groupLabelEls.push(ancLbl);
+            if (collectInto.call(null, 'aria-labelledby', 'ariaLabelledByElements', descTargets, ancLbl)) return true;
+            if (isFs) {
+              for (let c = ancLbl.firstElementChild; c; c = c.nextElementSibling) {
+                if (c.tagName === 'LEGEND' && !descTargets.includes(c)) descTargets.push(c);
               }
             }
           }
         }
         ancLbl = ancLbl.parentNode;
       }
+      if (lblHops > 50) return true;
       const primInfo = { isOrdinary: false };
       if (readClosedLabelTargets(primaryTargets, textLike, trackDeps, el, null, primInfo)) return true;
       const ordinary = ordinaryAttr || primInfo.isOrdinary;
@@ -4249,21 +4285,20 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           while (anc && ++hops <= 50) {
             if (anc.nodeType === 1) {
               if (anc.tagName === 'LABEL') seeds.push(anc);
-              if (hops <= 12) {
-                const isFs = anc.tagName === 'FIELDSET';
-                const rToks = isFs ? [] : roleTokens(anc);
-                if (rToks === null) { state.tainted = true; break; }
-                if (isFs || (Array.isArray(rToks) && (rToks.includes('group') || rToks.includes('radiogroup')))) {
-                  enqueueAriaRefs(anc, seeds, emptySet);
-                  if (state.tainted) break;
-                  if (isFs) {
-                    for (let c = anc.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === 'LEGEND') seeds.push(c);
-                  }
+              const isFs = anc.tagName === 'FIELDSET';
+              const rToks = isFs ? [] : roleTokens(anc);
+              if (rToks === null) { state.tainted = true; break; }
+              if (isFs || (Array.isArray(rToks) && (rToks.includes('group') || rToks.includes('radiogroup')))) {
+                enqueueAriaRefs(anc, seeds, emptySet);
+                if (state.tainted) break;
+                if (isFs) {
+                  for (let c = anc.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === 'LEGEND') seeds.push(c);
                 }
               }
             }
             anc = anc.parentNode;
           }
+          if (hops > 50) { state.tainted = true; break; }
           for (const s of seeds) topTargets.add(s);
         }
         // Only add whole top-level label targets (never individual child `<span>` fragments) to `closedLabelTargets` when they transitively reach a closed root or closed host, preserving whole-label matching semantics (Round 18 P1-1, P2-5).
@@ -4800,12 +4835,12 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
   }
   // Classify uncovered fields and ancestors strictly in-world via boolean `{ secret, marked }` results, keying cache by node identity/mode without raw customer text (Round 9 P2-4, Round 20 P2-2).
   const classified = new Map();
-  const classifyOnce = (cacheKey, backendNodeId, hasLabel, textLike, hasDesc = false) => {
+  const classifyOnce = (cacheKey, backendNodeId, hasLabel, textLike, hasDesc = false, checkGroup = false) => {
     if (!classified.has(cacheKey)) {
       if (typeof classifyNode !== 'function') {
         classified.set(cacheKey, Promise.resolve(null));
       } else {
-        const p = Promise.resolve(classifyNode(backendNodeId, hasLabel, textLike, hasDesc)).catch(() => null);
+        const p = Promise.resolve(classifyNode(backendNodeId, hasLabel, textLike, hasDesc, checkGroup)).catch(() => null);
         classified.set(cacheKey, deadlineAt ? withTimeout(p, deadlineAt - Date.now(), null) : p);
       }
     }
@@ -4834,10 +4869,11 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
         || descSources.some((s) => descRe.test(normalizeSecretText(s))),
       );
       let groupSecret = false;
+      const groupBackends = [];
       if (textLike && !nameSecret && !descSecret) {
         let gCur = parentOf.get(n.nodeId);
         let gHops = 0;
-        while (gCur !== undefined && ++gHops <= 12) {
+        while (gCur !== undefined && ++gHops <= 200) {
           const gAnc = byId.get(gCur);
           if (!gAnc || ROOT_ROLES.has(gAnc.role?.value)) break;
           const gRole = gAnc.role?.value;
@@ -4848,9 +4884,11 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
               groupSecret = true;
               break;
             }
+            if (Number.isInteger(gAnc.backendDOMNodeId)) groupBackends.push(gAnc.backendDOMNodeId);
           }
           gCur = parentOf.get(gCur);
         }
+        if (gHops > 200) groupSecret = true;
       }
       if (textLike && (nameSecret || descSecret || groupSecret)) {
         secret.add(n.nodeId);
@@ -4861,7 +4899,17 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
       const verdict = idx < FIELDS_CHECKED && Number.isInteger(n.backendDOMNodeId)
         ? await classifyOnce(`f:${n.nodeId}:${textLike ? 1 : 0}:${hasLabel ? 1 : 0}:${hasDesc ? 1 : 0}`, n.backendDOMNodeId, hasLabel, textLike, hasDesc)
         : null;
-      if (!verdict || verdict.secret) secret.add(n.nodeId);
+      if (!verdict || verdict.secret) {
+        secret.add(n.nodeId);
+        return;
+      }
+      // Verify enclosing AX group/fieldset providers are not unobservable `:defined` custom `ElementInternals` group providers (Round 24 P1-2).
+      if (textLike && groupBackends.length > 0) {
+        for (const gb of groupBackends) {
+          const gv = await classifyOnce(`g:${gb}`, gb, false, false, false, true);
+          if (!gv || gv.secret) { secret.add(n.nodeId); return; }
+        }
+      }
     }));
   }
   const fieldAncestors = new Set();
@@ -5174,6 +5222,7 @@ function hearTree() {
     };
     let cssDirty = false;
     let watchingCss = false;
+    let domEnabled = false;
     let cssEnabled = false;
     let cssDrainAttempted = false;
     const drainCssBarrier = async () => {
@@ -5201,9 +5250,10 @@ function hearTree() {
     };
     hooks.event.push(onCdpEvent);
     try {
-      // Enable CDP CSSOM observation (`DOM` + `CSS`, both supported by `chrome.debugger`) before arming any guard so transient stylesheet races fail closed; Web Animations are inspected in-world without unsupported `Animation.*` commands (Round 16 P1-2, Round 17 P1-1, P2-6).
+      // Enable CDP CSSOM observation (`DOM` + `CSS`, both supported by `chrome.debugger`) before arming any guard so transient stylesheet races fail closed; both domains are restored in `finally` (Round 16 P1-2, Round 17 P1-1, P2-6, Round 24 P2-6).
       const domOk = await withTimeout(cmd('DOM.enable'), deadlineAt - Date.now(), null);
-      const cssOk = domOk !== null ? await withTimeout(cmd('CSS.enable'), deadlineAt - Date.now(), null) : null;
+      if (domOk !== null) domEnabled = true;
+      const cssOk = domEnabled ? await withTimeout(cmd('CSS.enable'), deadlineAt - Date.now(), null) : null;
       if (cssOk !== null) cssEnabled = true;
       const cssGuardReady = Boolean(cssEnabled);
       if (cssGuardReady) watchingCss = true;
@@ -5232,7 +5282,7 @@ function hearTree() {
         return Boolean(home && home !== 'null' && webOrigin(url) === home);
       };
       // Classify one backendNodeId inside its frame's isolated world without copying DOM attributes across CDP (Round 9 P2-4).
-      const makeClassifier = (contextId, token) => async (backendNodeId, label, textLike, description = '') => {
+      const makeClassifier = (contextId, token) => async (backendNodeId, label, textLike, description = '', checkGroup = false) => {
         if (Date.now() > deadlineAt) return null;
         let timedOut = false;
         const resolvePromise = cmd('DOM.resolveNode', { backendNodeId, executionContextId: contextId })
@@ -5253,6 +5303,7 @@ function hearTree() {
               { value: typeof label === 'boolean' ? label : String(label ?? '') },
               { value: Boolean(textLike) },
               { value: typeof description === 'boolean' ? description : String(description ?? '') },
+              { value: Boolean(checkGroup) },
             ],
             returnByValue: true,
           }), deadlineAt - Date.now(), null);
@@ -5464,6 +5515,11 @@ function hearTree() {
       if (hookIdx >= 0) hooks.event.splice(hookIdx, 1);
       if (cssEnabled) {
         await withTimeout(cmd('CSS.disable'), GUARD_CLEANUP_MS, undefined);
+        cssEnabled = false;
+      }
+      if (domEnabled) {
+        await withTimeout(cmd('DOM.disable'), GUARD_CLEANUP_MS, undefined);
+        domEnabled = false;
       }
       await withTimeout(Promise.all(armedEntries.filter((e) => !e.sealed && e.armAttempted && e.contextId !== null && e.token).map((e) => cmd('Runtime.evaluate', {
         expression: `(${cancelTreeGuardInWorld})(${JSON.stringify(e.token)})`,
