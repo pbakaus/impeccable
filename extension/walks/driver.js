@@ -1832,6 +1832,9 @@ const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'ra
 const TEXT_ROLES = new Set(['textbox', 'searchbox', 'spinbutton']);
 const TREE_ROOTS = new Set(['RootWebArea', 'WebArea']);
 const NON_TEXT_INPUT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/;
+const ORDINARY_TYPES = new Set(['email', 'tel', 'search', 'url']);
+const ORDINARY_AUTOCOMPLETE = new Set(['email', 'tel', 'tel-national', 'tel-local', 'url', 'postal-code', 'street-address', 'address-line1', 'address-line2', 'address-level1', 'address-level2', 'country', 'country-name', 'name', 'given-name', 'family-name', 'organization', 'username', 'nickname']);
+const PWD_SUBSTRING_ATTRS = ['name', 'id', 'placeholder', 'aria-label'];
 const SECRET_MARKERS = new Set(['data-impeccable-secret-field', 'data-impeccable-secret-maybe']);
 const TEXT_ATTRS = ['name', 'id', 'placeholder', 'aria-label', 'title', 'aria-description'];
 const SIG_ATTRS = ['type', 'autocomplete', 'name', 'id', 'placeholder', 'aria-label', 'title', 'aria-description', 'data-impeccable-secret-field', 'data-impeccable-secret-maybe'];
@@ -1897,8 +1900,10 @@ function secretField(node, axName = '', axDescription = '', textLike = false) {
   if (tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return true;
   const isTextInput = (tag === 'INPUT' && !NON_TEXT_INPUT.test(type)) || tag === 'TEXTAREA' || (textLike && tag !== 'SELECT' && !NON_TEXT_INPUT.test(type));
   if (isTextInput) {
+    if (PWD_SUBSTRING_ATTRS.some((name) => /passw|pwd/i.test(attr(name)))) return true;
     if (TEXT_ATTRS.some((name) => matchesSecretText(attr(name)))) return true;
-    if (matchesSecretText(axName) || matchesSecretText(axDescription)) return true;
+    if (matchesSecretText(axName)) return true;
+    if (!ORDINARY_TYPES.has(type) && !tokens.some((t) => ORDINARY_AUTOCOMPLETE.has(t)) && matchesSecretText(axDescription)) return true;
   } else if (tag === 'SELECT') {
     if ([...TEXT_ATTRS.map((name) => attr(name)), axName, axDescription].some((v) => CARD_EXPIRY_RE.test(normalizeSecretText(v)))) return true;
   }
@@ -1928,11 +1933,12 @@ function fieldContext(n, byId, parentOf) {
   return { name: axStr(n.name), desc: [axStr(n.description), ...groups].filter(Boolean).join(' '), textLike: isTextLikeRole(n) };
 }
 
+const hasSecretRelated = (nodes, secretBackends) => Boolean(nodes?.some((r) => Number.isInteger(r.backendDOMNodeId) && secretBackends.has(r.backendDOMNodeId)));
+
 function valueRefsSecret(v, secretBackends) {
   if (!v) return false;
-  if (v.relatedNodes?.some((r) => Number.isInteger(r.backendDOMNodeId) && secretBackends.has(r.backendDOMNodeId))) return true;
-  if (v.sources?.some((s) => s.relatedNodes?.some((r) => Number.isInteger(r.backendDOMNodeId) && secretBackends.has(r.backendDOMNodeId)))) return true;
-  return false;
+  if (hasSecretRelated(v.relatedNodes, secretBackends)) return true;
+  return Boolean(v.sources?.some((s) => hasSecretRelated(s.relatedNodes, secretBackends) || hasSecretRelated(s.value?.relatedNodes, secretBackends) || hasSecretRelated(s.attributeValue?.relatedNodes, secretBackends)));
 }
 
 const nodeLabelRefsSecret = (n, secretBackends) => valueRefsSecret(n.name, secretBackends) || valueRefsSecret(n.description, secretBackends) || valueRefsSecret(n.value, secretBackends);
@@ -2059,6 +2065,15 @@ async function cleanHearFrame(frameId) {
   const nodesOf = (r) => (Array.isArray(r?.nodes) && r.nodes.length > 0 ? r.nodes : null);
   const snap1 = nodesOf(await cmd('Accessibility.getFullAXTree', params).catch(() => null));
   if (!snap1) return null;
+  const tab = walk;
+  if (tab && !frameId) {
+    const root = snap1[0]?.backendDOMNodeId;
+    if (Number.isInteger(root) && root !== tab.secretDocRoot) {
+      tab.secretDocRoot = root;
+      tab.secretFields = new Set();
+    }
+  }
+  const remembered = tab?.secretFields ?? new Set();
   const marked1 = await findMarkedBackends(frameId);
   const fields1 = snap1.filter(isFieldNode);
   if (!fields1.length && !marked1.size) return snap1;
@@ -2071,7 +2086,7 @@ async function cleanHearFrame(frameId) {
       const node = await cmd('DOM.describeNode', { backendNodeId: n.backendDOMNodeId }).then((r) => (r?.node?.nodeName ? r.node : null), () => null);
       const ctx = fieldContext(n, byId1, parentOf1);
       preCheck.set(n.backendDOMNodeId, {
-        secret: !node || secretField(node, ctx.name, ctx.desc, ctx.textLike),
+        secret: !node || remembered.has(n.backendDOMNodeId) || secretField(node, ctx.name, ctx.desc, ctx.textLike),
         sig: node ? fieldSignature(node) : '',
       });
     }));
@@ -2079,7 +2094,12 @@ async function cleanHearFrame(frameId) {
   const snap2 = nodesOf(await cmd('Accessibility.getFullAXTree', params).catch(() => null));
   if (!snap2) return null;
   const marked2 = await findMarkedBackends(frameId);
-  return withoutSecrets(snap2, { preCheck, markedIds: new Set([...marked1, ...marked2]) });
+  const cleaned = await withoutSecrets(snap2, { preCheck, markedIds: new Set([...marked1, ...marked2, ...remembered]) });
+  if (tab) {
+    tab.secretFields ??= new Set();
+    for (const n of cleaned) if (n.secret && Number.isInteger(n.backendDOMNodeId) && isFieldNode(n)) tab.secretFields.add(n.backendDOMNodeId);
+  }
+  return cleaned;
 }
 
 /**
@@ -2097,13 +2117,13 @@ async function hearTree() {
   const nodes = await cleanHearFrame();
   if (!nodes) return { nodes: [], frames: [], unavailable: true };
   const frames = [];
-  const queue = nodes.filter(isFrameNode);
+  const queue = nodes.filter((n) => !n.secret && isFrameNode(n));
   while (queue.length && frames.length < FRAMES_MAX) {
     const el = queue.shift().backendDOMNodeId;
     const frameId = (await cmd('DOM.describeNode', { backendNodeId: el }).catch(() => null))?.node?.frameId;
     const inner = frameId && ours(urls.get(frameId)) ? await cleanHearFrame(frameId) : null;
     frames.push([el, inner]);
-    for (const n of inner ?? []) if (isFrameNode(n)) queue.push(n);
+    for (const n of inner ?? []) if (!n.secret && isFrameNode(n)) queue.push(n);
   }
   return { nodes, frames };
 }

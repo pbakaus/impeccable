@@ -1114,8 +1114,9 @@ describe('walk worker', () => {
     page.seen = {};
     const field = (id, role, name, value) => ({ nodeId: String(id), role: { value: role }, name: { value: name }, ...(value !== undefined ? { value: { value } } : {}), backendDOMNodeId: id, childIds: [], properties: [{ name: 'focusable', value: { value: true } }] });
     const tree = [
-      { nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15'] },
-      field(2, 'textbox', 'Email', 'maya@example.com'),
+      { nodeId: '1', role: { value: 'RootWebArea' }, backendDOMNodeId: 1, childIds: ['2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19'] },
+      { ...field(2, 'textbox', 'Email', 'maya@example.com'), description: { value: "We'll send you a verification code" } },
+      { nodeId: '19', role: { value: 'group' }, name: { value: 'Credit card' }, backendDOMNodeId: 19, childIds: ['3'] },
       field(3, 'textbox', 'Postal code', '94107'),
       field(4, 'textbox', 'Promo code', 'SAVE20'),
       field(5, 'textbox', 'Card title', 'Launch checklist'),
@@ -1136,13 +1137,19 @@ describe('walk worker', () => {
       // Marked wrapper drops its whole subtree.
       { nodeId: '14', role: { value: 'generic' }, backendDOMNodeId: 14, childIds: ['140'] },
       { nodeId: '140', role: { value: 'StaticText' }, name: { value: 'wrapped-secret' }, childIds: [] },
-      // Referencing control whose label comes from the password field is withheld; a Show password button keeps its name.
-      { nodeId: '15', role: { value: 'button' }, name: { value: 'hunter22', sources: [{ relatedNodes: [{ backendDOMNodeId: 9 }] }] }, backendDOMNodeId: 15, childIds: [] },
+      // Chrome's actual aria-labelledby shape: sources[].attributeValue.relatedNodes.
+      { nodeId: '15', role: { value: 'button' }, name: { value: 'hunter22', sources: [{ attributeValue: { relatedNodes: [{ backendDOMNodeId: 9 }] } }] }, backendDOMNodeId: 15, childIds: [] },
+      // Substring pwd/passWd attributes stay hidden even with non-English labels.
+      field(16, 'textbox', 'Mot de passe', 'secret-newpwd'),
+      field(17, 'textbox', 'Passwort', 'secret-passWd'),
+      // Marked iframe is never loaded or read.
+      { nodeId: '18', role: { value: 'Iframe' }, name: { value: 'Secret frame' }, backendDOMNodeId: 18, childIds: [] },
     ];
     let flipDescribes = 0;
+    let secretFrameLoaded = false;
     const dom = {
       2: { nodeName: 'INPUT', attributes: ['type', 'email', 'name', 'email'] },
-      3: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'postalCode'] },
+      3: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'postalCode', 'autocomplete', 'postal-code'] },
       4: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'promoCode'] },
       5: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'cardTitle'] },
       6: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'mapPin'] },
@@ -1153,13 +1160,21 @@ describe('walk worker', () => {
       11: { nodeName: 'FIELDSET', attributes: [] },
       110: { nodeName: 'INPUT', attributes: ['type', 'text', 'id', 'd1'] },
       14: { nodeName: 'DIV', attributes: ['data-impeccable-secret-field', ''] },
+      16: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'newpwd'] },
+      17: { nodeName: 'INPUT', attributes: ['type', 'text', 'id', 'passWd'] },
+      18: { nodeName: 'IFRAME', frameId: 'secret-frame', attributes: ['data-impeccable-secret-field', ''] },
+      19: { nodeName: 'FIELDSET', attributes: [] },
     };
     const was = { ...answers };
     Object.assign(answers, {
-      'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' }, childFrames: [] } }),
-      'Accessibility.getFullAXTree': () => ({ nodes: tree }),
+      'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' }, childFrames: [{ frame: { id: 'secret-frame', url: 'http://localhost:3000/secret' } }] } }),
+      'Accessibility.getFullAXTree': (params) => {
+        if (params?.frameId === 'secret-frame') { secretFrameLoaded = true; return { nodes: [{ nodeId: '99', role: { value: 'StaticText' }, name: { value: 'leaked-iframe' }, childIds: [] }] }; }
+        return { nodes: tree };
+      },
       'DOM.describeNode': (params) => {
         if (params.objectId === 'marked-el-14') return { node: { backendNodeId: 14 } };
+        if (params.objectId === 'marked-el-18') return { node: { backendNodeId: 18 } };
         if (params.backendNodeId === 12) {
           flipDescribes += 1;
           return { node: { nodeName: 'INPUT', attributes: ['type', flipDescribes === 1 ? 'password' : 'text'] } };
@@ -1167,7 +1182,7 @@ describe('walk worker', () => {
         return { node: dom[params.backendNodeId] };
       },
       'Runtime.evaluate': (params) => (params?.returnByValue === false && String(params?.expression ?? '').includes('data-impeccable-secret-field') ? { result: { objectId: 'marked-arr', subtype: 'array' } } : was['Runtime.evaluate'](params)),
-      'Runtime.getProperties': () => ({ result: [{ name: '0', value: { objectId: 'marked-el-14' } }] }),
+      'Runtime.getProperties': () => ({ result: [{ name: '0', value: { objectId: 'marked-el-14' } }, { name: '1', value: { objectId: 'marked-el-18' } }] }),
       'Runtime.releaseObject': () => ({}),
     });
     try {
@@ -1177,12 +1192,13 @@ describe('walk worker', () => {
         assert.equal(byId.get(id)?.name?.value, name, `ordinary field ${name} stays readable`);
         assert.equal(byId.get(id)?.secret, undefined, `ordinary field ${name} is not marked secret`);
       }
-      for (const id of ['9', '10', '110', '12', '13', '14']) {
+      for (const id of ['9', '10', '110', '12', '13', '14', '16', '17', '18']) {
         assert.equal(byId.get(id)?.secret, true, `node ${id} is hidden`);
       }
+      assert.equal(secretFrameLoaded, false, 'marked iframe inner document is never loaded');
       assert.equal(byId.has('140'), false, 'marked wrapper subtree is dropped');
       assert.deepEqual([byId.get('15')?.withheld, byId.get('15')?.name], [true, undefined], 'label referencing secret field is withheld');
-      assert.doesNotMatch(JSON.stringify(value), /hunter22|991|flipped-secret|hidden-value|wrapped-secret/);
+      assert.doesNotMatch(JSON.stringify(value), /hunter22|991|flipped-secret|hidden-value|wrapped-secret|secret-newpwd|secret-passWd|leaked-iframe/);
 
       // Unreadable tree reports unavailable: true rather than an empty tree.
       answers['Accessibility.getFullAXTree'] = () => ({ nodes: [] });
