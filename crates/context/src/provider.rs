@@ -76,6 +76,10 @@ fn provider_and_root_from_skill_dir(skill_dir: &str) -> Option<(&'static str, St
     if harness == "config" && jsp::basename(&jsp::dirname(&harness_dir)) == ".gemini" {
         return Some(("antigravity", jsp::dirname(&jsp::dirname(&harness_dir))));
     }
+    // Pi's global skills sit one level down: <home>/.pi/agent/skills/impeccable
+    if harness == "agent" && jsp::basename(&jsp::dirname(&harness_dir)) == ".pi" {
+        return Some(("pi", jsp::dirname(&jsp::dirname(&harness_dir))));
+    }
     let provider = match harness.as_str() {
         ".claude" => "claude-code",
         ".cursor" => "cursor",
@@ -181,6 +185,20 @@ mod tests {
         let p = with_self(r"C:\Users\A B\skill\scripts\impeccable.cmd");
         assert_eq!(p.verb_cmd("context"), r"& 'C:\Users\A B\skill\scripts\impeccable.cmd' context");
         assert_eq!(p.self_raw, r"C:\Users\A B\skill\scripts\impeccable.cmd");
+    }
+
+    #[test]
+    fn pi_skill_dirs_resolve_to_pi_in_a_project_and_in_the_agent_dir() {
+        let from = |skill_dir: &str| {
+            let env: Env = [("IMPECCABLE_SKILL_DIR".to_string(), skill_dir.to_string())].into_iter().collect();
+            detect(&env, "/project").id
+        };
+        assert_eq!(from("/project/.pi/skills/impeccable"), "pi");
+        let home = if cfg!(windows) { r"C:\Users\u" } else { "/home/u" };
+        let global = jsp::join(&[home, ".pi", "agent", "skills", "impeccable"]);
+        assert_eq!(from(&global), "pi");
+        assert_eq!(install_root_from_skill_dir(&global).as_deref(), Some(home));
+        assert_eq!(from("/home/u/agent/skills/impeccable"), SOURCE_PROVIDER, "an agent dir outside .pi is not Pi's");
     }
 
     #[test]
