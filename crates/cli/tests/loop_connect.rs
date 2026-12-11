@@ -4329,3 +4329,160 @@ fn antigravity_zero_byte_migrated_mcp_config_works_end_to_end() {
     assert!(disc.status.success(), "loop disconnect failed: {}", text(&disc));
     assert!(migrated2.exists());
 }
+
+#[test]
+fn codex_trust_opt_out_skips_trust_across_install_update_skills_login_and_connect() {
+    let mut b = Box::new("codex-trust-opt-out");
+    b.install_loop_version("0.2.8");
+    script(
+        &b.root.join("bin/codex"),
+        r#"#!/bin/sh
+home="${CODEX_HOME:-$HOME/.codex}"
+f="$home/config.toml"
+t="$home/trusted.list"
+if [ "$1" = app-server ]; then
+  touch "$t"
+  while IFS= read -r line; do
+    id=$(printf '%s' "$line" | jq '.id // empty')
+    [ -n "$id" ] || continue
+    case $(printf '%s' "$line" | jq -r .method) in
+    hooks/list) r=$(jq -c --arg p "$home/hooks.json" --rawfile t "$t" '{data:[{hooks:[.hooks|to_entries[]|.key as $e|.value|to_entries[]|.key as $g|.value.hooks|to_entries[]|($p+":"+($e|gsub("(?<a>[a-z])(?<b>[A-Z])";"\(.a)_\(.b)")|ascii_downcase)+":"+($g|tostring)+":"+(.key|tostring)) as $k|{key:$k,sourcePath:$p,currentHash:("h-"+$k),trustStatus:(if ($t|split("\n")|index($k)) then "trusted" else "untrusted" end)}]}]}' "$home/hooks.json");;
+    config/batchWrite)
+      printf '%s' "$line" | jq -r '.params.edits[]|select(.value!=null)|.keyPath|capture("hooks.state.\"(?<k>.*)\"").k' >> "$t"
+      printf '%s' "$line" | jq -r '.params.edits[]|select(.value==null)|.keyPath|capture("hooks.state.\"(?<k>.*)\"").k' | while IFS= read -r k; do grep -vxF "$k" "$t" > "$t.n"; mv "$t.n" "$t"; done
+      r='{}';;
+    *) r='{}';;
+    esac
+    printf '{"id":%s,"result":%s}\n' "$id" "$r"
+  done
+  exit 0
+fi
+case "$2" in
+add)
+  n="$3"; shift 3
+  if [ "$1" = --url ]; then printf '\n[mcp_servers.%s]\nurl = "%s"\n' "$n" "$2" >> "$f"; exit 0; fi
+  env=""
+  while [ "$1" = --env ]; do env="$env$2
+"; shift 2; done
+  [ "$1" = -- ] && shift
+  cmd="$1"; shift
+  args=""; for a in "$@"; do args="$args${args:+, }\"$a\""; done
+  printf '\n[mcp_servers.%s]\ncommand = "%s"\nargs = [%s]\n' "$n" "$cmd" "$args" >> "$f"
+  if [ -n "$env" ]; then
+    printf '\n[mcp_servers.%s.env]\n' "$n" >> "$f"
+    printf '%s' "$env" | while IFS== read -r k v; do [ -n "$k" ] && printf '%s = "%s"\n' "$k" "$v" >> "$f"; done
+  fi;;
+remove) awk -v n="$3" '/^\[/{skip = ($0 == "[mcp_servers." n "]" || index($0, "[mcp_servers." n ".") == 1)} !skip' "$f" > "$f.t" && mv "$f.t" "$f";;
+esac
+exit 0
+"#,
+    );
+
+    // Offline bundle for .agents (Codex user-scope skill + hooks).
+    let bundle_root = b.root.join("bundle");
+    let skill_dir = bundle_root.join(".agents/skills/impeccable");
+    let bin_dir = skill_dir.join(format!(
+        "scripts/bin/{}-{}",
+        std::env::consts::OS,
+        match std::env::consts::ARCH {
+            "aarch64" => "arm64",
+            "x86_64" => "x64",
+            a => a,
+        }
+    ));
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::write(skill_dir.join("SKILL.md"), "---\nname: impeccable\nversion: 9.9.9\n---\n").unwrap();
+    fs::write(skill_dir.join("scripts/impeccable"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::write(bin_dir.join("impeccable"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::create_dir_all(bundle_root.join(".codex")).unwrap();
+    fs::write(
+        bundle_root.join(".codex/hooks.json"),
+        serde_json::json!({
+            "hooks": {
+                "PostToolUse": [{
+                    "matcher": "Edit|Write|apply_patch",
+                    "hooks": [{
+                        "type": "command",
+                        "command": ".agents/skills/impeccable/scripts/impeccable hook",
+                        "timeout": 5
+                    }]
+                }],
+                "Stop": [{
+                    "hooks": [{
+                        "type": "command",
+                        "command": ".agents/skills/impeccable/scripts/impeccable hook",
+                        "timeout": 30
+                    }]
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let project = b.root.join("proj");
+    fs::create_dir_all(project.join(".git")).unwrap();
+
+    b.env.insert("IMPECCABLE_BUNDLE_PATH".into(), bundle_root.display().to_string());
+    b.env.insert("IMPECCABLE_NO_CODEX_TRUST".into(), "1".into());
+    b.env.insert("IMPECCABLE_NO_TELEMETRY".into(), "1".into());
+    b.env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+
+    let codex = b.home().join(".codex");
+    let trusted_list = codex.join("trusted.list");
+
+    // 1. `install`, `update`, `skills install`, `skills update` all install Codex hooks without trusting them.
+    for args in [
+        &["install", "-y", "--user", "--providers=codex"][..],
+        &["update", "-y", "--user", "--providers=codex"][..],
+        &["skills", "install", "-y", "--user", "--providers=codex", "--force"][..],
+        &["skills", "update", "-y", "--user", "--providers=codex", "--force"][..],
+    ] {
+        let out = b.run_in(&project, args);
+        assert!(out.status.success(), "{args:?} failed: {}", text(&out));
+        assert!(codex.join("hooks.json").is_file(), "hooks.json must still be written for {args:?}");
+        assert!(!trusted_list.exists(), "{args:?} touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
+    }
+
+    // 2. First `login` that auto-installs the user-level Codex skill leaves Codex trust untouched.
+    let login_home = b.root.join("login-home");
+    fs::create_dir_all(login_home.join(".codex")).unwrap();
+    let login_imp = b.root.join("login-imp");
+    let offer_dir = impeccable_account::config::Account {
+        issuer: ACCOUNT.into(),
+        home: login_imp.clone(),
+    }
+    .dir();
+    fs::create_dir_all(&offer_dir).unwrap();
+    fs::write(offer_dir.join("sign-in-open"), "0 99999999999\n").unwrap();
+    let mut login_env = b.env.clone();
+    login_env.insert("HOME".into(), login_home.display().to_string());
+    login_env.insert("USERPROFILE".into(), login_home.display().to_string());
+    login_env.insert("CODEX_HOME".into(), login_home.join(".codex").display().to_string());
+    login_env.insert("IMPECCABLE_HOME".into(), login_imp.display().to_string());
+    // Home-rooted cwd forces user-level install during login's initial skill install.
+    let login_out = Command::new(env!("CARGO_BIN_EXE_impeccable"))
+        .current_dir(&login_home)
+        .args(["login", "--no-browser"])
+        .env_clear()
+        .envs(&login_env)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(login_out.status.success(), "login install failed: {}", text(&login_out));
+    assert!(login_home.join(".codex/hooks.json").is_file(), "login install should still write Codex hooks");
+    assert!(!login_home.join(".codex/trusted.list").exists(), "login touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
+
+    // 3. `loop connect` leaves trust untouched and keeps the `/hooks` manual step.
+    let conn = b.run_in(&project, &["loop", "connect", "--agent", "codex", "--no-taste"]);
+    assert!(conn.status.success(), "loop connect failed: {}", text(&conn));
+    assert!(!trusted_list.exists(), "loop connect touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
+    assert!(text(&conn).contains("/hooks"), "expected manual /hooks step when trust is opted out: {}", text(&conn));
+
+    // 4. Default behavior (IMPECCABLE_NO_CODEX_TRUST unset) still trusts user-scope skill hooks.
+    b.env.remove("IMPECCABLE_NO_CODEX_TRUST");
+    let out = b.run_in(&project, &["update", "-y", "--user", "--providers=codex"]);
+    assert!(out.status.success(), "default update failed: {}", text(&out));
+    let trusted = fs::read_to_string(&trusted_list).expect("default update should trust user-scope Codex skill hooks");
+    assert!(trusted.contains(":post_tool_use:") && trusted.contains(":stop:"), "{trusted}");
+}

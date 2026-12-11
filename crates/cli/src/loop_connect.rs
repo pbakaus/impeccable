@@ -1702,7 +1702,7 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
     // 5. Codex runs the hooks only once they are trusted (REN-2057). Last, so nothing
     // after it can roll the hooks back. When Codex can't do it (an older Codex, or one
     // that won't start), the engine's own step stays: approve them in /hooks.
-    if agent.harness == "codex" {
+    if agent.harness == "codex" && !codex_trust::opted_out(io) {
         if let Some(exe) = agent.executable.as_deref() {
             let mut written = commands(&spec);
             written.extend(codex_trust::user_skill_hooks(io, &agent.root));
@@ -1831,7 +1831,7 @@ pub(crate) fn disconnect(io: &Io) -> Result<String> {
         let label = label(&spec.harness);
         // The trust connect gave the hooks goes while Codex can still list them. Best
         // effort: an entry left behind names a hook that is gone, so it trusts nothing.
-        if spec.harness == "codex" {
+        if spec.harness == "codex" && !codex_trust::opted_out(io) {
             if let Some(exe) = resolve(io, "codex") {
                 let _ = codex_trust::untrust(&exe, &spec.root, &commands(spec));
             }
@@ -1841,7 +1841,7 @@ pub(crate) fn disconnect(io: &Io) -> Result<String> {
                 if spec.harness == "claude" && impeccable_account::sign_in_recorded(io) {
                     crate::claude_session::install_for(io, &spec.root);
                 }
-                if spec.harness == "codex" {
+                if spec.harness == "codex" && !codex_trust::opted_out(io) {
                     // Removing Loop's groups can shift Impeccable's user-scope skill hooks
                     // (appended after Loop by install/update) to lower indices, whose Codex
                     // trust keys include the group index. Re-trust any remaining user skill
@@ -2852,7 +2852,7 @@ fn upgrade_folder_hooks(
         (Some(a), Some(b)) => a != b,
         _ => before != after,
     };
-    if target.harness == "codex" {
+    if target.harness == "codex" && !codex_trust::opted_out(io) {
         let Some(exe) = resolve(io, "codex") else {
             return Err("couldn't find codex to trust its hooks; approve them in Codex with /hooks".into());
         };
