@@ -800,7 +800,17 @@ pub fn copy_provider_hooks(sys: &crate::providers::Sys, bundle_dir: &str, root: 
                         next = merge_hook_manifests(&existing, &fresh);
                     }
                     None if manifest_is_user_settings(provider, user_scope) => {
-                        let bak = format!("{}.bak", artifact.dest);
+                        let bak = {
+                            let first = format!("{}.bak", artifact.dest);
+                            if !util::exists(&first) {
+                                first
+                            } else {
+                                (1..=999)
+                                    .map(|n| format!("{}.bak.{n}", artifact.dest))
+                                    .find(|p| !util::exists(p))
+                                    .unwrap_or(first)
+                            }
+                        };
                         let cmd = if cfg!(windows) {
                             format!("move \"{}\" \"{bak}\" && impeccable install", artifact.dest)
                         } else {

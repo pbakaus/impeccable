@@ -159,6 +159,17 @@ pub(super) fn render(
     if !changed {
         return Ok(before.map_or_else(|| b"{}\n".to_vec(), ToOwned::to_owned));
     }
+    if allow_jsonc
+        && before
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .is_some_and(impeccable_common::jsonc::has_comments)
+    {
+        return Err((
+            "invalid_settings",
+            format!("Refusing to strip comments from {}", path.display()),
+            4,
+        ));
+    }
     serde_json::to_vec_pretty(&value)
         .map(|mut b| {
             b.push(b'\n');
@@ -960,6 +971,10 @@ pub(super) fn render_json_entries(
     undo: bool,
 ) -> Result<Vec<u8>, (&'static str, String, i32)> {
     let allow_jsonc = jsonc_allowed(&s.harness);
+    let before_has_comments = allow_jsonc
+        && before
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .is_some_and(impeccable_common::jsonc::has_comments);
     let mut doc = before
         .map(|b| parse_unique_json_for(b, allow_jsonc))
         .transpose()
@@ -995,7 +1010,7 @@ pub(super) fn render_json_entries(
                 servers.insert(name.clone(), wanted);
             }
         }
-        if undo && servers.is_empty() && prior.get(section).is_none() {
+        if undo && servers.is_empty() && prior.get(section).is_none() && !before_has_comments {
             root.remove(section);
         }
     } else {
@@ -1039,6 +1054,47 @@ pub(super) fn render_json_entries(
         == Some(&doc)
     {
         return Ok(before.unwrap().to_vec());
+    }
+    if before_has_comments {
+        if approvals_file(s, path) {
+            return Err((
+                "invalid_settings",
+                format!("Refusing to strip comments from {}", path.display()),
+                4,
+            ));
+        }
+        let section = if s.harness == "opencode" { "mcp" } else { "mcpServers" };
+        let mut text = std::str::from_utf8(before.unwrap())
+            .map_err(|_| invalid_toml("Invalid MCP JSON"))?
+            .to_string();
+        for name in s.mcp_entries.keys() {
+            let pretty = doc
+                .get(section)
+                .and_then(|v| v.get(name))
+                .map(|v| serde_json::to_string_pretty(v).map_err(|_| invalid_toml("Could not serialize MCP JSON")))
+                .transpose()?;
+            text = impeccable_common::jsonc::splice_nested_object_entry(
+                &text,
+                section,
+                name,
+                pretty.as_deref(),
+            )
+            .ok_or_else(|| {
+                (
+                    "invalid_settings",
+                    format!("Refusing to strip comments from {}", path.display()),
+                    4,
+                )
+            })?;
+        }
+        if parse_unique_json_for(text.as_bytes(), true).ok().as_ref() != Some(&doc) {
+            return Err((
+                "invalid_settings",
+                format!("Refusing to strip comments from {}", path.display()),
+                4,
+            ));
+        }
+        return Ok(text.into_bytes());
     }
     let mut bytes = serde_json::to_vec_pretty(&doc)
         .map_err(|_| invalid_toml("Could not serialize MCP JSON"))?;

@@ -1441,12 +1441,26 @@ fn replaceable(agent: &Agent, mcp_only: bool) -> Result<Option<Option<Value>>> {
 
 fn backup_and_reconnect_command(path: &Path, reconnect: &str) -> String {
     let raw = path.display().to_string();
-    let bak = format!("{raw}.bak");
+    let bak = non_clobbering_backup_path(&raw);
     if cfg!(windows) {
         format!("move \"{raw}\" \"{bak}\" && {reconnect}")
     } else {
         format!("mv {} {} && {reconnect}", shell_arg(&raw), shell_arg(&bak))
     }
+}
+
+fn non_clobbering_backup_path(raw: &str) -> String {
+    let first = format!("{raw}.bak");
+    if !Path::new(&first).exists() {
+        return first;
+    }
+    for n in 1..=999 {
+        let next = format!("{raw}.bak.{n}");
+        if !Path::new(&next).exists() {
+            return next;
+        }
+    }
+    first
 }
 
 fn shell_arg(s: &str) -> String {

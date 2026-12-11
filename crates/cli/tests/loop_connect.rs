@@ -4195,7 +4195,11 @@ fn empty_and_jsonc_mcp_configs_connect_cleanly_across_agents() {
         .unwrap();
         let out = b2.run(&["loop", "connect", "--mcp-only", "--agent", agent]);
         assert!(out.status.success(), "{agent} failed on JSONC: {}", text(&out));
-        let v: serde_json::Value = serde_json::from_str(&read(&p)).unwrap();
+        let raw = read(&p);
+        assert!(raw.contains("// my servers"), "{agent} lost // comment:\n{raw}");
+        assert!(raw.contains("/* keep */"), "{agent} lost /* */ comment:\n{raw}");
+        let (stripped, _) = impeccable_common::jsonc::strip_jsonc(&raw).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&stripped).unwrap();
         assert_eq!(v[section]["mine"]["command"], serde_json::json!("mine"));
         assert!(v[section]["impeccable"].is_object());
     }
@@ -4232,6 +4236,17 @@ fn broken_mcp_config_reports_file_reason_backup_command_and_never_overwrites() {
         // Never overwrite what we cannot read.
         assert_eq!(read(&p), bad, "{agent} overwrote broken file!");
     }
+
+    // If `<file>.bak` already exists, suggest `<file>.bak.1` so the user's earlier backup is never overwritten.
+    let agy_p = b.home().join(".gemini/config/mcp_config.json");
+    fs::write(format!("{}.bak", agy_p.display()), "earlier backup").unwrap();
+    let out_bak = b.run(&["loop", "connect", "--mcp-only", "--agent", "antigravity"]);
+    assert!(!out_bak.status.success());
+    assert!(
+        text(&out_bak).contains(".bak.1"),
+        "expected non-clobbering .bak.1 when .bak already exists:\n{}",
+        text(&out_bak)
+    );
 
     // One broken agent (Antigravity) must not stop healthy agents (Claude Code, Codex) from connecting.
     let partial = every_agent("mcp-partial-failure", "0.2.6");

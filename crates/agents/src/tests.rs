@@ -1981,15 +1981,38 @@ fn jsonc_comments_and_trailing_commas_supported_where_agent_reads_them() {
             json!({"command": "/x/mcp", "args": ["mcp"]}),
         );
         let jsonc = format!(
-            "// user note with http://example.test\n{{\n  /* block comment */\n  \"{section}\": {{\n    \"mine\": {{\"command\": \"mine\", \"args\": [\"a,}}\",],}},\n  }},\n}}\n"
+            "// user note with http://example.test\n{{\n  /* block comment */\n  \"{section}\": {{\n    \"mine\": {{\"command\": \"mine\", \"args\": [\"a,}}\",],}}\n    // comment right before closing brace\n  }},\n}}\n"
         );
         let p = root.join(rel);
         let rendered = render(&s, &p, Some(jsonc.as_bytes()))
             .unwrap_or_else(|e| panic!("{harness} {rel} jsonc failed: {e:?}"));
-        let doc: Value = serde_json::from_slice(&rendered).unwrap();
+        let rendered_text = String::from_utf8(rendered.clone()).unwrap();
+        assert!(rendered_text.contains("// user note with http://example.test"), "{rendered_text}");
+        assert!(rendered_text.contains("/* block comment */"), "{rendered_text}");
+        assert!(rendered_text.contains("// comment right before closing brace"), "{rendered_text}");
+        let doc = render::parse_unique_json_for(&rendered, true).unwrap();
         assert_eq!(doc[section]["mine"]["command"], json!("mine"));
         assert_eq!(doc[section]["mine"]["args"], json!(["a,}"]));
         assert_eq!(doc[section]["impeccable"]["command"], json!("/x/mcp"));
+
+        // Undo removes only our entry while keeping every user comment intact.
+        let undone = render::remove_owned(&s, &p, &rendered, Some(jsonc.as_bytes()))
+            .unwrap_or_else(|e| panic!("{harness} {rel} jsonc undo failed: {e:?}"))
+            .unwrap();
+        let undone_text = String::from_utf8(undone.clone()).unwrap();
+        assert!(undone_text.contains("// user note with http://example.test"), "{undone_text}");
+        assert!(undone_text.contains("/* block comment */"), "{undone_text}");
+        assert!(undone_text.contains("// comment right before closing brace"), "{undone_text}");
+        let undone_doc = render::parse_unique_json_for(&undone, true).unwrap();
+        assert_eq!(undone_doc[section]["mine"]["command"], json!("mine"));
+        assert!(undone_doc[section].get("impeccable").is_none());
+
+        // CR-only line comments must end at `\r` so the following servers survive.
+        let cr_only = format!("// servers\r{{\"{section}\":{{\"mine\":{{\"command\":\"mine\"}}}}}}");
+        let cr_rendered = render(&s, &p, Some(cr_only.as_bytes())).unwrap();
+        let cr_doc = render::parse_unique_json_for(&cr_rendered, true).unwrap();
+        assert_eq!(cr_doc[section]["mine"]["command"], json!("mine"));
+        assert_eq!(cr_doc[section]["impeccable"]["command"], json!("/x/mcp"));
 
         // Unterminated block comment and duplicate keys must still be refused.
         assert_eq!(
