@@ -121,7 +121,7 @@ const overtaken = () => fail('Paused', 'the journey was paused before this was d
 /* ------------------------------ asking the person first ------------------------------ */
 
 /** How long a question waits for the person (the server's `OUTING_ASK_MS`). */
-const ASK_MS = 120_000;
+const ASK_MS = 300_000;
 /** The question standing, if one is: its answer. */
 let answering = null;
 
