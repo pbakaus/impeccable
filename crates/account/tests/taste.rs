@@ -175,18 +175,43 @@ fn notes_hash_stably_report_outcomes_and_validate_before_sending() {
     fake.knobs.lock().unwrap().cli_mcp = true;
     let (io, _) = signed_in(&fake, "taste-note");
     let base: Vec<String> = ["note", "--chose", "Square corners", "--rule", "Keep corners square"].iter().map(|s| s.to_string()).collect();
-    for (outcome, line) in [("recorded", "recorded"), ("duplicate", "already recorded"), ("paused", "paused (taste capture is paused for your account)"), ("full", "full")] {
-        fake.route("POST", "/cli/v1/taste/calls", 200, vec![], json!({"outcome":outcome}).to_string());
+    let cases = [
+        (json!({"outcome":"recorded"}), "recorded"),
+        (json!({"outcome":"duplicate"}), "already recorded"),
+        (json!({"outcome":"paused"}), "paused (taste capture is paused for your account)"),
+        (json!({"outcome":"full"}), "full"),
+        (
+            json!({"outcome":"beta","beta":"Taste is in beta: turn it on from your Taste page.\x1b[31m"}),
+            "Taste is in beta: turn it on from your Taste page.[31m",
+        ),
+        (
+            json!({"outcome":"beta","beta":"  \n\t "}),
+            "Taste is in beta: turn it on from your Taste page.",
+        ),
+        (
+            json!({"outcome":"beta"}),
+            "Taste is in beta: turn it on from your Taste page.",
+        ),
+    ];
+    for (payload, line) in &cases {
+        fake.route("POST", "/cli/v1/taste/calls", 200, vec![], payload.to_string());
         let (mut io, cap) = Io::captured("", io.cwd.clone(), io.env.clone());
         assert_eq!(taste::run(&base, &mut io), 0);
         assert_eq!(String::from_utf8_lossy(&cap.stdout.borrow()), format!("{line}\n"));
         let mut args = base.clone(); args.push("--json".into());
         let (mut io, cap) = Io::captured("", io.cwd.clone(), io.env.clone());
         assert_eq!(taste::run(&args, &mut io), 0);
-        assert_eq!(serde_json::from_slice::<Value>(&cap.stdout.borrow()).unwrap(), json!({"outcome":outcome}));
+        assert_eq!(serde_json::from_slice::<Value>(&cap.stdout.borrow()).unwrap(), *payload);
     }
-    let calls = fake.record.lock().unwrap().taste_calls.clone();
-    assert_eq!(calls.len(), 8);
+    let (calls, outcomes_headers) = {
+        let rec = fake.record.lock().unwrap();
+        (rec.taste_calls.clone(), rec.taste_call_outcomes.clone())
+    };
+    assert_eq!(calls.len(), cases.len() * 2);
+    assert!(
+        outcomes_headers.iter().all(|h| h.as_deref() == Some("beta")),
+        "every taste call must advertise X-Impeccable-Taste-Outcomes: beta: {outcomes_headers:?}"
+    );
     assert!(calls.iter().all(|c| c == &calls[0]));
     assert_eq!(calls[0].as_object().unwrap().len(), 3);
     assert_eq!(calls[0]["event"].as_str().unwrap().len(), 64);

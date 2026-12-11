@@ -76,6 +76,7 @@ pub struct Record {
     /// Requests that used a sign-in: a bearer token, or a refresh token at `/oauth/token`.
     pub signed: usize,
     pub taste_calls: Vec<serde_json::Value>,
+    pub taste_call_outcomes: Vec<Option<String>>,
     pub taste_reads: Vec<(String, Option<String>)>,
     pub revoked: Vec<String>,
     /// The `successor_token` each revoke named, if any, in `revoked`'s order.
@@ -336,7 +337,10 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
         record.lock().unwrap().taste_reads.push((query.to_string(), headers.get("if-none-match").cloned()));
     }
     if path == "/cli/v1/taste/calls" {
-        record.lock().unwrap().taste_calls.push(serde_json::from_slice(&body).unwrap());
+        let mut rec = record.lock().unwrap();
+        rec.taste_calls.push(serde_json::from_slice(&body).unwrap());
+        rec.taste_call_outcomes
+            .push(headers.get("x-impeccable-taste-outcomes").cloned());
     }
     let q: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
         .into_owned()
