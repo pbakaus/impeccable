@@ -1831,6 +1831,11 @@ const FIELDS_CHECKED = 200;
 const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
 const TEXT_ROLES = new Set(['textbox', 'searchbox', 'spinbutton']);
 const TREE_ROOTS = new Set(['RootWebArea', 'WebArea']);
+const TREE_SKIP = new Set(['InlineTextBox', 'LineBreak', 'ListMarker']);
+const TREE_LANDMARKS = new Set(['banner', 'navigation', 'main', 'contentinfo', 'complementary', 'search', 'form', 'region']);
+const TREE_WHOLE = new Set(['link', 'button', 'DisclosureTriangle', 'heading', 'image', 'img', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', ...FIELD_ROLES]);
+const MASK_ONLY_RE = /^[\u2022\u25cf\u25cb*\s]+$/;
+const axRaw = (v) => (typeof v?.value === 'string' ? v.value.replace(/\s+/g, ' ') : '');
 const NON_TEXT_INPUT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/;
 const ORDINARY_TYPES = new Set(['email', 'search', 'url']);
 const ORDINARY_AUTOCOMPLETE = new Set(['email', 'url', 'postal-code', 'street-address', 'address-line1', 'address-line2', 'address-level1', 'address-level2', 'country', 'country-name', 'name', 'given-name', 'family-name', 'organization', 'username', 'nickname']);
@@ -1935,6 +1940,90 @@ function fieldContext(n, byId, parentOf) {
   return { name: axStr(n.name), desc: axStr(n.description), group: groups.join(' '), textLike: isTextLikeRole(n) };
 }
 
+/** Redacts values echoed from confirmed typed secret fields into adjacent StaticText runs (e.g. OTP slot divs) or control labels. */
+function redactCopiedSecrets(nodes, byId, secret, confirmedTyped, drop, under) {
+  const vals = [...new Set([...confirmedTyped].map((id) => axStr(byId.get(id)?.value)).filter((v) => v.length >= 4 && !MASK_ONLY_RE.test(v)))].sort((a, b) => b.length - a.length);
+  const patches = new Map();
+  if (!vals.length) return patches;
+  const rules = vals.map((v) => {
+    const compact = v.replace(/[\s-]+/g, '');
+    const numeric = compact.length >= 4 && compact.length <= 32 && /^\d+$/.test(compact);
+    return numeric ? { re: new RegExp(compact.split('').join('[\\s-]{0,3}'), 'g'), label: '(number hidden)' } : { exact: v, label: '(hidden)' };
+  });
+  const matchSpans = (text) => {
+    const raw = [];
+    for (const r of rules) {
+      if (r.re) for (const m of text.matchAll(r.re)) raw.push({ start: m.index, end: m.index + m[0].length, label: r.label });
+      else for (let at = text.indexOf(r.exact); at !== -1; at = text.indexOf(r.exact, at + r.exact.length)) raw.push({ start: at, end: at + r.exact.length, label: r.label });
+    }
+    raw.sort((a, b) => a.start - b.start || b.end - a.end);
+    const merged = [];
+    for (const s of raw) {
+      const prev = merged[merged.length - 1];
+      if (!prev || s.start >= prev.end) merged.push({ ...s });
+      else if (s.end > prev.end) { prev.end = s.end; if (s.label === '(hidden)') prev.label = '(hidden)'; }
+    }
+    return merged;
+  };
+  const redact = (text) => {
+    const spans = matchSpans(text);
+    if (!spans.length) return text;
+    let out = '', at = 0;
+    for (const s of spans) { out += text.slice(at, s.start) + s.label; at = s.end; }
+    return out + text.slice(at);
+  };
+  const visited = new Set();
+  let run = [];
+  const flush = () => {
+    const leaves = run; run = [];
+    if (leaves.length < 2) return;
+    const ends = [];
+    let joined = '';
+    for (const leaf of leaves) { joined += axRaw(leaf.name); ends.push(joined.length); }
+    const merged = [];
+    for (const { start, end } of matchSpans(joined)) {
+      const first = ends.findIndex((e) => e > start), last = ends.findIndex((e) => e >= end);
+      if (first === -1 || last <= first) continue;
+      const prev = merged[merged.length - 1];
+      if (!prev || first > prev[1]) merged.push([first, last]); else if (last > prev[1]) prev[1] = last;
+    }
+    for (const [first, last] of merged) {
+      patches.set(leaves[first].nodeId, { name: { value: redact(joined.slice(first ? ends[first - 1] : 0, ends[last])).trim() || '(hidden)' } });
+      under(leaves[first].nodeId);
+      for (let i = first + 1; i <= last; i++) { drop.add(leaves[i].nodeId); under(leaves[i].nodeId); }
+    }
+  };
+  const walk = (id) => {
+    if (visited.has(id) || drop.has(id)) return;
+    visited.add(id);
+    const n = byId.get(id); if (!n) return;
+    const role = axStr(n.role);
+    if (TREE_SKIP.has(role)) return;
+    if (role === 'StaticText') { if (!n.ignored) run.push(n); return; }
+    const boundary = secret.has(id) || isFieldNode(n) || TREE_WHOLE.has(role) || role === 'Iframe' || role === 'IframePresentational' || TREE_LANDMARKS.has(role) || TREE_ROOTS.has(role);
+    if (boundary) flush();
+    if (!secret.has(id) && !isFieldNode(n)) for (const c of n.childIds ?? []) walk(c);
+    if (boundary) flush();
+  };
+  if (nodes.length) walk(nodes[0].nodeId);
+  for (const n of nodes) if (!visited.has(n.nodeId)) walk(n.nodeId);
+  flush();
+  const hasControl = (id) => (byId.get(id)?.childIds ?? []).some((c) => { const n = byId.get(c); return Boolean(n && (secret.has(c) || isFieldNode(n) || TREE_WHOLE.has(axStr(n.role)) || axStr(n.role) === 'treeitem' || hasControl(c))); });
+  for (const n of nodes) {
+    if (drop.has(n.nodeId) || secret.has(n.nodeId)) continue;
+    const patch = patches.get(n.nodeId) ?? {};
+    for (const k of ['name', 'description', 'value']) {
+      if (patch[k]) continue;
+      const orig = axRaw(n[k]), next = redact(orig);
+      if (next !== orig) patch[k] = { value: next.trim() || '(hidden)' };
+    }
+    if (!patch.name && !patch.description && !patch.value) continue;
+    patches.set(n.nodeId, patch);
+    if (axStr(n.role) === 'StaticText' || (TREE_WHOLE.has(axStr(n.role)) && !hasControl(n.nodeId))) under(n.nodeId);
+  }
+  return patches;
+}
+
 const hasSecretRelated = (nodes, secretBackends) => Boolean(nodes?.some((r) => Number.isInteger(r.backendDOMNodeId) && secretBackends.has(r.backendDOMNodeId)));
 
 function valueRefsSecret(v, secretBackends) {
@@ -1972,6 +2061,7 @@ async function withoutSecrets(nodes, { preCheck, markedIds, confirmedSecrets } =
     return pending;
   };
   const secret = new Set();
+  const confirmedTyped = new Set();
   if (markedIds?.size) {
     for (const n of nodes) if (Number.isInteger(n.backendDOMNodeId) && markedIds.has(n.backendDOMNodeId)) secret.add(n.nodeId);
   }
@@ -1990,7 +2080,10 @@ async function withoutSecrets(nodes, { preCheck, markedIds, confirmedSecrets } =
     const node = await describe(n.backendDOMNodeId);
     const ctx = fieldContext(n, byId, parentOf);
     const matched = Boolean(node && secretField(node, ctx.name, ctx.desc, ctx.textLike, ctx.group));
-    if (matched || pre?.confirmed) confirmedSecrets?.add(n.backendDOMNodeId);
+    if (matched || pre?.confirmed) {
+      confirmedSecrets?.add(n.backendDOMNodeId);
+      if (node && String(node.nodeName).toUpperCase() !== 'SELECT' && ctx.textLike) confirmedTyped.add(n.nodeId);
+    }
     if (!node || pre?.secret || (pre !== undefined && fieldSignature(node) !== pre.sig) || matched) {
       secret.add(n.nodeId);
     }
@@ -2014,16 +2107,19 @@ async function withoutSecrets(nodes, { preCheck, markedIds, confirmedSecrets } =
     const backend = byId.get(id)?.backendDOMNodeId;
     if (Number.isInteger(backend)) secretBackends.add(backend);
   }
+  const patches = confirmedTyped.size ? redactCopiedSecrets(nodes, byId, secret, confirmedTyped, drop, under) : new Map();
   return nodes
     .filter((n) => !drop.has(n.nodeId))
     .map((n) => {
       if (secret.has(n.nodeId)) return roleOnly(n);
       const childIds = n.childIds?.some((c) => drop.has(c)) ? n.childIds.filter((c) => !drop.has(c)) : n.childIds;
       if (secretBackends.size && nodeLabelRefsSecret(n, secretBackends)) return scrubWithheld(n, childIds);
+      const patch = patches.get(n.nodeId);
       const hasSecretProp = secretBackends.size > 0 && Boolean(n.properties?.some((p) => valueRefsSecret(p.value, secretBackends)));
-      if (!hasSecretProp && childIds === n.childIds) return n;
+      if (!patch && !hasSecretProp && childIds === n.childIds) return n;
       return {
         ...n,
+        ...(patch ?? {}),
         ...(childIds !== n.childIds ? { childIds } : {}),
         ...(hasSecretProp ? { properties: n.properties?.filter((p) => !valueRefsSecret(p.value, secretBackends)) } : {}),
       };
