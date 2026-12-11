@@ -4436,8 +4436,9 @@ describe('walk worker', () => {
 
         // Round 39 regressions:
         // P1-1: "Number" inside "Card" / "Card details" fieldset and "Digit 1" inside "Verification" group redact in BOTH DOM guard and full hearTree AX path, while "Postal code", "Promo code", and "Card title" stay readable!
-        // P2-2: Verified-clean cross-origin stylesheet (`cleanSheetUrls`) and readable `@import` do NOT redact ordinary fields.
+        // P2-2 / Round 41 P1-3: Verified-clean cross-origin `<link>` bound strictly by DOM `ownerNode` identity (`registerCleanSheetOwnersInWorld`) and readable `@import` do NOT redact ordinary fields.
         // P2-4: `CSSLayerBlockRule` detection NEVER reads `rule.cssText` (verified via getter trap!).
+        const regOwnersSrc = extractFn('registerCleanSheetOwnersInWorld');
         const r39CardLegend = makeEl('legend', {}, [makeText('Card')]);
         const r39CardNumIn = makeEl('input', { type: 'text', 'aria-label': 'Number' });
         const r39CardZipIn = makeEl('input', { type: 'text', 'aria-label': 'Postal code' });
@@ -4449,6 +4450,7 @@ describe('walk worker', () => {
         const r39VerGrp = makeEl('div', { role: 'group', 'aria-label': 'Verification' }, [r39VerDigit]);
         const r39CardTitle = makeEl('input', { type: 'text', 'aria-label': 'Card title' });
         const r39Promo = makeEl('input', { type: 'text', 'aria-label': 'Promo code' });
+        const r39Link = makeEl('link', { rel: 'stylesheet', href: 'https://cdn.example.com/fonts.css' });
         let r39CssTextRead = false;
         class CSSLayerBlockRule {
           constructor(cssRules) { this.type = 0; this.cssRules = cssRules; }
@@ -4457,25 +4459,30 @@ describe('walk worker', () => {
         const r39ImportedSheet = { cssRules: [{ type: 1, selectorText: '.imp39', style: Object.assign(['color'], { getPropertyValue: () => 'blue' }) }] };
         const r39LayerRule = new CSSLayerBlockRule([{ type: 1, selectorText: 'label.ok39::after', style: Object.assign(['content'], { getPropertyValue: () => '" *"' }) }]);
         const r39SameSheet = { cssRules: [{ type: 3, styleSheet: r39ImportedSheet }, r39LayerRule] };
-        const r39CdnSheet = { href: 'https://cdn.example.com/fonts.css', get cssRules() { throw new Error('SecurityError'); } };
-        const r39Body = makeEl('body', {}, [r39CardFs, r39DetFs, r39VerGrp, r39CardTitle, r39Promo]);
+        const r39CdnSheet = { href: 'https://cdn.example.com/fonts.css', ownerNode: r39Link, get cssRules() { throw new Error('SecurityError'); } };
+        r39Link.sheet = r39CdnSheet;
+        const r39Body = makeEl('body', {}, [r39Link, r39CardFs, r39DetFs, r39VerGrp, r39CardTitle, r39Promo]);
         const r39Doc = {
           firstElementChild: r39Body, documentElement: r39Body, body: r39Body,
           styleSheets: [r39SameSheet, r39CdnSheet],
           getElementById: () => null,
         };
-        for (const n of [r39Body, r39CardFs, r39CardLegend, r39CardNumIn, r39CardZipIn, r39DetFs, r39DetLegend, r39DetNumIn, r39VerGrp, r39VerDigit, r39CardTitle, r39Promo]) n.getRootNode = () => r39Doc;
+        r39Link.ownerDocument = r39Doc;
+        for (const n of [r39Body, r39Link, r39CardFs, r39CardLegend, r39CardNumIn, r39CardZipIn, r39DetFs, r39DetLegend, r39DetNumIn, r39VerGrp, r39VerDigit, r39CardTitle, r39Promo]) n.getRootNode = () => r39Doc;
         const r39Sb = vm.createContext({
           globalThis: null, document: r39Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
           CSSLayerBlockRule,
+          r39Link,
           getComputedStyle: () => ({ content: 'none', animationName: 'none' }),
           MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
         });
         r39Sb.globalThis = r39Sb;
-        assert.equal(vm.runInContext(`(${armSrc})("r39", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000, '', null, ["https://cdn.example.com/fonts.css"])`, r39Sb).armed, true);
+        assert.equal(vm.runInContext(`(${regOwnersSrc}).call(r39Link, "r39")`, r39Sb), 1);
+        assert.equal(vm.runInContext(`(${armSrc})("r39", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r39Sb).armed, true);
         const r39St = r39Sb.__impeccableTreeGuards.get('r39');
         assert.equal(r39CssTextRead, false, 'CSSLayerBlockRule check never serializes rule.cssText (Round 39 P2-4)');
-        assert.equal(r39St.opaqueRoots.has(r39Doc), false, 'verified-clean CDN stylesheet + readable @import do not mark document opaque (Round 39 P2-2)');
+        assert.equal(r39St.opaqueRoots.has(r39Doc), false, 'verified-clean CDN stylesheet bound by exact ownerNode + readable @import do not mark document opaque (Round 41 P1-3)');
+        assert.equal(r39St.cssMayCrossElements, true, 'verified external stylesheet conservatively keeps cssMayCrossElements=true (Round 41 P1-2)');
         assert.equal(r39St.secret.has(r39CardNumIn), true, '"Number" inside "Card" fieldset redacts (Round 39 P1-1)');
         assert.equal(r39St.secret.has(r39DetNumIn), true, '"Number" inside "Card details" fieldset redacts (Round 39 P1-1)');
         assert.equal(r39St.secret.has(r39VerDigit), true, '"Digit 1" inside "Verification" group redacts (Round 39 P1-1)');
@@ -4483,6 +4490,163 @@ describe('walk worker', () => {
         assert.equal(r39St.secret.has(r39CardTitle), false, '"Card title" stays readable even with verified-clean CDN stylesheet (Round 39 P1-1, P2-2)');
         assert.equal(r39St.secret.has(r39Promo), false, '"Promo code" stays readable even with verified-clean CDN stylesheet (Round 39 P1-1, P2-2)');
         vm.runInContext(`(${sealSrc})("r39")`, r39Sb);
+
+        // Round 41 regressions:
+        // P1-1: Embedded value-bearing controls inside labels redact dependent fields in BOTH open and closed guards, while wrapped subject (`cur === el`) and hidden inputs stay readable.
+        // P1-3: A second cross-origin `<link>` sharing the exact same URL as a verified `<link>` is NOT exempted (identity is strictly by DOM `ownerNode` + `owner.sheet === sheet`).
+        // P2-4: Fragmented label with `> maxNodes` text nodes and `> 64` labels overflow/truncate before allocating oversized stacks.
+        // P2-5: Routine format hints ("Postal code (5 digits)", "Promo code (optional, 6 characters)") inside "Card" stay readable, while "Postal code 4242", "6 digits", "Postal code (6-digit code)", and "Verification code (6 digits)" redact.
+        const r41EmbOther = makeEl('input', { type: 'text', value: 'verification' });
+        const r41EmbLbl = makeEl('label', { for: 'r41-target' }, [makeText('Enter '), r41EmbOther, makeText(' code')]);
+        const r41EmbTarget = makeEl('input', { type: 'text', id: 'r41-target' });
+        r41EmbTarget.labels = [r41EmbLbl];
+        const r41WrapIn = makeEl('input', { type: 'text', id: 'r41-wrap' });
+        const r41WrapLbl = makeEl('label', {}, [makeText('Postal code '), r41WrapIn]);
+        r41WrapIn.labels = [r41WrapLbl];
+        const r41HiddenIn = makeEl('input', { type: 'hidden', name: 'opt', value: '0' });
+        const r41ChkIn = makeEl('input', { type: 'checkbox', name: 'opt' });
+        const r41ChkLbl = makeEl('label', {}, [r41HiddenIn, r41ChkIn, makeText(' Remember me')]);
+        r41ChkIn.labels = [r41ChkLbl];
+        const r41CardLeg = makeEl('legend', {}, [makeText('Card')]);
+        const r41ZipFmt = makeEl('input', { type: 'text', 'aria-label': 'Postal code (5 digits)' });
+        const r41PromoFmt = makeEl('input', { type: 'text', 'aria-label': 'Promo code (optional, 6 characters)' });
+        const r41Zip4242 = makeEl('input', { type: 'text', 'aria-label': 'Postal code 4242' });
+        const r41SixOnly = makeEl('input', { type: 'text', 'aria-label': '6 digits' });
+        const r41SixCode = makeEl('input', { type: 'text', 'aria-label': 'Postal code (6-digit code)' });
+        const r41VerFmt = makeEl('input', { type: 'text', 'aria-label': 'Verification code (6 digits)' });
+        const r41CardFs = makeEl('fieldset', {}, [r41CardLeg, r41ZipFmt, r41PromoFmt, r41Zip4242, r41SixOnly, r41SixCode, r41VerFmt]);
+        const r41ManyLblIn = makeEl('input', { type: 'text', id: 'r41-many' });
+        r41ManyLblIn.labels = Array.from({ length: 70 }, () => makeEl('label', {}, [makeText('Postal code')]));
+        const r41Body = makeEl('body', {}, [r41EmbLbl, r41EmbTarget, r41WrapLbl, r41ChkLbl, r41CardFs, r41ManyLblIn]);
+        const r41Doc = {
+          firstElementChild: r41Body, documentElement: r41Body, body: r41Body,
+          styleSheets: [],
+          getElementById: (id) => (id === 'r41-target' ? r41EmbTarget : null),
+        };
+        for (const n of [r41Body, r41EmbLbl, r41EmbOther, r41EmbTarget, r41WrapLbl, r41WrapIn, r41ChkLbl, r41HiddenIn, r41ChkIn, r41CardFs, r41CardLeg, r41ZipFmt, r41PromoFmt, r41Zip4242, r41SixOnly, r41SixCode, r41VerFmt, r41ManyLblIn]) {
+          n.getRootNode = () => r41Doc;
+        }
+        const r41Sb = vm.createContext({
+          globalThis: null, document: r41Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: () => ({ content: 'none', animationName: 'none' }),
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r41Sb.globalThis = r41Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r41", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r41Sb).armed, true);
+        const r41St = r41Sb.__impeccableTreeGuards.get('r41');
+        assert.equal(r41St.secret.has(r41EmbTarget), true, 'embedded value-bearing input inside label redacts dependent field (Round 41 P1-1)');
+        assert.equal(r41St.secret.has(r41WrapIn), false, 'subject control wrapped inside its own ordinary label stays readable (Round 41 P1-1)');
+        assert.equal(r41St.secret.has(r41ChkIn), false, 'hidden input paired with checkbox inside ordinary label stays readable (Round 41 P1-1)');
+        assert.equal(r41St.secret.has(r41ZipFmt), false, '"Postal code (5 digits)" inside "Card" stays readable (Round 41 P2-5)');
+        assert.equal(r41St.secret.has(r41PromoFmt), false, '"Promo code (optional, 6 characters)" inside "Card" stays readable (Round 41 P2-5)');
+        assert.equal(r41St.secret.has(r41Zip4242), true, '"Postal code 4242" inside "Card" redacts (Round 41 P2-5)');
+        assert.equal(r41St.secret.has(r41SixOnly), true, '"6 digits" inside "Card" redacts (Round 41 P2-5)');
+        assert.equal(r41St.secret.has(r41SixCode), true, '"Postal code (6-digit code)" redacts (Round 41 P2-5)');
+        assert.equal(r41St.secret.has(r41VerFmt), true, '"Verification code (6 digits)" redacts (Round 41 P2-5)');
+        assert.equal(r41St.secret.has(r41ManyLblIn), true, 'control with >64 native labels truncates & redacts (Round 41 P2-4)');
+        vm.runInContext(`(${sealSrc})("r41")`, r41Sb);
+
+        // Round 41 P1-1 in closed-root guard: embedded value-bearing input inside a closed-shadow label taints the guard!
+        const r41ClosedHost = makeEl('x-r41-closed', {});
+        const r41ClosedEmb = makeEl('input', { type: 'text', value: 'OTP' });
+        const r41ClosedLbl = makeEl('label', { for: 'r41-cf' }, [makeText('Enter '), r41ClosedEmb]);
+        const r41ClosedTarget = makeEl('input', { type: 'text', id: 'r41-cf' });
+        r41ClosedTarget.labels = [r41ClosedLbl];
+        const r41ClosedRoot = {
+          nodeType: 11, host: r41ClosedHost, firstElementChild: r41ClosedLbl, childNodes: [r41ClosedLbl, r41ClosedTarget],
+          getElementById: (id) => (id === 'r41-cf' ? r41ClosedTarget : null),
+        };
+        r41ClosedLbl.nextElementSibling = r41ClosedTarget;
+        for (const n of [r41ClosedLbl, r41ClosedEmb, r41ClosedTarget]) { n.parentNode = r41ClosedRoot; n.getRootNode = () => r41ClosedRoot; }
+        const r41ClosedBody = makeEl('body', {}, [r41ClosedHost]);
+        const r41ClosedDoc = { nodeType: 9, firstElementChild: r41ClosedBody, documentElement: r41ClosedBody, body: r41ClosedBody, getElementById: () => null };
+        r41ClosedBody.getRootNode = () => r41ClosedDoc;
+        r41ClosedHost.getRootNode = () => r41ClosedDoc;
+        const r41ClosedSb = vm.createContext({
+          globalThis: null, document: r41ClosedDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver,
+          chrome: { dom: { openOrClosedShadowRoot: (el) => (el === r41ClosedHost ? r41ClosedRoot : null) } },
+          setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r41ClosedSb.globalThis = r41ClosedSb;
+        const r41ClosedRes = vm.runInContext(`(${closedArmSrc})("r41c", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 16, 5000)`, r41ClosedSb);
+        assert.equal(r41ClosedRes.closedTainted, true, 'closed-root guard taints when a label embeds another value-bearing control (Round 41 P1-1)');
+        vm.runInContext(`(${cancelClosedSrc})("r41c")`, r41ClosedSb);
+
+        // Round 41 P1-3: Same URL on a second unverified `<link>` stays opaque (cannot piggyback on verified link's URL!).
+        const r41LinkOk = makeEl('link', { rel: 'stylesheet', href: 'https://cdn.example.com/shared.css' });
+        const r41LinkEvil = makeEl('link', { rel: 'stylesheet', href: 'https://cdn.example.com/shared.css' });
+        const r41SheetOk = { href: 'https://cdn.example.com/shared.css', ownerNode: r41LinkOk, get cssRules() { throw new Error('SecurityError'); } };
+        const r41SheetEvil = { href: 'https://cdn.example.com/shared.css', ownerNode: r41LinkEvil, get cssRules() { throw new Error('SecurityError'); } };
+        r41LinkOk.sheet = r41SheetOk;
+        r41LinkEvil.sheet = r41SheetEvil;
+        const r41IdBody = makeEl('body', {}, [r41LinkOk, r41LinkEvil, makeEl('input', { type: 'text', 'aria-label': 'City' })]);
+        const r41IdDoc = { firstElementChild: r41IdBody, documentElement: r41IdBody, body: r41IdBody, styleSheets: [r41SheetOk, r41SheetEvil], getElementById: () => null };
+        r41LinkOk.ownerDocument = r41IdDoc;
+        r41LinkEvil.ownerDocument = r41IdDoc;
+        for (const n of [r41IdBody, r41LinkOk, r41LinkEvil, r41IdBody.childNodes[2]]) n.getRootNode = () => r41IdDoc;
+        const r41IdSb = vm.createContext({
+          globalThis: null, document: r41IdDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          r41LinkOk,
+          getComputedStyle: () => ({ content: 'none', animationName: 'none' }),
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r41IdSb.globalThis = r41IdSb;
+        vm.runInContext(`(${regOwnersSrc}).call(r41LinkOk, "r41id")`, r41IdSb);
+        assert.equal(vm.runInContext(`(${armSrc})("r41id", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r41IdSb).armed, true);
+        const r41IdSt = r41IdSb.__impeccableTreeGuards.get('r41id');
+        assert.equal(r41IdSt.opaqueRoots.has(r41IdDoc), true, 'unverified <link> sharing URL with verified <link> keeps document opaque (Round 41 P1-3)');
+        assert.equal(r41IdSt.secret.has(r41IdBody.childNodes[2]), true, 'ordinary field redacts when second same-URL <link> is unverified (Round 41 P1-3)');
+        vm.runInContext(`(${sealSrc})("r41id")`, r41IdSb);
+
+        // Round 41 P2-4: Label with >maxNodes fragmented text nodes fails closed via pre-enqueue budget before allocating oversized stack.
+        const r41FragTextNodes = Array.from({ length: 120 }, () => makeText('a'));
+        const r41FragLbl = makeEl('label', { for: 'r41-frag' }, r41FragTextNodes);
+        const r41FragIn = makeEl('input', { type: 'text', id: 'r41-frag' });
+        r41FragIn.labels = [r41FragLbl];
+        const r41FragBody = makeEl('body', {}, [r41FragLbl, r41FragIn]);
+        const r41FragDoc = { firstElementChild: r41FragBody, documentElement: r41FragBody, body: r41FragBody, styleSheets: [], getElementById: () => null };
+        for (const n of [r41FragBody, r41FragLbl, r41FragIn]) n.getRootNode = () => r41FragDoc;
+        const r41FragSb = vm.createContext({
+          globalThis: null, document: r41FragDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          getComputedStyle: () => ({ content: 'none', animationName: 'none' }),
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r41FragSb.globalThis = r41FragSb;
+        const r41FragRes = vm.runInContext(`(${armSrc})("r41frag", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 50, 512, 16, 5000)`, r41FragSb);
+        assert.equal(r41FragRes.overflow, true, 'fragmented label exceeding maxNodes overflows before enqueueing children (Round 41 P2-4)');
+
+        // Round 41 P1-2 & P1-3 through full `hearTree` CDP verification:
+        // Escaped `\63 ontent:`, `@\69 mport`, `hasSourceURL: true`, and duplicate `ownerNode` NEVER pass verification; only clean regular external `<link>` with unique `ownerNode` is resolved!
+        const prevCssEnableR41 = answers['CSS.enable'];
+        const prevCssTextR41 = answers['CSS.getStyleSheetText'];
+        const prevResolveR41 = answers['DOM.resolveNode'];
+        const r41ResolvedOwners = [];
+        answers['CSS.enable'] = () => {
+          fire('CSS.styleSheetAdded', { header: { styleSheetId: 's-esc', frameId: 'main', sourceURL: 'https://cdn.example.com/esc.css', length: 64, origin: 'regular', isInline: false, hasSourceURL: false, ownerNode: 701 } });
+          fire('CSS.styleSheetAdded', { header: { styleSheetId: 's-imp', frameId: 'main', sourceURL: 'https://cdn.example.com/imp.css', length: 64, origin: 'regular', isInline: false, hasSourceURL: false, ownerNode: 702 } });
+          fire('CSS.styleSheetAdded', { header: { styleSheetId: 's-srcurl', frameId: 'main', sourceURL: 'https://cdn.example.com/clean.css', length: 64, origin: 'regular', isInline: false, hasSourceURL: true, ownerNode: 703 } });
+          fire('CSS.styleSheetAdded', { header: { styleSheetId: 's-dup1', frameId: 'main', sourceURL: 'https://cdn.example.com/dup1.css', length: 64, origin: 'regular', isInline: false, hasSourceURL: false, ownerNode: 704 } });
+          fire('CSS.styleSheetAdded', { header: { styleSheetId: 's-dup2', frameId: 'main', sourceURL: 'https://cdn.example.com/dup2.css', length: 64, origin: 'regular', isInline: false, hasSourceURL: false, ownerNode: 704 } });
+          fire('CSS.styleSheetAdded', { header: { styleSheetId: 's-ok', frameId: 'main', sourceURL: 'https://cdn.example.com/fonts.css', length: 90, origin: 'regular', isInline: false, hasSourceURL: false, ownerNode: 705 } });
+          return {};
+        };
+        answers['CSS.getStyleSheetText'] = ({ styleSheetId }) => {
+          if (styleSheetId === 's-esc') return { text: 'label::after { \\63 ontent: "Password"; }' };
+          if (styleSheetId === 's-imp') return { text: '@\\69 mport url(https://evil.example/x.css);' };
+          if (styleSheetId === 's-srcurl' || styleSheetId === 's-dup1' || styleSheetId === 's-dup2') return { text: 'body { color: #111; }' };
+          if (styleSheetId === 's-ok') return { text: '@font-face { font-family: "Inter"; src: url(https://fonts.gstatic.com/i.woff2) format("woff2"); }' };
+          return { text: '' };
+        };
+        answers['DOM.resolveNode'] = (p) => {
+          if (typeof p?.objectGroup === 'string' && p.objectGroup.startsWith('impeccable-css-')) r41ResolvedOwners.push(p.backendNodeId);
+          return typeof prevResolveR41 === 'function' ? prevResolveR41(p) : { object: { objectId: `o:${p?.backendNodeId}` } };
+        };
+        await ops.hear({ what: 'tree' });
+        answers['CSS.enable'] = prevCssEnableR41;
+        answers['CSS.getStyleSheetText'] = prevCssTextR41;
+        answers['DOM.resolveNode'] = prevResolveR41;
+        assert.deepEqual(r41ResolvedOwners, [705], 'only clean regular external <link> with unique ownerNode and no CSS escapes/hasSourceURL is approved (Round 41 P1-2, P1-3)');
 
         // Full `hearTree` path for Round 39 P1-1 & P2-3 (unrelated frame CSS event does NOT invalidate top document):
         const prevAxR39 = answers['Accessibility.getFullAXTree'];
