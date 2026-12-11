@@ -1158,7 +1158,7 @@ describe('walk worker', () => {
       9: { nodeName: 'INPUT', attributes: ['type', 'text', 'id', 'f9'] },
       10: { nodeName: 'INPUT', attributes: ['type', 'text', 'id', 'f10'] },
       11: { nodeName: 'FIELDSET', attributes: [] },
-      110: { nodeName: 'INPUT', attributes: ['type', 'text', 'id', 'd1'] },
+      110: { nodeName: 'INPUT', attributes: ['type', 'tel', 'autocomplete', 'tel', 'id', 'd1'] },
       14: { nodeName: 'DIV', attributes: ['data-impeccable-secret-field', ''] },
       16: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'newpwd'] },
       17: { nodeName: 'INPUT', attributes: ['type', 'text', 'id', 'passWd'] },

@@ -1833,7 +1833,8 @@ const TEXT_ROLES = new Set(['textbox', 'searchbox', 'spinbutton']);
 const TREE_ROOTS = new Set(['RootWebArea', 'WebArea']);
 const NON_TEXT_INPUT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/;
 const ORDINARY_TYPES = new Set(['email', 'search', 'url']);
-const ORDINARY_AUTOCOMPLETE = new Set(['email', 'tel', 'tel-national', 'tel-local', 'url', 'postal-code', 'street-address', 'address-line1', 'address-line2', 'address-level1', 'address-level2', 'country', 'country-name', 'name', 'given-name', 'family-name', 'organization', 'username', 'nickname']);
+const ORDINARY_AUTOCOMPLETE = new Set(['email', 'url', 'postal-code', 'street-address', 'address-line1', 'address-line2', 'address-level1', 'address-level2', 'country', 'country-name', 'name', 'given-name', 'family-name', 'organization', 'username', 'nickname']);
+const ADDRESS_AUTOCOMPLETE = new Set(['postal-code', 'street-address', 'address-line1', 'address-line2', 'address-level1', 'address-level2', 'country', 'country-name']);
 const PWD_SUBSTRING_ATTRS = ['name', 'id', 'placeholder', 'aria-label'];
 const SECRET_MARKERS = new Set(['data-impeccable-secret-field', 'data-impeccable-secret-maybe']);
 const TEXT_ATTRS = ['name', 'id', 'placeholder', 'aria-label', 'title', 'aria-description'];
@@ -1889,7 +1890,7 @@ function fieldSignature(node) {
 }
 
 /** A field that may hold a password, payment card or one-time code, by its DOM attributes and Chrome's computed accessible name/description. */
-function secretField(node, axName = '', axDescription = '', textLike = false) {
+function secretField(node, axName = '', axDescription = '', textLike = false, axGroup = '') {
   const attrs = node?.attributes ?? [];
   const attr = (name) => { for (let i = 0; i + 1 < attrs.length; i += 2) if (String(attrs[i]).toLowerCase() === name) return String(attrs[i + 1]); return ''; };
   if (secretMarker(attrs)) return true;
@@ -1904,8 +1905,9 @@ function secretField(node, axName = '', axDescription = '', textLike = false) {
     if (TEXT_ATTRS.some((name) => matchesSecretText(attr(name)))) return true;
     if (matchesSecretText(axName)) return true;
     if (!ORDINARY_TYPES.has(type) && !tokens.some((t) => ORDINARY_AUTOCOMPLETE.has(t)) && matchesSecretText(axDescription)) return true;
+    if (!ORDINARY_TYPES.has(type) && !tokens.some((t) => ADDRESS_AUTOCOMPLETE.has(t)) && matchesSecretText(axGroup)) return true;
   } else if (tag === 'SELECT') {
-    if ([...TEXT_ATTRS.map((name) => attr(name)), axName, axDescription].some((v) => CARD_EXPIRY_RE.test(normalizeSecretText(v)))) return true;
+    if ([...TEXT_ATTRS.map((name) => attr(name)), axName, axDescription, axGroup].some((v) => CARD_EXPIRY_RE.test(normalizeSecretText(v)))) return true;
   }
   return false;
 }
@@ -1930,7 +1932,7 @@ function fieldContext(n, byId, parentOf) {
     }
     cur = parentOf.get(cur);
   }
-  return { name: axStr(n.name), desc: [axStr(n.description), ...groups].filter(Boolean).join(' '), textLike: isTextLikeRole(n) };
+  return { name: axStr(n.name), desc: axStr(n.description), group: groups.join(' '), textLike: isTextLikeRole(n) };
 }
 
 const hasSecretRelated = (nodes, secretBackends) => Boolean(nodes?.some((r) => Number.isInteger(r.backendDOMNodeId) && secretBackends.has(r.backendDOMNodeId)));
@@ -1957,7 +1959,7 @@ function scrubWithheld({ nodeId, ignored, role, backendDOMNodeId, properties }, 
  * a page may set either from the secret, and so does the text inside it. A field whose element can't be described, or
  * whose classification changed across the read, counts as secret — hiding that field alone, never the rest of the page.
  */
-async function withoutSecrets(nodes, { preCheck, markedIds } = {}) {
+async function withoutSecrets(nodes, { preCheck, markedIds, confirmedSecrets } = {}) {
   const byId = new Map(nodes.map((n) => [n.nodeId, n]));
   const parentOf = parentMapOf(nodes);
   const described = new Map();
@@ -1987,7 +1989,9 @@ async function withoutSecrets(nodes, { preCheck, markedIds } = {}) {
     const pre = preCheck?.get(n.backendDOMNodeId);
     const node = await describe(n.backendDOMNodeId);
     const ctx = fieldContext(n, byId, parentOf);
-    if (!node || pre?.secret || (pre !== undefined && fieldSignature(node) !== pre.sig) || secretField(node, ctx.name, ctx.desc, ctx.textLike)) {
+    const matched = Boolean(node && secretField(node, ctx.name, ctx.desc, ctx.textLike, ctx.group));
+    if (matched || pre?.confirmed) confirmedSecrets?.add(n.backendDOMNodeId);
+    if (!node || pre?.secret || (pre !== undefined && fieldSignature(node) !== pre.sig) || matched) {
       secret.add(n.nodeId);
     }
   }));
@@ -2073,7 +2077,7 @@ async function cleanHearFrame(frameId) {
       tab.secretFields = new Set();
     }
   }
-  const remembered = tab?.secretFields ?? new Set();
+  const remembered = tab ? (tab.secretFields ??= new Set()) : new Set();
   const marked1 = await findMarkedBackends(frameId);
   const fields1 = snap1.filter(isFieldNode);
   if (!fields1.length && !marked1.size) return snap1;
@@ -2085,8 +2089,10 @@ async function cleanHearFrame(frameId) {
       if (!Number.isInteger(n.backendDOMNodeId)) return;
       const node = await cmd('DOM.describeNode', { backendNodeId: n.backendDOMNodeId }).then((r) => (r?.node?.nodeName ? r.node : null), () => null);
       const ctx = fieldContext(n, byId1, parentOf1);
+      const confirmed = Boolean(node && (remembered.has(n.backendDOMNodeId) || secretField(node, ctx.name, ctx.desc, ctx.textLike, ctx.group)));
       preCheck.set(n.backendDOMNodeId, {
-        secret: !node || remembered.has(n.backendDOMNodeId) || secretField(node, ctx.name, ctx.desc, ctx.textLike),
+        secret: !node || confirmed,
+        confirmed,
         sig: node ? fieldSignature(node) : '',
       });
     }));
@@ -2094,12 +2100,7 @@ async function cleanHearFrame(frameId) {
   const snap2 = nodesOf(await cmd('Accessibility.getFullAXTree', params).catch(() => null));
   if (!snap2) return null;
   const marked2 = await findMarkedBackends(frameId);
-  const cleaned = await withoutSecrets(snap2, { preCheck, markedIds: new Set([...marked1, ...marked2, ...remembered]) });
-  if (tab) {
-    tab.secretFields ??= new Set();
-    for (const n of cleaned) if (n.secret && Number.isInteger(n.backendDOMNodeId) && isFieldNode(n)) tab.secretFields.add(n.backendDOMNodeId);
-  }
-  return cleaned;
+  return withoutSecrets(snap2, { preCheck, markedIds: new Set([...marked1, ...marked2, ...remembered]), confirmedSecrets: remembered });
 }
 
 /**
