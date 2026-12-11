@@ -132,10 +132,24 @@ describe('agent session', () => {
       if (expr.includes('verifyClosedGuardInExtWorld') && tok) return { result: { value: { ok: true, docToken: `${tok}:0` } } };
       if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
       if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'check', token: tok, checkAll: true, rootTitleSecret: false } } };
+      if (expr.includes('collectFlaggedNodesInWorld') && tok) return { result: { objectId: 'agent-flagged' } };
       if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok } } };
       if (expr.includes('cancelTreeGuardInWorld')) return { result: { value: undefined } };
       return { result: { value: {} } };
     },
+    'Runtime.getProperties': ({ objectId }) => (objectId === 'agent-flagged' ? {
+      result: [
+        { name: '0', value: { objectId: 'node-90' } },
+        { name: 'length', value: { value: 1 } },
+        { name: 'directCount', value: { value: 1 } },
+        { name: 'overflow', value: { value: false } },
+      ],
+    } : { result: [] }),
+    'Accessibility.getPartialAXTree': ({ objectId }) => {
+      const id = Number(String(objectId ?? '').replace('node-', ''));
+      return { nodes: Number.isInteger(id) ? [{ backendDOMNodeId: id }] : [] };
+    },
+    'Runtime.releaseObjectGroup': () => ({}),
     'DOM.resolveNode': ({ backendNodeId }) => ({ object: { objectId: `node-${backendNodeId}` } }),
     'Runtime.callFunctionOn': ({ objectId, functionDeclaration, arguments: fnArgs }) => {
       const id = Number(String(objectId ?? '').replace('node-', ''));

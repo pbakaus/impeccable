@@ -1408,6 +1408,9 @@ describe('walk worker', () => {
           lifecycleOrder.push(`fin:${tok === topToken ? 'top' : 'child'}`);
           return { result: { value: { status: tok === topToken ? 'check' : 'empty', token: tok, checkAll: true, rootTitleSecret: false } } };
         }
+        if (expr.includes('collectFlaggedNodesInWorld')) {
+          return { result: { objectId: 'flagged-arr' } };
+        }
         if (expr.includes('sealTreeGuardInWorld')) {
           lifecycleOrder.push(`seal:${tok === topToken ? 'top' : 'child'}`);
           return { result: { value: { ok: true, token: tok } } };
@@ -1418,6 +1421,25 @@ describe('walk worker', () => {
         }
         return { result: { value: page.seen } };
       },
+      'Runtime.getProperties': ({ objectId }) => {
+        if (objectId !== 'flagged-arr') return { result: [] };
+        const directIds = Array.from(flaggedSet);
+        const ancIds = Array.from(containsFlaggedSet).filter((id) => !flaggedSet.has(id));
+        const all = [...directIds, ...ancIds];
+        return {
+          result: [
+            ...all.map((id, idx) => ({ name: String(idx), value: { objectId: `el-${id}` } })),
+            { name: 'length', value: { value: all.length } },
+            { name: 'directCount', value: { value: directIds.length } },
+            { name: 'overflow', value: { value: false } },
+          ],
+        };
+      },
+      'Accessibility.getPartialAXTree': ({ objectId }) => {
+        const id = Number(String(objectId ?? '').replace('el-', ''));
+        return { nodes: Number.isInteger(id) ? [{ backendDOMNodeId: id }] : [] };
+      },
+      'Runtime.releaseObjectGroup': () => ({}),
       'DOM.resolveNode': ({ backendNodeId }) => ({ object: { objectId: `el-${backendNodeId}` } }),
       'Runtime.callFunctionOn': ({ objectId, functionDeclaration, arguments: fnArgs }) => {
         const id = Number(String(objectId ?? '').replace('el-', ''));
@@ -1471,6 +1493,7 @@ describe('walk worker', () => {
         }
         if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
         if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'check', token: tok, checkAll: false, rootTitleSecret: true } } };
+        if (expr.includes('collectFlaggedNodesInWorld') && tok) return { result: { objectId: 'flagged-arr' } };
         if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok } } };
         if (expr.includes('cancelTreeGuardInWorld')) return { result: { value: undefined } };
         return { result: { value: page.seen } };
@@ -1549,6 +1572,7 @@ describe('walk worker', () => {
         }
         if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
         if (expr.includes('finishTreeGuardInWorld')) return onFinish(tok);
+        if (expr.includes('collectFlaggedNodesInWorld') && tok) return { result: { objectId: 'flagged-arr' } };
         if (expr.includes('sealTreeGuardInWorld')) return onSeal(tok);
         if (expr.includes('cancelTreeGuardInWorld') && tok) {
           cancelSrc = expr.slice(1, expr.lastIndexOf(')("'));
@@ -1565,7 +1589,7 @@ describe('walk worker', () => {
         () => { answers['Runtime.evaluate'] = guardEval((tok) => ({ result: { value: { status: 'empty', token: tok, checkAll: false, rootTitleSecret: false } } }), (tok) => ({ result: { value: { ok: false, token: tok } } })); },
         () => {
           answers['Runtime.evaluate'] = guardEval((tok) => ({ result: { value: { status: 'check', token: tok, checkAll: true, rootTitleSecret: false } } }));
-          answers['Runtime.callFunctionOn'] = () => ({ exceptionDetails: { text: 'cdp lost' } });
+          answers['Accessibility.getPartialAXTree'] = () => { throw new Error('cdp lost'); };
         },
         () => {
           answers['Page.createIsolatedWorld'] = ({ worldName }) => {
@@ -1607,6 +1631,10 @@ describe('walk worker', () => {
         answers['Page.createIsolatedWorld'] = was['Page.createIsolatedWorld'];
         answers['Runtime.evaluate'] = was['Runtime.evaluate'];
         answers['Runtime.callFunctionOn'] = ({ objectId }) => ({ result: { value: flaggedSet.has(Number(String(objectId ?? '').replace('el-', ''))) } });
+        answers['Accessibility.getPartialAXTree'] = ({ objectId }) => {
+          const id = Number(String(objectId ?? '').replace('el-', ''));
+          return { nodes: Number.isInteger(id) ? [{ backendDOMNodeId: id }] : [] };
+        };
         breakGuard();
         const withheld = await ops.hear({ what: 'tree' });
         assert.deepEqual(withheld.value, { nodes: [], frames: [], titleRedacted: true, unavailable: true, retryable: false });
@@ -1683,6 +1711,7 @@ describe('walk worker', () => {
         }
         if (expr.includes('armTreeGuardInWorld')) { armSrc = expr.slice(1, expr.lastIndexOf(')("')); return { result: { value: { armed: true, token: tok, overflow: false } } }; }
         if (expr.includes('finishTreeGuardInWorld')) { finSrc = expr.slice(1, expr.lastIndexOf(')("')); return { result: { value: { status: 'check', token: tok, checkAll: true, rootTitleSecret: false } } }; }
+        if (expr.includes('collectFlaggedNodesInWorld')) { flagSrc = expr.slice(1, expr.lastIndexOf(')("')); return { result: { objectId: 'flagged-arr' } }; }
         if (expr.includes('sealTreeGuardInWorld')) { sealSrc = expr.slice(1, expr.lastIndexOf(')("')); return { result: { value: { ok: true, token: tok } } }; }
         if (expr.includes('cancelTreeGuardInWorld')) { cancelSrc = expr.slice(1, expr.lastIndexOf(')("')); return { result: { value: undefined } }; }
         return { result: { value: page.seen } };
@@ -1730,6 +1759,7 @@ describe('walk worker', () => {
       const longDescribedInput = makeEl('input', { type: 'text', 'aria-describedby': 'long-desc' });
       const slottedText = { nodeType: 3, get nodeValue() { secretTextRead = true; return '9999 8888'; }, parentElement: null, parentNode: null, nextSibling: null, assignedSlot: null };
       const slotEl = makeEl('slot', {});
+      slotEl.assignedNodes = () => [slottedText];
       slottedText.assignedSlot = slotEl;
       // Round 6 P2-3: input inside a marked wrapper must NEVER have its secret aria-label read or hashed.
       let coveredAttrRead = false;
@@ -1782,7 +1812,13 @@ describe('walk worker', () => {
       const armFn = vm.runInContext(`(${armSrc})`, guardCtx);
       const finFn = vm.runInContext(`(${finSrc})`, guardCtx);
       const sealFn = vm.runInContext(`(${sealSrc})`, guardCtx);
-      const isFlaggedFn = vm.runInContext(`(${flagSrc})`, guardCtx);
+      const collectFlaggedFn = vm.runInContext(`(${flagSrc})`, guardCtx);
+      const isFlaggedFn = function (tok) {
+        const arr = collectFlaggedFn(tok, 4_000);
+        const direct = arr.slice(0, arr.directCount).includes(this);
+        const containsFlagged = arr.includes(this);
+        return { direct, containsFlagged };
+      };
       const cancelFn = vm.runInContext(`(${cancelSrc})`, guardCtx);
       // Concurrent tokens t1, t2, t3 coexist without clobbering.
       assert.equal(armFn('t1', 'http://localhost:3000', 'passw|card|verification\\s+code', normFn, 50_000, 500, 16, 30_000).armed, true);
@@ -2060,7 +2096,7 @@ describe('walk worker', () => {
             return { result: { value: { ok: true, docToken: `${tok}:${fid}` } } };
           }
           if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
-          if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'check', token: tok, checkAll: false, rootTitleSecret: false } } };
+          if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'empty', token: tok, checkAll: false, rootTitleSecret: false } } };
           if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok } } };
           if (expr.includes('cancelTreeGuardInWorld')) return { result: { value: undefined } };
           return { result: { value: page.seen } };
@@ -2431,13 +2467,25 @@ describe('walk worker', () => {
           if (expr.includes('verifyClosedGuardInExtWorld') && tok) return { result: { value: { ok: true, docToken: `${tok}:0` } } };
           if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok } } };
           if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'check', token: tok, checkAll: true, rootTitleSecret: false } } };
+          if (expr.includes('collectFlaggedNodesInWorld') && tok) return { result: { objectId: 'collapsed-flagged' } };
           if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok } } };
           if (expr.includes('cancelTreeGuardInWorld')) return { result: { value: undefined } };
           return { result: { value: page.seen } };
         };
         const prevResolve = answers['DOM.resolveNode'];
         const prevCallFn = answers['Runtime.callFunctionOn'];
+        const prevGetProps = answers['Runtime.getProperties'];
         answers['DOM.resolveNode'] = ({ backendNodeId }) => ({ object: { objectId: `el-${backendNodeId}` } });
+        answers['Runtime.getProperties'] = ({ objectId }) => (objectId === 'collapsed-flagged' ? {
+          result: [
+            { name: '0', value: { objectId: 'el-601' } },
+            { name: '1', value: { objectId: 'el-602' } },
+            { name: '2', value: { objectId: 'el-604' } },
+            { name: 'length', value: { value: 3 } },
+            { name: 'directCount', value: { value: 0 } },
+            { name: 'overflow', value: { value: false } },
+          ],
+        } : prevGetProps({ objectId }));
         answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration }) => {
           const id = Number(String(objectId ?? '').replace('el-', ''));
           if (String(functionDeclaration ?? '').includes('classifyNodeInWorld')) return { result: { value: { secret: false, marked: false } } };
@@ -2446,6 +2494,7 @@ describe('walk worker', () => {
         };
         const collapsedRes = await ops.hear({ what: 'tree' });
         answers['DOM.resolveNode'] = prevResolve;
+        answers['Runtime.getProperties'] = prevGetProps;
         answers['Runtime.callFunctionOn'] = prevCallFn;
         const collapsedJson = JSON.stringify(collapsedRes.value);
         assert.doesNotMatch(collapsedJson, /OPT_SECRET_4242|BTN_SECRET_918273/, 'containsFlagged scrubs collapsed option/button names and promotes select to secret (Round 12 P1-1)');
@@ -2819,11 +2868,102 @@ describe('walk worker', () => {
           Date.now = realNow;
         }
       }
+      // Round 16 P1-1, P1-2, P1-3, P2-4, P2-5 regressions:
+      // 1. Atomic finalization order (sealTreeGuardInWorld runs BEFORE finishClosedRootGuard and disconnects without cancelTreeGuardInWorld on success) + CDP CSS.styleSheetChanged invalidation + large 5,000-node page O(flagged) CDP command budget.
+      {
+        const order16 = [];
+        let cancel16 = 0;
+        const bigNodes = [
+          { nodeId: 'root', role: { value: 'RootWebArea' }, name: { value: 'Big Table' }, childIds: ['pw', ...Array.from({ length: 5000 }, (_, i) => `c${i}`)] },
+          { nodeId: 'pw', role: { value: 'textbox' }, name: { value: 'Password' }, value: { value: 'BIG_PW_SECRET' }, backendDOMNodeId: 9001, childIds: [] },
+          ...Array.from({ length: 5000 }, (_, i) => ({ nodeId: `c${i}`, role: { value: 'StaticText' }, name: { value: `Cell ${i}` }, backendDOMNodeId: 10000 + i, childIds: [] })),
+        ];
+        chrome.scripting.executeScript = async ({ target, func, args: fnArgs }) => {
+          const fname = func?.name ?? '';
+          const fids = Array.isArray(target?.frameIds) ? target.frameIds : [0];
+          if (fname === 'armClosedRootGuard') {
+            order16.push('armClosed');
+            return fids.map((fid) => ({ frameId: fid, documentId: `doc-${fid}`, result: { ok: true, token: fnArgs[0], docToken: `${fnArgs[0]}:${fid}`, excluded: false, closedTainted: false, hasClosedRoots: false } }));
+          }
+          if (fname === 'finishClosedRootGuard') {
+            order16.push('finishClosed');
+            return fids.map((fid) => ({ frameId: fid, documentId: `doc-${fid}`, result: { ok: true, token: fnArgs[0], docToken: `${fnArgs[0]}:${fid}`, excluded: false, closedTainted: false, hasClosedRoots: false } }));
+          }
+          return fids.map((fid) => ({ frameId: fid, documentId: `doc-${fid}`, result: undefined }));
+        };
+        answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' }, childFrames: [] } });
+        answers['Accessibility.getFullAXTree'] = () => ({ nodes: bigNodes });
+        answers['Runtime.evaluate'] = (p) => {
+          const expr = String(p?.expression ?? '');
+          const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+          if (expr.includes('verifyClosedGuardInExtWorld') && tok) return { result: { value: { ok: true, docToken: `${tok}:0` } } };
+          if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
+          if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'check', token: tok, checkAll: false, rootTitleSecret: false } } };
+          if (expr.includes('collectFlaggedNodesInWorld') && tok) return { result: { objectId: 'big-flagged' } };
+          if (expr.includes('sealTreeGuardInWorld') && tok) {
+            order16.push('sealOpen');
+            return { result: { value: { ok: true, token: tok, keptArmed: false } } };
+          }
+          if (expr.includes('cancelTreeGuardInWorld')) { cancel16++; return { result: { value: undefined } }; }
+          return { result: { value: page.seen } };
+        };
+        answers['Runtime.getProperties'] = ({ objectId }) => (objectId === 'big-flagged' ? {
+          result: [
+            { name: '0', value: { objectId: 'el-9001' } },
+            { name: 'length', value: { value: 1 } },
+            { name: 'directCount', value: { value: 1 } },
+            { name: 'overflow', value: { value: false } },
+          ],
+        } : { result: [] });
+        answers['Accessibility.getPartialAXTree'] = ({ objectId }) => ({ nodes: [{ backendDOMNodeId: Number(String(objectId).replace('el-', '')) }] });
+        const sentBeforeBig = sent.length;
+        const bigRes = await ops.hear({ what: 'tree' });
+        const bigCdpCount = sent.length - sentBeforeBig;
+        assert.equal(bigRes.value.nodes.length, 5002, 'large 5,000-node page with 1 password control stays readable (Round 16 P2-5)');
+        assert.doesNotMatch(JSON.stringify(bigRes.value), /BIG_PW_SECRET/);
+        assert.ok(JSON.stringify(bigRes.value).includes('Cell 4999'));
+        assert.ok(bigCdpCount < 30, `expected < 30 CDP commands on 5,000-node page, got ${bigCdpCount}`);
+        assert.deepEqual(order16, ['armClosed', 'sealOpen', 'finishClosed'], 'open guard seals BEFORE closed guard disconnects (Round 16 P1-1)');
+        assert.equal(cancel16, 0, 'success path never leaves guards armed to be silently cancelled (Round 16 P1-1)');
+
+        // 2. CDP CSS.styleSheetChanged fired during read fails closed with unstable: true, retryable: false (Round 16 P1-2).
+        answers['Accessibility.getFullAXTree'] = () => {
+          fire('CSS.styleSheetChanged', { styleSheetId: 'ss-1' });
+          return { nodes: [{ nodeId: 'root', role: { value: 'RootWebArea' }, name: { value: 'CSS Race' }, childIds: ['t1'] }, { nodeId: 't1', role: { value: 'textbox' }, name: { value: 'Ordinary' }, value: { value: 'CSS_RACE_SECRET' }, backendDOMNodeId: 77, childIds: [] }] };
+        };
+        answers['Runtime.evaluate'] = (p) => {
+          const expr = String(p?.expression ?? '');
+          const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+          if (expr.includes('verifyClosedGuardInExtWorld') && tok) return { result: { value: { ok: true, docToken: `${tok}:0` } } };
+          if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
+          if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'empty', token: tok, checkAll: false, rootTitleSecret: false } } };
+          if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok, keptArmed: false } } };
+          if (expr.includes('cancelTreeGuardInWorld')) return { result: { value: undefined } };
+          return { result: { value: page.seen } };
+        };
+        const cssRaceRes = await ops.hear({ what: 'tree' });
+        assert.deepEqual(cssRaceRes.value, { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable: false });
+
+        // 3. New SECRET_NAME terms + ordinary decorated required asterisk (`*`) preserved in both open & closed guards (Round 16 P1-3, P2-4).
+        const driverSrc16 = readFileSync(path.join(ROOT, 'extension/walks/driver.js'), 'utf8');
+        const reMatch = driverSrc16.match(/const SECRET_NAME = (\/.+\/i);/);
+        assert.ok(reMatch, 'found SECRET_NAME');
+        const normMatch = driverSrc16.match(/function normalizeSecretText\(s\) \{[\s\S]*?\n\}/);
+        assert.ok(normMatch, 'found normalizeSecretText');
+        const sb16 = vm.createContext({});
+        const testSecretName = vm.runInContext(`(() => { ${normMatch[0]}; const re = ${reMatch[1]}; return (t) => re.test(normalizeSecretText(t)); })()`, sb16);
+        for (const pos of ['Personal identification number', 'Personal ID number', 'Valid thru', 'Valid through', 'Good thru', 'Expires', 'Expires *', 'Expires (MM/YY)', 'Card expires', 'Passphrase', 'API key', 'Secret key', 'Access token', 'Private key', 'Recovery phrase', 'Social security number', 'SSN']) {
+          assert.equal(testSecretName(pos), true, `SECRET_NAME must match "${pos}"`);
+        }
+        for (const neg of ['Postal code', 'Postal code *', 'Promo code', 'Panel name', 'Card title', 'Start date', 'End date', 'Coupon expires', 'Offer expires', 'Experience', 'Expected delivery', 'Expense report', 'Search keyword', 'Employee ID', 'Account name']) {
+          assert.equal(testSecretName(neg), false, `SECRET_NAME must NOT match ordinary "${neg}"`);
+        }
+      }
     } finally {
       chrome.webNavigation.frames = prevFrames;
       chrome.scripting.executeScript = prevExec;
       Object.assign(answers, was);
-      for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'DOM.getFrameOwner', 'DOM.resolveNode', 'Runtime.callFunctionOn', 'Runtime.releaseObject']) if (!(key in was)) delete answers[key];
+      for (const key of ['Accessibility.getFullAXTree', 'Accessibility.getPartialAXTree', 'DOM.describeNode', 'DOM.getFrameOwner', 'DOM.resolveNode', 'Runtime.callFunctionOn', 'Runtime.getProperties', 'Runtime.releaseObject', 'Runtime.releaseObjectGroup']) if (!(key in was)) delete answers[key];
     }
   });
 

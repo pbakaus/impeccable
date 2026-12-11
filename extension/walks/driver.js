@@ -1867,8 +1867,8 @@ function normalizeSecretText(s) {
     .replace(/[^a-zA-Z0-9#]+/g, ' ')
     .trim();
 }
-/** Broad name heuristic for unmarked password, payment card, PIN and one-time/verification code fields (REN-3303, Round 8 P1-4, Round 9 P1-2, Round 11 P1-2). */
-const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s+phrase\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\bprimary\s+account\s+num(?:ber)?\b|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|digits?|code|sec(?:urity)?\s*code|expir(?:y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:credit|debit|payment)\s+card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\bexp(?:ir(?:y|ation))?\s*(?:date|month|year|mm|yy)\b|^expir(?:y|ation)(?:\s+(?:optional|required|date|mm|yy|yyyy))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|email|temp(?:orary)?|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|new|current|enter|your|\d+\s*digit)\s*pin\b|\bpin\s*(?:(?:code|num(?:ber)?|no)\b|#)|^pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b/i;
+/** Broad name heuristic for unmarked password, payment card, PIN and one-time/verification code fields (REN-3303, Round 8 P1-4, Round 9 P1-2, Round 11 P1-2, Round 16 P1-3). */
+const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:credit|debit|payment)\s+card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|email|temp(?:orary)?|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|new|current|enter|your|\d+\s*digit)\s*pin\b|\bpin\s*(?:(?:code|num(?:ber)?|no)\b|#)|^pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b/i;
 /** Maximum DOM nodes walked across one guarded tree read before failing closed. */
 const GUARD_NODES_MAX = 50_000;
 /** Maximum flagged elements tracked per frame before failing closed. */
@@ -2228,14 +2228,15 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       return false;
     };
     const readPseudoText = (el, pseudo) => {
-      if (typeof globalThis.getComputedStyle !== 'function') return '';
+      if (typeof globalThis.getComputedStyle !== 'function') return { text: '', overflow: false };
       try {
         const raw = globalThis.getComputedStyle(el, pseudo)?.content;
-        if (typeof raw !== 'string' || !raw || raw === 'none' || raw === 'normal' || raw === '""' || raw === "''") return '';
-        const stripped = raw.replace(/^["']|["']$/g, '').replace(/\\(["'])/g, '$1').trim();
-        return stripped;
+        if (typeof raw !== 'string' || !raw || raw === 'none' || raw === 'normal' || raw === '""' || raw === "''") return { text: '', overflow: false };
+        if (raw.length > ATTR_MAX) return { text: '', overflow: true };
+        const stripped = raw.replace(/\\([\x22\x27\\])/g, '$1').replace(/[\x22\x27]/g, ' ').replace(/\s+/g, ' ').trim();
+        return { text: stripped, overflow: false };
       } catch {
-        return '';
+        return { text: '', overflow: true };
       }
     };
     // Composed label traversal entering shadow roots and slots, excluding subject/nested control values, preserving word boundaries, reading CSS-generated ::before/::after content, and short-circuiting text reads once matched (Round 10 P1-2, P2-3, Round 14 P1-2).
@@ -2312,10 +2313,11 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
                 if (a.overflow) return { tainted: true, matched: true, hash: '' };
                 if (a.value && !feed(` ${a.value} `, true)) return { tainted: true, matched: true, hash: '' };
               }
-              // CSS-generated ::before/::after label content depends on class/style/CSSOM that MutationObserver cannot continuously observe: conservatively redact the affected control (Round 15 P1-3).
+              // Classify CSS-generated ::before/::after label content through the bounded matcher & signature hash so ordinary decorations (e.g. `*`) stay intact while CDP CSS/Animation + full-attribute observation guard against races (Round 16 P1-2, P2-4).
               for (const pseudo of ['::before', '::after']) {
                 const pt = readPseudoText(cur, pseudo);
-                if (pt) return { tainted: true, matched: true, hash: '' };
+                if (pt.overflow) return { tainted: true, matched: true, hash: '' };
+                if (pt.text && !feed(` ${pt.text} `, true)) return { tainted: true, matched: true, hash: '' };
               }
               if (cur.tagName === 'IMG') {
                 const altAttr = readAttr(cur, 'alt');
@@ -2453,6 +2455,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       }
       return false;
     };
+    const watchAttrSet = new Set([...mainWatchAttrs, ...idWatchAttrs]);
     const onMutation = (records) => {
       if (state.checking) {
         for (const rec of records) {
@@ -2461,7 +2464,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
             if (isSensitiveMutation(rec)) { state.unsafeToRetry = true; return; }
             continue;
           }
-          if (rec.type === 'attributes' && rec.target?.nodeType === 1 && rec.attributeName !== 'slot' && rec.attributeName !== 'id' && rec.attributeName !== 'for' && isField(rec.target) && state.flagged?.has(rec.target)) continue;
+          if (rec.type === 'attributes' && rec.target?.nodeType === 1 && watchAttrSet.has(rec.attributeName) && rec.attributeName !== 'slot' && rec.attributeName !== 'id' && rec.attributeName !== 'for' && isField(rec.target) && state.flagged?.has(rec.target)) continue;
           if (rec.type === 'characterData') {
             // During `checking`, the AX tree is already captured; only characterData inside a label dependency, `<label>`, `<title>`, or unflagged field can change classification (Round 10 P2-4).
             let cur = rec.target;
@@ -2479,7 +2482,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
             }
             if (hops <= 200 && !unsafe) continue;
           }
-          // Any childList/reparenting, wrapper, or unflagged-field mutation while checks run invalidates the read (P1-1).
+          // Any childList/reparenting, wrapper, CSS-selector attribute, or unflagged-field mutation while checks run invalidates the read (P1-1, Round 16 P1-2).
           state.invalidated = true;
           if (isSensitiveMutation(rec)) { state.unsafeToRetry = true; return; }
         }
@@ -2493,7 +2496,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         }
         flagLabelAncestors(rec.target);
         if (rec.type === 'attributes' && rec.target?.nodeType === 1) {
-          if (rec.attributeName === 'slot') {
+          // Any non-watched attribute change (`class`, `style`, `data-*`, etc.) can alter CSS selectors or `content: attr(...)` generated labels: invalidate without retry (Round 16 P1-2).
+          if (!watchAttrSet.has(rec.attributeName) || rec.attributeName === 'slot') {
             state.invalidated = true;
             state.unsafeToRetry = true;
             return;
@@ -2533,9 +2537,9 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       if (!root || observedRoots.has(root)) return;
       observedRoots.add(root);
       if (typeof MutationObserver === 'function') {
-        // Capture oldValue ONLY for `id`/`for` so secret `aria-label`/`placeholder` strings are never copied into MutationRecords (Round 7 P2-5).
+        // Observe ALL attributes with attributeOldValue: false (so selector/style/attr() generated-label races are caught without ever copying secret attribute values) plus `id`/`for` oldValue (Round 7 P2-5, Round 16 P1-2).
         const moMain = new MutationObserver(onMutation);
-        moMain.observe(root, { attributes: true, attributeFilter: mainWatchAttrs, attributeOldValue: false, characterData: true, subtree: true, childList: true });
+        moMain.observe(root, { attributes: true, attributeOldValue: false, characterData: true, subtree: true, childList: true });
         observers.push(moMain);
         const moIds = new MutationObserver(onMutation);
         moIds.observe(root, { attributes: true, attributeFilter: idWatchAttrs, attributeOldValue: true, subtree: true });
@@ -2806,10 +2810,11 @@ function rearmTreeGuardInWorld(token) {
 }
 
 /**
- * Final validation run AFTER membership resolution, `withoutSecrets`, and closed-root validation complete (P1-1, Round 14 P1-1).
- * When `keepArmed` is true, validates mutations without disconnecting so all frames can be finalized together before `finally` cleanup.
+ * Final validation run AFTER all frame reads, membership resolution, and `withoutSecrets` complete (P1-1, Round 16 P1-1).
+ * Always drains pending mutations, revalidates unflagged control signatures, and disconnects synchronously so no
+ * post-seal invalidation is ever silently discarded.
  */
-function sealTreeGuardInWorld(token, keepArmed = false) {
+function sealTreeGuardInWorld(token) {
   const KEY = '__impeccableTreeGuards';
   const guards = globalThis[KEY];
   const state = (guards instanceof Map) ? guards.get(token) : null;
@@ -2825,7 +2830,7 @@ function sealTreeGuardInWorld(token, keepArmed = false) {
       const recs = mo.takeRecords();
       if (recs.length) state.onMutation(recs);
     }
-    // Revalidate stored signatures of unflagged controls before final sealing to catch CSSOM/generated-label drift during validation (Round 15 P1-3).
+    // Revalidate stored signatures of unflagged controls before final sealing (Round 15 P1-3).
     if (!state.overflow && !state.invalidated && state.sigs instanceof Map && typeof state.sigOf === 'function') {
       for (const [el, prevSig] of state.sigs) {
         if (state.flagged?.has(el)) continue;
@@ -2838,9 +2843,8 @@ function sealTreeGuardInWorld(token, keepArmed = false) {
     }
     const ok = !state.overflow && !state.invalidated;
     const cleanRetry = Boolean(state.invalidated && !state.overflow && !state.unsafeToRetry && state.secret.size === 0 && state.markedWrappers.size === 0 && state.mutated.size === 0 && !(state.flagged?.size));
-    const stayArmed = Boolean(keepArmed || cleanRetry);
-    if (!stayArmed) cleanupAll();
-    return { ok, token, invalidated: Boolean(state.invalidated), retryable: cleanRetry, keptArmed: stayArmed };
+    cleanupAll();
+    return { ok, token, invalidated: Boolean(state.invalidated), retryable: cleanRetry, keptArmed: false };
   } catch {
     cleanupAll();
     return { ok: false, token };
@@ -2848,26 +2852,63 @@ function sealTreeGuardInWorld(token, keepArmed = false) {
 }
 
 /**
- * In-world predicate invoked via `Runtime.callFunctionOn` on resolved AX nodes (`this`), returning
- * `{ direct, containsFlagged }` without ever copying secret text or attributes across CDP (P2-4, Round 5 P1-2).
+ * Collect all flagged DOM nodes (plus their DOM descendants across open shadow roots, slots, and same-root `aria-owns`)
+ * and their non-direct ancestors into a single RemoteObject array so `resolveGuardResult` resolves O(flagged) nodes
+ * instead of O(total AX nodes) on large pages (Round 16 P2-5).
  */
-function isNodeFlaggedInWorld(token) {
+function collectFlaggedNodesInWorld(token, maxDomNodes) {
   const guards = globalThis.__impeccableTreeGuards;
   const st = (guards instanceof Map) ? guards.get(token) : null;
   if (!st || st.token !== token) return null;
-  const set = st.flagged instanceof Set ? st.flagged : st.secret;
-  if (!(set instanceof Set)) return null;
-  const containsFlagged = Boolean(st.flaggedAncestors?.has(this) || st.markedAncestors?.has(this));
-  let cur = this;
-  let hops = 0;
-  while (cur && ++hops <= 200) {
-    if (set.has(cur) || st.markedWrappers?.has(cur)) return { direct: true, containsFlagged: true };
-    if (cur.assignedSlot) { cur = cur.assignedSlot; continue; }
-    if (cur.parentNode) { cur = cur.parentNode; continue; }
-    if (cur.host) { cur = cur.host; continue; }
-    break;
+  const direct = new Set();
+  const ancestors = new Set();
+  let overflow = false;
+  const stack = [];
+  for (const n of st.flagged ?? []) if (n) stack.push(n);
+  for (const n of st.markedWrappers ?? []) if (n) stack.push(n);
+  while (stack.length) {
+    const cur = stack.pop();
+    if (!cur || direct.has(cur)) continue;
+    if (cur.nodeType === 1 || cur.nodeType === 3) {
+      direct.add(cur);
+      if (direct.size > maxDomNodes) { overflow = true; break; }
+    }
+    if (cur.nodeType === 1) {
+      if (cur.tagName === 'SCRIPT' || cur.tagName === 'STYLE') continue;
+      if (cur.tagName === 'SLOT' && typeof cur.assignedNodes === 'function') {
+        for (const an of cur.assignedNodes({ flatten: true })) if (an && !direct.has(an)) stack.push(an);
+      }
+      if (cur.shadowRoot) {
+        for (let c = cur.shadowRoot.firstChild; c; c = c.nextSibling) stack.push(c);
+      }
+      const owns = cur.getAttribute?.('aria-owns');
+      if (owns) {
+        const root = cur.getRootNode?.() ?? document;
+        if (typeof root.getElementById === 'function') {
+          const ids = String(owns).split(/\s+/).filter(Boolean);
+          if (ids.length > 64) { overflow = true; break; }
+          for (const id of ids) {
+            const owned = root.getElementById(id);
+            if (owned && !direct.has(owned)) stack.push(owned);
+          }
+        }
+      }
+      for (let c = cur.firstChild; c; c = c.nextSibling) stack.push(c);
+    }
   }
-  return hops > 200 ? null : { direct: false, containsFlagged };
+  if (!overflow) {
+    for (const anc of st.flaggedAncestors ?? []) {
+      if (!anc || direct.has(anc) || ancestors.has(anc)) continue;
+      if (anc.nodeType === 1 || anc.nodeType === 9) {
+        ancestors.add(anc);
+        if (direct.size + ancestors.size > maxDomNodes) { overflow = true; break; }
+      }
+    }
+  }
+  const out = overflow ? [] : [...direct, ...ancestors];
+  out.directCount = direct.size;
+  out.overflow = overflow;
+  return out;
 }
 
 /**
@@ -3056,7 +3097,8 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     const onLabelDepMutation = (records) => {
       for (const rec of records) {
         if (state.overflow || state.tainted) return;
-        if (rec.type === 'attributes' && (rec.attributeName === 'id' || rec.attributeName === 'for' || rec.attributeName === 'slot' || rec.attributeName === 'aria-labelledby' || rec.attributeName === 'aria-describedby' || state.hadClosed.has(rec.target))) {
+        // Any attribute change (including class/style/data-* used by CSS selectors or attr() generated labels) taints the closed-root guard (Round 16 P1-2).
+        if (rec.type === 'attributes') {
           state.tainted = true;
           return;
         }
@@ -3071,10 +3113,18 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       }
     };
     state.onLabelDepMutation = onLabelDepMutation;
+    const closedWatchAttrSet = new Set(closedWatchAttrs);
     const onClosedMutation = (records) => {
       for (const rec of records) {
         if (state.overflow || state.tainted) return;
-        if (rec.type === 'attributes' || rec.type === 'childList') { state.tainted = true; return; }
+        if (rec.type === 'childList') { state.tainted = true; return; }
+        if (rec.type === 'attributes') {
+          if (closedWatchAttrSet.has(rec.attributeName) || state.closedFields.length > 0 || state.closedLabelTargets.size > 0 || hitsLabelDep(rec.target)) {
+            state.tainted = true;
+            return;
+          }
+          continue;
+        }
         if (rec.type === 'characterData') {
           // Allow harmless closed-shadow text updates (e.g. clocks/counters) that do not touch labels, titles, or fields (Round 14 P2-4).
           let cur = rec.target;
@@ -3094,7 +3144,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       if (typeof MutationObserver !== 'function') { state.tainted = true; return; }
       state.observedClosed.add(root);
       const mo = new MutationObserver(onClosedMutation);
-      mo.observe(root, { attributes: true, attributeFilter: closedWatchAttrs, characterData: true, childList: true, subtree: true });
+      mo.observe(root, { attributes: true, attributeOldValue: false, characterData: true, childList: true, subtree: true });
       observers.push({ mo, kind: 'closed' });
       if (typeof root.addEventListener === 'function') {
         root.addEventListener('slotchange', onClosedSlotChange, true);
@@ -3107,7 +3157,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       if (typeof MutationObserver !== 'function') { state.tainted = true; return; }
       state.observedLabelRoots.add(root);
       const mo = new MutationObserver(onLabelDepMutation);
-      mo.observe(root, { attributes: true, attributeFilter: labelWatchAttrs, characterData: true, childList: true, subtree: true });
+      mo.observe(root, { attributes: true, attributeOldValue: false, characterData: true, childList: true, subtree: true });
       observers.push({ mo, kind: 'label' });
       if (typeof root.addEventListener === 'function') {
         root.addEventListener('slotchange', onClosedSlotChange, true);
@@ -3217,10 +3267,11 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
                   try {
                     const raw = globalThis.getComputedStyle(cur, pseudo)?.content;
                     if (typeof raw === 'string' && raw && raw !== 'none' && raw !== 'normal' && raw !== '""' && raw !== "''") {
-                      const pt = raw.replace(/^["']|["']$/g, '').replace(/\\(["'])/g, '$1').trim();
-                      if (pt) return true;
+                      if (raw.length > ATTR_MAX) return true;
+                      const pt = raw.replace(/\\([\x22\x27\\])/g, '$1').replace(/[\x22\x27]/g, ' ').replace(/\s+/g, ' ').trim();
+                      if (pt && !feed(` ${pt} `, true)) return true;
                     }
-                  } catch {}
+                  } catch { return true; }
                 }
               }
               if (cur.tagName === 'IMG') {
@@ -3568,12 +3619,11 @@ function verifyClosedGuardInExtWorld(closedToken, homeOrigin) {
 }
 
 /**
- * Drain snapshot-window mutations and resolve boolean membership for `rawNodes` via `DOM.resolveNode` +
- * `isNodeFlaggedInWorld` in bounded batches while keeping observers armed until `sealTreeGuardInWorld` (P1-1, P2-4, P2-6).
- * Whenever anything on the frame is flagged (`status === 'check'`), EVERY unique AX backendDOMNodeId and
- * `relatedNodes` target is queried regardless of AX role so role-mutated inputs can never slip through (Round 7 P1-1).
+ * Drain snapshot-window mutations and resolve flagged DOM nodes + descendants + composed ancestors to their
+ * `backendDOMNodeId`s via `collectFlaggedNodesInWorld` + `Runtime.getProperties` + `Accessibility.getPartialAXTree`
+ * in O(flagged) CDP commands while keeping observers armed until `sealTreeGuardInWorld` (P1-1, Round 16 P2-5).
  */
-async function resolveGuardResult(contextId, token, rawNodes, deadlineAt) {
+async function resolveGuardResult(contextId, token, _rawNodes, deadlineAt) {
   if (Date.now() > deadlineAt) return { flaggedIds: new Set(), taintedOnlyIds: new Set(), failed: true, rootTitleSecret: true, sealed: false };
   const res = await withTimeout(cmd('Runtime.evaluate', {
     expression: `(${finishTreeGuardInWorld})(${JSON.stringify(token)}, ${GUARD_FLAGGED_MAX})`,
@@ -3589,56 +3639,63 @@ async function resolveGuardResult(contextId, token, rawNodes, deadlineAt) {
   if (val.status !== 'check') return { flaggedIds: new Set(), taintedOnlyIds: new Set(), failed: true, rootTitleSecret: true, sealed: val.status === 'failed' && val.keptArmed !== true, invalidated: val.invalidated === true, retryable: val.retryable === true, keptArmed: val.keptArmed === true };
   const ids = new Set();
   const taintedOnlyIds = new Set();
-  const candidates = new Set();
-  const relatedTargets = new Set();
-  for (const n of rawNodes ?? []) {
-    if (Number.isInteger(n.backendDOMNodeId)) candidates.add(n.backendDOMNodeId);
-    for (const refId of collectAxNodeRefs(n)) {
-      candidates.add(refId);
-      relatedTargets.add(refId);
-    }
-  }
-  if (candidates.size > GUARD_RAW_NODES_MAX) return { flaggedIds: new Set(), taintedOnlyIds: new Set(), failed: true, rootTitleSecret: true, sealed: false };
-  const list = Array.from(candidates);
+  const objectGroup = `impeccable-guard-${token}`;
   let failed = false;
-  for (let i = 0; i < list.length && !failed; i += GUARD_RESOLVE_CONCURRENCY) {
-    if (Date.now() > deadlineAt) { failed = true; break; }
-    const batch = list.slice(i, i + GUARD_RESOLVE_CONCURRENCY);
-    await Promise.all(batch.map(async (backendNodeId) => {
-      // Release any late-resolving remote object handle if the timeout wins first (Round 6 P2-4).
-      let timedOut = false;
-      const resolvePromise = cmd('DOM.resolveNode', { backendNodeId, executionContextId: contextId })
-        .then((r) => {
-          const lateId = r?.object?.objectId;
-          if (timedOut && lateId) {
-            void cmd('Runtime.releaseObject', { objectId: lateId }).catch(() => undefined);
-          }
-          return r;
-        }, () => null);
-      const resolved = await withTimeout(resolvePromise, deadlineAt - Date.now(), null, () => { timedOut = true; });
-      const objectId = resolved?.object?.objectId;
-      if (!objectId) { failed = true; return; }
-      try {
-        const hit = await withTimeout(cmd('Runtime.callFunctionOn', {
+  let hasGroup = false;
+  try {
+    const arrRes = await withTimeout(cmd('Runtime.evaluate', {
+      expression: `(${collectFlaggedNodesInWorld})(${JSON.stringify(token)}, ${GUARD_RAW_NODES_MAX})`,
+      contextId,
+      returnByValue: false,
+      objectGroup,
+    }), deadlineAt - Date.now(), null);
+    const arrId = arrRes && !arrRes.exceptionDetails ? arrRes.result?.objectId : null;
+    if (!arrId) return { flaggedIds: new Set(), taintedOnlyIds: new Set(), failed: true, rootTitleSecret: true, sealed: false };
+    hasGroup = true;
+    const propsRes = await withTimeout(cmd('Runtime.getProperties', {
+      objectId: arrId,
+      ownProperties: true,
+    }), deadlineAt - Date.now(), null);
+    const props = Array.isArray(propsRes?.result) ? propsRes.result : null;
+    if (!props) return { flaggedIds: new Set(), taintedOnlyIds: new Set(), failed: true, rootTitleSecret: true, sealed: false };
+    let directCount = -1;
+    let overflow = false;
+    let arrLen = -1;
+    const handles = [];
+    for (const p of props) {
+      if (p.name === 'directCount' && Number.isInteger(p.value?.value)) directCount = p.value.value;
+      else if (p.name === 'overflow' && p.value?.value === true) overflow = true;
+      else if (p.name === 'length' && Number.isInteger(p.value?.value)) arrLen = p.value.value;
+      else if (/^\d+$/.test(p.name) && p.value?.objectId) handles.push({ idx: Number(p.name), objectId: p.value.objectId });
+    }
+    if (overflow || directCount < 0 || (arrLen >= 0 && handles.length !== arrLen) || handles.length > GUARD_RAW_NODES_MAX) {
+      return { flaggedIds: new Set(), taintedOnlyIds: new Set(), failed: true, rootTitleSecret: true, sealed: false };
+    }
+    for (let i = 0; i < handles.length && !failed; i += GUARD_RESOLVE_CONCURRENCY) {
+      if (Date.now() > deadlineAt) { failed = true; break; }
+      const batch = handles.slice(i, i + GUARD_RESOLVE_CONCURRENCY);
+      await Promise.all(batch.map(async ({ idx, objectId }) => {
+        const partial = await withTimeout(cmd('Accessibility.getPartialAXTree', {
           objectId,
-          functionDeclaration: isNodeFlaggedInWorld.toString(),
-          arguments: [{ value: token }],
-          returnByValue: true,
+          fetchRelatives: false,
         }), deadlineAt - Date.now(), null);
-        const hv = hit && !hit.exceptionDetails ? hit.result?.value : null;
-        if (typeof hv === 'boolean') {
-          if (hv) ids.add(backendNodeId);
-        } else if (hv && typeof hv === 'object' && typeof hv.direct === 'boolean' && typeof hv.containsFlagged === 'boolean') {
-          if (hv.direct) ids.add(backendNodeId);
-          // Retain ancestor taint for EVERY queried node (including collapsed native option/select/button descendants, Round 12 P1-1).
-          else if (hv.containsFlagged) taintedOnlyIds.add(backendNodeId);
-        } else {
-          failed = true;
+        const axNodes = Array.isArray(partial?.nodes) ? partial.nodes : null;
+        if (!axNodes) { failed = true; return; }
+        let matched = false;
+        const targetSet = idx < directCount ? ids : taintedOnlyIds;
+        for (const n of axNodes) {
+          if (Number.isInteger(n?.backendDOMNodeId)) {
+            targetSet.add(n.backendDOMNodeId);
+            matched = true;
+          }
         }
-      } finally {
-        await withTimeout(cmd('Runtime.releaseObject', { objectId }), GUARD_CLEANUP_MS, undefined);
-      }
-    }));
+        if (!matched) failed = true;
+      }));
+    }
+  } finally {
+    if (hasGroup) {
+      await withTimeout(cmd('Runtime.releaseObjectGroup', { objectGroup }), GUARD_CLEANUP_MS, undefined);
+    }
   }
   return { flaggedIds: ids, taintedOnlyIds, failed, rootTitleSecret, sealed: false };
 }
@@ -3725,6 +3782,10 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
       const primaryDesc = n.description?.value ?? '';
       const extraDesc = collectAxSourceText(n.description);
       const description = extraDesc && extraDesc !== primaryDesc ? `${primaryDesc} ${extraDesc}`.trim() : primaryDesc;
+      if (textLike && ((label && SECRET_NAME.test(normalizeSecretText(label))) || (description && SECRET_NAME.test(normalizeSecretText(description))))) {
+        secret.add(n.nodeId);
+        return;
+      }
       const verdict = idx < FIELDS_CHECKED && Number.isInteger(n.backendDOMNodeId) ? await classifyOnce(n.backendDOMNodeId, label, textLike, description) : null;
       if (!verdict || verdict.secret) secret.add(n.nodeId);
     }));
@@ -4049,8 +4110,36 @@ function hearTree() {
         }), GUARD_CLEANUP_MS, undefined);
       }
     };
+    let cssDirty = false;
+    let watchingCss = false;
+    let cssEnabled = false;
+    let animEnabled = false;
+    let prevPlaybackRate = 1;
+    const onCdpEvent = (method) => {
+      if (watchingCss && (
+        method === 'CSS.styleSheetChanged'
+        || method === 'CSS.styleSheetAdded'
+        || method === 'CSS.styleSheetRemoved'
+        || method === 'Animation.animationCreated'
+        || method === 'Animation.animationStarted'
+      )) {
+        cssDirty = true;
+      }
+    };
+    hooks.event.push(onCdpEvent);
     try {
-      const topClosed = await armClosedForFrame(0);
+      // Enable CDP CSSOM + Animation observation and pause CSS animations before arming any guard so transient CSSOM / @keyframes label change-and-revert races are caught continuously (Round 16 P1-2).
+      const domOk = await withTimeout(cmd('DOM.enable'), deadlineAt - Date.now(), null);
+      const cssOk = domOk !== null ? await withTimeout(cmd('CSS.enable'), deadlineAt - Date.now(), null) : null;
+      if (cssOk !== null) cssEnabled = true;
+      const animOk = cssOk !== null ? await withTimeout(cmd('Animation.enable'), deadlineAt - Date.now(), null) : null;
+      if (animOk !== null) animEnabled = true;
+      const rateRes = animEnabled ? await withTimeout(cmd('Animation.getPlaybackRate'), deadlineAt - Date.now(), null) : null;
+      if (typeof rateRes?.playbackRate === 'number' && Number.isFinite(rateRes.playbackRate) && rateRes.playbackRate > 0) prevPlaybackRate = rateRes.playbackRate;
+      const pausedOk = animEnabled ? await withTimeout(cmd('Animation.setPlaybackRate', { playbackRate: 0 }), deadlineAt - Date.now(), null) : null;
+      const cssGuardReady = Boolean(cssEnabled && animEnabled && pausedOk !== null);
+      if (cssGuardReady) watchingCss = true;
+      const topClosed = cssGuardReady ? await armClosedForFrame(0) : null;
       // Re-read Page.getFrameTree AFTER arming frame 0 so Runtime.executionContextCreated events arrive FIFO and URLs/origins/loaderIds are fresh (Round 7 P1-2).
       const frameRes = topClosed ? await withTimeout(cmd('Page.getFrameTree'), deadlineAt - Date.now(), null) : null;
       const topReady = Boolean(
@@ -4187,9 +4276,9 @@ function hearTree() {
             topEntry.post = null;
             await sanitizeEntry(topEntry);
           }
-          if (topEntry.failed || topEntry.post?.failed || !topEntry.cleaned) {
-            lastUnstable = Boolean(topEntry.invalidated || topEntry.post?.invalidated);
-            const canRetry = Boolean((topEntry.retryable || topEntry.post?.retryable) && (topEntry.keptArmed || topEntry.post?.keptArmed) && topEntry.contextId !== null && topEntry.token && Date.now() < deadlineAt);
+          if (topEntry.failed || topEntry.post?.failed || !topEntry.cleaned || cssDirty) {
+            lastUnstable = Boolean(cssDirty || topEntry.invalidated || topEntry.post?.invalidated);
+            const canRetry = Boolean(!cssDirty && (topEntry.retryable || topEntry.post?.retryable) && (topEntry.keptArmed || topEntry.post?.keptArmed) && topEntry.contextId !== null && topEntry.token && Date.now() < deadlineAt);
             lastRetryable = canRetry;
             if (canRetry && attempt + 1 < HEAR_TREE_ATTEMPTS) continue;
             break;
@@ -4232,20 +4321,18 @@ function hearTree() {
               childSpecs.push({ parent, el, entry: null });
             }
           }
-          // Common finalization boundary (Round 14 P1-1):
-          // 1. Validate all closed-root guards while EVERY isolated-world tree guard is STILL armed.
-          await finalizeClosedGuards();
-          // 2. Validate EVERY armed isolated-world tree guard AFTER closed-root validation (keeping armed until finally cleanup).
-          for (const entry of armedEntries) {
-            if (entry.sealed || entry.failed || entry.post?.failed || !entry.token || entry.contextId === null) continue;
+          // Unified finalization boundary AFTER all DOM/AX reads finish (Round 16 P1-1, P1-2):
+          // 1. Seal and disconnect EVERY armed open-DOM guard in parallel (draining mutations + revalidating signatures; never leaving guards armed to be silently cancelled).
+          await Promise.all(armedEntries.map(async (entry) => {
+            if (entry.sealed || entry.failed || entry.post?.failed || !entry.token || entry.contextId === null) return;
             const sealedRes = await withTimeout(cmd('Runtime.evaluate', {
-              expression: `(${sealTreeGuardInWorld})(${JSON.stringify(entry.token)}, true)`,
+              expression: `(${sealTreeGuardInWorld})(${JSON.stringify(entry.token)})`,
               contextId: entry.contextId,
               returnByValue: true,
             }), deadlineAt - Date.now(), null);
             const sealVal = sealedRes && !sealedRes.exceptionDetails ? sealedRes.result?.value : null;
             if (sealVal && sealVal.token === entry.token) {
-              if (sealVal.keptArmed !== true) entry.sealed = true;
+              entry.sealed = true;
               if (sealVal.ok !== true) {
                 entry.failed = true;
                 entry.invalidated = sealVal.invalidated === true;
@@ -4260,30 +4347,63 @@ function hearTree() {
               entry.retryable = false;
               if (entry === topEntry) lastRetryable = false;
             }
+          }));
+          // 2. Finalize and disconnect ALL closed-root guards AFTER open-DOM signature revalidation while closed observers stayed continuously armed.
+          await finalizeClosedGuards();
+          // 3. Drain in-flight CDP CSS/Animation events via a FIFO barrier (`CSS.disable`) before evaluating `cssDirty`.
+          if (cssEnabled) {
+            await withTimeout(cmd('CSS.disable'), GUARD_CLEANUP_MS, undefined);
+            cssEnabled = false;
+          }
+          watchingCss = false;
+          if (cssDirty) {
+            for (const entry of armedEntries) { entry.failed = true; entry.invalidated = true; entry.retryable = false; }
+            lastUnstable = true;
+            lastRetryable = false;
           }
           break;
         }
       }
-      // Always finalize closed-root guards and, if retry permission is still live, drain the still-armed top tree guard so late sensitive mutations revoke retryability (Round 15 P1-1).
-      if (!closedFinished && armedClosedFrames.size > 0) {
-        await finalizeClosedGuards();
-        if (lastRetryable && topEntry && !topEntry.sealed && topEntry.contextId !== null && topEntry.token) {
-          const drainedRes = await withTimeout(cmd('Runtime.evaluate', {
-            expression: `(${sealTreeGuardInWorld})(${JSON.stringify(topEntry.token)}, false)`,
-            contextId: topEntry.contextId,
-            returnByValue: true,
-          }), GUARD_CLEANUP_MS, null);
-          const drainVal = drainedRes && !drainedRes.exceptionDetails ? drainedRes.result?.value : null;
-          if (drainVal && drainVal.token === topEntry.token) {
-            if (drainVal.keptArmed !== true) topEntry.sealed = true;
-            if (drainVal.invalidated === true) lastUnstable = true;
-            lastRetryable = drainVal.retryable === true;
-          } else {
-            lastRetryable = false;
-          }
+      // On early/retry-exhausted exit: drain the still-armed top tree guard, finalize closed-root guards, and drain CDP CSS events so late sensitive mutations revoke retryability (Round 15 P1-1, Round 16 P1-1).
+      if (lastRetryable && topEntry && !topEntry.sealed && topEntry.contextId !== null && topEntry.token) {
+        const drainedRes = await withTimeout(cmd('Runtime.evaluate', {
+          expression: `(${sealTreeGuardInWorld})(${JSON.stringify(topEntry.token)})`,
+          contextId: topEntry.contextId,
+          returnByValue: true,
+        }), GUARD_CLEANUP_MS, null);
+        const drainVal = drainedRes && !drainedRes.exceptionDetails ? drainedRes.result?.value : null;
+        if (drainVal && drainVal.token === topEntry.token) {
+          topEntry.sealed = true;
+          if (drainVal.invalidated === true) lastUnstable = true;
+          lastRetryable = drainVal.retryable === true;
+        } else {
+          lastRetryable = false;
         }
       }
+      if (!closedFinished && armedClosedFrames.size > 0) {
+        await finalizeClosedGuards();
+      }
+      if (cssEnabled) {
+        await withTimeout(cmd('CSS.disable'), GUARD_CLEANUP_MS, undefined);
+        cssEnabled = false;
+      }
+      watchingCss = false;
+      if (cssDirty) {
+        if (topEntry) { topEntry.failed = true; topEntry.invalidated = true; topEntry.retryable = false; }
+        lastUnstable = true;
+        lastRetryable = false;
+      }
     } finally {
+      watchingCss = false;
+      const hookIdx = hooks.event.indexOf(onCdpEvent);
+      if (hookIdx >= 0) hooks.event.splice(hookIdx, 1);
+      if (animEnabled) {
+        await withTimeout(cmd('Animation.setPlaybackRate', { playbackRate: prevPlaybackRate }), GUARD_CLEANUP_MS, undefined);
+        await withTimeout(cmd('Animation.disable'), GUARD_CLEANUP_MS, undefined);
+      }
+      if (cssEnabled) {
+        await withTimeout(cmd('CSS.disable'), GUARD_CLEANUP_MS, undefined);
+      }
       await withTimeout(Promise.all(armedEntries.filter((e) => !e.sealed && e.armAttempted && e.contextId !== null && e.token).map((e) => cmd('Runtime.evaluate', {
         expression: `(${cancelTreeGuardInWorld})(${JSON.stringify(e.token)})`,
         contextId: e.contextId,
@@ -4310,11 +4430,11 @@ function hearTree() {
       }
     }
     // Top-level failure empties the tree; child-frame failures are contained to their own `[el, []]` branches (Round 7 P1-2, Round 8 P2-5).
-    if (Date.now() > deadlineAt || !topEntry || topEntry.failed || topEntry.post?.failed || !topEntry.cleaned || !topEntry.docToken || !postOkDocTokens.has(topEntry.docToken)) {
+    if (cssDirty || Date.now() > deadlineAt || !topEntry || topEntry.failed || topEntry.post?.failed || !topEntry.cleaned || !topEntry.docToken || !postOkDocTokens.has(topEntry.docToken)) {
       const closedOk = Boolean(topEntry?.docToken && postOkDocTokens.has(topEntry.docToken));
-      const unstable = Boolean(lastUnstable || topEntry?.invalidated || topEntry?.post?.invalidated);
+      const unstable = Boolean(cssDirty || lastUnstable || topEntry?.invalidated || topEntry?.post?.invalidated);
       // Authoritative retryability strictly from the final drained guard state (Round 15 P1-1).
-      const retryable = Boolean(closedOk && lastRetryable && Date.now() < deadlineAt);
+      const retryable = Boolean(!cssDirty && closedOk && lastRetryable && Date.now() < deadlineAt);
       return unstable
         ? { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable }
         : { nodes: [], frames: [], titleRedacted: true, unavailable: true, retryable: false };
