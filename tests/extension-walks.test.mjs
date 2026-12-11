@@ -1484,7 +1484,12 @@ describe('walk worker', () => {
       const slottedText = { nodeType: 3, get nodeValue() { secretTextRead = true; return '9999 8888'; }, parentElement: null, parentNode: null, nextSibling: null, assignedSlot: null };
       const slotEl = makeEl('slot', {});
       slottedText.assignedSlot = slotEl;
-      const markedWrap = makeEl('div', { 'data-impeccable-secret-field': '' }, [slotEl]);
+      // Round 6 P2-3: input inside a marked wrapper must NEVER have its secret aria-label read or hashed.
+      let coveredAttrRead = false;
+      const coveredInput = makeEl('input', { type: 'text', 'aria-label': '4242 4242 4242 4242' });
+      const origCoveredGetAttr = coveredInput.getAttribute;
+      coveredInput.getAttribute = (k) => { if (k === 'aria-label' || k === 'placeholder' || k === 'name') coveredAttrRead = true; return origCoveredGetAttr(k); };
+      const markedWrap = makeEl('div', { 'data-impeccable-secret-field': '' }, [slotEl, coveredInput]);
       const transientWrap = makeEl('span', {});
       const hostEl = makeEl('x-host', {});
       const rootEl = makeEl('body', {}, [labelEl, inputEl, markedDescEl, hiddenContainerEl, describedInput, longDescribedInput, markedWrap, transientWrap, hostEl]);
@@ -1523,7 +1528,9 @@ describe('walk worker', () => {
       assert.equal(isFlaggedFn.call(longDescribedInput, 't1').direct, true, 'long >300-char intro + trailing marked span still taints field (Round 5 P1-3)');
       assert.deepEqual({ ...isFlaggedFn.call(hiddenContainerEl, 't1') }, { direct: false, containsFlagged: true }, 'unmarked container wrapping marked span reports containsFlagged without dropping sibling content (Round 5 P1-2)');
       assert.equal(isFlaggedFn.call(slottedText, 't1').direct, true, 'slotted light-DOM text flagged via assignedSlot');
+      assert.equal(isFlaggedFn.call(coveredInput, 't1').direct, true, 'input inside marked wrapper flagged via ancestor');
       assert.equal(secretTextRead, false, 'marked secret text nodeValue is never read (Round 4 P2-5)');
+      assert.equal(coveredAttrRead, false, 'marked-wrapper descendant attributes are never read or hashed (Round 6 P2-3)');
       // Reparenting during membership check causes sealTreeGuardInWorld to fail closed (Round 4 P1-1).
       activeObservers[0].queue.push({ type: 'childList', target: rootEl, addedNodes: [slottedText], removedNodes: [] });
       assert.equal(sealFn('t1').ok, false, 'mutation during membership check fails seal');
@@ -1544,13 +1551,17 @@ describe('walk worker', () => {
       hostEl.shadowRoot = { firstChild: newSecretInput, firstElementChild: newSecretInput };
       assert.equal(finFn('t5', 500).status, 'failed', 'newly attached open shadow root fails closed');
       hostEl.shadowRoot = null;
-      // Transient detached host carrying a pre-populated open shadow root invalidates tree guard (Round 5 P1-1).
+      // Any snapshot-window structural mutation (including text-node move or reparenting out of a marked wrapper) invalidates the tree guard (Round 5 P1-1, Round 6 P1-1).
       const beforeT6 = activeObservers.length;
       assert.equal(armFn('t6', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, true);
       const transientOpenHost = makeEl('x-transient-open', {});
       transientOpenHost.shadowRoot = { firstChild: makeEl('span', {}), firstElementChild: makeEl('span', {}) };
       activeObservers[beforeT6].queue.push({ type: 'childList', target: rootEl, addedNodes: [transientOpenHost], removedNodes: [transientOpenHost] });
       assert.equal(finFn('t6', 500).status, 'failed', 'added/removed host with unfamiliar open shadow root fails closed (Round 5 P1-1)');
+      const beforeT7 = activeObservers.length;
+      assert.equal(armFn('t7', 'passw|card', normFn, 50_000, 500, 16, 30_000).armed, true);
+      activeObservers[beforeT7].queue.push({ type: 'childList', target: markedWrap, addedNodes: [], removedNodes: [{ nodeType: 3, nodeValue: 'moved' }] });
+      assert.equal(finFn('t7', 500).status, 'failed', 'snapshot-window text-node reparenting fails closed (Round 6 P1-1)');
       assert.ok(activeObservers.every((mo) => mo.disconnected), 'every tree MutationObserver disconnected');
 
       // Real VM execution of closed-shadow-root guard:
@@ -1580,12 +1591,12 @@ describe('walk worker', () => {
         location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
         MutationObserver: FakeClosedMO,
         chrome: { dom: { openOrClosedShadowRoot: (el) => closedMap.get(el) ?? null } },
-        Map, Set, Array, String, Math, Date, globalThis: {},
+        Map, Set, RegExp, Array, String, Math, Date, globalThis: {},
       });
       closedCtx.globalThis = closedCtx;
       const runClosedArm = vm.runInContext(`(${closedArmFn})`, closedCtx);
       const runClosedFin = vm.runInContext(`(${closedFinFn})`, closedCtx);
-      const preMixed = runClosedArm('c-mixed', 'http://localhost:3000', 50_000, 16, 30_000);
+      const preMixed = runClosedArm('c-mixed', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
       assert.equal(preMixed.ok, true);
       assert.equal(preMixed.closedTainted, false);
       const nestedObs = closedObservers.find((mo) => mo.target === nestedOpenRoot);
@@ -1595,16 +1606,30 @@ describe('walk worker', () => {
       assert.equal(postMixed.closedTainted, true, 'attribute mutation in open root under closed root taints frame');
       assert.equal(postMixed.docToken, preMixed.docToken);
 
+      // Stable unmarked card input inside a closed root whose native <label> is overridden by aria-label taints closed guard (Round 6 P1-2).
+      const closedLbl = makeEl('label', { for: 'c-num' }, [{ nodeType: 3, nodeValue: 'Card number', parentElement: null, parentNode: null, nextSibling: null }]);
+      const closedCardInput = makeEl('input', { id: 'c-num', 'aria-label': '4111 2222 3333 4444' });
+      closedCardInput.labels = [closedLbl];
+      const cardClosedHost = makeEl('x-closed-card', {});
+      closedMap.set(cardClosedHost, { firstElementChild: closedLbl });
+      closedLbl.nextElementSibling = closedCardInput;
+      const cardBody = makeEl('body', {}, [cardClosedHost]);
+      closedCtx.document = { firstElementChild: cardBody };
+      const preClosedCard = runClosedArm('c-card', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
+      assert.equal(preClosedCard.closedTainted, true, 'label-overridden card input inside closed root taints closed guard (Round 6 P1-2)');
+      runClosedFin('c-card', 50_000);
+      closedCtx.document = closedDoc;
+
       // Inherited-origin about:srcdoc (origin === 'null') stays guarded rather than excluded (Round 4 P2-4).
       closedCtx.location = { href: 'about:srcdoc', origin: 'null' };
-      const srcdocPre = runClosedArm('c-srcdoc', 'http://localhost:3000', 50_000, 16, 30_000);
+      const srcdocPre = runClosedArm('c-srcdoc', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
       assert.equal(srcdocPre.excluded, false);
       assert.equal(runClosedFin('c-srcdoc', 50_000).excluded, false);
       closedCtx.location = { href: 'http://localhost:3000/', origin: 'http://localhost:3000' };
 
       // Short-lived detached closed host taints frame (P1-4).
       closedObservers.length = 0;
-      const preShort = runClosedArm('c-short', 'http://localhost:3000', 50_000, 16, 30_000);
+      const preShort = runClosedArm('c-short', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
       const ephemeralHost = makeEl('x-card', {});
       closedMap.set(ephemeralHost, { firstElementChild: makeEl('input', { 'data-impeccable-secret-field': '' }) });
       closedObservers[0].queue.push({ type: 'childList', target: cleanBody, addedNodes: [], removedNodes: [ephemeralHost] });
@@ -1613,7 +1638,7 @@ describe('walk worker', () => {
 
       // Added/removed host carrying an unfamiliar open shadow root also taints closed-root guard (Round 5 P1-1).
       closedObservers.length = 0;
-      const preOpenDetached = runClosedArm('c-open-detached', 'http://localhost:3000', 50_000, 16, 30_000);
+      const preOpenDetached = runClosedArm('c-open-detached', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
       const ephemeralOpenHost = makeEl('x-open-card', {});
       ephemeralOpenHost.shadowRoot = { firstElementChild: makeEl('div', {}) };
       closedObservers[0].queue.push({ type: 'childList', target: cleanBody, addedNodes: [ephemeralOpenHost], removedNodes: [ephemeralOpenHost] });
@@ -1621,17 +1646,52 @@ describe('walk worker', () => {
       assert.equal(runClosedFin('c-open-detached', 50_000).closedTainted, true, 'unfamiliar open shadow root in childList taints closed-root guard (Round 5 P1-1)');
 
       // Cross-origin frame excluded without walking DOM (Round 3 P2-5).
-      const crossPre = runClosedArm('c-xorigin', 'https://other.example', 50_000, 16, 30_000);
+      const crossPre = runClosedArm('c-xorigin', 'https://other.example', 'passw|card\\s+number', 50_000, 16, 30_000);
       assert.equal(crossPre.excluded, true);
       assert.equal(crossPre.closedTainted, false);
       assert.equal(runClosedFin('c-xorigin', 50_000).excluded, true);
 
       // Missing chrome.dom.openOrClosedShadowRoot fails closed (Round 3 P2-6).
       closedCtx.chrome = {};
-      const noCap = runClosedArm('c-nocap', 'http://localhost:3000', 50_000, 16, 30_000);
+      const noCap = runClosedArm('c-nocap', 'http://localhost:3000', 'passw|card\\s+number', 50_000, 16, 30_000);
       assert.equal(noCap.ok, false);
       assert.equal(noCap.closedTainted, true);
       assert.ok(closedObservers.every((mo) => mo.disconnected), 'every closed-root MutationObserver disconnected');
+
+      // Timed-out DOM.resolveNode releases any late-arriving remote object handle (Round 6 P2-4).
+      const releasedLate = [];
+      let resolveLateNode = null;
+      const realNow = Date.now;
+      let fakeNow = realNow();
+      Date.now = () => fakeNow;
+      try {
+        chrome.scripting.executeScript = prevExec;
+        answers['Runtime.evaluate'] = (p) => {
+          const expr = String(p?.expression ?? '');
+          const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+          if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
+          if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'check', token: tok, checkAll: false, rootTitleSecret: false } } };
+          if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok } } };
+          if (expr.includes('cancelTreeGuardInWorld')) return { result: { value: undefined } };
+          return { result: { value: page.seen } };
+        };
+        answers['Accessibility.getFullAXTree'] = () => ({
+          nodes: [{ nodeId: '1', role: { value: 'textbox' }, name: { value: 'Note' }, backendDOMNodeId: 999, childIds: [] }],
+        });
+        answers['DOM.resolveNode'] = () => {
+          fakeNow += 6_000;
+          return new Promise((r) => { resolveLateNode = r; });
+        };
+        answers['Runtime.releaseObject'] = ({ objectId }) => { releasedLate.push(objectId); return {}; };
+        const timedOutTree = await ops.hear({ what: 'tree' });
+        assert.deepEqual(timedOutTree.value, { nodes: [], frames: [], titleRedacted: true });
+        assert.ok(resolveLateNode, 'DOM.resolveNode was started');
+        resolveLateNode({ object: { objectId: 'late-obj-999' } });
+        await settle(5);
+        assert.deepEqual(releasedLate, ['late-obj-999'], 'late-resolving remote object handle is released after timeout (Round 6 P2-4)');
+      } finally {
+        Date.now = realNow;
+      }
     } finally {
       chrome.webNavigation.frames = prevFrames;
       chrome.scripting.executeScript = prevExec;
