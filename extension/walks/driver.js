@@ -1878,7 +1878,7 @@ function normalizeSecretText(s) {
  * Passive card-mention phrases sit at the end so `STRONG_SECRET_DESC` (used for contextual descriptions on unambiguous ordinary fields)
  * still catches every explicit secret instruction (verification code, PIN, card number, password, CVV, etc.) while allowing passive billing guidance (Round 22 P1-3).
  */
-const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|code\s+(?:zur|fur)\s+(?:bestatigung|verifizierung|anmeldung|authentifizierung)|numero\s+de\s+tarjeta|codigo\s+(?:de\s+(?:seguridad|verificacion|confirmacion|acceso|autenticacion|inicio\s+de\s+sesion)|para\s+(?:verificar|confirmar|autenticar))|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+(?:de\s+(?:securite|verification|confirmation|connexion|validation|acces)|d\s*(?:authentification|acces|activation))|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica|conferma|accesso|autenticazione)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao|confirmacao|acesso|autenticacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode|bevestigingscode|toegangscode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|account(?:\s+(?:num(?:ber)?|no))?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder|owner(?:\s+name)?)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|account(?:num(?:ber)?)?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder|owner(?:name)?)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|owner(?:\s+name)?|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:c\s+v\s+[vcn](?:\s*2)?|c\s+s\s+c|o\s+t\s+p|s\s+s\s+n|m\s+f\s+a|t\s+o\s+t\s+p|p\s+i\s+n|c\s+i\s+d|p\s+a\s+n|2\s+f\s+a)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|secure|3\s*d\s*s?(?:\s+secure)?|authenticator|recovery|backup|one\s*time|single\s*use|one\s*use|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:enticat(?:e|ion)|oriz(?:e|ation))?|log\s*in|sign\s*in|confirm(?:ation)?|activation|validation|challenge|sms|text\s+message|e\s*mail|temp(?:orary)?|access|unlock|reset|transaction|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:two|2|multi|second)\s*(?:step|factor)\s*(?:verif(?:y|ication)|auth(?:enticat(?:e|ion)|oriz(?:e|ation))?|code|log\s*in|sign\s+in|check|challenge)\b|\b(?:two|2|multi|second)\s*factor\b|\bcode\s+(?:sent\s+(?:by|via|to)\s+(?:(?:your|the)\s+)?(?:sms|text|phone|mobile|e\s*mail|mail|inbox|device|app|number|authenticator|account)|from\s+(?:(?:your|the)\s+)?(?:sms|text|phone|e\s*mail|mail|inbox|authenticator|app|device)|we\s+(?:just\s+)?sent|you\s+received|to\s+(?:confirm|verify|sign\s+in|log\s+in|continue|authenticate|authorize|unlock)|for\s+(?:(?:the|your|this|my)\s+)?(?:verif(?:y|ication)|auth(?:entication|enticator|orization)?|confirm(?:ation)?|activation|validation|challenge|security|log\s*in|sign\s+in|signin|2\s*fa|mfa|two\s*(?:step|factor)|access|unlock|reset|recovery|account|payment|transaction|checkout|identity|device|session))\b|\b(?:pin|passcode|otp|token)\s+for\s+(?:(?:the|your|this|my)\s+)?(?:verif(?:y|ication)|auth(?:entication|enticator)?|confirm(?:ation)?|security|login|log\s+in|sign\s+in|access|unlock)\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b(?:\d+|four|five|six|seven|eight|nine|ten)\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:mpin|tpin|epin|ipin)\b|\b(?:security|card|atm|debit|credit|bank(?:ing)?|upi|transaction|wire|payout|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm(?:ation)?|re\s*enter|re\s*type|repeat|verify|verification|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|e\s*mail|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|(?:\d+|four|five|six|seven|eight)\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed|confirm(?:ation)?|verif(?:y|ication)|repeat|again|re\s*enter|re\s*type|check|match)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|upi|transaction|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
+const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|code\s+(?:zur|fur)\s+(?:bestatigung|verifizierung|anmeldung|authentifizierung)|numero\s+de\s+tarjeta|codigo\s+(?:de\s+(?:seguridad|verificacion|confirmacion|acceso|autenticacion|inicio\s+de\s+sesion)|para\s+(?:verificar|confirmar|autenticar))|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+(?:de\s+(?:securite|verification|confirmation|connexion|validation|acces)|d\s*(?:authentification|acces|activation))|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica|conferma|accesso|autenticazione)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao|confirmacao|acesso|autenticacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode|bevestigingscode|toegangscode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|account(?:\s+(?:num(?:ber)?|no))?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder|owner(?:\s+name)?)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|account(?:num(?:ber)?)?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder|owner(?:name)?)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|owner(?:\s+name)?|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:c\s+v\s+[vcn](?:\s*2)?|c\s+s\s+c|o\s+t\s+p|s\s+s\s+n|m\s+f\s+a|t\s+o\s+t\s+p|p\s+i\s+n|c\s+i\s+d|p\s+a\s+n|2\s+f\s+a)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|secure|3\s*d\s*s?(?:\s+secure)?|authenticator|recovery|backup|one\s*time|single\s*use|one\s*use|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:enticat(?:e|ion)|oriz(?:e|ation))?|log\s*in|sign\s*in|confirm(?:ation)?|activation|validation|challenge|sms|text\s+message|e\s*mail|temp(?:orary)?|access|unlock|reset|transaction|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:two|2|multi|second)\s*(?:step|factor)\s*(?:verif(?:y|ication)|auth(?:enticat(?:e|ion)|oriz(?:e|ation))?|code|log\s*in|sign\s+in|check|challenge)\b|\b(?:two|2|multi|second)\s*factor\b|\bcode\s+(?:sent\s+(?:by|via|to)\s+(?:(?:your|the)\s+)?(?:sms|text|phone|mobile|e\s*mail|mail|inbox|device|app|number|authenticator|account)|from\s+(?:(?:your|the)\s+)?(?:sms|text|phone|e\s*mail|mail|inbox|authenticator|app|device)|we\s+(?:just\s+)?sent|you\s+received|to\s+(?:confirm|verify|sign\s+in|log\s+in|continue|authenticate|authorize|unlock)|for\s+(?:(?:the|your|this|my)\s+)?(?:verif(?:y|ication)|auth(?:entication|enticator|orization)?|confirm(?:ation)?|activation|validation|challenge|security|log\s*in|sign\s+in|signin|2\s*fa|mfa|two\s*(?:step|factor)|access|unlock|reset|recovery|account|payment|transaction|checkout|identity|device|session))\b|\b(?:pin|passcode|otp|token)\s+for\s+(?:(?:the|your|this|my)\s+)?(?:verif(?:y|ication)|auth(?:entication|enticator)?|confirm(?:ation)?|security|login|log\s+in|sign\s+in|access|unlock)\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b(?:\d+|four|five|six|seven|eight|nine|ten)\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:mpin|tpin|epin|ipin)\b|\b(?:security|card|atm|debit|credit|bank(?:ing)?|upi|transaction|wire|payout|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm(?:ation)?|re\s*enter|re\s*type|repeat|verify|verification|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|e\s*mail|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|(?:\d+|four|five|six|seven|eight)\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed|confirm(?:ation)?|verif(?:y|ication)|repeat|again|re\s*enter|re\s*type|check|match)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|upi|transaction|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:card|cc|payment)\s+(?:details?|info(?:rmation)?)\b|\b(?:billing|bank)\s+card\b|^card(?:\s+(?:details?|info(?:rmation)?|payment))?$|^(?:(?:account|identity|login|log\s+in|sign\s+in|security|sms|email|e\s*mail|phone|user|device|code|payment)\s+)?verif(?:y|ication)(?:\s+(?:step|check|challenge|code))?$|^auth(?:enticat(?:e|ion)|oriz(?:e|ation))$|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
 /** Deterministic O(n) ordinary-field recognizer (no backtracking regex): returns true ONLY when a short normalized label consists solely of ordinary non-person address/contact/neutral field terms with at least one core field term. Person-name fields (`Full name`, `First name`, `Last name`) are NEVER exempted so cardholder inputs with payment descriptions, groups, or identifiers always redact (Round 20 P2-3, Round 29 P1-2, Round 34 P1-1). */
 function isOrdinaryFieldName(normText) {
   const raw = String(normText ?? '').trim();
@@ -2175,7 +2175,7 @@ function secretField(node, label = '', textLike = true) {
  * instead of retaining raw label text (P2-5), arms an automatic expiry timer (P2-7), and keeps observers active
  * through membership checks and `withoutSecrets` DOM descriptions until `sealTreeGuardInWorld` (P1-1).
  */
-function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, maxFlagged, maxEntries, ttlMs, strongDescPattern = '', ordinaryFn = null) {
+function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, maxFlagged, maxEntries, ttlMs, strongDescPattern = '', ordinaryFn = null, cleanSheetUrls = []) {
   const KEY = '__impeccableTreeGuards';
   const observers = [];
   const listeners = [];
@@ -2610,6 +2610,11 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     let cssDynSelCount = 0;
     let cssDynSelChars = 0;
     const cssSheetCache = new Map();
+    const verifiedCleanUrls = new Set(Array.isArray(cleanSheetUrls) ? cleanSheetUrls : []);
+    const isLayerBlockRule = (r) => Boolean(
+      (typeof globalThis.CSSLayerBlockRule === 'function' && r instanceof globalThis.CSSLayerBlockRule)
+      || r?.constructor?.name === 'CSSLayerBlockRule',
+    );
     const CSS_DYNAMIC_CONTENT_RE = /\b(?:var|attr|counter|counters|open-quote|close-quote|no-open-quote|no-close-quote)\s*\(?/i;
     const CSS_PURE_STATIC_CONTENT_RE = /^(?:\s*(?:\x22(?:[^\x22\\]|\\.)*\x22|\x27(?:[^\x27\\]|\\.)*\x27))+\s*$/;
     const isDynamicCssContent = (raw) => {
@@ -2629,14 +2634,32 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       const sheets = [];
       try { if (root.styleSheets) for (let i = 0; i < root.styleSheets.length; i++) if (root.styleSheets[i]) sheets.push(root.styleSheets[i]); } catch { state.cssMayCrossElements = true; state.cssOpaque = true; state.opaqueRoots.add(root); }
       try { if (root.adoptedStyleSheets) for (let i = 0; i < root.adoptedStyleSheets.length; i++) if (root.adoptedStyleSheets[i]) sheets.push(root.adoptedStyleSheets[i]); } catch { state.cssMayCrossElements = true; state.cssOpaque = true; state.opaqueRoots.add(root); }
-      const analyzeSheet = (sheet) => {
+      const visitedSheets = new Set();
+      const analyzeSheet = (sheet, importDepth = 0) => {
         const cached = cssSheetCache.get(sheet);
         if (cached) return cached;
         const summary = { opaque: false, cross: false, unsafeKeyframes: [], benignKeyframes: [], dynamicSels: [], condStaticRules: [] };
+        if (importDepth > 4 || visitedSheets.has(sheet)) {
+          summary.opaque = true;
+          summary.cross = true;
+          return summary;
+        }
+        visitedSheets.add(sheet);
         let rules;
-        try { rules = sheet.cssRules; } catch { summary.opaque = true; summary.cross = true; cssSheetCache.set(sheet, summary); return summary; }
-        const walkRules = (ruleList, parentSel = '', inConditional = false) => {
+        try { rules = sheet.cssRules; } catch {
+          const href = typeof sheet?.href === 'string' ? sheet.href : '';
+          if (href && verifiedCleanUrls.has(href)) {
+            cssSheetCache.set(sheet, summary);
+            return summary;
+          }
+          summary.opaque = true;
+          summary.cross = true;
+          cssSheetCache.set(sheet, summary);
+          return summary;
+        }
+        const walkRules = (ruleList, parentSel = '', inConditional = false, depth = 0) => {
           if (!ruleList || summary.opaque) return;
+          if (depth > 16) { summary.opaque = true; summary.cross = true; return; }
           for (let i = 0; i < ruleList.length; i++) {
             if (++cssRuleCount > CSS_RULE_MAX || ++cssWorkCount > CSS_WORK_MAX || ((cssWorkCount & 63) === 0 && Date.now() > cssDeadlineAt)) {
               summary.opaque = true;
@@ -2645,8 +2668,23 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
             }
             const rule = ruleList[i];
             if (!rule) continue;
-            // `@import` can load cross-origin rules we cannot inspect.
-            if (rule.type === 3) { summary.opaque = true; summary.cross = true; continue; }
+            // Inspect readable `@import` stylesheets recursively up to bounded depth; mark opaque only when unreadable and unverified (Round 39 P2-2).
+            if (rule.type === 3) {
+              const impSheet = rule.styleSheet;
+              if (impSheet && importDepth < 4 && !visitedSheets.has(impSheet)) {
+                const sub = analyzeSheet(impSheet, importDepth + 1);
+                if (sub.opaque) summary.opaque = true;
+                if (sub.cross) summary.cross = true;
+                for (const nm of sub.unsafeKeyframes) summary.unsafeKeyframes.push(nm);
+                for (const nm of sub.benignKeyframes) summary.benignKeyframes.push(nm);
+                for (const sel of sub.dynamicSels) summary.dynamicSels.push(sel);
+                for (const cr of sub.condStaticRules) summary.condStaticRules.push(cr);
+              } else {
+                summary.opaque = true;
+                summary.cross = true;
+              }
+              continue;
+            }
             // Classify `@keyframes` rules so provably benign transform/opacity animations (e.g. spinners) do not break reads while any `content`/`--*`/visibility/empty keyframe rule stays unsafe.
             if (rule.type === 7 && typeof rule.name === 'string' && rule.name) {
               const kfs = rule.cssRules;
@@ -2731,8 +2769,8 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
               }
             }
             if (rule.cssRules) {
-              const nextCond = inConditional || (rule.type !== 1 && !/^@layer\b/i.test(String(rule.cssText ?? '')));
-              walkRules(rule.cssRules, fullSel, nextCond);
+              const nextCond = inConditional || (rule.type !== 1 && !isLayerBlockRule(rule));
+              walkRules(rule.cssRules, fullSel, nextCond, depth + 1);
             }
           }
         };
@@ -4166,7 +4204,7 @@ function cancelTreeGuardInWorld(token) {
  * is absent (P2-6), applies full observation to closed roots AND open shadow roots nested beneath them (P1-1),
  * and arms an automatic expiry timer (P2-7).
  */
-function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries, ttlMs, strongDescPattern = '') {
+function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries, ttlMs, strongDescPattern = '', cleanSheetUrls = []) {
   const KEY = '__impeccableClosedGuards';
   const observers = [];
   const listeners = [];
@@ -4468,6 +4506,11 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     let closedCssDynSelCount = 0;
     let closedCssDynSelChars = 0;
     const closedCssSheetCache = new Map();
+    const closedVerifiedCleanUrls = new Set(Array.isArray(cleanSheetUrls) ? cleanSheetUrls : []);
+    const isClosedLayerBlockRule = (r) => Boolean(
+      (typeof globalThis.CSSLayerBlockRule === 'function' && r instanceof globalThis.CSSLayerBlockRule)
+      || r?.constructor?.name === 'CSSLayerBlockRule',
+    );
     const collectClosedContentRules = (root) => {
       if (!root || state.dynamicContentSelectors.has(root)) return;
       const sels = [];
@@ -4477,14 +4520,32 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       const sheets = [];
       try { if (root.styleSheets) for (let i = 0; i < root.styleSheets.length; i++) if (root.styleSheets[i]) sheets.push(root.styleSheets[i]); } catch { state.cssOpaque = true; state.labelCssMayCrossElements = true; state.opaqueRoots.add(root); }
       try { if (root.adoptedStyleSheets) for (let i = 0; i < root.adoptedStyleSheets.length; i++) if (root.adoptedStyleSheets[i]) sheets.push(root.adoptedStyleSheets[i]); } catch { state.cssOpaque = true; state.labelCssMayCrossElements = true; state.opaqueRoots.add(root); }
-      const analyzeSheet = (sheet) => {
+      const visitedSheets = new Set();
+      const analyzeSheet = (sheet, importDepth = 0) => {
         const cached = closedCssSheetCache.get(sheet);
         if (cached) return cached;
         const summary = { opaque: false, cross: false, unsafeKeyframes: false, unsafeKfNames: [], benignKfNames: [], dynamicSels: [], condStaticRules: [] };
+        if (importDepth > 4 || visitedSheets.has(sheet)) {
+          summary.opaque = true;
+          summary.cross = true;
+          return summary;
+        }
+        visitedSheets.add(sheet);
         let rules;
-        try { rules = sheet.cssRules; } catch { summary.opaque = true; summary.cross = true; closedCssSheetCache.set(sheet, summary); return summary; }
-        const walk = (ruleList, parentSel = '', inConditional = false) => {
+        try { rules = sheet.cssRules; } catch {
+          const href = typeof sheet?.href === 'string' ? sheet.href : '';
+          if (href && closedVerifiedCleanUrls.has(href)) {
+            closedCssSheetCache.set(sheet, summary);
+            return summary;
+          }
+          summary.opaque = true;
+          summary.cross = true;
+          closedCssSheetCache.set(sheet, summary);
+          return summary;
+        }
+        const walk = (ruleList, parentSel = '', inConditional = false, depth = 0) => {
           if (!ruleList || summary.opaque) return;
+          if (depth > 16) { summary.opaque = true; summary.cross = true; return; }
           for (let i = 0; i < ruleList.length; i++) {
             if (++closedCssRuleCount > CSS_CLOSED_RULE_MAX || ++closedCssWorkCount > CSS_CLOSED_WORK_MAX || ((closedCssWorkCount & 63) === 0 && Date.now() > closedCssDeadlineAt)) {
               summary.opaque = true;
@@ -4493,7 +4554,23 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
             }
             const rule = ruleList[i];
             if (!rule) continue;
-            if (rule.type === 3) { summary.opaque = true; summary.cross = true; continue; }
+            if (rule.type === 3) {
+              const impSheet = rule.styleSheet;
+              if (impSheet && importDepth < 4 && !visitedSheets.has(impSheet)) {
+                const sub = analyzeSheet(impSheet, importDepth + 1);
+                if (sub.opaque) summary.opaque = true;
+                if (sub.cross) summary.cross = true;
+                if (sub.unsafeKeyframes) summary.unsafeKeyframes = true;
+                for (const nm of sub.unsafeKfNames) summary.unsafeKfNames.push(nm);
+                for (const nm of sub.benignKfNames) summary.benignKfNames.push(nm);
+                for (const sel of sub.dynamicSels) summary.dynamicSels.push(sel);
+                for (const cr of sub.condStaticRules) summary.condStaticRules.push(cr);
+              } else {
+                summary.opaque = true;
+                summary.cross = true;
+              }
+              continue;
+            }
             if (rule.type === 7) {
               const kfs = rule.cssRules;
               let unsafeKf = !kfs || kfs.length === 0;
@@ -4580,8 +4657,8 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
               }
             }
             if (rule.cssRules) {
-              const nextCond = inConditional || (rule.type !== 1 && !/^@layer\b/i.test(String(rule.cssText ?? '')));
-              walk(rule.cssRules, fullSel, nextCond);
+              const nextCond = inConditional || (rule.type !== 1 && !isClosedLayerBlockRule(rule));
+              walk(rule.cssRules, fullSel, nextCond, depth + 1);
             }
           }
         };
@@ -6452,7 +6529,7 @@ async function withoutSecrets(nodes, { flaggedIds = null, taintedOnlyIds = null,
  * so `[t0, t1+] ∪ [t1, seal]` leaves zero unobserved interval across light DOM, open shadow DOM, and closed shadow DOM (Round 25 P1-1)
  * WITHOUT taking `Accessibility.getFullAXTree` yet so all included frames are continuously observed before the first AX snapshot (Round 31 P1-2).
  */
-async function armTreeFrame(frameId, targetFrameId, extFrameId, armClosedAndVerifyFrame, closedToken, homeOrigin, usedDocTokens, deadlineAt) {
+async function armTreeFrame(frameId, targetFrameId, extFrameId, armClosedAndVerifyFrame, closedToken, homeOrigin, usedDocTokens, deadlineAt, cleanSheetUrls = []) {
   const empty = { failed: true, contextId: null, token: null, docToken: null, extFrameId: extFrameId ?? null, frameId, cdpFrameId: targetFrameId, raw: null, cleaned: null, sealed: true, armAttempted: false, invalidated: false };
   if (!targetFrameId || !Number.isInteger(extFrameId) || Date.now() > deadlineAt) return empty;
   const expectedClosed = await armClosedAndVerifyFrame();
@@ -6464,7 +6541,7 @@ async function armTreeFrame(frameId, targetFrameId, extFrameId, armClosedAndVeri
   // Track attempted arms separately from confirmed cleanup and cancel late-resolving timed-out arms (Round 10 P3-5).
   let armTimedOut = false;
   const armPromise = cmd('Runtime.evaluate', {
-    expression: `(${armTreeGuardInWorld})(${JSON.stringify(token)}, ${JSON.stringify(homeOrigin)}, ${JSON.stringify(SECRET_NAME.source)}, (${normalizeSecretText}), ${GUARD_NODES_MAX}, ${GUARD_FLAGGED_MAX}, ${GUARD_ENTRIES_MAX}, ${GUARD_TTL_MS}, ${JSON.stringify(STRONG_SECRET_DESC.source)}, (${isOrdinaryFieldName}))`,
+    expression: `(${armTreeGuardInWorld})(${JSON.stringify(token)}, ${JSON.stringify(homeOrigin)}, ${JSON.stringify(SECRET_NAME.source)}, (${normalizeSecretText}), ${GUARD_NODES_MAX}, ${GUARD_FLAGGED_MAX}, ${GUARD_ENTRIES_MAX}, ${GUARD_TTL_MS}, ${JSON.stringify(STRONG_SECRET_DESC.source)}, (${isOrdinaryFieldName}), ${JSON.stringify(cleanSheetUrls)})`,
     contextId,
     returnByValue: true,
   }).then((r) => {
@@ -6527,7 +6604,7 @@ function hearTree() {
     const armedClosedFrames = new Map();
     const attemptedClosedFrameIds = new Set();
     const usedExtFrameIds = new Set([0]);
-    const armClosedForFrame = async (extFrameId) => {
+    const armClosedForFrame = async (extFrameId, cleanSheetUrls = []) => {
       if (!Number.isInteger(extFrameId) || Date.now() > deadlineAt) return null;
       attemptedClosedFrameIds.add(extFrameId);
       let closedArmTimedOut = false;
@@ -6535,7 +6612,7 @@ function hearTree() {
         target: { tabId, frameIds: [extFrameId] },
         injectImmediately: true,
         func: armClosedRootGuard,
-        args: [closedToken, home, SECRET_NAME.source, GUARD_NODES_MAX, GUARD_ENTRIES_MAX, GUARD_TTL_MS, STRONG_SECRET_DESC.source],
+        args: [closedToken, home, SECRET_NAME.source, GUARD_NODES_MAX, GUARD_ENTRIES_MAX, GUARD_TTL_MS, STRONG_SECRET_DESC.source, cleanSheetUrls],
       })).then((lateRes) => {
         if (closedArmTimedOut && Array.isArray(lateRes)) {
           const hit = lateRes.find((item) => item?.frameId === extFrameId);
@@ -6649,7 +6726,46 @@ function hearTree() {
     const ownerTab = walk;
     const readEpoch = ++domCssEpoch;
     const sendForOwner = (method) => (walk === ownerTab && walk?.tabId === tabId ? cmd(method) : Promise.resolve());
-    let cssDirty = false;
+    const sheetFrameById = new Map();
+    const sheetsByFrame = new Map();
+    const dirtyCssFrames = new Set();
+    let cssDirtyUnknown = false;
+    const isFrameCssDirty = (fid) => cssDirtyUnknown || (Boolean(fid) && dirtyCssFrames.has(fid));
+    const isCleanExternalCssText = (text) => {
+      if (typeof text !== 'string' || text.length > 256_000) return false;
+      const clean = text.replace(/\/\*[\s\S]*?\*\//g, ' ');
+      if (/@import\b/i.test(clean)) return false;
+      if (/(?<![a-zA-Z0-9_-])all\s*:/i.test(clean)) return false;
+      if (/(?<![a-zA-Z0-9_-])content\s*:\s*(?!(?:none|normal|\x22\x22|\x27\x27)\s*(?:!important\s*)?[;}])/i.test(clean)) return false;
+      if (/@(?:-webkit-)?keyframes\b/i.test(clean)) {
+        if (/(?<![a-zA-Z0-9_-])(?:content|display|visibility|content-visibility|all|counter-reset|counter-increment|counter-set|quotes|--[a-zA-Z0-9_-]+)\s*:/i.test(clean)) return false;
+      }
+      return true;
+    };
+    const verifyCleanExternalSheetsForFrame = async (targetFrameId, frameOrigin) => {
+      const sheetMap = targetFrameId ? sheetsByFrame.get(targetFrameId) : null;
+      if (!sheetMap || sheetMap.size === 0 || Date.now() > deadlineAt) return [];
+      const candidates = [];
+      let totalLen = 0;
+      for (const [sid, meta] of sheetMap) {
+        if (candidates.length >= 16) break;
+        const url = meta?.sourceURL ?? '';
+        if (!url || !/^https?:\/\//i.test(url)) continue;
+        if (frameOrigin && webOrigin(url) === frameOrigin) continue;
+        const len = Number(meta?.length) || 0;
+        if (len > 256_000 || totalLen + len > 512_000) continue;
+        totalLen += len;
+        candidates.push({ sid, url });
+      }
+      if (!candidates.length) return [];
+      const cleanUrls = [];
+      await Promise.all(candidates.map(async ({ sid, url }) => {
+        if (Date.now() > deadlineAt) return;
+        const res = await withTimeout(cmd('CSS.getStyleSheetText', { styleSheetId: sid }), Math.min(500, deadlineAt - Date.now()), null);
+        if (isCleanExternalCssText(res?.text)) cleanUrls.push(url);
+      }));
+      return cleanUrls;
+    };
     let watchingCss = false;
     let domEnabled = false;
     let cssEnabled = false;
@@ -6668,13 +6784,33 @@ function hearTree() {
       }
       return false;
     };
-    const onCdpEvent = (method) => {
-      if (watchingCss && (
-        method === 'CSS.styleSheetChanged'
-        || method === 'CSS.styleSheetAdded'
-        || method === 'CSS.styleSheetRemoved'
-      )) {
-        cssDirty = true;
+    const onCdpEvent = (method, params, sessionId) => {
+      if (sessionId) return;
+      if (method === 'CSS.styleSheetAdded') {
+        const hdr = params?.header;
+        const sid = hdr?.styleSheetId;
+        const fid = typeof hdr?.frameId === 'string' && hdr.frameId ? hdr.frameId : null;
+        if (sid && fid) {
+          sheetFrameById.set(sid, fid);
+          let map = sheetsByFrame.get(fid);
+          if (!map) { map = new Map(); sheetsByFrame.set(fid, map); }
+          map.set(sid, { sourceURL: typeof hdr?.sourceURL === 'string' ? hdr.sourceURL : '', length: Number(hdr?.length) || 0 });
+        }
+        if (watchingCss) {
+          if (fid) dirtyCssFrames.add(fid);
+          else cssDirtyUnknown = true;
+        }
+      } else if (method === 'CSS.styleSheetChanged' || method === 'CSS.styleSheetRemoved') {
+        const sid = params?.styleSheetId;
+        const fid = sid ? sheetFrameById.get(sid) : null;
+        if (method === 'CSS.styleSheetRemoved' && sid) {
+          sheetFrameById.delete(sid);
+          if (fid) sheetsByFrame.get(fid)?.delete(sid);
+        }
+        if (watchingCss) {
+          if (fid) dirtyCssFrames.add(fid);
+          else cssDirtyUnknown = true;
+        }
       }
     };
     hooks.event.push(onCdpEvent);
@@ -6805,15 +6941,16 @@ function hearTree() {
           lastUnstable = false;
           lastRetryable = false;
           if (attempt === 0) {
+            const topCleanSheets = await verifyCleanExternalSheetsForFrame(initRes.frameTree.frame.id, home);
             topEntry = await armTreeFrame(undefined, initRes.frameTree.frame.id, 0, async () => {
-              const topClosed = await armClosedForFrame(0);
+              const topClosed = await armClosedForFrame(0, topCleanSheets);
               if (!topClosed) return null;
               // Re-read Page.getFrameTree AFTER arming frame 0 so Runtime.executionContextCreated events arrive FIFO and URLs/origins/loaderIds are fresh (Round 7 P1-2).
               const frameRes = await withTimeout(cmd('Page.getFrameTree'), deadlineAt - Date.now(), null);
               if (frameRes?.frameTree) indexFrames(frameRes.frameTree);
               if (!frameRes?.frameTree || frameRes.frameTree.frame.id !== initRes.frameTree.frame.id || frameRes.frameTree.frame.loaderId !== initRes.frameTree.frame.loaderId) return null;
               return topClosed;
-            }, closedToken, home, usedDocTokens, deadlineAt);
+            }, closedToken, home, usedDocTokens, deadlineAt, topCleanSheets);
             armedEntries.push(topEntry);
             usedEntries.add(topEntry);
             if (!topEntry.failed && topEntry.token && topEntry.contextId !== null && Date.now() <= deadlineAt) {
@@ -6837,15 +6974,16 @@ function hearTree() {
                   }
                   usedExtFrameIds.add(extFrameId);
                   preArmCount += 1;
+                  const childCleanSheets = await verifyCleanExternalSheetsForFrame(childFrameId, home);
                   const childEntry = await armTreeFrame(childFrameId, childFrameId, extFrameId, async () => {
-                    const childClosed = await armClosedForFrame(extFrameId);
+                    const childClosed = await armClosedForFrame(extFrameId, childCleanSheets);
                     if (!childClosed) return null;
                     const freshTree = await withTimeout(cmd('Page.getFrameTree'), deadlineAt - Date.now(), null);
                     if (freshTree?.frameTree) indexFrames(freshTree.frameTree);
                     const freshInfo = frameInfos.get(childFrameId);
                     if (!freshInfo || !ours(freshInfo) || freshInfo.loaderId !== prevInfo?.loaderId) return null;
                     return childClosed;
-                  }, closedToken, home, usedDocTokens, deadlineAt);
+                  }, closedToken, home, usedDocTokens, deadlineAt, childCleanSheets);
                   armedEntries.push(childEntry);
                   preArmedChildren.set(childFrameId, { entry: childEntry, prevLoaderId: prevInfo?.loaderId });
                   if (!childEntry.failed && childEntry.token && childEntry.contextId !== null) {
@@ -6889,9 +7027,10 @@ function hearTree() {
             topEntry.post = null;
             await sanitizeEntry(topEntry);
           }
-          if (topEntry.failed || topEntry.post?.failed || !topEntry.cleaned || cssDirty) {
-            lastUnstable = Boolean(cssDirty || topEntry.invalidated || topEntry.post?.invalidated);
-            const canRetry = Boolean(!cssDirty && (topEntry.retryable || topEntry.post?.retryable) && (topEntry.keptArmed || topEntry.post?.keptArmed) && topEntry.contextId !== null && topEntry.token && Date.now() < deadlineAt);
+          const topCssDirty = isFrameCssDirty(topEntry?.cdpFrameId);
+          if (topEntry.failed || topEntry.post?.failed || !topEntry.cleaned || topCssDirty) {
+            lastUnstable = Boolean(topCssDirty || topEntry.invalidated || topEntry.post?.invalidated);
+            const canRetry = Boolean(!topCssDirty && (topEntry.retryable || topEntry.post?.retryable) && (topEntry.keptArmed || topEntry.post?.keptArmed) && topEntry.contextId !== null && topEntry.token && Date.now() < deadlineAt);
             lastRetryable = canRetry;
             if (canRetry && attempt + 1 < HEAR_TREE_ATTEMPTS) continue;
             break;
@@ -6962,10 +7101,22 @@ function hearTree() {
           // 3. Drain in-flight CDP CSS events via an acknowledged FIFO barrier (`CSS.disable`) before evaluating `cssDirty` (Round 18 P2-4).
           const cssDrained = await drainCssBarrier();
           watchingCss = false;
-          if (!cssDrained || cssDirty) {
+          if (!cssDrained) {
             for (const entry of armedEntries) { entry.failed = true; entry.invalidated = true; entry.retryable = false; }
             lastUnstable = true;
             lastRetryable = false;
+          } else {
+            for (const entry of armedEntries) {
+              if (isFrameCssDirty(entry.cdpFrameId)) {
+                entry.failed = true;
+                entry.invalidated = true;
+                entry.retryable = false;
+                if (entry === topEntry) {
+                  lastUnstable = true;
+                  lastRetryable = false;
+                }
+              }
+            }
           }
           break;
         }
@@ -6992,7 +7143,7 @@ function hearTree() {
       if (!cssDrainAttempted) {
         const exitCssDrained = await drainCssBarrier();
         watchingCss = false;
-        if (!exitCssDrained || cssDirty) {
+        if (!exitCssDrained || isFrameCssDirty(topEntry?.cdpFrameId)) {
           if (topEntry) { topEntry.failed = true; topEntry.invalidated = true; topEntry.retryable = false; }
           lastUnstable = true;
           lastRetryable = false;
@@ -7026,12 +7177,13 @@ function hearTree() {
         }), GUARD_CLEANUP_MS, undefined);
       }
     }
-    // Top-level failure empties the tree; child-frame failures are contained to their own `[el, []]` branches (Round 7 P1-2, Round 8 P2-5).
-    if (cssDirty || Date.now() > deadlineAt || !topEntry || topEntry.failed || topEntry.post?.failed || !topEntry.cleaned || !topEntry.docToken || !postOkDocTokens.has(topEntry.docToken)) {
+    // Top-level failure empties the tree; child-frame failures are contained to their own `[el, []]` branches (Round 7 P1-2, Round 8 P2-5, Round 39 P2-3).
+    const finalTopCssDirty = isFrameCssDirty(topEntry?.cdpFrameId);
+    if (finalTopCssDirty || Date.now() > deadlineAt || !topEntry || topEntry.failed || topEntry.post?.failed || !topEntry.cleaned || !topEntry.docToken || !postOkDocTokens.has(topEntry.docToken)) {
       const closedOk = Boolean(topEntry?.docToken && postOkDocTokens.has(topEntry.docToken));
-      const unstable = Boolean(cssDirty || lastUnstable || topEntry?.invalidated || topEntry?.post?.invalidated);
+      const unstable = Boolean(finalTopCssDirty || lastUnstable || topEntry?.invalidated || topEntry?.post?.invalidated);
       // Authoritative retryability strictly from the final drained guard state (Round 15 P1-1).
-      const retryable = Boolean(!cssDirty && closedOk && lastRetryable && Date.now() < deadlineAt);
+      const retryable = Boolean(!finalTopCssDirty && closedOk && lastRetryable && Date.now() < deadlineAt);
       return unstable
         ? { nodes: [], frames: [], titleRedacted: true, unstable: true, retryable }
         : { nodes: [], frames: [], titleRedacted: true, unavailable: true, retryable: false };

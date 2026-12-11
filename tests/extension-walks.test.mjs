@@ -4434,6 +4434,83 @@ describe('walk worker', () => {
         assert.equal(r38OpSb.__impeccableTreeGuards.get('r38op').secret.has(r38OpIn), true, 'opaque root stylesheet withholds text control even when content is currently none (Round 38 P1-3)');
         vm.runInContext(`(${sealSrc})("r38op")`, r38OpSb);
 
+        // Round 39 regressions:
+        // P1-1: "Number" inside "Card" / "Card details" fieldset and "Digit 1" inside "Verification" group redact in BOTH DOM guard and full hearTree AX path, while "Postal code", "Promo code", and "Card title" stay readable!
+        // P2-2: Verified-clean cross-origin stylesheet (`cleanSheetUrls`) and readable `@import` do NOT redact ordinary fields.
+        // P2-4: `CSSLayerBlockRule` detection NEVER reads `rule.cssText` (verified via getter trap!).
+        const r39CardLegend = makeEl('legend', {}, [makeText('Card')]);
+        const r39CardNumIn = makeEl('input', { type: 'text', 'aria-label': 'Number' });
+        const r39CardZipIn = makeEl('input', { type: 'text', 'aria-label': 'Postal code' });
+        const r39CardFs = makeEl('fieldset', {}, [r39CardLegend, r39CardNumIn, r39CardZipIn]);
+        const r39DetLegend = makeEl('legend', {}, [makeText('Card details')]);
+        const r39DetNumIn = makeEl('input', { type: 'text', 'aria-label': 'Number' });
+        const r39DetFs = makeEl('fieldset', {}, [r39DetLegend, r39DetNumIn]);
+        const r39VerDigit = makeEl('input', { type: 'text', 'aria-label': 'Digit 1' });
+        const r39VerGrp = makeEl('div', { role: 'group', 'aria-label': 'Verification' }, [r39VerDigit]);
+        const r39CardTitle = makeEl('input', { type: 'text', 'aria-label': 'Card title' });
+        const r39Promo = makeEl('input', { type: 'text', 'aria-label': 'Promo code' });
+        let r39CssTextRead = false;
+        class CSSLayerBlockRule {
+          constructor(cssRules) { this.type = 0; this.cssRules = cssRules; }
+          get cssText() { r39CssTextRead = true; throw new Error('must not serialize layer cssText'); }
+        }
+        const r39ImportedSheet = { cssRules: [{ type: 1, selectorText: '.imp39', style: Object.assign(['color'], { getPropertyValue: () => 'blue' }) }] };
+        const r39LayerRule = new CSSLayerBlockRule([{ type: 1, selectorText: 'label.ok39::after', style: Object.assign(['content'], { getPropertyValue: () => '" *"' }) }]);
+        const r39SameSheet = { cssRules: [{ type: 3, styleSheet: r39ImportedSheet }, r39LayerRule] };
+        const r39CdnSheet = { href: 'https://cdn.example.com/fonts.css', get cssRules() { throw new Error('SecurityError'); } };
+        const r39Body = makeEl('body', {}, [r39CardFs, r39DetFs, r39VerGrp, r39CardTitle, r39Promo]);
+        const r39Doc = {
+          firstElementChild: r39Body, documentElement: r39Body, body: r39Body,
+          styleSheets: [r39SameSheet, r39CdnSheet],
+          getElementById: () => null,
+        };
+        for (const n of [r39Body, r39CardFs, r39CardLegend, r39CardNumIn, r39CardZipIn, r39DetFs, r39DetLegend, r39DetNumIn, r39VerGrp, r39VerDigit, r39CardTitle, r39Promo]) n.getRootNode = () => r39Doc;
+        const r39Sb = vm.createContext({
+          globalThis: null, document: r39Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          CSSLayerBlockRule,
+          getComputedStyle: () => ({ content: 'none', animationName: 'none' }),
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r39Sb.globalThis = r39Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r39", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000, '', null, ["https://cdn.example.com/fonts.css"])`, r39Sb).armed, true);
+        const r39St = r39Sb.__impeccableTreeGuards.get('r39');
+        assert.equal(r39CssTextRead, false, 'CSSLayerBlockRule check never serializes rule.cssText (Round 39 P2-4)');
+        assert.equal(r39St.opaqueRoots.has(r39Doc), false, 'verified-clean CDN stylesheet + readable @import do not mark document opaque (Round 39 P2-2)');
+        assert.equal(r39St.secret.has(r39CardNumIn), true, '"Number" inside "Card" fieldset redacts (Round 39 P1-1)');
+        assert.equal(r39St.secret.has(r39DetNumIn), true, '"Number" inside "Card details" fieldset redacts (Round 39 P1-1)');
+        assert.equal(r39St.secret.has(r39VerDigit), true, '"Digit 1" inside "Verification" group redacts (Round 39 P1-1)');
+        assert.equal(r39St.secret.has(r39CardZipIn), false, '"Postal code" inside "Card" fieldset stays readable (Round 39 P1-1)');
+        assert.equal(r39St.secret.has(r39CardTitle), false, '"Card title" stays readable even with verified-clean CDN stylesheet (Round 39 P1-1, P2-2)');
+        assert.equal(r39St.secret.has(r39Promo), false, '"Promo code" stays readable even with verified-clean CDN stylesheet (Round 39 P1-1, P2-2)');
+        vm.runInContext(`(${sealSrc})("r39")`, r39Sb);
+
+        // Full `hearTree` path for Round 39 P1-1 & P2-3 (unrelated frame CSS event does NOT invalidate top document):
+        const prevAxR39 = answers['Accessibility.getFullAXTree'];
+        answers['Accessibility.getFullAXTree'] = () => {
+          // Simulate an unrelated iframe loading a stylesheet mid-read -> must NOT fail top document!
+          fire('CSS.styleSheetAdded', { header: { styleSheetId: 's-other', frameId: 'unrelated-child-frame', sourceURL: 'http://localhost:3000/widget.css', length: 50 } });
+          return {
+            nodes: [
+              { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Pay' }, childIds: ['2', '5', '7', '8'] },
+              { nodeId: '2', role: { value: 'group' }, name: { value: 'Card' }, backendDOMNodeId: 910, childIds: ['3', '4'] },
+              { nodeId: '3', role: { value: 'textbox' }, name: { value: 'Number' }, value: { value: '4242-GRP-CARD' }, backendDOMNodeId: 911, childIds: [] },
+              { nodeId: '4', role: { value: 'textbox' }, name: { value: 'Postal code' }, value: { value: '94107-GRP-ZIP' }, backendDOMNodeId: 912, childIds: [] },
+              { nodeId: '5', role: { value: 'group' }, name: { value: 'Verification' }, backendDOMNodeId: 913, childIds: ['6'] },
+              { nodeId: '6', role: { value: 'textbox' }, name: { value: 'Digit 1' }, value: { value: '7-GRP-VER' }, backendDOMNodeId: 914, childIds: [] },
+              { nodeId: '7', role: { value: 'textbox' }, name: { value: 'Card title' }, value: { value: 'TITLE-915-OK' }, backendDOMNodeId: 915, childIds: [] },
+              { nodeId: '8', role: { value: 'textbox' }, name: { value: 'Promo code' }, value: { value: 'PROMO-916-OK' }, backendDOMNodeId: 916, childIds: [] },
+            ],
+          };
+        };
+        const r39TreeRes = await ops.hear({ what: 'tree' });
+        answers['Accessibility.getFullAXTree'] = prevAxR39;
+        const r39Json = JSON.stringify(r39TreeRes.value);
+        assert.ok(r39TreeRes.value.nodes.length > 0, 'unrelated frame stylesheet addition does not invalidate top document (Round 39 P2-3)');
+        assert.doesNotMatch(r39Json, /4242-GRP-CARD|7-GRP-VER/, '"Number" in "Card" group and "Digit 1" in "Verification" group redact in full hearTree (Round 39 P1-1)');
+        assert.match(r39Json, /94107-GRP-ZIP/, '"Postal code" in "Card" group stays readable (Round 39 P1-1)');
+        assert.match(r39Json, /TITLE-915-OK/, '"Card title" stays readable (Round 39 P1-1)');
+        assert.match(r39Json, /PROMO-916-OK/, '"Promo code" stays readable (Round 39 P1-1)');
+
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
         const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });
