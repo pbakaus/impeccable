@@ -1210,6 +1210,99 @@ describe('walk worker', () => {
     }
   });
 
+  // Confirmed typed secret values echoed outside their field (e.g. OTP slot divs, live regions, card-preview buttons,
+  // formatted separators, overlapping secrets, and >128-char tokens) are redacted in place while expiry menus and
+  // unchecked fields past 200 teach nothing.
+  it('redacts confirmed typed secret values echoed outside their field without touching menus or surrounding text', async () => {
+    const { ops } = await walked();
+    const longToken = `tok_${'a1b2c3d4'.repeat(18)}`;
+    const tree = [
+      { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Verify' }, backendDOMNodeId: 2001, childIds: ['2', '3', '4', '5', '6', '7', '8', '9', '13', '14', '15', '16', '17', '18', '10', '11', '12'] },
+      { nodeId: '2', role: { value: 'StaticText' }, name: { value: 'Enter code' }, childIds: [] },
+      { nodeId: '3', role: { value: 'generic' }, childIds: ['31', '32', '33', '34', '35', '36'] },
+      { nodeId: '31', role: { value: 'StaticText' }, name: { value: '1' }, childIds: ['310'] },
+      { nodeId: '310', role: { value: 'InlineTextBox' }, name: { value: '1' }, childIds: [] },
+      { nodeId: '32', role: { value: 'StaticText' }, name: { value: '2' }, childIds: [] },
+      { nodeId: '33', role: { value: 'StaticText' }, name: { value: '3' }, childIds: [] },
+      { nodeId: '34', role: { value: 'StaticText' }, name: { value: '4' }, childIds: [] },
+      { nodeId: '35', role: { value: 'StaticText' }, name: { value: '5' }, childIds: [] },
+      { nodeId: '36', role: { value: 'StaticText' }, name: { value: '6' }, childIds: [] },
+      { nodeId: '4', role: { value: 'StaticText' }, name: { value: '59s left' }, childIds: [] },
+      { nodeId: '5', role: { value: 'textbox' }, name: { value: 'Code' }, value: { value: '123456' }, backendDOMNodeId: 5, childIds: [] },
+      { nodeId: '6', role: { value: 'textbox' }, name: { value: 'Password' }, value: { value: 'hunter22' }, backendDOMNodeId: 6, childIds: [] },
+      { nodeId: '7', role: { value: 'status' }, childIds: ['71'] },
+      { nodeId: '71', role: { value: 'StaticText' }, name: { value: 'Entered: hunter22' }, childIds: [] },
+      { nodeId: '8', role: { value: 'textbox' }, name: { value: 'Card number' }, value: { value: '4111111111111111' }, backendDOMNodeId: 8, childIds: [] },
+      { nodeId: '9', role: { value: 'button' }, name: { value: 'Use card 4111 - 1111 - 1111 - 1111' }, backendDOMNodeId: 9, childIds: ['91', '92', 'missing-child'] },
+      { nodeId: '91', role: { value: 'StaticText' }, name: { value: 'Use card 4111 - 1111' }, childIds: [] },
+      { nodeId: '92', role: { value: 'StaticText' }, name: { value: ' - 1111 - 1111' }, childIds: [] },
+      { nodeId: '13', role: { value: 'textbox' }, name: { value: 'PIN' }, value: { value: '4111' }, backendDOMNodeId: 13, childIds: [] },
+      { nodeId: '14', role: { value: 'StaticText' }, name: { value: 'Card: 4111 1111 1111 1111' }, childIds: [] },
+      { nodeId: '15', role: { value: 'paragraph' }, childIds: ['151', '152'] },
+      { nodeId: '151', role: { value: 'StaticText' }, name: { value: 'Preview 4111 - 1111' }, childIds: [] },
+      { nodeId: '152', role: { value: 'StaticText' }, name: { value: ' - 1111 - 1111' }, childIds: [] },
+      { nodeId: '16', role: { value: 'StaticText' }, name: { value: 'All good' }, childIds: [] },
+      { nodeId: '17', role: { value: 'textbox' }, name: { value: 'Access token' }, value: { value: longToken }, backendDOMNodeId: 17, childIds: [] },
+      { nodeId: '18', role: { value: 'StaticText' }, name: { value: `Copied: ${longToken}` }, childIds: [] },
+      { nodeId: '10', role: { value: 'combobox' }, name: { value: 'Expiry month' }, value: { value: 'Month' }, backendDOMNodeId: 10, childIds: [] },
+      { nodeId: '11', role: { value: 'combobox' }, name: { value: 'Expiry year' }, value: { value: '2027' }, backendDOMNodeId: 11, childIds: [] },
+      { nodeId: '12', role: { value: 'StaticText' }, name: { value: 'Monthly plan billed through 2027' }, childIds: [] },
+    ];
+    const dom = {
+      5: { nodeName: 'INPUT', attributes: ['autocomplete', 'one-time-code'] },
+      6: { nodeName: 'INPUT', attributes: ['type', 'password'] },
+      8: { nodeName: 'INPUT', attributes: ['autocomplete', 'cc-number'] },
+      13: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'pin'] },
+      17: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'accessToken'] },
+      10: { nodeName: 'SELECT', attributes: ['autocomplete', 'cc-exp-month'] },
+      11: { nodeName: 'SELECT', attributes: ['autocomplete', 'cc-exp-year'] },
+    };
+    const was = { ...answers };
+    Object.assign(answers, {
+      'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l2', url: 'http://localhost:3000/' }, childFrames: [] } }),
+      'Accessibility.getFullAXTree': () => ({ nodes: tree }),
+      'DOM.describeNode': (params) => ({ node: dom[params.backendNodeId] ?? { nodeName: 'DIV', attributes: [] } }),
+      'Runtime.evaluate': (params) => (params?.returnByValue === false && String(params?.expression ?? '').includes('data-impeccable-secret-field') ? { result: { value: null } } : was['Runtime.evaluate'](params)),
+    });
+    try {
+      const { value } = await ops.hear({ what: 'tree' });
+      const byId = new Map(value.nodes.map((n) => [n.nodeId, n]));
+      const dumped = JSON.stringify(value);
+      for (const leaked of ['123456', 'hunter22', '4111', '1111', longToken]) assert.equal(dumped.includes(leaked), false, `must not leak ${leaked}`);
+      assert.equal(byId.get('2')?.name?.value, 'Enter code');
+      assert.equal(byId.get('31')?.name?.value, '(number hidden)');
+      assert.equal(byId.has('310'), false);
+      assert.equal(byId.has('32'), false);
+      assert.equal(byId.get('4')?.name?.value, '59s left');
+      assert.equal(byId.get('71')?.name?.value, 'Entered: (hidden)');
+      assert.equal(byId.get('9')?.name?.value, 'Use card (number hidden)');
+      assert.equal(byId.get('14')?.name?.value, 'Card: (number hidden)');
+      assert.equal(byId.get('151')?.name?.value, 'Preview (number hidden)');
+      assert.equal(byId.has('152'), false);
+      assert.equal(byId.get('16')?.name?.value, 'All good');
+      assert.equal(byId.get('18')?.name?.value, 'Copied: (hidden)');
+      assert.equal(byId.get('12')?.name?.value, 'Monthly plan billed through 2027');
+
+      // Unchecked fields past 200 stay hidden themselves without teaching their values to redact ordinary page text.
+      const manyTree = [
+        { nodeId: 'root', role: { value: 'RootWebArea' }, name: { value: 'Table' }, backendDOMNodeId: 2002, childIds: ['status', ...Array.from({ length: 201 }, (_, i) => `f${i}`)] },
+        { nodeId: 'status', role: { value: 'StaticText' }, name: { value: 'Status: Active' }, childIds: [] },
+        ...Array.from({ length: 201 }, (_, i) => ({
+          nodeId: `f${i}`, role: { value: 'textbox' }, name: { value: `Field ${i}` }, value: { value: i === 200 ? 'Active' : `v${i}` }, backendDOMNodeId: i + 100, childIds: [],
+        })),
+      ];
+      answers['Accessibility.getFullAXTree'] = () => ({ nodes: manyTree });
+      answers['DOM.describeNode'] = () => ({ node: { nodeName: 'INPUT', attributes: ['type', 'text'] } });
+      const many = await ops.hear({ what: 'tree' });
+      const manyById = new Map(many.value.nodes.map((n) => [n.nodeId, n]));
+      assert.equal(manyById.get('f200')?.secret, true);
+      assert.equal(manyById.get('status')?.name?.value, 'Status: Active');
+    } finally {
+      Object.assign(answers, was);
+      for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'Runtime.evaluate']) if (!(key in was)) delete answers[key];
+    }
+  });
+
   it('never moves or clicks the pointer while a film’s picture is being taken, nor takes one while the pointer acts', async () => {
     const { ops } = await walked();
     page.seen = {};
