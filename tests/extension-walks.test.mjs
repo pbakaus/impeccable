@@ -2257,6 +2257,155 @@ describe('walk worker', () => {
         st.onMutation([{ type: 'characterData', target: statusText }]);
         const sealed = vm.runInContext(`(${sealSrc})("r10")`, sb);
         assert.equal(sealed.ok, true, 'unrelated characterData during checking does not invalidate snapshot (Round 10 P2-4)');
+
+        // Round 11 P1-2: normalization-aligned secret names (`pass_code`, `passCode`, `passWord`, `pass_word`, `6-digit code`, `4-digit PIN`) vs safe negatives!
+        const r11Positives = [
+          makeEl('input', { type: 'text', name: 'pass_code', 'aria-label': 'Entry' }),
+          makeEl('input', { type: 'text', id: 'passCode', 'aria-label': 'Entry' }),
+          makeEl('input', { type: 'text', name: 'passWord', 'aria-label': 'Entry' }),
+          makeEl('input', { type: 'text', id: 'pass_word', 'aria-label': 'Entry' }),
+          makeEl('input', { type: 'text', 'aria-label': '6-digit code' }),
+          makeEl('input', { type: 'text', 'aria-label': '4-digit PIN' }),
+          makeEl('div', { role: 'textbox', name: 'pass_code', 'aria-label': 'Entry' }),
+        ];
+        const r11Negatives = [
+          makeEl('input', { type: 'text', 'aria-label': 'Postal code' }),
+          makeEl('input', { type: 'text', 'aria-label': 'Promo code' }),
+          makeEl('input', { type: 'text', 'aria-label': 'Card title' }),
+          makeEl('input', { type: 'text', 'aria-label': '5-digit zip code' }),
+          makeEl('input', { type: 'text', 'aria-label': '10-digit phone number' }),
+        ];
+        // Round 11 P2-3: aria-labelledby pointing directly to a secret <textarea> or ARIA textbox must taint WITHOUT reading their text children!
+        let refTextareaReads = 0;
+        let refAriaBoxReads = 0;
+        const refSecretTa = makeEl('textarea', { id: 'ref-ta', autocomplete: 'one-time-code' }, [makeText('918273', () => { refTextareaReads++; })]);
+        const refAriaBox = makeEl('div', { role: 'textbox', id: 'ref-tb', 'aria-label': 'Credit card' }, [makeText('4242-9999', () => { refAriaBoxReads++; })]);
+        const refTargetInput1 = makeEl('input', { type: 'text', id: 'ref-in-1', 'aria-labelledby': 'ref-ta' });
+        const refTargetInput2 = makeEl('input', { type: 'text', id: 'ref-in-2', 'aria-labelledby': 'ref-tb' });
+        const r11Body = makeEl('body', {}, [...r11Positives, ...r11Negatives, refSecretTa, refAriaBox, refTargetInput1, refTargetInput2]);
+        const r11Html = makeEl('html', {}, [r11Body]);
+        const r11ById = new Map([
+          ['ref-ta', refSecretTa],
+          ['ref-tb', refAriaBox],
+          ['ref-in-1', refTargetInput1],
+          ['ref-in-2', refTargetInput2],
+        ]);
+        const r11Doc = { nodeType: 9, firstElementChild: r11Html, getElementById: (id) => r11ById.get(id) ?? null };
+        for (const el of [...r11Positives, ...r11Negatives, refSecretTa, refAriaBox, refTargetInput1, refTargetInput2]) el.getRootNode = () => r11Doc;
+        const r11Sb = vm.createContext({
+          globalThis: null, document: r11Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r11Sb.globalThis = r11Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r11", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r11Sb).armed, true);
+        const r11St = r11Sb.__impeccableTreeGuards.get('r11');
+        const r11Cls = vm.runInContext(`(${classifySrc})`, r11Sb);
+        for (const pos of r11Positives) {
+          assert.equal(r11St.secret.has(pos), true, `positive ${pos.getAttribute('name') || pos.getAttribute('id') || pos.getAttribute('aria-label')} flagged in arm (Round 11 P1-2)`);
+          assert.equal(r11Cls.call(pos, 'r11', pos.getAttribute('aria-label') ?? '', true).secret, true, 'positive flagged in classifyNodeInWorld (Round 11 P1-2)');
+        }
+        for (const neg of r11Negatives) {
+          assert.equal(r11St.secret.has(neg), false, `negative ${neg.getAttribute('aria-label')} not false-positived in arm (Round 11 P1-2)`);
+          assert.equal(r11Cls.call(neg, 'r11', neg.getAttribute('aria-label') ?? '', true).secret, false, 'negative not false-positived in classifyNodeInWorld (Round 11 P1-2)');
+        }
+        assert.equal(r11St.secret.has(refTargetInput1), true, 'input referencing secret textarea via aria-labelledby is tainted (Round 11 P2-3)');
+        assert.equal(r11St.secret.has(refTargetInput2), true, 'input referencing secret ARIA textbox via aria-labelledby is tainted (Round 11 P2-3)');
+        assert.equal(refTextareaReads, 0, 'aria-labelledby traversal NEVER reads referenced textarea text children (Round 11 P2-3)');
+        assert.equal(refAriaBoxReads, 0, 'aria-labelledby traversal NEVER reads referenced ARIA textbox text children (Round 11 P2-3)');
+        // Verify closed-root guard also excludes referenced textarea & ARIA textbox text children!
+        const r11ClosedSb = vm.createContext({
+          globalThis: null, document: r11Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, chrome: { dom: { openOrClosedShadowRoot: () => null } },
+          setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r11ClosedSb.globalThis = r11ClosedSb;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("c11", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r11ClosedSb).ok, true);
+        const r11ClosedSt = r11ClosedSb.__impeccableClosedGuards.get('c11');
+        assert.equal(r11ClosedSt.isSecretClosedField(refTargetInput1, false), true, 'closed guard taints input referencing secret textarea');
+        assert.equal(r11ClosedSt.isSecretClosedField(refTargetInput2, false), true, 'closed guard taints input referencing secret ARIA textbox');
+        assert.equal(refTextareaReads, 0, 'closed guard NEVER reads referenced textarea text children (Round 11 P2-3)');
+        assert.equal(refAriaBoxReads, 0, 'closed guard NEVER reads referenced ARIA textbox text children (Round 11 P2-3)');
+
+        // Round 11 P1-1: Real observer-to-retry path!
+        // (a) Page with a secret field that loses autocomplete while an unrelated status span has a childList update MUST return retryable: false (never discards secret history)!
+        const secretCheckoutInput = makeEl('input', { type: 'text', autocomplete: 'cc-number' });
+        const unrelatedStatus = makeEl('div', { id: 'live-status' }, [makeText('Ready')]);
+        const checkoutDoc = { nodeType: 9, firstElementChild: makeEl('html', {}, [makeEl('body', {}, [secretCheckoutInput, unrelatedStatus])]), getElementById: () => null };
+        secretCheckoutInput.getRootNode = () => checkoutDoc;
+        unrelatedStatus.getRootNode = () => checkoutDoc;
+        const checkoutSb = vm.createContext({
+          globalThis: null, document: checkoutDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        checkoutSb.globalThis = checkoutSb;
+        assert.equal(vm.runInContext(`(${armSrc})("r11-sec", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, checkoutSb).armed, true);
+        const checkoutSt = checkoutSb.__impeccableTreeGuards.get('r11-sec');
+        checkoutSt.onMutation([{ type: 'childList', target: unrelatedStatus, addedNodes: [makeEl('span', {}, [makeText('Updated')])], removedNodes: [] }]);
+        const checkoutFin = vm.runInContext(`(${finSrc})("r11-sec", 1000)`, checkoutSb);
+        assert.equal(checkoutFin.status, 'failed');
+        assert.equal(checkoutFin.invalidated, true);
+        assert.equal(checkoutFin.retryable, false, 'attempt that observed a secret field NEVER permits retry after unrelated childList (Round 11 P1-1)');
+
+        // (b) Secret-free page with a benign unrelated childList update returns retryable: true, and hearTree recovers through the real observer-to-retry path!
+        const cleanStatus = makeEl('div', { id: 'clean-status' }, [makeText('Idle')]);
+        const cleanDoc = { nodeType: 9, firstElementChild: makeEl('html', {}, [makeEl('body', {}, [cleanStatus])]), getElementById: () => null };
+        cleanStatus.getRootNode = () => cleanDoc;
+        const cleanSb = vm.createContext({
+          globalThis: null, document: cleanDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        cleanSb.globalThis = cleanSb;
+        let obsAttempts = 0;
+        chrome.webNavigation.frames = [{ frameId: 0, parentFrameId: -1, cdpFrameId: 'main' }];
+        chrome.scripting.executeScript = ({ func, args: callArgs }) => {
+          if (func?.name === 'armClosedRootGuard') return [{ frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } }];
+          if (func?.name === 'finishClosedRootGuard') return [{ frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: false, hasClosedRoots: false } }];
+          return [];
+        };
+        answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' }, childFrames: [] } });
+        answers['Page.createIsolatedWorld'] = was['Page.createIsolatedWorld'];
+        answers['Accessibility.getFullAXTree'] = () => {
+          obsAttempts++;
+          if (obsAttempts === 1) {
+            // Simulate a benign unrelated childList mutation during attempt 1 on a secret-free page!
+            const latestTok = Array.from(cleanSb.__impeccableTreeGuards.keys()).at(-1);
+            cleanSb.__impeccableTreeGuards.get(latestTok)?.onMutation([{ type: 'childList', target: cleanStatus, addedNodes: [makeEl('span', {}, [makeText('Tick')])], removedNodes: [] }]);
+          }
+          return { nodes: [{ nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Clean' }, childIds: ['2'] }, text('2', 'Live clean view')] };
+        };
+        answers['Runtime.evaluate'] = (p) => {
+          const expr = String(p?.expression ?? '');
+          const tok = expr.match(/\)\("([^"]+)"/)?.[1];
+          if (expr.includes('verifyClosedGuardInExtWorld') && tok) return { result: { value: { ok: true, docToken: `${tok}:0` } } };
+          if (expr.includes('armTreeGuardInWorld') || expr.includes('finishTreeGuardInWorld') || expr.includes('sealTreeGuardInWorld') || expr.includes('cancelTreeGuardInWorld')) {
+            return { result: { value: vm.runInContext(expr, cleanSb) } };
+          }
+          return { result: { value: page.seen } };
+        };
+        const realRetryRes = await ops.hear({ what: 'tree' });
+        assert.equal(obsAttempts, 2, 'real observer-to-retry path recovers on attempt 2 for benign secret-free childList (Round 11 P1-1)');
+        assert.equal(realRetryRes.value.nodes.length, 2);
+
+        // (c) Closed-root post-check failure NEVER retries even if main-world guard marked retryable!
+        let closedFailAttempts = 0;
+        chrome.scripting.executeScript = ({ func, args: callArgs }) => {
+          if (func?.name === 'armClosedRootGuard') {
+            closedFailAttempts++;
+            return [{ frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: false, hasClosedRoots: true } }];
+          }
+          if (func?.name === 'finishClosedRootGuard') {
+            return [{ frameId: 0, documentId: 'd0', result: { ok: true, token: callArgs[0], docToken: `${callArgs[0]}:0`, excluded: false, closedTainted: true, hasClosedRoots: true } }];
+          }
+          return [];
+        };
+        answers['Accessibility.getFullAXTree'] = () => {
+          const latestTok = Array.from(cleanSb.__impeccableTreeGuards.keys()).at(-1);
+          cleanSb.__impeccableTreeGuards.get(latestTok)?.onMutation([{ type: 'childList', target: cleanStatus, addedNodes: [makeEl('span', {}, [makeText('Tick')])], removedNodes: [] }]);
+          return { nodes: [{ nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Clean' }, childIds: ['2'] }, text('2', 'Live')] };
+        };
+        const closedTaintNoRetry = await ops.hear({ what: 'tree' });
+        assert.equal(closedFailAttempts, 1, 'closed-root post-check failure prohibits retries (Round 11 P1-1)');
+        assert.deepEqual(closedTaintNoRetry.value, { nodes: [], frames: [], titleRedacted: true, unstable: true });
       }
 
       // Round 10 P2-4: hearTree retries on transient snapshot invalidation (recovers on attempt 3) and returns `unstable: true` when invalidation persists!

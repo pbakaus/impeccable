@@ -1867,8 +1867,8 @@ function normalizeSecretText(s) {
     .replace(/[^a-zA-Z0-9#]+/g, ' ')
     .trim();
 }
-/** Broad name heuristic for unmarked password, payment card, PIN and one-time/verification code fields (REN-3303, Round 8 P1-4, Round 9 P1-2). */
-const SECRET_NAME = /passw|pwd|\bpasscode\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\b(?:num(?:ber)?|name|holder|digits?|code|sec(?:urity)?\s*code|expir(?:y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:credit|debit|payment)\s+card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\bexp(?:ir(?:y|ation))?\s*(?:date|month|year|mm|yy)\b|^expir(?:y|ation)(?:\s+(?:optional|required|date|mm|yy|yyyy))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|email|temp(?:orary)?|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|new|current|enter|your|\d+\s*digit)\s*pin\b|\bpin\s*(?:(?:code|num(?:ber)?|no)\b|#)|^pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b/i;
+/** Broad name heuristic for unmarked password, payment card, PIN and one-time/verification code fields (REN-3303, Round 8 P1-4, Round 9 P1-2, Round 11 P1-2). */
+const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s+phrase\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\b(?:num(?:ber)?|name|holder|digits?|code|sec(?:urity)?\s*code|expir(?:y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:credit|debit|payment)\s+card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\bexp(?:ir(?:y|ation))?\s*(?:date|month|year|mm|yy)\b|^expir(?:y|ation)(?:\s+(?:optional|required|date|mm|yy|yyyy))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|email|temp(?:orary)?|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|new|current|enter|your|\d+\s*digit)\s*pin\b|\bpin\s*(?:(?:code|num(?:ber)?|no)\b|#)|^pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b/i;
 /** Maximum DOM nodes walked across one guarded tree read before failing closed. */
 const GUARD_NODES_MAX = 50_000;
 /** Maximum flagged elements tracked per frame before failing closed. */
@@ -2172,7 +2172,21 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     };
     const observedRoots = new Set();
     let observeRoot = () => {};
-    const isValueBearingControl = (node) => node?.nodeType === 1 && (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.tagName === 'SELECT' || isEditable(node));
+    const isValueBearingControl = (node) => node?.nodeType === 1 && (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.tagName === 'SELECT' || isEditable(node) || isTextLike(node));
+    const isControlSensitiveMeta = (ctrl) => {
+      if (!ctrl || ctrl.nodeType !== 1) return false;
+      if (isMarked(ctrl) || hasMarkedAncestor(ctrl) || state.secret.has(ctrl)) return true;
+      if (ctrl.tagName === 'INPUT' && getShort(ctrl, 'type') === 'password') return true;
+      const ac = readAttr(ctrl, 'autocomplete');
+      if (ac.overflow) return true;
+      const toks = ac.value.toLowerCase().split(/\s+/);
+      if (toks.some((tk) => tk === 'current-password' || tk === 'new-password' || tk === 'one-time-code' || tk.startsWith('cc-'))) return true;
+      for (const k of ['name', 'id', 'placeholder', 'aria-label']) {
+        const a = readAttr(ctrl, k);
+        if (a.overflow || (a.value && matchesBoundedText(a.value))) return true;
+      }
+      return false;
+    };
     const blockBoundaryTags = new Set(['DIV', 'P', 'LI', 'DT', 'DD', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'SECTION', 'HEADER', 'FOOTER', 'ARTICLE', 'ASIDE', 'MAIN', 'NAV', 'TR', 'TD', 'TH', 'BLOCKQUOTE', 'PRE', 'FIGCAPTION', 'LEGEND', 'BR', 'HR', 'LABEL']);
     const isBlockBoundary = (el) => {
       if (el?.nodeType !== 1) return false;
@@ -2234,8 +2248,13 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
           if (!cur || seen.has(cur) || !step()) continue;
           seen.add(cur);
           if (isMarked(cur) || state.markedAncestors.has(cur) || hasMarkedAncestor(cur)) return { tainted: true, matched: true, hash: '' };
-          // Never descend into the labelled subject control or nested form/editable controls so secret control values are never read or hashed (Round 10 P2-3).
-          if (cur === el || (cur !== t && isValueBearingControl(cur))) continue;
+          // Never descend into the labelled subject control or any value-bearing form/ARIA control (even when referenced directly as a label target); taint immediately if its non-value metadata is sensitive (Round 10 P2-3, Round 11 P2-3).
+          if (cur === el) continue;
+          if (isValueBearingControl(cur)) {
+            if (trackDeps) registerLabelDep(cur, el);
+            if (isControlSensitiveMeta(cur)) return { tainted: true, matched: true, hash: '' };
+            continue;
+          }
           if (trackDeps) registerLabelDep(cur, el);
           if (cur.nodeType === 3) {
             if (!collectText) continue;
@@ -2542,7 +2561,8 @@ function finishTreeGuardInWorld(token, maxFlagged) {
     for (const mo of state.observers) state.onMutation(mo.takeRecords());
     if (state.overflow || state.invalidated) {
       cleanupAll();
-      return { status: 'failed', token, checkAll: false, rootTitleSecret: true, invalidated: Boolean(state.invalidated), retryable: Boolean(state.invalidated && !state.overflow && !state.unsafeToRetry) };
+      const cleanRetry = Boolean(state.invalidated && !state.overflow && !state.unsafeToRetry && state.secret.size === 0 && state.markedWrappers.size === 0 && state.mutated.size === 0);
+      return { status: 'failed', token, checkAll: false, rootTitleSecret: true, invalidated: Boolean(state.invalidated), retryable: cleanRetry };
     }
     const flagged = new Set();
     const markedWrappers = new Set();
@@ -2609,7 +2629,8 @@ function finishTreeGuardInWorld(token, maxFlagged) {
     }
     if (state.overflow || state.invalidated || flagged.size > maxFlagged) {
       cleanupAll();
-      return { status: 'failed', token, checkAll: false, rootTitleSecret: true, invalidated: Boolean(state.invalidated), retryable: Boolean(state.invalidated && !state.overflow && !state.unsafeToRetry && flagged.size <= maxFlagged) };
+      const cleanRetry = Boolean(state.invalidated && !state.overflow && !state.unsafeToRetry && flagged.size === 0 && state.secret.size === 0 && state.markedWrappers.size === 0 && state.mutated.size === 0);
+      return { status: 'failed', token, checkAll: false, rootTitleSecret: true, invalidated: Boolean(state.invalidated), retryable: cleanRetry };
     }
     const flaggedAncestors = new Set(markedAncestors);
     for (const n of flagged) {
@@ -2618,7 +2639,8 @@ function finishTreeGuardInWorld(token, maxFlagged) {
     }
     if (state.overflow || state.invalidated) {
       cleanupAll();
-      return { status: 'failed', token, checkAll: false, rootTitleSecret: true, invalidated: Boolean(state.invalidated), retryable: Boolean(state.invalidated && !state.overflow && !state.unsafeToRetry) };
+      const cleanRetry = Boolean(state.invalidated && !state.overflow && !state.unsafeToRetry && state.secret.size === 0 && state.markedWrappers.size === 0 && state.mutated.size === 0);
+      return { status: 'failed', token, checkAll: false, rootTitleSecret: true, invalidated: Boolean(state.invalidated), retryable: cleanRetry };
     }
     state.flagged = flagged;
     state.markedWrappers = markedWrappers;
@@ -2657,7 +2679,8 @@ function sealTreeGuardInWorld(token) {
     }
     for (const l of state.listeners ?? []) { try { l.target.removeEventListener('slotchange', l.fn, true); } catch {} }
     if (state.timer != null && typeof clearTimeout === 'function') { try { clearTimeout(state.timer); } catch {} }
-    return { ok: !state.overflow && !state.invalidated, token, invalidated: Boolean(state.invalidated), retryable: Boolean(state.invalidated && !state.overflow && !state.unsafeToRetry) };
+    const cleanRetry = Boolean(state.invalidated && !state.overflow && !state.unsafeToRetry && state.secret.size === 0 && state.markedWrappers.size === 0 && state.mutated.size === 0 && !(state.flagged?.size));
+    return { ok: !state.overflow && !state.invalidated, token, invalidated: Boolean(state.invalidated), retryable: cleanRetry };
   } catch {
     if (state.timer != null && typeof clearTimeout === 'function') { try { clearTimeout(state.timer); } catch {} }
     for (const mo of state.observers ?? []) { try { mo.disconnect(); } catch {} }
@@ -2886,7 +2909,23 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       const rn = node.getRootNode?.();
       if (rn && (rn === document || rn.nodeType === 11)) observeLabelRoot(rn);
     };
-    const isValueBearingControl = (node) => node?.nodeType === 1 && (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.tagName === 'SELECT' || isEditable(node));
+    const isValueBearingControl = (node) => node?.nodeType === 1 && (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.tagName === 'SELECT' || isEditable(node) || isTextLike(node));
+    const isClosedControlSensitiveMeta = (ctrl) => {
+      if (!ctrl || ctrl.nodeType !== 1) return false;
+      if (isMarked(ctrl)) return true;
+      if (ctrl.tagName === 'INPUT' && getShort(ctrl, 'type') === 'password') return true;
+      const ac = readAttr(ctrl, 'autocomplete');
+      if (ac.overflow) return true;
+      const toks = ac.value.toLowerCase().split(/\s+/);
+      if (toks.some((tk) => tk === 'current-password' || tk === 'new-password' || tk === 'one-time-code' || tk.startsWith('cc-'))) return true;
+      if (re) {
+        for (const k of ['name', 'id', 'placeholder', 'aria-label']) {
+          const a = readAttr(ctrl, k);
+          if (a.overflow || (a.value && matchesBoundedText(a.value))) return true;
+        }
+      }
+      return false;
+    };
     const blockBoundaryTags = new Set(['DIV', 'P', 'LI', 'DT', 'DD', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'SECTION', 'HEADER', 'FOOTER', 'ARTICLE', 'ASIDE', 'MAIN', 'NAV', 'TR', 'TD', 'TH', 'BLOCKQUOTE', 'PRE', 'FIGCAPTION', 'LEGEND', 'BR', 'HR', 'LABEL']);
     const isBlockBoundary = (el) => {
       if (el?.nodeType !== 1) return false;
@@ -2940,7 +2979,12 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
           seen.add(cur);
           if (++state.budget > maxNodes) { state.overflow = true; return true; }
           if (isMarked(cur)) return true;
-          if (cur === subjectEl || (cur !== t && isValueBearingControl(cur))) continue;
+          if (cur === subjectEl) continue;
+          if (isValueBearingControl(cur)) {
+            registerClosedLabelDep(cur, trackDeps);
+            if (isClosedControlSensitiveMeta(cur)) return true;
+            continue;
+          }
           registerClosedLabelDep(cur, trackDeps);
           if (cur.nodeType === 3) {
             if (!collectText) continue;
@@ -3906,10 +3950,12 @@ function hearTree() {
       }
     }
     // Top-level failure empties the tree; child-frame failures are contained to their own `[el, []]` branches (Round 7 P1-2, Round 8 P2-5).
+    // Never retry if closed-root validation failed or if the attempt observed any secret/mutated state (Round 11 P1-1).
     if (Date.now() > deadlineAt || !topEntry || topEntry.failed || topEntry.post?.failed || !topEntry.cleaned || !topEntry.docToken || !postOkDocTokens.has(topEntry.docToken)) {
+      const closedOk = Boolean(topEntry?.docToken && postOkDocTokens.has(topEntry.docToken));
       const unstable = Boolean(topEntry?.invalidated || topEntry?.post?.invalidated);
-      const retryable = Boolean(topEntry?.retryable || topEntry?.post?.retryable);
-      return { ok: false, retryable: retryable && Date.now() < deadlineAt, unstable };
+      const retryable = Boolean(closedOk && (topEntry?.retryable || topEntry?.post?.retryable) && Date.now() < deadlineAt);
+      return { ok: false, retryable, unstable };
     }
     const validFrames = [];
     const okEntries = new Set([topEntry]);
