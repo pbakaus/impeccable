@@ -268,7 +268,7 @@ impl Attempt {
         };
         // Bind credentials, scope and the daily key under the same lifecycle
         // lock. A replacement sign-in must never lend its token to this claim.
-        let Some(mut session) = Session::load_for_upload_locked(&self.account) else {
+        let Some(mut session) = Session::load_for_upload_locked(&self.account, &account_lock) else {
             return;
         };
         if session.state.login != self.login || marker(io).is_none_or(|(_, m)| m != self.marker) {
@@ -350,7 +350,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         let url = format!("{}/cli/v1/setup/forget", a.issuer);
         let store = Store::new(&a);
         let account_lock = store.lock().ok()?;
-        Session::load(&a)
+        Session::load_holding(&a, &account_lock)
             .ok()?
             .call_locked(&account_lock, |c, t| c.post_json(&url, t, json!({})))
             .ok()

@@ -614,6 +614,7 @@ mod tests {
             revocation_endpoint: None,
             login: 1,
             signed_out_at: 0,
+            file_until_signed: false,
         };
         crate::store::Store::new(account).write_state(&state).unwrap();
     }

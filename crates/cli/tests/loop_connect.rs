@@ -3097,6 +3097,7 @@ fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
         revocation_endpoint: None,
         login: 1,
         signed_out_at: 0,
+        file_until_signed: false,
     };
     let secret = impeccable_account::store::Secret {
         generation: 1,
