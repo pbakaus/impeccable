@@ -130,7 +130,8 @@ describe('agent session', () => {
       const expr = String(params?.expression ?? '');
       const tok = expr.match(/\)\("([^"]+)"/)?.[1];
       if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
-      if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'check', token: tok } } };
+      if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'check', token: tok, checkAll: true, rootTitleSecret: false } } };
+      if (expr.includes('sealTreeGuardInWorld') && tok) return { result: { value: { ok: true, token: tok } } };
       if (expr.includes('cancelTreeGuardInWorld')) return { result: { value: undefined } };
       return { result: { value: {} } };
     },

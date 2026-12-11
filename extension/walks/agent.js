@@ -159,14 +159,16 @@ async function treeText() {
   };
   visit(root, 0, '');
   if (cut) lines.push('… (cut here: scroll, or look at a screenshot)');
-  return lines.join('\n');
+  const titleRedacted = Boolean(value?.titleRedacted || !(value?.nodes?.length));
+  return { tree: lines.join('\n'), titleRedacted };
 }
 
 /** What the agent reads after a step: where the tab is now, and its tree. */
 async function page(note = '') {
-  const tab = await chrome.tabs.get(walk.tabId).catch(() => null);
+  const { tree, titleRedacted } = await treeText();
+  const tab = titleRedacted ? null : await chrome.tabs.get(walk.tabId).catch(() => null);
   const head = `${tab?.title ? `${tab.title.slice(0, 200)}\n` : ''}${walk.url}`;
-  return text(`${note ? `${note}\n` : ''}${head}\n\n${await treeText()}`);
+  return text(`${note ? `${note}\n` : ''}${head}\n\n${tree}`);
 }
 
 /** Where a control by its ref is, at its middle, once scrolled into view. */
