@@ -1832,7 +1832,7 @@ const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'ra
 const TEXT_ROLES = new Set(['textbox', 'searchbox', 'spinbutton']);
 const TREE_ROOTS = new Set(['RootWebArea', 'WebArea']);
 const NON_TEXT_INPUT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/;
-const ORDINARY_TYPES = new Set(['email', 'tel', 'search', 'url']);
+const ORDINARY_TYPES = new Set(['email', 'search', 'url']);
 const ORDINARY_AUTOCOMPLETE = new Set(['email', 'tel', 'tel-national', 'tel-local', 'url', 'postal-code', 'street-address', 'address-line1', 'address-line2', 'address-level1', 'address-level2', 'country', 'country-name', 'name', 'given-name', 'family-name', 'organization', 'username', 'nickname']);
 const PWD_SUBSTRING_ATTRS = ['name', 'id', 'placeholder', 'aria-label'];
 const SECRET_MARKERS = new Set(['data-impeccable-secret-field', 'data-impeccable-secret-maybe']);
@@ -1938,7 +1938,7 @@ const hasSecretRelated = (nodes, secretBackends) => Boolean(nodes?.some((r) => N
 function valueRefsSecret(v, secretBackends) {
   if (!v) return false;
   if (hasSecretRelated(v.relatedNodes, secretBackends)) return true;
-  return Boolean(v.sources?.some((s) => hasSecretRelated(s.relatedNodes, secretBackends) || hasSecretRelated(s.value?.relatedNodes, secretBackends) || hasSecretRelated(s.attributeValue?.relatedNodes, secretBackends)));
+  return Boolean(v.sources?.some((s) => hasSecretRelated(s.relatedNodes, secretBackends) || hasSecretRelated(s.value?.relatedNodes, secretBackends) || hasSecretRelated(s.attributeValue?.relatedNodes, secretBackends) || hasSecretRelated(s.nativeSourceValue?.relatedNodes, secretBackends)));
 }
 
 const nodeLabelRefsSecret = (n, secretBackends) => valueRefsSecret(n.name, secretBackends) || valueRefsSecret(n.description, secretBackends) || valueRefsSecret(n.value, secretBackends);
