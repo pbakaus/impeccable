@@ -16,6 +16,10 @@ pub const DESIGN_NAMES: [&str; 3] = ["DESIGN.md", "Design.md", "design.md"];
 /// Internal env var set only by the CLI router (scrubbed at entry) pointing to
 /// a cached account-served `DESIGN.md` when the repository has no local file.
 pub const ACCOUNT_DESIGN_FILE_ENV: &str = "IMPECCABLE_ACCOUNT_DESIGN_FILE";
+/// Internal env var paired with [`ACCOUNT_DESIGN_FILE_ENV`] binding the cached
+/// file to the exact resolved `repo_root` so a target-resolution mismatch can
+/// never attach one repository's design to another.
+pub const ACCOUNT_DESIGN_REPO_ROOT_ENV: &str = "IMPECCABLE_ACCOUNT_DESIGN_REPO_ROOT";
 /// Human-readable source label for an account-served `DESIGN.md`.
 pub const ACCOUNT_DESIGN_LABEL: &str = "DESIGN.md (Impeccable account)";
 pub const FALLBACK_DIRS: [&str; 2] = [".agents/context", "docs"];
@@ -131,6 +135,36 @@ pub fn resolve_context_dir(cwd: &str, options: &TargetOptions, env: &Env) -> Str
     resolve_context(cwd, options, env).context_dir
 }
 
+/// Resolve context from raw CLI args the exact way `context` and `design-lookup`
+/// do, expanding bare workspace names via [`resolve_target_path`] first.
+/// `allow_short_t` matches `context` (`-t`) vs `design-lookup` (`--target` only).
+pub fn resolve_target_context(args: &[String], cwd: &str, env: &Env, allow_short_t: bool) -> Resolved {
+    let mut target: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--target" || (allow_short_t && a == "-t") {
+            if let Some(next) = args.get(i + 1) {
+                if !next.is_empty() && !next.starts_with('-') {
+                    target = Some(next.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(v) = a.strip_prefix("--target=") {
+            if !v.is_empty() {
+                target = Some(v.to_string());
+            }
+        }
+        i += 1;
+    }
+    let resolved_target = target.map(|t| resolve_target_path(cwd, &t, env));
+    resolve_context(cwd, &TargetOptions { target_path: resolved_target }, env)
+}
+
 /// JS: loadContext(cwd, options)
 pub fn load_context(cwd: &str, options: &TargetOptions, env: &Env) -> Ctx {
     let resolved = resolve_context(cwd, options, env);
@@ -140,15 +174,23 @@ pub fn load_context(cwd: &str, options: &TargetOptions, env: &Env) -> Ctx {
     let mut design_from_account = false;
     let design = match local_design {
         Some(d) => Some(d),
-        None if resolved.design_path.is_none() => env
-            .get(ACCOUNT_DESIGN_FILE_ENV)
-            .filter(|p| !p.is_empty())
-            .and_then(|p| safe_read(p))
-            .filter(|d| !js_trim(d).is_empty())
-            .map(|d| {
-                design_from_account = true;
-                d
-            }),
+        None if resolved.design_path.is_none() => {
+            let repo_matches = env
+                .get(ACCOUNT_DESIGN_REPO_ROOT_ENV)
+                .is_none_or(|expected| expected == &resolved.repo_root);
+            if repo_matches {
+                env.get(ACCOUNT_DESIGN_FILE_ENV)
+                    .filter(|p| !p.is_empty())
+                    .and_then(|p| safe_read(p))
+                    .filter(|d| !js_trim(d).is_empty())
+                    .map(|d| {
+                        design_from_account = true;
+                        d
+                    })
+            } else {
+                None
+            }
+        }
         None => None,
     };
     let declared_platform = extract_platform(product.as_deref());

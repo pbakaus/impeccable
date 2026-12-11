@@ -82,8 +82,9 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
     io.env.remove(impeccable_context::context_cli::FOUNDATIONS_CONNECT_ENV);
     // The same for its How we build choices.
     io.env.remove(impeccable_context::context_cli::HOW_WE_BUILD_ENV);
-    // And for an account-served DESIGN.md fallback.
+    // And for an account-served DESIGN.md fallback (both path and repo binding).
     io.env.remove(impeccable_context::context::ACCOUNT_DESIGN_FILE_ENV);
+    io.env.remove(impeccable_context::context::ACCOUNT_DESIGN_REPO_ROOT_ENV);
     // Chrome starts the binary as the Impeccable extension's native-messaging host, its origin first (REN-2053).
     if impeccable_mcp::browser::is_extension_origin(verb) {
         return impeccable_mcp::native_host(args, io);
@@ -331,10 +332,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             // and only when the resolved target repository has no local DESIGN.md.
             if impeccable_account::design_file::signed_in_for_read(io) {
                 let cwd = io.cwd.to_string_lossy();
-                let options = impeccable_context::target_args::parse_target_options(rest, false)
-                    .unwrap_or_default();
                 let resolved =
-                    impeccable_context::context::resolve_context(&cwd, &options, &io.env);
+                    impeccable_context::context::resolve_target_context(rest, &cwd, &io.env, true);
                 if resolved.design_path.is_none() {
                     let target_origin =
                         impeccable_account::repo::Origin::read(&resolved.repo_root);
@@ -357,6 +356,10 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                             io.env.insert(
                                 impeccable_context::context::ACCOUNT_DESIGN_FILE_ENV.into(),
                                 path.to_string_lossy().into_owned(),
+                            );
+                            io.env.insert(
+                                impeccable_context::context::ACCOUNT_DESIGN_REPO_ROOT_ENV.into(),
+                                resolved.repo_root,
                             );
                         }
                     }
@@ -399,10 +402,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "design-lookup" => {
             if impeccable_account::design_file::signed_in_for_read(io) {
                 let cwd = io.cwd.to_string_lossy();
-                let options = impeccable_context::target_args::parse_target_options(rest, false)
-                    .unwrap_or_default();
                 let resolved =
-                    impeccable_context::context::resolve_context(&cwd, &options, &io.env);
+                    impeccable_context::context::resolve_target_context(rest, &cwd, &io.env, false);
                 if resolved.design_path.is_none() {
                     let target_origin =
                         impeccable_account::repo::Origin::read(&resolved.repo_root);
@@ -417,6 +418,10 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                             io.env.insert(
                                 impeccable_context::context::ACCOUNT_DESIGN_FILE_ENV.into(),
                                 path.to_string_lossy().into_owned(),
+                            );
+                            io.env.insert(
+                                impeccable_context::context::ACCOUNT_DESIGN_REPO_ROOT_ENV.into(),
+                                resolved.repo_root,
                             );
                         }
                     }
