@@ -130,16 +130,15 @@ describe('agent session', () => {
       const expr = String(params?.expression ?? '');
       const tok = expr.match(/\)\("([^"]+)"/)?.[1];
       if (expr.includes('armTreeGuardInWorld') && tok) return { result: { value: { armed: true, token: tok, overflow: false } } };
-      if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { objectId: `guard-${tok}` } };
+      if (expr.includes('finishTreeGuardInWorld') && tok) return { result: { value: { status: 'check', token: tok } } };
+      if (expr.includes('cancelTreeGuardInWorld')) return { result: { value: undefined } };
       return { result: { value: {} } };
     },
-    'Runtime.getProperties': ({ objectId }) => (String(objectId).startsWith('guard-') ? { result: [{ name: '0', value: { objectId: 'el-90' } }] } : { result: [] }),
+    'DOM.resolveNode': ({ backendNodeId }) => ({ object: { objectId: `node-${backendNodeId}` } }),
+    'Runtime.callFunctionOn': ({ objectId }) => ({ result: { value: objectId === 'node-90' } }),
     'Runtime.releaseObject': () => ({}),
     'Accessibility.getFullAXTree': () => ({ nodes: TREE }),
-    'DOM.describeNode': ({ backendNodeId, objectId }) => {
-      if (objectId === 'el-90') return { node: { backendNodeId: 90, ...ELEMENTS[90] } };
-      return { node: ELEMENTS[backendNodeId] ?? { nodeName: 'BUTTON', attributes: [] } };
-    },
+    'DOM.describeNode': ({ backendNodeId }) => ({ node: ELEMENTS[backendNodeId] ?? { nodeName: 'BUTTON', attributes: [] } }),
     'DOM.getBoxModel': () => ({ model: { border: [100, 200, 180, 200, 180, 240, 100, 240] } }),
     'Page.captureScreenshot': () => ({ data: btoa('still') }),
     'Page.getLayoutMetrics': () => metrics,
