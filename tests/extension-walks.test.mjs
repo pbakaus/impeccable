@@ -3797,6 +3797,127 @@ describe('walk worker', () => {
         assert.equal(vm.runInContext(`(${closedArmSrc})("r31cz", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r31ClosedZipSb).closedTainted, false, 'closed-root Postal code (as on your credit card) stays untainted (Round 31 P2-4)');
         vm.runInContext(`(${closedFinSrc})("r31cz", 5000)`, r31ClosedZipSb);
 
+        // Round 32 regressions:
+        // - P1-1: Manual slot assignment (`slotAssignment === 'manual'`) conservatively redacts host + dependent controls in both open and closed guards, while standard `named` slots stay readable.
+        // - P2-2: Arm-to-finish closed-root parity for ordinary primary labels decorated with passive card guidance ("Postal code for credit card", "Billing address for credit card").
+        // - P2-4: Shared adopted stylesheet caching (500 roots sharing 1,000-rule sheet stays fast & non-opaque) + frame-wide CSS budget enforcement (distinct sheets exceeding 5,000 rules fail closed).
+        const r32ManSlot = makeEl('slot', {});
+        const r32ManHost = makeEl('x-r32-manual', {}, [makeEl('input', { type: 'text', 'aria-label': 'Notes' })]);
+        const r32ManRoot = { nodeType: 11, slotAssignment: 'manual', host: r32ManHost, firstElementChild: r32ManSlot, childNodes: [r32ManSlot], getElementById: () => null };
+        r32ManSlot.getRootNode = () => r32ManRoot;
+        r32ManHost.shadowRoot = r32ManRoot;
+        const r32ExtManIn = makeEl('input', { type: 'text', 'aria-labelledby': 'r32-man-lbl' });
+        const r32ManLblHost = makeEl('x-r32-man-lbl', { id: 'r32-man-lbl' });
+        const r32ManLblSpan = makeEl('span', {}, [makeText('Notes')]);
+        const r32ManLblRoot = { nodeType: 11, slotAssignment: 'manual', host: r32ManLblHost, firstElementChild: r32ManLblSpan, childNodes: [r32ManLblSpan], getElementById: () => null };
+        r32ManLblSpan.getRootNode = () => r32ManLblRoot;
+        r32ManLblHost.shadowRoot = r32ManLblRoot;
+        const r32NamedIn = makeEl('input', { type: 'text', 'aria-label': 'City' });
+        const r32NamedHost = makeEl('x-r32-named', {}, [r32NamedIn]);
+        const r32NamedSlot = makeEl('slot', {});
+        const r32NamedRoot = { nodeType: 11, slotAssignment: 'named', host: r32NamedHost, firstElementChild: r32NamedSlot, childNodes: [r32NamedSlot], getElementById: () => null };
+        r32NamedSlot.getRootNode = () => r32NamedRoot;
+        r32NamedHost.shadowRoot = r32NamedRoot;
+        const r32Body = makeEl('body', {}, [r32ManHost, r32ManLblHost, r32ExtManIn, r32NamedHost]);
+        const r32Doc = { firstElementChild: r32Body, documentElement: r32Body, body: r32Body, getElementById: (id) => (id === 'r32-man-lbl' ? r32ManLblHost : null) };
+        for (const n of [r32ManHost, r32ManLblHost, r32ExtManIn, r32NamedHost, r32NamedIn, r32Body]) n.getRootNode = () => r32Doc;
+        const r32Sb = vm.createContext({
+          globalThis: null, document: r32Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r32Sb.globalThis = r32Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r32", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 512, 16, 5000)`, r32Sb).armed, true);
+        const r32St = r32Sb.__impeccableTreeGuards.get('r32');
+        assert.equal(r32St.secret.has(r32ManHost), true, 'open manual-slot shadow host is conservatively flagged (Round 32 P1-1)');
+        assert.equal(r32St.secret.has(r32ExtManIn), true, 'control labelled by manual-slot shadow host is conservatively flagged (Round 32 P1-1)');
+        assert.equal(r32St.secret.has(r32NamedHost), false, 'standard named-slot shadow host stays unflagged (Round 32 P1-1)');
+        assert.equal(r32St.secret.has(r32NamedIn), false, 'input inside standard named-slot host stays readable (Round 32 P1-1)');
+        vm.runInContext(`(${finSrc})("r32", 512)`, r32Sb);
+        vm.runInContext(`(${sealSrc})("r32")`, r32Sb);
+        // P1-1 closed manual-slot shadow root taints immediately.
+        const r32ClosedManHost = makeEl('div', {});
+        const r32ClosedManRoot = { nodeType: 11, slotAssignment: 'manual', host: r32ClosedManHost, firstElementChild: null, childNodes: [], getElementById: () => null };
+        const r32ClosedManBody = makeEl('body', {}, [r32ClosedManHost]);
+        const r32ClosedManDoc = { firstElementChild: r32ClosedManBody, documentElement: r32ClosedManBody, body: r32ClosedManBody, getElementById: () => null };
+        r32ClosedManHost.getRootNode = () => r32ClosedManDoc;
+        r32ClosedManBody.getRootNode = () => r32ClosedManDoc;
+        const r32ClosedManSb = vm.createContext({
+          globalThis: null, document: r32ClosedManDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          chrome: { dom: { openOrClosedShadowRoot: (el) => (el === r32ClosedManHost ? r32ClosedManRoot : null) } },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r32ClosedManSb.globalThis = r32ClosedManSb;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r32cm", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r32ClosedManSb).closedTainted, true, 'closed manual-slot shadow root taints conservatively (Round 32 P1-1)');
+        vm.runInContext(`(${closedFinSrc})("r32cm", 5000)`, r32ClosedManSb);
+        // P2-2: Arm AND finish both accept closed-shadow ordinary primary labels ("Postal code for credit card", "Billing address for credit card").
+        const r32ClZipHost = makeEl('span', { id: 'r32-cl-zip' });
+        const r32ClZipSpan = makeEl('span', {}, [makeText('Postal code for credit card')]);
+        const r32ClZipRoot = { nodeType: 11, host: r32ClZipHost, firstElementChild: r32ClZipSpan, childNodes: [r32ClZipSpan], getElementById: () => null };
+        r32ClZipSpan.getRootNode = () => r32ClZipRoot;
+        const r32ClAddrHost = makeEl('span', { id: 'r32-cl-addr' });
+        const r32ClAddrSpan = makeEl('span', {}, [makeText('Billing address for credit card')]);
+        const r32ClAddrRoot = { nodeType: 11, host: r32ClAddrHost, firstElementChild: r32ClAddrSpan, childNodes: [r32ClAddrSpan], getElementById: () => null };
+        r32ClAddrSpan.getRootNode = () => r32ClAddrRoot;
+        const r32ClZipIn = makeEl('input', { type: 'text', 'aria-labelledby': 'r32-cl-zip' });
+        const r32ClAddrIn = makeEl('input', { type: 'text', 'aria-labelledby': 'r32-cl-addr' });
+        const r32ClBody = makeEl('body', {}, [r32ClZipHost, r32ClZipIn, r32ClAddrHost, r32ClAddrIn]);
+        const r32ClDoc = { firstElementChild: r32ClBody, documentElement: r32ClBody, body: r32ClBody, getElementById: (id) => (id === 'r32-cl-zip' ? r32ClZipHost : id === 'r32-cl-addr' ? r32ClAddrHost : null) };
+        for (const n of [r32ClZipHost, r32ClZipIn, r32ClAddrHost, r32ClAddrIn, r32ClBody]) n.getRootNode = () => r32ClDoc;
+        const r32ClSb = vm.createContext({
+          globalThis: null, document: r32ClDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          chrome: { dom: { openOrClosedShadowRoot: (el) => (el === r32ClZipHost ? r32ClZipRoot : el === r32ClAddrHost ? r32ClAddrRoot : null) } },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r32ClSb.globalThis = r32ClSb;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r32cl", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r32ClSb).closedTainted, false, 'arm accepts closed-shadow Postal/Billing address for credit card (Round 32 P2-2)');
+        assert.equal(vm.runInContext(`(${closedFinSrc})("r32cl", 5000)`, r32ClSb).closedTainted, false, 'finish uses identical classifier and accepts closed-shadow Postal/Billing address for credit card (Round 32 P2-2)');
+        // P2-4: 300 shadow roots adopting ONE shared 1,000-rule stylesheet parse it ONCE (fast, non-opaque), while 60 distinct 100-rule sheets (6,000 > 5,000 frame-wide cap) set cssOpaque=true!
+        let r32SharedRuleReads = 0;
+        const r32SharedRules = Array.from({ length: 1_000 }, (_, i) => ({
+          selectorText: `.c${i}`,
+          style: Object.assign(['color'], { getPropertyValue: () => 'black' }),
+        }));
+        const r32SharedSheet = { get cssRules() { r32SharedRuleReads++; return r32SharedRules; } };
+        const r32HostsShared = Array.from({ length: 300 }, () => {
+          const h = makeEl('div', {});
+          const sr = { nodeType: 11, host: h, firstElementChild: null, childNodes: [], adoptedStyleSheets: [r32SharedSheet], getElementById: () => null };
+          h.shadowRoot = sr;
+          return h;
+        });
+        const r32CssInput = makeEl('input', { type: 'text', 'aria-label': 'City' });
+        const r32SharedBody = makeEl('body', {}, [...r32HostsShared, r32CssInput]);
+        const r32SharedDoc = { firstElementChild: r32SharedBody, documentElement: r32SharedBody, body: r32SharedBody, getElementById: () => null };
+        for (const n of [...r32HostsShared, r32CssInput, r32SharedBody]) n.getRootNode = () => r32SharedDoc;
+        const r32CssSb = vm.createContext({
+          globalThis: null, document: r32SharedDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          chrome: { dom: { openOrClosedShadowRoot: () => null } },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r32CssSb.globalThis = r32CssSb;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r32css1", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 50000, 64, 5000)`, r32CssSb).closedTainted, false);
+        assert.equal(r32SharedRuleReads, 1, 'shared adopted stylesheet across 300 shadow roots is parsed exactly ONCE (Round 32 P2-4)');
+        assert.equal(r32CssSb.__impeccableClosedGuards.get('r32css1').cssOpaque, false, 'cached shared stylesheet stays within frame-wide CSS budget (Round 32 P2-4)');
+        vm.runInContext(`(${closedFinSrc})("r32css1", 50000)`, r32CssSb);
+        const r32HostsDistinct = Array.from({ length: 60 }, (_, hi) => {
+          const h = makeEl('div', {});
+          const rules = Array.from({ length: 100 }, (_, ri) => ({ selectorText: `.d${hi}_${ri}`, style: Object.assign(['color'], { getPropertyValue: () => 'red' }) }));
+          const sr = { nodeType: 11, host: h, firstElementChild: null, childNodes: [], adoptedStyleSheets: [{ cssRules: rules }], getElementById: () => null };
+          h.shadowRoot = sr;
+          return h;
+        });
+        const r32DistBody = makeEl('body', {}, [...r32HostsDistinct, makeEl('input', { type: 'text', 'aria-label': 'City' })]);
+        const r32DistDoc = { firstElementChild: r32DistBody, documentElement: r32DistBody, body: r32DistBody, getElementById: () => null };
+        for (const n of [...r32HostsDistinct, r32DistBody]) n.getRootNode = () => r32DistDoc;
+        const r32DistSb = vm.createContext({
+          globalThis: null, document: r32DistDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          chrome: { dom: { openOrClosedShadowRoot: () => null } },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r32DistSb.globalThis = r32DistSb;
+        vm.runInContext(`(${closedArmSrc})("r32css2", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 50000, 64, 5000)`, r32DistSb);
+        assert.equal(r32DistSb.__impeccableClosedGuards.get('r32css2').cssOpaque, true, 'frame-wide CSS rule budget caps total work across distinct shadow-root sheets (Round 32 P2-4)');
+        vm.runInContext(`(${closedFinSrc})("r32css2", 50000)`, r32DistSb);
+
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
         const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });

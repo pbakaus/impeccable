@@ -2352,7 +2352,9 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
             if (curAlt.overflow) return false;
             if (curAlt.value.trim()) return true;
           }
+          if (cur.tagName === 'SLOT' && cur.getRootNode?.()?.slotAssignment === 'manual') return false;
           const sr = cur.shadowRoot;
+          if (sr?.slotAssignment === 'manual') return false;
           if (sr?.childNodes) for (let i = sr.childNodes.length - 1; i >= 0; i--) stack.push(sr.childNodes[i]);
           if (cur.childNodes) for (let i = cur.childNodes.length - 1; i >= 0; i--) stack.push(cur.childNodes[i]);
         }
@@ -2570,7 +2572,11 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     const CSS_COUNTER_PROPS = new Set(['counter-reset', 'counter-increment', 'counter-set', 'quotes']);
     const CSS_CROSS_SEL_RE = /[+~]|:has\b|:nth-/i;
     const CSS_RULE_MAX = 5_000;
+    const CSS_WORK_MAX = 20_000;
+    const cssDeadlineAt = Date.now() + 250;
     let cssRuleCount = 0;
+    let cssWorkCount = 0;
+    const cssSheetCache = new Map();
     const CSS_DYNAMIC_CONTENT_RE = /\b(?:var|attr|counter|counters|open-quote|close-quote|no-open-quote|no-close-quote)\s*\(?/i;
     const isDynamicCssContent = (raw) => {
       if (typeof raw !== 'string' || !raw) return false;
@@ -2581,77 +2587,99 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     };
     const extractStaticCssText = (raw) => String(raw ?? '').replace(/\\([\x22\x27\\])/g, '$1').replace(/[\x22\x27]/g, ' ').replace(/\s+/g, ' ').trim();
     const analyzeRootCss = (root) => {
-      if (!root) return;
+      if (!root || state.dynamicContentSelectors.has(root)) return;
       const rootDynamicSels = [];
       state.dynamicContentSelectors.set(root, rootDynamicSels);
       const sheets = [];
       try { if (root.styleSheets) for (let i = 0; i < root.styleSheets.length; i++) if (root.styleSheets[i]) sheets.push(root.styleSheets[i]); } catch { state.cssMayCrossElements = true; state.cssOpaque = true; }
       try { if (root.adoptedStyleSheets) for (let i = 0; i < root.adoptedStyleSheets.length; i++) if (root.adoptedStyleSheets[i]) sheets.push(root.adoptedStyleSheets[i]); } catch { state.cssMayCrossElements = true; state.cssOpaque = true; }
-      const walkRules = (rules, parentSel = '') => {
-        if (!rules) return;
-        for (let i = 0; i < rules.length; i++) {
-          if (++cssRuleCount > CSS_RULE_MAX) { state.cssMayCrossElements = true; state.cssOpaque = true; return; }
-          const rule = rules[i];
-          if (!rule) continue;
-          // `@import` can load cross-origin rules we cannot inspect.
-          if (rule.type === 3) { state.cssMayCrossElements = true; state.cssOpaque = true; continue; }
-          // Classify `@keyframes` rules so provably benign transform/opacity animations (e.g. spinners) do not break reads while any `content`/`--*`/visibility/empty keyframe rule stays unsafe.
-          if (rule.type === 7 && typeof rule.name === 'string' && rule.name) {
-            const kfs = rule.cssRules;
-            let unsafe = !kfs || kfs.length === 0;
-            if (!unsafe) {
-              for (let k = 0; k < kfs.length; k++) {
-                const kf = kfs[k];
-                if (!kf?.style || kf.style.length === 0) { unsafe = true; break; }
-                for (let j = 0; j < kf.style.length; j++) {
-                  const prop = String(kf.style[j] ?? '').toLowerCase();
-                  if (prop.startsWith('--') || CSS_AFFECTING_PROPS.has(prop)) { unsafe = true; break; }
+      const analyzeSheet = (sheet) => {
+        const cached = cssSheetCache.get(sheet);
+        if (cached) return cached;
+        const summary = { opaque: false, cross: false, unsafeKeyframes: [], benignKeyframes: [], dynamicSels: [] };
+        let rules;
+        try { rules = sheet.cssRules; } catch { summary.opaque = true; summary.cross = true; cssSheetCache.set(sheet, summary); return summary; }
+        const walkRules = (ruleList, parentSel = '') => {
+          if (!ruleList || summary.opaque) return;
+          for (let i = 0; i < ruleList.length; i++) {
+            if (++cssRuleCount > CSS_RULE_MAX || ++cssWorkCount > CSS_WORK_MAX || ((cssWorkCount & 63) === 0 && Date.now() > cssDeadlineAt)) {
+              summary.opaque = true;
+              summary.cross = true;
+              return;
+            }
+            const rule = ruleList[i];
+            if (!rule) continue;
+            // `@import` can load cross-origin rules we cannot inspect.
+            if (rule.type === 3) { summary.opaque = true; summary.cross = true; continue; }
+            // Classify `@keyframes` rules so provably benign transform/opacity animations (e.g. spinners) do not break reads while any `content`/`--*`/visibility/empty keyframe rule stays unsafe.
+            if (rule.type === 7 && typeof rule.name === 'string' && rule.name) {
+              const kfs = rule.cssRules;
+              let unsafe = !kfs || kfs.length === 0;
+              if (!unsafe) {
+                for (let k = 0; k < kfs.length; k++) {
+                  if (++cssWorkCount > CSS_WORK_MAX || ((cssWorkCount & 63) === 0 && Date.now() > cssDeadlineAt)) {
+                    summary.opaque = true;
+                    summary.cross = true;
+                    return;
+                  }
+                  const kf = kfs[k];
+                  if (!kf?.style || kf.style.length === 0) { unsafe = true; break; }
+                  for (let j = 0; j < kf.style.length; j++) {
+                    if (++cssWorkCount > CSS_WORK_MAX) { summary.opaque = true; summary.cross = true; return; }
+                    const prop = String(kf.style[j] ?? '').toLowerCase();
+                    if (prop.startsWith('--') || CSS_AFFECTING_PROPS.has(prop)) { unsafe = true; break; }
+                  }
+                  if (unsafe) break;
                 }
-                if (unsafe) break;
+              }
+              if (unsafe) summary.unsafeKeyframes.push(rule.name);
+              else summary.benignKeyframes.push(rule.name);
+              continue;
+            }
+            const sel = typeof rule.selectorText === 'string' ? rule.selectorText : '';
+            const fullSel = parentSel && sel ? `${parentSel} ${sel}` : (sel || parentSel);
+            if (rule.style && typeof rule.style.length === 'number') {
+              let touchesAffecting = false;
+              let touchesCounter = false;
+              let touchesDynamicContent = false;
+              for (let j = 0; j < rule.style.length; j++) {
+                if (++cssWorkCount > CSS_WORK_MAX || ((cssWorkCount & 63) === 0 && Date.now() > cssDeadlineAt)) {
+                  summary.opaque = true;
+                  summary.cross = true;
+                  return;
+                }
+                const prop = String(rule.style[j] ?? '').toLowerCase();
+                if (prop.startsWith('--') || CSS_AFFECTING_PROPS.has(prop)) touchesAffecting = true;
+                if (CSS_COUNTER_PROPS.has(prop)) touchesCounter = true;
+                if (prop === 'all') {
+                  touchesDynamicContent = true;
+                } else if (prop === 'content') {
+                  const val = String(rule.style.getPropertyValue?.(prop) ?? '');
+                  if (isDynamicCssContent(val)) touchesDynamicContent = true;
+                }
+              }
+              if (touchesAffecting && (touchesCounter || !fullSel || CSS_CROSS_SEL_RE.test(fullSel))) summary.cross = true;
+              if (touchesDynamicContent && fullSel) {
+                for (const part of fullSel.split(',')) {
+                  const base = part.replace(/::?(?:before|after|marker)\b/gi, '').trim();
+                  summary.dynamicSels.push(base || '*');
+                }
               }
             }
-            if (unsafe) {
-              state.unsafeKeyframes.add(rule.name);
-              state.benignKeyframes.delete(rule.name);
-            } else if (!state.unsafeKeyframes.has(rule.name)) {
-              state.benignKeyframes.add(rule.name);
-            }
-            continue;
+            if (rule.cssRules) walkRules(rule.cssRules, fullSel);
           }
-          const sel = typeof rule.selectorText === 'string' ? rule.selectorText : '';
-          const fullSel = parentSel && sel ? `${parentSel} ${sel}` : (sel || parentSel);
-          if (rule.style && typeof rule.style.length === 'number') {
-            let touchesAffecting = false;
-            let touchesCounter = false;
-            let touchesDynamicContent = false;
-            for (let j = 0; j < rule.style.length; j++) {
-              const prop = String(rule.style[j] ?? '').toLowerCase();
-              if (prop.startsWith('--') || CSS_AFFECTING_PROPS.has(prop)) touchesAffecting = true;
-              if (CSS_COUNTER_PROPS.has(prop)) touchesCounter = true;
-              if (prop === 'all') {
-                touchesDynamicContent = true;
-              } else if (prop === 'content') {
-                const val = String(rule.style.getPropertyValue?.(prop) ?? '');
-                if (isDynamicCssContent(val)) touchesDynamicContent = true;
-              }
-            }
-            if (touchesAffecting) {
-              if (touchesCounter || !fullSel || CSS_CROSS_SEL_RE.test(fullSel)) state.cssMayCrossElements = true;
-            }
-            if (touchesDynamicContent && fullSel) {
-              for (const part of fullSel.split(',')) {
-                const base = part.replace(/::?(?:before|after|marker)\b/gi, '').trim();
-                rootDynamicSels.push(base || '*');
-              }
-            }
-          }
-          if (rule.cssRules) walkRules(rule.cssRules, fullSel);
-        }
+        };
+        walkRules(rules, '');
+        cssSheetCache.set(sheet, summary);
+        return summary;
       };
       for (const sheet of sheets) {
-        let rules;
-        try { rules = sheet.cssRules; } catch { state.cssMayCrossElements = true; state.cssOpaque = true; continue; }
-        walkRules(rules, '');
+        const s = analyzeSheet(sheet);
+        if (s.opaque) state.cssOpaque = true;
+        if (s.cross) state.cssMayCrossElements = true;
+        for (const name of s.unsafeKeyframes) { state.unsafeKeyframes.add(name); state.benignKeyframes.delete(name); }
+        for (const name of s.benignKeyframes) { if (!state.unsafeKeyframes.has(name)) state.benignKeyframes.add(name); }
+        for (const sel of s.dynamicSels) rootDynamicSels.push(sel);
       }
     };
     // Classify verified static pseudo-element text (e.g. `label.req::after { content: " (required)"; }` or `content: "Password"`) through normal label matching while conservatively redacting dynamic/unobservable generated content (Round 18 P1-3, Round 19 P2-2, Round 24 P2-5).
@@ -2781,7 +2809,10 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
                 if (groupMatched && !trackDeps && !needHash) return { tainted: false, matched: true, buf, sepBuf };
               }
               if (cur.tagName === 'SLOT' && typeof cur.assignedNodes === 'function') {
-                const slotHost = cur.getRootNode?.()?.host;
+                const slotRoot = cur.getRootNode?.();
+                // Manual slot assignment can mutate composed trees via `HTMLSlotElement.assign()` while page listeners suppress `slotchange`: conservatively redact dependent controls (Round 32 P1-1).
+                if (slotRoot?.nodeType === 11 && slotRoot.slotAssignment === 'manual') return { tainted: true, matched: true, buf: '', sepBuf: '' };
+                const slotHost = slotRoot?.host;
                 if (trackDeps && slotHost) registerLabelDep(slotHost, el);
                 const assigned = cur.assignedNodes({ flatten: true });
                 if (assigned.length > 0) {
@@ -2798,6 +2829,7 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
                 }
               }
               if (cur.shadowRoot) {
+                if (cur.shadowRoot.slotAssignment === 'manual') return { tainted: true, matched: true, buf: '', sepBuf: '' };
                 if (trackDeps) {
                   state.hadOpenShadow.add(cur);
                   observeRoot(cur.shadowRoot);
@@ -3349,6 +3381,11 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
         }
         if (el.shadowRoot) {
           state.hadOpenShadow.add(el);
+          // Manual slot assignment lacks page-unstoppable continuous observation: conservatively redact the host and its composed subtree (Round 32 P1-1).
+          if (el.shadowRoot.slotAssignment === 'manual') {
+            recordMarkedAncestors(el);
+            addFlag(state.secret, el);
+          }
           rootStack.push([el.shadowRoot, nextMarked]);
         }
         for (let c = el.firstElementChild; c; c = c.nextElementSibling) elStack.push([c, nextMarked]);
@@ -3521,6 +3558,7 @@ function finishTreeGuardInWorld(token, maxFlagged) {
             state.unsafeToRetry = true;
             break;
           }
+          if (el.shadowRoot.slotAssignment === 'manual') addOut(el);
           rootStack.push([el.shadowRoot, nextMarked]);
         }
         for (let c = el.firstElementChild; c; c = c.nextElementSibling) elStack.push([c, nextMarked]);
@@ -3848,7 +3886,25 @@ function classifyNodeInWorld(token, label, textLike, description, checkGroup = f
     const ordinary = Boolean(labelStr && st.isOrdinaryText?.(labelStr));
     if (st.matchesBoundedText?.(descStr, ordinary ? st.strongDescRe : undefined)) return { secret: true, marked: false };
   }
-  return { secret: false, marked: false };
+  let hidden = false;
+  if (this.tagName === 'IFRAME' || this.tagName === 'FRAME') {
+    let cur = this;
+    let hops = 0;
+    while (cur && ++hops <= 64) {
+      if (cur.nodeType === 1) {
+        if (cur.hasAttribute?.('hidden') || cur.hasAttribute?.('inert')) { hidden = true; break; }
+        if (String(cur.getAttribute?.('aria-hidden') ?? '').toLowerCase() === 'true') { hidden = true; break; }
+        try {
+          const stStyle = typeof globalThis.getComputedStyle === 'function' ? globalThis.getComputedStyle(cur) : cur.style;
+          const disp = String(stStyle?.display ?? '').toLowerCase();
+          const vis = String(stStyle?.visibility ?? '').toLowerCase();
+          if (disp === 'none' || vis === 'hidden' || vis === 'collapse') { hidden = true; break; }
+        } catch {}
+      }
+      cur = cur.assignedSlot ?? cur.parentNode ?? cur.host ?? null;
+    }
+  }
+  return { secret: false, marked: false, hidden };
 }
 
 /** Idempotent cleanup invoked from `finally` to release guard state, timers and observers (P2-7, P2-9). */
@@ -4049,7 +4105,9 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
             if (curAlt.overflow) return false;
             if (curAlt.value.trim()) return true;
           }
+          if (cur.tagName === 'SLOT' && cur.getRootNode?.()?.slotAssignment === 'manual') return false;
           const sr = cur.shadowRoot;
+          if (sr?.slotAssignment === 'manual') return false;
           if (sr?.childNodes) for (let i = sr.childNodes.length - 1; i >= 0; i--) stack.push(sr.childNodes[i]);
           if (cur.childNodes) for (let i = cur.childNodes.length - 1; i >= 0; i--) stack.push(cur.childNodes[i]);
         }
@@ -4139,6 +4197,12 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       return CSS_CLOSED_DYNAMIC_RE.test(trimmed);
     };
     const extractClosedStaticCssText = (raw) => String(raw ?? '').replace(/\\([\x22\x27\\])/g, '$1').replace(/[\x22\x27]/g, ' ').replace(/\s+/g, ' ').trim();
+    const CSS_CLOSED_RULE_MAX = 5_000;
+    const CSS_CLOSED_WORK_MAX = 20_000;
+    const closedCssDeadlineAt = Date.now() + 250;
+    let closedCssRuleCount = 0;
+    let closedCssWorkCount = 0;
+    const closedCssSheetCache = new Map();
     const collectClosedContentRules = (root) => {
       if (!root || state.dynamicContentSelectors.has(root)) return;
       const sels = [];
@@ -4146,59 +4210,83 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       const sheets = [];
       try { if (root.styleSheets) for (let i = 0; i < root.styleSheets.length; i++) if (root.styleSheets[i]) sheets.push(root.styleSheets[i]); } catch { state.cssOpaque = true; state.labelCssMayCrossElements = true; }
       try { if (root.adoptedStyleSheets) for (let i = 0; i < root.adoptedStyleSheets.length; i++) if (root.adoptedStyleSheets[i]) sheets.push(root.adoptedStyleSheets[i]); } catch { state.cssOpaque = true; state.labelCssMayCrossElements = true; }
-      let count = 0;
-      const walk = (rules, parentSel = '') => {
-        if (!rules) return;
-        for (let i = 0; i < rules.length; i++) {
-          if (++count > 5_000) { state.cssOpaque = true; state.labelCssMayCrossElements = true; return; }
-          const rule = rules[i];
-          if (!rule) continue;
-          if (rule.type === 3) { state.cssOpaque = true; state.labelCssMayCrossElements = true; continue; }
-          if (rule.type === 7) {
-            const kfs = rule.cssRules;
-            if (!kfs || kfs.length === 0) { state.hasUnsafeKeyframes = true; continue; }
-            for (let k = 0; k < kfs.length; k++) {
-              const kf = kfs[k];
-              if (!kf?.style || kf.style.length === 0) { state.hasUnsafeKeyframes = true; break; }
-              for (let j = 0; j < kf.style.length; j++) {
-                const prop = String(kf.style[j] ?? '').toLowerCase();
-                if (prop.startsWith('--') || CSS_CLOSED_AFFECTING.has(prop)) { state.hasUnsafeKeyframes = true; break; }
-              }
-              if (state.hasUnsafeKeyframes) break;
+      const analyzeSheet = (sheet) => {
+        const cached = closedCssSheetCache.get(sheet);
+        if (cached) return cached;
+        const summary = { opaque: false, cross: false, unsafeKeyframes: false, dynamicSels: [] };
+        let rules;
+        try { rules = sheet.cssRules; } catch { summary.opaque = true; summary.cross = true; closedCssSheetCache.set(sheet, summary); return summary; }
+        const walk = (ruleList, parentSel = '') => {
+          if (!ruleList || summary.opaque) return;
+          for (let i = 0; i < ruleList.length; i++) {
+            if (++closedCssRuleCount > CSS_CLOSED_RULE_MAX || ++closedCssWorkCount > CSS_CLOSED_WORK_MAX || ((closedCssWorkCount & 63) === 0 && Date.now() > closedCssDeadlineAt)) {
+              summary.opaque = true;
+              summary.cross = true;
+              return;
             }
-            continue;
+            const rule = ruleList[i];
+            if (!rule) continue;
+            if (rule.type === 3) { summary.opaque = true; summary.cross = true; continue; }
+            if (rule.type === 7) {
+              const kfs = rule.cssRules;
+              if (!kfs || kfs.length === 0) { summary.unsafeKeyframes = true; continue; }
+              for (let k = 0; k < kfs.length; k++) {
+                if (++closedCssWorkCount > CSS_CLOSED_WORK_MAX || ((closedCssWorkCount & 63) === 0 && Date.now() > closedCssDeadlineAt)) {
+                  summary.opaque = true;
+                  summary.cross = true;
+                  return;
+                }
+                const kf = kfs[k];
+                if (!kf?.style || kf.style.length === 0) { summary.unsafeKeyframes = true; break; }
+                for (let j = 0; j < kf.style.length; j++) {
+                  if (++closedCssWorkCount > CSS_CLOSED_WORK_MAX) { summary.opaque = true; summary.cross = true; return; }
+                  const prop = String(kf.style[j] ?? '').toLowerCase();
+                  if (prop.startsWith('--') || CSS_CLOSED_AFFECTING.has(prop)) { summary.unsafeKeyframes = true; break; }
+                }
+                if (summary.unsafeKeyframes) break;
+              }
+              continue;
+            }
+            const sel = typeof rule.selectorText === 'string' ? rule.selectorText : '';
+            const fullSel = parentSel && sel ? `${parentSel} ${sel}` : (sel || parentSel);
+            if (rule.style && typeof rule.style.length === 'number') {
+              let touchesAffecting = false;
+              let touchesCounter = false;
+              let touchesDynamicContent = false;
+              for (let j = 0; j < rule.style.length; j++) {
+                if (++closedCssWorkCount > CSS_CLOSED_WORK_MAX || ((closedCssWorkCount & 63) === 0 && Date.now() > closedCssDeadlineAt)) {
+                  summary.opaque = true;
+                  summary.cross = true;
+                  return;
+                }
+                const prop = String(rule.style[j] ?? '').toLowerCase();
+                if (prop.startsWith('--') || CSS_CLOSED_AFFECTING.has(prop)) touchesAffecting = true;
+                if (CSS_CLOSED_COUNTER_PROPS.has(prop)) touchesCounter = true;
+                if (prop === 'all' || (prop === 'content' && isClosedDynamicCssContent(String(rule.style.getPropertyValue?.(prop) ?? '')))) {
+                  touchesDynamicContent = true;
+                }
+              }
+              if (touchesAffecting && (touchesCounter || !fullSel || CSS_CLOSED_CROSS_SEL_RE.test(fullSel))) summary.cross = true;
+              if (touchesDynamicContent && fullSel) {
+                for (const part of fullSel.split(',')) {
+                  const base = part.replace(/::?(?:before|after|marker)\b/gi, '').trim();
+                  summary.dynamicSels.push(base || '*');
+                }
+              }
+            }
+            if (rule.cssRules) walk(rule.cssRules, fullSel);
           }
-          const sel = typeof rule.selectorText === 'string' ? rule.selectorText : '';
-          const fullSel = parentSel && sel ? `${parentSel} ${sel}` : (sel || parentSel);
-          if (rule.style && typeof rule.style.length === 'number') {
-            let touchesAffecting = false;
-            let touchesCounter = false;
-            let touchesDynamicContent = false;
-            for (let j = 0; j < rule.style.length; j++) {
-              const prop = String(rule.style[j] ?? '').toLowerCase();
-              if (prop.startsWith('--') || CSS_CLOSED_AFFECTING.has(prop)) touchesAffecting = true;
-              if (CSS_CLOSED_COUNTER_PROPS.has(prop)) touchesCounter = true;
-              if (prop === 'all' || (prop === 'content' && isClosedDynamicCssContent(String(rule.style.getPropertyValue?.(prop) ?? '')))) {
-                touchesDynamicContent = true;
-              }
-            }
-            if (touchesAffecting && (touchesCounter || !fullSel || CSS_CLOSED_CROSS_SEL_RE.test(fullSel))) {
-              state.labelCssMayCrossElements = true;
-            }
-            if (touchesDynamicContent && fullSel) {
-              for (const part of fullSel.split(',')) {
-                const base = part.replace(/::?(?:before|after|marker)\b/gi, '').trim();
-                sels.push(base || '*');
-              }
-            }
-          }
-          if (rule.cssRules) walk(rule.cssRules, fullSel);
-        }
+        };
+        walk(rules, '');
+        closedCssSheetCache.set(sheet, summary);
+        return summary;
       };
       for (const sheet of sheets) {
-        let rules;
-        try { rules = sheet.cssRules; } catch { state.cssOpaque = true; state.labelCssMayCrossElements = true; continue; }
-        walk(rules, '');
+        const s = analyzeSheet(sheet);
+        if (s.opaque) state.cssOpaque = true;
+        if (s.cross) state.labelCssMayCrossElements = true;
+        if (s.unsafeKeyframes) state.hasUnsafeKeyframes = true;
+        for (const sel of s.dynamicSels) sels.push(sel);
       }
     };
     const inspectClosedGeneratedContent = (el, onStaticText = null) => {
@@ -4306,6 +4394,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     const observeClosed = (root) => {
       if (!root || state.observedClosed.has(root)) return;
       if (typeof MutationObserver !== 'function') { state.tainted = true; return; }
+      if (root.nodeType === 11 && root.slotAssignment === 'manual') { state.tainted = true; return; }
       state.observedClosed.add(root);
       const mo = new MutationObserver(onClosedMutation);
       mo.observe(root, { attributes: true, attributeOldValue: false, characterData: true, childList: true, subtree: true });
@@ -4474,7 +4563,9 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
               if (matched && !trackDeps) return true;
             }
             if (cur.tagName === 'SLOT' && typeof cur.assignedNodes === 'function') {
-              const slotHost = cur.getRootNode?.()?.host;
+              const slotRoot = cur.getRootNode?.();
+              if (slotRoot?.nodeType === 11 && slotRoot.slotAssignment === 'manual') return true;
+              const slotHost = slotRoot?.host;
               if (slotHost) registerClosedLabelDep(slotHost, trackDeps);
               const assigned = cur.assignedNodes({ flatten: true });
               if (assigned.length > 0) {
@@ -4493,6 +4584,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
             if (subClosed === 'error') { state.tainted = true; return true; }
             const subShadow = subOpen || subClosed;
             if (subShadow) {
+              if (subShadow.slotAssignment === 'manual') return true;
               if (trackDeps) {
                 if (subClosed) observeClosed(subClosed);
                 else observeLabelRoot(subOpen);
@@ -5041,18 +5133,21 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         if (isSecretClosedField(el, true)) state.tainted = true;
       }
     }
-    if (!state.overflow && !state.tainted && state.closedPrimaryTargets.size > 0) {
+    // Single shared closed-target classification helper used identically by arm & finish phases (Round 32 P2-2).
+    const checkClosedTargets = (trackDeps) => {
       for (const target of state.closedPrimaryTargets) {
-        if (state.overflow || state.tainted) break;
-        if (readClosedLabelTargets([target], true, true, null, re, null, true)) state.tainted = true;
+        if (state.overflow || state.tainted) return;
+        if (readClosedLabelTargets([target], true, trackDeps, null, re, null, true)) state.tainted = true;
       }
-    }
-    if (!state.overflow && !state.tainted && state.closedOrdinaryDescTargets.size > 0) {
       for (const target of state.closedOrdinaryDescTargets) {
-        if (state.overflow || state.tainted) break;
+        if (state.overflow || state.tainted) return;
         if (state.closedPrimaryTargets.has(target)) continue;
-        if (readClosedLabelTargets([target], true, true, null, strongDescRe)) state.tainted = true;
+        if (readClosedLabelTargets([target], true, trackDeps, null, strongDescRe, null, false)) state.tainted = true;
       }
+    };
+    state.checkClosedTargets = checkClosedTargets;
+    if (!state.overflow && !state.tainted && (state.closedPrimaryTargets.size > 0 || state.closedOrdinaryDescTargets.size > 0)) {
+      checkClosedTargets(true);
     }
     // Inspect active Web Animations touching `content`, `--*`, or `::before`/`::after` on closed roots or open label roots without CDP Animation commands (Round 17 P1-1).
     const ANIM_META_KEYS = new Set(['offset', 'computedOffset', 'easing', 'composite']);
@@ -5166,15 +5261,19 @@ function finishClosedRootGuard(token, maxNodes) {
         if (state.isSecretClosedField(el, false)) state.tainted = true;
       }
     }
-    if (!state.overflow && !state.tainted && typeof state.readClosedLabelTargets === 'function') {
-      for (const target of state.closedPrimaryTargets ?? []) {
-        if (state.overflow || state.tainted) break;
-        if (state.readClosedLabelTargets([target], true, false, null, state.re)) state.tainted = true;
-      }
-      for (const target of state.closedOrdinaryDescTargets ?? []) {
-        if (state.overflow || state.tainted) break;
-        if (state.closedPrimaryTargets?.has(target)) continue;
-        if (state.readClosedLabelTargets([target], true, false, null, state.strongDescRe)) state.tainted = true;
+    if (!state.overflow && !state.tainted) {
+      if (typeof state.checkClosedTargets === 'function') {
+        state.checkClosedTargets(false);
+      } else if (typeof state.readClosedLabelTargets === 'function') {
+        for (const target of state.closedPrimaryTargets ?? []) {
+          if (state.overflow || state.tainted) break;
+          if (state.readClosedLabelTargets([target], true, false, null, state.re, null, true)) state.tainted = true;
+        }
+        for (const target of state.closedOrdinaryDescTargets ?? []) {
+          if (state.overflow || state.tainted) break;
+          if (state.closedPrimaryTargets?.has(target)) continue;
+          if (state.readClosedLabelTargets([target], true, false, null, state.strongDescRe, null, false)) state.tainted = true;
+        }
       }
     }
     if (!state.overflow && !state.tainted && typeof state.hasContentAffectingAnim === 'function' && state.hasContentAffectingAnim()) {
@@ -6197,7 +6296,7 @@ function hearTree() {
                   if (preArmCount >= FRAMES_MAX || Date.now() > deadlineAt) break;
                   if (preArmedChildren.has(childFrameId)) continue;
                   const iframeCheck = parent.classifyNode ? await parent.classifyNode(ownerEl, '', false) : null;
-                  if (!iframeCheck || iframeCheck.marked) continue;
+                  if (!iframeCheck || iframeCheck.marked || iframeCheck.hidden) continue;
                   const prevInfo = frameInfos.get(childFrameId);
                   if (!prevInfo || !ours(prevInfo)) continue;
                   const extFrameId = await resolveChildExtFrameId(childFrameId, parent.extFrameId, prevInfo?.url);
