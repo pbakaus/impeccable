@@ -1872,13 +1872,16 @@ function normalizeSecretText(s) {
 /**
  * Broad name heuristic for unmarked password, payment card, PIN and one-time/verification code fields.
  * Covers English, major Western European Latin-script checkout/auth vocabularies (DE/ES/FR/IT/PT/NL via Latin diacritic folding),
- * common CJK/Cyrillic/Arabic auth & card terms, plus a conservative non-Latin-script fallback on text controls so localized secret fields fail closed;
- * explicit `type="password"`, `autocomplete="cc-*|*-password|one-time-code"`, and `data-impeccable-secret-field` markers remain language-independent (REN-3303, Round 20 P1-1, Round 21 P1-2).
+ * and common CJK/Cyrillic/Arabic auth & card terms; explicit `type="password"`, `autocomplete="cc-*|*-password|one-time-code"`,
+ * and `data-impeccable-secret-field` markers remain language-independent across all locales (REN-3303, Round 20 P1-1, Round 21 P1-2, Round 22 P2-5).
+ * Passive card-mention phrases sit at the end so `STRONG_SECRET_DESC` (used for contextual descriptions on unambiguous ordinary fields)
+ * still catches every explicit secret instruction (verification code, PIN, card number, password, CVV, etc.) while allowing passive billing guidance (Round 22 P1-3).
  */
-const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|kreditkarte|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|numero\s+de\s+tarjeta|tarjeta\s+de\s+(?:credito|debito|pago)|codigo\s+de\s+(?:seguridad|verificacion)|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|carte\s+(?:bancaire|de\s+credit|de\s+debit)|code\s+de\s+(?:securite|verification)|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|carta\s+di\s+(?:credito|debito)|codice\s+di\s+(?:sicurezza|verifica)|data\s+di\s+scadenza|numero\s+do\s+cartao|cartao\s+de\s+(?:credito|debito)|codigo\s+de\s+(?:seguranca|verificacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:credit|debit|payment)\s+card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|email|temp(?:orary)?|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|re\s*enter|verify|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|email|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|\d+\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|暗証番号|カード番号|クレジットカード|デビットカード|セキュリティコード|有効期限|認証コード|確認コード|ワンタイム|秘密鍵|密码|密碼|卡号|卡號|信用卡|安全码|安全碼|有效期|验证码|驗證碼|动态口令|動態口令|비밀번호|카드\s*번호|신용카드|보안\s*코드|유효\s*기간|인증\s*번호|인증\s*코드|пароль|номер\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|كلمة\s+المرور|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|(?!\p{Script=Latin})\p{L}/iu;
-/** Unambiguous ordinary field identities whose contextual billing/help descriptions (e.g. "Postal code for the billing address of your credit card") must not trigger secret redaction unless carrying an explicit secret marker or direct code token (Round 20 P2-3). */
-const ORDINARY_FIELD_NAME = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|email(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number)(?:\s+(?:optional|required))?$/i;
-const STRONG_SECRET_DESC = /\b(?:cvv2?|cvc2?|csc|cvn|otp|totp|2\s*fa|mfa|ssn)\b/i;
+const SECRET_NAME = /passw|\bpass\s+word\b|pwd|\bpass\s*code\b|\bpass\s*phrase\b|\b(?:passwort|kennwort|contrasena|clave\s+de\s+acceso|mot\s+de\s+passe|palavra\s*passe|wachtwoord|geheimzahl)\b|\b(?:kartennummer|kreditkartennummer|sicherheitscode|prufziffer|ablaufdatum|gultig\s+bis|bestatigungscode|numero\s+de\s+tarjeta|codigo\s+de\s+(?:seguridad|verificacion)|fecha\s+de\s+(?:caducidad|vencimiento|expiracion)|numero\s+de\s+carte|code\s+de\s+(?:securite|verification)|cryptogramme|date\s+d\s*expiration|numero\s+(?:di\s+|della\s+)?carta|codice\s+di\s+(?:sicurezza|verifica)|data\s+di\s+scadenza|numero\s+do\s+cartao|codigo\s+de\s+(?:seguranca|verificacao)|data\s+de\s+validade|kaartnummer|vervaldatum|beveiligingscode|verificatiecode)\b|\b(?:card|cc)\s+(?:(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)(?:\s+(?:num(?:ber)?|code|value|digits?))?|id(?:entification)?(?:\s+(?:num(?:ber)?|code|no))?|cvv2?|cvc2?|pin|holder)\b|#)|\b(?:card|cc)(?:num(?:ber)?|no|digits?|exp(?:ir(?:es|y|ation))?|code|sec(?:urity)?|verif(?:y|ication)|cvv2?|cvc2?|pin|holder)\b|\bprimary\s+account\s+num(?:ber)?\b|\bpersonal\s+id(?:entification)?\s*(?:(?:num(?:ber)?|no)\b|#)|\b(?:cid|pan)\b|\b(?:num(?:ber)?|name|holder|digits?|code|sec(?:urity)?\s*code|expir(?:es|y|ation)(?:\s*date)?)\s+on\s+(?:the\s+)?(?:your\s+)?(?:credit\s+|debit\s+|payment\s+)?card\b|\b(?:cvv2?|cvc2?|csc|cvn)\b|\b(?:valid|good)\s+(?:thru|through)\b|\bexp(?:ir(?:es|y|ation))?\s*(?:date|month|year|mm|yy|yyyy)\b|^exp(?:ir(?:es|y|ation))?(?:\s+(?:optional|required|date|month|year|mm|yy|yyyy|on))*$|^mm\s*yy(?:yy)?$|\b(?:verif(?:y|ication)|security|authenticator|recovery|backup|one\s*time|two\s*factor|2\s*fa|mfa|totp|otp|auth(?:entication)?|login|sign\s*in|confirm(?:ation)?|sms|email|temp(?:orary)?|reset|pin)\s*(?:code|num(?:ber)?|token|key|digits?|pin)\b|\b(?:secret|private|api|access|recovery|backup|encryption|signing)\s*(?:key|token|phrase)\b|\b(?:social\s+security(?:\s+(?:(?:num(?:ber)?|no)\b|#))?|ssn)\b|\b\d+\s*digit\s*(?:code|pin|otp|token)\b|\bauthenticator\b|\b(?:security|card|atm|debit|credit|bank|account|user|pass|unlock|access|wallet|payment|login|sign\s+in|confirm|re\s*enter|verify|change|set|create|choose|reset|new|current|old|temp(?:orary)?|recovery|backup|personal|app|device|phone|sim|sms|email|mfa|2\s*fa|two\s*factor|one\s*time|verif(?:y|ication)|auth(?:enticator)?|transfer|withdraw(?:al)?|checkout|billing|funding|enter|type|input|my|your|\d+\s*digit)\s+(?:(?:the|your|this|a)\s+)?pin\b|\bpin\s+(?:(?:code|num(?:ber)?|no|entry|field|input|value|digits?|required|needed)\b|#|for\s+(?:(?:this|your|the|my|a)\s+)?(?:card|account|wallet|device|app|sim|bank|login|unlock|payment|transfer|checkout)\b|to\s+(?:confirm|verify|unlock|continue|pay|sign\s+in)\b)|^(?:the\s+)?pin(?:\s+(?:optional|required|\d+(?:\s*digits?)?))*$|\b(?:otp|2\s*fa|mfa|totp)\b|パスワード|パスコード|パスフレーズ|暗証番号|カード番号|カード名義|セキュリティコード|セキュリティ番号|有効期限|認証コード|確認コード|確認番号|ワンタイム|秘密鍵|シークレットキー|マイナンバー|密码|密碼|口令|通行码|通行碼|卡号|卡號|持卡人|安全码|安全碼|校验码|校驗碼|有效期|到期日|验证码|驗證碼|动态码|動態碼|动态口令|動態口令|一次性密码|一次性密碼|密钥|密鑰|私钥|私鑰|비밀번호|패스워드|암호|카드\s*번호|카드\s*소유자|보안\s*코드|보안\s*번호|유효\s*기간|만료일|인증\s*번호|인증\s*코드|확인\s*코드|일회용|비밀\s*키|보안\s*핀|пароль|код\s+доступа|номер\s+карты|владелец\s+карты|код\s+безопасности|срок\s+действия|код\s+подтверждения|проверочный\s+код|одноразовый\s+код|пин\s*код|секретный\s+ключ|كلمة\s+المرور|كلمة\s+السر|رقم\s+البطاقة|رمز\s+الأمان|رمز\s+التحقق|تاريخ\s+الانتهاء|الرقم\s+السري|\b(?:credit|debit|payment)\s+card\b|\b(?:kreditkarte|tarjeta\s+de\s+(?:credito|debito|pago)|carte\s+(?:bancaire|de\s+credit|de\s+debit)|carta\s+di\s+(?:credito|debito)|cartao\s+de\s+(?:credito|debito))\b|クレジットカード|デビットカード|プリペイドカード|银行卡|銀行卡|信用卡|借记卡|借記卡|신용카드|체크카드|банковск[\p{L}]*\s+карт[\p{L}]*|кредитн[\p{L}]*\s+карт[\p{L}]*|بطاقة\s+(?:الائتمان|الدفع)/iu;
+/** Unambiguous ordinary field identities whose contextual billing/help descriptions may mention passive credit/debit/payment card context without triggering redaction, while explicit secret instructions still redact (Round 20 P2-3, Round 22 P1-3, P2-5). */
+const ORDINARY_FIELD_NAME = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|email(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\s+postal|direccion(?:\s+de\s+(?:facturacion|envio))?|ciudad|pais|code\s+postal|adresse(?:\s+de\s+(?:facturation|livraison))?|ville|pays|codice\s+postale|indirizzo|citta|cep|endereco|postcode|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\s*주소|검색|почтовый\s+индекс|адрес|город|поиск)(?:\s+(?:optional|required))?$/iu;
+/** Explicit secret-entry instructions that ALWAYS redact a field's contextual description even when its primary name is ordinary (omits only passive credit/debit/payment card mentions, Round 22 P1-3). */
+const STRONG_SECRET_DESC = new RegExp(SECRET_NAME.source.replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, ''), 'iu');
 /** Maximum DOM nodes walked across one guarded tree read before failing closed. */
 const GUARD_NODES_MAX = 50_000;
 /** Maximum flagged elements tracked per frame before failing closed. */
@@ -2056,7 +2059,7 @@ function secretField(node, label = '', textLike = true) {
  * instead of retaining raw label text (P2-5), arms an automatic expiry timer (P2-7), and keeps observers active
  * through membership checks and `withoutSecrets` DOM descriptions until `sealTreeGuardInWorld` (P1-1).
  */
-function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, maxFlagged, maxEntries, ttlMs) {
+function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, maxFlagged, maxEntries, ttlMs, strongDescPattern = '') {
   const KEY = '__impeccableTreeGuards';
   const observers = [];
   const listeners = [];
@@ -2087,8 +2090,10 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       guards.delete(oldest);
     }
     const re = new RegExp(namePattern, 'iu');
-    const ordinaryRe = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|email(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number)(?:\s+(?:optional|required))?$/i;
-    const strongDescRe = /\b(?:cvv2?|cvc2?|csc|cvn|otp|totp|2\s*fa|mfa|ssn)\b/i;
+    const ordinaryRe = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|email(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\s+postal|direccion(?:\s+de\s+(?:facturacion|envio))?|ciudad|pais|code\s+postal|adresse(?:\s+de\s+(?:facturation|livraison))?|ville|pays|codice\s+postale|indirizzo|citta|cep|endereco|postcode|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\s*주소|검색|почтовый\s+индекс|адрес|город|поиск)(?:\s+(?:optional|required))?$/iu;
+    const strongDescRe = typeof strongDescPattern === 'string' && strongDescPattern
+      ? new RegExp(strongDescPattern, 'iu')
+      : new RegExp(namePattern.replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, ''), 'iu');
     const norm = typeof normFn === 'function' ? normFn : (s) => String(s ?? '');
     const hash32 = (str) => {
       let h = 0x811c9dc5;
@@ -2246,10 +2251,17 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       const desc = collectAriaRefs(el, el, ['aria-describedby'], ['ariaDescribedByElements']);
       const primaryTargets = [...prim.refs];
       if (el.labels) {
-        for (let i = 0; i < el.labels.length; i++) if (el.labels[i]) primaryTargets.push(el.labels[i]);
+        for (let i = 0; i < el.labels.length; i++) if (el.labels[i] && !primaryTargets.includes(el.labels[i])) primaryTargets.push(el.labels[i]);
+      }
+      // Custom text controls (contenteditable / ARIA textbox) lack native `.labels`: discover bounded enclosing `<label>` ancestors just as closed-root guards do (Round 22 P1-2).
+      let ancLbl = el.parentNode;
+      let lblHops = 0;
+      while (ancLbl && ++lblHops <= 50) {
+        if (ancLbl.nodeType === 1 && ancLbl.tagName === 'LABEL' && !primaryTargets.includes(ancLbl)) primaryTargets.push(ancLbl);
+        ancLbl = ancLbl.parentNode;
       }
       const descTargets = [...desc.refs];
-      return { primaryTargets, descTargets, targets: [...primaryTargets, ...descTargets], truncated: prim.truncated || desc.truncated };
+      return { primaryTargets, descTargets, targets: [...primaryTargets, ...descTargets], truncated: prim.truncated || desc.truncated || lblHops > 50 };
     };
     const observedRoots = state.observedRoots;
     let observeRoot = () => {};
@@ -2533,6 +2545,16 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       }
       return { tainted: false, matched, isOrdinary, hash: (h >>> 0).toString(16) };
     };
+    // Single primary-attribute classifier shared by `isSecretEl` and `sigOf` so ordinary-field attribution stays identical across classification, hashing, and seal revalidation (Round 22 P2-4).
+    const inspectPrimaryAttrs = (el) => {
+      let ordinary = false;
+      for (const k of ['name', 'id', 'placeholder', 'aria-label']) {
+        const a = readAttr(el, k);
+        if (a.overflow || (a.value && matchesBoundedText(a.value))) return { secret: true, ordinary: false };
+        if (k !== 'id' && a.value && isOrdinaryText(a.value)) ordinary = true;
+      }
+      return { secret: false, ordinary };
+    };
     const isSecretEl = (el, trackDeps = false, forceTextLike = false) => {
       if (el?.nodeType !== 1) return false;
       // Short-circuit on marked elements and descendants before inspecting attributes or labels (Round 6 P2-3).
@@ -2548,15 +2570,11 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
       if (classifyAsText) {
         // Any `:defined` custom element that is itself a text-like control can hold unobservable `ElementInternals` names/descriptions (Round 21 P1-1).
         if (isDefinedCustomEl(el)) return true;
-        let ordinaryAttr = false;
-        for (const k of ['name', 'id', 'placeholder', 'aria-label']) {
-          const a = readAttr(el, k);
-          if (a.overflow || (a.value && matchesBoundedText(a.value))) return true;
-          if (k !== 'id' && a.value && isOrdinaryText(a.value)) ordinaryAttr = true;
-        }
-        const info = labelInfo(el, trackDeps, false, ordinaryAttr);
+        const primary = inspectPrimaryAttrs(el);
+        if (primary.secret) return true;
+        const info = labelInfo(el, trackDeps, false, primary.ordinary);
         if (info.tainted || info.matched) return true;
-        const descMatcher = (info.isOrdinary || ordinaryAttr) ? strongDescRe : re;
+        const descMatcher = (info.isOrdinary || primary.ordinary) ? strongDescRe : re;
         for (const k of ['title', 'aria-description']) {
           const a = readAttr(el, k);
           if (a.overflow || (a.value && matchesBoundedText(a.value, descMatcher))) return true;
@@ -2567,7 +2585,9 @@ function armTreeGuardInWorld(token, homeOrigin, namePattern, normFn, maxNodes, m
     // Retain a streaming fixed-width hash rather than raw label text, fail closed on oversized attributes, and never read/hash descendants of marked wrappers (P2-5, Round 6 P2-3, Round 9 P1-1).
     const sigOf = (el, trackDeps = false) => {
       if (isMarked(el) || hasMarkedAncestor(el)) return 'tainted';
-      const info = labelInfo(el, trackDeps);
+      const primary = (!isField(el) || isTextLike(el)) ? inspectPrimaryAttrs(el) : { secret: false, ordinary: false };
+      if (primary.secret) return 'tainted';
+      const info = labelInfo(el, trackDeps, true, primary.ordinary);
       if (info.tainted || (info.matched && (!isField(el) || isTextLike(el)))) return 'tainted';
       const parts = [];
       for (const k of watchAttrs) {
@@ -3402,7 +3422,7 @@ function cancelTreeGuardInWorld(token) {
  * is absent (P2-6), applies full observation to closed roots AND open shadow roots nested beneath them (P1-1),
  * and arms an automatic expiry timer (P2-7).
  */
-function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries, ttlMs) {
+function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries, ttlMs, strongDescPattern = '') {
   const KEY = '__impeccableClosedGuards';
   const observers = [];
   const listeners = [];
@@ -3443,8 +3463,10 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     }
     const html = 'http://www.w3.org/1999/xhtml';
     const re = typeof namePattern === 'string' && namePattern ? new RegExp(namePattern, 'iu') : null;
-    const ordinaryRe = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|email(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number)(?:\s+(?:optional|required))?$/i;
-    const strongDescRe = /\b(?:cvv2?|cvc2?|csc|cvn|otp|totp|2\s*fa|mfa|ssn)\b/i;
+    const ordinaryRe = /^(?:(?:billing|shipping|mailing|home|work|delivery|street)\s+)?(?:postal\s*code|post\s*code|zip(?:\s*code)?|city|town|state|province|region|country|county|street(?:\s+address)?|address(?:\s+line\s*\d+)?|apt|apartment|suite|unit|promo\s*code|coupon\s*code|discount\s*code|voucher\s*code|referral\s*code|email(?:\s+address)?|phone(?:\s+number)?|first\s+name|last\s+name|full\s+name|company(?:\s+name)?|card\s+title|map\s+pin|pin\s+to\s+top|pin\s+note|postcard\s+number|postleitzahl|rechnungsadresse|lieferadresse|strasse|stadt|land|codigo\s+postal|direccion(?:\s+de\s+(?:facturacion|envio))?|ciudad|pais|code\s+postal|adresse(?:\s+de\s+(?:facturation|livraison))?|ville|pays|codice\s+postale|indirizzo|citta|cep|endereco|postcode|郵便番号|住所|請求先住所|市区町村|お名前|メール(?:アドレス)?|電話番号|検索|クーポンコード|邮政编码|郵政編碼|邮编|郵編|地址|账单地址|賬單地址|城市|搜索|우편번호|주소|청구\s*주소|검색|почтовый\s+индекс|адрес|город|поиск)(?:\s+(?:optional|required))?$/iu;
+    const strongDescRe = typeof strongDescPattern === 'string' && strongDescPattern
+      ? new RegExp(strongDescPattern, 'iu')
+      : (re ? new RegExp(namePattern.replace(/\|\\b\(\?:credit\|debit\|payment\)\\s\+card\\b[\s\S]*$/, ''), 'iu') : null);
     const norm = (s) => String(s ?? '').normalize('NFKC').replace(/[\u00C0-\u024F\u1E00-\u1EFF]/g, (c) => c.normalize('NFD').replace(/[\u0300-\u036f]/g, '')).replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([a-zA-Z])(\d)/g, '$1 $2').replace(/(\d)([a-zA-Z])/g, '$1 $2').replace(/#/g, ' # ').replace(/[^\p{L}\p{N}#]+/gu, ' ').trim();
     const nonText = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|time)$/;
     const fieldRoles = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
@@ -3502,9 +3524,9 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     const state = {
       token, docToken, armedAt: now, timer: null, excluded: false, hadClosed: new Set(), hadOpenInClosed: new Set(),
       observedOpen: new Set(), observedClosed: new Set(), observedLabelRoots: new Set(), labelDeps: new Set(),
-      closedHostAncestors: new Set(), closedHostAncestorIds: new Set(), closedLabelAncestors: new Set(),
+      closedHostAncestors: new Set(), closedHostAncestorIds: new Set(), closedLabelAncestors: new Set(), lightMarked: new Set(),
       closedFields: [], closedLabelTargets: new Set(), dynamicContentSelectors: new Map(), cssOpaque: false, labelCssMayCrossElements: false, hasUnsafeKeyframes: false, observers, listeners, tainted: false, hasClosedRoots: false,
-      overflow: false, budget: 0, onHostChange: null, onLabelDepMutation: null, isSecretClosedField: null, readClosedLabelTargets: null,
+      overflow: false, budget: 0, onHostChange: null, onLightMarkerChange: null, onLabelDepMutation: null, isSecretClosedField: null, readClosedLabelTargets: null,
     };
     const composedParent = (node) => node?.assignedSlot ?? node?.parentNode ?? node?.host ?? null;
     const hasMarkedAncestor = (node) => {
@@ -3973,6 +3995,19 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       return false;
     };
     state.isSecretClosedField = isSecretClosedField;
+    const isInLightMarked = (node) => {
+      let cur = node;
+      let hops = 0;
+      while (cur && ++hops <= 200) {
+        if (state.lightMarked.has(cur) || isMarked(cur)) return true;
+        cur = composedParent(cur);
+      }
+      return hops > 200;
+    };
+    const onLightMarkerChange = (records) => {
+      if (records && records.length > 0 && !state.overflow) state.tainted = true;
+    };
+    state.onLightMarkerChange = onLightMarkerChange;
     const observeStructure = (root) => {
       if (state.observedOpen.has(root)) return;
       if (typeof MutationObserver !== 'function') { state.tainted = true; return; }
@@ -3980,6 +4015,10 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
       const mo = new MutationObserver(onHostChange);
       mo.observe(root, { childList: true, subtree: true });
       observers.push({ mo, kind: 'structure' });
+      // Track light-DOM secret marker & password/autocomplete attribute changes continuously from the very first scan so markers cannot be stripped between guard installations (Round 22 P1-1).
+      const moMark = new MutationObserver(onLightMarkerChange);
+      moMark.observe(root, { attributes: true, attributeFilter: ['data-impeccable-secret-field', 'data-impeccable-secret-maybe', 'type', 'autocomplete'], attributeOldValue: false, subtree: true });
+      observers.push({ mo: moMark, kind: 'light-marker' });
     };
     const checkSubtreeForClosed = (startNode) => {
       if (!startNode || state.overflow || state.tainted) return;
@@ -3988,6 +4027,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
         const cur = stack.pop();
         if (!cur || cur.nodeType !== 1) continue;
         if (++state.budget > maxNodes) { state.overflow = true; return; }
+        if (isMarked(cur) || state.lightMarked.has(cur)) { state.tainted = true; return; }
         if (cur.shadowRoot) {
           // Any added or removed subtree containing an unobserved open shadow root lacks continuous history (Round 5 P1-1).
           if (!state.observedOpen.has(cur.shadowRoot)) { state.tainted = true; return; }
@@ -4002,6 +4042,7 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     function onHostChange(records) {
       for (const rec of records) {
         if (state.overflow || state.tainted) return;
+        if (isInLightMarked(rec.target)) { state.tainted = true; return; }
         for (const added of rec.addedNodes) if (added?.nodeType === 1) checkSubtreeForClosed(added);
         for (const removed of rec.removedNodes) if (removed?.nodeType === 1) checkSubtreeForClosed(removed);
       }
@@ -4015,8 +4056,10 @@ function armClosedRootGuard(token, homeOrigin, namePattern, maxNodes, maxEntries
     while (stack.length && !state.overflow) {
       const [el, closedNow, markedNow] = stack.pop();
       if (++state.budget > maxNodes) { state.overflow = true; break; }
-      const nextMarked = markedNow || isMarked(el);
+      const ownMarked = isMarked(el);
+      const nextMarked = markedNow || ownMarked;
       if (closedNow && nextMarked) state.tainted = true;
+      else if (!closedNow && ownMarked) state.lightMarked.add(el);
       else if (isField(el) || el.tagName?.includes('-') || el.hasAttribute?.('is')) {
         allFields.push(el);
         if (closedNow) state.closedFields.push(el);
@@ -4236,6 +4279,7 @@ function finishClosedRootGuard(token, maxNodes) {
       const recs = entry.mo.takeRecords();
       if (recs.length) {
         if (entry.kind === 'structure') state.onHostChange(recs);
+        else if (entry.kind === 'light-marker') state.onLightMarkerChange(recs);
         else if (entry.kind === 'label') state.onLabelDepMutation(recs);
         else if (typeof state.onClosedMutation === 'function') state.onClosedMutation(recs);
         else state.tainted = true;
@@ -4269,6 +4313,11 @@ function finishClosedRootGuard(token, maxNodes) {
         }
       }
       for (let c = el.firstElementChild; c; c = c.nextElementSibling) stack.push([c, closedNow, nextMarked]);
+    }
+    if (!state.overflow && !state.tainted && state.lightMarked instanceof Set) {
+      for (const el of state.lightMarked) {
+        if (!el || el.isConnected === false || !isMarked(el)) { state.tainted = true; break; }
+      }
     }
     if (!state.overflow && !state.tainted && typeof state.isSecretClosedField === 'function') {
       for (const el of state.closedFields ?? []) {
@@ -4817,7 +4866,7 @@ async function armAndReadFrame(frameId, targetFrameId, expectedClosed, closedTok
   // Track attempted arms separately from confirmed cleanup and cancel late-resolving timed-out arms (Round 10 P3-5).
   let armTimedOut = false;
   const armPromise = cmd('Runtime.evaluate', {
-    expression: `(${armTreeGuardInWorld})(${JSON.stringify(token)}, ${JSON.stringify(homeOrigin)}, ${JSON.stringify(SECRET_NAME.source)}, (${normalizeSecretText}), ${GUARD_NODES_MAX}, ${GUARD_FLAGGED_MAX}, ${GUARD_ENTRIES_MAX}, ${GUARD_TTL_MS})`,
+    expression: `(${armTreeGuardInWorld})(${JSON.stringify(token)}, ${JSON.stringify(homeOrigin)}, ${JSON.stringify(SECRET_NAME.source)}, (${normalizeSecretText}), ${GUARD_NODES_MAX}, ${GUARD_FLAGGED_MAX}, ${GUARD_ENTRIES_MAX}, ${GUARD_TTL_MS}, ${JSON.stringify(STRONG_SECRET_DESC.source)})`,
     contextId,
     returnByValue: true,
   }).then((r) => {
@@ -4870,7 +4919,7 @@ function hearTree() {
         target: { tabId, frameIds: [extFrameId] },
         injectImmediately: true,
         func: armClosedRootGuard,
-        args: [closedToken, home, SECRET_NAME.source, GUARD_NODES_MAX, GUARD_ENTRIES_MAX, GUARD_TTL_MS],
+        args: [closedToken, home, SECRET_NAME.source, GUARD_NODES_MAX, GUARD_ENTRIES_MAX, GUARD_TTL_MS, STRONG_SECRET_DESC.source],
       })).then((lateRes) => {
         if (closedArmTimedOut && Array.isArray(lateRes)) {
           const hit = lateRes.find((item) => item?.frameId === extFrameId);

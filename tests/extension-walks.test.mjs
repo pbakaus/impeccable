@@ -2924,20 +2924,38 @@ describe('walk worker', () => {
         const r21ZhPwd = makeEl('input', { type: 'text', 'aria-label': '密码' });
         const r21KoPwd = makeEl('input', { type: 'text', 'aria-label': '비밀번호' });
         const r21RuPwd = makeEl('input', { type: 'text', 'aria-label': 'Пароль' });
-        const r21JaUnk = makeEl('input', { type: 'text', 'aria-label': '未知のラベル' });
+        const r21JaZip = makeEl('input', { type: 'text', id: '郵便番号', 'aria-label': 'Postal code' });
+        const r21JaSearch = makeEl('input', { type: 'text', 'aria-label': '検索' });
+        const r21ZhZip = makeEl('input', { type: 'text', 'aria-label': '邮政编码' });
+        const r21KoZip = makeEl('input', { type: 'text', 'aria-label': '우편번호' });
+        const r21RuZip = makeEl('input', { type: 'text', 'aria-label': 'Почтовый индекс' });
         const r21DeOk = makeEl('input', { type: 'text', 'aria-label': 'Überweisung' });
         const r21EsCard = makeEl('input', { type: 'text', 'aria-label': 'Número de tarjeta' });
+        const r21ArPwd = makeEl('input', { type: 'text', 'aria-label': 'كلمة المرور' });
         const r21JaCssLbl = makeEl('label', { for: 'r21-ja-css' }, []);
         const r21JaCssIn = makeEl('input', { type: 'text', id: 'r21-ja-css' });
         r21JaCssIn.labels = [r21JaCssLbl];
-        const r21Body = makeEl('body', {}, [r21DefinedBox, r21UndefBox, r21WrapHost, r21JaCard, r21JaOtp, r21ZhPwd, r21KoPwd, r21RuPwd, r21JaUnk, r21DeOk, r21EsCard, r21JaCssLbl, r21JaCssIn]);
+        // Round 22 P1-2: Enclosing `<label>` around contenteditable span and ARIA textbox (no native `.labels`).
+        const r22EditableSpan = makeEl('span', { contenteditable: 'true' }, [makeText('4242-EDIT')]);
+        const r22EnclosingLbl1 = makeEl('label', {}, [makeText('Card number '), r22EditableSpan]);
+        const r22RoleBox = makeEl('div', { role: 'textbox' }, [makeText('918273-ROLE')]);
+        const r22EnclosingLbl2 = makeEl('label', {}, [makeText('Verification code '), r22RoleBox]);
+        // Round 22 P1-3 & P2-4: Ordinary field with explicit secret description MUST redact, while attribute-labelled "Postal code" with passive credit-card billing guidance stays intact in BOTH isSecretEl AND sigOf!
+        const r22EmailOtp = makeEl('input', { type: 'text', 'aria-label': 'Email', 'aria-description': 'Enter the verification code sent to your email' });
+        const r22ZipPin = makeEl('input', { type: 'text', 'aria-label': 'Postal code', 'aria-description': 'Enter your security PIN' });
+        const r22ZipCardNum = makeEl('input', { type: 'text', 'aria-label': 'Postal code', 'aria-description': 'Enter your card number' });
+        const r22AttrBillingHelp = makeEl('span', { id: 'r22-attr-help' }, [makeText('Postal code for the billing address of your credit card')]);
+        const r22AttrZipOk = makeEl('input', { type: 'text', 'aria-label': 'Postal code', 'aria-describedby': 'r22-attr-help' });
+        const r22JaBillingHelp = makeEl('span', { id: 'r22-ja-help' }, [makeText('クレジットカードの請求先郵便番号')]);
+        const r22JaZipBillingOk = makeEl('input', { type: 'text', 'aria-label': '郵便番号', 'aria-describedby': 'r22-ja-help' });
+        const r21Body = makeEl('body', {}, [r21DefinedBox, r21UndefBox, r21WrapHost, r21JaCard, r21JaOtp, r21ZhPwd, r21KoPwd, r21RuPwd, r21ArPwd, r21JaZip, r21JaSearch, r21ZhZip, r21KoZip, r21RuZip, r21DeOk, r21EsCard, r21JaCssLbl, r21JaCssIn, r22EnclosingLbl1, r22EnclosingLbl2, r22EmailOtp, r22ZipPin, r22ZipCardNum, r22AttrBillingHelp, r22AttrZipOk, r22JaBillingHelp, r22JaZipBillingOk]);
         const r21Doc = {
           nodeType: 9,
           firstElementChild: makeEl('html', {}, [r21Body]),
           body: r21Body,
-          getElementById: (id) => (id === 'r21-ja-css' ? r21JaCssIn : null),
+          getElementById: (id) => (id === 'r21-ja-css' ? r21JaCssIn : id === 'r22-attr-help' ? r22AttrBillingHelp : id === 'r22-ja-help' ? r22JaBillingHelp : null),
         };
-        for (const n of [r21DefinedBox, r21UndefBox, r21WrapHost, r21JaCard, r21JaOtp, r21ZhPwd, r21KoPwd, r21RuPwd, r21JaUnk, r21DeOk, r21EsCard, r21JaCssLbl, r21JaCssIn]) n.getRootNode = () => r21Doc;
+        for (const n of [r21DefinedBox, r21UndefBox, r21WrapHost, r21JaCard, r21JaOtp, r21ZhPwd, r21KoPwd, r21RuPwd, r21ArPwd, r21JaZip, r21JaSearch, r21ZhZip, r21KoZip, r21RuZip, r21DeOk, r21EsCard, r21JaCssLbl, r21JaCssIn, r22EnclosingLbl1, r22EditableSpan, r22EnclosingLbl2, r22RoleBox, r22EmailOtp, r22ZipPin, r22ZipCardNum, r22AttrBillingHelp, r22AttrZipOk, r22JaBillingHelp, r22JaZipBillingOk]) n.getRootNode = () => r21Doc;
         r21NativeIn.getRootNode = () => r21WrapHost.shadowRoot;
         const r21Sb = vm.createContext({
           globalThis: null, document: r21Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
@@ -2954,11 +2972,21 @@ describe('walk worker', () => {
         assert.equal(r21Cls.call(r21UndefBox, 'r21', true, true, false).secret, false, 'undefined custom textbox stays readable in classifyNodeInWorld (Round 21 P1-1)');
         assert.equal(r21St.secret.has(r21WrapHost), false, ':defined custom wrapper around native input stays unflagged (Round 21 P1-1)');
         assert.equal(r21St.secret.has(r21NativeIn), false, 'native input inside :defined custom shadow root stays unflagged (Round 21 P1-1)');
-        // Round 21 P1-2: Non-Latin labels & semantic non-Latin ::before generated content are redacted while Latin ordinary labels stay intact!
-        for (const [el, desc] of [[r21JaCard, 'カード番号'], [r21JaOtp, '認証コード'], [r21ZhPwd, '密码'], [r21KoPwd, '비밀번호'], [r21RuPwd, 'Пароль'], [r21JaUnk, '未知のラベル'], [r21EsCard, 'Número de tarjeta'], [r21JaCssIn, '::before カード番号']]) {
+        // Round 21 P1-2 + Round 22 P2-5: Localized non-Latin secret labels redact while ordinary non-Latin fields & non-Latin IDs stay readable!
+        for (const [el, desc] of [[r21JaCard, 'カード番号'], [r21JaOtp, '認証コード'], [r21ZhPwd, '密码'], [r21KoPwd, '비밀번호'], [r21RuPwd, 'Пароль'], [r21ArPwd, 'كلمة المرور'], [r21EsCard, 'Número de tarjeta'], [r21JaCssIn, '::before カード番号']]) {
           assert.equal(r21St.secret.has(el), true, `non-Latin / localized label "${desc}" flagged (Round 21 P1-2)`);
         }
-        assert.equal(r21St.secret.has(r21DeOk), false, 'ordinary Latin label "Überweisung" stays unflagged (Round 21 P1-2)');
+        for (const [el, desc] of [[r21JaZip, 'Postal code w/ Japanese id'], [r21JaSearch, '検索'], [r21ZhZip, '邮政编码'], [r21KoZip, '우편번호'], [r21RuZip, 'Почтовый индекс'], [r21DeOk, 'Überweisung'], [r22AttrZipOk, 'aria-label Postal code w/ billing credit-card help'], [r22JaZipBillingOk, '郵便番号 w/ passive credit-card help']]) {
+          assert.equal(r21St.secret.has(el), false, `ordinary localized / attribute-labelled field "${desc}" stays unflagged in BOTH isSecretEl and sigOf (Round 22 P2-4, P2-5)`);
+        }
+        // Round 22 P1-2: Enclosing `<label>` semantics on custom controls without native `.labels`!
+        assert.equal(r21St.secret.has(r22EditableSpan), true, 'contenteditable span inside `<label>Card number</label>` is flagged pre-snapshot (Round 22 P1-2)');
+        assert.equal(r21St.secret.has(r22RoleBox), true, 'role="textbox" div inside `<label>Verification code</label>` is flagged pre-snapshot (Round 22 P1-2)');
+        assert.ok(r21St.labelDeps.get(r22EnclosingLbl1)?.has(r22EditableSpan), 'enclosing label registered as mutation dependency for contenteditable control (Round 22 P1-2)');
+        // Round 22 P1-3: Ordinary primary names do NOT override explicit secret instructions in descriptions!
+        assert.equal(r21St.secret.has(r22EmailOtp), true, '"Email" with verification-code description is flagged (Round 22 P1-3)');
+        assert.equal(r21St.secret.has(r22ZipPin), true, '"Postal code" with security-PIN description is flagged (Round 22 P1-3)');
+        assert.equal(r21St.secret.has(r22ZipCardNum), true, '"Postal code" with card-number description is flagged (Round 22 P1-3)');
         // Simulate mid-read customElements.define() upgrade on r21UndefBox -> sealTreeGuardInWorld must fail closed!
         const r21Fin = vm.runInContext(`(${finSrc})("r21", 1000)`, r21Sb);
         assert.equal(r21Fin.status, 'check');
@@ -3060,6 +3088,37 @@ describe('walk worker', () => {
         r21LabelMo2.cb([{ type: 'attributes', target: r21BadgeWrap, attributeName: 'data-impeccable-secret-field' }]);
         assert.equal(r21ClosedSb.__impeccableClosedGuards.get('r21c-anc').tainted, true, 'mutating closed-host ancestor taints closed guard (Round 21 P2-4)');
         vm.runInContext(`(${closedFinSrc})("r21c-anc", 5000)`, r21ClosedSb);
+
+        // Round 22 P1-1: Light-DOM marked wrapper stripped between `armClosedRootGuard` and `armTreeGuardInWorld` is caught continuously by `armClosedRootGuard`!
+        const r22LightMarkedWrap = makeEl('div', { 'data-impeccable-secret-field': '' }, [makeEl('span', {}, [makeText('4242-LIGHT-STRIP')])]);
+        const r22LightBody = makeEl('body', {}, [r22LightMarkedWrap]);
+        const r22LightDoc = { nodeType: 9, firstElementChild: makeEl('html', {}, [r22LightBody]), body: r22LightBody, getElementById: () => null };
+        r22LightMarkedWrap.getRootNode = () => r22LightDoc;
+        r22LightBody.getRootNode = () => r22LightDoc;
+        const r22LightMos = [];
+        class R22LightMO {
+          constructor(cb) { this.cb = cb; r22LightMos.push(this); }
+          observe(target, opts) { this.target = target; this.opts = opts; }
+          takeRecords() { return []; }
+          disconnect() {}
+        }
+        const r22LightSb = vm.createContext({
+          globalThis: null, document: r22LightDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          chrome: { dom: { openOrClosedShadowRoot: () => null } },
+          MutationObserver: R22LightMO, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r22LightSb.globalThis = r22LightSb;
+        // Static light-DOM marked wrapper stays untainted (handled by armTreeGuardInWorld).
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r22l-static", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r22LightSb).closedTainted, false);
+        assert.equal(vm.runInContext(`(${closedFinSrc})("r22l-static", 5000)`, r22LightSb).closedTainted, false, 'static light-DOM marked wrapper stays untainted in closed guard (Round 22 P1-1)');
+        // Stripping the light-DOM marker right after `armClosedRootGuard` taints even without any closed root!
+        r22LightMos.length = 0;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r22l-strip", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r22LightSb).closedTainted, false);
+        const r22MarkMo = r22LightMos.find((m) => m.opts?.attributeFilter?.includes('data-impeccable-secret-field'));
+        assert.ok(r22MarkMo, 'light-DOM marker observer armed atomically with first scan (Round 22 P1-1)');
+        r22LightMarkedWrap.removeAttribute('data-impeccable-secret-field');
+        r22MarkMo.cb([{ type: 'attributes', target: r22LightMarkedWrap, attributeName: 'data-impeccable-secret-field' }]);
+        assert.equal(vm.runInContext(`(${closedFinSrc})("r22l-strip", 5000)`, r22LightSb).closedTainted, true, 'stripping light-DOM secret marker after first guard scan taints read (Round 22 P1-1)');
 
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
