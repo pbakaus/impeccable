@@ -439,6 +439,7 @@ mod notice_regressions {
             revocation_endpoint: None,
             login: 1,
             signed_out_at: 0,
+            file_until_signed: false,
         };
         let secret = crate::store::Secret {
             generation: 1,

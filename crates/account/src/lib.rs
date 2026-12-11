@@ -76,7 +76,7 @@ pub fn login_with_loop(
     loop_opt_in: bool,
 ) -> Result<LoggedIn, String> {
     let account = Account::from_env(env)?;
-    let backend = store::chosen_backend(env)?;
+    let chosen = store::chosen_backend_choice(env)?;
     let client = http::Client::new(&account);
     let store = Store::new(&account);
     // The generation this attempt started from. A logout while the browser
@@ -120,9 +120,20 @@ pub fn login_with_loop(
             }
             return Err("you signed out while this sign-in was waiting".into());
         }
-        let replaced = previous
-            .as_ref()
-            .and_then(|s| Some((s.revocation_endpoint.clone()?, store.secret(s)?)));
+        let replaced = previous.as_ref().and_then(|s| {
+            let endpoint = s.revocation_endpoint.clone()?;
+            // On an unsigned macOS release, read an existing Keychain item
+            // non-interactively so a user running `login` to recover from a
+            // stuck Keychain prompt never hits it again.
+            let secret = if s.backend == store::Backend::Keychain
+                && (chosen.file_until_signed || store::macos_unsigned_release())
+            {
+                store.try_secret_noninteractive(s).ok().flatten()?
+            } else {
+                store.secret(s)?
+            };
+            Some((endpoint, secret))
+        });
         // The new sign-in's refresh token goes with the revoke only to the
         // service that issued it, so the old grant's questions move to it.
         let heir = replaced
@@ -139,11 +150,12 @@ pub fn login_with_loop(
             issuer: account.issuer.clone(),
             generation,
             signed_in: true,
-            backend,
+            backend: chosen.backend,
             token_endpoint: meta.token_endpoint.clone(),
             revocation_endpoint: meta.revocation_endpoint.clone(),
             login: generation,
             signed_out_at: previous.as_ref().map(|s| s.signed_out_at).unwrap_or(0),
+            file_until_signed: chosen.file_until_signed,
         };
         let secret = Secret {
             generation,
@@ -701,6 +713,7 @@ mod plain_run_tests {
             revocation_endpoint: Some(format!("{issuer}/oauth/revoke")),
             login: 1,
             signed_out_at: 0,
+            file_until_signed: false,
         };
         let secret = store::Secret {
             generation: 1,

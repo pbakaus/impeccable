@@ -63,6 +63,12 @@ pub struct State {
     /// sign-in and refresh, so a sign-in that started before it can tell.
     #[serde(default)]
     pub signed_out_at: u64,
+    /// Set when an unsigned macOS release build defaulted or moved a sign-in to
+    /// the file store until Developer ID signing lands. Explicit
+    /// `IMPECCABLE_CREDENTIAL_STORE=file` sign-ins keep this `false` so they
+    /// are never auto-migrated later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub file_until_signed: bool,
 }
 
 /// The most a saved secret may take: one Windows Credential Manager blob
@@ -84,14 +90,75 @@ impl std::fmt::Debug for Secret {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChosenBackend {
+    pub backend: Backend,
+    pub file_until_signed: bool,
+}
+
 /// Which backend a new sign-in uses: `IMPECCABLE_CREDENTIAL_STORE=file` or
-/// `keychain`, else the platform's keychain where this build may use one.
+/// `keychain`, else the platform's keychain where this build may use one (or the
+/// file store on unsigned macOS release builds until Developer ID signing lands).
 pub fn chosen_backend(env: &HashMap<String, String>) -> Result<Backend, String> {
-    let backend = requested_backend(env)?;
-    if backend == Backend::File {
+    chosen_backend_choice(env).map(|c| c.backend)
+}
+
+pub(crate) fn chosen_backend_choice(
+    env: &HashMap<String, String>,
+) -> Result<ChosenBackend, String> {
+    let chosen = requested_backend(env)?;
+    if chosen.backend == Backend::File {
         windows_file_backend_allowed(env)?;
     }
-    Ok(backend)
+    Ok(chosen)
+}
+
+/// Explicit `IMPECCABLE_CREDENTIAL_STORE` override from a raw env string.
+pub(crate) fn parse_credential_store_override(raw: &str) -> Option<Backend> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "file" => Some(Backend::File),
+        "keychain" => Some(Backend::Keychain),
+        _ => None,
+    }
+}
+
+/// Explicit `IMPECCABLE_CREDENTIAL_STORE` override from the current process env.
+pub(crate) fn env_credential_store_override() -> Option<Backend> {
+    std::env::var("IMPECCABLE_CREDENTIAL_STORE")
+        .ok()
+        .and_then(|v| parse_credential_store_override(&v))
+}
+
+/// True on an unsigned macOS release build: new sign-ins default to the file
+/// store (`file_until_signed: true`) and existing Keychain sign-ins move once
+/// to the file store until Developer ID signing lands.
+pub(crate) fn macos_unsigned_release() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        RELEASE_BUILD && !os_keychain::macos_developer_id_signed()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// True on a Developer ID-signed macOS release build: sign-ins placed in the
+/// file store temporarily (`file_until_signed: true`) return to the macOS
+/// Keychain automatically on interactive `Session::load`.
+pub(crate) fn macos_signed_release() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        RELEASE_BUILD && os_keychain::macos_developer_id_signed()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+pub(crate) fn default_keychain_unlocked() -> bool {
+    keychain::is_unlocked_noninteractive()
 }
 
 /// Windows has no mode bits: a file is as private as the ACL it inherits.
@@ -140,13 +207,23 @@ fn existing_ancestor(path: &Path) -> Option<PathBuf> {
     }
 }
 
-fn requested_backend(env: &HashMap<String, String>) -> Result<Backend, String> {
-    let probe = if keychain::AVAILABLE {
+fn requested_backend(env: &HashMap<String, String>) -> Result<ChosenBackend, String> {
+    let macos_unsigned = macos_unsigned_release();
+    let explicit_keychain = env
+        .get("IMPECCABLE_CREDENTIAL_STORE")
+        .is_some_and(|v| parse_credential_store_override(v) == Some(Backend::Keychain));
+    let probe = if keychain::AVAILABLE && (!macos_unsigned || explicit_keychain) {
         os_keychain::default_keychain_state()
     } else {
         DefaultKeychain::Unlocked
     };
-    requested_backend_for(env, keychain::AVAILABLE, os_keychain::AVAILABLE, probe)
+    requested_backend_for(
+        env,
+        keychain::AVAILABLE,
+        os_keychain::AVAILABLE,
+        macos_unsigned,
+        probe,
+    )
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -161,21 +238,29 @@ pub(crate) enum DefaultKeychain {
 }
 
 /// `keychain`: this build may use the OS keychain; `os`: the OS has one;
-/// `probe`: live availability of the default keychain in this session.
+/// `macos_unsigned_release`: this is a macOS release build without a Developer ID
+/// signature; `probe`: live availability of the default keychain in this session.
 fn requested_backend_for(
     env: &HashMap<String, String>,
     keychain: bool,
     os: bool,
+    macos_unsigned_release: bool,
     probe: DefaultKeychain,
-) -> Result<Backend, String> {
+) -> Result<ChosenBackend, String> {
+    let chosen = |backend, file_until_signed| {
+        Ok(ChosenBackend {
+            backend,
+            file_until_signed,
+        })
+    };
     match env
         .get("IMPECCABLE_CREDENTIAL_STORE")
         .map(|s| s.trim().to_ascii_lowercase())
         .as_deref()
     {
-        Some("file") => Ok(Backend::File),
+        Some("file") => chosen(Backend::File, false),
         Some("keychain") if keychain => match probe {
-            DefaultKeychain::Unlocked | DefaultKeychain::Locked => Ok(Backend::Keychain),
+            DefaultKeychain::Unlocked | DefaultKeychain::Locked => chosen(Backend::Keychain, false),
             DefaultKeychain::Missing(code) => Err(keychain_error("write", code)),
         },
         Some("keychain") if os => Err(
@@ -186,13 +271,15 @@ fn requested_backend_for(
             "This system has no keychain the CLI can use; set IMPECCABLE_CREDENTIAL_STORE=file"
                 .into(),
         ),
-        Some("") | None => Ok(
-            if keychain && !matches!(probe, DefaultKeychain::Missing(_)) {
-                Backend::Keychain
+        Some("") | None => {
+            if keychain && macos_unsigned_release {
+                chosen(Backend::File, true)
+            } else if keychain && !matches!(probe, DefaultKeychain::Missing(_)) {
+                chosen(Backend::Keychain, false)
             } else {
-                Backend::File
-            },
-        ),
+                chosen(Backend::File, false)
+            }
+        }
         Some(_) => Err("IMPECCABLE_CREDENTIAL_STORE must be file or keychain".into()),
     }
 }
@@ -386,7 +473,7 @@ impl Store {
         self.try_recorded_state().ok().flatten()
     }
 
-    fn try_recorded_state(&self) -> Result<Option<State>, String> {
+    pub(crate) fn try_recorded_state(&self) -> Result<Option<State>, String> {
         let Some(bytes) = read_private(&self.dir.join("state.json"))? else {
             return Ok(None);
         };
@@ -623,6 +710,7 @@ impl Store {
                 .unwrap_or_default(),
             revocation_endpoint: previous.and_then(|s| s.revocation_endpoint.clone()),
             login: 0,
+            file_until_signed: false,
         };
         self.write_state(&tomb)?;
         // A signed-out person keeps no plan for `context` to name.
@@ -843,9 +931,16 @@ mod os_keychain {
     use security_framework::os::macos::keychain::SecKeychain;
     use security_framework::passwords;
     use std::ffi::c_void;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, OnceLock};
 
     pub const AVAILABLE: bool = true;
+    /// Apple's Developer ID Application code-signing requirement (Developer ID
+    /// intermediate CA OID `1.2.840.113635.100.6.2.6` and Developer ID
+    /// Application leaf OID `1.2.840.113635.100.6.1.13`).
+    const DEVELOPER_ID_REQUIREMENT: &str = "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13]";
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+    static DEVELOPER_ID_SIGNED: OnceLock<bool> = OnceLock::new();
     // errSecItemNotFound
     const NOT_FOUND: i32 = -25300;
     // errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled,
@@ -866,10 +961,96 @@ mod os_keychain {
     extern "C" {
         fn SecKeychainCopyDefault(keychain: *mut *mut c_void) -> i32;
         fn SecKeychainGetStatus(keychain: *mut c_void, status: *mut u32) -> i32;
+        fn SecCodeCopySelf(flags: u32, self_code: *mut *mut c_void) -> i32;
+        fn SecRequirementCreateWithString(
+            text: *const c_void,
+            flags: u32,
+            requirement: *mut *mut c_void,
+        ) -> i32;
+        fn SecCodeCheckValidity(
+            code: *mut c_void,
+            flags: u32,
+            requirement: *mut c_void,
+        ) -> i32;
     }
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
+        fn CFStringCreateWithBytes(
+            alloc: *const c_void,
+            bytes: *const u8,
+            num_bytes: isize,
+            encoding: u32,
+            is_external_representation: u8,
+        ) -> *const c_void;
         fn CFRelease(cf: *const c_void);
+    }
+
+    pub(crate) fn create_developer_id_requirement() -> Result<*mut c_void, i32> {
+        let bytes = DEVELOPER_ID_REQUIREMENT.as_bytes();
+        // SAFETY: `bytes` is valid UTF-8 for the duration of the call; `cf_text`
+        // is released before returning.
+        let cf_text = unsafe {
+            CFStringCreateWithBytes(
+                std::ptr::null(),
+                bytes.as_ptr(),
+                bytes.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+                0,
+            )
+        };
+        if cf_text.is_null() {
+            return Err(-1);
+        }
+        let mut req: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `cf_text` is a valid CFStringRef; `req` is an out-pointer.
+        let status = unsafe {
+            let s = SecRequirementCreateWithString(cf_text, 0, &mut req);
+            CFRelease(cf_text);
+            s
+        };
+        if status != 0 || req.is_null() {
+            if !req.is_null() {
+                // SAFETY: `req` was populated by SecRequirementCreateWithString.
+                unsafe { CFRelease(req) };
+            }
+            return Err(if status != 0 { status } else { -1 });
+        }
+        Ok(req)
+    }
+
+    pub(crate) fn release_cf(ptr: *const c_void) {
+        if !ptr.is_null() {
+            // SAFETY: caller passes a valid CFTypeRef.
+            unsafe { CFRelease(ptr) };
+        }
+    }
+
+    fn check_developer_id_signed() -> bool {
+        let mut code: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `code` is an out-pointer; released below if non-null.
+        let status = unsafe { SecCodeCopySelf(0, &mut code) };
+        if status != 0 || code.is_null() {
+            release_cf(code);
+            return false;
+        }
+        let Ok(req) = create_developer_id_requirement() else {
+            release_cf(code);
+            return false;
+        };
+        // SAFETY: `code` and `req` are valid non-null CF objects; both released immediately.
+        let valid = unsafe {
+            let s = SecCodeCheckValidity(code, 0, req);
+            CFRelease(req);
+            CFRelease(code);
+            s == 0
+        };
+        valid
+    }
+
+    /// True only when this running macOS binary carries a valid Apple Developer ID
+    /// Application signature. Fails closed to `false` on any Security.framework error.
+    pub(crate) fn macos_developer_id_signed() -> bool {
+        *DEVELOPER_ID_SIGNED.get_or_init(check_developer_id_signed)
     }
 
     fn probe_default_keychain_locked() -> DefaultKeychain {
@@ -1283,8 +1464,14 @@ mod release_gate_tests {
         // Keychain, so a source build reading the sign-in prompted on Paul's screen.
         // Tests carry no release marker, so they are such a build.
         assert!(!keychain::AVAILABLE);
-        assert_eq!(requested_backend(&env(None)), Ok(Backend::File));
-        assert_eq!(requested_backend(&env(Some("file"))), Ok(Backend::File));
+        assert_eq!(
+            requested_backend(&env(None)),
+            Ok(ChosenBackend { backend: Backend::File, file_until_signed: false })
+        );
+        assert_eq!(
+            requested_backend(&env(Some("file"))),
+            Ok(ChosenBackend { backend: Backend::File, file_until_signed: false })
+        );
         let asked = requested_backend(&env(Some("keychain"))).unwrap_err();
         assert!(asked.contains("IMPECCABLE_CREDENTIAL_STORE=file"), "{asked}");
         // The gate answers before the OS is asked; delete finds nothing to remove.
@@ -1295,37 +1482,64 @@ mod release_gate_tests {
 
     #[test]
     fn a_release_build_still_keeps_sign_ins_in_the_keychain() {
+        let kc = ChosenBackend { backend: Backend::Keychain, file_until_signed: false };
+        let file = ChosenBackend { backend: Backend::File, file_until_signed: false };
+        let file_temp = ChosenBackend { backend: Backend::File, file_until_signed: true };
+
+        // Signed macOS / Windows release builds default to Keychain.
         assert_eq!(
-            requested_backend_for(&env(None), true, true, DefaultKeychain::Unlocked),
-            Ok(Backend::Keychain)
+            requested_backend_for(&env(None), true, true, false, DefaultKeychain::Unlocked),
+            Ok(kc)
         );
         assert_eq!(
-            requested_backend_for(&env(Some("keychain")), true, true, DefaultKeychain::Unlocked),
-            Ok(Backend::Keychain)
+            requested_backend_for(&env(Some("keychain")), true, true, false, DefaultKeychain::Unlocked),
+            Ok(kc)
         );
         assert_eq!(
-            requested_backend_for(&env(Some("file")), true, true, DefaultKeychain::Unlocked),
-            Ok(Backend::File)
+            requested_backend_for(&env(Some("file")), true, true, false, DefaultKeychain::Unlocked),
+            Ok(file)
+        );
+        // Unsigned macOS release builds default to File with file_until_signed=true when unset,
+        // keep file_until_signed=false for explicit =file, and still honor explicit =keychain.
+        assert_eq!(
+            requested_backend_for(&env(None), true, true, true, DefaultKeychain::Unlocked),
+            Ok(file_temp)
+        );
+        assert_eq!(
+            requested_backend_for(&env(None), true, true, true, DefaultKeychain::Locked),
+            Ok(file_temp)
+        );
+        assert_eq!(
+            requested_backend_for(&env(Some("file")), true, true, true, DefaultKeychain::Unlocked),
+            Ok(file)
+        );
+        assert_eq!(
+            requested_backend_for(&env(Some("keychain")), true, true, true, DefaultKeychain::Unlocked),
+            Ok(kc)
+        );
+        assert_eq!(
+            requested_backend_for(&env(Some("keychain")), true, true, true, DefaultKeychain::Locked),
+            Ok(kc)
         );
         // A locked real keychain keeps using the keychain on interactive login
         // instead of silently downgrading refresh tokens into a file.
         assert_eq!(
-            requested_backend_for(&env(None), true, true, DefaultKeychain::Locked),
-            Ok(Backend::Keychain)
+            requested_backend_for(&env(None), true, true, false, DefaultKeychain::Locked),
+            Ok(kc)
         );
         assert_eq!(
-            requested_backend_for(&env(Some("keychain")), true, true, DefaultKeychain::Locked),
-            Ok(Backend::Keychain)
+            requested_backend_for(&env(Some("keychain")), true, true, false, DefaultKeychain::Locked),
+            Ok(kc)
         );
         // Without a default keychain at all (changed HOME, sandbox, CI, deleted file),
         // unset falls back quietly to the 0600 file store and explicit `keychain` explains why
         // without ever calling into macOS's missing-keychain dialog.
         for missing in [DefaultKeychain::Missing(-25307), DefaultKeychain::Missing(-25294)] {
             assert_eq!(
-                requested_backend_for(&env(None), true, true, missing),
-                Ok(Backend::File)
+                requested_backend_for(&env(None), true, true, false, missing),
+                Ok(file)
             );
-            let explicit = requested_backend_for(&env(Some("keychain")), true, true, missing)
+            let explicit = requested_backend_for(&env(Some("keychain")), true, true, false, missing)
                 .unwrap_err();
             assert!(
                 explicit.contains("IMPECCABLE_CREDENTIAL_STORE=file"),
@@ -1334,14 +1548,55 @@ mod release_gate_tests {
         }
         // A system with no keychain at all keeps its own answer.
         assert_eq!(
-            requested_backend_for(&env(None), false, false, DefaultKeychain::Missing(-25307)),
-            Ok(Backend::File)
+            requested_backend_for(&env(None), false, false, false, DefaultKeychain::Missing(-25307)),
+            Ok(file)
         );
         assert!(
-            requested_backend_for(&env(Some("keychain")), false, false, DefaultKeychain::Missing(-25307))
+            requested_backend_for(&env(Some("keychain")), false, false, false, DefaultKeychain::Missing(-25307))
                 .unwrap_err()
                 .starts_with("This system has no keychain")
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_developer_id_requirement_parses_and_unsigned_binary_fails_closed() {
+        let req = os_keychain::create_developer_id_requirement()
+            .expect("Apple Developer ID requirement string must parse cleanly");
+        os_keychain::release_cf(req);
+        // Test binaries are unsigned/ad-hoc signed, never Apple Developer ID signed.
+        assert!(!os_keychain::macos_developer_id_signed());
+        // Source builds also keep RELEASE_BUILD false, so both release-gated helpers stay false.
+        assert!(!macos_unsigned_release());
+        assert!(!macos_signed_release());
+    }
+
+    #[test]
+    fn file_until_signed_is_omitted_when_false_and_defaults_to_false_on_old_state() {
+        let state = State {
+            taste: false,
+            schema: 1,
+            scopes: Vec::new(),
+            issuer: "https://api.example.test".into(),
+            generation: 1,
+            signed_in: true,
+            backend: Backend::File,
+            token_endpoint: "https://api.example.test/oauth/token".into(),
+            revocation_endpoint: None,
+            login: 1,
+            signed_out_at: 0,
+            file_until_signed: false,
+        };
+        let raw = serde_json::to_string(&state).unwrap();
+        assert!(!raw.contains("file_until_signed"), "{raw}");
+        let parsed: State = serde_json::from_str(&raw).unwrap();
+        assert!(!parsed.file_until_signed);
+
+        let temp = State { file_until_signed: true, ..state };
+        let raw_temp = serde_json::to_string(&temp).unwrap();
+        assert!(raw_temp.contains("\"file_until_signed\":true"), "{raw_temp}");
+        let parsed_temp: State = serde_json::from_str(&raw_temp).unwrap();
+        assert!(parsed_temp.file_until_signed);
     }
 
     #[cfg(target_os = "macos")]
@@ -1493,6 +1748,7 @@ mod release_gate_tests {
             revocation_endpoint: None,
             login: 3,
             signed_out_at: 0,
+            file_until_signed: false,
         };
         store.write_state(&kept).unwrap();
         let read = store.state().unwrap();
