@@ -3289,6 +3289,90 @@ describe('walk worker', () => {
         assert.equal(domEnCount, 1, 'DOM.enable called once');
         assert.equal(domDisCount, 1, 'DOM.disable balances DOM.enable after CSS teardown (Round 24 P2-6)');
 
+        // Round 25 P1-1, P1-2, P1-3, P2-4:
+        // - P1-1: `armClosedRootGuard` installs `pre-reader` observer synchronously at t0 alongside closed-root observers, and `verifyClosedGuardInExtWorld` drains & hands off AFTER `armTreeGuardInWorld` so light-DOM label/marker mutations during [t0, t1] taint!
+        // - P1-2: Dangling or empty `aria-labelledby`/`aria-describedby` on `:defined` custom group/control does NOT prove observable override (still redacted), while resolved non-empty target DOES!
+        // - P1-3: External `<label for="ce25">Verification code</label><div id="ce25" role="textbox" contenteditable="true">` (lacking native `.labels`) is flagged via tree-scoped `forLabels`!
+        // - P2-4: Ordinary `"Postal code"` described by closed-shadow passive credit-card billing guidance stays untainted (`closedTainted: false`), while explicit verification-code description in closed shadow still taints!
+        const verifyClosedSrc = extractFn('verifyClosedGuardInExtWorld');
+        const r25ForLbl = makeEl('label', { for: 'r25-ce' }, [makeText('Verification code')]);
+        const r25CeBox = makeEl('div', { id: 'r25-ce', role: 'textbox', contenteditable: 'true' }, [makeText('918273')]);
+        const r25RealLbl = makeEl('span', { id: 'r25-real-lbl' }, [makeText('Shipping')]);
+        const r25EmptyLbl = makeEl('span', { id: 'r25-empty-lbl' }, [makeText('   ')]);
+        const r25DanglingGrpChild = makeEl('input', { type: 'text', 'aria-label': 'Digit 1' });
+        const r25DanglingGrp = makeEl('x-dangling-grp', { role: 'group', 'aria-labelledby': 'missing-id-25' }, [r25DanglingGrpChild]);
+        r25DanglingGrp.matches = (sel) => sel === ':defined';
+        const r25EmptyGrpChild = makeEl('input', { type: 'text', 'aria-label': 'Digit 2' });
+        const r25EmptyGrp = makeEl('x-empty-grp', { role: 'group', 'aria-labelledby': 'r25-empty-lbl' }, [r25EmptyGrpChild]);
+        r25EmptyGrp.matches = (sel) => sel === ':defined';
+        const r25ResolvedGrpChild = makeEl('input', { type: 'text', 'aria-label': 'City' });
+        const r25ResolvedGrp = makeEl('x-resolved-grp', { role: 'group', 'aria-labelledby': 'r25-real-lbl' }, [r25ResolvedGrpChild]);
+        r25ResolvedGrp.matches = (sel) => sel === ':defined';
+        const r25Body = makeEl('body', {}, [r25ForLbl, r25CeBox, r25RealLbl, r25EmptyLbl, r25DanglingGrp, r25EmptyGrp, r25ResolvedGrp]);
+        const r25Doc = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [r25Body]),
+          body: r25Body,
+          getElementById: (id) => (id === 'r25-real-lbl' ? r25RealLbl : id === 'r25-empty-lbl' ? r25EmptyLbl : id === 'r25-ce' ? r25CeBox : null),
+        };
+        r24WalkSetRoot(r25Body);
+        for (const n of [r25ForLbl, r25CeBox, r25RealLbl, r25EmptyLbl, r25DanglingGrp, r25DanglingGrpChild, r25EmptyGrp, r25EmptyGrpChild, r25ResolvedGrp, r25ResolvedGrpChild, r25Body]) n.getRootNode = () => r25Doc;
+        const r25Sb = vm.createContext({
+          globalThis: null, document: r25Doc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          MutationObserver: MockMutationObserver, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r25Sb.globalThis = r25Sb;
+        assert.equal(vm.runInContext(`(${armSrc})("r25", "http://localhost:3000", ${JSON.stringify(secretPattern)}, (${normSrc}), 5000, 1000, 64, 5000)`, r25Sb).armed, true);
+        const r25St = r25Sb.__impeccableTreeGuards.get('r25');
+        assert.equal(r25St.secret.has(r25CeBox), true, 'external `<label for="r25-ce">Verification code</label>` flags contenteditable/ARIA textbox (Round 25 P1-3)');
+        assert.equal(r25St.secret.has(r25DanglingGrpChild), true, 'dangling aria-labelledby on :defined custom group does not bypass ElementInternals guard (Round 25 P1-2)');
+        assert.equal(r25St.secret.has(r25EmptyGrpChild), true, 'whitespace-only aria-labelledby target on :defined custom group does not bypass ElementInternals guard (Round 25 P1-2)');
+        assert.equal(r25St.secret.has(r25ResolvedGrpChild), false, 'resolved non-empty aria-labelledby target on :defined custom group stays readable (Round 25 P1-2)');
+        vm.runInContext(`(${sealSrc})("r25")`, r25Sb);
+
+        // Round 25 P1-1 & P2-4: `armClosedRootGuard` preserves ordinary-field exception for closed-shadow billing descriptions AND catches light-DOM `aria-label` flips during [t0, t1] via `pre-reader` handoff!
+        const r25ClosedHelpText = makeText('Use the billing address associated with your credit card');
+        const r25ClosedHelpSpan = makeEl('span', {}, [r25ClosedHelpText]);
+        const r25ClosedHelpHost = makeEl('div', { id: 'r25-closed-help' }, []);
+        const r25ClosedHelpRoot = { nodeType: 11, host: r25ClosedHelpHost, firstElementChild: r25ClosedHelpSpan, childNodes: [r25ClosedHelpSpan], getElementById: () => null };
+        r25ClosedHelpSpan.parentNode = r25ClosedHelpRoot;
+        const r25ZipWithClosedDesc = makeEl('input', { type: 'text', 'aria-label': 'Postal code', 'aria-describedby': 'r25-closed-help' });
+        const r25ClosedBody = makeEl('body', {}, [r25ClosedHelpHost, r25ZipWithClosedDesc]);
+        const r25ClosedDoc = {
+          nodeType: 9,
+          firstElementChild: makeEl('html', {}, [r25ClosedBody]),
+          body: r25ClosedBody,
+          getElementById: (id) => (id === 'r25-closed-help' ? r25ClosedHelpHost : null),
+        };
+        for (const n of [r25ClosedHelpHost, r25ZipWithClosedDesc, r25ClosedBody]) n.getRootNode = () => r25ClosedDoc;
+        r25ClosedHelpSpan.getRootNode = () => r25ClosedHelpRoot;
+        const r25PreMos = [];
+        class R25PreMO {
+          constructor(cb) { this.cb = cb; this.recs = []; this.disconnected = false; r25PreMos.push(this); }
+          observe(target, opts) { this.target = target; this.opts = opts; }
+          takeRecords() { const out = this.recs.splice(0); return out; }
+          disconnect() { this.disconnected = true; }
+        }
+        const r25ClosedSb = vm.createContext({
+          globalThis: null, document: r25ClosedDoc, location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+          chrome: { dom: { openOrClosedShadowRoot: (el) => (el === r25ClosedHelpHost ? r25ClosedHelpRoot : null) } },
+          MutationObserver: R25PreMO, setTimeout: unrefTimer, clearTimeout, RegExp, Map, Set, Array, String, Number, Boolean, Math, Date,
+        });
+        r25ClosedSb.globalThis = r25ClosedSb;
+        const r25ArmOk = vm.runInContext(`(${closedArmSrc})("r25c-ok", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r25ClosedSb);
+        assert.equal(r25ArmOk.closedTainted, false, 'ordinary Postal code with closed-shadow passive credit-card billing help stays untainted (Round 25 P2-4)');
+        const r25VerifyOk = vm.runInContext(`(${verifyClosedSrc})("r25c-ok", "http://localhost:3000")`, r25ClosedSb);
+        assert.equal(r25VerifyOk?.ok, true, 'verifyClosedGuardInExtWorld succeeds and hands off pre-reader observers when [t0, t1] is clean (Round 25 P1-1)');
+        assert.equal(vm.runInContext(`(${closedFinSrc})("r25c-ok", 5000)`, r25ClosedSb).closedTainted, false);
+        // Now verify a light-DOM aria-label flip during [t0, t1] is caught by pre-reader drain in verifyClosedGuardInExtWorld!
+        r25PreMos.length = 0;
+        assert.equal(vm.runInContext(`(${closedArmSrc})("r25c-flip", "http://localhost:3000", ${JSON.stringify(secretPattern)}, 5000, 64, 5000)`, r25ClosedSb).closedTainted, false);
+        const r25PreMo = r25PreMos.find((m) => m.opts?.attributes && m.opts?.characterData && m.opts?.childList && !m.opts?.attributeFilter);
+        assert.ok(r25PreMo, 'pre-reader observer armed synchronously with closed guard (Round 25 P1-1)');
+        r25PreMo.recs.push({ type: 'attributes', target: r25ZipWithClosedDesc, attributeName: 'aria-label' });
+        assert.equal(vm.runInContext(`(${verifyClosedSrc})("r25c-flip", "http://localhost:3000")`, r25ClosedSb), null, 'light-DOM aria-label flip during [t0, t1] fails closed in verifyClosedGuardInExtWorld (Round 25 P1-1)');
+        vm.runInContext(`(${closedFinSrc})("r25c-flip", 5000)`, r25ClosedSb);
+
         // Round 12 P2-3: Shadow-root aria-labelledby does NOT cross shadow boundary to document, and closed-root traversal checks marked ancestors before reading text!
         let docMarkedSecretReads = 0;
         const docDupText = makeText('DOC_MARKED_SECRET', () => { docMarkedSecretReads++; });
