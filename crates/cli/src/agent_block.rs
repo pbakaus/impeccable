@@ -17,15 +17,19 @@ const OLD_TASTE: (&str, &str) = ("<!-- impeccable:taste -->", "<!-- /impeccable:
 
 /// Ask through Loop rather than in a terminal.
 pub(crate) const LOOP: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
-/// Loop instruction for harnesses where a background `designer --wait` wakes the agent.
+/// Loop instruction for Claude Code, where a background `designer --wait` wakes the agent.
 pub(crate) const LOOP_DESIGNER: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. When you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
+/// Loop instruction for Antigravity: written into `~/.gemini/GEMINI.md`, which Gemini CLI also
+/// reads, so the `designer --wait` sentence stays scoped to Antigravity.
+pub(crate) const LOOP_ANTIGRAVITY: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
 /// Matches the MCP server's own instruction text.
 pub(crate) const TASTE: &str = "Before UI work: taste.get with focus web, slides or motion (or impeccable taste --focus <kind>). Record the person's design calls with taste.note (or impeccable taste note).";
 
 /// Per-harness line overrides: `(switch_id, harnesses, line)`. Named harnesses get `line`
 /// instead of `CATALOG`'s default; every variant still reads and removes as `switch_id`.
 const HARNESS_LINES: &[(&str, &[&str], &str)] = &[
-    ("loop", &["claude", "antigravity"], LOOP_DESIGNER),
+    ("loop", &["claude"], LOOP_DESIGNER),
+    ("loop", &["antigravity"], LOOP_ANTIGRAVITY),
 ];
 
 /// Every switch, its label for the settings page, and its line, in the order the lines
@@ -692,9 +696,9 @@ mod tests {
 
     #[test]
     fn per_harness_loop_lines_keep_designer_wait_in_claude_and_antigravity_only() {
-        for h in ["claude", "antigravity"] {
+        for (h, want) in [("claude", LOOP_DESIGNER), ("antigravity", LOOP_ANTIGRAVITY)] {
             let block = with_switches_for("", &["loop"], Some(h)).unwrap();
-            assert_eq!(block, format!("{START}\n{LOOP_DESIGNER}\n{END}\n"), "{h}");
+            assert_eq!(block, format!("{START}\n{want}\n{END}\n"), "{h}");
             assert_eq!(switches(&block).unwrap(), vec!["loop"], "{h}");
         }
         for h in ["codex", "cursor", "copilot", "opencode", "gemini"] {
@@ -705,7 +709,8 @@ mod tests {
         // Old shared line is rewritten per harness on connect/refresh and removed on disconnect.
         let shared = format!("{START}\nAsk the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.\n{END}\n");
         assert_eq!(switches(&shared).unwrap(), vec!["loop"]);
-        assert_eq!(with_switches_for(&shared, &["loop"], Some("antigravity")).unwrap(), format!("{START}\n{LOOP_DESIGNER}\n{END}\n"));
+        assert_eq!(with_switches_for(&shared, &["loop"], Some("claude")).unwrap(), format!("{START}\n{LOOP_DESIGNER}\n{END}\n"));
+        assert_eq!(with_switches_for(&shared, &["loop"], Some("antigravity")).unwrap(), format!("{START}\n{LOOP_ANTIGRAVITY}\n{END}\n"));
         assert_eq!(with_switches_for(&shared, &["loop"], Some("codex")).unwrap(), format!("{START}\n{LOOP}\n{END}\n"));
         assert_eq!(with_switches_for(&shared, &["loop"], Some("cursor")).unwrap(), format!("{START}\n{LOOP}\n{END}\n"));
         assert_eq!(with_switches_for(&shared, &[], Some("codex")).unwrap(), "");
@@ -718,7 +723,7 @@ mod tests {
         set_for(&file, "loop", true, Some("antigravity")).unwrap();
         set(&file, "taste", true).unwrap();
         let after = fs::read_to_string(&file).unwrap();
-        assert!(after.contains(LOOP_DESIGNER) && after.contains(TASTE), "{after}");
+        assert!(after.contains(LOOP_ANTIGRAVITY) && after.contains(TASTE), "{after}");
         let _ = fs::remove_dir_all(&dir);
     }
 
