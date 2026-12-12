@@ -228,125 +228,41 @@ fn keep_engine_bytes(dir: &Path, bytes: &[u8]) -> Result<PathBuf> {
     Ok(kept)
 }
 
-/// Result of inspecting and surgically upgrading stale local MCP config entries.
-pub(crate) struct McpUpgradeOutcome {
-    pub all_ok: bool,
+/// Versions under `<IMPECCABLE_HOME>/bin/` still referenced by any existing
+/// harness MCP config file (strictly read-only: never writes any MCP config).
+pub(crate) struct ReferencedBinVersions {
     pub unreadable_config: bool,
-    pub referenced_versions: std::collections::HashSet<String>,
-    pub legacy_bin_referenced: bool,
+    pub versions: std::collections::HashSet<String>,
+    pub legacy_bin: bool,
 }
 
-/// Surgically upgrade any harness MCP config whose `impeccable` entry's command
-/// points directly at one of our older binaries under `<IMPECCABLE_HOME>/bin/`
-/// (`bin/<older-ver>/impeccable`, `bin/mcp-engine`, or `bin/impeccable`) to
-/// `<IMPECCABLE_HOME>/bin/mcp`, changing ONLY the command path while preserving
-/// every other property (`env`, `startup_timeout_sec`, `default_tools_approval_mode`,
-/// comments). Returns every version still referenced on disk so callers never
-/// prune a binary that a config still points to.
-pub(crate) fn upgrade_stale_mcp_configs(
-    io: &Io,
-    impeccable_home: &Path,
-    exe_bytes: &[u8],
-    version: &str,
-) -> McpUpgradeOutcome {
-    let mut outcome = McpUpgradeOutcome {
-        all_ok: true,
+/// Read-only scan of existing harness MCP config files for any references to
+/// `<IMPECCABLE_HOME>/bin/<semver>/` or `<IMPECCABLE_HOME>/bin/impeccable` so
+/// engine consolidation never prunes a binary that a config still points to.
+pub(crate) fn referenced_bin_versions(io: &Io, impeccable_home: &Path) -> ReferencedBinVersions {
+    let mut out = ReferencedBinVersions {
         unreadable_config: false,
-        referenced_versions: std::collections::HashSet::new(),
-        legacy_bin_referenced: false,
-    };
-    let Some(current_ver) = crate::engine_cleanup::parse_plain_semver(version) else {
-        outcome.all_ok = false;
-        return outcome;
+        versions: std::collections::HashSet::new(),
+        legacy_bin: false,
     };
     let Ok(user_home) = home(io) else {
-        return outcome;
+        return out;
     };
-    let bin_root = impeccable_home.join("bin");
-    let target_cmd = bin_root.join("mcp").display().to_string();
-    let bin_prefixes = bin_root_prefixes(&bin_root);
-
-    let mut candidates = Vec::new();
+    let bin_prefixes = bin_root_prefixes(&impeccable_home.join("bin"));
     for d in AGENTS {
-        if let Some(mcp_file) = harness_mcp_file(io, &user_home, d) {
-            if mcp_file.exists() {
-                candidates.push((d, mcp_file));
-            }
-        }
-    }
-    if candidates.is_empty() {
-        return outcome;
-    }
-
-    let mut launcher_ready = false;
-    let mut lock_guard = None;
-
-    for (d, mcp_file) in candidates {
-        let Ok(text) = fs::read_to_string(&mcp_file) else {
-            outcome.all_ok = false;
-            outcome.unreadable_config = true;
+        let Some(mcp_file) = harness_mcp_file(io, &user_home, d) else {
             continue;
         };
-        let needs_rewrite = match d.mcp_format {
-            McpFormat::Toml => {
-                codex_has_stale_local_command(&text, &bin_prefixes, &current_ver)
-            }
-            McpFormat::Json { section, .. } => {
-                json_has_stale_local_command(&text, section, &bin_prefixes, &current_ver)
-            }
+        if !mcp_file.exists() {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&mcp_file) else {
+            out.unreadable_config = true;
+            continue;
         };
-        let final_text = if needs_rewrite {
-            if lock_guard.is_none() {
-                match mcp_lock(io) {
-                    Ok(g) => lock_guard = Some(g),
-                    Err(_) => {
-                        outcome.all_ok = false;
-                        record_bin_references(&text, &bin_prefixes, &mut outcome);
-                        continue;
-                    }
-                }
-            }
-            if !launcher_ready {
-                if write_launcher_with_bytes(io, exe_bytes, version, true).is_err() {
-                    outcome.all_ok = false;
-                    record_bin_references(&text, &bin_prefixes, &mut outcome);
-                    continue;
-                }
-                launcher_ready = true;
-            }
-            let rewritten = match d.mcp_format {
-                McpFormat::Toml => {
-                    rewrite_codex_command_in_place(&text, &bin_prefixes, &current_ver, &target_cmd)
-                }
-                McpFormat::Json { section, .. } => rewrite_json_command_in_place(
-                    &text,
-                    section,
-                    &bin_prefixes,
-                    &current_ver,
-                    &target_cmd,
-                ),
-            };
-            match rewritten {
-                Some(updated) => {
-                    if write_through(&mcp_file, updated.as_bytes()).is_ok() {
-                        updated
-                    } else {
-                        outcome.all_ok = false;
-                        text
-                    }
-                }
-                None => {
-                    outcome.all_ok = false;
-                    text
-                }
-            }
-        } else {
-            text
-        };
-        record_bin_references(&final_text, &bin_prefixes, &mut outcome);
+        record_bin_references(&text, &bin_prefixes, &mut out);
     }
-
-    outcome
+    out
 }
 
 fn harness_mcp_file(io: &Io, user_home: &Path, d: &AgentDescription) -> Option<PathBuf> {
@@ -386,17 +302,6 @@ fn harness_mcp_file(io: &Io, user_home: &Path, d: &AgentDescription) -> Option<P
             return None;
         }
     }
-    // Never touch a test runner's real HOME during tests.
-    let real = if cfg!(test) {
-        std::env::var("HOME").ok()
-    } else {
-        io.env(TEST_REAL_HOME).map(str::to_string)
-    };
-    if let Some(real) = real.filter(|r| !r.is_empty()).map(PathBuf::from) {
-        if mcp_file.starts_with(&real) {
-            return None;
-        }
-    }
     Some(mcp_file)
 }
 
@@ -416,189 +321,7 @@ fn bin_root_prefixes(bin_root: &Path) -> Vec<String> {
     out
 }
 
-fn is_our_stale_bin_command(cmd: &str, bin_prefixes: &[String], current_ver: &semver::Version) -> bool {
-    let candidate_canon = fs::canonicalize(cmd)
-        .ok()
-        .map(|p| p.display().to_string());
-    let mut forms = vec![cmd];
-    if let Some(ref c) = candidate_canon {
-        forms.push(c.as_str());
-    }
-    for form in forms {
-        for prefix in bin_prefixes {
-            let Some(rel) = form.strip_prefix(prefix.as_str()) else {
-                continue;
-            };
-            if rel == "mcp-engine" || rel == "impeccable" {
-                return true;
-            }
-            if let Some((ver_part, file_part)) = rel.split_once('/') {
-                if file_part == "impeccable" {
-                    if let Some(v) = crate::engine_cleanup::parse_plain_semver(ver_part) {
-                        if v < *current_ver {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
-fn codex_has_stale_local_command(
-    text: &str,
-    bin_prefixes: &[String],
-    current_ver: &semver::Version,
-) -> bool {
-    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
-        return false;
-    };
-    let Some(table) = doc
-        .get("mcp_servers")
-        .and_then(|s| s.get(MCP_NAME))
-        .and_then(|t| t.as_table_like())
-    else {
-        return false;
-    };
-    if table.get("url").is_some() {
-        return false;
-    }
-    let Some(cmd) = table.get("command").and_then(|v| v.as_str()) else {
-        return false;
-    };
-    let ends_with_mcp = table
-        .get("args")
-        .and_then(|a| a.as_array())
-        .and_then(|arr| arr.iter().last())
-        .and_then(|v| v.as_str())
-        == Some("mcp");
-    ends_with_mcp && is_our_stale_bin_command(cmd, bin_prefixes, current_ver)
-}
-
-fn rewrite_codex_command_in_place(
-    text: &str,
-    bin_prefixes: &[String],
-    current_ver: &semver::Version,
-    target_cmd: &str,
-) -> Option<String> {
-    let mut doc = text.parse::<toml_edit::DocumentMut>().ok()?;
-    let table = doc
-        .get_mut("mcp_servers")?
-        .get_mut(MCP_NAME)?
-        .as_table_like_mut()?;
-    if table.get("url").is_some() {
-        return None;
-    }
-    let cmd = table.get("command")?.as_str()?;
-    let ends_with_mcp = table
-        .get("args")
-        .and_then(|a| a.as_array())
-        .and_then(|arr| arr.iter().last())
-        .and_then(|v| v.as_str())
-        == Some("mcp");
-    if !ends_with_mcp || !is_our_stale_bin_command(cmd, bin_prefixes, current_ver) {
-        return None;
-    }
-    table.insert("command", toml_edit::value(target_cmd));
-    Some(doc.to_string())
-}
-
-fn json_entry_is_stale(
-    entry: &Value,
-    bin_prefixes: &[String],
-    current_ver: &semver::Version,
-) -> bool {
-    if !entry.is_object() || entry.get("url").is_some() {
-        return false;
-    }
-    match entry.get("command") {
-        Some(Value::String(cmd)) => {
-            let ends_with_mcp = entry
-                .get("args")
-                .and_then(Value::as_array)
-                .and_then(|a| a.last())
-                .and_then(Value::as_str)
-                == Some("mcp");
-            ends_with_mcp && is_our_stale_bin_command(cmd, bin_prefixes, current_ver)
-        }
-        Some(Value::Array(arr)) => {
-            let cmd = arr.first().and_then(Value::as_str);
-            let last = arr.last().and_then(Value::as_str);
-            arr.len() >= 2
-                && last == Some("mcp")
-                && cmd.is_some_and(|c| is_our_stale_bin_command(c, bin_prefixes, current_ver))
-        }
-        _ => false,
-    }
-}
-
-fn json_has_stale_local_command(
-    text: &str,
-    section: &str,
-    bin_prefixes: &[String],
-    current_ver: &semver::Version,
-) -> bool {
-    let Ok((normalized, _)) = impeccable_common::jsonc::strip_jsonc(text) else {
-        return false;
-    };
-    let Ok(doc) = serde_json::from_str::<Value>(&normalized) else {
-        return false;
-    };
-    let Some(entry) = doc.get(section).and_then(|s| s.get(MCP_NAME)) else {
-        return false;
-    };
-    json_entry_is_stale(entry, bin_prefixes, current_ver)
-}
-
-fn rewrite_json_command_in_place(
-    text: &str,
-    section: &str,
-    bin_prefixes: &[String],
-    current_ver: &semver::Version,
-    target_cmd: &str,
-) -> Option<String> {
-    let (normalized, had_jsonc) = impeccable_common::jsonc::strip_jsonc(text).ok()?;
-    let mut doc: Value = serde_json::from_str(&normalized).ok()?;
-    let entry = doc.get_mut(section)?.get_mut(MCP_NAME)?;
-    if !json_entry_is_stale(entry, bin_prefixes, current_ver) {
-        return None;
-    }
-    match entry.get_mut("command") {
-        Some(Value::String(cmd)) => {
-            *cmd = target_cmd.to_string();
-        }
-        Some(Value::Array(arr)) => {
-            if let Some(Value::String(cmd)) = arr.first_mut() {
-                *cmd = target_cmd.to_string();
-            } else {
-                return None;
-            }
-        }
-        _ => return None,
-    }
-    if had_jsonc {
-        let entry_pretty = serde_json::to_string_pretty(doc.get(section)?.get(MCP_NAME)?).ok()?;
-        let spliced = impeccable_common::jsonc::splice_nested_object_entry(
-            text,
-            section,
-            MCP_NAME,
-            Some(&entry_pretty),
-        )?;
-        let (reparsed_norm, _) = impeccable_common::jsonc::strip_jsonc(&spliced).ok()?;
-        let reparsed: Value = serde_json::from_str(&reparsed_norm).ok()?;
-        if reparsed != doc {
-            return None;
-        }
-        Some(spliced)
-    } else {
-        serde_json::to_string_pretty(&doc)
-            .ok()
-            .map(|s| format!("{s}\n"))
-    }
-}
-
-fn record_bin_references(text: &str, bin_prefixes: &[String], outcome: &mut McpUpgradeOutcome) {
+fn record_bin_references(text: &str, bin_prefixes: &[String], out: &mut ReferencedBinVersions) {
     for prefix in bin_prefixes {
         let mut search = text;
         while let Some(idx) = search.find(prefix.as_str()) {
@@ -609,12 +332,12 @@ fn record_bin_references(text: &str, bin_prefixes: &[String], outcome: &mut McpU
                     .next()
                     .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != '.');
                 if boundary {
-                    outcome.legacy_bin_referenced = true;
+                    out.legacy_bin = true;
                 }
             }
             if let Some((ver_part, _)) = after.split_once('/') {
                 if crate::engine_cleanup::parse_plain_semver(ver_part).is_some() {
-                    outcome.referenced_versions.insert(ver_part.to_string());
+                    out.versions.insert(ver_part.to_string());
                 }
             }
             search = after;

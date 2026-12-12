@@ -4332,7 +4332,7 @@ fn antigravity_zero_byte_migrated_mcp_config_works_end_to_end() {
 }
 
 #[test]
-fn first_run_consolidates_all_engine_copies_and_upgrades_versioned_mcp_configs() {
+fn first_run_consolidates_owned_impeccable_bins_without_rewriting_mcp_configs() {
     use sha2::{Digest, Sha256};
 
     let mut b = every_agent("single-engine-consolidation", "0.2.8");
@@ -4358,69 +4358,29 @@ fn first_run_consolidates_all_engine_copies_and_upgrades_versioned_mcp_configs()
     script(&bin_dir.join("mcp-engine"), "#!/bin/sh\necho 'impeccable-engine 0.1.36'\n");
     fs::write(bin_dir.join("mcp"), "#!/bin/sh\nconnected_version='0.1.36'\n").unwrap();
 
-    // User-level skill dir already updated to `cur` with a stale 0.1.36 sibling binary.
-    let skill = b.home().join(".claude/skills/impeccable");
-    let sibling = skill.join(format!("scripts/bin/darwin-{arch}/impeccable"));
-    fs::create_dir_all(sibling.parent().unwrap()).unwrap();
-    script(&sibling, "#!/bin/sh\necho 'impeccable-engine 0.1.36'\n");
-    fs::write(skill.join("scripts/VERSION"), format!("{cur}\n")).unwrap();
-
-    // Cursor JSONC MCP config pointing at 0.1.36 with comment + custom env + unrelated server.
-    let cursor_mcp = b.home().join(".cursor/mcp.json");
-    fs::create_dir_all(cursor_mcp.parent().unwrap()).unwrap();
-    fs::write(
-        &cursor_mcp,
-        format!(
-            "{{\n  // keep cursor comment\n  \"mcpServers\": {{\n    \"impeccable\": {{\n      \"command\": \"{}\",\n      \"args\": [\"mcp\"],\n      \"env\": {{\"CUSTOM_PROXY\": \"1\"}}\n    }},\n    \"other-server\": {{\n      \"command\": \"/usr/local/bin/other\",\n      \"args\": []\n    }}\n  }}\n}}\n",
-            bin_dir.join("0.1.36/impeccable").display()
-        ),
-    )
-    .unwrap();
-
-    // Codex config.toml pointing at bin/mcp-engine directly with startup_timeout_sec + custom env + approval mode.
+    // Codex config.toml still pointing at 0.1.36: must NOT be rewritten AND 0.1.36 must NOT be pruned.
     let codex_cfg = b.home().join(".codex/config.toml");
-    fs::write(
-        &codex_cfg,
-        format!(
-            "# keep codex comment\n[mcp_servers.impeccable]\ncommand = \"{}\"\nargs = [\"mcp\"]\nstartup_timeout_sec = 45\ndefault_tools_approval_mode = \"approve\"\n\n[mcp_servers.impeccable.env]\nHTTPS_PROXY = \"http://proxy.local:8080\"\n",
-            bin_dir.join("mcp-engine").display()
-        ),
-    )
-    .unwrap();
+    let original_codex = format!(
+        "[mcp_servers.impeccable]\ncommand = \"{}\"\nargs = [\"mcp\"]\nstartup_timeout_sec = 45\n",
+        bin_dir.join("0.1.36/impeccable").display()
+    );
+    fs::write(&codex_cfg, &original_codex).unwrap();
 
-    // Run `agents running --json` first: must NOT trigger consolidation or background work.
+    // Run `agents running --json` first: must NOT trigger consolidation.
     let running = b.run(&["agents", "running", "--json"]);
     assert!(running.status.success(), "{}", text(&running));
-    assert!(bin_dir.join("0.1.36").is_dir(), "agents running must not run consolidation");
+    assert!(bin_dir.join("0.1.41").is_dir(), "agents running must not run consolidation");
 
-    // Run a normal command (`loop status --json`): first run consolidates everything.
+    // Run a normal command (`loop status --json`): consolidates owned ~/.impeccable/bin only.
     let status = b.run(&["loop", "status", "--json"]);
     assert!(status.status.success(), "{}", text(&status));
 
     assert!(bin_dir.join(cur).join("impeccable").is_file(), "current version must be seeded");
     assert!(bin_dir.join(cur).join("impeccable.verified").is_file(), "verified stamp must be written");
-    assert!(bin_dir.join(format!(".consolidated-{cur}")).is_file(), "consolidation stamp must be written");
-    assert!(!bin_dir.join("0.1.36").exists(), "0.1.36 dir must be pruned");
-    assert!(!bin_dir.join("0.1.41").exists(), "0.1.41 dir must be pruned");
-    assert!(!bin_dir.join("impeccable").exists(), "legacy unversioned bin must be removed");
+    assert!(bin_dir.join("0.1.36/impeccable").is_file(), "referenced 0.1.36 dir must be preserved");
+    assert!(!bin_dir.join("0.1.41").exists(), "unreferenced older 0.1.41 dir must be pruned");
+    assert!(!bin_dir.join("impeccable").exists(), "unreferenced legacy bin must be removed");
     assert_eq!(fs::read(bin_dir.join("mcp-engine")).unwrap(), exe_bytes);
     assert!(read(&bin_dir.join("mcp")).contains(&format!("connected_version='{cur}'")));
-    assert!(!sibling.exists(), "stale sibling binary must be removed");
-
-    let mcp_path = bin_dir.join("mcp").to_string_lossy().into_owned();
-    let cursor_raw = read(&cursor_mcp);
-    assert!(cursor_raw.contains("// keep cursor comment"), "{cursor_raw}");
-    assert!(cursor_raw.contains(&mcp_path), "{cursor_raw}");
-    assert!(cursor_raw.contains("\"CUSTOM_PROXY\": \"1\""), "{cursor_raw}");
-    assert!(cursor_raw.contains("\"/usr/local/bin/other\""), "{cursor_raw}");
-
-    let codex_toml = read(&codex_cfg);
-    assert!(codex_toml.contains("# keep codex comment"), "{codex_toml}");
-    assert!(
-        codex_toml.contains(&format!("command = \"{mcp_path}\"")),
-        "versioned Codex MCP command must be upgraded to ~/.impeccable/bin/mcp:\n{codex_toml}"
-    );
-    assert!(codex_toml.contains("startup_timeout_sec = 45"), "{codex_toml}");
-    assert!(codex_toml.contains("default_tools_approval_mode = \"approve\""), "{codex_toml}");
-    assert!(codex_toml.contains("HTTPS_PROXY = \"http://proxy.local:8080\""), "{codex_toml}");
+    assert_eq!(read(&codex_cfg), original_codex, "MCP config must never be rewritten");
 }

@@ -1,33 +1,20 @@
-//! First-run macOS single-engine consolidation.
+//! First-run macOS single-engine consolidation under `~/.impeccable`.
 //!
-//! Multiple unsigned engine copies on a Mac (`~/.impeccable/bin/<old-ver>/`,
-//! `~/.impeccable/bin/impeccable`, `~/.impeccable/bin/mcp-engine`,
-//! `~/.impeccable/codex-hooks/bin/impeccable`, stale sibling binaries inside
-//! user-level skill dirs, or harness MCP configs pointing at versioned paths)
-//! carry distinct ad-hoc code identities, which causes macOS Keychain ACL
-//! mismatches and lets timers keep invoking older engines.
+//! Touches ONLY files we own under `<IMPECCABLE_HOME>` (never rewrites any
+//! harness MCP config, never touches project or user skill directories).
 //!
-//! On the first normal command of a macOS release binary (and unconditionally
-//! after `install` / `update`), under a cross-version OS lock:
-//! 1. Ensures `<IMPECCABLE_HOME>/bin/<VERSION>/impeccable` + `.verified` is
-//!    present, verifying `current_exe` bytes against a committed
-//!    `engine-checksums.txt` manifest (never fabricating trust from a
-//!    self-hash).
+//! Under a cross-version OS lock (`<IMPECCABLE_HOME>/bin/.consolidate.lock`):
+//! 1. Verifies `<IMPECCABLE_HOME>/bin/<VERSION>/impeccable` + `.verified` is
+//!    present, seeding it from the running binary only when its SHA-256
+//!    matches a committed `engine-checksums.txt` manifest (or keeping an
+//!    already-verified cache entry written by `cli/bin/cli.js` / `update`).
 //! 2. Monotonically refreshes `<IMPECCABLE_HOME>/bin/mcp-engine` + `bin/mcp`
 //!    (when present) and `<IMPECCABLE_HOME>/codex-hooks/bin/impeccable`
-//!    (when present), never downgrading a newer binary.
-//! 3. Surgically upgrades harness MCP configs whose `impeccable` entry points
-//!    at one of our older binaries under `<IMPECCABLE_HOME>/bin/`, changing
-//!    ONLY the command path while preserving all other fields and comments.
-//! 4. Removes stale sibling binaries inside user-level skill directories
-//!    whose `scripts/VERSION` already pins `VERSION` (never touching
-//!    project/repository directories, pre-release pins, or `engine-checksums.txt`).
-//! 5. Prunes older managed `<IMPECCABLE_HOME>/bin/<old-ver>/` directories and
-//!    legacy `<IMPECCABLE_HOME>/bin/impeccable` LAST, skipping any version
-//!    still referenced by any harness MCP config or holding unrelated files.
-//!
-//! Writes `.consolidated-<VERSION>` only when consolidation finished cleanly
-//! with no unmigrated MCP config references.
+//!    (when present), never downgrading a newer version.
+//! 3. After Step 1 succeeds, prunes older managed `<IMPECCABLE_HOME>/bin/<ver>/`
+//!    directories (`ver < VERSION`) and older `<IMPECCABLE_HOME>/bin/impeccable`,
+//!    skipping any version still referenced in any harness MCP config (read-only
+//!    check) or containing unrelated files.
 
 use impeccable_common::Io;
 use impeccable_skills::providers::{Sys, PROVIDER_DIRS};
@@ -97,8 +84,7 @@ pub(crate) fn consolidate_once(io: &Io, verb: &str, rest: &[String]) {
 }
 
 /// Re-run consolidation unconditionally after `install` / `update` on macOS
-/// release builds so freshly installed or updated user-level skill directories
-/// and caches leave only the current engine behind.
+/// release builds.
 pub(crate) fn consolidate_force(io: &Io) {
     if !enabled(io) {
         return;
@@ -179,7 +165,7 @@ pub(crate) fn has_symlink_ancestor(root: &Path, target: &Path) -> bool {
 }
 
 /// Probe an engine binary's reported version using the `engine-probe`
-/// handshake (`impeccable-engine <semver>`), with a short bounded timeout.
+/// handshake (`impeccable-engine <semver>`), with a bounded 2s timeout.
 pub(crate) fn probe_engine_version(path: &Path) -> Option<semver::Version> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.file_type().is_file() {
@@ -214,9 +200,9 @@ pub(crate) fn probe_engine_version(path: &Path) -> Option<semver::Version> {
     }
 }
 
-/// Core consolidation pass, parameterized for deterministic testing.
-/// Returns `true` only when the current engine is verified in cache AND all
-/// harness MCP configs upgraded cleanly with no remaining old-version refs.
+/// Core consolidation pass, touching ONLY `<impeccable_home>/`.
+/// Returns `true` when the current engine is verified in cache and no
+/// referenced older binaries were left behind.
 pub(crate) fn consolidate_with_exe(
     io: &Io,
     impeccable_home: &Path,
@@ -238,8 +224,8 @@ pub(crate) fn consolidate_with_exe(
         return false;
     };
 
-    // Read current executable bytes ONCE before any filesystem mutations so
-    // even running from legacy `bin/impeccable` keeps bytes intact in memory.
+    // Read current executable bytes ONCE before any pruning so running from
+    // legacy `bin/impeccable` keeps bytes intact in memory.
     let Ok(exe_bytes) = fs::read(current_exe) else {
         return false;
     };
@@ -249,13 +235,11 @@ pub(crate) fn consolidate_with_exe(
     let digest = sha256_hex(&exe_bytes);
     let exe_name = if cfg!(windows) { "impeccable.exe" } else { "impeccable" };
 
-    let user_skill_dirs = discover_user_skill_dirs(io);
-
     // 1. Ensure `<impeccable_home>/bin/<current_version>/impeccable` + `.verified`
     //    is in place using ONLY an independently trusted manifest digest (or an
     //    already-verified cache entry written by `cli.js` / `impeccable update`).
-    let trusted_digest = platform
-        .and_then(|(os, arch)| find_trusted_digest(io, &user_skill_dirs, current_version, os, arch));
+    let trusted_digest =
+        platform.and_then(|(os, arch)| find_trusted_digest(io, current_version, os, arch));
     let cache_ready = ensure_verified_current_cache(
         impeccable_home,
         &bin_root,
@@ -282,38 +266,25 @@ pub(crate) fn consolidate_with_exe(
         refresh_existing_copy_monotonic(&codex_hooks_bin, &exe_bytes, &current_ver);
     }
 
-    // 3. Surgically upgrade stale local harness MCP config command paths FIRST,
-    //    recording every version still referenced on disk so Step 5 never deletes
-    //    a binary that a config still points to.
-    let mcp_outcome =
-        crate::loop_connect::upgrade_stale_mcp_configs(io, impeccable_home, &exe_bytes, current_version);
+    // 3. Read-only check of existing harness MCP configs so we never delete an
+    //    older binary that any config still points to.
+    let refs = crate::loop_connect::referenced_bin_versions(io, impeccable_home);
 
-    // 4. Remove stale sibling binaries inside user-level skill dirs ONLY when
-    //    the skill dir already pins `current_ver` (never touching repo/project
-    //    dirs, pre-release pins, `scripts/VERSION`, or `engine-checksums.txt`).
-    if let Some((os, arch)) = platform {
-        for skill_dir in &user_skill_dirs {
-            clean_stale_user_skill_sibling(skill_dir, &current_ver, os, arch);
-        }
-    }
-
-    // 5. Prune older managed `<bin_root>/<old-ver>/` directories and legacy
-    //    `<bin_root>/impeccable` LAST, skipping anything still referenced or
-    //    when any harness MCP config was unreadable.
-    if !mcp_outcome.unreadable_config {
+    // 4. Prune older managed `<bin_root>/<old-ver>/` directories and older
+    //    `<bin_root>/impeccable` ONLY after Step 1 succeeded and ONLY when
+    //    unreferenced.
+    if !refs.unreadable_config {
         prune_older_cache_entries(
             impeccable_home,
             &bin_root,
             &current_ver,
             exe_name,
-            &mcp_outcome.referenced_versions,
-            mcp_outcome.legacy_bin_referenced,
+            &refs.versions,
+            refs.legacy_bin,
         );
     }
 
-    mcp_outcome.all_ok
-        && !mcp_outcome.unreadable_config
-        && mcp_outcome.referenced_versions.is_empty()
+    !refs.unreadable_config && refs.versions.is_empty() && !refs.legacy_bin
 }
 
 fn acquire_lock(path: &Path, wait: Duration) -> Option<fs::File> {
@@ -340,20 +311,29 @@ fn acquire_lock(path: &Path, wait: Duration) -> Option<fs::File> {
     }
 }
 
-fn find_trusted_digest(
-    io: &Io,
-    user_skill_dirs: &[PathBuf],
-    version: &str,
-    os: &str,
-    arch: &str,
-) -> Option<String> {
+/// Read-only lookup of a committed `engine-checksums.txt` manifest (passed via
+/// `IMPECCABLE_ENGINE_MANIFEST` by `cli/bin/cli.js` or present in a user-level
+/// installed skill dir). Never modifies any file.
+fn find_trusted_digest(io: &Io, version: &str, os: &str, arch: &str) -> Option<String> {
     let asset = format!("impeccable-{os}-{arch}{}", if os == "windows" { ".exe" } else { "" });
     let mut manifests = Vec::new();
     if let Some(m) = io.env.get("IMPECCABLE_ENGINE_MANIFEST").filter(|s| !s.is_empty()) {
         manifests.push(PathBuf::from(m));
     }
-    for skill_dir in user_skill_dirs {
-        manifests.push(skill_dir.join("scripts").join("engine-checksums.txt"));
+    if !crate::install_sign_in::own_home(&io.env) {
+        let sys = Sys::new(io.env.clone(), io.cwd.to_string_lossy().into_owned());
+        if !sys.home.is_empty() {
+            for provider in PROVIDER_DIRS {
+                for skills_dir in sys.provider_skills_dir_candidates(&sys.home, provider, None) {
+                    manifests.push(
+                        PathBuf::from(&skills_dir)
+                            .join("impeccable")
+                            .join("scripts")
+                            .join("engine-checksums.txt"),
+                    );
+                }
+            }
+        }
     }
     for manifest in manifests {
         let Ok(text) = fs::read_to_string(&manifest) else {
@@ -383,18 +363,18 @@ fn ensure_verified_current_cache(
     let ver_dir = bin_root.join(version);
     let cached = ver_dir.join(exe_name);
     let stamp = ver_dir.join(format!("{exe_name}.verified"));
-    if has_symlink_ancestor(impeccable_home, &cached) || has_symlink_ancestor(impeccable_home, &stamp) {
+    if has_symlink_ancestor(impeccable_home, &cached)
+        || has_symlink_ancestor(impeccable_home, &stamp)
+    {
         return false;
     }
-    // If an already-verified binary for `version` is on disk (e.g. seeded by
-    // `cli/bin/cli.js` from the npm manifest or downloaded by `impeccable update`)
-    // and matches our trusted digest (or running binary digest), keep it.
+    // Keep an already-verified binary on disk (seeded by `cli/bin/cli.js` or
+    // downloaded by `impeccable update`) that matches the trusted/running hash.
     let expected = trusted_digest.unwrap_or(exe_digest);
     if verified_current(&cached, &stamp, expected, exe_bytes.len()) {
         return true;
     }
-    // Without an independently trusted manifest digest, never fabricate a new
-    // `.verified` stamp from `current_exe()`.
+    // Never fabricate a `.verified` stamp without an independently trusted manifest.
     let Some(trusted) = trusted_digest else {
         return false;
     };
@@ -415,7 +395,9 @@ fn ensure_verified_current_cache(
 }
 
 fn verified_current(cached: &Path, stamp: &Path, expected_digest: &str, expected_len: usize) -> bool {
-    let (Ok(bin_meta), Ok(stamp_meta)) = (fs::symlink_metadata(cached), fs::symlink_metadata(stamp)) else {
+    let (Ok(bin_meta), Ok(stamp_meta)) =
+        (fs::symlink_metadata(cached), fs::symlink_metadata(stamp))
+    else {
         return false;
     };
     if !bin_meta.file_type().is_file() || !stamp_meta.file_type().is_file() {
@@ -505,7 +487,6 @@ fn prune_older_cache_entries(
         let Ok(ft) = entry.file_type() else {
             continue;
         };
-        // Never follow symlinks when deleting directories.
         if !ft.is_dir() {
             continue;
         }
@@ -542,100 +523,6 @@ fn refresh_existing_copy_monotonic(path: &Path, exe_bytes: &[u8], current_ver: &
         return;
     }
     let _ = write_atomic(path, exe_bytes, 0o755);
-}
-
-/// Discover ONLY user-level installed skill directories (never project/repository
-/// directories, so consolidation never edits tracked files in a git checkout).
-fn discover_user_skill_dirs(io: &Io) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let sys = Sys::new(io.env.clone(), io.cwd.to_string_lossy().into_owned());
-    let home_path = (!sys.home.is_empty()).then(|| PathBuf::from(&sys.home));
-    let mut push_if_user = |p: PathBuf| {
-        if !p.is_dir() {
-            return;
-        }
-        if let Some(ref h) = home_path {
-            if has_symlink_ancestor(h, &p) {
-                return;
-            }
-        }
-        if seen.insert(p.clone()) {
-            out.push(p);
-        }
-    };
-    if let Some(dir) = io.env.get("IMPECCABLE_SKILL_DIR").filter(|s| !s.is_empty()) {
-        let p = PathBuf::from(dir);
-        // Only include IMPECCABLE_SKILL_DIR if it lives under HOME (never a repo copy).
-        if home_path.as_ref().is_some_and(|h| p.starts_with(h)) {
-            push_if_user(p);
-        }
-    }
-    // Isolated IMPECCABLE_HOME: never touch real HOME skill dirs.
-    if crate::install_sign_in::own_home(&io.env) {
-        return out;
-    }
-    if !sys.home.is_empty() {
-        for provider in PROVIDER_DIRS {
-            for skills_dir in sys.provider_skills_dir_candidates(&sys.home, provider, None) {
-                push_if_user(PathBuf::from(&skills_dir).join("impeccable"));
-            }
-        }
-        push_if_user(PathBuf::from(&sys.home).join(".codex").join("skills").join("impeccable"));
-        if let Some(codex_home) = io.env.get("CODEX_HOME").filter(|s| !s.is_empty()) {
-            let p = PathBuf::from(codex_home).join("skills").join("impeccable");
-            if home_path.as_ref().is_some_and(|h| p.starts_with(h)) {
-                push_if_user(p);
-            }
-        }
-    }
-    out
-}
-
-/// Remove a stale sibling binary under `<user_skill_dir>/scripts/bin/<os>-<arch>/impeccable`
-/// ONLY when `<user_skill_dir>/scripts/VERSION` strictly pins `current_ver` (plain semver,
-/// never unreadable or pre-release) AND the sibling binary itself probes as `< current_ver`.
-/// Never modifies `scripts/VERSION` or `scripts/engine-checksums.txt`.
-fn clean_stale_user_skill_sibling(
-    skill_dir: &Path,
-    current_ver: &semver::Version,
-    os: &str,
-    arch: &str,
-) {
-    let scripts_dir = skill_dir.join("scripts");
-    if has_symlink_ancestor(skill_dir, &scripts_dir) || !scripts_dir.is_dir() {
-        return;
-    }
-    let version_file = scripts_dir.join("VERSION");
-    if has_symlink_ancestor(skill_dir, &version_file) {
-        return;
-    }
-    let Some(pinned_ver) = fs::symlink_metadata(&version_file)
-        .ok()
-        .filter(|m| m.file_type().is_file())
-        .and_then(|_| fs::read_to_string(&version_file).ok())
-        .and_then(|s| parse_plain_semver(&s))
-    else {
-        return;
-    };
-    // Only remove a stale sibling when the skill dir already pins `current_ver`
-    // (e.g. after `update` overwrote scripts/VERSION while leaving a gitignored
-    // older sibling binary behind).
-    if pinned_ver != *current_ver {
-        return;
-    }
-    let exe_name = if os == "windows" { "impeccable.exe" } else { "impeccable" };
-    let sibling = scripts_dir.join("bin").join(format!("{os}-{arch}")).join(exe_name);
-    if has_symlink_ancestor(skill_dir, &sibling) {
-        return;
-    }
-    if let Ok(meta) = fs::symlink_metadata(&sibling) {
-        if meta.file_type().is_file()
-            && probe_engine_version(&sibling).is_some_and(|v| v < *current_ver)
-        {
-            let _ = fs::remove_file(&sibling);
-        }
-    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -725,23 +612,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn consolidates_all_older_copies_preserves_customizations_and_skips_project_dirs() {
-        let base = temp_root("full");
+    fn consolidates_owned_impeccable_bins_without_touching_configs_or_skills() {
+        let base = temp_root("owned-only");
         let home = base.join("home");
-        let repo = base.join("project");
         let imp_home = home.join(".impeccable");
         let bin = imp_home.join("bin");
-        fs::create_dir_all(repo.join(".git")).unwrap();
 
-        // Older managed dirs, an unrelated semver dir with non-managed file, a newer dir, and legacy bin/impeccable.
         fs::create_dir_all(bin.join("0.1.36")).unwrap();
         fs::create_dir_all(bin.join("0.1.41")).unwrap();
-        fs::create_dir_all(bin.join("0.1.42")).unwrap();
         fs::create_dir_all(bin.join("0.1.40")).unwrap();
         fs::create_dir_all(bin.join("0.2.0")).unwrap();
         fs::write(bin.join("0.1.36/impeccable"), b"old-36").unwrap();
         fs::write(bin.join("0.1.41/impeccable"), b"old-41").unwrap();
-        fs::write(bin.join("0.1.42/impeccable"), b"old-42").unwrap();
         fs::write(bin.join("0.1.40/impeccable"), b"old-40").unwrap();
         fs::write(bin.join("0.1.40/notes.txt"), b"user-file").unwrap();
         fs::write(bin.join("0.2.0/impeccable"), b"newer-20").unwrap();
@@ -751,7 +633,6 @@ mod tests {
         let codex_hooks_bin = imp_home.join("codex-hooks/bin/impeccable");
         write_probe_script(&codex_hooks_bin, "0.1.42");
 
-        // Fake 0.1.45 executable + committed manifest.
         let fake_exe = base.join("npx-cache/impeccable");
         let new_bytes = write_probe_script(&fake_exe, "0.1.45");
         let expected_digest = sha256_hex(&new_bytes);
@@ -762,133 +643,43 @@ mod tests {
         )
         .unwrap();
 
-        // User-level skill dir already at 0.1.45 with a stale 0.1.41 sibling binary.
-        let user_skill = home.join(".claude/skills/impeccable");
-        let user_sibling = user_skill.join("scripts/bin/darwin-arm64/impeccable");
-        write_probe_script(&user_sibling, "0.1.41");
-        fs::write(user_skill.join("scripts/VERSION"), "0.1.45\n").unwrap();
-        fs::write(user_skill.join("scripts/engine-checksums.txt"), "existing\n").unwrap();
-
-        // User-level skill dir with a pre-release pin: must NEVER have its sibling deleted.
-        let beta_skill = home.join(".cursor/skills/impeccable");
-        let beta_sibling = beta_skill.join("scripts/bin/darwin-arm64/impeccable");
-        write_probe_script(&beta_sibling, "0.1.41");
-        fs::write(beta_skill.join("scripts/VERSION"), "0.2.0-beta.1\n").unwrap();
-
-        // Project-level (repo) skill dir: must NEVER be touched.
-        let repo_skill = repo.join(".claude/skills/impeccable");
-        let repo_sibling = repo_skill.join("scripts/bin/darwin-arm64/impeccable");
-        write_probe_script(&repo_sibling, "0.1.41");
-        fs::write(repo_skill.join("scripts/VERSION"), "0.1.41\n").unwrap();
-        fs::write(repo_skill.join("scripts/engine-checksums.txt"), "repo-only\n").unwrap();
-
-        // Codex config.toml with startup_timeout_sec + custom env + default_tools_approval_mode.
-        let codex_cfg = home.join(".codex/config.toml");
-        fs::create_dir_all(codex_cfg.parent().unwrap()).unwrap();
-        fs::write(
-            &codex_cfg,
-            format!(
-                "# keep this comment\n[mcp_servers.impeccable]\ncommand = \"{}\"\nargs = [\"mcp\"]\nstartup_timeout_sec = 45\ndefault_tools_approval_mode = \"approve\"\n\n[mcp_servers.impeccable.env]\nHTTPS_PROXY = \"http://proxy.local:8080\"\n",
-                bin.join("0.1.36/impeccable").display()
-            ),
-        )
-        .unwrap();
-
-        // Cursor JSONC mcp.json with comment + custom env + unrelated wrapper named impeccable-custom.
-        let cursor_mcp = home.join(".cursor/mcp.json");
-        fs::create_dir_all(cursor_mcp.parent().unwrap()).unwrap();
-        fs::write(
-            &cursor_mcp,
-            format!(
-                "{{\n  // user comment\n  \"mcpServers\": {{\n    \"impeccable\": {{\n      \"command\": \"{}\",\n      \"args\": [\"mcp\"],\n      \"env\": {{\"CUSTOM_FLAG\": \"1\"}}\n    }}\n  }}\n}}\n",
-                bin.join("mcp-engine").display()
-            ),
-        )
-        .unwrap();
-
-        // Claude .claude.json with a user's own wrapper outside ~/.impeccable/bin: must NOT be rewritten.
-        let claude_json = home.join(".claude.json");
-        fs::write(
-            &claude_json,
-            serde_json::json!({
-                "mcpServers": {
-                    "impeccable": {
-                        "command": "/usr/local/bin/impeccable-wrapper",
-                        "args": ["mcp"],
-                        "env": {"MY_ENV": "keep"}
-                    }
-                }
-            })
-            .to_string(),
-        )
-        .unwrap();
+        // Skill files must NEVER be edited or deleted by consolidation.
+        let skill = home.join(".claude/skills/impeccable");
+        fs::create_dir_all(skill.join("scripts")).unwrap();
+        fs::write(skill.join("scripts/VERSION"), "0.1.41\n").unwrap();
+        fs::write(skill.join("scripts/engine-checksums.txt"), "keep-me\n").unwrap();
 
         let env = HashMap::from([
             ("HOME".into(), home.display().to_string()),
             ("USERPROFILE".into(), home.display().to_string()),
             ("IMPECCABLE_ENGINE_MANIFEST".into(), manifest_path.display().to_string()),
         ]);
-        let (io, _) = Io::captured("", repo.clone(), env);
+        let (io, _) = Io::captured("", base.clone(), env);
 
         assert!(consolidate_with_exe(&io, &imp_home, &fake_exe, "0.1.45", Some(("darwin", "arm64"))));
 
-        // 1. Verified 0.1.45 cache seeded.
         assert_eq!(fs::read(bin.join("0.1.45/impeccable")).unwrap(), new_bytes);
         assert_eq!(
             fs::read_to_string(bin.join("0.1.45/impeccable.verified")).unwrap(),
             format!("{expected_digest} {}\n", new_bytes.len())
         );
-
-        // 2. Managed older dirs pruned; unrelated semver dir (0.1.40) and newer dir (0.2.0) kept; legacy removed.
         assert!(!bin.join("0.1.36").exists());
         assert!(!bin.join("0.1.41").exists());
-        assert!(!bin.join("0.1.42").exists());
         assert!(!bin.join("impeccable").exists());
-        assert!(bin.join("0.1.40/notes.txt").is_file(), "non-managed semver dir must be preserved");
-        assert!(bin.join("0.2.0/impeccable").is_file(), "newer version dir must be preserved");
-
-        // 3. Shared binaries refreshed monotonically.
+        assert!(bin.join("0.1.40/notes.txt").is_file(), "non-managed semver dir preserved");
+        assert!(bin.join("0.2.0/impeccable").is_file(), "newer version dir preserved");
         assert_eq!(fs::read(bin.join("mcp-engine")).unwrap(), new_bytes);
         assert_eq!(fs::read(&codex_hooks_bin).unwrap(), new_bytes);
-
-        // 4. User-level stale sibling removed without editing manifests; beta & repo skills untouched.
-        assert!(!user_sibling.exists());
-        assert_eq!(fs::read_to_string(user_skill.join("scripts/engine-checksums.txt")).unwrap(), "existing\n");
-        assert!(beta_sibling.is_file(), "pre-release pinned skill sibling must be preserved");
-        assert!(repo_sibling.is_file(), "project repo sibling must never be deleted");
-        assert_eq!(fs::read_to_string(repo_skill.join("scripts/VERSION")).unwrap().trim(), "0.1.41");
-        assert_eq!(fs::read_to_string(repo_skill.join("scripts/engine-checksums.txt")).unwrap(), "repo-only\n");
-
-        // 5. Codex TOML upgraded command-only while keeping comments, startup_timeout_sec, approval, and env.
-        let mcp_path = bin.join("mcp").display().to_string();
-        let codex_after = fs::read_to_string(&codex_cfg).unwrap();
-        assert!(codex_after.contains(&format!("command = \"{mcp_path}\"")), "{codex_after}");
-        assert!(codex_after.contains("# keep this comment"), "{codex_after}");
-        assert!(codex_after.contains("startup_timeout_sec = 45"), "{codex_after}");
-        assert!(codex_after.contains("default_tools_approval_mode = \"approve\""), "{codex_after}");
-        assert!(codex_after.contains("HTTPS_PROXY = \"http://proxy.local:8080\""), "{codex_after}");
-
-        // Cursor JSONC upgraded command-only while keeping comment and custom env.
-        let cursor_after = fs::read_to_string(&cursor_mcp).unwrap();
-        assert!(cursor_after.contains("// user comment"), "{cursor_after}");
-        assert!(cursor_after.contains(&mcp_path), "{cursor_after}");
-        assert!(cursor_after.contains("\"CUSTOM_FLAG\": \"1\""), "{cursor_after}");
-
-        // Claude user wrapper untouched.
-        let claude_after: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
-        assert_eq!(
-            claude_after["mcpServers"]["impeccable"]["command"].as_str(),
-            Some("/usr/local/bin/impeccable-wrapper")
-        );
+        assert_eq!(fs::read_to_string(skill.join("scripts/VERSION")).unwrap(), "0.1.41\n");
+        assert_eq!(fs::read_to_string(skill.join("scripts/engine-checksums.txt")).unwrap(), "keep-me\n");
 
         let _ = fs::remove_dir_all(&base);
     }
 
     #[cfg(unix)]
     #[test]
-    fn unmigrated_config_keeps_its_referenced_version_and_does_not_claim_success() {
-        let base = temp_root("unmigrated-ref");
+    fn referenced_mcp_version_is_never_pruned_and_mcp_config_is_never_rewritten() {
+        let base = temp_root("referenced");
         let home = base.join("home");
         let imp_home = home.join(".impeccable");
         let bin = imp_home.join("bin");
@@ -906,14 +697,13 @@ mod tests {
         )
         .unwrap();
 
-        // Broken TOML still referencing 0.1.36: cannot be parsed/migrated, so 0.1.36 must NOT be pruned.
         let codex_cfg = home.join(".codex/config.toml");
         fs::create_dir_all(codex_cfg.parent().unwrap()).unwrap();
-        fs::write(
-            &codex_cfg,
-            format!("not valid toml {{{{ command = \"{}\"\n", bin.join("0.1.36/impeccable").display()),
-        )
-        .unwrap();
+        let original_toml = format!(
+            "[mcp_servers.impeccable]\ncommand = \"{}\"\nargs = [\"mcp\"]\nstartup_timeout_sec = 45\n",
+            bin.join("0.1.36/impeccable").display()
+        );
+        fs::write(&codex_cfg, &original_toml).unwrap();
 
         let env = HashMap::from([
             ("HOME".into(), home.display().to_string()),
@@ -922,8 +712,9 @@ mod tests {
         let (io, _) = Io::captured("", base.clone(), env);
 
         assert!(!consolidate_with_exe(&io, &imp_home, &fake_exe, "0.1.45", Some(("darwin", "arm64"))));
+        assert_eq!(fs::read_to_string(&codex_cfg).unwrap(), original_toml, "MCP config must never be rewritten");
         assert!(bin.join("0.1.36/impeccable").is_file(), "referenced version must not be pruned");
-        assert!(!bin.join("0.1.41").exists(), "unreferenced older version may still be pruned");
+        assert!(!bin.join("0.1.41").exists(), "unreferenced older version is pruned");
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -990,10 +781,8 @@ mod tests {
         ]);
         let (io_no_manifest, _) = Io::captured("", base.clone(), env_no_manifest);
 
-        // Without a trusted manifest (and no pre-verified cache), fails closed without pruning anything.
         assert!(!consolidate_with_exe(&io_no_manifest, &imp_home, &fake_exe, "0.1.45", Some(("darwin", "arm64"))));
 
-        // With a trusted manifest, runs cleanly while never following symlinks.
         let manifest = base.join("engine-checksums.txt");
         fs::write(
             &manifest,
