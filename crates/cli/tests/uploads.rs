@@ -193,16 +193,38 @@ fn one_kind_on_sends_only_that_kind_and_server_settings_sync_toggles_cleanly() {
     every_path(&env, &root);
     assert_eq!(uploads(&fake), vec!["/cli/v1/critiques".to_string()]);
 
-    // Turning `design` on via account Settings (`/cli/v1/sharing`) and `critiques` off takes
-    // effect on `status` without prompting.
+    // Turning `design` on via account Settings (`/cli/v1/sharing`) and `critiques` off:
+    // automated and non-terminal runs (`status --json`, `CI=1 status`, piped `status`) never sync
+    // or flip switches on, while a human terminal sync applies the newer revision cleanly.
     fake.route(
         "GET",
         "/cli/v1/sharing",
         200,
         vec![("content-type".into(), "application/json".into())],
-        r#"{"version":1,"sharing":{"design":true,"critiques":false}}"#,
+        r#"{"version":1,"rev":1,"sharing":{"design":true,"critiques":false}}"#,
+    );
+    let _ = run(&env, &root, &["status", "--json"]);
+    assert_eq!(
+        impeccable_account::uploads::on(&account),
+        vec![impeccable_account::uploads::Kind::Critiques],
+        "status --json must never flip upload switches on"
+    );
+    let mut ci_env = env.clone();
+    ci_env.insert("CI".into(), "1".into());
+    let _ = run(&ci_env, &root, &["status"]);
+    assert_eq!(
+        impeccable_account::uploads::on(&account),
+        vec![impeccable_account::uploads::Kind::Critiques],
+        "CI status must never flip upload switches on"
     );
     let _ = run(&env, &root, &["status"]);
+    assert_eq!(
+        impeccable_account::uploads::on(&account),
+        vec![impeccable_account::uploads::Kind::Critiques],
+        "non-terminal status must never flip upload switches on"
+    );
+    let (terminal_io, _) = impeccable_common::Io::captured("", root.clone(), env.clone());
+    impeccable_account::uploads::sync_from_server_with(&terminal_io, &account, true);
     let enabled = impeccable_account::uploads::on(&account);
     assert_eq!(enabled, vec![impeccable_account::uploads::Kind::Design]);
     assert!(impeccable_account::uploads::is_declined(

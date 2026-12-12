@@ -21,10 +21,14 @@ use impeccable_common::Io;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SHARING_PATH: &str = "/cli/v1/sharing";
 const SHARING_DEADLINE: Duration = Duration::from_secs(2);
+
+fn remaining(deadline: Instant) -> Option<Duration> {
+    deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
+}
 
 /// One kind of data a signed-in Pro/Team CLI can send to the account service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +123,9 @@ struct Stored {
     declined: Vec<Kind>,
     health_migrated: bool,
     screenshots_migrated: bool,
+    local_rev: u64,
+    server_rev: Option<u64>,
+    server_updated_at: Option<String>,
 }
 
 fn read_raw(account: &Account) -> Option<Stored> {
@@ -142,11 +149,21 @@ fn read_raw(account: &Account) -> Option<Stored> {
     }
     let health_migrated = v.get("healthMigrated").and_then(Value::as_bool) == Some(true);
     let screenshots_migrated = v.get("screenshotsMigrated").and_then(Value::as_bool) == Some(true);
+    let local_rev = v.get("localRev").and_then(Value::as_u64).unwrap_or(0);
+    let server_rev = v.get("serverRev").and_then(Value::as_u64);
+    let server_updated_at = v
+        .get("serverUpdatedAt")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     Some(Stored {
         on,
         declined,
         health_migrated,
         screenshots_migrated,
+        local_rev,
+        server_rev,
+        server_updated_at,
     })
 }
 
@@ -242,7 +259,19 @@ pub fn is_undecided(account: &Account, kind: Kind) -> bool {
     !on(account).contains(&kind) && !is_declined(account, kind)
 }
 
-fn save_with(account: &Account, kinds: &[Kind], declined: &[Kind]) -> Result<(), String> {
+#[derive(Clone, Default)]
+struct StoredMeta {
+    local_rev: u64,
+    server_rev: Option<u64>,
+    server_updated_at: Option<String>,
+}
+
+fn save_with_meta(
+    account: &Account,
+    kinds: &[Kind],
+    declined: &[Kind],
+    meta: &StoredMeta,
+) -> Result<(), String> {
     crate::store::private_dir(&account.dir())?;
     let ids: Vec<&str> = Kind::ALL
         .into_iter()
@@ -258,11 +287,20 @@ fn save_with(account: &Account, kinds: &[Kind], declined: &[Kind]) -> Result<(),
     if !declined_ids.is_empty() {
         doc["declined"] = json!(declined_ids);
     }
+    if meta.local_rev > 0 {
+        doc["localRev"] = json!(meta.local_rev);
+    }
+    if let Some(rev) = meta.server_rev {
+        doc["serverRev"] = json!(rev);
+    }
+    if let Some(at) = &meta.server_updated_at {
+        doc["serverUpdatedAt"] = json!(at);
+    }
     crate::store::write_private(&path(account), doc.to_string().as_bytes())
 }
 
 fn save(account: &Account, kinds: &[Kind]) -> Result<(), String> {
-    save_with(account, kinds, &[])
+    save_with_meta(account, kinds, &[], &StoredMeta::default())
 }
 
 /// Whether this machine holds a sign-in (the stored state only: no Keychain prompt, no network).
@@ -343,17 +381,23 @@ pub fn allowed_in(
     !opted_out(cwd) && !root.is_some_and(opted_out)
 }
 
-/// Change the switches under the uploads lock. Turning a kind off also waits for that kind's own
-/// upload lock (as `critiques off` does), so an upload already past its last check finishes first
-/// and none starts after `off` returns.
-fn change(
+/// Change the switches under the uploads lock, bounded by an optional shared end-to-end deadline.
+/// Turning a kind off also waits for that kind's own upload lock (as `critiques off` does), so an
+/// upload already past its last check finishes first and none starts after `off` returns.
+fn change_within(
     account: &Account,
-    edit: impl FnOnce(Vec<Kind>, Vec<Kind>) -> (Vec<Kind>, Vec<Kind>),
+    deadline: Option<Instant>,
+    edit: impl FnOnce(Vec<Kind>, Vec<Kind>, StoredMeta) -> Result<Option<(Vec<Kind>, Vec<Kind>, StoredMeta)>, String>,
     turning_off: &[Kind],
 ) -> Result<(), String> {
-    let wait = Duration::from_secs(3);
+    let lock_wait = || -> Result<Duration, String> {
+        match deadline {
+            Some(end) => remaining(end).ok_or_else(|| "timed out waiting for uploads lock".to_string()),
+            None => Ok(Duration::from_secs(3)),
+        }
+    };
     let _design = if turning_off.contains(&Kind::Design) {
-        Some(Store::design_lock_for(&account.home, wait)?)
+        Some(Store::design_lock_for(&account.home, lock_wait()?)?)
     } else {
         None
     };
@@ -361,30 +405,64 @@ fn change(
         .iter()
         .any(|k| matches!(k, Kind::Critiques | Kind::Screenshots))
     {
-        Some(Store::critique_lock_for(&account.home, wait)?)
+        Some(Store::critique_lock_for(&account.home, lock_wait()?)?)
     } else {
         None
     };
-    let _lock = Store::uploads_lock_for(&account.home, wait)?;
-    let (now, declined) = match read_raw(account) {
+    let _lock = Store::uploads_lock_for(&account.home, lock_wait()?)?;
+    let (now, declined, meta) = match read_raw(account) {
         Some(stored) => {
             let declined = stored.declined.clone();
-            (effective_on(account, stored), declined)
+            let meta = StoredMeta {
+                local_rev: stored.local_rev,
+                server_rev: stored.server_rev,
+                server_updated_at: stored.server_updated_at.clone(),
+            };
+            (effective_on(account, stored), declined, meta)
         }
-        None => (Vec::new(), Vec::new()),
+        None => (Vec::new(), Vec::new(), StoredMeta::default()),
     };
-    let (next_on, mut next_declined) = edit(now, declined);
+    let Some((next_on, mut next_declined, next_meta)) = edit(now, declined, meta)? else {
+        return Ok(());
+    };
     next_declined.retain(|k| !next_on.contains(k));
-    save_with(account, &next_on, &next_declined)
+    save_with_meta(account, &next_on, &next_declined, &next_meta)
 }
 
 /// Record an explicit local choice (`on` or `declined`) for `kind` under the uploads lock and
 /// feature admission lock (when turning off).
 pub fn set_choice(account: &Account, kind: Kind, enabled: bool) -> Result<(), String> {
+    set_choice_inner(account, None, kind, enabled)
+}
+
+/// Same as [`set_choice`], additionally verifying under the uploads lock that the active sign-in
+/// is still `expected_login` (so a mid-prompt account switch or logout never writes to the new
+/// account).
+fn set_choice_for_login(
+    account: &Account,
+    expected_login: u64,
+    kind: Kind,
+    enabled: bool,
+) -> Result<(), String> {
+    set_choice_inner(account, Some(expected_login), kind, enabled)
+}
+
+fn set_choice_inner(
+    account: &Account,
+    expected_login: Option<u64>,
+    kind: Kind,
+    enabled: bool,
+) -> Result<(), String> {
     let turning_off = if enabled { &[][..] } else { &[kind][..] };
-    change(
+    change_within(
         account,
-        |mut now, mut declined| {
+        None,
+        |mut now, mut declined, mut meta| {
+            if let Some(expected) = expected_login {
+                if current_login(account) != Some(expected) {
+                    return Err("sign-in changed while saving your choice".into());
+                }
+            }
             if enabled {
                 if !now.contains(&kind) {
                     now.push(kind);
@@ -396,7 +474,8 @@ pub fn set_choice(account: &Account, kind: Kind, enabled: bool) -> Result<(), St
                     declined.push(kind);
                 }
             }
-            (now, declined)
+            meta.local_rev = meta.local_rev.saturating_add(1);
+            Ok(Some((now, declined, meta)))
         },
         turning_off,
     )
@@ -482,7 +561,7 @@ pub fn ask_in_place_with(
     let Some(yes) = ask(io, kind.prompt()) else {
         return false;
     };
-    if let Err(e) = set_choice(&account, kind, yes) {
+    if let Err(e) = set_choice_for_login(&account, login, kind, yes) {
         io.err(&format!("Couldn't save your choice ({e}); nothing was sent.\n"));
         return false;
     }
@@ -497,7 +576,7 @@ pub fn ask_in_place_with(
             kind.label()
         ));
     }
-    push_choice_best_effort(&account, kind, yes);
+    push_choice_best_effort(&account, login, kind, yes);
     yes
 }
 
@@ -526,13 +605,24 @@ fn emit_settings_hint_once(io: &mut Io, account: &Account, login: u64, kind: Kin
 }
 
 /// Best-effort sync of a single in-place terminal choice to `POST /cli/v1/sharing` so the app's
-/// Settings page reflects what the person answered. Uses an existing unexpired access token only:
-/// never prompts Keychain, never rotates a refresh token, and ignores 404/network failures cleanly.
-fn push_choice_best_effort(account: &Account, kind: Kind, enabled: bool) {
-    let Some(session) = Session::load_for_upload(account, SHARING_DEADLINE) else {
+/// Settings page reflects what the person answered. Bound to `expected_login` and one shared
+/// end-to-end deadline, using an existing unexpired access token only: never prompts Keychain,
+/// never rotates a refresh token, and ignores 404/network failures cleanly.
+fn push_choice_best_effort(account: &Account, expected_login: u64, kind: Kind, enabled: bool) {
+    let deadline = Instant::now() + SHARING_DEADLINE;
+    let Some(wait) = remaining(deadline) else {
         return;
     };
+    let Some(session) = Session::load_for_upload(account, wait) else {
+        return;
+    };
+    if session.state.login != expected_login {
+        return;
+    }
     let Some(token) = session.existing_access_token() else {
+        return;
+    };
+    let Some(wait) = remaining(deadline) else {
         return;
     };
     let url = format!("{}{SHARING_PATH}", account.issuer);
@@ -540,34 +630,75 @@ fn push_choice_best_effort(account: &Account, kind: Kind, enabled: bool) {
         "version": 1,
         "sharing": { kind.id(): enabled },
     });
-    let _ = Client::with_deadline(account, SHARING_DEADLINE).post_json(&url, &token, body);
+    let _ = Client::with_deadline(account, wait).post_json(&url, &token, body);
 }
 
 /// Best-effort pull of the person's Settings toggles from `GET /cli/v1/sharing` (called after
-/// `login` and on `status`). Fails closed: any missing route (404), network error, or unreadable
-/// response leaves `uploads.json` untouched and never turns any switch on.
-pub fn sync_from_server(account: &Account) {
-    let Some(session) = Session::load_for_upload(account, SHARING_DEADLINE) else {
+/// interactive `login` and human `status`). Runs only at the person's own terminal (`at_terminal`),
+/// never in `CI`, non-terminal/agent runs, or under a telemetry opt-out. Shares one end-to-end
+/// deadline across credential load, HTTP request, and locks. Fails closed: any missing route (404),
+/// network error, missing revision/timestamp, stale revision, or unreadable response leaves
+/// `uploads.json` untouched and never turns any switch on.
+pub fn sync_from_server(io: &Io, account: &Account) {
+    sync_from_server_with(io, account, at_terminal(io));
+}
+
+/// [`sync_from_server`] with the terminal check handed in (tests).
+pub fn sync_from_server_with(io: &Io, account: &Account, terminal: bool) {
+    if !terminal
+        || io.env.get("CI").is_some_and(|v| !v.is_empty())
+        || impeccable_context::telemetry::opt_out_reason(&io.env, &io.cwd.to_string_lossy())
+            .is_some()
+    {
+        return;
+    }
+    let deadline = Instant::now() + SHARING_DEADLINE;
+    let start_local_rev = read_raw(account).map_or(0, |s| s.local_rev);
+    let Some(wait) = remaining(deadline) else {
+        return;
+    };
+    let Some(session) = Session::load_for_upload(account, wait) else {
         return;
     };
     let Some(token) = session.existing_access_token() else {
         return;
     };
     let expected_login = session.state.login;
-    let url = format!("{}{SHARING_PATH}", account.issuer);
-    let Ok(v) = Client::with_deadline(account, SHARING_DEADLINE).get_json(&url, Some(&token)) else {
+    let Some(wait) = remaining(deadline) else {
         return;
     };
-    let _ = apply_server_sharing(account, expected_login, &v);
+    let url = format!("{}{SHARING_PATH}", account.issuer);
+    let Ok(v) = Client::with_deadline(account, wait).get_json(&url, Some(&token)) else {
+        return;
+    };
+    let _ = apply_server_sharing(account, expected_login, start_local_rev, Some(deadline), &v);
 }
 
-fn apply_server_sharing(account: &Account, expected_login: u64, v: &Value) -> Result<(), String> {
+fn apply_server_sharing(
+    account: &Account,
+    expected_login: u64,
+    start_local_rev: u64,
+    deadline: Option<Instant>,
+    v: &Value,
+) -> Result<(), String> {
     if v["version"] != 1 {
         return Ok(());
     }
     let Some(sharing) = v["sharing"].as_object() else {
         return Ok(());
     };
+    // Require a monotonic ordering token (`rev` or `updatedAt`) so concurrent or delayed replies
+    // can never restore an older `true` over a newer opt-out.
+    let incoming_rev = v.get("rev").and_then(Value::as_u64);
+    let incoming_updated_at = v
+        .get("updatedAt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if incoming_rev.is_none() && incoming_updated_at.is_none() {
+        return Ok(());
+    }
     let mut updates: Vec<(Kind, bool)> = Vec::new();
     for kind in Kind::ALL {
         if let Some(enabled) = sharing.get(kind.id()).and_then(Value::as_bool) {
@@ -581,13 +712,27 @@ fn apply_server_sharing(account: &Account, expected_login: u64, v: &Value) -> Re
         .iter()
         .filter_map(|&(k, enabled)| (!enabled).then_some(k))
         .collect();
-    change(
+    change_within(
         account,
-        |mut now, mut declined| {
-            // If the person signed out or switched accounts while the GET was in flight,
-            // never apply the earlier sign-in's settings to the new state.
-            if current_login(account) != Some(expected_login) {
-                return (now, declined);
+        deadline,
+        |mut now, mut declined, mut meta| {
+            // If the person signed out, switched accounts, or recorded a newer local choice while
+            // the GET was in flight, never apply this reply.
+            if current_login(account) != Some(expected_login) || meta.local_rev != start_local_rev {
+                return Ok(None);
+            }
+            if let Some(rev) = incoming_rev {
+                if meta.server_rev.is_some_and(|prev| rev <= prev) {
+                    return Ok(None);
+                }
+                meta.server_rev = Some(rev);
+            } else if let Some(ref at) = incoming_updated_at {
+                if meta.server_updated_at.as_deref().is_some_and(|prev| at.as_str() <= prev) {
+                    return Ok(None);
+                }
+            }
+            if let Some(at) = incoming_updated_at.clone() {
+                meta.server_updated_at = Some(at);
             }
             for &(kind, enabled) in &updates {
                 if enabled {
@@ -602,7 +747,7 @@ fn apply_server_sharing(account: &Account, expected_login: u64, v: &Value) -> Re
                     }
                 }
             }
-            (now, declined)
+            Ok(Some((now, declined, meta)))
         },
         &turning_off,
     )
@@ -852,22 +997,49 @@ mod tests {
     }
 
     #[test]
-    fn server_sharing_sync_applies_explicit_values_and_ignores_stale_logins() {
+    fn account_switch_mid_prompt_never_saves_to_the_new_account() {
+        let (dir, env) = home();
+        let account = Account::from_env(&env).unwrap();
+        seed_signed_in(&account, 10);
+        let (mut io, _) = Io::captured("", dir.clone(), env);
+        let switched = ask_in_place_with(
+            &mut io,
+            Kind::Design,
+            None,
+            false,
+            true,
+            &mut |_, _| {
+                // Another terminal signs in as account B (login 11) before the person hits y.
+                seed_signed_in(&account, 11);
+                Some(true)
+            },
+        );
+        assert!(!switched, "mid-prompt account switch must not enable the new account");
+        assert!(on(&account).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_sharing_sync_requires_newer_revision_and_respects_local_changes() {
         let (dir, env) = home();
         let account = Account::from_env(&env).unwrap();
         seed_signed_in(&account, 5);
         seed(&account, &[Kind::Design]);
 
-        // Unknown version or malformed payload is ignored without writing.
-        apply_server_sharing(&account, 5, &json!({ "version": 99, "sharing": { "critiques": true } })).unwrap();
+        // Unknown version or payload without rev/updatedAt is ignored fail-closed.
+        apply_server_sharing(&account, 5, 0, None, &json!({ "version": 99, "rev": 1, "sharing": { "critiques": true } })).unwrap();
+        apply_server_sharing(&account, 5, 0, None, &json!({ "version": 1, "sharing": { "critiques": true } })).unwrap();
         assert_eq!(on(&account), vec![Kind::Design]);
 
-        // Valid server response turns critiques on and design off, leaving null kinds untouched.
+        // Newer rev 2 applies cleanly.
         apply_server_sharing(
             &account,
             5,
+            0,
+            None,
             &json!({
                 "version": 1,
+                "rev": 2,
                 "sharing": { "design": false, "critiques": true, "screenshots": null }
             }),
         )
@@ -876,12 +1048,39 @@ mod tests {
         assert!(is_declined(&account, Kind::Design));
         assert!(is_undecided(&account, Kind::Screenshots));
 
+        // Out-of-order older rev 1 or duplicate rev 2 cannot restore an earlier `true`.
+        apply_server_sharing(
+            &account,
+            5,
+            0,
+            None,
+            &json!({ "version": 1, "rev": 1, "sharing": { "design": true } }),
+        )
+        .unwrap();
+        assert!(!on(&account).contains(&Kind::Design));
+
+        // A local opt-out while a GET was in flight bumps localRev, so the stale GET is ignored.
+        let before_local = read_raw(&account).unwrap().local_rev;
+        set_choice(&account, Kind::Critiques, false).unwrap();
+        apply_server_sharing(
+            &account,
+            5,
+            before_local,
+            None,
+            &json!({ "version": 1, "rev": 3, "sharing": { "critiques": true } }),
+        )
+        .unwrap();
+        assert!(!on(&account).contains(&Kind::Critiques));
+
         // Stale login (after sign-out/re-login) never overwrites the new sign-in's choices.
+        let cur_local = read_raw(&account).unwrap().local_rev;
         seed_signed_in(&account, 6);
         apply_server_sharing(
             &account,
             5,
-            &json!({ "version": 1, "sharing": { "screenshots": true } }),
+            cur_local,
+            None,
+            &json!({ "version": 1, "rev": 4, "sharing": { "screenshots": true } }),
         )
         .unwrap();
         assert!(!on(&account).contains(&Kind::Screenshots));

@@ -184,7 +184,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             // Help exits 0 too; only a finished sign-in earns the follow-ups.
             if code == 0 && !help {
                 if let Ok(account) = impeccable_account::config::Account::from_env(&io.env) {
-                    impeccable_account::uploads::sync_from_server(&account);
+                    impeccable_account::uploads::sync_from_server(io, &account);
                 }
                 if impeccable_account::uploads::at_terminal(io) {
                     impeccable_account::uploads::ask_in_place(
@@ -219,9 +219,9 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "whoami" => impeccable_account::run_whoami(rest, io),
         "status" => {
             let help_or_json = rest.iter().any(|a| matches!(a.as_str(), "--help" | "-h" | "--json"));
-            if !rest.iter().any(|a| a == "--help" || a == "-h") {
+            if !help_or_json {
                 if let Ok(account) = impeccable_account::config::Account::from_env(&io.env) {
-                    impeccable_account::uploads::sync_from_server(&account);
+                    impeccable_account::uploads::sync_from_server(io, &account);
                 }
             }
             // What the Impeccable block holds in each agent's rule file (REN-2056), read here.

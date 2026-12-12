@@ -322,7 +322,7 @@ pub(crate) fn send(
     else {
         return Err(Stop::Busy);
     };
-    // Under the lock `uploads off critiques` waits for, so a save never starts after it returns.
+    // Under the lock turning critiques off waits for, so a save never starts after it returns.
     if !enabled(io) || !crate::uploads::allowed(io, kind, None) {
         return Err(Stop::Silent);
     }
@@ -339,7 +339,6 @@ pub(crate) fn send(
 }
 
 fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> Option<String> {
-    let started = Instant::now();
     let root = project_root(snapshot);
     const SLOW: &str = "Impeccable took too long to answer; the report is saved locally. Run it again to save it.";
     let stopped = |stop: Stop| match stop {
@@ -367,6 +366,8 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
     if !crate::uploads::ask_in_place(io, crate::uploads::Kind::Critiques, root, quiet) {
         return None;
     }
+    // Start the upload budget after any interactive terminal prompt and Settings sync finish.
+    let started = Instant::now();
     let Some(mut body) = payload(snapshot, report) else {
         return not_saved("the report's scores were missing or invalid (IMPECCABLE_CRITIQUE_META); save it again with the metadata critique.md shows");
     };
