@@ -38,6 +38,9 @@ const ALIGN_FINDINGS = 20;
 /** The most characters of one string in a finding, and of the findings in all. */
 const ALIGN_CHARS = 160;
 const ALIGN_BUDGET = 8_000;
+const LOG_ENTRIES = 20;
+const LOG_BUDGET = 8_000;
+const DRAG_STEPS = 6;
 
 /** The relay's port, while Chrome keeps the host running. */
 let port = null;
@@ -304,6 +307,25 @@ async function act(args) {
       if (!at) throw Object.assign(new Error('click needs a ref or x and y'), { name: 'Error' });
       await ops.mouse({ action: 'click', x: at.x, y: at.y });
       logged(name ? COPY.yourAgent.clicked(name) : COPY.yourAgent.clickedAt(Math.round(at.x), Math.round(at.y)));
+    } else if (op === 'hover') {
+      if (!at) throw Object.assign(new Error('hover needs a ref or x and y'), { name: 'Error' });
+      await ops.mouse({ action: 'move', x: at.x, y: at.y });
+      logged(name ? COPY.yourAgent.hovered(name) : COPY.yourAgent.hoveredAt(Math.round(at.x), Math.round(at.y)));
+    } else if (op === 'drag') {
+      const to = await pointOf({ ref: args.toRef, x: args.toX, y: args.toY });
+      if (!at || !to) throw Object.assign(new Error('drag needs a start (ref or x, y) and destination (toRef or toX, toY)'), { name: 'Error' });
+      const toName = Number.isInteger(args.toRef) ? refs.get(args.toRef) : null;
+      await ops.mouse({ action: 'move', x: at.x, y: at.y });
+      await ops.mouse({ action: 'down' });
+      try {
+        for (let step = 1; step <= DRAG_STEPS; step += 1) {
+          const t = step / DRAG_STEPS;
+          await ops.mouse({ action: 'move', x: at.x + (to.x - at.x) * t, y: at.y + (to.y - at.y) * t });
+        }
+      } finally {
+        await ops.mouse({ action: 'up' }).catch(() => undefined);
+      }
+      logged(COPY.yourAgent.dragged(name, toName));
     } else if (op === 'type') {
       if (at) await ops.mouse({ action: 'click', x: at.x, y: at.y });
       await ops.keyboard({ action: 'type', text: String(args.text ?? '') });
@@ -347,7 +369,28 @@ async function look(args) {
     if (!VIEWS.includes(name)) return refused(`view needs a view: ${VIEWS.join(', ')}.`);
     return image((await ops.measure({ what: 'view', view: name })).value.data, 'image/jpeg');
   }
+  if (kind === 'console' || kind === 'network') {
+    const { value } = await ops.hear({ what: kind });
+    return text(JSON.stringify(logAnswer(kind, value)));
+  }
   return refused(`browser_look has no kind ${String(kind).slice(0, 30)}.`);
+}
+
+/** Keeps the most recent redacted console/network entries within the turn budget. */
+export function logAnswer(kind, list) {
+  const all = Array.isArray(list) ? list : [];
+  const kept = [];
+  let size = 0;
+  for (let i = all.length - 1; i >= 0 && kept.length < LOG_ENTRIES; i -= 1) {
+    const entry = all[i];
+    const cost = JSON.stringify(entry).length;
+    if (size + cost > LOG_BUDGET && kept.length > 0) break;
+    kept.push(entry);
+    size += cost;
+  }
+  kept.reverse();
+  const more = all.length - kept.length;
+  return { kind, entries: kept, ...(more > 0 ? { more } : {}) };
 }
 
 /** The views `browser_look view` draws: the CLI's `shot --view`, but for gray and mirror, which stay the CLI's alone (REN-2750). */

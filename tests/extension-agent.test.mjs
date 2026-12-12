@@ -71,6 +71,53 @@ describe('agent on our staging app', async () => {
       'http://app.impeccable-staging.style/app/acme', 'https://app.impeccable-staging.style:8443/app/acme']) assert.equal(isOwnPage(url, true), true, url);
     assert.equal(isOwnPage(`${STAGING}/app/acme`), true, 'a persona walk');
   });
+
+  it('allows app.localhost and api.localhost for agents only in unpacked dev builds, never the store build or persona walks', async () => {
+    for (const url of ['http://app.localhost:5173/app/acme', 'http://api.localhost:8787/health', 'https://app.localhost/']) {
+      assert.equal(isOwnPage(url, true, true), false, `dev agent allows ${url}`);
+      assert.equal(isOwnPage(url, true, false), true, `store agent refuses ${url}`);
+      assert.equal(isOwnPage(url, false, true), true, `dev persona refuses ${url}`);
+    }
+    // OAuth consent path stays refused on every host, including encoded/double-slash variants.
+    for (const bad of ['http://app.localhost:5173/app/oauth/authorize', 'http://app.localhost:5173/app//oauth/authorize', 'http://app.localhost:5173/app/%6fauth/authorize']) {
+      assert.equal(isOwnPage(bad, true, true), true, `consent stays refused: ${bad}`);
+    }
+    // Verify the staged store build itself locks app.localhost / api.localhost out via shared/build.js (devHosts: false).
+    const root = path.join(mkdtempSync(path.join(tmpdir(), 'impeccable-store-guard-')), 'extension');
+    try {
+      stageStore(path.join(ROOT, 'extension'), root);
+      const { isOwnPage: storeIsOwnPage } = await import(`${path.join(root, 'walks/guard.js')}?t=${Date.now()}`);
+      assert.equal(storeIsOwnPage('http://app.localhost:5173/app/acme', true), true);
+      assert.equal(storeIsOwnPage('http://api.localhost:8787/health', true), true);
+    } finally {
+      rmSync(path.dirname(root), { recursive: true, force: true });
+    }
+  });
+});
+
+describe('agent log redaction', async () => {
+  const { redactUrl, redactText, formatConsoleArgs } = await import('../extension/walks/redact.js');
+  it('strips credentials, queries, fragments, and secret path segments from URLs', () => {
+    assert.equal(redactUrl('https://user:pass@api.example.com/v1/items?token=abc&code=123#access_token=xyz'), 'https://api.example.com/v1/items');
+    assert.equal(redactUrl('https://example.com/auth/reset/secret-token-999/confirm'), 'https://example.com/auth/reset/[redacted]/confirm');
+    assert.equal(redactUrl('data:text/html,secret'), 'data:');
+  });
+  it('scrubs bearer headers, JWTs, API keys, labeled secrets, and card numbers from text', () => {
+    const out = redactText('Failed https://ex.test/p?key=123 Bearer abcdef123456 eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U ghp_1234567890abcdef {"password": "hunter22"} card 4242 4242 4242 4242');
+    for (const secret of ['key=123', 'abcdef123456', 'eyJhbGci', 'ghp_1234567890abcdef', 'hunter22', '4242 4242']) {
+      assert.ok(!out.includes(secret), `leaked ${secret} in: ${out}`);
+    }
+    assert.ok(out.includes('https://ex.test/p'));
+  });
+  it('omits DOM node values and object previews when formatting console arguments', () => {
+    const out = formatConsoleArgs([
+      { type: 'string', value: 'Submit failed' },
+      { type: 'object', subtype: 'node', description: 'input#secret-value' },
+      { type: 'object', className: 'HTMLInputElement', preview: { properties: [{ name: 'value', value: 'hunter22' }] } },
+    ]);
+    assert.equal(out, 'Submit failed [DOMNode] [HTMLInputElement]');
+    assert.ok(!out.includes('hunter22'));
+  });
 });
 
 describe('agent session', () => {
@@ -580,7 +627,107 @@ describe('agent session', () => {
     (await import('../extension/walks/control.js')).rearm();
     await driver.ops.open({ url: 'http://localhost:3000/', name: 'Mira', agent: true });
     assert.equal(driver.walk.agent, false);
+    await assert.rejects(() => driver.ops.hear({ what: 'console' }), { name: 'NotSupported' });
+    await assert.rejects(() => driver.ops.hear({ what: 'network' }), { name: 'NotSupported' });
     await driver.ops.close();
+  });
+
+  it('captures redacted console errors and failed network requests, and supports hover and drag in browser_act', async () => {
+    const { current } = await loaded;
+    const opening = call('browser_open', { url: 'http://app.localhost:5173/dashboard' });
+    await until(() => current().ask?.kind === 'site', 'site ask on app.localhost');
+    assert.equal(current().ask.what, 'app.localhost:5173');
+    await press('once');
+    const opened = await opening;
+    assert.equal(opened.isError, undefined, said(opened));
+
+    // Register allowed default page context + disallowed cross-origin and isolated contexts.
+    fire('Runtime.executionContextCreated', { context: { id: 1, origin: 'http://app.localhost:5173', auxData: { isDefault: true } } });
+    fire('Runtime.executionContextCreated', { context: { id: 2, origin: 'https://other.example', auxData: { isDefault: true } } });
+    fire('Runtime.executionContextCreated', { context: { id: 3, origin: 'http://app.localhost:5173', auxData: { isDefault: false } } });
+
+    // Console events: non-error log & cross-origin/isolated errors are ignored; allowed errors/exceptions are redacted.
+    fire('Runtime.consoleAPICalled', { type: 'log', executionContextId: 1, args: [{ type: 'string', value: 'ignored info' }] });
+    fire('Runtime.consoleAPICalled', { type: 'error', executionContextId: 2, args: [{ type: 'string', value: 'cross-origin secret' }] });
+    fire('Runtime.consoleAPICalled', { type: 'error', executionContextId: 3, args: [{ type: 'string', value: 'isolated world' }] });
+    fire('Runtime.consoleAPICalled', {
+      type: 'error',
+      executionContextId: 1,
+      args: [{ type: 'string', value: 'API call failed Bearer supersecrettoken https://api.test/v1/x?token=xyz' }, { type: 'object', subtype: 'node' }],
+      stackTrace: { callFrames: [{ url: 'http://app.localhost:5173/app.js?bust=1', lineNumber: 41 }] },
+    });
+    fire('Runtime.exceptionThrown', {
+      exceptionDetails: {
+        executionContextId: 1,
+        text: 'Uncaught',
+        exception: { description: 'TypeError: password=hunter22 undefined\n  at foo' },
+        url: 'http://app.localhost:5173/main.js?v=2',
+        lineNumber: 9,
+      },
+    });
+
+    // Network events: 200 and canceled requests are ignored; 500 and loadingFailed are captured with queries stripped.
+    fire('Network.requestWillBeSent', { requestId: 'r-ok', loaderId: 'l1', type: 'Fetch', request: { method: 'GET', url: 'http://app.localhost:5173/ok' } });
+    fire('Network.responseReceived', { requestId: 'r-ok', type: 'Fetch', response: { status: 200, statusText: 'OK', url: 'http://app.localhost:5173/ok' } });
+    fire('Network.loadingFinished', { requestId: 'r-ok' });
+    fire('Network.requestWillBeSent', { requestId: 'r-500', loaderId: 'l1', type: 'Fetch', request: { method: 'POST', url: 'http://app.localhost:5173/api/save?token=abc' } });
+    fire('Network.responseReceived', { requestId: 'r-500', type: 'Fetch', response: { status: 500, statusText: 'Server Error', url: 'http://app.localhost:5173/api/save?token=abc' } });
+    fire('Network.loadingFinished', { requestId: 'r-500' });
+    fire('Network.requestWillBeSent', { requestId: 'r-cancel', loaderId: 'l1', type: 'Fetch', request: { method: 'GET', url: 'http://app.localhost:5173/aborted' } });
+    fire('Network.loadingFailed', { requestId: 'r-cancel', type: 'Fetch', canceled: true, errorText: 'net::ERR_ABORTED' });
+    fire('Network.requestWillBeSent', { requestId: 'r-fail', loaderId: 'l1', type: 'XHR', request: { method: 'GET', url: 'https://cdn.example/data?api_key=secret#frag' } });
+    fire('Network.loadingFailed', { requestId: 'r-fail', type: 'XHR', canceled: false, errorText: 'net::ERR_CONNECTION_REFUSED' });
+
+    const consoleRes = await call('browser_look', { kind: 'console' });
+    assert.equal(consoleRes.isError, undefined, said(consoleRes));
+    const consoleData = JSON.parse(said(consoleRes));
+    assert.equal(consoleData.kind, 'console');
+    assert.equal(consoleData.entries.length, 2);
+    assert.ok(!JSON.stringify(consoleData).includes('supersecrettoken'));
+    assert.ok(!JSON.stringify(consoleData).includes('token=xyz'));
+    assert.ok(!JSON.stringify(consoleData).includes('hunter22'));
+    assert.ok(!JSON.stringify(consoleData).includes('cross-origin'));
+    assert.equal(consoleData.entries[0].url, 'http://app.localhost:5173/app.js');
+    assert.equal(consoleData.entries[0].line, 42);
+    assert.equal(consoleData.entries[1].kind, 'exception');
+
+    const netRes = await call('browser_look', { kind: 'network' });
+    assert.equal(netRes.isError, undefined, said(netRes));
+    const netData = JSON.parse(said(netRes));
+    assert.equal(netData.kind, 'network');
+    assert.equal(netData.entries.length, 2);
+    assert.deepEqual(netData.entries[0], { method: 'POST', url: 'http://app.localhost:5173/api/save', status: 500, statusText: 'Server Error', type: 'Fetch' });
+    assert.deepEqual(netData.entries[1], { method: 'GET', url: 'https://cdn.example/data', status: null, type: 'XHR', error: 'net::ERR_CONNECTION_REFUSED' });
+
+    // Hover dispatches mouseMoved at the ref's midpoint (box [100, 200, 180, 200, 180, 240, 100, 240] -> 140, 220).
+    const beforeHover = sent.length;
+    const hovered = await call('browser_act', { op: 'hover', ref: 40 });
+    assert.equal(hovered.isError, undefined, said(hovered));
+    const hoverEvents = args.slice(beforeHover).filter((_, i) => sent[beforeHover + i] === 'Input.dispatchMouseEvent');
+    assert.equal(hoverEvents.length, 1);
+    assert.deepEqual([hoverEvents[0].type, hoverEvents[0].x, hoverEvents[0].y, hoverEvents[0].buttons], ['mouseMoved', 140, 220, 0]);
+
+    // Drag moves to start, presses left button, steps smoothly with buttons=1, and releases at destination.
+    const beforeDrag = sent.length;
+    const dragged = await call('browser_act', { op: 'drag', x: 10, y: 20, toX: 130, toY: 140 });
+    assert.equal(dragged.isError, undefined, said(dragged));
+    const dragEvents = args.slice(beforeDrag).filter((_, i) => sent[beforeDrag + i] === 'Input.dispatchMouseEvent');
+    assert.equal(dragEvents[0].type, 'mouseMoved');
+    assert.equal(dragEvents[1].type, 'mousePressed');
+    assert.equal(dragEvents.at(-1).type, 'mouseReleased');
+    const midMoves = dragEvents.slice(2, -1);
+    assert.equal(midMoves.length, 6);
+    assert.ok(midMoves.every((e) => e.type === 'mouseMoved' && e.button === 'left' && e.buttons === 1));
+    assert.deepEqual([midMoves.at(-1).x, midMoves.at(-1).y], [130, 140]);
+
+    // Missing drag destination fails cleanly without pressing the mouse button.
+    const beforeBadDrag = sent.length;
+    const badDrag = await call('browser_act', { op: 'drag', x: 10, y: 20 });
+    assert.equal(badDrag.isError, true);
+    assert.equal(sent.slice(beforeBadDrag).filter((m) => m === 'Input.dispatchMouseEvent').length, 0);
+
+    await call('browser_end');
+    toExtension({ type: 'agent-gone' });
   });
 });
 

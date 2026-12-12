@@ -465,6 +465,7 @@ describe('Live pill', () => {
       const url = new URL(r.url());
       if (url.pathname === '/live-worker.js') return r.respond({ status: 200, contentType: 'text/javascript', body: source('account/live/worker.js') });
       if (url.pathname === '/walks/guard.js') return r.respond({ status: 200, contentType: 'text/javascript', body: source('walks/guard.js') });
+      if (url.pathname === '/shared/build.js') return r.respond({ status: 200, contentType: 'text/javascript', body: source('shared/build.js') });
       if (url.pathname === '/extension/v1/live/variants') { posted.push(['variants', JSON.parse(r.postData())]); return r.respond({ status: 200, contentType: 'application/x-ndjson', body: NDJSON }); }
       if (url.pathname.startsWith('/extension/v1/live/')) {
         posted.push([url.pathname, JSON.parse(r.postData())]);

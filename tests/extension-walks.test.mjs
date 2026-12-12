@@ -289,11 +289,11 @@ describe('walk guard', () => {
   }
 
   // Our own app's origins never join a walk's sites, though a hand-off lists them (cross-model read): nothing lets a write
-  // through to them. The person's own agent keeps the staging app it may use (REN-2053).
-  it('keeps our own app out of the sites a walk may be on, but the staging app for the person’s own agent', () => {
+  // through to them. The person's own agent keeps the staging app it may use, and app/api.localhost only in unpacked dev builds.
+  it('keeps our own app out of the sites a walk may be on, but the staging app (and dev localhost in dev builds) for the person’s own agent', () => {
     const own = ['https://app.impeccable.style', 'https://impeccable.reviews', 'https://app.impeccable-staging.style', 'http://api.localhost:8794'];
     assert.deepEqual(admit('http://localhost:3000/', [...own, 'https://shop.example']).allowed, ['http://localhost:3000', 'https://shop.example']);
-    assert.deepEqual(admit('http://localhost:3000/', own, true).allowed, ['http://localhost:3000', 'https://app.impeccable-staging.style']);
+    assert.deepEqual(admit('http://localhost:3000/', own, true).allowed, ['http://localhost:3000', 'https://app.impeccable-staging.style', 'http://api.localhost:8794']);
   });
 
   const allowed = ['http://localhost:3000'];
