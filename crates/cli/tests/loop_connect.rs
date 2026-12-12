@@ -4660,6 +4660,7 @@ exit 0
         login: 1,
         signed_out_at: 0,
         file_until_signed: false,
+        pending_file_cleanup: false,
     };
     let secret = impeccable_account::store::Secret {
         generation: 1,
