@@ -435,17 +435,24 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             return 1;
         }
     };
-    let Some(rel) = ctx.design_path.clone() else {
-        io.out("No DESIGN.md here. `/impeccable document` writes one from the code.\n");
+    if let Some(rel) = ctx.design_path.clone() {
+        let path = jsp::resolve(&cwd, &[&rel]);
+        let Some(design) = safe_read(&path) else {
+            io.err(&format!("Could not read {rel}.\n"));
+            return 1;
+        };
+        let dir = Path::new(&path).parent().map(Path::to_path_buf).unwrap_or_default();
+        io.out(&lookup(&design, &rel, &dir, &terms));
         return 0;
-    };
-    let path = jsp::resolve(&cwd, &[&rel]);
-    let Some(design) = safe_read(&path) else {
-        io.err(&format!("Could not read {rel}.\n"));
-        return 1;
-    };
-    let dir = Path::new(&path).parent().map(Path::to_path_buf).unwrap_or_default();
-    io.out(&lookup(&design, &rel, &dir, &terms));
+    }
+    if ctx.design_from_account {
+        if let Some(design) = ctx.design.as_deref() {
+            let dir = Path::new(ctx.design_context_dir.as_deref().unwrap_or(&ctx.repo_root));
+            io.out(&lookup(design, crate::context::ACCOUNT_DESIGN_LABEL, dir, &terms));
+            return 0;
+        }
+    }
+    io.out("No DESIGN.md here. `/impeccable document` writes one from the code.\n");
     0
 }
 
@@ -578,5 +585,74 @@ mod tests {
         let out = lookup(grouped, "DESIGN.md", &dir, &["alert-dialog".into()]);
         assert!(out.contains("AlertDialog (component)"), "{out}");
         assert!(crate::design_map::map(grouped, &dir, "DESIGN.md").contains("Components (1): AlertDialog"));
+    }
+
+    #[test]
+    fn falls_back_to_account_design_file_only_when_no_local_design_exists() {
+        let repo = dir_with(
+            "account-fallback",
+            &[("src/tokens.css", ":root { --brand: #c8552b; }\n")],
+        );
+        let cache = dir_with("account-fallback-cache", &[]);
+        let cached_md = cache.join("design-file.md");
+        std::fs::write(
+            &cached_md,
+            "---\nname: Remote\n---\n\n# Remote\n\nTokens live in `src/tokens.css`.\n\n## Components\n\n- **AlertDialog** | `src/ui/alert.tsx:1` | Confirm modal\n",
+        )
+        .unwrap();
+        let mut env = crate::util::Env::new();
+        env.insert(
+            crate::context::ACCOUNT_DESIGN_FILE_ENV.into(),
+            cached_md.to_string_lossy().into_owned(),
+        );
+        let (mut io, cap) = Io::captured("", repo.clone(), env.clone());
+        assert_eq!(run(&["alert-dialog".into()], &mut io), 0);
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        assert!(out.contains("AlertDialog (component)"), "{out}");
+
+        // Token lookup resolves relative paths against the repository root, not the cache dir.
+        let (mut io2, cap2) = Io::captured("", repo.clone(), env.clone());
+        assert_eq!(run(&["--brand".into()], &mut io2), 0);
+        let out2 = String::from_utf8(cap2.stdout.borrow().clone()).unwrap();
+        assert!(out2.contains("--brand: #c8552b"), "{out2}");
+
+        // Adding a local DESIGN.md immediately overrides the account-served file.
+        std::fs::write(repo.join("DESIGN.md"), "# Local\n\n## Components\n\n- **LocalBanner** | `src/banner.tsx:1` | Local only\n").unwrap();
+        let (mut io3, cap3) = Io::captured("", repo.clone(), env);
+        assert_eq!(run(&["alert-dialog".into()], &mut io3), 0);
+        let out3 = String::from_utf8(cap3.stdout.borrow().clone()).unwrap();
+        assert!(out3.starts_with("Nothing matches"), "{out3}");
+    }
+
+    #[test]
+    fn account_design_resolves_token_paths_against_git_root_from_subdirectory() {
+        let repo = dir_with(
+            "account-subdir",
+            &[
+                (".git/HEAD", "ref: refs/heads/main\n"),
+                ("src/tokens.css", ":root { --brand: #123456; }\n"),
+            ],
+        );
+        let subdir = repo.join("src");
+        let cache = dir_with("account-subdir-cache", &[]);
+        let cached_md = cache.join("design-file.md");
+        std::fs::write(
+            &cached_md,
+            "---\nname: Remote\n---\n\n# Remote\n\nTokens live in `src/tokens.css`.\n",
+        )
+        .unwrap();
+        let mut env = crate::util::Env::new();
+        env.insert(
+            crate::context::ACCOUNT_DESIGN_FILE_ENV.into(),
+            cached_md.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            crate::context::ACCOUNT_DESIGN_REPO_ROOT_ENV.into(),
+            subdir.to_string_lossy().into_owned(),
+        );
+        let (mut io, cap) = Io::captured("", subdir.clone(), env);
+        assert_eq!(run(&["--brand".into()], &mut io), 0);
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        assert!(out.contains("--brand: #123456"), "{out}");
     }
 }

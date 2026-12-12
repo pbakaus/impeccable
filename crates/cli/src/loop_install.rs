@@ -28,20 +28,24 @@ fn platform(io: &Io, os: &str) -> Result<()> {
         if impeccable_account::sign_in_offered_at_boot(io) {
             format!("{e}\n{}", mcp_only(io))
         } else {
-            format!("{e}\n{MCP_ONLY_CLOSED}")
+            format!("{e}\n{}", mcp_only_closed(io))
         }
     })
 }
 
 /// Off macOS while sign-in is closed: the agents' tools without the app, and nothing about an account.
-const MCP_ONLY_CLOSED: &str = "Your agents can still use Impeccable's tools here: `npx impeccable loop connect --mcp-only`.";
+fn mcp_only_closed(io: &Io) -> String {
+    let cmd = impeccable_account::cli_command(&io.env, "loop connect --mcp-only");
+    format!("Your agents can still use Impeccable's tools here: `{cmd}`.")
+}
 
 fn mcp_only(io: &Io) -> String {
     let page = impeccable_account::config::Account::from_env(&io.env)
         .ok()
         .and_then(|a| impeccable_account::receipt::page(&a, "loop", None))
         .map_or("the Loop page in Impeccable's web app".to_string(), |url| format!("your Loop page ({url})"));
-    format!("Your agents can still ask you questions here, and you answer them on {page}: `npx impeccable loop connect --mcp-only`.")
+    let cmd = impeccable_account::cli_command(&io.env, "loop connect --mcp-only");
+    format!("Your agents can still ask you questions here, and you answer them on {page}: `{cmd}`.")
 }
 
 fn check_platform(os: &str) -> Result<()> {
@@ -212,7 +216,7 @@ fn executable(app: &Path) -> Result<PathBuf> {
 }
 
 const RUNNING: &str =
-    "Impeccable Loop didn't quit. Quit it yourself, then run impeccable loop update again.";
+    "Impeccable Loop didn't quit. Quit it yourself, then run npx impeccable loop update again.";
 /// How long `loop update` waits for a running Loop to quit.
 const QUIT_WAIT: Duration = Duration::from_secs(10);
 
@@ -513,14 +517,15 @@ fn after_install(io: &mut Io, connect: bool, taste: crate::loop_connect::Taste) 
         std::io::stdin().read_line(&mut line)
             .is_ok_and(|n| connect_answer(n, &line))
     });
+    let connect_cmd = impeccable_account::cli_command(&io.env, "loop connect");
     if !yes {
-        io.out("Next: impeccable loop connect, so your agents bring their questions to Loop.\n");
+        io.out(&format!("Next: {connect_cmd}, so your agents bring their questions to Loop.\n"));
         return 0;
     }
     let (result, connected) = crate::loop_connect::connect_text(io, None);
     // Loop itself is installed; say how to finish rather than failing the install.
-    let finish = "Loop is installed. Run impeccable loop connect again once that is sorted.\n";
-    connect_then_taste(io, result, &connected, taste, finish)
+    let finish = format!("Loop is installed. Run {connect_cmd} again once that is sorted.\n");
+    connect_then_taste(io, result, &connected, taste, &finish)
 }
 
 /// Print a text connect's report, then make the taste offer to the agents it
@@ -598,6 +603,7 @@ pub(crate) fn after_login(io: &mut Io) {
         .filter(|a| a.issuer != impeccable_account::config::DEFAULT_ACCOUNT_URL)
         .map(|a| format!(" to {}", a.display_name()))
         .unwrap_or_default();
+    let connect_cmd = impeccable_account::cli_command(&io.env, "loop connect");
     if let Some(mut steps) = impeccable_common::steps::Steps::new(io) {
         // Install's own choice: Enter takes the first option, as the plain question's Enter did.
         // The account after a separator: a sign-in other than production's says which, never as part of the sentence.
@@ -605,10 +611,11 @@ pub(crate) fn after_login(io: &mut Io) {
             Some(account) => format!("their questions reach you in Loop · {account}"),
             None => "their questions reach you in Loop".to_string(),
         };
-        let options = [("Connect them", Some(connect_hint.as_str())), ("Not now", Some("later: impeccable loop connect"))];
+        let later_hint = format!("later: {connect_cmd}");
+        let options = [("Connect them", Some(connect_hint.as_str())), ("Not now", Some(later_hint.as_str()))];
         let pick = steps.choose(io, &format!("Connect {names} to Loop?"), &options, 0).unwrap_or(1);
         if pick != 0 {
-            set_last_loop("not connected yet: impeccable loop connect".to_string());
+            set_last_loop(format!("not connected yet: {connect_cmd}"));
             return;
         }
         // No spinner here: connecting may start an agent's own browser sign-in, which writes to the terminal itself.
@@ -630,11 +637,11 @@ pub(crate) fn after_login(io: &mut Io) {
                         .join(" and ");
                     steps.done(io, &format!("Connected {ok_names} to Loop (some agents skipped)"), &[]);
                     steps.details(io, &lines);
-                    set_last_loop(format!("{ok_names} connected; finish the rest with impeccable loop connect"));
+                    set_last_loop(format!("{ok_names} connected; finish the rest with {connect_cmd}"));
                 } else {
-                    lines.push("You're signed in. Run impeccable loop connect again once that is sorted.".into());
+                    lines.push(format!("You're signed in. Run {connect_cmd} again once that is sorted."));
                     steps.failed(io, "Couldn't connect to Loop", &lines.iter().map(String::as_str).collect::<Vec<_>>());
-                    set_last_loop("not connected yet: impeccable loop connect".to_string());
+                    set_last_loop(format!("not connected yet: {connect_cmd}"));
                 }
             }
         }
@@ -653,7 +660,7 @@ pub(crate) fn after_login(io: &mut Io) {
         // Said once: login's closing setup lines leave out a Next naming the same command.
         impeccable_account::setup_status::note_named_loop_connect();
         io.err(&format!(
-            "Loop is installed. Connect {names} to it: impeccable loop connect\n"
+            "Loop is installed. Connect {names} to it: {connect_cmd}\n"
         ));
         return;
     }
@@ -665,7 +672,7 @@ pub(crate) fn after_login(io: &mut Io) {
         .read_line(&mut line)
         .is_ok_and(|n| connect_answer(n, &line));
     if !yes {
-        io.err("Later: impeccable loop connect\n");
+        io.err(&format!("Later: {connect_cmd}\n"));
         return;
     }
     // As `loop connect` does: the agents this run connected are offered the taste block.
@@ -673,7 +680,7 @@ pub(crate) fn after_login(io: &mut Io) {
     match result {
         Ok(message) => io.err(&message),
         Err(e) => io.err(&format!(
-            "{e}\nYou're signed in. Run impeccable loop connect again once that is sorted.\n"
+            "{e}\nYou're signed in. Run {connect_cmd} again once that is sorted.\n"
         )),
     }
     if !connected.is_empty() {
@@ -761,8 +768,9 @@ pub(crate) fn installed_app(io: &Io) -> Option<std::path::PathBuf> {
 /// Opens the installed app (unless `--no-open`). Called only under the install lock, so
 /// it never restarts a Loop an update is quitting or replacing. A launch that fails
 /// still leaves the install fine, so it is reported, not returned as an error.
-fn already_installed(app: &Path, no_open: bool) -> Result<String> {
-    let mut out = String::from("Loop is already installed. To get the newest: impeccable loop update.\n");
+fn already_installed(app: &Path, no_open: bool, env: &std::collections::HashMap<String, String>) -> Result<String> {
+    let update_cmd = impeccable_account::cli_command(env, "loop update");
+    let mut out = format!("Loop is already installed. To get the newest: {update_cmd}.\n");
     if !no_open {
         let opened = Command::new("/usr/bin/open").arg(app).status();
         if !opened.as_ref().is_ok_and(|s| s.success()) {
@@ -812,7 +820,8 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
         }
         Some("status") if args.len() == 1 => {
             platform(io, os)?;
-            return crate::loop_connect::status(io).map(|v| crate::loop_connect::status_text(&v));
+            return crate::loop_connect::status(io)
+                .map(|v| crate::loop_connect::status_text(&v, &io.env));
         }
         Some("connect") if args.len() == 3 && args[1] == "--agent" => {
             platform(io, os)?;
@@ -848,7 +857,7 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     if !update {
         if let Some(app) = installed_app(io) {
             let _lock = install_lock(app.parent().unwrap_or(&app))?;
-            return already_installed(&app, no_open);
+            return already_installed(&app, no_open, &io.env);
         }
     }
     let pins = parse_pins(manifest)?;
@@ -886,10 +895,11 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
         }
     }
     if app.exists() && !update {
-        return already_installed(&app, no_open);
+        return already_installed(&app, no_open, &io.env);
     }
     if !app.exists() && update {
-        return Err("Loop is not installed. Use impeccable loop install.".into());
+        let install_cmd = impeccable_account::cli_command(&io.env, "loop install");
+        return Err(format!("Loop is not installed. Use {install_cmd}."));
     }
     // macOS refuses a quarantined Loop; a fresh copy of the same release carries no flag.
     let helper = |app: &Path| app.join("Contents/MacOS/loop-hook");
@@ -939,7 +949,14 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
         return Err("Loop bundle version does not match its release.".into());
     }
     if update {
-        quit_running(&app, QUIT_WAIT)?;
+        quit_running(&app, QUIT_WAIT).map_err(|e| {
+            if e == RUNNING {
+                let update_cmd = impeccable_account::cli_command(&io.env, "loop update");
+                format!("Impeccable Loop didn't quit. Quit it yourself, then run {update_cmd} again.")
+            } else {
+                e
+            }
+        })?;
     }
     swap(&staged, &app, &backup, update)?;
     if crate::loop_connect::blocked(&helper(&app)) {

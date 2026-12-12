@@ -161,7 +161,12 @@ pub fn signed_in(io: &Io) -> bool {
 pub fn still_off(io: &Io, kind: Kind) -> Option<String> {
     let account = Account::from_env(&io.env).ok()?;
     // Someone signed out sends nothing and reads nothing new.
-    (signed_in(io) && !on(&account).contains(&kind)).then(|| format!("Nothing is sent until you turn it on in your own terminal: impeccable uploads on {}\n", kind.id()))
+    (signed_in(io) && !on(&account).contains(&kind)).then(|| {
+        format!(
+            "Nothing is sent until you turn it on in your own terminal: {}\n",
+            crate::next_step::command(&io.env, &format!("uploads on {}", kind.id()))
+        )
+    })
 }
 
 /// Switch `kinds` on with no question asked: only for tests, which stand in for a person who said yes. No command
@@ -241,20 +246,25 @@ pub fn skipped(io: &mut Io, kind: Kind, quiet: bool) {
         }
     }
     let _ = std::fs::remove_file(marker(today.saturating_sub(1)));
-    io.err(&format!("Not sent to Impeccable: {} is off. To choose what's sent: impeccable uploads\n", kind.id()));
+    io.err(&format!(
+        "Not sent to Impeccable: {} is off. To choose what's sent: {}\n",
+        kind.id(),
+        crate::next_step::command(&io.env, "uploads")
+    ));
 }
 
 /// The line `login` ends with while every kind is off.
-pub const AFTER_LOGIN: &str = "Nothing is sent to Impeccable from this machine until you choose what: impeccable uploads\n";
+pub const AFTER_LOGIN: &str = "Nothing is sent to Impeccable from this machine until you choose what: npx impeccable uploads\n";
 
 /// The line `login` ends with: what's on for this account service, or that nothing is (a repeat sign-in keeps the
 /// choices it made).
 pub fn after_login(io: &Io) -> String {
     let now = Account::from_env(&io.env).map(|a| on(&a)).unwrap_or_default();
+    let cmd = crate::next_step::command(&io.env, "uploads");
     if now.is_empty() {
-        AFTER_LOGIN.to_string()
+        format!("Nothing is sent to Impeccable from this machine until you choose what: {cmd}\n")
     } else {
-        format!("Sent to Impeccable from this machine: {}. To change: impeccable uploads\n", names(&now))
+        format!("Sent to Impeccable from this machine: {}. To change: {cmd}\n", names(&now))
     }
 }
 
@@ -310,7 +320,7 @@ pub fn run_with(args: &[String], io: &mut Io, terminal: bool, ask: &mut dyn FnMu
                 for k in Kind::ALL {
                     io.out(&format!("{:<12} {}\n             {}\n", k.id(), if now.contains(&k) { "on" } else { "off" }, k.sends()));
                 }
-                io.out("Turn one on: impeccable uploads on <kind>\n");
+                io.out(&format!("Turn one on: {}\n", crate::next_step::command(&io.env, "uploads on <kind>")));
             }
             0
         }
@@ -329,7 +339,10 @@ pub fn run_with(args: &[String], io: &mut Io, terminal: bool, ask: &mut dyn FnMu
             let Some(kinds) = pick(rest.first()) else { return unknown(io, rest[0]) };
             // Only a person reading this in their own terminal turns a switch on: never an agent, a script or CI.
             if !terminal || json_out {
-                io.err("Turning uploads on needs you: run impeccable uploads on <kind> in your own terminal.\n");
+                io.err(&format!(
+                    "Turning uploads on needs you: run {} in your own terminal.\n",
+                    crate::next_step::command(&io.env, "uploads on <kind>")
+                ));
                 return 2;
             }
             for k in &kinds {
@@ -347,7 +360,11 @@ pub fn run_with(args: &[String], io: &mut Io, terminal: bool, ask: &mut dyn FnMu
                 io.err(&format!("impeccable uploads: {e}\n"));
                 return 1;
             }
-            io.err(&format!("On: {}. To stop: impeccable uploads off <kind>\n", names(&kinds)));
+            io.err(&format!(
+                "On: {}. To stop: {}\n",
+                names(&kinds),
+                crate::next_step::command(&io.env, "uploads off <kind>")
+            ));
             0
         }
         _ => {
@@ -550,6 +567,7 @@ mod tests {
             login: 1,
             signed_out_at: 0,
             file_until_signed: false,
+            pending_file_cleanup: false,
         };
         crate::store::Store::new(account).write_state(&state).unwrap();
     }

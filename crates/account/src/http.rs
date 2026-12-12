@@ -132,15 +132,56 @@ impl Client {
     pub fn get_taste(
         &self, url: &str, bearer: &str, etag: Option<&str>,
     ) -> Result<(u16, Option<String>, serde_json::Value), ApiError> {
+        self.get_conditional(url, bearer, etag, &[])
+    }
+
+    /// Conditional authenticated GET with optional `If-None-Match` and extra
+    /// headers. A 304 has no JSON body.
+    pub fn get_conditional(
+        &self,
+        url: &str,
+        bearer: &str,
+        etag: Option<&str>,
+        headers: &[(&str, &str)],
+    ) -> Result<(u16, Option<String>, serde_json::Value), ApiError> {
+        self.get_conditional_bounded(url, bearer, etag, headers, MAX_JSON)
+    }
+
+    /// [`Client::get_conditional`] with an explicit response-body byte cap:
+    /// streams at most `max_bytes + 1` bytes and refuses larger answers before
+    /// JSON parsing.
+    pub fn get_conditional_bounded(
+        &self,
+        url: &str,
+        bearer: &str,
+        etag: Option<&str>,
+        headers: &[(&str, &str)],
+        max_bytes: u64,
+    ) -> Result<(u16, Option<String>, serde_json::Value), ApiError> {
         self.checked(url)?;
         let mut req = self.agent.get(url)
             .set("accept", "application/json")
             .set("authorization", &bearer_header(bearer)?);
         if let Some(etag) = etag { req = req.set("if-none-match", etag); }
+        for (name, value) in headers {
+            req = req.set(name, value);
+        }
         let resp = req.call().map_err(classify)?;
         let status = resp.status();
         let etag = resp.header("etag").map(str::to_string);
-        let body = if status == 304 { serde_json::Value::Null } else { json_body(Ok(resp))? };
+        let body = if status == 304 {
+            serde_json::Value::Null
+        } else {
+            let mut buf = Vec::new();
+            resp.into_reader()
+                .take(max_bytes + 1)
+                .read_to_end(&mut buf)
+                .map_err(read_error)?;
+            if buf.len() as u64 > max_bytes {
+                return Err(ApiError::Network("answer too large".into()));
+            }
+            serde_json::from_slice(&buf).map_err(|_| ApiError::Network(NOT_JSON.into()))?
+        };
         Ok((status, etag, body))
     }
 

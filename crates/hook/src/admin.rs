@@ -376,7 +376,7 @@ fn hermes_hook_is_wired(rt: &Runtime) -> bool {
 fn target_is_wired(rt: &Runtime, cwd: &str, target: &impeccable_context::hook_wiring::ManifestTarget) -> bool {
     let fresh = (target.manifest)();
     let provider_id = match target.provider {
-        ".claude" => "claude-code", ".agents" => "codex", ".agent" => "antigravity", ".cursor" => "cursor", ".grok" => "grok", _ => "",
+        ".claude" => "claude-code", ".agents" => "codex", ".agent" => "antigravity", ".cursor" => "cursor", _ => "",
     };
     manifest_is_wired(&jsp::join(&[cwd, target.dest_rel]), &fresh)
         || target.shared_dest_rel.is_some_and(|rel| manifest_is_wired(&jsp::join(&[cwd, rel]), &fresh))
@@ -737,7 +737,6 @@ fn merge_hook_manifests(existing: &Value, fresh: &Value) -> Value {
     if let Some(d) = fresh_object.get("description") {
         merged.insert("description".into(), d.clone());
     } else if merged.get("description").and_then(Value::as_str) == Some(impeccable_context::hook_wiring::CLAUDE_MANIFEST_DESCRIPTION) {
-        // `hooks on` gave Grok manifests Claude's description before #1307.
         merged.shift_remove("description");
     }
     let mut events: Vec<String> = existing_hooks.keys().cloned().collect();
@@ -1241,6 +1240,11 @@ fn reset(rt: &Runtime, cwd: &str) -> String {
         if let Ok(true) = prune_impeccable_hook_from_manifest(&dest) {
             pruned.push(target.provider.to_string());
         }
+    }
+    // Retired `.grok` cleanup: still prune leftover Impeccable hook entries on reset.
+    let retired_grok = jsp::join(&[cwd, ".grok/hooks/impeccable.json"]);
+    if let Ok(true) = prune_impeccable_hook_from_manifest(&retired_grok) {
+        pruned.push(".grok".to_string());
     }
     let mut parts: Vec<String> = Vec::new();
     if !removed.is_empty() {

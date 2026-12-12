@@ -46,6 +46,8 @@ pub const MIN_GRID_DELTA: f64 = 2.0;
 pub const MIN_SOLO_DELTA: f64 = 3.5;
 /// The largest offset still read as a near-miss for an unsupported pair.
 pub const MAX_DELTA: f64 = 4.0;
+/// Nothing under a pixel is reported: at 1x it can't be seen.
+pub const MIN_REPORT_DELTA: f64 = 1.0;
 /// The largest offset reported against an established cluster (`support >= 2`
 /// in column/row comparisons or `>= 3` unnested peers in left/right shared grid).
 pub const MAX_CLUSTER_DELTA: f64 = 16.0;
@@ -171,6 +173,8 @@ pub struct Atom {
     /// Horizontally coordinate-positioned via `position: absolute` with an
     /// inline `left`/`right` style (e.g. Gantt/waterfall bars, sparkline dots).
     pub abs_x: bool,
+    /// Inside `aria-hidden="true"`: decoration, never paired with decoration.
+    pub decor: bool,
     pub text: Option<TextGeom>,
 }
 
@@ -432,6 +436,14 @@ impl Walk<'_> {
         if d.style(el, "display") == "none" || !plain_transform(&d.style(el, "transform")) {
             return;
         }
+        // Not rendered for the reader: `[hidden]`, a skipped subtree, or the
+        // body of a closed <details> (its summary still shows).
+        if d.attr(el, "hidden").is_some() || d.style(el, "contentVisibility") == "hidden" {
+            return;
+        }
+        if tag != "summary" && d.parent(el).is_some_and(|p| d.tag_name(p).eq_ignore_ascii_case("details") && d.attr(p, "open").is_none()) {
+            return;
+        }
         let rect = d.rect(el);
         let is_body = Some(el) == d.body();
         if !is_body {
@@ -484,6 +496,11 @@ impl Walk<'_> {
                 let skip_prose = is_inline_phrase_in_prose(d, el);
                 if !skip_prose && el_paints && !paints_only_left_border(d, el) {
                     let r = self.doc(rect);
+                    // An outline drawn outside the box (with its offset) is
+                    // the edge a reader sees.
+                    let ow = if matches!(d.style(el, "outlineStyle").as_str(), "" | "none") { 0.0 } else { px(&d.style(el, "outlineWidth")) };
+                    let out = if ow > 0.0 { (ow + px(&d.style(el, "outlineOffset"))).max(0.0) } else { 0.0 };
+                    let r = R { l: r.l - out, t: r.t - out, r: r.r + out, b: r.b + out };
                     if visible_in_doc_and_clip(r, active_clip) {
                         self.push(el, Kind::Surface, "border box", r, container, my_landmark, my_table, my_is_cell, my_interior_cell, ancestors, centred_x, abs_x, None);
                     }
@@ -650,6 +667,7 @@ impl Walk<'_> {
         text: Option<TextGeom>,
     ) {
         let order = self.atoms.len();
+        let decor = ancestors.iter().chain([&el]).any(|&e| self.dom.attr(e, "aria-hidden").as_deref() == Some("true"));
         self.atoms.push(Atom {
             el,
             kind,
@@ -664,6 +682,7 @@ impl Walk<'_> {
             order,
             centred_x,
             abs_x,
+            decor,
             text,
         });
     }
@@ -913,6 +932,8 @@ fn relation(a: &Atom, b: &Atom) -> Option<(Relation, f64)> {
         && ((a.kind == Kind::Media && a.how == "glyph ink" && b.kind == Kind::Text)
             || (b.kind == Kind::Media && b.how == "glyph ink" && a.kind == Kind::Text));
     if (!same_el_icon_label && (a.el == b.el || a.contains(b) || b.contains(a)))
+        || (a.decor && !is_compact_swatch(a))
+        || (b.decor && !is_compact_swatch(b))
         || a.container != b.container
         || a.landmark != b.landmark
         || ((a.interior_cell || b.interior_cell) && a.table != b.table)
@@ -1118,6 +1139,18 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
                     aligned = true;
                     break;
                 }
+                // Inline text placed immediately after its parent's own text
+                // (e.g. a trailing count after a heading) and micro surfaces
+                // (tiny 3-6px readiness bar ticks) are not column edges.
+                if rel == Relation::Column
+                    && matches!(edge, Edge::Left | Edge::Right)
+                    && (follows_parent_text(atoms, a)
+                        || follows_parent_text(atoms, b)
+                        || is_micro_surface(a)
+                        || is_micro_surface(b))
+                {
+                    continue;
+                }
                 // If either stacked item is centred horizontally and their
                 // centres already meet (e.g. a centred rail item below a
                 // full-width rail header), they are intentionally centred.
@@ -1165,12 +1198,32 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
                     if !compact {
                         continue;
                     }
+                    // When CSS flex/inline-flex centres a compact status dot/bar
+                    // on the text's line-box centre, a tiny font-metric/descender
+                    // offset (< 1.5px from cap/x-height middle) is not a layout bug.
+                    if is_compact_swatch(other) && (a.rect.cy() - b.rect.cy()).abs() <= 0.75 {
+                        let (ra, _) = readings(a, edge);
+                        let (rb, _) = readings(b, edge);
+                        let (nearest, _) = closest(&ra, &rb);
+                        if nearest <= 1.5 {
+                            aligned = true;
+                            break;
+                        }
+                    }
                 }
                 // Top, bottom, and box-to-box centre-y alignment only apply to
                 // peers of comparable height (not a 115px card vs a 22px chip);
                 // row top ignores short inline badges/chips (`h < 32px`) whose
                 // padding shifts their top box relative to baseline-aligned text.
                 if matches!(edge, Edge::Top | Edge::Bottom) || (edge == Edge::CentreY && !a.is_text() && !b.is_text()) {
+                    if edge == Edge::Top
+                        && a.is_text() != b.is_text()
+                        && (a.rect.h() - b.rect.h()).abs() >= 2.0
+                        && (a.rect.cy() - b.rect.cy()).abs() < MIN_CENTRE_DELTA
+                    {
+                        aligned = true;
+                        break;
+                    }
                     let h_ratio = a.rect.h().max(b.rect.h()) / a.rect.h().min(b.rect.h()).max(1.0);
                     if h_ratio > 2.5
                         || (edge == Edge::Bottom && a.kind != b.kind)
@@ -1272,6 +1325,15 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
                 if (aa - ab).abs() > 1.0 { aa < ab } else { a.order > b.order }
             };
             let (mover, anchor, mr, ar, sup) = if a_moves { (i, j, x, y, sup_b) } else { (j, i, y, x, sup_a) };
+            // A painted, padded box that would move, whose own leading content
+            // already meets the anchor (or meets the anchor box's own leading
+            // content), is lined up by that content (a header or footer band
+            // over a card's body, or a full-bleed band over a padded card).
+            if content_meets(atoms, &atoms[mover], edge, ar.v)
+                || contents_meet(atoms, &atoms[mover], &atoms[anchor], edge)
+            {
+                continue;
+            }
             let delta_abs = (ar.v - mr.v).abs();
             // Above MAX_DELTA, the widened 16px cluster window applies only
             // when the outlier itself is a structural box (`>= 120x36px`), not
@@ -1340,11 +1402,343 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
     chart_and_row_right_pass(atoms, &groups, container_name, &mut found);
     column_top_pass(atoms, rows, container_name, &mut found);
     marker_heading_pass(atoms, container_name, &mut found);
+    found.retain(|m| m.delta().abs() >= MIN_REPORT_DELTA);
     found.sort_by(|p, q| {
         let (a, b) = (&atoms[p.mover].rect, &atoms[q.mover].rect);
         a.t.total_cmp(&b.t).then(a.l.total_cmp(&b.l)).then(p.edge.cmp(&q.edge))
     });
     (found, counts)
+}
+
+/// The element a box hangs from in the DOM: the last of its ancestors.
+fn parent_of(a: &Atom) -> Option<ElId> {
+    a.ancestors.last().copied()
+}
+
+/// Set inline after its parent's own text on the same line (a tag after a
+/// name of varying width): where it starts is that text's width.
+fn follows_parent_text(atoms: &[Atom], a: &Atom) -> bool {
+    let Some(p) = parent_of(a) else { return false };
+    atoms.iter().any(|o| {
+        o.is_text() && o.el == p && o.rect.r <= a.rect.l + 1.0 && o.rect.b.min(a.rect.b) - o.rect.t.max(a.rect.t) > 0.0
+    })
+}
+
+/// Text inside its own painted pill or badge: the pill's border is the edge
+/// a reader lines up, not the text in its padding.
+fn text_in_own_pill(atoms: &[Atom], a: &Atom) -> bool {
+    a.is_text() && atoms.iter().any(|o| o.kind == Kind::Surface && o.el == a.el && o.rect.l < a.rect.l - 1.0 && o.rect.h() < 32.0)
+}
+
+/// Leading inset content edge of a painted `surface` along `edge` (ignoring
+/// full-bleed decorative hairlines/rules that span the surface's width or height).
+fn leading_content_edge(atoms: &[Atom], surface: &Atom, edge: Edge) -> Option<f64> {
+    if surface.kind != Kind::Surface || !matches!(edge, Edge::Left | Edge::Right | Edge::Top) {
+        return None;
+    }
+    let is_full_bleed_rule = |o: &Atom| {
+        o.kind == Kind::Surface
+            && ((o.rect.h() <= 6.0 && o.rect.w() >= surface.rect.w() - 4.0)
+                || (o.rect.w() <= 6.0 && o.rect.h() >= surface.rect.h() - 4.0))
+    };
+    let mut lead: Option<f64> = None;
+    for o in atoms {
+        let inside_surface = (o.el == surface.el && o.kind != Kind::Surface) || o.ancestors.contains(&surface.el);
+        if !inside_surface || is_full_bleed_rule(o) {
+            continue;
+        }
+        let v = match edge {
+            Edge::Left => o.rect.l,
+            Edge::Right => o.rect.r,
+            Edge::Top => o.rect.t,
+            _ => continue,
+        };
+        let strictly_inset = match edge {
+            Edge::Left => v > surface.rect.l + 1.0,
+            Edge::Right => v < surface.rect.r - 1.0,
+            Edge::Top => v > surface.rect.t + 1.0,
+            _ => false,
+        };
+        // Skip full-bleed decorative overlays (`aria-hidden`), but keep inset
+        // leading visual marks/icons/bars inside a padded band.
+        if o.decor && o.kind != Kind::Media && !strictly_inset {
+            continue;
+        }
+        lead = Some(match (lead, edge) {
+            (None, _) => v,
+            (Some(cur), Edge::Left | Edge::Top) => cur.min(v),
+            (Some(cur), Edge::Right) => cur.max(v),
+            (Some(cur), _) => cur,
+        });
+    }
+    lead
+}
+
+/// A painted box whose own leading content (text, icon/media, inset mark, or
+/// inner control box — ignoring full-bleed decorative rules/hairlines) already
+/// sits on `at` along `edge`: the box's edge is its padding or bleed, and what
+/// a reader lines up is the content (a header/footer band over a card's body,
+/// a sticky bleed toolbar over a grid).
+fn content_meets(atoms: &[Atom], surface: &Atom, edge: Edge, at: f64) -> bool {
+    let Some(lead) = leading_content_edge(atoms, surface, edge) else { return false };
+    let tol = edge.min_delta().max(1.0);
+    (lead - at).abs() < tol
+}
+
+/// Two stacked painted surfaces (e.g. a full-bleed notice band above a padded
+/// card) whose own inset leading content already aligns on the same line.
+fn contents_meet(atoms: &[Atom], a: &Atom, b: &Atom, edge: Edge) -> bool {
+    if a.kind != Kind::Surface || b.kind != Kind::Surface {
+        return false;
+    }
+    let (Some(la), Some(lb)) = (leading_content_edge(atoms, a, edge), leading_content_edge(atoms, b, edge)) else {
+        return false;
+    };
+    let inset_a = match edge {
+        Edge::Left => la > a.rect.l + 1.0,
+        Edge::Right => la < a.rect.r - 1.0,
+        Edge::Top => la > a.rect.t + 1.0,
+        _ => false,
+    };
+    let inset_b = match edge {
+        Edge::Left => lb > b.rect.l + 1.0,
+        Edge::Right => lb < b.rect.r - 1.0,
+        Edge::Top => lb > b.rect.t + 1.0,
+        _ => false,
+    };
+    inset_a && inset_b && (la - lb).abs() < edge.min_delta().max(1.0)
+}
+
+// ── across regions ─────────────────────────────────────────────────────
+//
+// The sibling window (0.5 to 4 px, 16 px for clusters) never compares a top
+// bar with the page under it, a sidebar with the bar beside it, or one card
+// with the next. Cross-region misalignments (often 8 to 50 px) include the top
+// bar's first control off the page's content column, the sidebar's logo off
+// the bar's centre line, icon rows whose labels start at different x, and
+// cards in a row whose footers don't share a line. Each rule here needs the
+// structure to say the two were meant to meet, so a bigger window doesn't
+// bring back unrelated neighbours.
+
+/// Furthest a cross-region miss may be and still read as meant to meet.
+const MAX_REGION_DELTA: f64 = 56.0;
+/// Least a cross-region miss must be to be worth reporting.
+const MIN_REGION_DELTA: f64 = 2.0;
+
+fn inside(a: &Atom, el: ElId) -> bool {
+    a.el == el || a.ancestors.contains(&el)
+}
+
+/// Something a reader lines up by: text, or a picture or icon. A hidden-from-
+/// assistive-tech icon still counts when it is a control's (inside a button
+/// or link); elsewhere aria-hidden marks decoration.
+fn content(dom: &dyn Dom, a: &Atom) -> bool {
+    let control_icon = || a.ancestors.iter().any(|&e| matches!(dom.tag_name(e).to_ascii_lowercase().as_str(), "button" | "a"));
+    (a.is_text() || (a.kind == Kind::Media && a.how != "marker box" && a.how != "chart frame")) && (!a.decor || (a.kind == Kind::Media && control_icon()))
+}
+
+fn own_shape(dom: &dyn Dom, el: ElId) -> String {
+    format!(
+        "{}.{}",
+        dom.tag_name(el).to_ascii_lowercase(),
+        dom.attr(el, "class").unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(".")
+    )
+}
+
+fn region_pass(dom: &dyn Dom, atoms: &[Atom], found: &mut Vec<Miss>) {
+    let tag = |el: ElId| dom.tag_name(el).to_ascii_lowercase();
+    let (sx, sy) = (dom.scroll_x(), dom.scroll_y());
+    let doc_rect = |el: ElId| {
+        let r = dom.rect(el);
+        R { l: r.left + sx, t: r.top + sy, r: r.right + sx, b: r.bottom + sy }
+    };
+    let has_ancestor_tag = |el: ElId, names: &[&str]| {
+        std::iter::successors(dom.parent(el), |&p| dom.parent(p)).any(|p| names.contains(&tag(p).as_str()))
+    };
+    let first_with_tag = |t: &str| atoms.iter().flat_map(|a| a.ancestors.iter().copied()).find(|&e| tag(e) == t);
+    // Only a page-level banner <header> (outside <main>, <article>, <section>,
+    // <aside>, <nav>) counts as the shell's top bar, never a card/article header.
+    let header = atoms
+        .iter()
+        .flat_map(|a| a.ancestors.iter().copied())
+        .find(|&e| tag(e) == "header" && !has_ancestor_tag(e, &["main", "article", "section", "aside", "nav"]));
+    let (aside, main) = (first_with_tag("aside"), first_with_tag("main"));
+    let push = |found: &mut Vec<Miss>, edge: Edge, mover: usize, anchor: usize, mv: (f64, &'static str), av: (f64, &'static str), why: &str| {
+        let d = (mv.0 - av.0).abs();
+        if (MIN_REGION_DELTA..=MAX_REGION_DELTA).contains(&d) && !found.iter().any(|f| f.mover == mover && f.edge.horizontal() == edge.horizontal()) {
+            found.push(Miss { edge, grid: false, mover, anchor, mover_at: mv, anchor_at: av, support: 1, why: why.into() });
+        }
+    };
+    let left_of = |i: usize| readings(&atoms[i], Edge::Left).0.first().map(|r| (r.v, r.how));
+    // 1. The top bar's first control starts on the page's content column.
+    if let (Some(h), Some(m)) = (header, main) {
+        let hr = doc_rect(h);
+        let lead = (0..atoms.len()).filter(|&i| inside(&atoms[i], h) && content(dom, &atoms[i])).min_by(|&p, &q| atoms[p].rect.l.total_cmp(&atoms[q].rect.l));
+        // The page's title: its first h1, else its first h2 (a notice line
+        // above it isn't the content column), including text nested in a span/link.
+        let heading = |level: &str| {
+            (0..atoms.len())
+                .filter(|&i| {
+                    inside(&atoms[i], m)
+                        && atoms[i].is_text()
+                        && !atoms[i].decor
+                        && !inside(&atoms[i], h)
+                        && (tag(atoms[i].el) == level || atoms[i].ancestors.iter().any(|&e| tag(e) == level))
+                })
+                .min_by_key(|&i| atoms[i].order)
+        };
+        let title = heading("h1").or_else(|| heading("h2"));
+        if let (Some(l), Some(t)) = (lead, title) {
+            let over = atoms[t].rect.l >= hr.l - 1.0 && atoms[t].rect.l <= hr.r;
+            if over && atoms[t].rect.t > atoms[l].rect.b {
+                // Control icons (`drawn bbox` SVGs) return empty `readings()`,
+                // so fall back to their measured box left edge.
+                let lv = left_of(l).unwrap_or((atoms[l].rect.l, atoms[l].how));
+                // If the heading sits inside a padded card/panel whose own outer
+                // box already lines up with the top bar's first control, the bar
+                // meets the content column through that card.
+                let card_aligned = atoms.iter().any(|o| {
+                    o.kind == Kind::Surface
+                        && inside(o, m)
+                        && !inside(o, h)
+                        && atoms[t].ancestors.contains(&o.el)
+                        && (o.rect.l - lv.0).abs() < MIN_REGION_DELTA
+                });
+                if !card_aligned {
+                    if let Some(tv) = left_of(t) {
+                        push(found, Edge::Left, l, t, lv, tv, "the top bar's first control and the page's content start on different lines");
+                    }
+                }
+            }
+        }
+    }
+    // 2. The sidebar's top item sits on the top bar's centre line.
+    if let (Some(h), Some(a)) = (header, aside) {
+        let lead = (0..atoms.len()).filter(|&i| inside(&atoms[i], h) && content(dom, &atoms[i])).min_by(|&p, &q| atoms[p].rect.l.total_cmp(&atoms[q].rect.l));
+        let top = (0..atoms.len()).filter(|&i| inside(&atoms[i], a) && content(dom, &atoms[i])).min_by(|&p, &q| atoms[p].rect.t.total_cmp(&atoms[q].rect.t));
+        if let (Some(l), Some(t)) = (lead, top) {
+            let (lr, tr) = (atoms[l].rect, atoms[t].rect);
+            let side_by_side = tr.r <= lr.l && tr.t < lr.b + MAX_REGION_DELTA && tr.b > lr.t - MAX_REGION_DELTA;
+            if side_by_side {
+                push(found, Edge::CentreY, t, l, (tr.cy(), "box centre"), (lr.cy(), "box centre"), "the sidebar's top item and the top bar beside it are centred on different lines");
+            }
+        }
+    }
+    // 3. Rows led by an icon or picture: the icons line up, so the labels should.
+    let rows: Vec<(usize, usize)> = (0..atoms.len())
+        .filter(|&t| atoms[t].is_text() && !atoms[t].decor)
+        .filter_map(|t| {
+            let tr = atoms[t].rect;
+            (0..atoms.len())
+                .filter(|&m| {
+                    let mr = atoms[m].rect;
+                    atoms[m].kind != Kind::Text
+                        && atoms[m].landmark == atoms[t].landmark
+                        && mr.r <= tr.l + 0.5
+                        && tr.l - mr.r <= 24.0
+                        && mr.h() <= 2.5 * atoms[t].font_size().max(12.0)
+                        && mr.b.min(tr.b) - mr.t.max(tr.t) > 0.5 * mr.h().min(tr.h())
+                })
+                .max_by(|&p, &q| atoms[p].rect.r.total_cmp(&atoms[q].rect.r))
+                .map(|m| (m, t))
+        })
+        .collect();
+    // The row an icon and its label share: their nearest common ancestor.
+    let row_of = |m: usize, t: usize| -> Option<ElId> {
+        atoms[t].ancestors.iter().rev().copied().find(|e| atoms[m].el == *e || atoms[m].ancestors.contains(e))
+    };
+    // Rows of one list are as wide as each other; wrapped chips aren't.
+    let same_list = |(m1, t1): (usize, usize), (m2, t2): (usize, usize)| match (row_of(m1, t1), row_of(m2, t2)) {
+        (Some(r1), Some(r2)) => {
+            let (a, b) = (doc_rect(r1), doc_rect(r2));
+            (a.l - b.l).abs() <= 1.0 && (a.w() - b.w()).abs() <= 1.0 && (a.t - b.t).abs() >= a.h().min(b.h()) - 1.0
+        }
+        _ => false,
+    };
+    for &(m1, t1) in &rows {
+        // Those on the same icon line within reach, and how many labels hold each x.
+        let col: Vec<(usize, usize)> = rows
+            .iter()
+            .copied()
+            .filter(|&(m2, t2)| {
+                ((m2, t2) == (m1, t1) || same_list((m1, t1), (m2, t2)))
+                    && (atoms[m2].rect.l - atoms[m1].rect.l).abs() <= 1.0
+                    && atoms[m2].landmark == atoms[m1].landmark
+                    && (atoms[t2].rect.t - atoms[t1].rect.t).abs() <= 160.0
+            })
+            .collect();
+        if col.len() < 2 {
+            continue;
+        }
+        let holds = |v: f64| col.iter().filter(|&&(_, t)| (atoms[t].rect.l - v).abs() <= 0.5).count();
+        let mine = holds(atoms[t1].rect.l);
+        if let Some(&(_, t2)) = col.iter().filter(|&&(_, t)| holds(atoms[t].rect.l) > mine || (holds(atoms[t].rect.l) == mine && t < t1)).min_by(|&&(_, p), &&(_, q)| {
+            (atoms[p].rect.t - atoms[t1].rect.t).abs().total_cmp(&(atoms[q].rect.t - atoms[t1].rect.t).abs())
+        }) {
+            if (atoms[t2].rect.l - atoms[t1].rect.l).abs() >= MIN_REGION_DELTA {
+                if let (Some(a), Some(b)) = (left_of(t1), left_of(t2)) {
+                    push(found, Edge::Left, t1, t2, a, b, "rows whose icons line up but whose labels start at different x");
+                }
+            }
+        }
+    }
+    // 4. Bands of one kind side by side (card footers in a row of cards) that
+    // end on one line but start on different ones: one is taller than the
+    // others, so the cards' footers don't line up. Match on the band's own
+    // shape (not the parent card's status classes) plus equal-row parent cards.
+    let bands: Vec<usize> = (0..atoms.len())
+        .filter(|&i| atoms[i].kind == Kind::Surface && !atoms[i].decor && atoms[i].rect.w() >= 120.0 && atoms[i].rect.h() >= 24.0)
+        .collect();
+    for &c in &bands {
+        let cr = atoms[c].rect;
+        let Some(pc) = dom.parent(atoms[c].el) else { continue };
+        let prc = doc_rect(pc);
+        if cr.h() >= 0.5 * prc.h() || (cr.b - prc.b).abs() > 2.0 {
+            continue;
+        }
+        let c_shape = own_shape(dom, atoms[c].el);
+        let peers: Vec<usize> = bands
+            .iter()
+            .copied()
+            .filter(|&o| {
+                if o == c || own_shape(dom, atoms[o].el) != c_shape {
+                    return false;
+                }
+                let or = atoms[o].rect;
+                let Some(po) = dom.parent(atoms[o].el) else { return false };
+                let pro = doc_rect(po);
+                (or.b - cr.b).abs() <= 2.0
+                    && (or.b - pro.b).abs() <= 2.0
+                    && (pro.t - prc.t).abs() <= 2.0
+                    && (pro.b - prc.b).abs() <= 2.0
+                    && (or.w() - cr.w()).abs() <= 8.0
+                    && (pro.l >= prc.r - 1.0 || pro.r <= prc.l + 1.0)
+            })
+            .collect();
+        if peers.is_empty() {
+            continue;
+        }
+        // Count how many bands on this row (including c) share each top line.
+        let mut row_all = peers.clone();
+        row_all.push(c);
+        let count_at = |t: f64| row_all.iter().filter(|&&o| (atoms[o].rect.t - t).abs() <= 0.5).count();
+        let my_count = count_at(cr.t);
+        // Prefer an anchor with strictly more peers holding its top line; on a
+        // 2-card tie (my_count == 1, best_count == 1), flag the taller footer
+        // (cr.t < or.t) once so both cards aren't reported against each other.
+        let anchor = peers
+            .iter()
+            .copied()
+            .filter(|&o| {
+                let oc = count_at(atoms[o].rect.t);
+                (atoms[o].rect.t - cr.t).abs() >= MIN_REGION_DELTA
+                    && (oc > my_count || (peers.len() == 1 && cr.t < atoms[o].rect.t))
+            })
+            .max_by_key(|&o| count_at(atoms[o].rect.t));
+        if let Some(line) = anchor {
+            push(found, Edge::Top, c, line, (cr.t, "box top"), (atoms[line].rect.t, "box top"), "bands of one kind side by side (card footers) that end on one line but start on different ones");
+        }
+    }
 }
 
 fn is_micro_surface(a: &Atom) -> bool {
@@ -1378,6 +1772,7 @@ fn grid_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &mut Ve
         .enumerate()
         .filter(|(i, a)| {
             !a.abs_x
+                && !a.decor
                 && !is_micro_surface(a)
                 && !(a.kind == Kind::Media && (a.how == "glyph ink" || a.how == "chart frame" || a.how == "marker box"))
                 && !(!a.is_cell && has_row_predecessor(atoms, &groups[&a.container], *i))
@@ -1405,6 +1800,12 @@ fn grid_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &mut Ve
         if aligned_right_with_neighbour(atoms, i) {
             continue;
         }
+        // A pill's text and an inline tag after a name are placed by something
+        // other than the grid line; a badge-sized painted box isn't a column
+        // of the page's grid.
+        if text_in_own_pill(atoms, a) || follows_parent_text(atoms, a) || (a.kind == Kind::Surface && a.rect.h() < 24.0) {
+            continue;
+        }
         let (rs, _) = readings(a, Edge::Left);
         if dominant.iter().any(|(v, _)| rs.iter().any(|r| (r.v - v).abs() < MIN_GRID_DELTA)) {
             continue;
@@ -1423,12 +1824,18 @@ fn grid_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &mut Ve
             }
             let Some(r) = rs.iter().min_by(|p, q| (p.v - v).abs().total_cmp(&(q.v - v).abs())) else { continue };
             let d = (r.v - v).abs();
-            let max_d = if a.table.is_none() && is_structural_box(a) { MAX_CLUSTER_DELTA } else { MAX_DELTA };
+            // The wider window is for boxes; a drawing (an SVG backdrop, a
+            // plot) that far off a text line is not meant to meet it.
+            let max_d = if a.table.is_none() && a.kind == Kind::Surface && is_structural_box(a) { MAX_CLUSTER_DELTA } else { MAX_DELTA };
             if d < MIN_GRID_DELTA || d > max_d {
                 continue;
             }
-            // Skip an optically outdented pill/card whose own inner text sits
-            // flush on the left grid line `v`.
+            // Skip a padded/bleed surface whose own leading content already
+            // sits flush on the left grid line `v` (e.g. sticky bleed toolbars
+            // or optically outdented pills/cards).
+            if content_meets(atoms, a, Edge::Left, *v) {
+                continue;
+            }
             if d > MAX_DELTA
                 && a.kind == Kind::Surface
                 && atoms.iter().any(|o| {
@@ -1491,7 +1898,16 @@ fn grid_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &mut Ve
                 }
             }
         }
-        if let Some((k, r, _, line, count)) = best {
+        if let Some((k, r, d, line, count)) = best {
+            // A display numeral's side bearing against body text or a panel
+            // box: the gap is in the glyph, not the layout.
+            let anchor_font = atoms[k].font_size();
+            if a.is_text()
+                && ((atoms[k].is_text() && a.font_size() >= 1.75 * anchor_font) || a.font_size() >= 28.0)
+                && d <= 0.08 * a.font_size()
+            {
+                continue;
+            }
             found.push(Miss {
                 edge: Edge::Left,
                 grid: true,
@@ -1526,24 +1942,28 @@ fn has_row_successor(atoms: &[Atom], group: &[usize], idx: usize) -> bool {
     })
 }
 
-/// Whether another atom in the same container sits well to the left of `idx`
-/// on the same horizontal row (`hgap >= 24px`, e.g. a card title on the left
-/// and a right-anchored readout or hint on the right in a `space-between`
-/// header, not an inline token immediately following a word).
+/// Whether the nearest atom to the left of `idx` on the same horizontal row
+/// sits well to the left (`hgap >= 24px`, e.g. a card title on the left and a
+/// right-anchored readout or hint on the right in a `space-between` header,
+/// not an inline label sitting right after an avatar stack or icon group).
 fn has_row_sibling_left(atoms: &[Atom], group: &[usize], idx: usize) -> bool {
     let a = &atoms[idx];
-    group.iter().copied().any(|k| {
+    let mut min_hgap: Option<f64> = None;
+    for &k in group {
         if k == idx {
-            return false;
+            continue;
         }
         let s = &atoms[k];
         if s.el == a.el || a.contains(s) || s.contains(a) || (s.kind == Kind::Media && s.how == "glyph ink") {
-            return false;
+            continue;
         }
         let hgap = a.rect.l - s.rect.r;
         let voverlap = a.rect.b.min(s.rect.b) - a.rect.t.max(s.rect.t);
-        hgap >= 24.0 && voverlap >= 0.4 * a.rect.h().min(s.rect.h())
-    })
+        if hgap >= -1.0 && voverlap >= 0.4 * a.rect.h().min(s.rect.h()) {
+            min_hgap = Some(min_hgap.map_or(hgap, |m| m.min(hgap)));
+        }
+    }
+    min_hgap.is_some_and(|g| g >= 24.0)
 }
 
 /// Whether `atoms[idx]` shares its left edge with a vertically adjacent
@@ -1574,7 +1994,9 @@ fn grid_right_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &
         .enumerate()
         .filter_map(|(i, a)| {
             if a.abs_x
+                || a.decor
                 || is_micro_surface(a)
+                || (a.kind == Kind::Surface && (a.rect.h() < 24.0 || a.rect.w() < 24.0))
                 || is_svg_drawn_icon(a)
                 || (a.kind == Kind::Media && (a.how == "glyph ink" || a.how == "chart frame" || a.how == "marker box"))
                 || (!a.is_cell && has_row_successor(atoms, &groups[&a.container], i))
@@ -1640,6 +2062,9 @@ fn grid_right_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &
             // If an enclosing painted container already sits on this right grid
             // line, the element is intentionally padded inside it.
             if atoms.iter().any(|o| o.kind == Kind::Surface && a.ancestors.contains(&o.el) && (o.rect.r - v).abs() < MIN_EDGE_DELTA) {
+                continue;
+            }
+            if content_meets(atoms, a, Edge::Right, *v) {
                 continue;
             }
             let d = dist_to(*v);
@@ -2104,8 +2529,24 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
                     if col_top_diff < 0.75 || ratio > 2.0 {
                         continue;
                     }
-                    // Skip intentional vertical centring of two different-height text blocks.
-                    if (a.rect.h() - b.rect.h()).abs() >= 24.0 && (a.rect.cy() - b.rect.cy()).abs() <= 3.0 {
+                    // Skip intentional vertical centring of two different-height columns
+                    // (e.g. a stacked two-line column centred beside a single-line status
+                    // column in an `align-items: center` row): measure the columns' own
+                    // content bounds so a stretched grid cell whose text sits at the top
+                    // isn't mistaken for centred content.
+                    let col_span = |col: ElId| -> Option<R> {
+                        atoms
+                            .iter()
+                            .filter(|o| !o.decor && (o.el == col || o.ancestors.contains(&col)))
+                            .map(|o| o.rect)
+                            .reduce(|acc, r| acc.union(&r))
+                    };
+                    if let (Some(cr1), Some(cr2)) = (col_span(c1), col_span(c2)) {
+                        if (cr1.h() - cr2.h()).abs() >= 2.0 && (cr1.cy() - cr2.cy()).abs() <= 3.0 {
+                            continue;
+                        }
+                    }
+                    if (a.rect.h() - b.rect.h()).abs() >= 2.0 && (a.rect.cy() - b.rect.cy()).abs() <= 3.0 {
                         continue;
                     }
                     let base_d = (ta.baseline - tb.baseline).abs();
@@ -2153,6 +2594,19 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
                     let d = (cap_top - box_top).abs();
                     let min_d = if col_top_diff < 0.75 { 6.5 } else { 4.0 };
                     if d < min_d || d > 24.0 || d > 0.12 * min_col_h {
+                        continue;
+                    }
+                    // A heading moved up into the line above it (its kicker) is
+                    // not a fix: it is placed by that line.
+                    if box_top < cap_top
+                        && atoms.iter().any(|o| {
+                            o.el != t_atom.el
+                                && !o.ancestors.contains(&t_atom.el)
+                                && o.rect.r.min(t_atom.rect.r) - o.rect.l.max(t_atom.rect.l) > 0.0
+                                && o.rect.b <= t_atom.rect.t + 1.0
+                                && o.rect.b > t_atom.rect.t - d - 2.0
+                        })
+                    {
                         continue;
                     }
                     let (mover, anchor, mr, ar) = if box_top > cap_top {
@@ -2495,7 +2949,8 @@ pub fn measure(dom: &dyn Dom, target: Target, options: &Options) -> Result<Measu
     let (atoms, rows) = collect_with_rows(dom, options)?;
     let body = dom.body();
     let name = |c: ElId| if Some(c) == body { String::new() } else { selector_of(dom, c) };
-    let (misses, counts) = analyze_with_rows(&atoms, &rows, &name);
+    let (mut misses, counts) = analyze_with_rows(&atoms, &rows, &name);
+    region_pass(dom, &atoms, &mut misses);
     // Groups: misses on the same edge against the same line, in the same
     // container or off the same page grid line, are one problem.
     // A repeat of one structure (the same cell off in every table row) is
@@ -2522,8 +2977,65 @@ pub fn measure(dom: &dyn Dom, target: Target, options: &Options) -> Result<Measu
         }
         group_of.push(gi);
     }
+    // A repeat of one structure is one fix: report it once, with the count.
+    // Only collapse misses that live inside the same non-root repeating
+    // container (either direct siblings under one parent, or identical relative
+    // paths under a shared list/table/grid container whose repeated item
+    // carries a class or is a semantic list/table row) so unrelated classless
+    // blocks on the page keep their own locations.
+    let same_repeated_structure = |a: ElId, b: ElId| -> bool {
+        let lineage = |el: ElId| -> Vec<ElId> {
+            let mut v: Vec<ElId> = std::iter::successors(Some(el), |&e| dom.parent(e)).collect();
+            v.reverse();
+            v
+        };
+        let (la, lb) = (lineage(a), lineage(b));
+        let common = la.iter().zip(&lb).take_while(|(x, y)| x == y).count();
+        if common == 0 {
+            return false;
+        }
+        let nca = la[common - 1];
+        let nca_tag = dom.tag_name(nca).to_ascii_lowercase();
+        if matches!(nca_tag.as_str(), "html" | "body" | "main") {
+            return false;
+        }
+        let (ra, rb) = (&la[common..], &lb[common..]);
+        if ra.is_empty() || ra.len() != rb.len() || ra.len() > 7 {
+            return false;
+        }
+        if ra.len() == 1 {
+            // Direct siblings under the same non-root parent (e.g. legend items).
+            return own_shape(dom, ra[0]) == own_shape(dom, rb[0]);
+        }
+        if !ra.iter().zip(rb).all(|(&x, &y)| own_shape(dom, x) == own_shape(dom, y)) {
+            return false;
+        }
+        // Repeated items under the shared container: require either a CSS class
+        // on the repeated item or a semantic row/item tag (li, tr, article, section).
+        let item = ra[0];
+        let has_class = dom.attr(item, "class").is_some_and(|c| !c.trim().is_empty());
+        let item_tag = dom.tag_name(item).to_ascii_lowercase();
+        has_class || matches!(item_tag.as_str(), "li" | "tr" | "article" | "section")
+    };
+    let mut repeats: Vec<usize> = vec![0; misses.len()];
+    let mut first_of_shape: Vec<(String, ElId, usize)> = Vec::new();
+    let mut keep: Vec<bool> = vec![true; misses.len()];
+    for (n, m) in misses.iter().enumerate() {
+        let mover_el = atoms[m.mover].el;
+        let shape = format!("{}|{}|{}|{}", m.edge.name(), (m.delta() * 4.0).round(), shape_of(dom, mover_el), shape_of(dom, atoms[m.anchor].el));
+        match first_of_shape.iter().find(|(s, prev_el, _)| *s == shape && same_repeated_structure(*prev_el, mover_el)) {
+            Some(&(_, _, first)) => {
+                repeats[first] += 1;
+                keep[n] = false;
+            }
+            None => first_of_shape.push((shape, mover_el, n)),
+        }
+    }
     let mut findings = Vec::new();
     for (n, m) in misses.iter().enumerate() {
+        if !keep[n] {
+            continue;
+        }
         let (ma, aa) = (&atoms[m.mover], &atoms[m.anchor]);
         let gi = group_of[n];
         let crop = crop_for(m.edge, &ma.rect, &aa.rect, m.mover_at.0, m.anchor_at.0);
@@ -2552,12 +3064,16 @@ pub fn measure(dom: &dyn Dom, target: Target, options: &Options) -> Result<Measu
             // worth leading with.
             severity: if m.delta().abs() < 1.0 { Severity::Info } else { Severity::Warn },
             summary: format!(
-                "Move {} {}px {} so its {} edge meets {}.",
+                "Move {} {}px {} so its {} edge meets {}.{}",
                 s.selector,
                 pxv,
                 m.direction(),
                 m.edge.name(),
-                an.selector
+                an.selector,
+                match repeats[n] {
+                    0 => String::new(),
+                    k => format!(" The same miss repeats {k} more times in this structure; fix it once."),
+                }
             ),
             group: format!("g{}", gi + 1),
             measure: Measure { value: r2(m.delta()), unit: "px".into(), window: Some([MIN_EDGE_DELTA, MAX_DELTA]) },
@@ -3521,7 +4037,9 @@ mod tests {
             });
         }
         let m = run(&d);
-        assert_eq!(m.findings.len(), 3, "{:#?}", m.findings);
+        // One structure repeated three times is one fix, with its count.
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        assert!(m.findings[0].summary.ends_with("The same miss repeats 2 more times in this structure; fix it once."), "{}", m.findings[0].summary);
         for f in &m.findings {
             assert_eq!(f.check, "align.centre-y");
             assert_eq!(f.fix.as_ref().unwrap().direction, "up");
@@ -3814,5 +4332,268 @@ mod tests {
         // Visible cap-top diff is (143.5 - 26.0) - (117.0 - 12.0) = 117.5 - 105.0 = 12.5px,
         // reflecting the inner h2 rather than the 8px unpainted wrapper offset.
         assert!((m3.findings[0].fix.as_ref().unwrap().px - 12.5).abs() <= 0.2, "got {}", m3.findings[0].fix.as_ref().unwrap().px);
+    }
+
+    #[test]
+    fn region_pass_catches_top_bar_sidebar_logo_icon_rows_and_uneven_card_footers() {
+        let (mut d, body) = page();
+        // Sidebar with logo 7px below top bar icon centre (cy=35 vs cy=28) and
+        // 3 equal-width icon rows where row 3's label starts 12px right.
+        let aside = d.add(Some(body), "aside");
+        d.set_rect(aside, 0.0, 0.0, 240.0, 900.0);
+        let brand = d.add(Some(aside), "a");
+        d.set_rect(brand, 20.0, 25.0, 120.0, 20.0);
+        let logo = d.add(Some(brand), "svg");
+        d.set_rect(logo, 20.0, 25.0, 100.0, 20.0); // cy = 35.0
+        d.el_mut(logo).drawn_bounds = Some(DrawnBounds { rect: Rect::from_xywh(20.0, 25.0, 100.0, 20.0), how: "drawn bbox".into() });
+        for (idx, (icon_w, label_x, label_text)) in [(16.0, 48.0, "Home"), (16.0, 48.0, "Settings"), (28.0, 60.0, "Alex")].into_iter().enumerate() {
+            let y = 100.0 + idx as f64 * 44.0;
+            let row = d.add(Some(aside), "button");
+            d.set_rect(row, 16.0, y, 208.0, 36.0);
+            let ico = bar(&mut d, row, 24.0, y + 10.0, icon_w, 16.0);
+            let _ = ico;
+            let txt = d.add(Some(row), "span");
+            d.set_rect(txt, label_x, y + 10.0, 80.0, 16.0);
+            d.add_text(txt, label_text);
+            d.el_mut(txt).glyph_edges = Some(GlyphEdges {
+                lines: vec![Rect::from_xywh(label_x, y + 10.0, 80.0, 16.0)],
+                first: Some(GlyphStart { ch: label_text[..1].into(), origin: label_x, ink_left: label_x + 0.3 }),
+                first_letter: None,
+                last: None,
+                baseline: y + 23.0,
+                cap_height: 10.0,
+                x_height: 7.0,
+                font_size: 14.0,
+            });
+        }
+        // Top bar with SVG toggle icon at x=288, cy=28 (8px right of main h1 at x=280).
+        let header = d.add(Some(body), "header");
+        d.set_rect(header, 240.0, 0.0, 1200.0, 56.0);
+        let toggle = d.add(Some(header), "button");
+        d.set_rect(toggle, 280.0, 12.0, 32.0, 32.0);
+        let toggle_svg = d.add(Some(toggle), "svg");
+        d.set_rect(toggle_svg, 288.0, 20.0, 16.0, 16.0); // cy = 28.0, l = 288.0
+        d.set_attr(toggle_svg, "aria-hidden", "true");
+        d.el_mut(toggle_svg).drawn_bounds = Some(DrawnBounds { rect: Rect::from_xywh(288.0, 20.0, 16.0, 16.0), how: "drawn bbox".into() });
+        // Main with h1 at x=280 and 3 cards in a row with different status classes,
+        // card 2's footer 28px taller than cards 1 & 3.
+        let main = d.add(Some(body), "main");
+        d.set_rect(main, 240.0, 56.0, 1200.0, 844.0);
+        let h1 = d.add(Some(main), "h1");
+        d.set_rect(h1, 280.0, 88.0, 300.0, 32.0);
+        d.add_text(h1, "Repositories");
+        d.el_mut(h1).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(280.0, 88.0, 300.0, 32.0)],
+            first: Some(GlyphStart { ch: "R".into(), origin: 280.0, ink_left: 280.4 }),
+            first_letter: None,
+            last: None,
+            baseline: 112.0,
+            cap_height: 20.0,
+            x_height: 14.0,
+            font_size: 24.0,
+        });
+        for (idx, (cls, foot_h)) in [("pr-sheet tile is-flowing", 48.0), ("pr-sheet tile is-waiting", 76.0), ("pr-sheet tile is-broken", 48.0)].into_iter().enumerate() {
+            let x = 280.0 + idx as f64 * 360.0;
+            let card = bar(&mut d, main, x, 160.0, 340.0, 220.0);
+            d.set_attr(card, "class", cls);
+            let foot = bar(&mut d, card, x, 380.0 - foot_h, 340.0, foot_h);
+            d.set_attr(foot, "class", "pr-sheet__foot foot");
+        }
+        let m = run(&d);
+        assert!(m.findings.iter().any(|f| f.check == "align.left" && (f.fix.as_ref().unwrap().px - 8.0).abs() <= 0.2), "missing top-bar vs h1: {:#?}", m.findings);
+        assert!(m.findings.iter().any(|f| f.check == "align.centre-y" && (f.fix.as_ref().unwrap().px - 7.0).abs() <= 0.2), "missing logo centre-y: {:#?}", m.findings);
+        assert!(m.findings.iter().any(|f| f.check == "align.left" && (f.fix.as_ref().unwrap().px - 12.0).abs() <= 0.2), "missing sidebar foot label: {:#?}", m.findings);
+        assert!(m.findings.iter().any(|f| f.check == "align.top" && (f.fix.as_ref().unwrap().px - 28.0).abs() <= 0.2), "missing uneven card footer: {:#?}", m.findings);
+
+        // When main's first heading sits inside a padded card whose outer left
+        // edge already meets the top bar's first control, top-bar rule stays quiet.
+        let (mut d2, body2) = page();
+        let h2 = d2.add(Some(body2), "header");
+        d2.set_rect(h2, 0.0, 0.0, 390.0, 56.0);
+        let btn2 = d2.add(Some(h2), "button");
+        d2.set_rect(btn2, 8.0, 12.0, 32.0, 32.0);
+        let ico2 = d2.add(Some(btn2), "svg");
+        d2.set_rect(ico2, 16.0, 20.0, 16.0, 16.0);
+        d2.set_attr(ico2, "aria-hidden", "true");
+        d2.el_mut(ico2).drawn_bounds = Some(DrawnBounds { rect: Rect::from_xywh(16.0, 20.0, 16.0, 16.0), how: "drawn bbox".into() });
+        let m2 = d2.add(Some(body2), "main");
+        d2.set_rect(m2, 0.0, 56.0, 390.0, 700.0);
+        let card2 = bar(&mut d2, m2, 16.0, 80.0, 358.0, 300.0);
+        let title2 = d2.add(Some(card2), "h2");
+        d2.set_rect(title2, 32.0, 100.0, 300.0, 24.0);
+        d2.add_text(title2, "Does this look right?");
+        d2.el_mut(title2).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(32.0, 100.0, 300.0, 24.0)],
+            first: Some(GlyphStart { ch: "D".into(), origin: 32.0, ink_left: 32.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 118.0,
+            cap_height: 14.0,
+            x_height: 10.0,
+            font_size: 18.0,
+        });
+        assert!(run(&d2).findings.is_empty(), "padded card heading should not trip top bar: {:#?}", run(&d2).findings);
+    }
+
+    #[test]
+    fn precision_gates_skip_padded_footers_matching_band_contents_and_swatch_line_centring() {
+        // 1. Full-bleed card footer with full-width 3px rule + inset aria-hidden
+        // readiness mark sitting on the body text's x=56 line -> silent.
+        let (mut d, body) = page();
+        let card = bar(&mut d, body, 40.0, 40.0, 340.0, 180.0);
+        let p = d.add(Some(card), "p");
+        d.set_rect(p, 56.0, 100.0, 200.0, 20.0);
+        d.add_text(p, "Next.js · Tailwind");
+        d.el_mut(p).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(56.0, 100.0, 200.0, 20.0)],
+            first: Some(GlyphStart { ch: "N".into(), origin: 56.0, ink_left: 56.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 115.0,
+            cap_height: 10.0,
+            x_height: 7.0,
+            font_size: 13.0,
+        });
+        let foot = bar(&mut d, card, 40.0, 164.0, 340.0, 56.0);
+        let rule = bar(&mut d, foot, 40.0, 164.0, 340.0, 3.0);
+        d.set_attr(rule, "aria-hidden", "true");
+        let bar_wrap = d.add(Some(foot), "span");
+        d.set_rect(bar_wrap, 56.0, 188.0, 60.0, 6.0);
+        d.set_attr(bar_wrap, "aria-hidden", "true");
+        let dot = bar(&mut d, bar_wrap, 56.0, 188.0, 10.0, 4.0);
+        let _ = dot;
+        assert!(run(&d).findings.is_empty(), "padded footer with inset bar should pass: {:#?}", run(&d).findings);
+
+        // 2. Two stacked surfaces whose outer edges differ by 16px while their
+        // inset leading contents both sit at x=36 -> silent.
+        let (mut d2, body2) = page();
+        let band = bar(&mut d2, body2, 12.0, 40.0, 366.0, 80.0);
+        let band_txt = d2.add(Some(band), "p");
+        d2.set_rect(band_txt, 36.0, 60.0, 240.0, 20.0);
+        d2.add_text(band_txt, "3 more things wait on you");
+        d2.el_mut(band_txt).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(36.0, 60.0, 240.0, 20.0)],
+            first: Some(GlyphStart { ch: "3".into(), origin: 36.0, ink_left: 36.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 75.0,
+            cap_height: 10.0,
+            x_height: 7.0,
+            font_size: 14.0,
+        });
+        let panel = bar(&mut d2, body2, 28.0, 136.0, 334.0, 120.0);
+        let inner = bar(&mut d2, panel, 36.0, 144.0, 318.0, 104.0);
+        let _ = inner;
+        assert!(run(&d2).findings.is_empty(), "surfaces with aligned inset content should pass: {:#?}", run(&d2).findings);
+
+        // 3. Compact status dot centred on text line-box centre (cy=50) with
+        // 1.2px descender/cap-middle difference -> silent.
+        let (mut d3, body3) = page();
+        let row = d3.add(Some(body3), "div");
+        d3.set_rect(row, 40.0, 40.0, 200.0, 20.0);
+        let swatch = bar(&mut d3, row, 40.0, 47.0, 8.0, 6.0); // cy = 50.0
+        let _ = swatch;
+        let word = d3.add(Some(row), "span");
+        d3.set_rect(word, 56.0, 41.0, 80.0, 18.0); // cy = 50.0
+        d3.add_text(word, "Critiqued");
+        d3.el_mut(word).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(56.0, 41.0, 80.0, 18.0)],
+            first: Some(GlyphStart { ch: "C".into(), origin: 56.0, ink_left: 56.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 56.2,
+            cap_height: 10.0, // cap middle = 51.2 (1.2px below cy=50.0)
+            x_height: 7.0,
+            font_size: 13.0,
+        });
+        assert!(run(&d3).findings.is_empty(), "line-box centred compact swatch should pass: {:#?}", run(&d3).findings);
+    }
+
+    #[test]
+    fn region_pass_handles_scroll_ignores_article_headers_and_dedup_keeps_unrelated_classless_blocks() {
+        // 1. Scrolled page (scroll_y = 240): card footers in document coords
+        // still match their parent cards' doc bottoms and report the uneven footer.
+        let (mut d, body) = page();
+        d.scroll_y = 240.0;
+        let main = d.add(Some(body), "main");
+        d.set_rect(main, 0.0, -240.0, 1200.0, 1200.0);
+        for (idx, foot_h) in [48.0, 76.0, 48.0].into_iter().enumerate() {
+            let x = 40.0 + idx as f64 * 360.0;
+            // Viewport y = 100..320 (doc y = 340..560).
+            let card = bar(&mut d, main, x, 100.0, 340.0, 220.0);
+            d.set_attr(card, "class", "pr-sheet tile");
+            let foot = bar(&mut d, card, x, 320.0 - foot_h, 340.0, foot_h);
+            d.set_attr(foot, "class", "pr-sheet__foot foot");
+        }
+        let m = run(&d);
+        assert!(
+            m.findings.iter().any(|f| f.check == "align.top" && (f.fix.as_ref().unwrap().px - 28.0).abs() <= 0.2),
+            "scrolled uneven card footer must still fire: {:#?}",
+            m.findings
+        );
+
+        // 2. An <article><header> inside <main> without a site-level <header>
+        // must not be treated as the shell's top bar.
+        let (mut d2, body2) = page();
+        let main2 = d2.add(Some(body2), "main");
+        d2.set_rect(main2, 0.0, 0.0, 1200.0, 800.0);
+        let art = d2.add(Some(main2), "article");
+        d2.set_rect(art, 40.0, 40.0, 800.0, 400.0);
+        let art_head = d2.add(Some(art), "header");
+        d2.set_rect(art_head, 40.0, 40.0, 800.0, 48.0);
+        let art_h1 = d2.add(Some(art_head), "h1");
+        d2.set_rect(art_h1, 40.0, 48.0, 300.0, 32.0);
+        d2.add_text(art_h1, "Article");
+        d2.el_mut(art_h1).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(40.0, 48.0, 300.0, 32.0)],
+            first: Some(GlyphStart { ch: "A".into(), origin: 40.0, ink_left: 40.4 }),
+            first_letter: None,
+            last: None,
+            baseline: 72.0,
+            cap_height: 20.0,
+            x_height: 14.0,
+            font_size: 24.0,
+        });
+        let sec = d2.add(Some(art), "section");
+        d2.set_rect(sec, 56.0, 140.0, 760.0, 200.0);
+        let sec_h2 = d2.add(Some(sec), "h2");
+        d2.set_rect(sec_h2, 56.0, 140.0, 300.0, 28.0);
+        d2.add_text(sec_h2, "Section");
+        d2.el_mut(sec_h2).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(56.0, 140.0, 300.0, 28.0)],
+            first: Some(GlyphStart { ch: "S".into(), origin: 56.0, ink_left: 56.4 }),
+            first_letter: None,
+            last: None,
+            baseline: 162.0,
+            cap_height: 18.0,
+            x_height: 12.0,
+            font_size: 20.0,
+        });
+        assert!(run(&d2).findings.is_empty(), "article header inside main must not trip top-bar check: {:#?}", run(&d2).findings);
+
+        // 3. Two independent classless <div> containers under <body> with the
+        // same 2px <p> offset must stay two separate findings, not collapse.
+        let (mut d3, body3) = page();
+        for y in [40.0, 340.0] {
+            let box_el = bar(&mut d3, body3, 40.0, y, 400.0, 140.0);
+            for (idx, x) in [56.0, 56.0, 58.0].into_iter().enumerate() {
+                let p = d3.add(Some(box_el), "p");
+                let py = y + 16.0 + idx as f64 * 32.0;
+                d3.set_rect(p, x, py, 200.0, 20.0);
+                d3.add_text(p, "Line");
+                d3.el_mut(p).glyph_edges = Some(GlyphEdges {
+                    lines: vec![Rect::from_xywh(x, py, 200.0, 20.0)],
+                    first: Some(GlyphStart { ch: "L".into(), origin: x, ink_left: x + 0.3 }),
+                    first_letter: None,
+                    last: None,
+                    baseline: py + 15.0,
+                    cap_height: 10.0,
+                    x_height: 7.0,
+                    font_size: 14.0,
+                });
+            }
+        }
+        let m3 = run(&d3);
+        assert_eq!(m3.findings.len(), 2, "unrelated classless blocks must not collapse: {:#?}", m3.findings);
     }
 }

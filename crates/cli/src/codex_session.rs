@@ -106,7 +106,9 @@ pub(crate) fn install(io: &mut Io) {
     if set(&root, Some(&command)).is_err() {
         return;
     }
-    if crate::codex_trust::trust(&exe, &root, &[(command, Some(TIMEOUT))]).is_err() {
+    if crate::codex_trust::opted_out(io)
+        || crate::codex_trust::trust(&exe, &root, &[(command, Some(TIMEOUT))]).is_err()
+    {
         io.err("Codex: approve Impeccable's session hook in /hooks, and How we build reaches each new session.\n");
     }
 }
@@ -126,7 +128,9 @@ pub(crate) fn remove(io: &mut Io) {
     if crate::loop_connect::loop_enabled_for(io, "codex", &root) {
         let _ = crate::agent_block::set(&rule_file(&root), "loop", true);
     }
-    let _ = crate::codex_trust::untrust(&exe, &root, &written);
+    if !crate::codex_trust::opted_out(io) {
+        let _ = crate::codex_trust::untrust(&exe, &root, &written);
+    }
     let _ = set(&root, None);
 }
 
