@@ -850,10 +850,10 @@ pub(crate) fn keychain_error(action: &str, code: i32) -> String {
         return match code {
             // No keychain in this session: no prompt can appear, so retrying here can't work.
             -25307 | -25294 | -60006 => format!(
-                "this session has no macOS keychain to remove the sign-in from ({code}), as over SSH or with a changed HOME. Run impeccable logout from a terminal on the Mac itself"
+                "this session has no macOS keychain to remove the sign-in from ({code}), as over SSH or with a changed HOME. Run npx impeccable logout from a terminal on the Mac itself"
             ),
             _ => format!(
-                "macOS wouldn't let the CLI remove its keychain entry ({code}). Unlock your keychain or choose Allow if asked, then run impeccable logout again"
+                "macOS wouldn't let the CLI remove its keychain entry ({code}). Unlock your keychain or choose Allow if asked, then run npx impeccable logout again"
             ),
         };
     }

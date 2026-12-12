@@ -2006,7 +2006,7 @@ fn cursor_on_a_loop_too_old_to_wake_it_connects_nothing() {
     fs::create_dir_all(&root).unwrap();
     let out = b.run(&["loop", "connect", "--agent", "cursor", "--no-taste"]);
     assert!(!out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("Grok Build: not connected. Update Loop to use it with Grok Build: impeccable loop update"), "{}", text(&out));
+    assert!(text(&out).contains("Grok Build: not connected. Update Loop to use it with Grok Build: npx impeccable loop update"), "{}", text(&out));
     for file in ["mcp.json", "hooks.json", "cli-config.json", "rules/impeccable.mdc"] {
         assert!(!root.join(file).exists(), "{file} was written");
     }
@@ -2875,11 +2875,11 @@ fn an_old_loop_connects_nothing_for_codex_and_says_to_update() {
     b.install_loop_version("0.1.3");
     let out = b.run(&["loop", "connect", "--agent", "codex", "--no-taste"]);
     assert!(!out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("Codex: not connected. Update Loop to use it with Codex: impeccable loop update"), "{}", text(&out));
+    assert!(text(&out).contains("Codex: not connected. Update Loop to use it with Codex: npx impeccable loop update"), "{}", text(&out));
     assert!(!b.home().join(".codex/hooks.json").exists());
     assert!(!read(&b.home().join(".codex/config.toml")).contains("mcp_servers.impeccable"));
     assert!(!read(&b.home().join(".codex/AGENTS.md")).contains(INSTRUCTION));
-    assert!(text(&b.run(&["loop", "status"])).contains("Update Loop to use it with Codex: impeccable loop update"));
+    assert!(text(&b.run(&["loop", "status"])).contains("Update Loop to use it with Codex: npx impeccable loop update"));
     let current = Box::new("new-loop-codex");
     current.install_loop_version("0.2.4");
     let out = current.run(&["loop", "connect", "--agent", "codex", "--no-taste"]);

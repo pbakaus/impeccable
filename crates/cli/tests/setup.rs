@@ -82,7 +82,7 @@ fn network_wait_is_detached_and_offline_forget_never_claims_deletion() {
     f.knobs.lock().unwrap().setup = false;
     let out = cmd(&env, &["setup", "forget"]).output().unwrap();
     assert!(!out.status.success());
-    assert_eq!(out.stderr, b"Setup status is off, but deleting what this machine reported couldn't be confirmed. Run impeccable setup forget again.\n");
+    assert_eq!(out.stderr, b"Setup status is off, but deleting what this machine reported couldn't be confirmed. Run npx impeccable setup forget again.\n");
     assert!(
         String::from_utf8_lossy(&cmd(&env, &["setup"]).output().unwrap().stdout).contains("off")
     );

@@ -199,11 +199,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 crate::loop_install::after_login(io);
                 // Read after the steps above, so the lines include what they just connected (REN-3177, Paul:
                 // "the formatting and line breaks in the cli are all over the place").
-                impeccable_account::setup_status::after_login_here(io, tools_added);
-                sign_in_summary(io);
-                // Every upload kind starts off (REN-2530): the person learns where to choose.
-                let line = impeccable_account::uploads::after_login(io);
-                io.err(&line);
+                let setup = impeccable_account::setup_status::after_login_here(io, tools_added);
+                sign_in_summary(io, setup.as_ref());
             }
             code
         }
@@ -222,7 +219,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "whoami" => impeccable_account::run_whoami(rest, io),
         "status" => {
             // What the Impeccable block holds in each agent's rule file (REN-2056), read here.
-            impeccable_account::setup_status::run_with(rest, io, &|io| {
+            let local_mcp = crate::loop_connect::any_mcp_registered(io);
+            impeccable_account::setup_status::run_with(rest, io, local_mcp, &|io| {
                 format!("Impeccable lines in your agents' rule files:\n{}", crate::agent_block::listing(io))
             })
         }
@@ -520,18 +518,26 @@ fn detect(
 }
 
 /// A person at a terminal ends a sign-in on one tidy summary of where things stand; anything else ends as before.
-pub(crate) fn sign_in_summary(io: &mut Io) {
+pub(crate) fn sign_in_summary(io: &mut Io, setup: Option<&serde_json::Value>) {
     let Some(steps) = impeccable_common::steps::Steps::new(io) else {
         return;
     };
+    let rows = sign_in_summary_rows(io, setup);
+    steps.summary(io, "You're signed in", &rows);
+}
+
+fn sign_in_summary_rows(io: &Io, setup: Option<&serde_json::Value>) -> Vec<(&'static str, String)> {
     let mut rows = vec![];
     if let Ok(account) = impeccable_account::config::Account::from_env(&io.env) {
-        rows.push(("Account", account.display_name()));
+        rows.push((
+            "Account",
+            impeccable_account::setup_status::account_label(&account, setup),
+        ));
     }
     if let Some(said) = crate::loop_install::last_loop() {
         rows.push(("Loop", said));
     }
-    steps.summary(io, "You're signed in", &rows);
+    rows
 }
 
 /// Lets Chrome start the browser relay (REN-2053): the launcher and each present browser's host manifest. Install
@@ -946,6 +952,21 @@ mod receipt_tests {
         assert!(!is_build_finish_ship(&["finish".into(), "--disposition".into(), "ship".into(), "--json".into()]));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sign_in_summary_account_row_shows_signed_in_person_name() {
+        let env = std::collections::HashMap::from([("IMPECCABLE_HOME".into(), "/tmp/impeccable-test".into())]);
+        let (io, _) = Io::captured("", std::path::PathBuf::from("."), env);
+        let setup = serde_json::json!({
+            "version": 1,
+            "person": { "name": "Jane Doe", "login": "janedoe" },
+            "places": []
+        });
+        let rows = sign_in_summary_rows(&io, Some(&setup));
+        assert_eq!(rows[0], ("Account", "Jane Doe (@janedoe)".to_string()));
+        let fallback = sign_in_summary_rows(&io, None);
+        assert_eq!(fallback[0], ("Account", "Impeccable".to_string()));
     }
 }
 

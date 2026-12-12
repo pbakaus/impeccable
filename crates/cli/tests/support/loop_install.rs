@@ -507,7 +507,7 @@ mod mac {
         assert!(process.try_wait().unwrap().is_none(), "the Loop that didn't quit is left running");
         process.kill().unwrap();
         process.wait().unwrap();
-        assert_eq!(error, "Impeccable Loop didn't quit. Quit it yourself, then run impeccable loop update again.");
+        assert_eq!(error, "Impeccable Loop didn't quit. Quit it yourself, then run npx impeccable loop update again.");
         assert_eq!(plist(&apps.join(APP), "CFBundleShortVersionString").unwrap(), "1.0.0");
     }
 
@@ -562,13 +562,13 @@ fn after_install_never_connects_unasked_when_no_person_is_there() {
     assert_eq!(after_install(&mut io, false, crate::loop_connect::Taste::Ask), 0);
     assert_eq!(
         String::from_utf8_lossy(&cap.stdout.borrow()),
-        "Next: impeccable loop connect, so your agents bring their questions to Loop.\n"
+        "Next: npx impeccable loop connect, so your agents bring their questions to Loop.\n"
     );
     assert!(!home.join(".claude").exists() && !home.join(".codex").exists());
     // --connect tries at once, and a failure names how to finish (no Loop app in this home).
     assert_eq!(after_install(&mut io, true, crate::loop_connect::Taste::Ask), 1);
     let err = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
-    assert!(err.ends_with("Loop is installed. Run impeccable loop connect again once that is sorted.\n"), "{err}");
+    assert!(err.ends_with("Loop is installed. Run npx impeccable loop connect again once that is sorted.\n"), "{err}");
 }
 
 #[cfg(target_os = "macos")]

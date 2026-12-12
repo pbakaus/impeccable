@@ -182,8 +182,10 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             .map(|value| std::path::PathBuf::from(jsp::resolve(&cwd, &[value])));
         if !design_root.starts_with(&root) && configured.as_ref() != Some(&design_root) {
             let folder = relative(&design_root);
+            let world_cmd = crate::next_step::command(&io.env, &format!("world {id}"));
+            let print_cmd = crate::next_step::command(&io.env, &format!("world {id} --print"));
             io.err(&format!(
-                "PRODUCT.md is in {folder}. A seed in this workspace would hide that PRODUCT.md, and a seed beside it would apply to every workspace. Run impeccable world {id} from the folder that holds PRODUCT.md to seed the whole repository, or run impeccable world {id} --print and save it where it belongs.\n"
+                "PRODUCT.md is in {folder}. A seed in this workspace would hide that PRODUCT.md, and a seed beside it would apply to every workspace. Run {world_cmd} from the folder that holds PRODUCT.md to seed the whole repository, or run {print_cmd} and save it where it belongs.\n"
             ));
             return 1;
         }
@@ -192,8 +194,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             .or_else(|| existing(&root).map(|found| relative(&root.join(found))))
             .or_else(|| resolved.design_path.as_deref().map(|found| relative(Path::new(found))));
         if let Some(found) = found {
+            let print_cmd = crate::next_step::command(&io.env, &format!("world {id} --print"));
             io.out(&format!(
-                "{found} already exists, so nothing was written. To merge this world into it, run impeccable world {id} --print and fold its DESIGN.md into yours.\n"
+                "{found} already exists, so nothing was written. To merge this world into it, run {print_cmd} and fold its DESIGN.md into yours.\n"
             ));
             return 0;
         }
@@ -259,8 +262,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         Err(Exists(found)) => {
             let base = if found == "DESIGN.md" || found == "DESIGN.json" { &design_root } else { &root };
             let found = relative(&base.join(found));
+            let print_cmd = crate::next_step::command(&io.env, &format!("world {id} --print"));
             io.out(&format!(
-                "{found} already exists, so nothing was written. To merge this world into it, run impeccable world {id} --print and fold its DESIGN.md into yours.\n"
+                "{found} already exists, so nothing was written. To merge this world into it, run {print_cmd} and fold its DESIGN.md into yours.\n"
             ));
             0
         }
@@ -389,7 +393,10 @@ pub(crate) fn failure(id: &str, e: &SessionError, env: &std::collections::HashMa
             format!("Using a world needs a fresh sign-in. {run}\n")
         }
         SessionError::Api(ApiError::Status { status: 403, .. }) => {
-            format!("The world {id} comes with Impeccable Pro and Team: `impeccable pro` says what they add.\n")
+            format!(
+                "The world {id} comes with Impeccable Pro and Team: `{}` says what they add.\n",
+                crate::next_step::command(env, "pro")
+            )
         }
         SessionError::Api(ApiError::Status { status: 404, .. }) => format!(
             "No world has the id {id}. Copy the id from the world in the Impeccable worlds catalog.\n"
@@ -747,7 +754,7 @@ mod tests {
             let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
             assert_eq!(
                 out,
-                format!("{rel} already exists, so nothing was written. To merge this world into it, run impeccable world kinpaku --print and fold its DESIGN.md into yours.\n"),
+                format!("{rel} already exists, so nothing was written. To merge this world into it, run npx impeccable world kinpaku --print and fold its DESIGN.md into yours.\n"),
                 "{rel}"
             );
             assert!(root.join("DESIGN.md").symlink_metadata().is_err(), "{rel}");

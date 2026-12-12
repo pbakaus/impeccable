@@ -436,7 +436,11 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
                 None => "Saved to Impeccable.".to_string(),
             };
             if first {
-                line.push_str(&format!("\nEvery {} you save uploads; to stop: impeccable critiques off", report.noun()));
+                line.push_str(&format!(
+                    "\nEvery {} you save uploads; to stop: {}",
+                    report.noun(),
+                    crate::next_step::command(&io.env, "critiques off")
+                ));
             }
             if quiet { crate::receipt::saved(io, at, quiet); }
             Some(line + "\n")
@@ -497,11 +501,14 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         return 1;
     }
     if choice != "forget" {
-        io.out(if choice == "on" {
-            "Critique sync: on. Each critique report you save uploads to your Impeccable account. To stop: impeccable critiques off\n"
+        if choice == "on" {
+            let off_cmd = crate::next_step::command(&io.env, "critiques off");
+            io.out(&format!(
+                "Critique sync: on. Each critique report you save uploads to your Impeccable account. To stop: {off_cmd}\n"
+            ));
         } else {
-            "Critique sync: off.\n"
-        });
+            io.out("Critique sync: off.\n");
+        }
         if choice == "on" {
             if let Some(line) = crate::uploads::still_off(io, crate::uploads::Kind::Critiques) { io.out(&line); }
         }
@@ -520,7 +527,10 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             0
         }
         _ => {
-            io.err("Critique sync is off, but deleting your history couldn't be confirmed. Run impeccable critiques forget again.\n");
+            let forget_cmd = crate::next_step::command(&io.env, "critiques forget");
+            io.err(&format!(
+                "Critique sync is off, but deleting your history couldn't be confirmed. Run {forget_cmd} again.\n"
+            ));
             1
         }
     }

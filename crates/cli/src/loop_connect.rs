@@ -545,7 +545,7 @@ fn wakes_since(d: &AgentDescription) -> Option<semver::Version> {
 /// The step for an installed Loop too old to wake `d`'s sessions, if it is (an unknown version is never nagged).
 fn update_step(d: &AgentDescription, loop_version: Option<&semver::Version>) -> Option<String> {
     let need = wakes_since(d)?;
-    loop_version.filter(|v| **v < need).map(|_| format!("Update Loop to use it with {}: impeccable loop update", d.label))
+    loop_version.filter(|v| **v < need).map(|_| format!("Update Loop to use it with {}: npx impeccable loop update", d.label))
 }
 
 /// The refusal for a harness Loop isn't offered for.
@@ -1083,7 +1083,7 @@ fn format_upgrade_folders(home: &Path, value: &Value, check_only: bool) -> (Stri
             if f["reason"] == "loop_update_required" {
                 let agent = f["agent"].as_str().map(label).unwrap_or("this agent");
                 upgraded.push_str(&format!(
-                    "Skipped Loop hooks in {display}: update Loop to use it with {agent}: impeccable loop update\n"
+                    "Skipped Loop hooks in {display}: update Loop to use it with {agent}: npx impeccable loop update\n"
                 ));
             }
             continue;
@@ -1230,6 +1230,17 @@ pub(crate) fn taste_enabled_for(io: &Io, harness: &str, root: &Path) -> bool {
     taste_hook_answer(&note, harness, root) == Some("on")
 }
 
+/// Whether any detected coding agent on this machine already has Impeccable's
+/// MCP server registered locally (read-only, no subprocesses, no Keychain).
+pub(crate) fn any_mcp_registered(io: &Io) -> bool {
+    let _ = init_target(io);
+    let Ok(home) = home(io) else { return false };
+    AGENTS.iter().any(|d| {
+        agent(io, &home, d.harness)
+            .is_some_and(|a| matches!(read_entry(&a), Entry::Exact | Entry::Ours(_)))
+    })
+}
+
 /// Whether a `status` agent row is connected all the way: Loop's record names it, and its
 /// MCP server, hooks and instruction are all in place.
 pub(crate) fn agent_connected(a: &Value) -> bool {
@@ -1244,11 +1255,11 @@ pub(crate) fn agent_connected(a: &Value) -> bool {
 pub(crate) fn status_text(v: &Value) -> String {
     let mut out = match v["loop"]["version"].as_str() {
         _ if v["loop"]["blocked"] == true => {
-            "Loop: macOS is blocking it. Run impeccable loop update to reinstall it.\n".to_string()
+            "Loop: macOS is blocking it. Run npx impeccable loop update to reinstall it.\n".to_string()
         }
         Some(ver) if v["loop"]["installed"] == true => format!("Loop {ver}: installed.\n"),
         _ if v["loop"]["installed"] == true => "Loop: installed.\n".to_string(),
-        _ => "Loop: not installed. Run impeccable loop install.\n".to_string(),
+        _ => "Loop: not installed. Run npx impeccable loop install.\n".to_string(),
     };
     for a in v["agents"].as_array().into_iter().flatten() {
         let label = a["label"].as_str().unwrap_or("Agent");
@@ -1265,7 +1276,7 @@ pub(crate) fn status_text(v: &Value) -> String {
             out.push_str(&format!("{label}: connected.\n"));
         } else {
             out.push_str(&format!(
-                "{label}: not connected (MCP server {}, hooks {}, instruction {}). Run impeccable loop connect.\n",
+                "{label}: not connected (MCP server {}, hooks {}, instruction {}). Run npx impeccable loop connect.\n",
                 a["mcp"].as_str().unwrap_or("absent"),
                 if a["hooks"] == true { "present" } else { "missing" },
                 if a["instruction"] == true { "present" } else { "missing" },
@@ -1419,9 +1430,9 @@ fn replaceable(agent: &Agent, mcp_only: bool) -> Result<Option<Option<Value>>> {
         )),
         Entry::Invalid { why, recoverable_by_backup } => {
             let reconnect = if mcp_only {
-                format!("impeccable loop connect --mcp-only --agent {}", agent.harness)
+                format!("npx impeccable loop connect --mcp-only --agent {}", agent.harness)
             } else {
-                format!("impeccable loop connect --agent {}", agent.harness)
+                format!("npx impeccable loop connect --agent {}", agent.harness)
             };
             if recoverable_by_backup {
                 let cmd = backup_and_reconnect_command(&agent.mcp_file, &reconnect);
@@ -1574,7 +1585,7 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
             .filter(|dir| *dir != agent.root)
         {
             return Err(format!(
-                "{} is already connected for {}; run impeccable loop disconnect first.",
+                "{} is already connected for {}; run npx impeccable loop disconnect first.",
                 agent.description.label, other.display()
             ));
         }
@@ -1657,7 +1668,7 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
         || resources.iter().any(|r| r["state"] == "conflict")
     {
         return Err(rollback(
-            "its hooks aren't in place after installing; run impeccable loop connect again".into(),
+            "its hooks aren't in place after installing; run npx impeccable loop connect again".into(),
         ));
     }
     let mut manual: Vec<String> = status["manualActions"]
@@ -1919,7 +1930,7 @@ fn legacy_isolated_journal_hint(io: &Io, home: &Path) -> Option<String> {
         return None;
     }
     Some(format!(
-        "Earlier connections for redirected profiles were recorded in {}: {}.\nTo remove them without affecting default-home connections, undo each profile with IMPECCABLE_AGENTS_HOME={} impeccable agents undo, or run IMPECCABLE_AGENTS_HOME={} impeccable loop disconnect to remove every journal stored there.\n",
+        "Earlier connections for redirected profiles were recorded in {}: {}.\nTo remove them without affecting default-home connections, undo each profile with IMPECCABLE_AGENTS_HOME={} npx impeccable agents undo, or run IMPECCABLE_AGENTS_HOME={} npx impeccable loop disconnect to remove every journal stored there.\n",
         tilde(home, &legacy_dir),
         legacy_redirected.join(", "),
         legacy_dir.display(),
@@ -1958,11 +1969,11 @@ fn missing_loop(helper: &Path) -> String {
     let connected = installed_specs(OWNER).is_ok_and(|found| !found.committed.is_empty());
     if connected {
         format!(
-            "Loop's hooks point at a Loop that isn't there: {} is missing, so your agents' sessions won't wake. Loop has to stay in ~/Applications (if you moved it to /Applications, move it back, or run impeccable loop install), then run impeccable loop connect again.",
+            "Loop's hooks point at a Loop that isn't there: {} is missing, so your agents' sessions won't wake. Loop has to stay in ~/Applications (if you moved it to /Applications, move it back, or run npx impeccable loop install), then run npx impeccable loop connect again.",
             helper.display()
         )
     } else {
-        "Impeccable Loop isn't installed in ~/Applications, or is too old to connect agents. Run impeccable loop install first.".into()
+        "Impeccable Loop isn't installed in ~/Applications, or is too old to connect agents. Run npx impeccable loop install first.".into()
     }
 }
 
@@ -2831,7 +2842,7 @@ fn upgrade_folder_hooks(
     let resources = status["resources"].as_array().cloned().unwrap_or_default();
     if status["installed"] != true || resources.iter().any(|r| r["state"] == "conflict") {
         return Err(rollback_after_apply(
-            "its hooks aren't in place after installing; run impeccable loop connect again".into(),
+            "its hooks aren't in place after installing; run npx impeccable loop connect again".into(),
         ));
     }
     if was_installed {
@@ -3714,7 +3725,10 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
         }
     }
     if yes.is_none() && (!ask.is_empty() || !ask_hooks.is_empty()) {
-        out.push_str("To let your agents use your Impeccable taste: impeccable loop connect --taste\n");
+        out.push_str(&format!(
+            "To let your agents use your Impeccable taste: {}\n",
+            impeccable_account::cli_command(&io.env, "loop connect --taste")
+        ));
     }
     if note[TASTE_KEY] != before || note[TASTE_HOOKS_KEY] != before_hooks {
         if let Err(e) = publish(&support, TARGETS, &note) {
