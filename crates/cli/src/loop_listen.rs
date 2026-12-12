@@ -87,10 +87,29 @@ impl Notice {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct TargetMask {
+    wake: bool,
+    exec: bool,
+}
+
+impl TargetMask {
+    fn from_opts(opts: &Options) -> Self {
+        Self {
+            wake: opts.wake.is_some(),
+            exec: opts.exec.is_some(),
+        }
+    }
+
+    fn is_empty(self) -> bool {
+        !self.wake && !self.exec
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SlotState {
     InFlight,
-    Failed,
+    Failed(TargetMask),
     Done,
 }
 
@@ -98,7 +117,9 @@ enum SlotState {
 ///
 /// `cursor` only advances across a contiguous prefix of confirmed-delivered notices (or pages
 /// with no pending/failed slots), so a failed wake is retried on the next drain while later
-/// already-succeeded notices are skipped via `seen`.
+/// already-succeeded notices are skipped via `seen` / `slots[id] == Done`. When both `--wake`
+/// and `--exec` are configured, `SlotState::Failed(remaining)` remembers only the failed
+/// destination(s) so retries never repeat an already-succeeded destination.
 #[derive(Default)]
 struct DeliveryTracker {
     cursor: Option<String>,
@@ -109,7 +130,7 @@ struct DeliveryTracker {
 
 impl DeliveryTracker {
     fn is_seen(&self, id: &str) -> bool {
-        self.seen.contains(id)
+        self.seen.contains(id) || matches!(self.slots.get(id), Some(SlotState::Done))
     }
 
     fn is_in_flight(&self, id: &str) -> bool {
@@ -124,6 +145,13 @@ impl DeliveryTracker {
         self.pending_retry
     }
 
+    fn targets_for(&self, id: &str, default: TargetMask) -> TargetMask {
+        match self.slots.get(id) {
+            Some(SlotState::Failed(remaining)) => *remaining,
+            _ => default,
+        }
+    }
+
     fn mark_in_flight(&mut self, id: &str) {
         self.slots.insert(id.to_string(), SlotState::InFlight);
     }
@@ -135,9 +163,17 @@ impl DeliveryTracker {
         self.advance_contiguous_cursor();
     }
 
-    fn record_failed(&mut self, id: &str) {
-        self.slots.insert(id.to_string(), SlotState::Failed);
+    fn record_failed(&mut self, id: &str, remaining: TargetMask) {
+        self.slots.insert(id.to_string(), SlotState::Failed(remaining));
         self.pending_retry = true;
+    }
+
+    fn record_outcome(&mut self, id: &str, remaining: TargetMask) {
+        if remaining.is_empty() {
+            self.record_done(id);
+        } else {
+            self.record_failed(id, remaining);
+        }
     }
 
     fn advance_cursor_if_unblocked(&mut self, id: &str) {
@@ -154,7 +190,10 @@ impl DeliveryTracker {
                 }
             }
         }
-        self.pending_retry = self.slots.values().any(|s| *s == SlotState::Failed);
+        self.pending_retry = self
+            .slots
+            .values()
+            .any(|s| matches!(s, SlotState::Failed(_)));
         if self.slots.is_empty() && self.seen.len() >= SEEN_CAP {
             self.seen.clear();
         }
@@ -168,22 +207,24 @@ impl DeliveryTracker {
             self.seen.retain(|id| id.as_str() > cur.as_str());
         }
         if self.seen.len() >= SEEN_CAP {
+            // Retain only IDs not already tracked by `slots` (all `Done` slots above a blocked
+            // cursor remain guarded by `self.slots` in `is_seen`).
             self.seen.clear();
         }
     }
 }
 
 struct DispatchPool {
-    tx: Option<mpsc::SyncSender<Notice>>,
-    rx: mpsc::Receiver<(String, Result<(), String>)>,
+    tx: Option<mpsc::SyncSender<(Notice, TargetMask)>>,
+    rx: mpsc::Receiver<(String, TargetMask, Option<String>)>,
     workers: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl DispatchPool {
     fn new(wake: Option<Url>, exec: Option<String>) -> Self {
-        let (job_tx, job_rx) = mpsc::sync_channel::<Notice>(DISPATCH_QUEUE_CAP);
+        let (job_tx, job_rx) = mpsc::sync_channel::<(Notice, TargetMask)>(DISPATCH_QUEUE_CAP);
         let shared_rx = Arc::new(Mutex::new(job_rx));
-        let (res_tx, res_rx) = mpsc::channel::<(String, Result<(), String>)>();
+        let (res_tx, res_rx) = mpsc::channel::<(String, TargetMask, Option<String>)>();
         let mut workers = Vec::with_capacity(WORKER_COUNT);
         for _ in 0..WORKER_COUNT {
             let rx = Arc::clone(&shared_rx);
@@ -191,15 +232,16 @@ impl DispatchPool {
             let wake_opt = wake.clone();
             let exec_opt = exec.clone();
             workers.push(std::thread::spawn(move || loop {
-                let notice = {
+                let (notice, targets) = {
                     let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
                     match guard.recv() {
-                        Ok(n) => n,
+                        Ok(item) => item,
                         Err(_) => break,
                     }
                 };
-                let res = dispatch_background(&notice, wake_opt.as_ref(), exec_opt.as_deref());
-                let _ = tx.send((notice.id, res));
+                let (remaining, err) =
+                    dispatch_background(&notice, targets, wake_opt.as_ref(), exec_opt.as_deref());
+                let _ = tx.send((notice.id, remaining, err));
             }));
         }
         Self {
@@ -209,23 +251,20 @@ impl DispatchPool {
         }
     }
 
-    fn try_submit(&self, notice: Notice) -> Result<(), String> {
+    fn try_submit(&self, notice: Notice, targets: TargetMask) -> Result<(), String> {
         let Some(ref tx) = self.tx else {
             return Err("dispatch pool shut down".into());
         };
-        tx.try_send(notice)
+        tx.try_send((notice, targets))
             .map_err(|e| format!("dispatch queue full or closed: {e}"))
     }
 
     fn poll_results(&self, tracker: &mut DeliveryTracker, io: &mut Io) {
-        while let Ok((id, res)) = self.rx.try_recv() {
-            match res {
-                Ok(()) => tracker.record_done(&id),
-                Err(e) => {
-                    io.err(&format!("loop listen: {e}\n"));
-                    tracker.record_failed(&id);
-                }
+        while let Ok((id, remaining, err)) = self.rx.try_recv() {
+            if let Some(e) = err {
+                io.err(&format!("loop listen: {e}\n"));
             }
+            tracker.record_outcome(&id, remaining);
         }
     }
 
@@ -236,13 +275,12 @@ impl DispatchPool {
                 break;
             };
             match self.rx.recv_timeout(remaining.min(Duration::from_millis(50))) {
-                Ok((id, res)) => match res {
-                    Ok(()) => tracker.record_done(&id),
-                    Err(e) => {
+                Ok((id, rem, err)) => {
+                    if let Some(e) = err {
                         io.err(&format!("loop listen: {e}\n"));
-                        tracker.record_failed(&id);
                     }
-                },
+                    tracker.record_outcome(&id, rem);
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
@@ -473,29 +511,28 @@ fn drain_deliveries(
             if tracker.is_in_flight(&notice.id) {
                 continue;
             }
+            let targets = tracker.targets_for(&notice.id, TargetMask::from_opts(opts));
             if let Some(p) = pool {
-                match p.try_submit(notice.clone()) {
+                match p.try_submit(notice.clone(), targets) {
                     Ok(()) => {
                         tracker.mark_in_flight(&notice.id);
                         dispatched += 1;
                     }
                     Err(e) => {
                         io.err(&format!("loop listen: {e}\n"));
-                        tracker.record_failed(&notice.id);
+                        tracker.record_failed(&notice.id, targets);
                     }
                 }
             } else {
-                match dispatch_notice_sync(&notice, opts, io) {
-                    Ok(()) => {
-                        tracker.record_done(&notice.id);
-                        dispatched += 1;
-                    }
-                    Err(e) => {
-                        io.err(&format!("loop listen: {e}\n"));
-                        tracker.record_failed(&notice.id);
-                        sync_failures += 1;
-                    }
+                let (remaining, err) = dispatch_notice_sync(&notice, targets, opts, io);
+                if let Some(e) = err {
+                    io.err(&format!("loop listen: {e}\n"));
+                    sync_failures += 1;
                 }
+                if remaining.is_empty() {
+                    dispatched += 1;
+                }
+                tracker.record_outcome(&notice.id, remaining);
             }
         }
         match body.get("next").and_then(Value::as_str) {
@@ -523,39 +560,53 @@ fn drain_deliveries(
     Ok(dispatched)
 }
 
-fn dispatch_notice_sync(notice: &Notice, opts: &Options, io: &mut Io) -> Result<(), String> {
+fn dispatch_notice_sync(
+    notice: &Notice,
+    targets: TargetMask,
+    opts: &Options,
+    io: &mut Io,
+) -> (TargetMask, Option<String>) {
     let payload = notice.to_json();
     let line = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
     if opts.wake.is_none() && opts.exec.is_none() {
         io.out(&format!("{line}\n"));
-        return Ok(());
+        return (TargetMask::default(), None);
     }
-    dispatch_background(notice, opts.wake.as_ref(), opts.exec.as_deref())
+    dispatch_background(notice, targets, opts.wake.as_ref(), opts.exec.as_deref())
 }
 
 fn dispatch_background(
     notice: &Notice,
+    targets: TargetMask,
     wake: Option<&Url>,
     exec: Option<&str>,
-) -> Result<(), String> {
+) -> (TargetMask, Option<String>) {
     let payload = notice.to_json();
     let line = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
+    let mut remaining = TargetMask::default();
     let mut errs = Vec::new();
-    if let Some(url) = wake {
-        if let Err(e) = post_wake(url, &line) {
-            errs.push(format!("wake POST to {url} failed: {e}"));
+    if targets.wake {
+        if let Some(url) = wake {
+            if let Err(e) = post_wake(url, &line) {
+                remaining.wake = true;
+                errs.push(format!("wake POST to {url} failed: {e}"));
+            }
         }
     }
-    if let Some(cmd) = exec {
-        if let Err(e) = run_exec(cmd, notice, &line) {
-            errs.push(format!("--exec failed: {e}"));
+    if targets.exec {
+        if let Some(cmd) = exec {
+            if let Err(e) = run_exec(cmd, notice, &line) {
+                remaining.exec = true;
+                errs.push(format!("--exec failed: {e}"));
+            }
         }
     }
-    if errs.is_empty() {
-        Ok(())
+    let err = if errs.is_empty() {
+        None
     } else {
-        Err(errs.join("; "))
-    }
+        Some(errs.join("; "))
+    };
+    (remaining, err)
 }
 
 fn post_wake(url: &Url, body: &str) -> Result<(), String> {
@@ -2164,5 +2215,102 @@ mod tests {
         let line: Value = serde_json::from_str(out.trim()).unwrap();
         assert_eq!(line["itemId"], "01a26600-0000-7000-8000-0000000001cc");
         assert_eq!(line["questionKey"], "k-101");
+    }
+
+    #[test]
+    fn done_slots_above_blocked_cursor_stay_seen_past_seen_cap() {
+        let mut tracker = DeliveryTracker::default();
+        tracker.record_failed("01a26600-0000-7000-8000-000000000000", TargetMask { wake: true, exec: false });
+        for i in 1..=(SEEN_CAP + 10) {
+            tracker.record_done(&format!("01a26600-0000-7000-8000-{i:012}"));
+        }
+        assert_eq!(tracker.cursor, None);
+        assert!(!tracker.is_seen("01a26600-0000-7000-8000-000000000000"));
+        assert!(tracker.is_seen("01a26600-0000-7000-8000-000000000001"));
+        assert!(tracker.is_seen(&format!("01a26600-0000-7000-8000-{:012}", SEEN_CAP + 10)));
+    }
+
+    #[test]
+    fn partial_failure_retries_only_the_failed_destination() {
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        let wake_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let wake_addr = wake_listener.local_addr().unwrap();
+
+        let wake_attempts = Arc::new(AtomicUsize::new(0));
+        let wake_attempts_srv = wake_attempts.clone();
+        let wake_thread = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = wake_listener.accept().unwrap();
+                let _ = read_http_body(&mut s);
+                let n = wake_attempts_srv.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 4\r\n\r\nfail");
+                } else {
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok");
+                }
+            }
+        });
+
+        let api_thread = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf).unwrap();
+                let body = json!({
+                    "items": [{
+                        "id": "01a26600-0000-7000-8000-000000000501",
+                        "itemId": "card-partial",
+                        "workspace": "-",
+                        "state": "answered",
+                        "questionKey": null,
+                        "session": null
+                    }],
+                    "next": null
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                s.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-partial-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let exec_log = tmp.join("exec.log");
+        let issuer = format!("http://{api_addr}");
+        let account = seed_signed_in_account(&tmp, &issuer);
+        let opts = Options {
+            wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
+            exec: Some(format!("echo ran >> {}", exec_log.display())),
+            workspace: None,
+            once: true,
+            help: false,
+        };
+        let mut tracker = DeliveryTracker::default();
+        let (mut io, _) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+
+        // Drain 1: --wake fails (400), --exec succeeds. Only --wake stays pending.
+        assert!(drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io).is_err());
+        assert_eq!(
+            tracker.targets_for("01a26600-0000-7000-8000-000000000501", TargetMask::from_opts(&opts)),
+            TargetMask { wake: true, exec: false }
+        );
+
+        // Drain 2: retries ONLY --wake; --exec must NOT run a second time.
+        assert_eq!(
+            drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io).unwrap(),
+            1
+        );
+        api_thread.join().unwrap();
+        wake_thread.join().unwrap();
+
+        let runs = std::fs::read_to_string(&exec_log).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(runs.lines().count(), 1, "expected --exec to run exactly once, got: {runs:?}");
+        assert_eq!(wake_attempts.load(Ordering::SeqCst), 2);
     }
 }
