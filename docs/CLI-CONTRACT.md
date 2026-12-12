@@ -3241,7 +3241,10 @@ starts off by default. When a signed-in Pro or Team feature first needs to send
 a kind from this machine, the CLI asks once in plain words at the person's own
 terminal (`[y/N]`, default No) and remembers the yes/no (changeable any time in
 account Settings, synced via `/cli/v1/sharing`). Non-terminal (agent), `--quiet`,
-`--json`, `--github`, hook, and CI runs never prompt and never flip a switch on.
+`--json`, `--github`, hook, and CI runs never prompt and never choose consent on
+their own; before uploading (outside CI and telemetry opt-outs), the CLI pulls
+the person's own authenticated Settings from `GET /cli/v1/sharing` so turning a
+kind on or off in Settings takes effect on the next run.
 
 After a full `detect` of a git work tree's top, this sync requires the `design`
 kind on (or undecided at an interactive non-quiet scan of a repo containing

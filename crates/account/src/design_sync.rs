@@ -33,17 +33,11 @@ fn remaining(started: std::time::Instant) -> Option<Duration> {
 /// Whether a full scan could upload DESIGN.md or ask once in place, from the environment, the
 /// switches and the saved sign-in alone (no keychain, git or network), so a scan that can't upload
 /// doesn't pay for a report.
-pub fn wanted(io: &Io, quiet: bool) -> bool {
+pub fn wanted(io: &Io, _quiet: bool) -> bool {
     if io.env.get("CI").is_some_and(|v| !v.is_empty()) || !crate::uploads::signed_in(io) {
         return false;
     }
-    Account::from_env(&io.env).is_ok_and(|a| {
-        crate::uploads::on(&a).contains(&crate::uploads::Kind::Design)
-            || (!quiet
-                && crate::uploads::is_undecided(&a, crate::uploads::Kind::Design)
-                && (crate::uploads::at_terminal(io)
-                    || !crate::uploads::hint_shown(&a, crate::uploads::Kind::Design)))
-    })
+    Account::from_env(&io.env).is_ok()
 }
 
 /// Upload `root`'s DESIGN.md if it changed. The caller has checked [`wanted`]; `root` is the scanned folder, which
@@ -60,10 +54,6 @@ pub fn after_scan(io: &mut Io, root: &Path, quiet: bool) {
     let Ok(account) = Account::from_env(&io.env) else {
         return;
     };
-    let already_allowed = crate::uploads::allowed(io, crate::uploads::Kind::Design, Some(root));
-    if !already_allowed && (quiet || !crate::uploads::is_undecided(&account, crate::uploads::Kind::Design)) {
-        return;
-    }
     let started = std::time::Instant::now();
     let about = root.to_path_buf();
     let root_str = root.to_string_lossy().into_owned();
@@ -73,13 +63,22 @@ pub fn after_scan(io: &mut Io, root: &Path, quiet: bool) {
     };
     // Only preparation is handed to this read worker, never a token or POST.
     // A slow filesystem/git call can finish after detect stops waiting safely.
-    // Check that this repo actually has a DESIGN.md before asking in place.
+    // Check that this repo actually has a DESIGN.md before syncing Settings or asking in place.
     let Some((repo, text, sidecar)) =
         crate::session::read_within(wait, move || prepare(&root_str, &env, Repo::of)).flatten()
     else {
         return;
     };
-    if !already_allowed && !crate::uploads::ask_in_place(io, crate::uploads::Kind::Design, Some(root), quiet) {
+    let Some(sync_wait) = remaining(started) else {
+        return;
+    };
+    if !crate::uploads::ask_in_place_within(
+        io,
+        crate::uploads::Kind::Design,
+        Some(root),
+        quiet,
+        sync_wait,
+    ) {
         return;
     }
     // Start the upload budget after any interactive terminal prompt finishes.

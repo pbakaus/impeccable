@@ -35,6 +35,16 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     else {
         return 0;
     };
+    // Pull account Settings before checking the switch so turning screenshots off in Settings
+    // stops capture before any browser opens.
+    if let Ok(account) = impeccable_account::config::Account::from_env(&io.env) {
+        impeccable_account::uploads::sync_from_server_for_upload(
+            io,
+            &account,
+            None,
+            deadline.saturating_duration_since(Instant::now()),
+        );
+    }
     // Screenshots have their own switch (REN-2530): off, no browser opens and nothing is captured.
     let screenshots = |io: &Io| impeccable_account::uploads::allowed(io, impeccable_account::uploads::Kind::Screenshots, None);
     if !screenshots(io) {

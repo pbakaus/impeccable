@@ -507,16 +507,31 @@ fn ask_stdin(io: &mut Io, question: &str) -> Option<bool> {
 
 /// Ask once, in place, before a Pro/Team feature sends `kind` from this machine.
 ///
+/// - Outside `CI` and telemetry opt-outs, pulls the person's own authenticated Settings from
+///   `GET /cli/v1/sharing` first (non-interactive, bounded by `SHARING_DEADLINE`, fail-closed)
+///   so turning a kind on or off in Settings takes effect immediately without needing a manual
+///   terminal `status` run.
 /// - Already enabled (and not opted out) → `true` with no prompt.
 /// - Signed out, `CI`, telemetry opt-out, `quiet` (`--quiet`/`--json`/`--github`/hooks), or
 ///   already declined → `false` silently.
 /// - At the person's own terminal → explain what is sent, ask once (`[y/N]`), remember the answer
 ///   locally, push it best-effort to account Settings, and return `true` only on an explicit yes.
-/// - Non-terminal (agent, pipe) → never prompts, never enables; emits at most one Settings hint
-///   per sign-in per kind and returns `false`.
+/// - Non-terminal (agent, pipe) → never prompts, never enables on its own; emits at most one
+///   Settings hint per sign-in per kind and returns `false`.
 pub fn ask_in_place(io: &mut Io, kind: Kind, root: Option<&Path>, quiet: bool) -> bool {
+    ask_in_place_within(io, kind, root, quiet, SHARING_DEADLINE)
+}
+
+/// [`ask_in_place`] with a caller-supplied maximum wait for the Settings sync.
+pub fn ask_in_place_within(
+    io: &mut Io,
+    kind: Kind,
+    root: Option<&Path>,
+    quiet: bool,
+    max_sync_wait: Duration,
+) -> bool {
     let terminal = at_terminal(io);
-    ask_in_place_with(io, kind, root, quiet, terminal, &mut ask_stdin)
+    ask_in_place_with_budget(io, kind, root, quiet, terminal, max_sync_wait, &mut ask_stdin)
 }
 
 /// [`ask_in_place`] with the terminal check and prompt handed in (tests).
@@ -528,10 +543,19 @@ pub fn ask_in_place_with(
     terminal: bool,
     ask: &mut dyn FnMut(&mut Io, &str) -> Option<bool>,
 ) -> bool {
-    if allowed(io, kind, root) {
-        return true;
-    }
-    if quiet || io.env.get("CI").is_some_and(|v| !v.is_empty()) {
+    ask_in_place_with_budget(io, kind, root, quiet, terminal, SHARING_DEADLINE, ask)
+}
+
+fn ask_in_place_with_budget(
+    io: &mut Io,
+    kind: Kind,
+    root: Option<&Path>,
+    quiet: bool,
+    terminal: bool,
+    max_sync_wait: Duration,
+    ask: &mut dyn FnMut(&mut Io, &str) -> Option<bool>,
+) -> bool {
+    if io.env.get("CI").is_some_and(|v| !v.is_empty()) {
         return false;
     }
     let opted_out = |dir: &Path| {
@@ -546,7 +570,14 @@ pub fn ask_in_place_with(
     let Some(login) = current_login(&account) else {
         return false;
     };
-    if is_declined(&account, kind) {
+    sync_from_server_for_upload(io, &account, root, max_sync_wait);
+    if current_login(&account) != Some(login) {
+        return false;
+    }
+    if allowed(io, kind, root) {
+        return true;
+    }
+    if quiet || is_declined(&account, kind) {
         return false;
     }
     if !terminal {
@@ -635,24 +666,46 @@ fn push_choice_best_effort(account: &Account, expected_login: u64, kind: Kind, e
 
 /// Best-effort pull of the person's Settings toggles from `GET /cli/v1/sharing` (called after
 /// interactive `login` and human `status`). Runs only at the person's own terminal (`at_terminal`),
-/// never in `CI`, non-terminal/agent runs, or under a telemetry opt-out. Shares one end-to-end
-/// deadline across credential load, HTTP request, and locks. Fails closed: any missing route (404),
-/// network error, missing revision/timestamp, stale revision, or unreadable response leaves
-/// `uploads.json` untouched and never turns any switch on.
+/// keeping read-only `status --json` / piped `status` pure.
 pub fn sync_from_server(io: &Io, account: &Account) {
     sync_from_server_with(io, account, at_terminal(io));
 }
 
 /// [`sync_from_server`] with the terminal check handed in (tests).
 pub fn sync_from_server_with(io: &Io, account: &Account, terminal: bool) {
-    if !terminal
+    if !terminal {
+        return;
+    }
+    sync_from_server_for_upload(io, account, None, SHARING_DEADLINE);
+}
+
+/// Non-terminal-safe pull of the person's own authenticated account Settings from
+/// `GET /cli/v1/sharing` before an upload decision (`ask_in_place`, `design_sync`, `critiques`,
+/// `critique-frames`, `prototypes`, `setup-report`).
+///
+/// Never runs in `CI`, under a telemetry opt-out (in `io.cwd` or `root`), or when signed out.
+/// Uses `Session::load_for_upload` (strictly non-interactive, never prompts Keychain, never
+/// rotates a refresh token) and one shared end-to-end deadline bounded by `SHARING_DEADLINE`.
+/// Fails closed on any 404, network error, missing revision/timestamp, stale revision, account
+/// switch, or concurrent local change. Must be called without any upload or lifecycle lock held.
+pub fn sync_from_server_for_upload(
+    io: &Io,
+    account: &Account,
+    root: Option<&Path>,
+    max_wait: Duration,
+) {
+    let opted_out = |dir: &Path| {
+        impeccable_context::telemetry::opt_out_reason(&io.env, &dir.to_string_lossy()).is_some()
+    };
+    if max_wait.is_zero()
         || io.env.get("CI").is_some_and(|v| !v.is_empty())
-        || impeccable_context::telemetry::opt_out_reason(&io.env, &io.cwd.to_string_lossy())
-            .is_some()
+        || opted_out(&io.cwd)
+        || root.is_some_and(opted_out)
+        || !is_signed_in(account)
     {
         return;
     }
-    let deadline = Instant::now() + SHARING_DEADLINE;
+    let deadline = Instant::now() + max_wait.min(SHARING_DEADLINE);
     let start_local_rev = read_raw(account).map_or(0, |s| s.local_rev);
     let Some(wait) = remaining(deadline) else {
         return;

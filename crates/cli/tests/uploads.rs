@@ -404,3 +404,113 @@ fn reading_uploads_never_writes_or_enables_screenshots_and_migrated_files_fail_c
     stop.store(true, Ordering::SeqCst);
     server.join().unwrap();
 }
+
+#[test]
+fn non_terminal_uploads_sync_settings_on_and_off_without_terminal_status() {
+    let (fake, env, root) = signed_in("uploads-non-terminal-sync");
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+
+    // (a) Non-terminal critique-storage write starts off: emits Settings hint once and sends nothing.
+    let first = impeccable(&env, &root, &["critique-storage", "write", "pricing", "report.md"])
+        .env("IMPECCABLE_CRITIQUE_META", META)
+        .output()
+        .unwrap();
+    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    let first_err = String::from_utf8_lossy(&first.stderr);
+    assert!(
+        first_err.contains("Not sent to Impeccable: critique uploads is off."),
+        "expected one Settings hint, got: {first_err}"
+    );
+    assert!(first_err.contains("Settings"), "{first_err}");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0);
+
+    // Person toggles Critiques and Design ON in account Settings in their browser.
+    fake.route(
+        "GET",
+        "/cli/v1/sharing",
+        200,
+        vec![("content-type".into(), "application/json".into())],
+        r#"{"version":1,"rev":1,"sharing":{"critiques":true,"design":true}}"#,
+    );
+
+    // (c) CI=1 and telemetry opt-out (DO_NOT_TRACK=1) never sync /cli/v1/sharing and never upload.
+    let sharing_before = fake.hits("/cli/v1/sharing");
+    let mut ci_env = env.clone();
+    ci_env.insert("CI".into(), "1".into());
+    let ci_out = impeccable(&ci_env, &root, &["critique-storage", "write", "pricing", "report.md"])
+        .env("IMPECCABLE_CRITIQUE_META", META)
+        .output()
+        .unwrap();
+    assert!(ci_out.status.success());
+    assert_eq!(fake.hits("/cli/v1/sharing"), sharing_before, "CI must not sync sharing");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0, "CI must not upload");
+
+    let mut dnt_env = env.clone();
+    dnt_env.insert("DO_NOT_TRACK".into(), "1".into());
+    let dnt_out = impeccable(&dnt_env, &root, &["critique-storage", "write", "pricing", "report.md"])
+        .env("IMPECCABLE_CRITIQUE_META", META)
+        .output()
+        .unwrap();
+    assert!(dnt_out.status.success());
+    assert_eq!(fake.hits("/cli/v1/sharing"), sharing_before, "DO_NOT_TRACK must not sync sharing");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0, "DO_NOT_TRACK must not upload");
+    assert!(impeccable_account::uploads::on(&account).is_empty());
+
+    // Next non-terminal critique-storage write syncs Settings and uploads immediately with no
+    // terminal `impeccable status` call and no redundant hint.
+    let second = impeccable(&env, &root, &["critique-storage", "write", "pricing", "report.md"])
+        .env("IMPECCABLE_CRITIQUE_META", META)
+        .output()
+        .unwrap();
+    assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
+    let second_err = String::from_utf8_lossy(&second.stderr);
+    assert!(!second_err.contains("critique uploads is off."), "{second_err}");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 1, "expected critique upload after Settings ON");
+
+    // DESIGN.md sync also picks up Settings ON on a non-terminal detect run.
+    let det_on = run(&env, &root, &["detect", "."]);
+    assert!(matches!(det_on.status.code(), Some(0 | 2)));
+    assert_eq!(fake.hits("/cli/v1/design"), 1, "expected design upload after Settings ON");
+
+    // (b) Person toggles Critiques, Design, and Setup OFF in account Settings (rev 2).
+    // Seed Setup locally first to prove background setup-report checks rev 2 before sending.
+    impeccable_account::uploads::seed(&account, &[impeccable_account::uploads::Kind::Setup]);
+    fake.route(
+        "GET",
+        "/cli/v1/sharing",
+        200,
+        vec![("content-type".into(), "application/json".into())],
+        r#"{"version":1,"rev":2,"sharing":{"critiques":false,"design":false,"setup":false}}"#,
+    );
+
+    // Next non-terminal critique-storage write syncs Settings and does NOT upload.
+    let third = impeccable(&env, &root, &["critique-storage", "write", "pricing", "report.md"])
+        .env("IMPECCABLE_CRITIQUE_META", META)
+        .output()
+        .unwrap();
+    assert!(third.status.success(), "{}", String::from_utf8_lossy(&third.stderr));
+    assert_eq!(
+        fake.hits("/cli/v1/critiques"),
+        1,
+        "turning critiques off in Settings must stop further non-terminal uploads immediately"
+    );
+
+    // Next non-terminal detect with modified DESIGN.md syncs Settings and does NOT upload.
+    std::fs::write(root.join("DESIGN.md"), "# Design\nUpdated after opt-out.\n").unwrap();
+    let det_off = run(&env, &root, &["detect", "."]);
+    assert!(matches!(det_off.status.code(), Some(0 | 2)));
+    assert_eq!(
+        fake.hits("/cli/v1/design"),
+        1,
+        "turning design off in Settings must stop further non-terminal uploads immediately"
+    );
+
+    // Background setup-report also syncs Settings and does NOT upload after Setup is turned off.
+    let setup_out = run(&env, &root, &["setup-report"]);
+    assert!(setup_out.status.success());
+    assert_eq!(
+        fake.hits("/cli/v1/setup/reports"),
+        0,
+        "turning setup off in Settings must stop background setup-report immediately"
+    );
+}
