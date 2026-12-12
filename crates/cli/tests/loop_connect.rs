@@ -4371,15 +4371,16 @@ fn first_run_consolidates_owned_impeccable_bins_without_rewriting_mcp_configs() 
     assert!(running.status.success(), "{}", text(&running));
     assert!(bin_dir.join("0.1.41").is_dir(), "agents running must not run consolidation");
 
-    // Run a normal command (`loop status --json`): consolidates owned ~/.impeccable/bin only.
+    // Run a normal command (`loop status --json`): seeds current engine & refreshes mcp-engine/mcp with zero deletion.
     let status = b.run(&["loop", "status", "--json"]);
     assert!(status.status.success(), "{}", text(&status));
 
     assert!(bin_dir.join(cur).join("impeccable").is_file(), "current version must be seeded");
     assert!(bin_dir.join(cur).join("impeccable.verified").is_file(), "verified stamp must be written");
-    assert!(bin_dir.join("0.1.36/impeccable").is_file(), "referenced 0.1.36 dir must be preserved");
-    assert!(!bin_dir.join("0.1.41").exists(), "unreferenced older 0.1.41 dir must be pruned");
-    assert!(!bin_dir.join("impeccable").exists(), "unreferenced legacy bin must be removed");
+    assert!(bin_dir.join(format!(".consolidated-{cur}")).is_file(), "consolidation stamp must be written");
+    assert!(bin_dir.join("0.1.36/impeccable").is_file(), "older version dirs are never deleted");
+    assert!(bin_dir.join("0.1.41/impeccable").is_file(), "older version dirs are never deleted");
+    assert!(bin_dir.join("impeccable").is_file(), "legacy bin is never deleted");
     assert_eq!(fs::read(bin_dir.join("mcp-engine")).unwrap(), exe_bytes);
     assert!(read(&bin_dir.join("mcp")).contains(&format!("connected_version='{cur}'")));
     assert_eq!(read(&codex_cfg), original_codex, "MCP config must never be rewritten");

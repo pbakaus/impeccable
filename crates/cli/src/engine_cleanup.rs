@@ -1,27 +1,26 @@
-//! First-run macOS single-engine consolidation under `~/.impeccable`.
+//! First-run macOS engine seeding and monotonic refresh under `~/.impeccable`.
 //!
-//! Touches ONLY files we own under `<IMPECCABLE_HOME>` (never rewrites any
-//! harness MCP config, never touches project or user skill directories).
+//! Strictly additive / in-place under `<IMPECCABLE_HOME>` only:
+//! - Never deletes any older `<IMPECCABLE_HOME>/bin/<ver>/` directory or legacy
+//!   binary (so no user or project MCP config can ever break).
+//! - Never rewrites any harness MCP config or project/user skill directory.
 //!
 //! Under a cross-version OS lock (`<IMPECCABLE_HOME>/bin/.consolidate.lock`):
 //! 1. Verifies `<IMPECCABLE_HOME>/bin/<VERSION>/impeccable` + `.verified` is
 //!    present, seeding it from the running binary only when its SHA-256
 //!    matches a committed `engine-checksums.txt` manifest (or keeping an
 //!    already-verified cache entry written by `cli/bin/cli.js` / `update`).
-//! 2. Monotonically refreshes `<IMPECCABLE_HOME>/bin/mcp-engine` + `bin/mcp`
-//!    (when present) and `<IMPECCABLE_HOME>/codex-hooks/bin/impeccable`
-//!    (when present), never downgrading a newer version.
-//! 3. After Step 1 succeeds, prunes older managed `<IMPECCABLE_HOME>/bin/<ver>/`
-//!    directories (`ver < VERSION`) and older `<IMPECCABLE_HOME>/bin/impeccable`,
-//!    skipping any version still referenced in any harness MCP config (read-only
-//!    check) or containing unrelated files.
+//! 2. Monotonically refreshes existing `<IMPECCABLE_HOME>/bin/mcp-engine` +
+//!    `bin/mcp` and `<IMPECCABLE_HOME>/codex-hooks/bin/impeccable`, preserving
+//!    existing copies when a version probe fails, times out, or reports
+//!    `>= VERSION`.
+//! 3. Writes `.consolidated-<VERSION>` only when every step succeeded.
 
 use impeccable_common::Io;
 use impeccable_skills::providers::{Sys, PROVIDER_DIRS};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -165,17 +164,41 @@ pub(crate) fn has_symlink_ancestor(root: &Path, target: &Path) -> bool {
 }
 
 /// Probe an engine binary's reported version using the `engine-probe`
-/// handshake (`impeccable-engine <semver>`), with a bounded 2s timeout.
+/// handshake (`impeccable-engine <semver>`), capturing stdout to a private
+/// temp file so one 2-second deadline bounds both execution and output
+/// collection without any pipe-buffer or inherited-fd deadlock.
 pub(crate) fn probe_engine_version(path: &Path) -> Option<semver::Version> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.file_type().is_file() {
         return None;
     }
+    struct Remove(PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let out_path = std::env::temp_dir().join(format!(
+        "impeccable-probe-{}-{seq}.out",
+        std::process::id()
+    ));
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts.open(&out_path).ok()?;
+    let _remove = Remove(out_path);
+    let stdout_handle = file.try_clone().ok()?;
+
     let mut cmd = Command::new(path);
     cmd.arg("engine-probe")
         .env("IMPECCABLE_LAUNCHER_PROBE", "1")
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(Stdio::from(stdout_handle))
         .stderr(Stdio::null());
     let mut child = cmd.spawn().ok()?;
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -185,10 +208,7 @@ pub(crate) fn probe_engine_version(path: &Path) -> Option<semver::Version> {
                 if !status.success() {
                     return None;
                 }
-                let out = child.wait_with_output().ok()?;
-                let text = String::from_utf8_lossy(&out.stdout);
-                let ver = text.trim().strip_prefix("impeccable-engine ")?;
-                return semver::Version::parse(ver.trim()).ok();
+                break;
             }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             _ => {
@@ -198,11 +218,17 @@ pub(crate) fn probe_engine_version(path: &Path) -> Option<semver::Version> {
             }
         }
     }
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut buf = Vec::new();
+    file.take(256).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let ver = text.trim().strip_prefix("impeccable-engine ")?;
+    semver::Version::parse(ver.trim()).ok()
 }
 
-/// Core consolidation pass, touching ONLY `<impeccable_home>/`.
-/// Returns `true` when the current engine is verified in cache and no
-/// referenced older binaries were left behind.
+/// Core consolidation pass: seed verified current cache + monotonically
+/// refresh existing shared binaries under `<impeccable_home>/`.
+/// Returns `true` ONLY when every step succeeded cleanly (gating `.consolidated-<VERSION>`).
 pub(crate) fn consolidate_with_exe(
     io: &Io,
     impeccable_home: &Path,
@@ -224,8 +250,6 @@ pub(crate) fn consolidate_with_exe(
         return false;
     };
 
-    // Read current executable bytes ONCE before any pruning so running from
-    // legacy `bin/impeccable` keeps bytes intact in memory.
     let Ok(exe_bytes) = fs::read(current_exe) else {
         return false;
     };
@@ -240,7 +264,7 @@ pub(crate) fn consolidate_with_exe(
     //    already-verified cache entry written by `cli.js` / `impeccable update`).
     let trusted_digest =
         platform.and_then(|(os, arch)| find_trusted_digest(io, current_version, os, arch));
-    let cache_ready = ensure_verified_current_cache(
+    if !ensure_verified_current_cache(
         impeccable_home,
         &bin_root,
         current_version,
@@ -248,43 +272,32 @@ pub(crate) fn consolidate_with_exe(
         &exe_bytes,
         &digest,
         trusted_digest.as_deref(),
-    );
-    if !cache_ready {
+    ) {
         return false;
     }
 
     // 2. Monotonically refresh `bin/mcp-engine` + `bin/mcp` (when present) and
-    //    `codex-hooks/bin/impeccable` (when present). Never downgrade a newer binary.
+    //    `codex-hooks/bin/impeccable` (when present). Propagate errors so the
+    //    stamp is only written when every refresh succeeded cleanly.
+    let mut all_ok = true;
     if bin_root.join("mcp-engine").exists() || bin_root.join("mcp").exists() {
-        let _ = crate::loop_connect::write_launcher_with_bytes(io, &exe_bytes, current_version, true);
+        if crate::loop_connect::write_launcher_with_bytes(io, &exe_bytes, current_version, true).is_err() {
+            all_ok = false;
+        }
     }
     let codex_hooks_bin = impeccable_home
         .join("codex-hooks")
         .join("bin")
         .join(exe_name);
-    if !has_symlink_ancestor(impeccable_home, &codex_hooks_bin) {
-        refresh_existing_copy_monotonic(&codex_hooks_bin, &exe_bytes, &current_ver);
+    if fs::symlink_metadata(&codex_hooks_bin).is_ok() {
+        if has_symlink_ancestor(impeccable_home, &codex_hooks_bin)
+            || refresh_existing_copy_monotonic(&codex_hooks_bin, &exe_bytes, &current_ver).is_err()
+        {
+            all_ok = false;
+        }
     }
 
-    // 3. Read-only check of existing harness MCP configs so we never delete an
-    //    older binary that any config still points to.
-    let refs = crate::loop_connect::referenced_bin_versions(io, impeccable_home);
-
-    // 4. Prune older managed `<bin_root>/<old-ver>/` directories and older
-    //    `<bin_root>/impeccable` ONLY after Step 1 succeeded and ONLY when
-    //    unreferenced.
-    if !refs.unreadable_config {
-        prune_older_cache_entries(
-            impeccable_home,
-            &bin_root,
-            &current_ver,
-            exe_name,
-            &refs.versions,
-            refs.legacy_bin,
-        );
-    }
-
-    !refs.unreadable_config && refs.versions.is_empty() && !refs.legacy_bin
+    all_ok
 }
 
 fn acquire_lock(path: &Path, wait: Duration) -> Option<fs::File> {
@@ -421,108 +434,28 @@ fn verified_current(cached: &Path, stamp: &Path, expected_digest: &str, expected
         && parts.next() == Some(expected_len.to_string().as_str())
 }
 
-/// Only delete a semver directory if it holds strictly our managed engine cache
-/// layout (`impeccable[.exe]` plus optional `.verified` / `.part.*` files) and
-/// no unrelated user files or subdirectories.
-fn is_managed_engine_dir(dir: &Path, exe_name: &str) -> bool {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return false;
-    };
-    let verified_name = format!("{exe_name}.verified");
-    let part_prefix = format!(".{exe_name}.part.");
-    let alt_part_prefix = format!("{exe_name}.part.");
-    let mut saw_exe = false;
-    for entry in entries {
-        let Ok(entry) = entry else {
-            return false;
-        };
-        let Ok(ft) = entry.file_type() else {
-            return false;
-        };
-        if !ft.is_file() {
-            return false;
-        }
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            return false;
-        };
-        if name == exe_name {
-            saw_exe = true;
-        } else if name == verified_name
-            || name.starts_with(&part_prefix)
-            || name.starts_with(&alt_part_prefix)
-        {
-            continue;
-        } else {
-            return false;
-        }
-    }
-    saw_exe
-}
-
-fn prune_older_cache_entries(
-    impeccable_home: &Path,
-    bin_root: &Path,
+/// Monotonically refresh an existing regular file copy:
+/// - Already identical bytes -> Ok(())
+/// - Probes `>= current_ver` -> Ok(()) (preserve newer copy)
+/// - Probes `< current_ver` -> atomically replace
+/// - Probe fails or times out (`None`) -> Err (preserve existing copy; do not downgrade)
+fn refresh_existing_copy_monotonic(
+    path: &Path,
+    exe_bytes: &[u8],
     current_ver: &semver::Version,
-    exe_name: &str,
-    referenced_versions: &HashSet<String>,
-    legacy_bin_referenced: bool,
-) {
-    if !legacy_bin_referenced {
-        let legacy = bin_root.join(exe_name);
-        if !has_symlink_ancestor(impeccable_home, &legacy) {
-            if let Ok(meta) = fs::symlink_metadata(&legacy) {
-                if meta.file_type().is_file()
-                    && probe_engine_version(&legacy).is_some_and(|v| v < *current_ver)
-                {
-                    let _ = fs::remove_file(&legacy);
-                }
-            }
-        }
-    }
-    let Ok(entries) = fs::read_dir(bin_root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if !ft.is_dir() {
-            continue;
-        }
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if referenced_versions.contains(name) {
-            continue;
-        }
-        if let Some(v) = parse_plain_semver(name) {
-            let path = entry.path();
-            if v < *current_ver
-                && !has_symlink_ancestor(impeccable_home, &path)
-                && is_managed_engine_dir(&path, exe_name)
-            {
-                let _ = fs::remove_dir_all(&path);
-            }
-        }
-    }
-}
-
-fn refresh_existing_copy_monotonic(path: &Path, exe_bytes: &[u8], current_ver: &semver::Version) {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return;
-    };
+) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !meta.file_type().is_file() {
-        return;
-    }
-    if probe_engine_version(path).is_some_and(|existing| existing >= *current_ver) {
-        return;
+        return Err(format!("{} is not a regular file", path.display()));
     }
     if fs::read(path).is_ok_and(|b| b == exe_bytes) {
-        return;
+        return Ok(());
     }
-    let _ = write_atomic(path, exe_bytes, 0o755);
+    match probe_engine_version(path) {
+        Some(existing) if existing >= *current_ver => Ok(()),
+        Some(_) => write_atomic(path, exe_bytes, 0o755),
+        None => Err(format!("could not probe {}; preserving existing copy", path.display())),
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -533,7 +466,7 @@ fn is_symlink(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
-fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
     #[cfg(not(unix))]
     let _ = mode;
     if is_symlink(path) {
@@ -612,21 +545,16 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn consolidates_owned_impeccable_bins_without_touching_configs_or_skills() {
-        let base = temp_root("owned-only");
+    fn seeds_current_and_refreshes_shared_bins_without_deleting_older_versions() {
+        let base = temp_root("seed-and-refresh");
         let home = base.join("home");
         let imp_home = home.join(".impeccable");
         let bin = imp_home.join("bin");
 
         fs::create_dir_all(bin.join("0.1.36")).unwrap();
         fs::create_dir_all(bin.join("0.1.41")).unwrap();
-        fs::create_dir_all(bin.join("0.1.40")).unwrap();
-        fs::create_dir_all(bin.join("0.2.0")).unwrap();
         fs::write(bin.join("0.1.36/impeccable"), b"old-36").unwrap();
         fs::write(bin.join("0.1.41/impeccable"), b"old-41").unwrap();
-        fs::write(bin.join("0.1.40/impeccable"), b"old-40").unwrap();
-        fs::write(bin.join("0.1.40/notes.txt"), b"user-file").unwrap();
-        fs::write(bin.join("0.2.0/impeccable"), b"newer-20").unwrap();
         write_probe_script(&bin.join("impeccable"), "0.1.36");
         write_probe_script(&bin.join("mcp-engine"), "0.1.42");
         fs::write(bin.join("mcp"), "#!/bin/sh\nconnected_version='0.1.42'\n").unwrap();
@@ -643,12 +571,6 @@ mod tests {
         )
         .unwrap();
 
-        // Skill files must NEVER be edited or deleted by consolidation.
-        let skill = home.join(".claude/skills/impeccable");
-        fs::create_dir_all(skill.join("scripts")).unwrap();
-        fs::write(skill.join("scripts/VERSION"), "0.1.41\n").unwrap();
-        fs::write(skill.join("scripts/engine-checksums.txt"), "keep-me\n").unwrap();
-
         let env = HashMap::from([
             ("HOME".into(), home.display().to_string()),
             ("USERPROFILE".into(), home.display().to_string()),
@@ -658,37 +580,40 @@ mod tests {
 
         assert!(consolidate_with_exe(&io, &imp_home, &fake_exe, "0.1.45", Some(("darwin", "arm64"))));
 
+        // Current version seeded + verified.
         assert_eq!(fs::read(bin.join("0.1.45/impeccable")).unwrap(), new_bytes);
         assert_eq!(
             fs::read_to_string(bin.join("0.1.45/impeccable.verified")).unwrap(),
             format!("{expected_digest} {}\n", new_bytes.len())
         );
-        assert!(!bin.join("0.1.36").exists());
-        assert!(!bin.join("0.1.41").exists());
-        assert!(!bin.join("impeccable").exists());
-        assert!(bin.join("0.1.40/notes.txt").is_file(), "non-managed semver dir preserved");
-        assert!(bin.join("0.2.0/impeccable").is_file(), "newer version dir preserved");
+        // Shared binaries monotonically refreshed.
         assert_eq!(fs::read(bin.join("mcp-engine")).unwrap(), new_bytes);
         assert_eq!(fs::read(&codex_hooks_bin).unwrap(), new_bytes);
-        assert_eq!(fs::read_to_string(skill.join("scripts/VERSION")).unwrap(), "0.1.41\n");
-        assert_eq!(fs::read_to_string(skill.join("scripts/engine-checksums.txt")).unwrap(), "keep-me\n");
+        assert!(fs::read_to_string(bin.join("mcp")).unwrap().contains("connected_version='0.1.45'"));
+        // Zero deletion: older version dirs and legacy bin remain untouched on disk.
+        assert!(bin.join("0.1.36/impeccable").is_file());
+        assert!(bin.join("0.1.41/impeccable").is_file());
+        assert!(bin.join("impeccable").is_file());
 
         let _ = fs::remove_dir_all(&base);
     }
 
     #[cfg(unix)]
     #[test]
-    fn referenced_mcp_version_is_never_pruned_and_mcp_config_is_never_rewritten() {
-        let base = temp_root("referenced");
+    fn failed_probe_preserves_existing_copy_and_returns_false() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = temp_root("failed-probe");
         let home = base.join("home");
         let imp_home = home.join(".impeccable");
         let bin = imp_home.join("bin");
-        fs::create_dir_all(bin.join("0.1.36")).unwrap();
-        fs::create_dir_all(bin.join("0.1.41")).unwrap();
-        fs::write(bin.join("0.1.36/impeccable"), b"old-36").unwrap();
-        fs::write(bin.join("0.1.41/impeccable"), b"old-41").unwrap();
+        fs::create_dir_all(&bin).unwrap();
 
-        let fake_exe = base.join("exe");
+        let mcp_engine = bin.join("mcp-engine");
+        let broken_bytes = b"#!/bin/sh\nexit 1\n";
+        fs::write(&mcp_engine, broken_bytes).unwrap();
+        fs::set_permissions(&mcp_engine, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fake_exe = base.join("exe-0.1.45");
         let new_bytes = write_probe_script(&fake_exe, "0.1.45");
         let manifest = base.join("engine-checksums.txt");
         fs::write(
@@ -697,14 +622,6 @@ mod tests {
         )
         .unwrap();
 
-        let codex_cfg = home.join(".codex/config.toml");
-        fs::create_dir_all(codex_cfg.parent().unwrap()).unwrap();
-        let original_toml = format!(
-            "[mcp_servers.impeccable]\ncommand = \"{}\"\nargs = [\"mcp\"]\nstartup_timeout_sec = 45\n",
-            bin.join("0.1.36/impeccable").display()
-        );
-        fs::write(&codex_cfg, &original_toml).unwrap();
-
         let env = HashMap::from([
             ("HOME".into(), home.display().to_string()),
             ("IMPECCABLE_ENGINE_MANIFEST".into(), manifest.display().to_string()),
@@ -712,9 +629,8 @@ mod tests {
         let (io, _) = Io::captured("", base.clone(), env);
 
         assert!(!consolidate_with_exe(&io, &imp_home, &fake_exe, "0.1.45", Some(("darwin", "arm64"))));
-        assert_eq!(fs::read_to_string(&codex_cfg).unwrap(), original_toml, "MCP config must never be rewritten");
-        assert!(bin.join("0.1.36/impeccable").is_file(), "referenced version must not be pruned");
-        assert!(!bin.join("0.1.41").exists(), "unreferenced older version is pruned");
+        assert_eq!(fs::read(&mcp_engine).unwrap(), broken_bytes, "failed probe must preserve existing copy");
+        assert!(bin.join("0.1.45/impeccable").is_file(), "current version cache still seeded");
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -758,20 +674,16 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn refuses_without_trusted_manifest_and_never_follows_symlinks() {
+    fn refuses_without_trusted_manifest_and_never_overwrites_symlinks() {
         use std::os::unix::fs::symlink;
         let base = temp_root("trust-and-symlink");
         let home = base.join("home");
         let imp_home = home.join(".impeccable");
         let bin = imp_home.join("bin");
-        let victim_dir = base.join("victim-dir");
-        let victim_file = base.join("victim-file");
+        let victim = base.join("victim");
         fs::create_dir_all(&bin).unwrap();
-        fs::create_dir_all(&victim_dir).unwrap();
-        fs::write(victim_dir.join("keep"), b"precious").unwrap();
-        fs::write(&victim_file, b"precious-file").unwrap();
-        symlink(&victim_dir, bin.join("0.1.36")).unwrap();
-        symlink(&victim_file, bin.join("impeccable")).unwrap();
+        fs::write(&victim, b"precious").unwrap();
+        symlink(&victim, bin.join("mcp-engine")).unwrap();
 
         let fake_exe = base.join("exe");
         let bytes = write_probe_script(&fake_exe, "0.1.45");
@@ -780,7 +692,6 @@ mod tests {
             ("IMPECCABLE_HOME".into(), imp_home.display().to_string()),
         ]);
         let (io_no_manifest, _) = Io::captured("", base.clone(), env_no_manifest);
-
         assert!(!consolidate_with_exe(&io_no_manifest, &imp_home, &fake_exe, "0.1.45", Some(("darwin", "arm64"))));
 
         let manifest = base.join("engine-checksums.txt");
@@ -796,9 +707,8 @@ mod tests {
         ]);
         let (io, _) = Io::captured("", base.clone(), env);
 
-        assert!(consolidate_with_exe(&io, &imp_home, &fake_exe, "0.1.45", Some(("darwin", "arm64"))));
-        assert!(victim_dir.join("keep").is_file(), "symlinked dir target must never be deleted");
-        assert!(victim_file.is_file(), "symlinked file target must never be deleted");
+        assert!(!consolidate_with_exe(&io, &imp_home, &fake_exe, "0.1.45", Some(("darwin", "arm64"))));
+        assert_eq!(fs::read(&victim).unwrap(), b"precious", "symlink target must never be overwritten");
 
         let _ = fs::remove_dir_all(&base);
     }

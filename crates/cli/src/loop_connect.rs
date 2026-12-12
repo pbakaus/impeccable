@@ -144,8 +144,11 @@ pub(crate) fn write_launcher(io: &Io) -> Result<()> {
 }
 
 /// Write `<IMPECCABLE_HOME>/bin/mcp-engine` and `bin/mcp` from in-memory bytes.
-/// When `monotonic` is true, refuses to overwrite an existing `mcp-engine` or
-/// `mcp` launcher whose recorded/probed version is already `>= version`.
+/// Uses `create_new` + `O_NOFOLLOW` atomic writes. When `monotonic` is true,
+/// refuses to overwrite an existing `mcp-engine` or `mcp` launcher unless it
+/// strictly identifies as older than `version` (preserving existing copies when
+/// a probe fails or times out, and returning an error when refresh could not
+/// complete safely).
 pub(crate) fn write_launcher_with_bytes(
     io: &Io,
     bytes: &[u8],
@@ -164,36 +167,45 @@ pub(crate) fn write_launcher_with_bytes(
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let current_ver = crate::engine_cleanup::parse_plain_semver(version);
     let kept = dir.join("mcp-engine");
-    let skip_engine = monotonic
-        && current_ver.as_ref().is_some_and(|cur| {
-            crate::engine_cleanup::probe_engine_version(&kept).is_some_and(|existing| existing >= *cur)
-        });
-    if !skip_engine {
+    if monotonic && fs::symlink_metadata(&kept).is_ok() {
+        let same_bytes = fs::read(&kept).is_ok_and(|b| b == bytes);
+        if !same_bytes {
+            let Some(cur) = current_ver.as_ref() else {
+                return Err("invalid current version".into());
+            };
+            match crate::engine_cleanup::probe_engine_version(&kept) {
+                Some(existing) if existing >= *cur => {}
+                Some(_) => {
+                    keep_engine_bytes(&dir, bytes)?;
+                }
+                None => {
+                    return Err("could not probe existing mcp-engine version; preserving it".into());
+                }
+            }
+        }
+    } else if !monotonic {
         keep_engine_bytes(&dir, bytes)?;
     }
     let path = dir.join("mcp");
-    let skip_script = monotonic
-        && current_ver.as_ref().is_some_and(|cur| {
-            read_launcher_connected_version(&path).is_some_and(|existing| existing >= *cur)
-        });
-    if skip_script {
-        return Ok(());
-    }
     let script = launcher_script(&home, &kept, version);
-    if fs::read_to_string(&path).is_ok_and(|s| s == script) {
+    if monotonic && fs::symlink_metadata(&path).is_ok() {
+        if fs::read_to_string(&path).is_ok_and(|s| s == script) {
+            return Ok(());
+        }
+        let Some(cur) = current_ver.as_ref() else {
+            return Err("invalid current version".into());
+        };
+        match read_launcher_connected_version(&path) {
+            Some(existing) if existing >= *cur => return Ok(()),
+            Some(_) => {}
+            None => {
+                return Err("could not read existing mcp launcher version; preserving it".into());
+            }
+        }
+    } else if fs::read_to_string(&path).is_ok_and(|s| s == script) {
         return Ok(());
     }
-    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err("refusing to overwrite symlinked launcher".into());
-    }
-    let tmp = dir.join(format!(".mcp.{}.tmp", std::process::id()));
-    fs::write(&tmp, &script).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    }
-    fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    crate::engine_cleanup::write_atomic(&path, script.as_bytes(), 0o755)
 }
 
 fn read_launcher_connected_version(path: &Path) -> Option<semver::Version> {
@@ -208,7 +220,8 @@ fn read_launcher_connected_version(path: &Path) -> Option<semver::Version> {
     None
 }
 
-/// Copy in-memory engine bytes to `<dir>/mcp-engine` unless already identical.
+/// Copy in-memory engine bytes to `<dir>/mcp-engine` atomically (`create_new` + `O_NOFOLLOW`)
+/// unless already identical.
 fn keep_engine_bytes(dir: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let kept = dir.join("mcp-engine");
     if fs::symlink_metadata(&kept).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -217,132 +230,8 @@ fn keep_engine_bytes(dir: &Path, bytes: &[u8]) -> Result<PathBuf> {
     if fs::read(&kept).is_ok_and(|b| b == bytes) {
         return Ok(kept);
     }
-    let tmp = dir.join(format!(".mcp-engine.{}.tmp", std::process::id()));
-    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    }
-    fs::rename(&tmp, &kept).map_err(|e| e.to_string())?;
+    crate::engine_cleanup::write_atomic(&kept, bytes, 0o755)?;
     Ok(kept)
-}
-
-/// Versions under `<IMPECCABLE_HOME>/bin/` still referenced by any existing
-/// harness MCP config file (strictly read-only: never writes any MCP config).
-pub(crate) struct ReferencedBinVersions {
-    pub unreadable_config: bool,
-    pub versions: std::collections::HashSet<String>,
-    pub legacy_bin: bool,
-}
-
-/// Read-only scan of existing harness MCP config files for any references to
-/// `<IMPECCABLE_HOME>/bin/<semver>/` or `<IMPECCABLE_HOME>/bin/impeccable` so
-/// engine consolidation never prunes a binary that a config still points to.
-pub(crate) fn referenced_bin_versions(io: &Io, impeccable_home: &Path) -> ReferencedBinVersions {
-    let mut out = ReferencedBinVersions {
-        unreadable_config: false,
-        versions: std::collections::HashSet::new(),
-        legacy_bin: false,
-    };
-    let Ok(user_home) = home(io) else {
-        return out;
-    };
-    let bin_prefixes = bin_root_prefixes(&impeccable_home.join("bin"));
-    for d in AGENTS {
-        let Some(mcp_file) = harness_mcp_file(io, &user_home, d) else {
-            continue;
-        };
-        if !mcp_file.exists() {
-            continue;
-        }
-        let Ok(text) = fs::read_to_string(&mcp_file) else {
-            out.unreadable_config = true;
-            continue;
-        };
-        record_bin_references(&text, &bin_prefixes, &mut out);
-    }
-    out
-}
-
-fn harness_mcp_file(io: &Io, user_home: &Path, d: &AgentDescription) -> Option<PathBuf> {
-    let var = |name: &str| {
-        io.env(name).filter(|v| !v.is_empty()).map(|v| {
-            io.cwd
-                .join(v)
-                .components()
-                .filter(|c| !matches!(c, std::path::Component::CurDir))
-                .collect::<PathBuf>()
-        })
-    };
-    let custom = d.root_env.and_then(var);
-    let root = custom
-        .as_ref()
-        .map(|p| d.root_env_suffix.map_or_else(|| p.clone(), |suffix| p.join(suffix)))
-        .unwrap_or_else(|| user_home.join(d.root));
-    let mcp_root = if d.mcp_in_home {
-        custom.as_deref().unwrap_or(user_home)
-    } else {
-        &root
-    };
-    let mcp_file = mcp_root.join(d.mcp_file);
-    if crate::install_sign_in::own_home(&io.env) {
-        let default_root = user_home.join(d.root);
-        let default_mcp = if d.mcp_in_home {
-            user_home.join(d.mcp_file)
-        } else {
-            default_root.join(d.mcp_file)
-        };
-        let same_as_default = custom.is_none()
-            || root == default_root
-            || canonical_target(&root) == canonical_target(&default_root)
-            || mcp_file == default_mcp
-            || canonical_target(&mcp_file) == canonical_target(&default_mcp);
-        if same_as_default {
-            return None;
-        }
-    }
-    Some(mcp_file)
-}
-
-fn bin_root_prefixes(bin_root: &Path) -> Vec<String> {
-    let mut out = Vec::new();
-    let raw = bin_root.display().to_string();
-    let raw = raw.trim_end_matches('/').to_string();
-    out.push(format!("{raw}/"));
-    if let Ok(canon) = fs::canonicalize(bin_root) {
-        let c = canon.display().to_string();
-        let c = c.trim_end_matches('/').to_string();
-        let cp = format!("{c}/");
-        if !out.contains(&cp) {
-            out.push(cp);
-        }
-    }
-    out
-}
-
-fn record_bin_references(text: &str, bin_prefixes: &[String], out: &mut ReferencedBinVersions) {
-    for prefix in bin_prefixes {
-        let mut search = text;
-        while let Some(idx) = search.find(prefix.as_str()) {
-            let after = &search[idx + prefix.len()..];
-            if let Some(rest) = after.strip_prefix("impeccable") {
-                let boundary = rest
-                    .chars()
-                    .next()
-                    .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != '.');
-                if boundary {
-                    out.legacy_bin = true;
-                }
-            }
-            if let Some((ver_part, _)) = after.split_once('/') {
-                if crate::engine_cleanup::parse_plain_semver(ver_part).is_some() {
-                    out.versions.insert(ver_part.to_string());
-                }
-            }
-            search = after;
-        }
-    }
 }
 
 fn launcher_script(home: &Path, exe: &Path, version: &str) -> String {
