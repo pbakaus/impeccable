@@ -3020,7 +3020,10 @@ order. Pipes and agents never see escape codes.
 
 `--print` skips the existence check and the writes and prints the answer as
 one JSON line `{id, name, design_md, sidecar}` on stdout, for an agent to
-merge into an existing design system.
+merge into an existing design system or replace it. `design_md` and `sidecar`
+are exactly what a write would produce: the `world: "<id>"` frontmatter line
+and `seededFrom` included, and a seed that can't carry the world line is
+refused the same way.
 
 ## Setup status
 
