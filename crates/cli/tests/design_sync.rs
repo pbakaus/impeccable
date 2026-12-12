@@ -253,8 +253,9 @@ fn design_sync_sends_changes_only_and_retries_failures() {
     fake.knobs.lock().unwrap().design = true;
     run(&env, &root, &["detect", "--json", "."]);
     assert_eq!(fake.record.lock().unwrap().designs.len(), 2);
-    // Its switch is its only off.
-    assert!(run(&env, &root, &["uploads", "off", "design"]).status.success());
+    // Turning off the design switch stops further uploads.
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    impeccable_account::uploads::set_choice(&account, impeccable_account::uploads::Kind::Design, false).unwrap();
     std::fs::write(root.join("DESIGN.md"), "# Off\n").unwrap();
     run(&env, &root, &["detect", "."]);
     assert_eq!(fake.record.lock().unwrap().designs.len(), 2);
@@ -294,7 +295,8 @@ fn design_sync_filters_metadata_bounds_files_and_respects_its_gates() {
         run(&opted_out, &root, &["detect", "--json", "."]);
     }
     run(&env, &root, &["detect", "--json", "sub"]);
-    run(&env, &root, &["uploads", "off", "design"]);
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    impeccable_account::uploads::set_choice(&account, impeccable_account::uploads::Kind::Design, false).unwrap();
     run(&env, &root, &["detect", "--json", "."]);
     assert_eq!(fake.hits("/cli/v1/design"), 0);
     consent(&env);
@@ -377,18 +379,15 @@ fn design_off_waits_for_an_admitted_upload() {
         .spawn()
         .unwrap();
     fake.wait_for_hits("/cli/v1/design", 1);
-    let mut off = impeccable(&env, &root, &["uploads", "off", "design"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    let off = std::thread::spawn(move || {
+        impeccable_account::uploads::set_choice(&account, impeccable_account::uploads::Kind::Design, false)
+    });
     std::thread::sleep(std::time::Duration::from_millis(300));
-    let early = off.try_wait().unwrap();
+    assert!(!off.is_finished(), "off returned while the earlier upload was admitted");
     gate.open();
     scan.wait().unwrap();
-    let done = off.wait().unwrap();
-    assert!(early.is_none(), "off returned while the earlier upload was admitted");
-    assert!(done.success());
+    assert!(off.join().unwrap().is_ok());
     let count = fake.hits("/cli/v1/design");
     std::fs::write(root.join("DESIGN.md"), "# Changed\n").unwrap();
     run(&env, &root, &["detect", "--json", "."]);
@@ -608,12 +607,13 @@ fn design_setting_lock_wait_is_bounded_and_reports_a_plain_cause() {
         .open(Path::new(&env["IMPECCABLE_HOME"]).join("design.lock"))
         .unwrap();
     held.try_lock().unwrap();
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
     let started = std::time::Instant::now();
-    let out = run(&env, Path::new(&env["IMPECCABLE_HOME"]), &["uploads", "off", "design"]);
-    assert!(!out.status.success());
+    let err = impeccable_account::uploads::set_choice(&account, impeccable_account::uploads::Kind::Design, false)
+        .expect_err("held design lock must fail bounded");
     assert!(started.elapsed() >= std::time::Duration::from_secs(2));
     assert!(started.elapsed() < std::time::Duration::from_secs(6));
-    assert_eq!(String::from_utf8(out.stderr).unwrap(), "impeccable uploads: another impeccable command is using it; try again\n");
+    assert_eq!(err, "another impeccable command is using it; try again");
 }
 
 #[test]
@@ -650,7 +650,7 @@ fn upload_features_share_one_grant_and_keep_independent_consent() {
 }
 
 #[test]
-fn design_notice_is_once_after_success_and_again_after_sign_in() {
+fn design_sync_stays_quiet_on_hooks_and_machine_output() {
     let fake = Fake::start();
     {
         let mut k = fake.knobs.lock().unwrap();
@@ -659,31 +659,25 @@ fn design_notice_is_once_after_success_and_again_after_sign_in() {
     let env = fake.env("design-notice");
     login(&env);
     let root = repo(&env, None);
-    let notice = "Saved your DESIGN.md to your account, and again whenever it changes.\nTo stop: impeccable uploads off design\n";
     let hook = run(&env, &root, &["hook-before-edit"]);
-    assert!(!String::from_utf8_lossy(&hook.stdout).contains(notice));
-    assert!(!String::from_utf8_lossy(&hook.stderr).contains(notice));
+    assert!(hook.stderr.is_empty());
     assert_eq!(fake.hits("/cli/v1/design"), 0);
     for flag in ["--json", "--quiet", "--github"] {
         std::fs::write(root.join("DESIGN.md"), format!("# {flag}\n")).unwrap();
         let out = run(&env, &root, &["detect", flag, "."]);
-        assert!(!String::from_utf8_lossy(&out.stderr).contains(notice));
-        assert!(!String::from_utf8_lossy(&out.stdout).contains(notice));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !err.contains("Impeccable") && !err.contains("DESIGN.md") && !err.contains("uploads"),
+            "{flag}: {err}"
+        );
     }
     assert_eq!(fake.hits("/cli/v1/design"), 3);
-    for (text, expected) in [("# First", true), ("# Second", false)] {
+    for text in ["# First", "# Second"] {
         std::fs::write(root.join("DESIGN.md"), text).unwrap();
         let out = run(&env, &root, &["detect", "."]);
-        assert_eq!(
-            String::from_utf8_lossy(&out.stderr).contains(notice),
-            expected
-        );
-        assert!(!String::from_utf8_lossy(&out.stdout).contains(notice));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("impeccable uploads"));
     }
     assert_eq!(fake.hits("/cli/v1/design"), 5);
-    login_with(&env, &["--force"]);
-    let out = run(&env, &root, &["detect", "."]);
-    assert!(String::from_utf8_lossy(&out.stderr).contains(notice));
 }
 
 #[test]
@@ -756,11 +750,9 @@ fn legacy_health_json_off_stops_design_upload_after_upgrade() {
             0,
             "{name}: old health.json opt-out must prevent DESIGN.md upload"
         );
-        let status = run(&env, &root, &["uploads", "--json"]);
-        assert!(status.status.success());
-        let v: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
-        assert_eq!(v["uploads"]["design"], false, "{name}: {v}");
-        assert_eq!(v["uploads"]["critiques"], true, "{name}: {v}");
+        let enabled = impeccable_account::uploads::on(&account);
+        assert!(!enabled.contains(&impeccable_account::uploads::Kind::Design), "{name}: {enabled:?}");
+        assert!(enabled.contains(&impeccable_account::uploads::Kind::Critiques), "{name}: {enabled:?}");
     }
 }
 

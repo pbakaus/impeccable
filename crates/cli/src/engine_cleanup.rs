@@ -51,7 +51,6 @@ pub(crate) fn should_trigger(verb: &str, rest: &[String]) -> bool {
             | "whoami"
             | "login"
             | "logout"
-            | "uploads"
             | "taste"
             | "loop"
             | "agents"

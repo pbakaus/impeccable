@@ -63,9 +63,8 @@ fn upload(io: &mut Io, session_id: &str, root: &Path, target: &str, variants: u6
         }
         Err(stop) => return stopped(stop),
     };
-    // Its own switch, off until the person turns it on (REN-2530).
-    if !crate::uploads::allowed(io, crate::uploads::Kind::Prototypes, Some(root)) {
-        crate::uploads::skipped(io, crate::uploads::Kind::Prototypes, quiet);
+    // Ask once in place at the person's own terminal before recording accepted prototypes.
+    if !crate::uploads::ask_in_place(io, crate::uploads::Kind::Prototypes, Some(root), quiet) {
         return None;
     }
     let mut body = body(session_id, root, target, variants, accepted_at)?;

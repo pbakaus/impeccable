@@ -183,6 +183,17 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             let code = impeccable_account::run_login(rest, io);
             // Help exits 0 too; only a finished sign-in earns the follow-ups.
             if code == 0 && !help {
+                if let Ok(account) = impeccable_account::config::Account::from_env(&io.env) {
+                    impeccable_account::uploads::sync_from_server(&account);
+                }
+                if impeccable_account::uploads::at_terminal(io) {
+                    impeccable_account::uploads::ask_in_place(
+                        io,
+                        impeccable_account::uploads::Kind::Setup,
+                        None,
+                        false,
+                    );
+                }
                 crate::setup_report::schedule(io);
                 // Impeccable's tools for every coding agent here, as install's sign-in adds them.
                 let tools_added = crate::install_sign_in::add_mcp(io);
@@ -191,9 +202,6 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 // "the formatting and line breaks in the cli are all over the place").
                 impeccable_account::setup_status::after_login_here(io, tools_added);
                 sign_in_summary(io);
-                // Every upload kind starts off (REN-2530): the person learns where to choose.
-                let line = impeccable_account::uploads::after_login(io);
-                io.err(&line);
             }
             code
         }
@@ -208,13 +216,29 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             }
             code
         }
-        "uploads" => impeccable_account::uploads::run(rest, io),
         "whoami" => impeccable_account::run_whoami(rest, io),
         "status" => {
+            let help_or_json = rest.iter().any(|a| matches!(a.as_str(), "--help" | "-h" | "--json"));
+            if !rest.iter().any(|a| a == "--help" || a == "-h") {
+                if let Ok(account) = impeccable_account::config::Account::from_env(&io.env) {
+                    impeccable_account::uploads::sync_from_server(&account);
+                }
+            }
             // What the Impeccable block holds in each agent's rule file (REN-2056), read here.
-            impeccable_account::setup_status::run_with(rest, io, &|io| {
+            let code = impeccable_account::setup_status::run_with(rest, io, &|io| {
                 format!("Impeccable lines in your agents' rule files:\n{}", crate::agent_block::listing(io))
-            })
+            });
+            if code == 0 && !help_or_json && impeccable_account::uploads::at_terminal(io) {
+                if impeccable_account::uploads::ask_in_place(
+                    io,
+                    impeccable_account::uploads::Kind::Setup,
+                    None,
+                    false,
+                ) {
+                    crate::setup_report::schedule(io);
+                }
+            }
+            code
         }
         "taste" => impeccable_account::taste::run(rest, io),
         "taste-refresh" => impeccable_account::taste::run_refresh(rest, io),
@@ -494,8 +518,11 @@ fn detect(
             return 1;
         }
     }
-    // Most runs can't upload (signed out, CI, the switch off): those don't pay for a report.
-    if !impeccable_account::design_sync::wanted(io) {
+    let quiet = args
+        .iter()
+        .any(|a| matches!(a.as_str(), "--quiet" | "--json" | "-json" | "--github"));
+    // Most runs can't upload (signed out, CI, declined): those don't pay for a report.
+    if !impeccable_account::design_sync::wanted(io, quiet) {
         return impeccable_detect::cli::run_detect_with_pack(args, io, engines, rule_pack);
     }
     let mut report = None;
@@ -504,9 +531,6 @@ fn detect(
     if let Some(full) = report {
         let _ = io.stdout.flush();
         let _ = io.stderr.flush();
-        let quiet = args
-            .iter()
-            .any(|a| matches!(a.as_str(), "--quiet" | "--json" | "-json" | "--github"));
         impeccable_account::design_sync::after_scan(io, std::path::Path::new(&full.root), quiet);
     }
     code
@@ -596,7 +620,6 @@ const KNOWN_VERBS: &[&str] = &[
     "login",
     "logout",
     "pro",
-    "uploads",
     "whoami",
     "status",
     "world",

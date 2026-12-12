@@ -3235,47 +3235,42 @@ taste and journeys sign-in lines end the same way.
 
 ## DESIGN.md sync
 
-Exact output strings:
-
-- `Saved your DESIGN.md to your account, and again whenever it changes.` then `To stop: impeccable uploads off design`
-
-There is no `impeccable health` verb any more (design health was removed, Paul,
-Loop card 01a253ec): `health` answers like any unknown verb, `Unknown command:
-"health"` on stderr, exit 1. DESIGN.md sync's only switch is the `design` upload
-kind: `impeccable uploads on design` (at the person's own terminal) and
-`impeccable uploads off design`. Like every kind it starts off (REN-2530).
+There is no `impeccable health` verb and no `impeccable uploads` verb any more:
+both answer like any unknown verb (`Unknown command: "..."` on stderr, exit 1).
+Every upload kind (`design`, `critiques`, `screenshots`, `prototypes`, `setup`)
+starts off by default. When a signed-in Pro or Team feature first needs to send
+a kind from this machine, the CLI asks once in plain words at the person's own
+terminal (`[y/N]`, default No) and remembers the yes/no (changeable any time in
+account Settings, synced via `/cli/v1/sharing`). Non-terminal (agent), `--quiet`,
+`--json`, `--github`, hook, and CI runs never prompt and never flip a switch on.
 
 After a full `detect` of a git work tree's top, this sync requires the `design`
-kind on, a signed-in account with `design:write`, CI unset, and no telemetry
-opt-out in either the invocation or scanned root (an opt-out prints the daily
-`Not saved to Impeccable: ...` line outside `--json`, `--quiet` and `--github`).
-Sign-in requests `design:write` only when `scopes_supported` advertises it.
-Hooks, partial scans and non-repos never upload it.
-The first successful upload per sign-in prints the notice above to stderr.
-`--json` (including `-json`), `--quiet` and `--github` suppress it without
-marking it shown. A login-keyed marker in the account store prevents repeats;
-a new sign-in hears it again. If saving the marker fails, the notice still
-prints and the upload is kept. Uploads and notices never change detect's exit
-code. One request has a two-second elapsed-time budget, no retries; busy upload
-or lifecycle locks skip it. Credential and file/git preparation run in bounded
-read workers that cannot upload. HTTP connect/read timeouts are capped at the
-remaining budget. DNS resolution remains synchronous and unbounded in ureq.
-A failed POST prints `DESIGN.md not saved to Impeccable:` with a reason and a step to try again.
+kind on (or undecided at an interactive non-quiet scan of a repo containing
+`DESIGN.md`, where it asks once in place), a signed-in account with
+`design:write`, CI unset, and no telemetry opt-out in either the invocation or
+scanned root (an opt-out prints the daily `Not saved to Impeccable: ...` line
+outside `--json`, `--quiet` and `--github`). Sign-in requests `design:write`
+only when `scopes_supported` advertises it. Hooks, partial scans and non-repos
+never upload it. Uploads never change detect's exit code. One request has a
+two-second elapsed-time budget, no retries; busy upload or lifecycle locks skip
+it. Credential and file/git preparation run in bounded read workers that cannot
+upload. HTTP connect/read timeouts are capped at the remaining budget. DNS
+resolution remains synchronous and unbounded in ureq. A failed POST prints
+`DESIGN.md not saved to Impeccable:` with a reason and a step to try again.
 
 The upload takes a consistent, generation-matched state/credential snapshot
 under the lifecycle lock without waiting or prompting. An expired token can be
-renewed by the hidden `design-refresh` verb: a detached renewal-only
-process receives no file content, finishes any rotation under the ordinary
-lifecycle lock and timeout, and persists credentials even after detect stops
-waiting. If renewal cannot finish within the upload budget, that upload skips.
-The hidden verb accepts no arguments and emits no output.
+renewed by the hidden `design-refresh` verb: a detached renewal-only process
+receives no file content, finishes any rotation under the ordinary lifecycle
+lock and timeout, and persists credentials even after detect stops waiting. If
+renewal cannot finish within the upload budget, that upload skips. The hidden
+verb accepts no arguments and emits no output.
 
-`impeccable uploads off design` takes the uploader's advisory
-`$IMPECCABLE_HOME/design.lock`, waiting at most three seconds for it. The
-uploader holds admission continuously from its final switch check through the
-POST and digest save. Once `off` returns success, no earlier upload can start a
-POST or save success. A busy `off` fails (`impeccable uploads: another
-impeccable command is using it; try again`, exit 1) rather than claiming off.
+Turning `design` off locally (or applying an off toggle from account Settings)
+takes the uploader's advisory `$IMPECCABLE_HOME/design.lock`, waiting at most
+three seconds for it. The uploader holds admission continuously from its final
+switch check through the POST and digest save. Once turning off succeeds, no
+earlier upload can start a POST or save success.
 
 `POST /cli/v1/design` sends only `{version:1, uploadId, repoKey, changedAt,
 text, sidecar, label?, was?}`. Repo keying (and `was`) is `crates/account/src/repo.rs`'s, shared by

@@ -1,7 +1,8 @@
 //! DESIGN.md contents upload: after a full `impeccable detect` of a git work tree's top, a signed-in CLI whose
-//! `design` upload kind is on sends the repository's DESIGN.md and its sidecar when they changed. Its only switch is
-//! that kind (`impeccable uploads off design`), which a telemetry opt-out and `CI` beat. It never changes what detect
-//! printed or its exit code: it runs after the output, within one two-second budget.
+//! `design` switch is on sends the repository's DESIGN.md and its sidecar when they changed. When undecided at a
+//! human terminal, it asks once in place and remembers the answer (changeable in account Settings). A telemetry opt-out
+//! and `CI` beat an on switch. It never changes what detect printed or its exit code: it runs after the output, within
+//! one two-second budget.
 use crate::config::Account;
 use crate::http::Client;
 use crate::repo::{hash, hex, uuid, Repo, Was};
@@ -29,12 +30,20 @@ fn remaining(started: std::time::Instant) -> Option<Duration> {
         .filter(|d| !d.is_zero())
 }
 
-/// Whether a full scan could upload DESIGN.md at all, from the environment, the switches and the saved sign-in alone
-/// (no keychain, git or network), so a scan that can't upload doesn't pay for a report.
-pub fn wanted(io: &Io) -> bool {
-    io.env.get("CI").is_none_or(|v| v.is_empty())
-        && crate::uploads::signed_in(io)
-        && Account::from_env(&io.env).is_ok_and(|a| crate::uploads::on(&a).contains(&crate::uploads::Kind::Design))
+/// Whether a full scan could upload DESIGN.md or ask once in place, from the environment, the
+/// switches and the saved sign-in alone (no keychain, git or network), so a scan that can't upload
+/// doesn't pay for a report.
+pub fn wanted(io: &Io, quiet: bool) -> bool {
+    if io.env.get("CI").is_some_and(|v| !v.is_empty()) || !crate::uploads::signed_in(io) {
+        return false;
+    }
+    Account::from_env(&io.env).is_ok_and(|a| {
+        crate::uploads::on(&a).contains(&crate::uploads::Kind::Design)
+            || (!quiet
+                && crate::uploads::is_undecided(&a, crate::uploads::Kind::Design)
+                && (crate::uploads::at_terminal(io)
+                    || !crate::uploads::hint_shown(&a, crate::uploads::Kind::Design)))
+    })
 }
 
 /// Upload `root`'s DESIGN.md if it changed. The caller has checked [`wanted`]; `root` is the scanned folder, which
@@ -48,13 +57,33 @@ pub fn after_scan(io: &mut Io, root: &Path, quiet: bool) {
         }
         return;
     }
-    if !crate::uploads::allowed(io, crate::uploads::Kind::Design, Some(root)) {
-        return;
-    }
-    let started = std::time::Instant::now();
     let Ok(account) = Account::from_env(&io.env) else {
         return;
     };
+    let already_allowed = crate::uploads::allowed(io, crate::uploads::Kind::Design, Some(root));
+    if !already_allowed && (quiet || !crate::uploads::is_undecided(&account, crate::uploads::Kind::Design)) {
+        return;
+    }
+    let started = std::time::Instant::now();
+    let about = root.to_path_buf();
+    let root_str = root.to_string_lossy().into_owned();
+    let env = io.env.clone();
+    let Some(wait) = remaining(started) else {
+        return;
+    };
+    // Only preparation is handed to this read worker, never a token or POST.
+    // A slow filesystem/git call can finish after detect stops waiting safely.
+    // Check that this repo actually has a DESIGN.md before asking in place.
+    let Some((repo, text, sidecar)) =
+        crate::session::read_within(wait, move || prepare(&root_str, &env, Repo::of)).flatten()
+    else {
+        return;
+    };
+    if !already_allowed && !crate::uploads::ask_in_place(io, crate::uploads::Kind::Design, Some(root), quiet) {
+        return;
+    }
+    // Start the upload budget after any interactive terminal prompt finishes.
+    let started = std::time::Instant::now();
     let Some(wait) = remaining(started) else {
         return;
     };
@@ -64,19 +93,6 @@ pub fn after_scan(io: &mut Io, root: &Path, quiet: bool) {
     // State and token came from one locked, generation-checked snapshot.
     let original = session.state.clone();
     let login = original.login;
-    let about = root.to_path_buf();
-    let root = root.to_string_lossy().into_owned();
-    let env = io.env.clone();
-    let Some(wait) = remaining(started) else {
-        return;
-    };
-    // Only preparation is handed to this read worker, never a token or POST.
-    // A slow filesystem/git call can finish after detect stops waiting safely.
-    let Some((repo, text, sidecar)) =
-        crate::session::read_within(wait, move || prepare(&root, &env, Repo::of)).flatten()
-    else {
-        return;
-    };
     let digest = hex(&hash(&[&text, &sidecar.to_string()]));
     let marker = hex(&hash(&[&account.issuer, &login.to_string(), &repo.key]));
     let mut body = json!({
@@ -182,14 +198,6 @@ pub fn after_scan(io: &mut Io, root: &Path, quiet: bool) {
         return;
     };
     if cached {
-        // A prior successful machine-output upload still owes the human notice.
-        crate::upload_notice::emit(
-            io,
-            &account,
-            login,
-            crate::upload_notice::Kind::Design,
-            quiet,
-        );
         return;
     }
     // Admission stays held continuously from the settings check through POST
@@ -219,13 +227,6 @@ pub fn after_scan(io: &mut Io, root: &Path, quiet: bool) {
         }
     };
     crate::receipt::saved(io, landed, quiet);
-    crate::upload_notice::emit(
-        io,
-        &account,
-        login,
-        crate::upload_notice::Kind::Design,
-        quiet,
-    );
     let Some(left) = remaining(started) else {
         return;
     };
@@ -460,10 +461,7 @@ mod notice_regressions {
         after_scan(&mut io, &root, true);
         assert!(cap.stderr.borrow().is_empty());
         after_scan(&mut io, &root, false);
-        assert!(String::from_utf8_lossy(&cap.stderr.borrow()).contains("Saved your DESIGN.md"));
-        let first = cap.stderr.borrow().clone();
-        after_scan(&mut io, &root, false);
-        assert_eq!(*cap.stderr.borrow(), first);
+        assert!(cap.stderr.borrow().is_empty());
         std::fs::remove_dir_all(home).unwrap();
     }
 }
