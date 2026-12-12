@@ -1315,9 +1315,23 @@ fn compute_styles(
             if prop.starts_with("--") {
                 continue;
             }
+            let pair_value;
+            let raw = if let Some(side) = decl.logical_pair_side {
+                let resolved = super::checks_shim::resolve_var_refs(&decl.value, &custom_props);
+                let parts = super::values::split_css_tokens(&resolved);
+                pair_value = match parts.len() {
+                    1 | 2 => parts[side.min(parts.len() - 1)].clone(),
+                    // An invalid-at-computed-value shorthand resets both
+                    // non-inherited spacing sides to their initial value.
+                    _ => static_default_style(prop).unwrap_or("").to_string(),
+                };
+                pair_value.as_str()
+            } else {
+                decl.value.as_str()
+            };
             let next = normalize_static_css_value(
                 prop,
-                &decl.value,
+                raw,
                 &custom_props,
                 parent_style.as_deref(),
                 Some(&values),
