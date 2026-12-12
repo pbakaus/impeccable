@@ -85,6 +85,25 @@ pub fn get_following(
     }
 }
 
+/// Returns the proxy URL from the environment for `url`, honoring `NO_PROXY`
+/// and the loopback bypass, or `None` when `url` should connect directly.
+/// Checks `HTTPS_PROXY`/`https_proxy` (for `https`/`wss`) or
+/// `HTTP_PROXY`/`http_proxy` (for `http`/`ws`), falling back to
+/// `ALL_PROXY`/`all_proxy`.
+pub fn proxy_url_for(url: &str) -> Option<String> {
+    if bypasses_proxy(url, &no_proxy_from_env()) {
+        return None;
+    }
+    let scheme = url.split_once("://")?.0.to_ascii_lowercase();
+    let keys: &[&str] = match scheme.as_str() {
+        "https" | "wss" => &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"],
+        "http" | "ws" => &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"],
+        _ => return None,
+    };
+    keys.iter()
+        .find_map(|key| std::env::var(key).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
+}
+
 fn no_proxy_from_env() -> String {
     ["NO_PROXY", "no_proxy"]
         .iter()
@@ -135,8 +154,8 @@ fn host_and_port(url: &str) -> Option<(String, u16)> {
     let authority = rest.split(['/', '?', '#']).next()?;
     let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
     let default = match scheme.to_ascii_lowercase().as_str() {
-        "https" => 443,
-        "http" => 80,
+        "https" | "wss" => 443,
+        "http" | "ws" => 80,
         _ => return None,
     };
     let (host, port) = split_port(authority);
@@ -176,7 +195,9 @@ fn in_cidr(ip: std::net::IpAddr, net: std::net::IpAddr, bits: u32) -> bool {
     shift >= 128 || (a >> shift) == (b >> shift)
 }
 
-fn tls_config() -> Arc<ClientConfig> {
+/// Shared rustls `ClientConfig` trusting the union of the OS trust store
+/// and the bundled Mozilla roots.
+pub fn tls_config() -> Arc<ClientConfig> {
     static CONFIG: Lazy<Arc<ClientConfig>> = Lazy::new(|| {
         // Mirrors ureq's own default config (provider and protocol versions);
         // only the root store differs.
@@ -669,5 +690,30 @@ tB0WGTOG3QIgdJa8gBPU9Y6WsrursItsnUeGTYHKDCZZ6MjlekLFuoc=
             request_text.contains("proxy-test.invalid"),
             "SOCKS proxy should receive request for target host, got: {request_text:?}"
         );
+    }
+
+    #[test]
+    fn proxy_url_for_honors_wss_ws_and_no_proxy() {
+        let _lock = PROXY_ENV_LOCK.lock().unwrap();
+        let _env_guard = ProxyEnvGuard::set(&[
+            ("HTTPS_PROXY", Some("http://proxy.corp:8080")),
+            ("https_proxy", None),
+            ("HTTP_PROXY", Some("http://plain.corp:8080")),
+            ("http_proxy", None),
+            ("ALL_PROXY", Some("socks5://all.corp:1080")),
+            ("all_proxy", None),
+            ("NO_PROXY", Some("internal.corp")),
+            ("no_proxy", None),
+        ]);
+        assert_eq!(
+            proxy_url_for("wss://impeccable.style/cli/v1/needs-you/events").as_deref(),
+            Some("http://proxy.corp:8080")
+        );
+        assert_eq!(
+            proxy_url_for("ws://impeccable.style/cli/v1/needs-you/events").as_deref(),
+            Some("http://plain.corp:8080")
+        );
+        assert_eq!(proxy_url_for("wss://internal.corp/events"), None);
+        assert_eq!(proxy_url_for("ws://127.0.0.1:8080/events"), None);
     }
 }
