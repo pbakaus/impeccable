@@ -562,6 +562,22 @@ async function tonesOf(dataUrl, { width, height }) {
   return best;
 }
 
+// Chrome MV3 keeps sender.url at the document's initial URL across SPA history.pushState/replaceState navigations,
+// whereas sender.tab.url tracks the live address bar. Prefer a same-origin URL captured with the snapshot (so an SPA
+// navigation mid-scan never relabels the old page's findings), falling back to sender.tab?.url, then sender.url.
+function scanUrlFor(msgUrl, sender) {
+  const trusted = sender.tab?.url || sender.url || '';
+  if (typeof msgUrl !== 'string' || !msgUrl || !trusted) return trusted;
+  try {
+    const reported = new URL(msgUrl);
+    const actual = new URL(trusted);
+    if ((reported.protocol === 'http:' || reported.protocol === 'https:') && reported.origin === actual.origin) {
+      return reported.href;
+    }
+  } catch { /* fall back to browser-supplied URL */ }
+  return trusted;
+}
+
 // Handle messages from content scripts and popup
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Content script <-> offscreen document traffic (snapshots, facts, results)
@@ -601,7 +617,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === 'findings' && tabId) {
     void acceptScanMessage(tabId, msg.scanId, (state) => {
       state.findings = msg.findings || [];
-      state.url = sender.url || sender.tab?.url || '';
+      state.url = scanUrlFor(msg.url, sender);
       state.scanComplete = msg.scanComplete === true;
       state.scanning = !state.scanComplete;
       state.scanError = null;
