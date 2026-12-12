@@ -40,10 +40,24 @@ fn usable(v: &Value) -> bool {
     v["version"] == 1 && v["places"].is_array()
 }
 
-/// A server string as one terminal line: control characters (escapes, newlines)
-/// never reach the terminal.
+/// A server string as one terminal line: control, bidi, and zero-width format
+/// characters never reach the terminal.
 fn clean(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string()
+    s.chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{061C}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{FEFF}'
+                )
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn place_name(kind: &str) -> String {
@@ -99,10 +113,15 @@ pub fn account_label(account: &Account, setup: Option<&Value>) -> String {
     }
 }
 
-/// Rewrite a bare `impeccable …` command using the active CLI prefix (`npx impeccable …`
-/// or `$IMPECCABLE_SELF …`) so every printed command runs as printed.
+/// Rewrite an Impeccable CLI command (`impeccable …`, `npx impeccable …`, or
+/// `npx -y impeccable …`) using the active CLI prefix (`npx impeccable …` or
+/// `$IMPECCABLE_SELF …`) so every printed command runs with the invoked CLI.
 fn runnable_command(cmd: String, env: Option<&std::collections::HashMap<String, String>>) -> String {
-    if let Some(rest) = cmd.strip_prefix("impeccable ") {
+    let rest = cmd
+        .strip_prefix("npx -y impeccable ")
+        .or_else(|| cmd.strip_prefix("npx impeccable "))
+        .or_else(|| cmd.strip_prefix("impeccable "));
+    if let Some(rest) = rest {
         let prefix = env
             .map(crate::next_step::cli_prefix)
             .unwrap_or_else(|| "npx impeccable".to_string());
@@ -418,6 +437,24 @@ mod tests {
         assert!(text.contains("Not connected yet: Loop.\n"), "{text}");
         assert!(!text.contains("Not connected yet: MCP tools"), "{text}");
         assert!(text.contains("Next: Get it for Mac: npx impeccable loop install\n"), "{text}");
+
+        // Both bare `impeccable …` and `npx impeccable …` service commands follow IMPECCABLE_SELF.
+        let beta_env = std::collections::HashMap::from([(
+            "IMPECCABLE_SELF".into(),
+            "npx impeccable@4.13.11-beta.1".into(),
+        )]);
+        assert_eq!(
+            runnable_command("impeccable loop connect".into(), Some(&beta_env)),
+            "npx impeccable@4.13.11-beta.1 loop connect"
+        );
+        assert_eq!(
+            runnable_command("npx impeccable loop connect".into(), Some(&beta_env)),
+            "npx impeccable@4.13.11-beta.1 loop connect"
+        );
+        assert_eq!(
+            runnable_command("npx -y impeccable loop connect".into(), Some(&beta_env)),
+            "npx impeccable@4.13.11-beta.1 loop connect"
+        );
     }
 
     #[test]
@@ -433,6 +470,8 @@ mod tests {
         assert_eq!(person_label(&email_only).as_deref(), Some("Jane Doe (jane@example.com)"));
         let name_only = json!({ "person": { "name": "Jane Doe", "login": null } });
         assert_eq!(person_label(&name_only).as_deref(), Some("Jane Doe"));
+        let bidi = json!({ "person": { "name": "Jane \u{202E}Doe\u{200B}", "login": "janedoe\u{2066}" } });
+        assert_eq!(person_label(&bidi).as_deref(), Some("Jane Doe (@janedoe)"));
     }
 
     #[test]

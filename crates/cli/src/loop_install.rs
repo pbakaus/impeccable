@@ -28,20 +28,24 @@ fn platform(io: &Io, os: &str) -> Result<()> {
         if impeccable_account::sign_in_offered_at_boot(io) {
             format!("{e}\n{}", mcp_only(io))
         } else {
-            format!("{e}\n{MCP_ONLY_CLOSED}")
+            format!("{e}\n{}", mcp_only_closed(io))
         }
     })
 }
 
 /// Off macOS while sign-in is closed: the agents' tools without the app, and nothing about an account.
-const MCP_ONLY_CLOSED: &str = "Your agents can still use Impeccable's tools here: `npx impeccable loop connect --mcp-only`.";
+fn mcp_only_closed(io: &Io) -> String {
+    let cmd = impeccable_account::cli_command(&io.env, "loop connect --mcp-only");
+    format!("Your agents can still use Impeccable's tools here: `{cmd}`.")
+}
 
 fn mcp_only(io: &Io) -> String {
     let page = impeccable_account::config::Account::from_env(&io.env)
         .ok()
         .and_then(|a| impeccable_account::receipt::page(&a, "loop", None))
         .map_or("the Loop page in Impeccable's web app".to_string(), |url| format!("your Loop page ({url})"));
-    format!("Your agents can still ask you questions here, and you answer them on {page}: `npx impeccable loop connect --mcp-only`.")
+    let cmd = impeccable_account::cli_command(&io.env, "loop connect --mcp-only");
+    format!("Your agents can still ask you questions here, and you answer them on {page}: `{cmd}`.")
 }
 
 fn check_platform(os: &str) -> Result<()> {
@@ -764,8 +768,9 @@ pub(crate) fn installed_app(io: &Io) -> Option<std::path::PathBuf> {
 /// Opens the installed app (unless `--no-open`). Called only under the install lock, so
 /// it never restarts a Loop an update is quitting or replacing. A launch that fails
 /// still leaves the install fine, so it is reported, not returned as an error.
-fn already_installed(app: &Path, no_open: bool) -> Result<String> {
-    let mut out = String::from("Loop is already installed. To get the newest: npx impeccable loop update.\n");
+fn already_installed(app: &Path, no_open: bool, env: &std::collections::HashMap<String, String>) -> Result<String> {
+    let update_cmd = impeccable_account::cli_command(env, "loop update");
+    let mut out = format!("Loop is already installed. To get the newest: {update_cmd}.\n");
     if !no_open {
         let opened = Command::new("/usr/bin/open").arg(app).status();
         if !opened.as_ref().is_ok_and(|s| s.success()) {
@@ -815,7 +820,8 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
         }
         Some("status") if args.len() == 1 => {
             platform(io, os)?;
-            return crate::loop_connect::status(io).map(|v| crate::loop_connect::status_text(&v));
+            return crate::loop_connect::status(io)
+                .map(|v| crate::loop_connect::status_text(&v, &io.env));
         }
         Some("connect") if args.len() == 3 && args[1] == "--agent" => {
             platform(io, os)?;
@@ -851,7 +857,7 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     if !update {
         if let Some(app) = installed_app(io) {
             let _lock = install_lock(app.parent().unwrap_or(&app))?;
-            return already_installed(&app, no_open);
+            return already_installed(&app, no_open, &io.env);
         }
     }
     let pins = parse_pins(manifest)?;
@@ -889,10 +895,11 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
         }
     }
     if app.exists() && !update {
-        return already_installed(&app, no_open);
+        return already_installed(&app, no_open, &io.env);
     }
     if !app.exists() && update {
-        return Err("Loop is not installed. Use npx impeccable loop install.".into());
+        let install_cmd = impeccable_account::cli_command(&io.env, "loop install");
+        return Err(format!("Loop is not installed. Use {install_cmd}."));
     }
     // macOS refuses a quarantined Loop; a fresh copy of the same release carries no flag.
     let helper = |app: &Path| app.join("Contents/MacOS/loop-hook");
@@ -942,7 +949,14 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
         return Err("Loop bundle version does not match its release.".into());
     }
     if update {
-        quit_running(&app, QUIT_WAIT)?;
+        quit_running(&app, QUIT_WAIT).map_err(|e| {
+            if e == RUNNING {
+                let update_cmd = impeccable_account::cli_command(&io.env, "loop update");
+                format!("Impeccable Loop didn't quit. Quit it yourself, then run {update_cmd} again.")
+            } else {
+                e
+            }
+        })?;
     }
     swap(&staged, &app, &backup, update)?;
     if crate::loop_connect::blocked(&helper(&app)) {
