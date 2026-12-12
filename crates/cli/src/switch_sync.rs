@@ -127,7 +127,7 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
         if !loop_line_allowed(agent, keeps) {
             on.retain(|id| *id != "loop");
         }
-        match agent_block::write_switches(&file, &on) {
+        match agent_block::write_switches_for(&file, &on, Some(block_harness(agent, keeps))) {
             Ok(wrote) => changed |= wrote,
             Err(_) => return "skipped: a rule file couldn't be written",
         }
@@ -271,6 +271,9 @@ mod tests {
         assert!(!super::keeps_loop_line("Gemini CLI", &connected(&["claude", "codex"])));
         assert!(super::keeps_loop_line("Claude Code", &connected(&["claude"])));
         assert!(!super::keeps_loop_line("Claude Code", &connected(&["antigravity"])));
+        assert_eq!(super::block_harness("Gemini CLI", true), "antigravity");
+        assert_eq!(super::block_harness("Gemini CLI", false), "gemini");
+        assert_eq!(super::block_harness("Codex", true), "codex");
     }
 
     // Catches (REN-2877, impeccable-lead) a `loop connect` undone in silence by the next refresh because the
@@ -294,6 +297,12 @@ fn loop_line_allowed(agent: &str, keeps: bool) -> bool {
         "Gemini CLI" => keeps,
         _ => crate::loop_connect::offered(rule_file_harness(agent)),
     }
+}
+
+/// The harness whose per-harness lines apply to `agent`'s rule file: `GEMINI.md` carries
+/// Antigravity's Loop line while Antigravity is connected.
+fn block_harness(agent: &str, keeps: bool) -> &'static str {
+    if agent == "Gemini CLI" && keeps { "antigravity" } else { rule_file_harness(agent) }
 }
 
 /// The harness whose rule file `agent_block::user_rule_files` names `agent`.

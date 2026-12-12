@@ -10,7 +10,9 @@ use std::process::{Command, Output, Stdio};
 
 /// The account service every entry pins when nothing names another.
 const ACCOUNT: &str = "https://api.impeccable.style";
-const INSTRUCTION: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
+const INSTRUCTION: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+const ANTIGRAVITY_INSTRUCTION: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
+const OLD_SHARED_INSTRUCTION: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
 
 struct Box {
     root: PathBuf,
@@ -2823,13 +2825,16 @@ fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
     // The hook files themselves, not the install records: 0.2.6 is the first Loop that wakes Antigravity and Cursor.
     assert!(read(&b.home().join(".gemini/config/hooks.json")).contains("loop-hook"));
     assert!(read(&b.home().join(".cursor/hooks.json")).contains("loop-hook"));
-    assert!(read(&b.home().join(".cursor/rules/impeccable.mdc")).contains(INSTRUCTION));
+    let cursor_rules = read(&b.home().join(".cursor/rules/impeccable.mdc"));
+    assert!(cursor_rules.contains(INSTRUCTION) && !cursor_rules.contains("designer --wait"), "{cursor_rules}");
     for (harness, label) in unsupported {
         assert!(said.contains(&format!("{label}: Loop doesn't support {label} yet.")), "{said}");
         assert!(loop_hooks_in(&b, harness).is_empty(), "{harness}: {:?}", loop_hooks_in(&b, harness));
     }
     assert!(!read(&b.home().join(".copilot/copilot-instructions.md")).contains(INSTRUCTION));
-    assert!(read(&b.home().join(".gemini/GEMINI.md")).contains(INSTRUCTION));
+    assert!(read(&b.home().join(".gemini/GEMINI.md")).contains(ANTIGRAVITY_INSTRUCTION));
+    let codex_rules = read(&b.home().join(".codex/AGENTS.md"));
+    assert!(codex_rules.contains(INSTRUCTION) && !codex_rules.contains("designer --wait"), "{codex_rules}");
     let status = text(&b.run(&["loop", "status"]));
     for (_, label) in unsupported {
         assert!(status.contains(&format!("{label}: Loop doesn't support {label} yet.")), "{status}");
@@ -2961,7 +2966,7 @@ fn antigravity_connects_through_the_local_server_and_a_named_hook() {
         assert_eq!(loop_hooks["Stop"][0]["timeout"], 30);
         assert!(loop_hooks["Stop"][0]["command"].as_str().unwrap().ends_with("antigravity lifecycle"));
         assert_eq!(loop_hooks["SessionStart"].as_array().unwrap().len(), 2);
-        assert!(read(&root.join("GEMINI.md")).contains(INSTRUCTION));
+        assert!(read(&root.join("GEMINI.md")).contains(ANTIGRAVITY_INSTRUCTION));
         let record_file = b.support().join("antigravity-install.json");
         let record = read_json(&record_file);
         assert_eq!(record["enabled"], true);
@@ -2978,7 +2983,29 @@ fn antigravity_connects_through_the_local_server_and_a_named_hook() {
         assert!(!root.join("antigravity-cli/settings.json").exists(), "the settings file connect created goes with it");
         assert!(!root.join("antigravity-cli").exists(), "the directory connect created goes with it");
         assert!(!read(&root.join("GEMINI.md")).contains(INSTRUCTION));
+        assert!(!read(&root.join("GEMINI.md")).contains(ANTIGRAVITY_INSTRUCTION));
     }
+}
+
+#[test]
+fn old_shared_loop_line_is_rewritten_per_harness_on_connect_and_removed_on_disconnect() {
+    let b = every_agent("per-harness-loop-rewrite", "0.2.6");
+    let codex_md = b.home().join(".codex/AGENTS.md");
+    let gemini_md = b.home().join(".gemini/GEMINI.md");
+    let old_block = format!("# mine\n\n{START}\n{OLD_SHARED_INSTRUCTION}\n{END}\n");
+    fs::write(&codex_md, &old_block).unwrap();
+    fs::write(&gemini_md, &old_block).unwrap();
+
+    let out = b.run(&["loop", "connect", "--no-taste"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(read(&codex_md), format!("# mine\n\n{START}\n{INSTRUCTION}\n{END}\n"));
+    assert!(!read(&codex_md).contains("designer --wait"));
+    assert_eq!(read(&gemini_md), format!("# mine\n\n{START}\n{ANTIGRAVITY_INSTRUCTION}\n{END}\n"));
+
+    let off = b.run(&["loop", "disconnect"]);
+    assert!(off.status.success(), "{}", text(&off));
+    assert_eq!(read(&codex_md), "# mine\n");
+    assert_eq!(read(&gemini_md), "# mine\n");
 }
 
 #[test]
