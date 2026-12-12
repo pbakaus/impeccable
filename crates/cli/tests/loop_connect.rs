@@ -4332,6 +4332,334 @@ fn antigravity_zero_byte_migrated_mcp_config_works_end_to_end() {
 }
 
 #[test]
+fn codex_trust_opt_out_skips_trust_across_install_update_skills_login_and_connect() {
+    let mut b = Box::new("codex-trust-opt-out");
+    b.install_loop_version("0.2.8");
+    script(
+        &b.root.join("bin/codex"),
+        r#"#!/bin/sh
+home="${CODEX_HOME:-$HOME/.codex}"
+f="$home/config.toml"
+t="$home/trusted.list"
+if [ "$1" = app-server ]; then
+  touch "$t"
+  while IFS= read -r line; do
+    id=$(printf '%s' "$line" | jq '.id // empty')
+    [ -n "$id" ] || continue
+    case $(printf '%s' "$line" | jq -r .method) in
+    hooks/list) r=$(jq -c --arg p "$home/hooks.json" --rawfile t "$t" '{data:[{hooks:[.hooks|to_entries[]|.key as $e|.value|to_entries[]|.key as $g|.value.hooks|to_entries[]|($p+":"+($e|gsub("(?<a>[a-z])(?<b>[A-Z])";"\(.a)_\(.b)")|ascii_downcase)+":"+($g|tostring)+":"+(.key|tostring)) as $k|{key:$k,sourcePath:$p,currentHash:("h-"+$k),trustStatus:(if ($t|split("\n")|index($k)) then "trusted" else "untrusted" end)}]}]}' "$home/hooks.json");;
+    config/batchWrite)
+      printf '%s' "$line" | jq -r '.params.edits[]|select(.value!=null)|.keyPath|capture("hooks.state.\"(?<k>.*)\"").k' >> "$t"
+      printf '%s' "$line" | jq -r '.params.edits[]|select(.value==null)|.keyPath|capture("hooks.state.\"(?<k>.*)\"").k' | while IFS= read -r k; do grep -vxF "$k" "$t" > "$t.n"; mv "$t.n" "$t"; done
+      r='{}';;
+    *) r='{}';;
+    esac
+    printf '{"id":%s,"result":%s}\n' "$id" "$r"
+  done
+  exit 0
+fi
+case "$2" in
+add)
+  n="$3"; shift 3
+  if [ "$1" = --url ]; then printf '\n[mcp_servers.%s]\nurl = "%s"\n' "$n" "$2" >> "$f"; exit 0; fi
+  env=""
+  while [ "$1" = --env ]; do env="$env$2
+"; shift 2; done
+  [ "$1" = -- ] && shift
+  cmd="$1"; shift
+  args=""; for a in "$@"; do args="$args${args:+, }\"$a\""; done
+  printf '\n[mcp_servers.%s]\ncommand = "%s"\nargs = [%s]\n' "$n" "$cmd" "$args" >> "$f"
+  if [ -n "$env" ]; then
+    printf '\n[mcp_servers.%s.env]\n' "$n" >> "$f"
+    printf '%s' "$env" | while IFS== read -r k v; do [ -n "$k" ] && printf '%s = "%s"\n' "$k" "$v" >> "$f"; done
+  fi;;
+remove) awk -v n="$3" '/^\[/{skip = ($0 == "[mcp_servers." n "]" || index($0, "[mcp_servers." n ".") == 1)} !skip' "$f" > "$f.t" && mv "$f.t" "$f";;
+esac
+exit 0
+"#,
+    );
+
+    // Offline bundle for .agents (Codex user-scope skill + hooks).
+    let bundle_root = b.root.join("bundle");
+    let skill_dir = bundle_root.join(".agents/skills/impeccable");
+    let bin_dir = skill_dir.join(format!(
+        "scripts/bin/{}-{}",
+        std::env::consts::OS,
+        match std::env::consts::ARCH {
+            "aarch64" => "arm64",
+            "x86_64" => "x64",
+            a => a,
+        }
+    ));
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::write(skill_dir.join("SKILL.md"), "---\nname: impeccable\nversion: 9.9.9\n---\n").unwrap();
+    fs::write(skill_dir.join("scripts/impeccable"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::write(bin_dir.join("impeccable"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::create_dir_all(bundle_root.join(".codex")).unwrap();
+    fs::write(
+        bundle_root.join(".codex/hooks.json"),
+        serde_json::json!({
+            "hooks": {
+                "PostToolUse": [{
+                    "matcher": "Edit|Write|apply_patch",
+                    "hooks": [{
+                        "type": "command",
+                        "command": ".agents/skills/impeccable/scripts/impeccable hook",
+                        "timeout": 5
+                    }]
+                }],
+                "Stop": [{
+                    "hooks": [{
+                        "type": "command",
+                        "command": ".agents/skills/impeccable/scripts/impeccable hook",
+                        "timeout": 30
+                    }]
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let project = b.root.join("proj");
+    fs::create_dir_all(project.join(".git")).unwrap();
+
+    b.env.insert("IMPECCABLE_BUNDLE_PATH".into(), bundle_root.display().to_string());
+    b.env.insert("IMPECCABLE_NO_CODEX_TRUST".into(), "1".into());
+    b.env.insert("IMPECCABLE_NO_TELEMETRY".into(), "1".into());
+    b.env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+
+    let codex = b.home().join(".codex");
+    let trusted_list = codex.join("trusted.list");
+
+    // 1. `install`, `update`, `skills install`, `skills update` all install Codex hooks without trusting them.
+    for args in [
+        &["install", "-y", "--user", "--providers=codex"][..],
+        &["update", "-y", "--user", "--providers=codex"][..],
+        &["skills", "install", "-y", "--user", "--providers=codex", "--force"][..],
+        &["skills", "update", "-y", "--user", "--providers=codex", "--force"][..],
+    ] {
+        let out = b.run_in(&project, args);
+        assert!(out.status.success(), "{args:?} failed: {}", text(&out));
+        assert!(codex.join("hooks.json").is_file(), "hooks.json must still be written for {args:?}");
+        assert!(!trusted_list.exists(), "{args:?} touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
+    }
+
+    // 2. First `login` that auto-installs the user-level Codex skill leaves Codex trust untouched.
+    let login_home = b.root.join("login-home");
+    fs::create_dir_all(login_home.join(".codex")).unwrap();
+    let login_imp = b.root.join("login-imp");
+    let offer_dir = impeccable_account::config::Account {
+        issuer: ACCOUNT.into(),
+        home: login_imp.clone(),
+    }
+    .dir();
+    fs::create_dir_all(&offer_dir).unwrap();
+    fs::write(offer_dir.join("sign-in-open"), "0 99999999999\n").unwrap();
+    let mut login_env = b.env.clone();
+    login_env.insert("HOME".into(), login_home.display().to_string());
+    login_env.insert("USERPROFILE".into(), login_home.display().to_string());
+    login_env.insert("CODEX_HOME".into(), login_home.join(".codex").display().to_string());
+    login_env.insert("IMPECCABLE_HOME".into(), login_imp.display().to_string());
+    // Home-rooted cwd forces user-level install during login's initial skill install.
+    let login_out = Command::new(env!("CARGO_BIN_EXE_impeccable"))
+        .current_dir(&login_home)
+        .args(["login", "--no-browser"])
+        .env_clear()
+        .envs(&login_env)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(login_out.status.success(), "login install failed: {}", text(&login_out));
+    assert!(login_home.join(".codex/hooks.json").is_file(), "login install should still write Codex hooks");
+    assert!(!login_home.join(".codex/trusted.list").exists(), "login touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
+
+    // 3. `loop connect` leaves trust untouched and keeps the `/hooks` manual step.
+    let conn = b.run_in(&project, &["loop", "connect", "--agent", "codex", "--no-taste"]);
+    assert!(conn.status.success(), "loop connect failed: {}", text(&conn));
+    assert!(!trusted_list.exists(), "loop connect touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
+    assert!(text(&conn).contains("/hooks"), "expected manual /hooks step when trust is opted out: {}", text(&conn));
+
+    // 4. `loop connect --upgrade` with opt-out skips trust and still surfaces `/hooks` in text and JSON.
+    let raw_hooks = fs::read_to_string(codex.join("hooks.json")).unwrap();
+    let mut hooks_doc: serde_json::Value = serde_json::from_str(&raw_hooks).unwrap();
+    hooks_doc["hooks"].as_object_mut().unwrap().remove("Stop");
+    fs::write(codex.join("hooks.json"), hooks_doc.to_string()).unwrap();
+    let up_json = b.run_in(&project, &["loop", "connect", "--upgrade", "--agent", "codex", "--json"]);
+    assert!(up_json.status.success(), "upgrade --json failed: {}", text(&up_json));
+    let up_v: serde_json::Value = serde_json::from_slice(&up_json.stdout).unwrap();
+    assert_eq!(up_v["folders"][0]["nextStep"], "Approve hooks in Codex via /hooks", "{up_v}");
+    assert!(!trusted_list.exists(), "upgrade --json touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
+
+    // Re-trigger a changed upgrade to verify text output carries the `/hooks` reminder too.
+    fs::write(codex.join("hooks.json"), hooks_doc.to_string()).unwrap();
+    let up_txt = b.run_in(&project, &["loop", "connect", "--upgrade", "--agent", "codex"]);
+    assert!(up_txt.status.success(), "upgrade text failed: {}", text(&up_txt));
+    assert!(text(&up_txt).contains("/hooks"), "expected /hooks reminder in upgrade text: {}", text(&up_txt));
+    assert!(!trusted_list.exists(), "upgrade text touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
+
+    // 5. Default non-interactive install/update (IMPECCABLE_NO_CODEX_TRUST unset)
+    // NEVER silently trusts Codex hooks: it leaves trust untouched and tells an
+    // agent to ask the user once (naming `hooks trust`, `--trust-hooks`, `/hooks`).
+    b.env.remove("IMPECCABLE_NO_CODEX_TRUST");
+    let out = b.run_in(&project, &["update", "-y", "--user", "--providers=codex"]);
+    assert!(out.status.success(), "default update failed: {}", text(&out));
+    let out_text = text(&out);
+    assert!(
+        !trusted_list.exists() || fs::read_to_string(&trusted_list).unwrap_or_default().trim().is_empty(),
+        "default non-interactive update must not silently trust Codex hooks"
+    );
+    assert!(
+        out_text.contains("Ask the user once")
+            && out_text.contains("npx impeccable hooks trust")
+            && out_text.contains("--trust-hooks")
+            && out_text.contains("/hooks"),
+        "expected ask-once hook guidance: {out_text}"
+    );
+
+    // 5b. Explicit `impeccable hooks trust` respects IMPECCABLE_NO_CODEX_TRUST=1,
+    // and when unset trusts Impeccable's user-scope hooks cleanly.
+    b.env.insert("IMPECCABLE_NO_CODEX_TRUST".into(), "1".into());
+    let skipped = b.run_in(&project, &["hooks", "trust"]);
+    assert!(skipped.status.success(), "hooks trust under opt-out failed: {}", text(&skipped));
+    assert!(text(&skipped).contains("IMPECCABLE_NO_CODEX_TRUST"), "{}", text(&skipped));
+    assert!(
+        !trusted_list.exists() || fs::read_to_string(&trusted_list).unwrap_or_default().trim().is_empty(),
+        "hooks trust must honor IMPECCABLE_NO_CODEX_TRUST=1"
+    );
+
+    b.env.remove("IMPECCABLE_NO_CODEX_TRUST");
+    let trusted_cmd = b.run_in(&project, &["hooks", "trust"]);
+    assert!(trusted_cmd.status.success(), "hooks trust failed: {}", text(&trusted_cmd));
+    assert!(text(&trusted_cmd).contains("Codex: trusted"), "{}", text(&trusted_cmd));
+    let trusted_after_cmd = fs::read_to_string(&trusted_list).expect("hooks trust should trust Codex hooks");
+    assert!(trusted_after_cmd.contains(":post_tool_use:") && trusted_after_cmd.contains(":stop:"), "{trusted_after_cmd}");
+
+    // Once hooks are already trusted, a repeat update prints no redundant ask-once prompt.
+    let repeat = b.run_in(&project, &["update", "-y", "--user", "--providers=codex"]);
+    assert!(repeat.status.success(), "repeat update failed: {}", text(&repeat));
+    assert!(!text(&repeat).contains("Ask the user once"), "already-trusted hooks should not prompt again: {}", text(&repeat));
+
+    // Clearing trust and passing `--trust-hooks` explicitly trusts user-scope hooks on update.
+    fs::remove_file(&trusted_list).unwrap();
+    let explicit_flag = b.run_in(&project, &["update", "-y", "--user", "--providers=codex", "--trust-hooks"]);
+    assert!(explicit_flag.status.success(), "explicit --trust-hooks failed: {}", text(&explicit_flag));
+    let trusted_after_flag = fs::read_to_string(&trusted_list).expect("--trust-hooks should trust Codex hooks");
+    assert!(trusted_after_flag.contains(":post_tool_use:") && trusted_after_flag.contains(":stop:"), "{trusted_after_flag}");
+
+    // `loop connect --upgrade` still trusts Loop + user skill hooks when IMPECCABLE_NO_CODEX_TRUST is unset.
+    let up_default = b.run_in(&project, &["loop", "connect", "--upgrade", "--agent", "codex"]);
+    assert!(up_default.status.success(), "default upgrade failed: {}", text(&up_default));
+    let trusted_before = fs::read(&trusted_list).expect("default upgrade should trust Codex hooks");
+    let trusted_str = String::from_utf8_lossy(&trusted_before);
+    assert!(trusted_str.contains(":post_tool_use:") && trusted_str.contains(":stop:"), "{trusted_str}");
+
+    // 6. Teardown with IMPECCABLE_NO_CODEX_TRUST=1 (`loop disconnect` + `logout`):
+    // hooks are removed from hooks.json while existing trust entries stay byte-for-byte unchanged.
+    b.env.insert("IMPECCABLE_NO_CODEX_TRUST".into(), "1".into());
+    let disc = b.run_in(&project, &["loop", "disconnect"]);
+    assert!(disc.status.success(), "loop disconnect failed: {}", text(&disc));
+    assert_eq!(
+        fs::read(&trusted_list).unwrap(),
+        trusted_before,
+        "loop disconnect modified Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1"
+    );
+    let after_disc = fs::read_to_string(codex.join("hooks.json")).unwrap();
+    assert!(!after_disc.contains("loop-hook"), "Loop hooks should be removed on disconnect: {after_disc}");
+
+    // Seed a SessionStart hook and a file-backed sign-in, then run `logout` with IMPECCABLE_NO_CODEX_TRUST=1.
+    let mut hooks_v: serde_json::Value = serde_json::from_str(&after_disc).unwrap();
+    hooks_v["hooks"]["SessionStart"] = serde_json::json!([{
+        "hooks": [{
+            "type": "command",
+            "command": "IMPECCABLE_HOOK_HARNESS=codex '/tmp/fake-launcher' hook",
+            "timeout": 5
+        }]
+    }]);
+    fs::write(codex.join("hooks.json"), hooks_v.to_string()).unwrap();
+    let account = impeccable_account::config::Account {
+        issuer: ACCOUNT.into(),
+        home: PathBuf::from(&b.env["IMPECCABLE_HOME"]),
+    };
+    let store = impeccable_account::store::Store::new(&account);
+    let lock = store.lock().unwrap();
+    let state = impeccable_account::store::State {
+        taste: false,
+        schema: 1,
+        scopes: vec![],
+        issuer: ACCOUNT.into(),
+        generation: 1,
+        signed_in: true,
+        backend: impeccable_account::store::Backend::File,
+        token_endpoint: format!("{ACCOUNT}/oauth/token"),
+        revocation_endpoint: None,
+        login: 1,
+        signed_out_at: 0,
+        file_until_signed: false,
+    };
+    let secret = impeccable_account::store::Secret {
+        generation: 1,
+        refresh_token: "rt".into(),
+        access_token: "at".into(),
+        access_expires_at: impeccable_account::session::now() + 3600,
+    };
+    store.save(&lock, &state, &secret).unwrap();
+    drop(lock);
+
+    let lo = b.run_in(&project, &["logout"]);
+    assert!(lo.status.success(), "logout failed: {}", text(&lo));
+    assert_eq!(
+        fs::read(&trusted_list).unwrap(),
+        trusted_before,
+        "logout modified Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1"
+    );
+    let after_lo = fs::read_to_string(codex.join("hooks.json")).unwrap();
+    assert!(
+        !after_lo.contains("IMPECCABLE_HOOK_HARNESS=codex"),
+        "SessionStart hook should be removed on logout: {after_lo}"
+    );
+}
+
+#[test]
+fn hooks_trust_enables_pending_hermes_plugin_on_explicit_opt_in() {
+    let mut b = Box::new("hermes-hooks-trust");
+    let hermes_home = b.home().join(".hermes");
+    let plugin_dir = hermes_home.join("plugins/impeccable-design-hook");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    for file in ["plugin.yaml", "__init__.py"] {
+        fs::write(plugin_dir.join(file), "# test plugin\n").unwrap();
+    }
+    let enabled_log = b.root.join("hermes-enabled.log");
+    script(
+        &b.root.join("bin/hermes"),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nif [ \"$1\" = plugins ] && [ \"$2\" = enable ]; then\n  printf 'plugins:\\n  enabled:\\n    - %s\\n' \"$3\" > '{}/config.yaml'\nfi\nexit 0\n",
+            enabled_log.display(),
+            hermes_home.display(),
+        ),
+    );
+    b.env.insert("HERMES_HOME".into(), hermes_home.display().to_string());
+
+    // Explicit `impeccable hooks trust` enables the pending Hermes plugin.
+    let out = b.run_in(b.root.as_path(), &["hooks", "trust"]);
+    assert!(out.status.success(), "hooks trust failed: {}", text(&out));
+    assert!(text(&out).contains("Hermes: enabled"), "{}", text(&out));
+    assert_eq!(
+        fs::read_to_string(&enabled_log).unwrap().trim(),
+        "plugins enable impeccable-design-hook"
+    );
+
+    // Running `impeccable hooks trust` a second time reports nothing pending.
+    let again = b.run_in(b.root.as_path(), &["hooks", "trust"]);
+    assert!(again.status.success(), "second hooks trust failed: {}", text(&again));
+    assert!(
+        text(&again).contains("No pending Impeccable hooks need approval"),
+        "{}",
+        text(&again)
+    );
+}
+
+#[test]
 fn first_run_consolidates_owned_impeccable_bins_without_rewriting_mcp_configs() {
     use sha2::{Digest, Sha256};
 
