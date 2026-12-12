@@ -188,6 +188,7 @@ mod tests {
                     "token_endpoint":format!("{issuer}/token"),
                     "code_challenge_methods_supported":["S256"],
                     "authorization_response_iss_parameter_supported":true,
+                    "impeccable_taste_beta":false,
                     "scopes_supported":["taste:read"]
                 }).to_string();
                 write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();

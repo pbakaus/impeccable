@@ -726,6 +726,7 @@ impl Store {
     /// issuer wrote is left alone, and the change is ordered with theirs by
     /// [`Store::taste_lock_for`].
     pub fn clear_taste(&self, _lock: &Lock) {
+        crate::taste::clear_bg_paused(&self.account);
         if let Ok(taste) = Store::taste_lock_for(&self.account.home, Duration::from_secs(3)) {
             self.clear_taste_holding(&taste);
         }

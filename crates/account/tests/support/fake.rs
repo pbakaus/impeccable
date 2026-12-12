@@ -26,6 +26,11 @@ pub struct Knobs {
     pub setup_denied: bool,
     pub taste: bool,
     pub taste_denied: bool,
+    /// Service runs Taste as an opt-in beta (`impeccable_taste_beta: true`).
+    pub taste_beta: bool,
+    /// When `taste_beta` is true, whether this person opted into Taste beta on
+    /// the server (so `/app/oauth/authorize` grants `taste:read` on consent).
+    pub taste_beta_joined: bool,
     pub foundations: bool,
     pub foundations_denied: bool,
     pub design: bool,
@@ -477,6 +482,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         scopes
                     }),
                     "impeccable_cli_mcp": knobs.lock().unwrap().cli_mcp,
+                    "impeccable_taste_beta": knobs.lock().unwrap().taste_beta,
                     "impeccable_sign_in_open": !knobs.lock().unwrap().sign_in_closed,
                 }),
             ),
@@ -521,20 +527,31 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         (
                             q["code_challenge"].clone(),
                             redirect.clone(),
-                            scope
-                                .split_whitespace()
-                                .filter(|s| match *s {
-                                    "health:write" => !k.health_denied,
-                                    "setup:write" => !k.setup_denied,
-                                    "foundations:write" => !k.foundations_denied,
-                                    "taste:read" => !k.taste_denied,
-                                    "design:write" => !k.design_denied,
-                                    "design:read" => !k.design_read_denied,
-                                    "critiques:write" => !k.critiques_denied,
-                                    _ => true,
-                                })
-                                .collect::<Vec<_>>()
-                                .join(" "),
+                            {
+                                let mut granted: Vec<&str> = scope
+                                    .split_whitespace()
+                                    .filter(|s| match *s {
+                                        "health:write" => !k.health_denied,
+                                        "setup:write" => !k.setup_denied,
+                                        "foundations:write" => !k.foundations_denied,
+                                        "taste:read" => !k.taste_denied && (!k.taste_beta || k.taste_beta_joined),
+                                        "taste:write" => !k.taste_denied && (!k.taste_beta || k.taste_beta_joined),
+                                        "design:write" => !k.design_denied,
+                                        "design:read" => !k.design_read_denied,
+                                        "critiques:write" => !k.critiques_denied,
+                                        _ => true,
+                                    })
+                                    .collect();
+                                if k.taste_beta && k.taste_beta_joined && !k.taste_denied {
+                                    if !granted.contains(&"taste:read") {
+                                        granted.push("taste:read");
+                                    }
+                                    if k.cli_mcp && !granted.contains(&"taste:write") {
+                                        granted.push("taste:write");
+                                    }
+                                }
+                                granted.join(" ")
+                            },
                         ),
                     );
                     let mut loc = url::Url::parse(&redirect).unwrap();

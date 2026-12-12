@@ -118,6 +118,11 @@ pub enum SessionError {
     NotSignedIn,
     /// The service no longer honours the refresh token; signed out locally.
     Expired,
+    /// Another Impeccable process held the lifecycle lock past the wait budget.
+    Busy(String),
+    /// The OS credential store (e.g. macOS Keychain) refused or was unavailable
+    /// without user interaction.
+    CredentialStore(String),
     Api(ApiError),
     Local(String),
 }
@@ -128,7 +133,9 @@ impl std::fmt::Display for SessionError {
             SessionError::NotSignedIn => f.write_str("not signed in"),
             SessionError::Expired => f.write_str("your sign-in expired"),
             SessionError::Api(e) => write!(f, "{e}"),
-            SessionError::Local(e) => f.write_str(e),
+            SessionError::Busy(e) | SessionError::CredentialStore(e) | SessionError::Local(e) => {
+                f.write_str(e)
+            }
         }
     }
 }
@@ -474,17 +481,54 @@ impl Session {
             noninteractive: true,
         })
     }
+}
+
+/// Outcome of a non-interactive background credential load, distinguishing a
+/// transient lock contention / deadline miss or signed-out state from a
+/// credential/keychain refusal.
+pub(crate) enum UploadLoad {
+    Ready(Session),
+    /// Not signed in (no recorded sign-in or signed out).
+    NotSignedIn,
+    /// Another worker held the account lock, a replacement login was mid-write,
+    /// or the read budget elapsed.
+    Busy,
+    /// Credentials could not be read non-interactively (e.g. keychain locked,
+    /// denied, missing, or missing/corrupt secret for a signed-in account).
+    Refused,
+}
+
+impl Session {
+    /// [`Session::load_for_upload`] distinguishing lock contention and signed-out
+    /// state from a non-interactive credential/keychain refusal.
+    pub(crate) fn try_load_for_upload(
+        account: &Account,
+        wait: std::time::Duration,
+    ) -> UploadLoad {
+        let account = account.clone();
+        read_within(wait, move || {
+            let store = Store::new(&account);
+            let Ok(lock) = store.lock_for(std::time::Duration::ZERO) else {
+                return UploadLoad::Busy;
+            };
+            Self::load_for_upload_outcome_with(
+                &account,
+                &lock,
+                MigrationPolicy::current(),
+                crate::store::env_credential_store_override(),
+                &mut RealOps,
+            )
+        })
+        .unwrap_or(UploadLoad::Busy)
+    }
 
     /// Read existing credentials without prompting, with a caller-owned deadline.
     /// The worker only reads; timing out cannot rotate tokens or upload later.
     pub(crate) fn load_for_upload(account: &Account, wait: std::time::Duration) -> Option<Session> {
-        let account = account.clone();
-        read_within(wait, move || {
-            let store = Store::new(&account);
-            let lock = store.lock_for(std::time::Duration::ZERO).ok()?;
-            Self::load_for_upload_locked(&account, &lock)
-        })
-        .flatten()
+        match Self::try_load_for_upload(account, wait) {
+            UploadLoad::Ready(session) => Some(session),
+            UploadLoad::NotSignedIn | UploadLoad::Busy | UploadLoad::Refused => None,
+        }
     }
 
     /// `load_for_upload`, waiting up to `wait` for the sign-in lock instead of trying it once:
@@ -530,7 +574,81 @@ impl Session {
         store_override: Option<Backend>,
         ops: &mut dyn SecretOps,
     ) -> Option<Session> {
-        Self::load_noninteractive_locked_with(account, lock, policy, store_override, ops).ok()
+        match Self::load_for_upload_outcome_with(account, lock, policy, store_override, ops) {
+            UploadLoad::Ready(session) => Some(session),
+            UploadLoad::NotSignedIn | UploadLoad::Busy | UploadLoad::Refused => None,
+        }
+    }
+
+    fn load_for_upload_outcome_with(
+        account: &Account,
+        lock: &Lock,
+        policy: MigrationPolicy,
+        store_override: Option<Backend>,
+        ops: &mut dyn SecretOps,
+    ) -> UploadLoad {
+        let store = Store::new(account);
+        let mut state = match ops.try_state(&store) {
+            Ok(Some(state)) if state.signed_in => state,
+            Ok(_) => return UploadLoad::NotSignedIn,
+            Err(_) => return UploadLoad::Busy,
+        };
+        if state.backend == Backend::Keychain && state.pending_file_cleanup {
+            ops.finish_pending_file_cleanup(&store, lock, &mut state);
+        }
+        let secret = match ops.read_noninteractive(&store, &state) {
+            Ok(Some(secret)) => secret,
+            Ok(None) | Err(_) => return UploadLoad::Refused,
+        };
+        // Never adopt the secret-first crash window of a replacement login.
+        if secret.generation != state.generation {
+            return UploadLoad::Busy;
+        }
+        if policy == MigrationPolicy::MoveKeychainToFile
+            && store_override != Some(Backend::Keychain)
+            && state.backend == Backend::Keychain
+        {
+            let next_gen = state.generation + 1;
+            let mut next_state = State {
+                backend: Backend::File,
+                file_until_signed: true,
+                pending_file_cleanup: false,
+                generation: next_gen,
+                ..state.clone()
+            };
+            let next_secret = Secret {
+                generation: next_gen,
+                ..secret.clone()
+            };
+            if ops
+                .save_noninteractive(&store, lock, &mut next_state, &next_secret)
+                .is_ok()
+            {
+                return UploadLoad::Ready(Session {
+                    client: Client::new(account),
+                    store,
+                    state: next_state,
+                    secret: next_secret,
+                    noninteractive: true,
+                });
+            }
+        }
+        let (state, secret) = Self::maybe_return_file_to_keychain_locked(
+            &store,
+            lock,
+            state,
+            secret,
+            policy,
+            store_override,
+            ops,
+        );
+        UploadLoad::Ready(Session {
+            client: Client::new(account),
+            store,
+            state,
+            secret,
+            noninteractive: true,
+        })
     }
 
     /// Uploads with a short deadline skip refresh rather than risk losing a rotated token.
@@ -561,7 +679,7 @@ impl Session {
         if self.secret.access_expires_at > now() + SKEW_SECS {
             return Ok(self.secret.access_token.clone());
         }
-        let lock = self.store.lock_for(wait).map_err(SessionError::Local)?;
+        let lock = self.store.lock_for(wait).map_err(SessionError::Busy)?;
         self.refresh_holding(&lock)?;
         Ok(self.secret.access_token.clone())
     }
@@ -576,7 +694,7 @@ impl Session {
 
     /// Rotate the tokens under the lock (see the module note).
     pub fn refresh(&mut self) -> Result<(), SessionError> {
-        let lock = self.store.lock().map_err(SessionError::Local)?;
+        let lock = self.store.lock().map_err(SessionError::Busy)?;
         self.refresh_holding(&lock)
     }
 
@@ -590,7 +708,10 @@ impl Session {
         let secret = if self.noninteractive {
             self.store
                 .try_secret_noninteractive(&state)
-                .map_err(SessionError::Local)?
+                .map_err(|e| match state.backend {
+                    Backend::Keychain => SessionError::CredentialStore(e),
+                    Backend::File => SessionError::Local(e),
+                })?
         } else {
             self.store.secret(&state)
         }
@@ -607,7 +728,9 @@ impl Session {
         // Check that a non-interactive caller can persist a rotated token before
         // spending the single-use refresh token on the server.
         if self.noninteractive && !self.store.can_save_noninteractive(&state) {
-            return Err(SessionError::NotSignedIn);
+            return Err(SessionError::CredentialStore(
+                "credential store is unavailable without user interaction".into(),
+            ));
         }
         match oauth::refresh(
             &self.client,
@@ -642,7 +765,10 @@ impl Session {
                 } else {
                     self.store.save(lock, &next_state, &next_secret)
                 };
-                saved.map_err(SessionError::Local)?;
+                saved.map_err(|e| match next_state.backend {
+                    Backend::Keychain if self.noninteractive => SessionError::CredentialStore(e),
+                    _ => SessionError::Local(e),
+                })?;
                 self.state = next_state;
                 self.secret = next_secret;
                 Ok(())
@@ -741,9 +867,9 @@ impl Session {
         let lock = self
             .store
             .lock_for(left(by))
-            .map_err(SessionError::Local)?;
+            .map_err(SessionError::Busy)?;
         if left(by).is_zero() {
-            return Err(SessionError::Local("out of time to renew the sign-in".into()));
+            return Err(SessionError::Busy("out of time to renew the sign-in".into()));
         }
         let ordinary = Client::new(self.account());
         let kept = std::mem::replace(&mut self.client, ordinary);
