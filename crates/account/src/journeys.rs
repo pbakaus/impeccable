@@ -265,7 +265,7 @@ fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
             _ => Stop::Unknown,
         },
         SessionError::Api(ApiError::Network(_)) => Stop::Unreachable,
-        SessionError::Local(e) => {
+        SessionError::Busy(e) | SessionError::CredentialStore(e) | SessionError::Local(e) => {
             Stop::SignIn(unreadable(env, e))
         }
     }
@@ -610,7 +610,7 @@ impl Door {
     /// Out of time for the sign-in step, it is a read that didn't answer.
     fn get_by(&mut self, path: &str, by: Instant) -> Result<Value, Stop> {
         self.session.get_by(path, by).map_err(|e| match e {
-            SessionError::Local(_) if Instant::now() >= by => Stop::Unreachable,
+            SessionError::Busy(_) | SessionError::Local(_) if Instant::now() >= by => Stop::Unreachable,
             e => stop_of(e, &self.env),
         })
     }

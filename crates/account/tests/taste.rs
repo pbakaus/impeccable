@@ -70,11 +70,14 @@ fn refresh_sanitizes_limits_revalidates_and_deletes() {
     taste::run_refresh(&[], &mut io);
     assert_eq!(read(), refreshed);
     for status in [404, 403] {
+        // Each 403/404 pauses background refresh for the current login; sign in cleanly per case.
+        login(&io.env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
         std::fs::write(&path, refreshed.to_string()).unwrap();
         fake.route("GET", "/cli/v1/taste", status, vec![], "");
         taste::run_refresh(&[], &mut io);
         assert!(!path.exists());
     }
+    login(&io.env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
     std::fs::write(&path, refreshed.to_string()).unwrap();
     io.env.insert("IMPECCABLE_NO_TASTE".into(), "1".into());
     assert!(!taste::wanted(&io));
@@ -87,6 +90,7 @@ fn refresh_sanitizes_limits_revalidates_and_deletes() {
     assert_eq!(read(), refreshed);
     // A pause answers 200 with no rules: the old rules leave the copy at once.
     for state in ["paused", "plan", "empty"] {
+        login(&io.env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
         std::fs::write(&path, refreshed.to_string()).unwrap();
         fake.route("GET", "/cli/v1/taste", 200, vec![], json!({"version": 1, "state": state, "rules": []}).to_string());
         taste::run_refresh(&[], &mut io);
@@ -365,8 +369,14 @@ fn background_refresh_stops_for_beta_non_opt_in_plan_paused_and_auth_refusal() {
     for focus in [None, Some("web"), Some("slides"), Some("motion")] {
         assert!(!taste::wanted_for(&io, focus), "beta non-opt-in must stop background polling for {focus:?}");
     }
+    // A second detached worker must also skip the network for every pause reason, not only keychain.
+    let hits_after_beta = fake.hits("/cli/v1/taste");
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    assert_eq!(fake.hits("/cli/v1/taste"), hits_after_beta);
 
-    // 2. Explicit foreground `impeccable taste` once the person opts in clears the pause.
+    // 2. Explicit foreground `impeccable taste --focus web` once the person opts in clears the
+    // login-bound pause marker and restores scheduling even if whole `taste.json` still holds
+    // the old beta entry.
     fake.route(
         "GET",
         "/cli/v1/taste",
@@ -381,13 +391,45 @@ fn background_refresh_stops_for_beta_non_opt_in_plan_paused_and_auth_refusal() {
         .to_string(),
     );
     let (mut fg_io, _) = Io::captured("", io.cwd.clone(), io.env.clone());
-    assert_eq!(taste::run(&[], &mut fg_io), 0);
+    assert_eq!(taste::run(&["--focus".into(), "web".into()], &mut fg_io), 0);
+    assert!(taste::wanted(&io), "clearing the marker via foreground read must restore whole-taste scheduling");
+
+    // 2b. Plain `paused` reply also writes the login-bound marker and stops background workers.
+    fake.route(
+        "GET",
+        "/cli/v1/taste",
+        200,
+        vec![],
+        json!({ "version": 1, "state": "paused", "rules": [] }).to_string(),
+    );
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    assert!(!taste::wanted(&io));
+    let hits_after_paused = fake.hits("/cli/v1/taste");
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    assert_eq!(fake.hits("/cli/v1/taste"), hits_after_paused);
+
+    // Foreground recovery clears the paused marker again.
+    fake.route(
+        "GET",
+        "/cli/v1/taste",
+        200,
+        vec![("etag", "\"ready-2\"".into())],
+        json!({
+            "version": 1,
+            "state": "ready",
+            "rules": [{"id": "sq", "direction": "prefer", "text": "Square corners"}],
+            "say": ""
+        })
+        .to_string(),
+    );
+    let (mut fg_io2, _) = Io::captured("", io.cwd.clone(), io.env.clone());
+    assert_eq!(taste::run(&[], &mut fg_io2), 0);
     let mut ready_cached: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     ready_cached["fetchedAt"] = 1.into();
     std::fs::write(&path, ready_cached.to_string()).unwrap();
-    assert!(taste::wanted(&io), "opting in via foreground read must re-enable background refresh");
+    assert!(taste::wanted(&io));
 
-    // 3. Plan-ineligible reply stops background polling.
+    // 3. Plan-ineligible reply stops background polling and subsequent workers.
     fake.route(
         "GET",
         "/cli/v1/taste",
@@ -398,17 +440,30 @@ fn background_refresh_stops_for_beta_non_opt_in_plan_paused_and_auth_refusal() {
     assert_eq!(taste::run_refresh(&[], &mut io), 0);
     assert!(!taste::wanted(&io));
     assert!(!taste::wanted_for(&io, Some("web")));
+    let hits_after_plan = fake.hits("/cli/v1/taste");
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    assert_eq!(fake.hits("/cli/v1/taste"), hits_after_plan);
 
-    // 4. Auth/401/403 refusal stops background polling until next interactive sign-in.
+    // 4. Auth/401/403 refusal stops background polling and workers until next interactive sign-in.
     login(&io.env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
     assert!(taste::wanted(&io));
     fake.route("GET", "/cli/v1/taste", 403, vec![], json!({"error": "not_entitled"}).to_string());
     assert_eq!(taste::run_refresh(&[], &mut io), 0);
     assert!(!taste::wanted(&io), "403 must stop background retry loop until next sign-in");
+    let hits_after_403 = fake.hits("/cli/v1/taste");
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    assert_eq!(fake.hits("/cli/v1/taste"), hits_after_403);
+
+    // 4b. Lock contention must NOT record a keychain refusal pause.
+    login(&io.env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
+    assert!(taste::wanted(&io));
+    let held_lock = Store::new(&account).lock().unwrap();
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    drop(held_lock);
+    assert!(taste::wanted(&io), "lock contention must never pause background taste permanently");
 
     // 5. Credential/keychain refusal (missing credentials while state.json says signed_in)
     // stops both `wanted` and subsequent `run_refresh` calls until next interactive sign-in.
-    login(&io.env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
     assert!(taste::wanted(&io));
     std::fs::remove_file(account.dir().join("credentials.json")).unwrap();
     let hits_before = fake.hits("/cli/v1/taste");

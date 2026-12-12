@@ -82,7 +82,10 @@ pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> 
     let authorization_endpoint = s("authorization_endpoint").filter(|e| browser_safe(e, account));
     let token_endpoint = s("token_endpoint").filter(|e| on_origin(e, &account.issuer));
     let revocation_endpoint = s("revocation_endpoint").filter(|e| on_origin(e, &account.issuer));
-    let taste_beta = doc.get("impeccable_taste_beta") == Some(&serde_json::Value::Bool(true));
+    // Taste is an opt-in beta unless the server explicitly advertises
+    // `impeccable_taste_beta: false` (GA). Missing or malformed metadata fails
+    // closed so older or unknown servers never receive unsolicited Taste scope requests.
+    let taste_beta = doc.get("impeccable_taste_beta") != Some(&serde_json::Value::Bool(false));
     match (authorization_endpoint, token_endpoint) {
         (Some(authorization_endpoint), Some(token_endpoint)) => Ok(Metadata {
             authorization_endpoint,
@@ -555,7 +558,10 @@ fn tokens(v: serde_json::Value, fallback: &[String]) -> Result<Tokens, ApiError>
         v.get("expires_in").and_then(|e| e.as_u64()),
     ) {
         (Some(access_token), Some(refresh_token), Some(expires_in)) if bearer => {
-            // RFC 6749: omission means the requested (or previously held) scope.
+            // RFC 6749 §5.1: an omitted `scope` means the requested (on exchange) or
+            // previously held (on refresh) scope. During Taste beta (`impeccable_taste_beta`
+            // absent, malformed, or `true`), `pending.requested_scopes` omits `taste:read`
+            // and `taste:write`, so an omitted token `scope` never grants Taste by fallback.
             let scopes: Vec<String> = match v.get("scope") {
                 None => fallback.to_vec(),
                 Some(serde_json::Value::String(s)) => {
@@ -870,5 +876,68 @@ mod omitted_scope_regressions {
             resp.starts_with("HTTP/1.1 303 See Other\r\nlocation: https://impeccable.style/app/-/plan\r\n"),
             "{resp}"
         );
+    }
+
+    #[test]
+    fn missing_or_malformed_taste_beta_metadata_suppresses_taste_scopes() {
+        let cases: &[(&str, Option<serde_json::Value>, bool)] = &[
+            ("missing", None, true),
+            ("true", Some(serde_json::json!(true)), true),
+            ("string-false", Some(serde_json::json!("false")), true),
+            ("zero", Some(serde_json::json!(0)), true),
+            ("null", Some(serde_json::json!(null)), true),
+            ("explicit-false", Some(serde_json::json!(false)), false),
+        ];
+        for (label, flag, expect_beta) in cases {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let issuer = format!("http://{}", listener.local_addr().unwrap());
+            let mut doc = serde_json::json!({
+                "issuer": issuer,
+                "authorization_endpoint": format!("{issuer}/authorize"),
+                "token_endpoint": format!("{issuer}/token"),
+                "code_challenge_methods_supported": ["S256"],
+                "authorization_response_iss_parameter_supported": true,
+                "impeccable_cli_mcp": true,
+                "scopes_supported": ["entitlement:read", "taste:read", "taste:write", "needs-you:read"]
+            });
+            if let Some(v) = flag {
+                doc["impeccable_taste_beta"] = v.clone();
+            }
+            let body = doc.to_string();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+            });
+            let account = Account {
+                issuer,
+                home: std::env::temp_dir(),
+            };
+            let meta = metadata(&Client::new(&account), &account).unwrap();
+            server.join().unwrap();
+            assert_eq!(meta.taste_beta, *expect_beta, "{label}");
+            assert_eq!(meta.taste, !*expect_beta, "{label}");
+            let requested = scopes(&meta);
+            assert_eq!(
+                requested.split_whitespace().any(|s| s == TASTE_READ_SCOPE),
+                !*expect_beta,
+                "{label}: {requested}"
+            );
+            assert_eq!(
+                requested.split_whitespace().any(|s| s == "taste:write"),
+                !*expect_beta,
+                "{label}: {requested}"
+            );
+            assert!(
+                requested.split_whitespace().any(|s| s == "needs-you:read"),
+                "{label}: {requested}"
+            );
+        }
     }
 }
