@@ -275,6 +275,25 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
     }
   });
 
+  it('names itself npx impeccable@<its version> when the package publishes to the beta tag, npx impeccable otherwise', async () => {
+    const version = JSON.parse(fs.readFileSync(PKG_PATH, 'utf8')).version;
+    for (const [publishConfig, want] of [[{ tag: 'beta' }, `npx impeccable@${version}`], [undefined, 'npx impeccable']]) {
+      const { dir, shim } = stageShim();
+      const pkgFile = path.join(dir, 'package.json');
+      const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
+      delete pkg.publishConfig;
+      if (publishConfig) pkg.publishConfig = publishConfig;
+      fs.writeFileSync(pkgFile, JSON.stringify(pkg));
+      const bin = path.join(dir, 'echo-self');
+      fs.writeFileSync(bin, '#!/bin/sh\necho "self=$IMPECCABLE_SELF"\n', { mode: 0o755 });
+      const env = { ...process.env, IMPECCABLE_HOME: dir, IMPECCABLE_DOWNLOAD_BASE: base, IMPECCABLE_BIN: bin };
+      delete env.IMPECCABLE_SELF;
+      const res = await run(shim, ['x'], env);
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.stdout.trim(), `self=${want}`);
+    }
+  });
+
   it('prefers IMPECCABLE_BIN and never downloads', async () => {
     const { dir, shim } = stageShim();
     const bin = path.join(dir, 'preinstalled');
@@ -338,5 +357,25 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
     assert.match(res.stdout, /from-platform-package hi/);
     assert.deepEqual(requests, []);
     assert.deepEqual(cacheEntries(dir), []);
+  });
+
+  it('seeds the verified user cache from a platform package whose digest matches the manifest', async () => {
+    const { dir, shim } = stageShim();
+    const pkgDir = path.join(dir, 'node_modules', PLATFORM_PKG);
+    fs.mkdirSync(path.join(pkgDir, 'bin'), { recursive: true });
+    fs.writeFileSync(
+      path.join(pkgDir, 'package.json'),
+      `${JSON.stringify({ name: PLATFORM_PKG, version: VERSION }, null, 2)}\n`,
+    );
+    fs.writeFileSync(path.join(pkgDir, 'bin', 'impeccable'), PAYLOAD, { mode: 0o755 });
+    const env = { ...process.env, IMPECCABLE_HOME: dir, IMPECCABLE_DOWNLOAD_BASE: base };
+    delete env.IMPECCABLE_BIN;
+    const res = await run(shim, ['hi'], env);
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /fake-engine hi/);
+    assert.deepEqual(requests, []);
+    const cached = path.join(dir, 'bin', VERSION, 'impeccable');
+    assert.deepEqual(fs.readFileSync(cached), PAYLOAD);
+    assert.equal(fs.readFileSync(`${cached}.verified`, 'utf8'), `${DIGEST} ${PAYLOAD.length}\n`);
   });
 });

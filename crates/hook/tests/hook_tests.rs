@@ -1652,9 +1652,6 @@ fn harness_detection_and_github_normalization() {
     );
     let vscode = rt_with("/p", env(&[("IMPECCABLE_HOOK_HARNESS", "vscode")]));
     assert_eq!(resolve_harness(&vscode, None), "vscode");
-    // Grok honors the manifest's `env` too, so its event shape still wins.
-    let grok_shaped: Map<String, Value> = json!({"hookEventName": "PostToolUse", "toolName": "Edit", "toolInput": {}}).as_object().unwrap().clone();
-    assert_eq!(resolve_harness(&vscode, Some(&grok_shaped)), "grok");
     assert_eq!(
         payload("t", "PostToolUse", "cursor"),
         r#"{"additional_context":"t"}"#
@@ -2783,106 +2780,46 @@ fn admin_on_repairs_legacy_mjs_manifests_to_the_launcher_form() {
     assert_eq!(local["permissions"]["allow"], json!(["Bash(ls)"]));
 }
 
-/// A Grok manifest an earlier `hooks on` wrote carried Claude's description
-/// and no guard; a re-run leaves what a fresh install writes (#1307).
+/// Retired `.grok` cleanup: `hooks reset` still removes a leftover Impeccable
+/// hook entry from `.grok/hooks/impeccable.json` without touching other hooks.
 #[test]
-fn admin_on_repairs_an_old_grok_manifest_to_the_installer_form() {
+fn admin_reset_prunes_retired_grok_manifest() {
     let t = Tmp::new();
     let r = rt(&t.path());
-    std::fs::create_dir_all(t.0.join(".grok/skills/impeccable")).unwrap();
-    let bare = "\".grok/skills/impeccable/scripts/impeccable\" hook";
+    let cmd = "\".grok/skills/impeccable/scripts/impeccable\" hook";
     t.write(".grok/hooks/impeccable.json", &json!({
-        "description": impeccable_context::hook_wiring::CLAUDE_MANIFEST_DESCRIPTION,
         "hooks": {
-            "PostToolUse": [{ "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": bare, "timeout": 5, "statusMessage": "Checking UI changes" }] }],
-            "Stop": [{ "hooks": [{ "type": "command", "command": bare, "timeout": 30, "statusMessage": "Design deep pass" }] }]
+            "PostToolUse": [
+                { "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": cmd, "timeout": 5 }] },
+                { "matcher": "Bash", "hooks": [{ "type": "command", "command": "echo keep" }] }
+            ]
         }
     }).to_string());
-    let (out, _, code) = admin_run(&r, &["on"]);
+    let (out, _, code) = admin_run(&r, &["reset"]);
     assert_eq!(code, 0, "{out}");
-    let repaired = t.read(".grok/hooks/impeccable.json");
-    assert!(!repaired.contains("\"description\""), "{repaired}");
-    if !cfg!(windows) {
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/hook-manifests/grok-hooks.json");
-        assert_eq!(repaired.trim_end(), std::fs::read_to_string(fixture).unwrap().trim_end());
-    }
+    assert!(out.contains(".grok"), "{out}");
+    let after = t.read(".grok/hooks/impeccable.json");
+    assert!(!after.contains("impeccable"), "{after}");
+    assert!(after.contains("echo keep"), "{after}");
 }
 
-// ── Grok Build + Codex (#646, #603, upstream 35ae0733/bfe634e2/3c442af7/c9e7cd8a) ──
+// ── Codex + GitHub (#603) ──
 
 const MIXED_CSS: &str = ".title { background: linear-gradient(90deg, #f472b6, #a78bfa); -webkit-background-clip: text; color: transparent; }\n.card { border-left: 4px solid #6366f1; border-radius: 8px; }\n";
 
 #[test]
-fn grok_and_codex_harness_detection() {
+fn codex_and_github_harness_detection() {
     let r = rt("/p");
-    // Grok Build camelCase envelope wins over the old GitHub heuristic.
-    let grok = json!({
-        "hookEventName": "post_tool_use", "sessionId": "g1", "cwd": "/w",
-        "toolName": "str_replace", "toolInput": { "file_path": "src/a.css" },
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-    assert_eq!(resolve_harness(&r, Some(&grok)), "grok");
-    // GitHub Copilot still classifies by toolArgs.
+    // GitHub Copilot classifies by toolArgs.
     let gh = json!({ "toolName": "str_replace_editor", "toolArgs": "{}" }).as_object().cloned().unwrap();
     assert_eq!(resolve_harness(&r, Some(&gh)), "github");
-    // A Stop envelope with only hookEventName is Grok too.
-    let grok_stop = json!({ "hookEventName": "stop", "sessionId": "g1", "cwd": "/w" }).as_object().cloned().unwrap();
-    assert_eq!(resolve_harness(&r, Some(&grok_stop)), "grok");
     // Codex turn-scoped events carry turn_id; Claude Code does not.
     let codex = json!({ "hook_event_name": "Stop", "session_id": "s", "turn_id": "t-1" }).as_object().cloned().unwrap();
     assert_eq!(resolve_harness(&r, Some(&codex)), "codex");
     let claude = json!({ "hook_event_name": "Stop", "session_id": "s" }).as_object().cloned().unwrap();
     assert_eq!(resolve_harness(&r, Some(&claude)), "claude");
-    // Explicit env overrides.
-    let forced = rt_with("/p", env(&[("IMPECCABLE_HOOK_HARNESS", "grok")]));
-    assert_eq!(resolve_harness(&forced, Some(&gh)), "grok");
-    // Stop detection matches both casings, on the raw stdin shape.
-    assert!(is_stop_event(&grok_stop));
+    // Stop detection matches Claude's raw stdin shape.
     assert!(is_stop_event(&claude));
-    assert!(!is_stop_event(&grok));
-}
-
-#[test]
-fn grok_post_tool_use_scans_and_stop_reports_everything() {
-    let t = Tmp::new();
-    let cwd = t.path();
-    let r = rt(&cwd);
-    let css = t.write("src/a.css", MIXED_CSS);
-    // Grok Build PostToolUse: camelCase fields must normalize into a scan,
-    // not skip with no-file-path (#646).
-    let post = json!({
-        "hookEventName": "post_tool_use", "sessionId": "g1", "cwd": cwd,
-        "toolName": "str_replace", "toolInput": { "file_path": css },
-    })
-    .to_string();
-    let one = hook::run_hook(&r, &post);
-    assert!(one.stdout.contains("gradient-text"), "{}", one.stdout);
-    assert_eq!(audit_str(&one.audit, "harness"), Some("grok"));
-
-    // Grok discards PostToolUse stdout, so Stop must re-report the immediate
-    // tier alongside the deferred one: the per-edit pass only touched the
-    // file, remembering nothing.
-    let stop = json!({ "hookEventName": "stop", "sessionId": "g1", "cwd": cwd, "reason": "end_turn" }).to_string();
-    let deep = hook::run_stop_hook(&r, &stop);
-    assert!(
-        deep.stdout.contains("[gradient-text]") && deep.stdout.contains("[side-tab]"),
-        "{}",
-        deep.stdout
-    );
-    assert!(deep.stdout.contains("\"hookEventName\":\"Stop\""), "Grok takes the Claude Stop payload shape");
-
-    // The observe-only shutdown fire never re-emits.
-    let shutdown = json!({ "hookEventName": "stop", "sessionId": "g1", "cwd": cwd, "reason": "shutdown" }).to_string();
-    let second = hook::run_stop_hook(&r, &shutdown);
-    assert_eq!(second.stdout, "");
-    assert_eq!(audit_str(&second.audit, "skipped"), Some("stop-reason"));
-
-    // stopHookActive (camelCase) guards re-entry like stop_hook_active.
-    let active = json!({ "hookEventName": "stop", "sessionId": "g1", "cwd": cwd, "stopHookActive": true }).to_string();
-    let re = hook::run_stop_hook(&r, &active);
-    assert_eq!(audit_str(&re.audit, "skipped"), Some("stop-hook-active"));
 }
 
 #[test]

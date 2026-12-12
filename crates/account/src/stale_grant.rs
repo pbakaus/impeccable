@@ -162,6 +162,7 @@ mod tests {
             revocation_endpoint: None,
             login,
             signed_out_at: 0,
+            file_until_signed: false,
         }
     }
 

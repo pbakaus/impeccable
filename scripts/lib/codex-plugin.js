@@ -1,4 +1,4 @@
-export function buildCodexPluginManifest(rootManifest) {
+export function buildCodexPluginManifest(rootManifest, { commandCount = 24 } = {}) {
   return {
     name: rootManifest.name,
     version: rootManifest.version,
@@ -22,11 +22,12 @@ export function buildCodexPluginManifest(rootManifest) {
     interface: {
       displayName: 'Impeccable',
       shortDescription: 'Design and refine interfaces',
-      longDescription: 'Create, critique, and refine frontend interfaces with your coding agent. Impeccable provides 23 focused design commands, live browser iteration for exploring visual directions, and a bundled detector that flags common design anti-patterns.',
+      longDescription: `Create, critique, and refine frontend interfaces with your coding agent. Impeccable provides ${commandCount} focused design commands, live browser iteration for exploring visual directions, and a bundled detector that flags common design anti-patterns.`,
       developerName: 'Renaissance Geek Inc',
       category: 'Creativity',
       capabilities: ['Interactive', 'Read', 'Write'],
       websiteURL: rootManifest.homepage,
+      supportURL: `${rootManifest.repository}/issues`,
       privacyPolicyURL: `${rootManifest.homepage}/privacy`,
       termsOfServiceURL: `${rootManifest.repository}/blob/main/LICENSE`,
       defaultPrompt: [
@@ -35,9 +36,9 @@ export function buildCodexPluginManifest(rootManifest) {
         'start impeccable live so I can explore bolder or more delightful variants.',
       ],
       brandColor: '#E2AE38',
+      brandColorDark: '#E2AE38',
       composerIcon: './assets/icon.png',
       logo: './assets/icon.png',
-      screenshots: [],
     },
   };
 }

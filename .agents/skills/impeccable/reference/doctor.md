@@ -1,58 +1,38 @@
-Report and repair drift between this project's Impeccable artifacts and what the installed version reads: PRODUCT.md, DESIGN.md and its `.impeccable/design.json` sidecar, `.impeccable/config.json`, persisted surface briefs, and the design hook.
+# $impeccable doctor
 
-This is maintenance, not design. Do not redesign anything, do not open files outside the ones the report names, and do not run any other command as a side effect.
+Report and repair drift between this project's Impeccable artifacts (PRODUCT.md, DESIGN.md, `.impeccable/design.json`, `.impeccable/config.json`, surface briefs, and the design hook) and what the installed version reads. This is maintenance, not design: redesign nothing, open only files the report names, and run no other command as a side effect.
 
-## What this owns, and what it does not
-
-Three kinds of drift travel under "out of date". Keep them apart:
-
-- **Tool version.** The installed skill is older than the published one. `impeccable context` reports that at boot as `UPDATE_AVAILABLE` and `npx impeccable update` fixes it, or the harness's plugin manager for a plugin install. Not this command's job.
-- **Schema drift.** An artifact was written by an older Impeccable: fields nothing reads, fields now expected, files in retired locations. Mechanical, and this command repairs most of it.
-- **Truth drift.** The code moved on and the document no longer describes it. No file comparison settles this. `document` owns DESIGN.md, `init` owns PRODUCT.md, and this command's job is to hand them a specific gap rather than a vague suspicion.
+Keep three kinds of drift separate: **tool version** (`UPDATE_AVAILABLE` at boot; fixed by `npx impeccable update` or the plugin manager, not doctor), **schema drift** (old fields, missing expected fields, retired paths; mostly auto-repaired here), and **truth drift** (code outgrew the docs; hand a specific gap to `document` for DESIGN.md or `init` for PRODUCT.md).
 
 ## Step 1: Run the pass
 
-```
+```bash
 .agents/skills/impeccable/scripts/impeccable doctor --json
 ```
 
-Add `--target <path>` when the user named a workspace, file, or route in a monorepo. Without it the report describes the repo root, and in a monorepo that is often the wrong project.
-
-The output carries `findings` (each with `id`, `artifact`, `path`, `severity`, `summary`, `fix`) and, in a monorepo, `workspaces` with each app's product and design resolution. `ruleRegistryAvailable: false` means ignored rule ids could not be validated; say so rather than implying that list is clean.
-
-An empty `findings` array is the good outcome. Say so in one line and stop.
+Pass `--target <path>` for a named monorepo workspace, file, or route so it does not scan the wrong root. Output carries `findings` (`id`, `artifact`, `path`, `severity`, `summary`, `fix`) and monorepo `workspaces`. If `ruleRegistryAvailable: false`, state that ignored rule ids could not be validated. If `findings` is empty, say so in one line and stop.
 
 ## Step 2: Act by severity
 
-The severity says what should happen, not how bad it is.
+Severity prescribes the action, not urgency; report all three groups in one pass (findings are not errors):
+- **`auto`**: run `.agents/skills/impeccable/scripts/impeccable doctor --fix` once without asking permission, then report what moved in one line.
+- **`mention`**: state each finding in one sentence with its offered fix (no decision needed now).
+- **`route`**: name the target command and the exact gap it closes; run it only if asked in this turn (`init` and `document` are interactive, never unattended).
 
-- **`auto`** carries no decision. Run `.agents/skills/impeccable/scripts/impeccable doctor --fix` once to apply these, then report what it moved in one line. Do not ask permission first, and do not ask about them afterward.
-- **`mention`** needs the user to know but not to decide anything now. State each one in a sentence with its offered fix.
-- **`route`** needs a specific command. Name the command and the gap it would close. Run it only if the user asks in this turn; `init` and `document` are conversations, not repairs you perform unattended.
+## Step 3: Finding-specific rules
 
-Report all three groups in one pass. Findings are not errors and the command does not fail on them.
-
-## Step 3: Deprecated fields are binding
-
-A finding that reports a deprecated field (`## Register` is the current one) is not a style note. Treat that field as absent for every decision from here on, whatever value it holds, and offer to delete the section. Preserving it "just in case" is how a retired axis keeps steering current output.
-
-## Step 4: Do not overclaim on truth drift
-
-`design-md-dead-path` and `design-md-color-drift` are contradictions, not suspicions: a file DESIGN.md names is gone, or a colour it declares is in none of the token files it names. Report exactly what they name. Fixing them is `document`'s job, or the code's; don't rewrite DESIGN.md as a side effect. Whether the rest of DESIGN.md still describes the product is a separate question: answer it only when asked, by reading DESIGN.md against the current tokens and components.
-
-The same restraint applies to `workspace-context-inherited`. Inheritance is a designed behavior. Whether one product record truthfully describes several apps is a question for the user, not a defect to fix.
-
-## Step 5: Compact DESIGN.md only with consent
-
-On `design-md-sprawl`, run `.agents/skills/impeccable/scripts/impeccable design-compact` (with Step 1's `--target`) and show the person its proposal and saving. Add `--write` only once they agree here; the original moves to `.impeccable/design-full.md`. Never compact as a side effect.
+- **Deprecated fields** (`## Register`): binding, not stylistic. Treat the field as absent for all decisions regardless of its value and offer to delete the section.
+- **Truth drift (`design-md-dead-path`, `design-md-color-drift`)**: report the exact missing file or unmatched color token. Never rewrite DESIGN.md as a side effect (`document` or code fixes own it); evaluate the rest of DESIGN.md against current code only when asked.
+- **Inheritance (`workspace-context-inherited`)**: designed behavior, not a defect; whether one PRODUCT.md covers multiple apps is the user's call.
+- **Compaction (`design-md-sprawl`)**: run `.agents/skills/impeccable/scripts/impeccable design-compact` (with Step 1's `--target`) to show the proposed saving, and pass `--write` only after explicit consent (original moves to `.impeccable/design-full.md`).
 
 ## Monorepo notes
 
-- `workspace-platform-native-evidence` is the finding that matters most here: a workspace carrying native build files while inheriting a root record that resolves to web gets web guidance for its whole life and never loads [ios.md](ios.md) or [android.md](android.md). The repair is a child PRODUCT.md in that workspace, because one inherited record cannot hold two platforms.
-- `config-project-roots-match-nothing` means every `projectRoots` glob missed, so the repo root is silently standing in as the active project. A renamed workspace directory is the usual cause. Report the patterns and ask which directories they should name.
-- `config-invalid-build-path` and `config-build-path-unset` both concern one key, `buildPath` in `.impeccable/config.json` (or the gitignored `.impeccable/config.local.json`, which wins for that developer). It holds `comp` or `code` and sets whether new Persuade and Experience surfaces are built from a generated comp or straight in code; Operate and Read surfaces are code-led whatever it holds. An unread value does not fall back to the opposite path, so a project meaning `code` has been building comp-led; report the exact value. The unset finding fires only where a project has done direction work and never recorded a preference, and the offer belongs in it only when image generation exists in your tool surface. Without image generation there is nothing to choose and nothing to say.
-- Use the `workspaces` table to show the user which apps carry their own context, which inherit, and which have none, before proposing any change.
+- `workspace-platform-native-evidence`: a workspace with native build files inheriting a `web` root record never loads [ios.md](ios.md) or [android.md](android.md); fix by creating a child PRODUCT.md in that workspace.
+- `config-project-roots-match-nothing`: every `projectRoots` glob missed, silently falling back to repo root; report the patterns and ask which directories they should match.
+- `config-invalid-build-path` and `config-build-path-unset`: govern `buildPath` (`comp` or `code`) in `.impeccable/config.json` (or local `.impeccable/config.local.json`, which overrides). `buildPath` controls Persuade/Experience surfaces only (Operate/Read stay code-led). Report exact invalid values (unread values do not invert the default); on unset, offer a choice only when image generation exists in your tool surface.
+- Show the `workspaces` table (own context, inherited, or none) before proposing workspace changes.
 
 ## Opting out of the boot check
 
-`impeccable context` reports the cheap subset of these findings at session start, throttled to once a week per project. Set `"stalenessCheck": false` in `.impeccable/config.json` to silence that, or `IMPECCABLE_NO_STALENESS_CHECK=1` for one session. This command still works with the check disabled, and that is the combination to suggest for a user who wants the report only when they ask for it.
+`impeccable context` runs a weekly cheap subset at boot. Silence it via `"stalenessCheck": false` in `.impeccable/config.json` or `IMPECCABLE_NO_STALENESS_CHECK=1` (`doctor` still runs on demand). The launcher uses its bundled or once-downloaded binary with no Node runtime needed.

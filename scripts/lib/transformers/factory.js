@@ -125,8 +125,7 @@ function buildCodexAgent(agent, body) {
 
 // Leaving `tools` out grants every tool, MCP servers included; an allowlist
 // shuts MCP out (#1328). Only Claude Code documents a `disallowedTools`
-// denylist. Grok reads the same format but documents none, so there a role
-// inherits everything rather than trusting a key Grok may ignore.
+// denylist.
 function buildClaudeAgent(agent, body, config = {}) {
   const frontmatter = {
     name: agent.claudeName || agent.name,

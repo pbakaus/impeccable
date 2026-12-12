@@ -75,19 +75,17 @@ pub fn is_launcher_hook_command(command: &str) -> bool {
 }
 
 /// The Windows hook string for a harness that runs it in the session shell
-/// (Codex `commandWindows`, Grok `command`; #848, #859): the `.cmd` shim of
+/// (Codex `commandWindows`, Antigravity `command`; #848, #859): the `.cmd` shim of
 /// `launcher` behind an `if exist` guard. Built here, beside the recognizers,
 /// so install and `hooks on` write one string (`transformers/hooks.js`
 /// `windowsLauncherCommand` is the build's twin). That shell is PowerShell by
 /// default, where a bare `if exist (...)` or POSIX guard is a parse error;
 /// `cmd /c` is an ordinary command there, in cmd.exe, and in Git Bash with
-/// MSYS path conversion off (how Grok runs it), and hands the guard to
+/// MSYS path conversion off, and hands the guard to
 /// cmd.exe. A missing shim exits 0. A failing one exits non-zero, though
 /// PowerShell's `-Command` reports any native failure as 1. Backslash
 /// separators because PowerShell drops the quotes around a space-free argument
-/// and cmd.exe reads a bare `/` as a switch. `GROK_SHELL=cmd` stays
-/// unsupported: Grok escapes the quotes as `\"` on the way to cmd.exe, which
-/// no quoted path survives.
+/// and cmd.exe reads a bare `/` as a switch.
 pub fn windows_launcher_hook_command(launcher: &str, verb: &str) -> String {
     let shim = format!("\"{}.cmd\"", launcher.replace('/', "\\"));
     format!("cmd /c if exist {shim} {shim} {verb}")
@@ -444,7 +442,7 @@ mod tests {
             "\"$(git rev-parse --show-toplevel)/.github/skills/impeccable/scripts/impeccable\" hook",
             "[ ! -f '/x/.claude/skills/impeccable/scripts/impeccable' ] || '/x/.claude/skills/impeccable/scripts/impeccable' hook",
             "if exist \".agents/skills/impeccable/scripts/impeccable.cmd\" (\".agents/skills/impeccable/scripts/impeccable.cmd\" hook & exit /b)",
-            r#"cmd /c if exist ".grok\skills\impeccable\scripts\impeccable.cmd" ".grok\skills\impeccable\scripts\impeccable.cmd" hook"#,
+            r#"cmd /c if exist ".agents\skills\impeccable\scripts\impeccable.cmd" ".agents\skills\impeccable\scripts\impeccable.cmd" hook"#,
         ] {
             assert!(is_impeccable_hook_command(cmd), "{cmd}");
             assert!(is_design_hook_command(cmd), "{cmd}");
@@ -667,11 +665,15 @@ pub fn strip_json_comments(text: &str) -> (String, bool) {
     (out, stripped)
 }
 
-/// Parses a hook manifest that may carry comments. `None` when it is not JSON
-/// even after the comments are removed.
+/// Parses a hook manifest that may be empty/whitespace or carry JSONC comments
+/// and trailing commas (the dialect Gemini CLI reads its `settings.json` in).
+/// `None` when it is not valid JSON even after JSONC normalization.
 pub fn parse_manifest_jsonc(text: &str) -> Option<(serde_json::Value, bool)> {
-    let (stripped, had_comments) = strip_json_comments(text);
-    serde_json::from_str(&stripped).ok().map(|v| (v, had_comments))
+    let (stripped, had_jsonc) = impeccable_common::jsonc::strip_jsonc(text).ok()?;
+    if stripped.trim().is_empty() {
+        return Some((serde_json::json!({}), had_jsonc));
+    }
+    serde_json::from_str(&stripped).ok().map(|v| (v, had_jsonc))
 }
 
 #[cfg(test)]

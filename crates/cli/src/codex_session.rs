@@ -36,6 +36,7 @@ pub(crate) fn command(launcher: &Path) -> String {
 /// person's file with a typo is never rewritten without their other hooks.
 fn read(path: &Path) -> Result<Value, String> {
     match std::fs::read(path) {
+        Ok(bytes) if impeccable_common::jsonc::is_blank_bytes(&bytes) => Ok(json!({})),
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "Codex's hooks.json isn't valid JSON".to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
         Err(e) => Err(e.to_string()),
@@ -105,7 +106,9 @@ pub(crate) fn install(io: &mut Io) {
     if set(&root, Some(&command)).is_err() {
         return;
     }
-    if crate::codex_trust::trust(&exe, &root, &[(command, Some(TIMEOUT))]).is_err() {
+    if crate::codex_trust::opted_out(io)
+        || crate::codex_trust::trust(&exe, &root, &[(command, Some(TIMEOUT))]).is_err()
+    {
         io.err("Codex: approve Impeccable's session hook in /hooks, and How we build reaches each new session.\n");
     }
 }
@@ -125,7 +128,9 @@ pub(crate) fn remove(io: &mut Io) {
     if crate::loop_connect::loop_enabled_for(io, "codex", &root) {
         let _ = crate::agent_block::set(&rule_file(&root), "loop", true);
     }
-    let _ = crate::codex_trust::untrust(&exe, &root, &written);
+    if !crate::codex_trust::opted_out(io) {
+        let _ = crate::codex_trust::untrust(&exe, &root, &written);
+    }
     let _ = set(&root, None);
 }
 
