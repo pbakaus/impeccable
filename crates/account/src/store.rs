@@ -547,8 +547,7 @@ impl Store {
                 let _ = self.remove_keychain_secret_noninteractive();
             }
             Backend::Keychain => {
-                let needs_file_cleanup = state.pending_file_cleanup
-                    || fs::symlink_metadata(self.dir.join("credentials.json")).is_ok();
+                let needs_file_cleanup = state.pending_file_cleanup || self.has_credentials_files();
                 keychain::set(SERVICE, &self.keychain_account(), &bytes)?;
                 let mut committed = state.clone();
                 committed.pending_file_cleanup = needs_file_cleanup;
@@ -593,9 +592,11 @@ impl Store {
                 let _ = self.remove_keychain_secret_noninteractive();
             }
             Backend::Keychain => {
-                let needs_file_cleanup = state.pending_file_cleanup
-                    || fs::symlink_metadata(self.dir.join("credentials.json")).is_ok();
+                let needs_file_cleanup = state.pending_file_cleanup || self.has_credentials_files();
                 keychain::set_noninteractive(SERVICE, &self.keychain_account(), &bytes)?;
+                // Verify the written Keychain item can be read back without user
+                // interaction before committing state.json or deleting credentials.json.
+                self.verify_keychain_readback_noninteractive(secret)?;
                 state.pending_file_cleanup = needs_file_cleanup;
                 self.write_state(state)?;
                 if needs_file_cleanup {
@@ -606,11 +607,73 @@ impl Store {
         Ok(())
     }
 
+    fn verify_keychain_readback_noninteractive(&self, expected: &Secret) -> Result<(), String> {
+        let raw = {
+            #[cfg(target_os = "macos")]
+            {
+                keychain::get_noninteractive(SERVICE, &self.keychain_account())?
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                keychain::get(SERVICE, &self.keychain_account())?
+            }
+        };
+        let verified = raw
+            .as_deref()
+            .and_then(|b| serde_json::from_slice::<Secret>(b).ok())
+            .is_some_and(|s| s == *expected);
+        if !verified {
+            return Err("keychain item could not be verified without user interaction".into());
+        }
+        Ok(())
+    }
+
+    fn is_credentials_staging_name(name: &str) -> bool {
+        name.starts_with(".credentials.json.") && name.ends_with(".tmp")
+    }
+
+    fn has_credentials_files(&self) -> bool {
+        if fs::symlink_metadata(self.dir.join("credentials.json")).is_ok() {
+            return true;
+        }
+        fs::read_dir(&self.dir).ok().is_some_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(Self::is_credentials_staging_name)
+            })
+        })
+    }
+
     fn remove_credentials_file_synced(&self) -> Result<(), String> {
         match fs::remove_file(self.dir.join("credentials.json")) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("could not delete the stored sign-in: {e}")),
+        }
+        match fs::read_dir(&self.dir) {
+            Ok(entries) => {
+                for entry in entries.flatten() {
+                    if entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(Self::is_credentials_staging_name)
+                    {
+                        match fs::remove_file(entry.path()) {
+                            Ok(()) => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(e) => {
+                                return Err(format!(
+                                    "could not delete abandoned sign-in staging file: {e}"
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("could not scan sign-in directory: {e}")),
         }
         #[cfg(unix)]
         sync_dir(&self.dir)
@@ -618,9 +681,11 @@ impl Store {
         Ok(())
     }
 
-    /// Remove a leftover `credentials.json` after returning to the OS keychain,
-    /// sync the account directory so the unlink is durable, and clear
-    /// `pending_file_cleanup` on disk only once both succeed.
+    /// Remove a leftover `credentials.json` (and any abandoned `.credentials.json.*.tmp`
+    /// staging files) after returning to the OS keychain, sync the account directory so
+    /// the unlink is durable, and clear `pending_file_cleanup` on disk only once both
+    /// succeed. When the OS keychain is available, verifies the Keychain secret is
+    /// readable without interaction before deleting the file copy.
     pub(crate) fn finish_pending_file_cleanup(
         &self,
         _lock: &Lock,
@@ -628,6 +693,14 @@ impl Store {
     ) -> Result<(), String> {
         if state.backend != Backend::Keychain || !state.pending_file_cleanup {
             return Ok(());
+        }
+        if keychain::AVAILABLE {
+            let readable = self
+                .try_secret_noninteractive(state)?
+                .is_some_and(|s| s.generation == state.generation);
+            if !readable {
+                return Err("keychain item could not be verified without user interaction".into());
+            }
         }
         self.remove_credentials_file_synced()?;
         state.pending_file_cleanup = false;
@@ -718,12 +791,7 @@ impl Store {
         delete_interactive: impl FnOnce() -> Result<(), String>,
         delete_noninteractive: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        match fs::remove_file(self.dir.join("credentials.json")) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("could not delete the stored sign-in: {e}"))
-            }
-            _ => {}
-        }
+        self.remove_credentials_file_synced()?;
         if previous_backend == Some(Backend::Keychain) {
             if keychain_available {
                 delete_interactive()?;
@@ -1822,6 +1890,8 @@ mod release_gate_tests {
         let store = Store::new(&Account { home: home.clone(), issuer: "http://127.0.0.1:1".into() });
         let lock = store.lock().unwrap();
         write_private(&store.dir().join("credentials.json"), b"{}").unwrap();
+        let abandoned_tmp = store.dir().join(".credentials.json.99999-0-12345.tmp");
+        write_private(&abandoned_tmp, b"partial-secret").unwrap();
         let mut state = State {
             taste: false,
             schema: 1,
@@ -1839,10 +1909,17 @@ mod release_gate_tests {
         };
         store.write_state(&state).unwrap();
         assert!(store.dir().join("credentials.json").exists());
+        assert!(abandoned_tmp.exists());
         store.finish_pending_file_cleanup(&lock, &mut state).unwrap();
         assert!(!state.pending_file_cleanup);
         assert!(!store.dir().join("credentials.json").exists());
+        assert!(!abandoned_tmp.exists(), "abandoned staging files must be removed on cleanup");
         assert!(!store.recorded_state().unwrap().pending_file_cleanup);
+
+        // Logout must also remove abandoned .credentials.json.*.tmp staging files.
+        write_private(&abandoned_tmp, b"partial-secret-2").unwrap();
+        store.sign_out(&lock, Some(&state), Backend::File).unwrap();
+        assert!(!abandoned_tmp.exists(), "abandoned staging files must be removed on logout");
         drop(lock);
         let _ = fs::remove_dir_all(home);
     }

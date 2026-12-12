@@ -223,7 +223,7 @@ impl Session {
         ops: &mut dyn SecretOps,
     ) -> Result<Session, SessionError> {
         let store = Store::new(account);
-        let state = ops
+        let mut state = ops
             .try_state(&store)
             .map_err(SessionError::Local)?
             .filter(|s| s.signed_in)
@@ -236,7 +236,7 @@ impl Session {
                 None
             };
             let lock = held_lock.or(owned_lock.as_ref()).unwrap();
-            let mut state = ops
+            state = ops
                 .try_state(&store)
                 .map_err(SessionError::Local)?
                 .filter(|s| s.signed_in)
@@ -244,17 +244,8 @@ impl Session {
             if state.backend == Backend::Keychain && state.pending_file_cleanup {
                 ops.finish_pending_file_cleanup(&store, lock, &mut state);
             }
-            let secret = ops
-                .read_interactive(&store, &state)
-                .map_err(SessionError::Local)?
-                .ok_or(SessionError::NotSignedIn)?;
-            return Ok(Session {
-                client: Client::new(account),
-                store,
-                state,
-                secret,
-                noninteractive: false,
-            });
+            // Fall through (dropping any lock we acquired) so backend migration
+            // policies still apply to `state`.
         }
 
         if policy == MigrationPolicy::MoveKeychainToFile
@@ -1244,6 +1235,9 @@ mod migration_tests {
                     if let Some(err) = &self.keychain_write_err {
                         return Err(err.clone());
                     }
+                    if self.keychain_noninteractive_blocked {
+                        return Err("keychain item could not be verified without user interaction".into());
+                    }
                     let needs_cleanup = state.pending_file_cleanup
                         || std::fs::symlink_metadata(store.dir().join("credentials.json")).is_ok();
                     self.keychain_secret = Some(secret.clone());
@@ -1724,6 +1718,46 @@ mod migration_tests {
         assert!(!store.recorded_state().unwrap().pending_file_cleanup);
         assert!(!store.dir().join("credentials.json").exists());
         assert_eq!(ops.cleanup_attempts, 2);
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // If non-interactive Keychain readback is blocked, background ReturnFileToKeychain
+        // must NOT commit Backend::Keychain or delete credentials.json.
+        let (account, store, _state, _secret) = setup_state(Backend::File, true, 5);
+        let mut ops = FakeOps::new(None);
+        ops.keychain_noninteractive_blocked = true;
+        let session = Session::load_quietly_with(
+            &account,
+            MigrationPolicy::ReturnFileToKeychain,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert_eq!(session.state.backend, Backend::File);
+        assert!(session.state.file_until_signed);
+        assert!(store.dir().join("credentials.json").exists());
+        assert_eq!(store.recorded_state().unwrap().backend, Backend::File);
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // Pending cleanup in load_with must NOT skip the backend policy (e.g. a downgrade
+        // to MoveKeychainToFile while pending_file_cleanup was still true).
+        let (account, store, mut state, secret) = setup_state(Backend::Keychain, false, 6);
+        write_private(&store.dir().join("credentials.json"), b"stale-old-file").unwrap();
+        state.pending_file_cleanup = true;
+        store.write_state(&state).unwrap();
+        let mut ops = FakeOps::new(Some(secret));
+        let session = Session::load_with(
+            &account,
+            None,
+            MigrationPolicy::MoveKeychainToFile,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert_eq!(ops.cleanup_attempts, 1);
+        assert_eq!(session.state.backend, Backend::File);
+        assert!(session.state.file_until_signed);
+        assert!(!session.state.pending_file_cleanup);
+        assert_eq!(session.state.generation, 7);
         let _ = std::fs::remove_dir_all(account.home);
     }
 
