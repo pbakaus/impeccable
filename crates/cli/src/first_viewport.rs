@@ -207,8 +207,8 @@ const CLICK_JS: &str = r#"((sel) => new Promise((resolve) => {
   go();
 }))"#;
 
-pub(crate) fn launch(io: &Io) -> Result<Browser, String> {
-    impeccable_browser::acquire::launch(&io.env)
+pub(crate) fn launch_for_target(io: &Io, target_url: &str) -> Result<Browser, String> {
+    impeccable_browser::acquire::launch_for_target(&io.env, target_url)
 }
 
 pub(crate) use impeccable_browser::acquire::{file_url, parse_viewport, settle};
@@ -410,7 +410,7 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
     if viewports.is_empty() {
         viewports = vec![Viewport { width: 390, height: 844 }, Viewport { width: 1440, height: 900 }];
     }
-    let mut browser = match launch(io) {
+    let mut browser = match launch_for_target(io, &url) {
         Ok(b) => b,
         Err(e) => {
             io.err(&format!("first-viewport needs a Chrome or Chromium: {e}\n"));

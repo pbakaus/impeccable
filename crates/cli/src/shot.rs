@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine;
-use impeccable_browser::acquire::{file_url, launch, parse_viewport, settle};
+use impeccable_browser::acquire::{file_url, launch_for_target, parse_viewport, settle};
 use impeccable_browser::cdp::{Browser, Viewport};
 use impeccable_browser::fullpage;
 use impeccable_browser::instruments;
@@ -180,7 +180,7 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
     if viewports.is_empty() {
         viewports = vec![Viewport { width: 1440, height: 900 }, Viewport { width: 390, height: 844 }];
     }
-    let mut browser = match launch(&io.env) {
+    let mut browser = match launch_for_target(&io.env, &url) {
         Ok(b) => b,
         Err(e) => {
             io.err(&format!("shot needs Chrome or Chromium and found none: {e}\n"));
