@@ -23,6 +23,14 @@ pub(crate) fn spawn_refresh(io: &Io, verb: &str) {
 }
 
 pub fn run(io: &Io) -> i32 {
+    if let Ok(account) = impeccable_account::config::Account::from_env(&io.env) {
+        impeccable_account::uploads::sync_from_server_for_upload(
+            io,
+            &account,
+            None,
+            std::time::Duration::from_secs(2),
+        );
+    }
     let Some(attempt) = impeccable_account::setup::begin(io) else {
         return 0;
     };

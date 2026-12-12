@@ -52,7 +52,6 @@ fn body(session_id: &str, root: &Path, target: &str, variants: u64, (at, at_ms):
 }
 
 fn upload(io: &mut Io, session_id: &str, root: &Path, target: &str, variants: u64, accepted_at: (&str, i64), quiet: bool) -> Option<String> {
-    let started = Instant::now();
     let signed_in = match ready(io, Some(root)) {
         Ok(signed_in) => signed_in,
         Err(Stop::OptOut) => {
@@ -63,11 +62,12 @@ fn upload(io: &mut Io, session_id: &str, root: &Path, target: &str, variants: u6
         }
         Err(stop) => return stopped(stop),
     };
-    // Its own switch, off until the person turns it on (REN-2530).
-    if !crate::uploads::allowed(io, crate::uploads::Kind::Prototypes, Some(root)) {
-        crate::uploads::skipped(io, crate::uploads::Kind::Prototypes, quiet);
+    // Ask once in place at the person's own terminal before recording accepted prototypes.
+    if !crate::uploads::ask_in_place(io, crate::uploads::Kind::Prototypes, Some(root), quiet) {
         return None;
     }
+    // Start the upload budget after any interactive terminal prompt and Settings sync finish.
+    let started = Instant::now();
     let mut body = body(session_id, root, target, variants, accepted_at)?;
     let was = crate::repo::critique_repo_at(&root.to_string_lossy(), &io.env).and_then(|repo| {
         body["repoKey"] = repo.key.into();

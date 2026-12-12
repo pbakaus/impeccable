@@ -35,7 +35,6 @@ mod stale_grant;
 pub mod store;
 pub mod switches;
 pub mod taste;
-mod upload_notice;
 pub mod uploads;
 pub mod world;
 
@@ -798,6 +797,7 @@ mod plain_run_tests {
             login: 1,
             signed_out_at: 0,
             file_until_signed: false,
+            pending_file_cleanup: false,
         };
         store.write_state(&state).unwrap();
 

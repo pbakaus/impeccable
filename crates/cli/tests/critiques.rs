@@ -709,10 +709,9 @@ fn the_service_accepts_optional_labels_only_with_repo_keys() {
 }
 
 #[test]
-fn every_save_links_its_critique_and_the_first_on_a_sign_in_says_how_to_stop() {
+fn every_save_links_its_critique_without_leaking_to_machine_output() {
     let (fake, env) = setup("critique-notice");
     let root = Path::new(&env["IMPECCABLE_HOME"]);
-    let stop = "\nEvery critique you save uploads; to stop: npx impeccable critiques off";
     let hook = impeccable(&env, root, &["hook-before-edit"])
         .output()
         .unwrap();
@@ -742,12 +741,12 @@ fn every_save_links_its_critique_and_the_first_on_a_sign_in_says_how_to_stop() {
     };
     let first = write(&env, root);
     assert!(first.status.success());
-    assert_eq!(said(&first), page(4) + stop);
+    assert_eq!(said(&first), page(4));
     assert!(first.stderr.is_empty());
     assert_eq!(said(&write(&env, root)), page(5));
     assert_eq!(fake.hits("/cli/v1/critiques"), before + 2);
     login_with(&env, &["--force"]);
-    assert_eq!(said(&write(&env, root)), page(6) + stop);
+    assert_eq!(said(&write(&env, root)), page(6));
     // A service that answers without a link (its critiques page off) still says it saved.
     fake.route(
         "POST",
@@ -947,7 +946,8 @@ fn an_accepted_variant_records_the_prototype_once_and_never_when_opted_out() {
     .unwrap();
     let accept = || impeccable(&env, root, &["live-accept", "--id", id, "--variant", "1"]).output().unwrap();
     // Prototypes go under their own switch, with the critiques upload switch off.
-    assert!(impeccable(&env, root, &["uploads", "off", "critiques"]).output().unwrap().status.success());
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    impeccable_account::uploads::set_choice(&account, impeccable_account::uploads::Kind::Critiques, false).unwrap();
     // The accept's stdout stays one JSON result and nothing is said on stderr.
     let first = accept();
     assert!(first.status.success());

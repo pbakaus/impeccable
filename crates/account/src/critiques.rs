@@ -33,15 +33,6 @@ pub enum Report {
     Audit,
 }
 
-impl Report {
-    fn noun(self) -> &'static str {
-        match self {
-            Report::Critique => "critique",
-            Report::Audit => "audit",
-        }
-    }
-}
-
 /// Uses only saved metadata. Missing heuristic detail stays null, never inferred from prose.
 /// The pull request the agent says it checked out (meta `pr`), when it gave one
 /// (REN-2377). A number or its digits; anything else is left out.
@@ -331,7 +322,7 @@ pub(crate) fn send(
     else {
         return Err(Stop::Busy);
     };
-    // Under the lock `uploads off critiques` waits for, so a save never starts after it returns.
+    // Under the lock turning critiques off waits for, so a save never starts after it returns.
     if !enabled(io) || !crate::uploads::allowed(io, kind, None) {
         return Err(Stop::Silent);
     }
@@ -348,7 +339,6 @@ pub(crate) fn send(
 }
 
 fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> Option<String> {
-    let started = Instant::now();
     let root = project_root(snapshot);
     const SLOW: &str = "Impeccable took too long to answer; the report is saved locally. Run it again to save it.";
     let stopped = |stop: Stop| match stop {
@@ -371,11 +361,13 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
         Err(Stop::OptOut) if !quiet => return opt_out_nudge(io, root.unwrap_or(&io.cwd)),
         Err(stop) => return stopped(stop),
     };
-    // Its own switch, off until the person turns it on (REN-2530).
-    if !crate::uploads::allowed(io, crate::uploads::Kind::Critiques, root) {
-        crate::uploads::skipped(io, crate::uploads::Kind::Critiques, quiet);
+    // Ask once in place at the person's own terminal before sending critiques; non-terminal/quiet
+    // runs never prompt and never turn a switch on.
+    if !crate::uploads::ask_in_place(io, crate::uploads::Kind::Critiques, root, quiet) {
         return None;
     }
+    // Start the upload budget after any interactive terminal prompt and Settings sync finish.
+    let started = Instant::now();
     let Some(mut body) = payload(snapshot, report) else {
         return not_saved("the report's scores were missing or invalid (IMPECCABLE_CRITIQUE_META); save it again with the metadata critique.md shows");
     };
@@ -413,35 +405,24 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
     use crate::http::ApiError;
     match answer {
         Ok(v) if matches!(v["outcome"].as_str(), Some("recorded" | "repeat")) => {
-            // Screenshots have their own switch; the job checks it again before it opens a browser.
-            let screenshots = crate::uploads::allowed(io, crate::uploads::Kind::Screenshots, root);
-            if let Some(url) = snapshot.meta.get("url").and_then(Value::as_str).filter(|_| screenshots).filter(|u| {
+            // Screenshots have their own switch; ask once in place only when this critique has a
+            // web page URL to capture. The detached job checks the switch again before opening a browser.
+            let valid_url = snapshot.meta.get("url").and_then(Value::as_str).filter(|u| {
                 url::Url::parse(u).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
-            }) {
-                impeccable_common::proc::spawn_refresh_args(
-                    io, project_root(snapshot).unwrap_or(&io.cwd), "critique-frames",
-                    &[&critique_id, &login.to_string(), url, &label],
-                );
+            });
+            if let Some(url) = valid_url {
+                if crate::uploads::ask_in_place(io, crate::uploads::Kind::Screenshots, root, quiet) {
+                    impeccable_common::proc::spawn_refresh_args(
+                        io, project_root(snapshot).unwrap_or(&io.cwd), "critique-frames",
+                        &[&critique_id, &login.to_string(), url, &label],
+                    );
+                }
             }
-            // The first save on a sign-in also says it happens every time and how to stop.
-            let first = !quiet
-                && crate::upload_notice::first(&signed_in.0, login, if report == Report::Audit {
-                    crate::upload_notice::Kind::Audit
-                } else {
-                    crate::upload_notice::Kind::Critique
-                });
             let at = crate::receipt::landed(&v, crate::receipt::page(&signed_in.0, "critiques", None));
-            let mut line = match &at {
+            let line = match &at {
                 Some(url) => format!("Saved to Impeccable: {url}"),
                 None => "Saved to Impeccable.".to_string(),
             };
-            if first {
-                line.push_str(&format!(
-                    "\nEvery {} you save uploads; to stop: {}",
-                    report.noun(),
-                    crate::next_step::command(&io.env, "critiques off")
-                ));
-            }
             if quiet { crate::receipt::saved(io, at, quiet); }
             Some(line + "\n")
         }
