@@ -86,6 +86,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
     if impeccable_mcp::browser::is_extension_origin(verb) {
         return impeccable_mcp::native_host(args, io);
     }
+    crate::engine_cleanup::consolidate_once(io, verb, rest);
     if verb == "context" {
         if let Err(message) = impeccable_context::taste::explicit_focus(rest) {
             io.err(&format!("{message}\n"));
@@ -95,18 +96,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
     // A small allowlist excludes every hook and internal verb. All I/O beyond
     // the cheap daily gate belongs to a detached process.
     let mut boot_origin = None;
-    if matches!(
-        verb,
-        "context"
-            | "detect"
-            | "doctor"
-            | "whoami"
-            | "agents"
-            | "skills"
-            | "install"
-            | "update"
-            | "check"
-    ) {
+    if schedules_background(verb, rest) {
         crate::setup_report::schedule(io);
         let focus = if verb == "context" {
             impeccable_context::taste::request_focus(rest, io)
@@ -256,6 +246,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             }
             if code == 0 && matches!(rest.first().map(String::as_str), Some("install" | "update")) {
                 crate::codex_trust::trust_user_skill_hooks(&rest[1..], io);
+                crate::engine_cleanup::consolidate_force(io, &rest[1..]);
                 crate::install_sign_in::telemetry_notice(&rest[1..], io);
             }
             code
@@ -283,6 +274,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             if code == 0 {
                 crate::codex_trust::trust_user_skill_hooks(rest, io);
                 register_browser_host(rest, io);
+                crate::engine_cleanup::consolidate_force(io, rest);
                 crate::install_sign_in::after_install(rest, io);
             }
             code
@@ -291,6 +283,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             let code = impeccable_skills::run(args, io);
             if code == 0 {
                 crate::codex_trust::trust_user_skill_hooks(rest, io);
+                crate::engine_cleanup::consolidate_force(io, rest);
                 crate::install_sign_in::telemetry_notice(rest, io);
             }
             code
@@ -991,4 +984,40 @@ fn help_for(open: bool) -> String {
         .filter(|l| l.strip_prefix("  ").and_then(|r| r.split_whitespace().next()) != Some("pro"))
         .map(|l| format!("{l}\n"))
         .collect()
+}
+
+/// Whether `verb` + `rest` may schedule detached background workers
+/// (`setup-report`, `taste-refresh`). Explicitly excludes `agents running`,
+/// which Loop polls every 30 seconds.
+pub(crate) fn schedules_background(verb: &str, rest: &[String]) -> bool {
+    if verb == "agents" && rest.first().map(String::as_str) == Some("running") {
+        return false;
+    }
+    matches!(
+        verb,
+        "context"
+            | "detect"
+            | "doctor"
+            | "whoami"
+            | "agents"
+            | "skills"
+            | "install"
+            | "update"
+            | "check"
+    )
+}
+
+#[cfg(test)]
+mod router_schedule_tests {
+    use super::schedules_background;
+
+    #[test]
+    fn agents_running_never_schedules_background_workers() {
+        assert!(!schedules_background("agents", &["running".into(), "--json".into()]));
+        assert!(!schedules_background("agents", &["running".into()]));
+        assert!(schedules_background("agents", &["list".into()]));
+        assert!(schedules_background("context", &[]));
+        assert!(!schedules_background("loop", &["status".into()]));
+        assert!(!schedules_background("mcp", &[]));
+    }
 }

@@ -4330,3 +4330,58 @@ fn antigravity_zero_byte_migrated_mcp_config_works_end_to_end() {
     assert!(disc.status.success(), "loop disconnect failed: {}", text(&disc));
     assert!(migrated2.exists());
 }
+
+#[test]
+fn first_run_consolidates_owned_impeccable_bins_without_rewriting_mcp_configs() {
+    use sha2::{Digest, Sha256};
+
+    let mut b = every_agent("single-engine-consolidation", "0.2.8");
+    b.env.insert("IMPECCABLE_FORCE_ENGINE_CONSOLIDATION".into(), "1".into());
+    let cur = env!("CARGO_PKG_VERSION");
+    let exe_bytes = fs::read(env!("CARGO_BIN_EXE_impeccable")).unwrap();
+    let digest: String = Sha256::digest(&exe_bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+    let manifest_path = b.root.join("engine-checksums.txt");
+    fs::write(&manifest_path, format!("{cur} impeccable-darwin-{arch} {digest}\n")).unwrap();
+    b.env.insert(
+        "IMPECCABLE_ENGINE_MANIFEST".into(),
+        manifest_path.display().to_string(),
+    );
+
+    let bin_dir = b.home().join(".impeccable/bin");
+    fs::create_dir_all(bin_dir.join("0.1.36")).unwrap();
+    fs::create_dir_all(bin_dir.join("0.1.41")).unwrap();
+    fs::write(bin_dir.join("0.1.36/impeccable"), b"old-36").unwrap();
+    fs::write(bin_dir.join("0.1.36/impeccable.verified"), "deadbeef 6\n").unwrap();
+    fs::write(bin_dir.join("0.1.41/impeccable"), b"old-41").unwrap();
+    script(&bin_dir.join("impeccable"), "#!/bin/sh\necho 'impeccable-engine 0.1.36'\n");
+    script(&bin_dir.join("mcp-engine"), "#!/bin/sh\necho 'impeccable-engine 0.1.36'\n");
+    fs::write(bin_dir.join("mcp"), "#!/bin/sh\nconnected_version='0.1.36'\n").unwrap();
+
+    // Codex config.toml still pointing at 0.1.36: must NOT be rewritten AND 0.1.36 must NOT be pruned.
+    let codex_cfg = b.home().join(".codex/config.toml");
+    let original_codex = format!(
+        "[mcp_servers.impeccable]\ncommand = \"{}\"\nargs = [\"mcp\"]\nstartup_timeout_sec = 45\n",
+        bin_dir.join("0.1.36/impeccable").display()
+    );
+    fs::write(&codex_cfg, &original_codex).unwrap();
+
+    // Run `agents running --json` first: must NOT trigger consolidation.
+    let running = b.run(&["agents", "running", "--json"]);
+    assert!(running.status.success(), "{}", text(&running));
+    assert!(bin_dir.join("0.1.41").is_dir(), "agents running must not run consolidation");
+
+    // Run a normal command (`loop status --json`): seeds current engine & refreshes mcp-engine/mcp with zero deletion.
+    let status = b.run(&["loop", "status", "--json"]);
+    assert!(status.status.success(), "{}", text(&status));
+
+    assert!(bin_dir.join(cur).join("impeccable").is_file(), "current version must be seeded");
+    assert!(bin_dir.join(cur).join("impeccable.verified").is_file(), "verified stamp must be written");
+    assert!(bin_dir.join(format!(".consolidated-{cur}")).is_file(), "consolidation stamp must be written");
+    assert!(bin_dir.join("0.1.36/impeccable").is_file(), "older version dirs are never deleted");
+    assert!(bin_dir.join("0.1.41/impeccable").is_file(), "older version dirs are never deleted");
+    assert!(bin_dir.join("impeccable").is_file(), "legacy bin is never deleted");
+    assert_eq!(fs::read(bin_dir.join("mcp-engine")).unwrap(), exe_bytes);
+    assert!(read(&bin_dir.join("mcp")).contains(&format!("connected_version='{cur}'")));
+    assert_eq!(read(&codex_cfg), original_codex, "MCP config must never be rewritten");
+}

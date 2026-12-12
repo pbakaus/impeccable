@@ -138,41 +138,99 @@ pub(crate) fn write_launcher(io: &Io) -> Result<()> {
     if !cfg!(unix) {
         return Ok(());
     }
-    let home = impeccable_account::config::impeccable_home(&io.env).ok_or("HOME is not set to an absolute path.")?;
-    let dir = home.join("bin");
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let exe = keep_engine(&dir)?;
-    let script = launcher_script(&home, &exe, env!("CARGO_PKG_VERSION"));
-    let path = dir.join("mcp");
-    if fs::read_to_string(&path).is_ok_and(|s| s == script) {
-        return Ok(());
-    }
-    let tmp = dir.join(format!(".mcp.{}.tmp", std::process::id()));
-    fs::write(&tmp, &script).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    }
-    fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bytes = fs::read(&exe).map_err(|e| e.to_string())?;
+    write_launcher_with_bytes(io, &bytes, env!("CARGO_PKG_VERSION"), false)
 }
 
-/// The running engine, copied to `<dir>/mcp-engine` unless that copy already has its bytes.
-fn keep_engine(dir: &Path) -> Result<PathBuf> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+/// Write `<IMPECCABLE_HOME>/bin/mcp-engine` and `bin/mcp` from in-memory bytes.
+/// Uses `create_new` + `O_NOFOLLOW` atomic writes. When `monotonic` is true,
+/// refuses to overwrite an existing `mcp-engine` or `mcp` launcher unless it
+/// strictly identifies as older than `version` (preserving existing copies when
+/// a probe fails or times out, and returning an error when refresh could not
+/// complete safely).
+pub(crate) fn write_launcher_with_bytes(
+    io: &Io,
+    bytes: &[u8],
+    version: &str,
+    monotonic: bool,
+) -> Result<()> {
+    if !cfg!(unix) {
+        return Ok(());
+    }
+    let home = impeccable_account::config::impeccable_home(&io.env)
+        .ok_or("HOME is not set to an absolute path.")?;
+    let dir = home.join("bin");
+    if crate::engine_cleanup::has_symlink_ancestor(&home, &dir) {
+        return Err("refusing to write launcher through symlink".into());
+    }
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let current_ver = crate::engine_cleanup::parse_plain_semver(version);
     let kept = dir.join("mcp-engine");
-    let bytes = fs::read(&exe).map_err(|e| e.to_string())?;
+    if monotonic && fs::symlink_metadata(&kept).is_ok() {
+        let same_bytes = fs::read(&kept).is_ok_and(|b| b == bytes);
+        if !same_bytes {
+            let Some(cur) = current_ver.as_ref() else {
+                return Err("invalid current version".into());
+            };
+            match crate::engine_cleanup::probe_engine_version(&kept) {
+                Some(existing) if existing >= *cur => {}
+                Some(_) => {
+                    keep_engine_bytes(&dir, bytes)?;
+                }
+                None => {
+                    return Err("could not probe existing mcp-engine version; preserving it".into());
+                }
+            }
+        }
+    } else if !monotonic {
+        keep_engine_bytes(&dir, bytes)?;
+    }
+    let path = dir.join("mcp");
+    let script = launcher_script(&home, &kept, version);
+    if monotonic && fs::symlink_metadata(&path).is_ok() {
+        if fs::read_to_string(&path).is_ok_and(|s| s == script) {
+            return Ok(());
+        }
+        let Some(cur) = current_ver.as_ref() else {
+            return Err("invalid current version".into());
+        };
+        match read_launcher_connected_version(&path) {
+            Some(existing) if existing >= *cur => return Ok(()),
+            Some(_) => {}
+            None => {
+                return Err("could not read existing mcp launcher version; preserving it".into());
+            }
+        }
+    } else if fs::read_to_string(&path).is_ok_and(|s| s == script) {
+        return Ok(());
+    }
+    crate::engine_cleanup::write_atomic(&path, script.as_bytes(), 0o755)
+}
+
+fn read_launcher_connected_version(path: &Path) -> Option<semver::Version> {
+    let text = fs::read_to_string(path).ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("connected_version='") {
+            if let Some(ver) = rest.strip_suffix('\'') {
+                return crate::engine_cleanup::parse_plain_semver(ver);
+            }
+        }
+    }
+    None
+}
+
+/// Copy in-memory engine bytes to `<dir>/mcp-engine` atomically (`create_new` + `O_NOFOLLOW`)
+/// unless already identical.
+fn keep_engine_bytes(dir: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    let kept = dir.join("mcp-engine");
+    if fs::symlink_metadata(&kept).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("refusing to overwrite symlinked mcp-engine".into());
+    }
     if fs::read(&kept).is_ok_and(|b| b == bytes) {
         return Ok(kept);
     }
-    let tmp = dir.join(format!(".mcp-engine.{}.tmp", std::process::id()));
-    fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    }
-    fs::rename(&tmp, &kept).map_err(|e| e.to_string())?;
+    crate::engine_cleanup::write_atomic(&kept, bytes, 0o755)?;
     Ok(kept)
 }
 
@@ -1293,10 +1351,26 @@ fn target_env(io: &Io) -> std::collections::HashMap<String, String> {
     env
 }
 
-/// Whether a session for Loop's account is stored, whatever sign-in offers.
+/// Whether a session for Loop's account is stored. For file-backed sign-ins,
+/// verifies the credentials file directly (never touching the OS keychain).
+/// For keychain-backed sign-ins, reads `state.json` alone so `loop status`
+/// never triggers a macOS Keychain prompt.
 fn signed_in(io: &Io) -> bool {
-    impeccable_account::config::Account::from_env(&target_env(io))
-        .is_ok_and(|a| impeccable_account::session::Session::load_quietly(&a).is_ok())
+    let Ok(account) = impeccable_account::config::Account::from_env(&target_env(io)) else {
+        return false;
+    };
+    let Ok(Some(state)) = impeccable_account::store::Store::new(&account).try_state() else {
+        return false;
+    };
+    if !state.signed_in {
+        return false;
+    }
+    match state.backend {
+        impeccable_account::store::Backend::File => {
+            impeccable_account::session::Session::load_quietly(&account).is_ok()
+        }
+        impeccable_account::store::Backend::Keychain => true,
+    }
 }
 
 /// The sign-in step to name: signed out, and only while the service offers sign-in.
@@ -4127,5 +4201,66 @@ mod account_tests {
         );
         assert_eq!(ok_line, "Claude Code: MCP server added.\n");
         assert!(ok_row.get("loop").is_none(), "offered harness should not set loop=unsupported: {ok_row}");
+    }
+
+    #[test]
+    fn signed_in_reads_state_json_without_touching_keychain() {
+        let root = std::env::temp_dir().join(format!("impeccable-loop-signed-in-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let imp_home = root.join(".impeccable");
+        let account = impeccable_account::config::Account {
+            issuer: ACCOUNTS[0].into(),
+            home: imp_home.clone(),
+        };
+        let acc_dir = account.dir();
+        fs::create_dir_all(&acc_dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&acc_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let state = serde_json::json!({
+            "taste": false,
+            "schema": 1,
+            "scopes": ["account:read"],
+            "issuer": ACCOUNTS[0],
+            "generation": 1,
+            "signed_in": true,
+            "backend": "file",
+            "token_endpoint": format!("{}/oauth/token", ACCOUNTS[0]),
+            "login": 1,
+            "signed_out_at": 0
+        });
+        impeccable_account::store::write_private(&acc_dir.join("state.json"), state.to_string().as_bytes()).unwrap();
+
+        let env = std::collections::HashMap::from([
+            ("HOME".into(), root.display().to_string()),
+            ("IMPECCABLE_HOME".into(), imp_home.display().to_string()),
+        ]);
+        let (io, _) = Io::captured("", root.clone(), env);
+        init_target(&io).unwrap();
+        // File-backed sign-in with missing credentials.json returns false so the login hint still shows.
+        assert!(!signed_in(&io));
+
+        // Once credentials.json exists for the same generation, signed_in returns true.
+        let secret = serde_json::json!({
+            "generation": 1,
+            "refresh_token": "r",
+            "access_token": "a",
+            "access_expires_at": 4_102_444_800u64
+        });
+        impeccable_account::store::write_private(
+            &acc_dir.join("credentials.json"),
+            secret.to_string().as_bytes(),
+        )
+        .unwrap();
+        assert!(signed_in(&io));
+
+        let mut signed_out = state;
+        signed_out["signed_in"] = serde_json::json!(false);
+        impeccable_account::store::write_private(&acc_dir.join("state.json"), signed_out.to_string().as_bytes()).unwrap();
+        assert!(!signed_in(&io));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
