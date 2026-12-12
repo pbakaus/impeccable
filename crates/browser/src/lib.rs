@@ -231,6 +231,17 @@ impl SharedBrowser for SharedBrowserHandle<'_> {
         if self.browser.borrow().is_some() {
             return Ok(());
         }
+        // Inside macOS Seatbelt, `--no-sandbox` depends on whether each target
+        // URL is strictly local; validate browser discovery eagerly here and
+        // defer the actual launch until `detect_url_scan` has the first URL.
+        if discovery::in_macos_seatbelt() && !self.engine.dangerous_no_sandbox() {
+            return discovery::find_browser(&self.engine.env)
+                .map(|_| ())
+                .map_err(|msg| {
+                    *self.launch_error.borrow_mut() = Some(msg.clone());
+                    EngineError::new(msg)
+                });
+        }
         let want_no_sandbox = self.engine.no_sandbox_for_target(None);
         match self.engine.launch_for_target(None) {
             Ok(b) => {

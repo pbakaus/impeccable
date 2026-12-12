@@ -220,7 +220,7 @@ fn shot_measure_and_local_detect_succeed_inside_macos_seatbelt_without_env_overr
     let addr = listener.local_addr().unwrap();
     let body = html.to_string();
     let server = std::thread::spawn(move || {
-        for _ in 0..8 {
+        for _ in 0..16 {
             let Ok((mut stream, _)) = listener.accept() else {
                 break;
             };
@@ -244,5 +244,23 @@ fn shot_measure_and_local_detect_succeed_inside_macos_seatbelt_without_env_overr
     let det_json: serde_json::Value =
         serde_json::from_slice(&detect.stdout).expect("detect --json output");
     assert!(det_json.is_array(), "{det_json}");
+
+    // 4. Multi-URL `impeccable detect` against two local loopback URLs uses the shared browser
+    //    handle and succeeds inside Seatbelt instead of failing eagerly in `ensure_launched`.
+    let detect_multi = run_in_seatbelt(&[
+        "detect",
+        "--json",
+        &format!("http://{addr}/a"),
+        &format!("http://{addr}/b"),
+    ]);
+    assert!(
+        matches!(detect_multi.status.code(), Some(0 | 2)),
+        "multi-URL detect loopback failed in Seatbelt:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&detect_multi.stdout),
+        String::from_utf8_lossy(&detect_multi.stderr)
+    );
+    let multi_json: serde_json::Value =
+        serde_json::from_slice(&detect_multi.stdout).expect("multi-URL detect --json output");
+    assert!(multi_json.is_array(), "{multi_json}");
     drop(server);
 }
