@@ -26,6 +26,10 @@ pub struct Metadata {
     pub revocation_endpoint: Option<String>,
     pub setup: bool,
     pub taste: bool,
+    /// Server is running Taste as an opt-in beta (`impeccable_taste_beta`):
+    /// the CLI asks for no Taste scopes on sign-in and lets the server's own
+    /// per-user opt-in decide whether to grant them.
+    pub taste_beta: bool,
     pub design: bool,
     pub critiques: bool,
     /// `worlds:read`, for `impeccable world` (`crate::world`).
@@ -78,6 +82,7 @@ pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> 
     let authorization_endpoint = s("authorization_endpoint").filter(|e| browser_safe(e, account));
     let token_endpoint = s("token_endpoint").filter(|e| on_origin(e, &account.issuer));
     let revocation_endpoint = s("revocation_endpoint").filter(|e| on_origin(e, &account.issuer));
+    let taste_beta = doc.get("impeccable_taste_beta") == Some(&serde_json::Value::Bool(true));
     match (authorization_endpoint, token_endpoint) {
         (Some(authorization_endpoint), Some(token_endpoint)) => Ok(Metadata {
             authorization_endpoint,
@@ -87,8 +92,10 @@ pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> 
                 .get("scopes_supported")
                 .and_then(|v| v.as_array())
                 .is_some_and(|a| a.iter().any(|s| s == "setup:write")),
-            taste: doc.get("scopes_supported").and_then(|v| v.as_array())
-                .is_some_and(|a| a.iter().any(|s| s == TASTE_READ_SCOPE)),
+            taste: !taste_beta
+                && doc.get("scopes_supported").and_then(|v| v.as_array())
+                    .is_some_and(|a| a.iter().any(|s| s == TASTE_READ_SCOPE)),
+            taste_beta,
             design: doc
                 .get("scopes_supported")
                 .and_then(|v| v.as_array())
@@ -109,7 +116,10 @@ pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> 
                 let listed = doc.get("scopes_supported").and_then(|v| v.as_array());
                 MCP_SCOPES
                     .into_iter()
-                    .filter(|m| listed.is_some_and(|a| a.iter().any(|s| s == m)))
+                    .filter(|m| {
+                        !(taste_beta && matches!(*m, TASTE_READ_SCOPE | "taste:write"))
+                            && listed.is_some_and(|a| a.iter().any(|s| s == m))
+                    })
                     .collect()
             } else {
                 Vec::new()
@@ -692,6 +702,7 @@ mod scope_tests {
             design: false,
             critiques: false,
             taste,
+            taste_beta: false,
             worlds: false,
             journeys: false,
             mcp,
@@ -716,6 +727,7 @@ mod scope_tests {
                 design: mask & 8 != 0,
                 critiques: mask & 16 != 0,
                 taste: mask & 32 != 0,
+                taste_beta: false,
                 worlds: mask & 64 != 0,
                 journeys: mask & 128 != 0,
                 mcp: Vec::new(),
@@ -791,6 +803,7 @@ mod omitted_scope_regressions {
             revocation_endpoint: None,
             setup: false,
             taste: false,
+            taste_beta: false,
             critiques: false,
             design: false,
             worlds: false,
@@ -819,6 +832,7 @@ mod omitted_scope_regressions {
             revocation_endpoint: None,
             setup: false,
             taste: false,
+            taste_beta: false,
             critiques: false,
             design: false,
             worlds: false,

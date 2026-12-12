@@ -407,17 +407,47 @@ impl Session {
             noninteractive: true,
         })
     }
+}
+
+/// Outcome of a non-interactive background credential load, distinguishing a
+/// transient lock contention / deadline miss from a credential/keychain refusal.
+pub(crate) enum UploadLoad {
+    Ready(Session),
+    /// Another worker held the account lock or the read budget elapsed.
+    Busy,
+    /// Credentials could not be read non-interactively (e.g. keychain locked,
+    /// denied, missing, or corrupt secret).
+    Refused,
+}
+
+impl Session {
+    /// [`Session::load_for_upload`] distinguishing lock contention from a
+    /// non-interactive credential/keychain refusal.
+    pub(crate) fn try_load_for_upload(
+        account: &Account,
+        wait: std::time::Duration,
+    ) -> UploadLoad {
+        let account = account.clone();
+        read_within(wait, move || {
+            let store = Store::new(&account);
+            let Ok(lock) = store.lock_for(std::time::Duration::ZERO) else {
+                return UploadLoad::Busy;
+            };
+            match Self::load_for_upload_locked(&account, &lock) {
+                Some(session) => UploadLoad::Ready(session),
+                None => UploadLoad::Refused,
+            }
+        })
+        .unwrap_or(UploadLoad::Busy)
+    }
 
     /// Read existing credentials without prompting, with a caller-owned deadline.
     /// The worker only reads; timing out cannot rotate tokens or upload later.
     pub(crate) fn load_for_upload(account: &Account, wait: std::time::Duration) -> Option<Session> {
-        let account = account.clone();
-        read_within(wait, move || {
-            let store = Store::new(&account);
-            let lock = store.lock_for(std::time::Duration::ZERO).ok()?;
-            Self::load_for_upload_locked(&account, &lock)
-        })
-        .flatten()
+        match Self::try_load_for_upload(account, wait) {
+            UploadLoad::Ready(session) => Some(session),
+            UploadLoad::Busy | UploadLoad::Refused => None,
+        }
     }
 
     /// `load_for_upload`, waiting up to `wait` for the sign-in lock instead of trying it once:
