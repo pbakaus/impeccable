@@ -246,7 +246,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             }
             if code == 0 && matches!(rest.first().map(String::as_str), Some("install" | "update")) {
                 crate::codex_trust::trust_user_skill_hooks(&rest[1..], io);
-                crate::engine_cleanup::consolidate_force(io);
+                crate::engine_cleanup::consolidate_force(io, &rest[1..]);
                 crate::install_sign_in::telemetry_notice(&rest[1..], io);
             }
             code
@@ -274,7 +274,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             if code == 0 {
                 crate::codex_trust::trust_user_skill_hooks(rest, io);
                 register_browser_host(rest, io);
-                crate::engine_cleanup::consolidate_force(io);
+                crate::engine_cleanup::consolidate_force(io, rest);
                 crate::install_sign_in::after_install(rest, io);
             }
             code
@@ -283,7 +283,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             let code = impeccable_skills::run(args, io);
             if code == 0 {
                 crate::codex_trust::trust_user_skill_hooks(rest, io);
-                crate::engine_cleanup::consolidate_force(io);
+                crate::engine_cleanup::consolidate_force(io, rest);
                 crate::install_sign_in::telemetry_notice(rest, io);
             }
             code

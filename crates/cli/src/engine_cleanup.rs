@@ -34,9 +34,12 @@ const RELEASE_BUILD: bool = option_env!("IMPECCABLE_RELEASE_BUILD").is_some();
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Whether `verb` + `rest` should trigger first-run consolidation. Excludes
-/// hooks, probes, help/version, long-lived stdio MCP servers, detached workers,
-/// and `agents running` (polled every 30s by Loop).
+/// help requests (`--help` / `-h`), hooks, probes, version, long-lived stdio
+/// MCP servers, detached workers, and `agents running` (polled every 30s by Loop).
 pub(crate) fn should_trigger(verb: &str, rest: &[String]) -> bool {
+    if has_help_flag(rest) {
+        return false;
+    }
     if verb == "agents" && rest.first().map(String::as_str) == Some("running") {
         return false;
     }
@@ -62,6 +65,10 @@ pub(crate) fn should_trigger(verb: &str, rest: &[String]) -> bool {
     )
 }
 
+fn has_help_flag(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--help" || a == "-h")
+}
+
 /// Run consolidation once per engine version on macOS release builds.
 pub(crate) fn consolidate_once(io: &Io, verb: &str, rest: &[String]) {
     if !enabled(io) || !should_trigger(verb, rest) {
@@ -83,9 +90,9 @@ pub(crate) fn consolidate_once(io: &Io, verb: &str, rest: &[String]) {
 }
 
 /// Re-run consolidation unconditionally after `install` / `update` on macOS
-/// release builds.
-pub(crate) fn consolidate_force(io: &Io) {
-    if !enabled(io) {
+/// release builds (unless `--help` / `-h` was requested).
+pub(crate) fn consolidate_force(io: &Io, rest: &[String]) {
+    if !enabled(io) || has_help_flag(rest) {
         return;
     }
     let Some(home) = impeccable_account::config::impeccable_home(&io.env) else {
@@ -531,6 +538,9 @@ mod tests {
     #[test]
     fn trigger_excludes_agents_running_and_hooks_and_workers() {
         assert!(!should_trigger("agents", &["running".into(), "--json".into()]));
+        assert!(!should_trigger("install", &["--help".into()]));
+        assert!(!should_trigger("update", &["-h".into()]));
+        assert!(!should_trigger("skills", &["update".into(), "--help".into()]));
         assert!(should_trigger("agents", &["list".into()]));
         assert!(should_trigger("update", &[]));
         assert!(should_trigger("whoami", &[]));
