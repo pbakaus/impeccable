@@ -283,6 +283,18 @@ describe('agent session', () => {
     assert.equal(result.content[0].mimeType, 'image/jpeg');
   });
 
+  it('refuses plainly when the accessibility tree cannot be read instead of showing an empty page', async () => {
+    const prevTree = answers['Accessibility.getFullAXTree'];
+    answers['Accessibility.getFullAXTree'] = () => ({ nodes: [] });
+    try {
+      const result = await call('browser_look', { kind: 'tree' });
+      assert.equal(result.isError, true);
+      assert.match(said(result), /accessibility tree could not be read/);
+    } finally {
+      answers['Accessibility.getFullAXTree'] = prevTree;
+    }
+  });
+
   it('measures alignment on its own tab, as compact JSON: twenty findings at most, then counts', async () => {
     const finding = (n, check) => ({
       instrument: 'align', check, severity: 'warn', summary: `Move .b${n} 2px left`, group: `g${n}`, why: 'stacked with two others',

@@ -1092,8 +1092,8 @@ describe('walk worker', () => {
       assert.doesNotMatch(JSON.stringify(value), /4242|hunter22|123456/);
       assert.deepEqual([byId.get('9').name, byId.get('9').secret, byId.get('9').properties], [undefined, true, [{ name: 'checked', value: { type: 'tristate', value: 'true' } }]], 'a check box counted as secret unread still says it is checked');
       assert.deepEqual(value.frames.map(([el, nodes]) => [el, nodes ? nodes.filter((n) => n.nodeId !== '1').map((n) => n.value ?? 'blank') : null]), [[60, ['blank', 'blank', 'blank']], [70, null]], 'the same site’s frame is read, its code field and its passwords shown as text (marked, or a new field a button swapped in) blank; another site’s is not');
-      // A frame inside the card field goes with it, never read (Codex on #2002).
-      assert.deepEqual(args.slice(at).filter((_, i) => sent[at + i] === 'Accessibility.getFullAXTree').map((p) => p?.frameId ?? 'top'), ['top', 'own']);
+      // A frame inside the card field goes with it, never read; top and same-site frames each take a pre+post read when they hold fields.
+      assert.deepEqual([...new Set(args.slice(at).filter((_, i) => sent[at + i] === 'Accessibility.getFullAXTree').map((p) => p?.frameId ?? 'top'))], ['top', 'own']);
       // One node by its number: its box, in view, focused. Nothing for another tab, a node by no number, or a method by name.
       answers['DOM.getBoxModel'] = () => ({ model: { border: [1, 2, 3, 2, 3, 4, 1, 4] } });
       assert.deepEqual(await ops.hear({ what: 'box', node: 40 }), { value: [1, 2, 3, 2, 3, 4, 1, 4] });
@@ -1106,6 +1106,107 @@ describe('walk worker', () => {
     } finally {
       Object.assign(answers, was);
       for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'DOM.getBoxModel']) if (!(key in was)) delete answers[key];
+    }
+  });
+
+  it('keeps ordinary fields readable while hiding computed secret names, marked wrappers, mid-read flips, and unreadable trees', async () => {
+    const { ops } = await walked();
+    page.seen = {};
+    const field = (id, role, name, value) => ({ nodeId: String(id), role: { value: role }, name: { value: name }, ...(value !== undefined ? { value: { value } } : {}), backendDOMNodeId: id, childIds: [], properties: [{ name: 'focusable', value: { value: true } }] });
+    const tree = [
+      { nodeId: '1', role: { value: 'RootWebArea' }, backendDOMNodeId: 1, childIds: ['2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19'] },
+      { ...field(2, 'textbox', 'Email', 'maya@example.com'), description: { value: "We'll send you a verification code" } },
+      { nodeId: '19', role: { value: 'group' }, name: { value: 'Credit card' }, backendDOMNodeId: 19, childIds: ['3'] },
+      field(3, 'textbox', 'Postal code', '94107'),
+      field(4, 'textbox', 'Promo code', 'SAVE20'),
+      field(5, 'textbox', 'Card title', 'Launch checklist'),
+      field(6, 'textbox', 'Map pin', 'Golden Gate'),
+      field(7, 'checkbox', 'Remember password'),
+      field(8, 'radio', 'Pay with credit card'),
+      // Toggled Show-password input with plain type="text": caught via computed accessible name.
+      field(9, 'textbox', 'Password', 'hunter22'),
+      // Unmarked CVV field: caught via computed accessible name.
+      field(10, 'textbox', 'CVV', '991'),
+      // Fieldset-grouped verification code digit box: caught via enclosing group name.
+      { nodeId: '11', role: { value: 'group' }, name: { value: 'Verification code' }, backendDOMNodeId: 11, childIds: ['110'] },
+      field(110, 'textbox', 'Digit 1', '7'),
+      // Attribute flips from type="password" on pre-check to type="text" on post-check.
+      field(12, 'textbox', 'Notes', 'flipped-secret'),
+      // Single field whose DOM.describeNode fails: only this field is hidden.
+      field(13, 'textbox', 'Unreadable field', 'hidden-value'),
+      // Marked wrapper drops its whole subtree.
+      { nodeId: '14', role: { value: 'generic' }, backendDOMNodeId: 14, childIds: ['140'] },
+      { nodeId: '140', role: { value: 'StaticText' }, name: { value: 'wrapped-secret' }, childIds: [] },
+      // Chrome's actual aria-labelledby shape: sources[].attributeValue.relatedNodes.
+      { nodeId: '15', role: { value: 'button' }, name: { value: 'hunter22', sources: [{ attributeValue: { relatedNodes: [{ backendDOMNodeId: 9 }] } }] }, backendDOMNodeId: 15, childIds: [] },
+      // Substring pwd/passWd attributes stay hidden even with non-English labels.
+      field(16, 'textbox', 'Mot de passe', 'secret-newpwd'),
+      field(17, 'textbox', 'Passwort', 'secret-passWd'),
+      // Marked iframe is never loaded or read.
+      { nodeId: '18', role: { value: 'Iframe' }, name: { value: 'Secret frame' }, backendDOMNodeId: 18, childIds: [] },
+    ];
+    let flipDescribes = 0;
+    let secretFrameLoaded = false;
+    const dom = {
+      2: { nodeName: 'INPUT', attributes: ['type', 'email', 'name', 'email'] },
+      3: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'postalCode', 'autocomplete', 'postal-code'] },
+      4: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'promoCode'] },
+      5: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'cardTitle'] },
+      6: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'mapPin'] },
+      7: { nodeName: 'INPUT', attributes: ['type', 'checkbox', 'name', 'rememberPassword'] },
+      8: { nodeName: 'INPUT', attributes: ['type', 'radio', 'name', 'paymentMethod'] },
+      9: { nodeName: 'INPUT', attributes: ['type', 'text', 'id', 'f9'] },
+      10: { nodeName: 'INPUT', attributes: ['type', 'text', 'id', 'f10'] },
+      11: { nodeName: 'FIELDSET', attributes: [] },
+      110: { nodeName: 'INPUT', attributes: ['type', 'tel', 'autocomplete', 'tel', 'id', 'd1'] },
+      14: { nodeName: 'DIV', attributes: ['data-impeccable-secret-field', ''] },
+      16: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'newpwd'] },
+      17: { nodeName: 'INPUT', attributes: ['type', 'text', 'id', 'passWd'] },
+      18: { nodeName: 'IFRAME', frameId: 'secret-frame', attributes: ['data-impeccable-secret-field', ''] },
+      19: { nodeName: 'FIELDSET', attributes: [] },
+    };
+    const was = { ...answers };
+    Object.assign(answers, {
+      'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' }, childFrames: [{ frame: { id: 'secret-frame', url: 'http://localhost:3000/secret' } }] } }),
+      'Accessibility.getFullAXTree': (params) => {
+        if (params?.frameId === 'secret-frame') { secretFrameLoaded = true; return { nodes: [{ nodeId: '99', role: { value: 'StaticText' }, name: { value: 'leaked-iframe' }, childIds: [] }] }; }
+        return { nodes: tree };
+      },
+      'DOM.describeNode': (params) => {
+        if (params.objectId === 'marked-el-14') return { node: { backendNodeId: 14 } };
+        if (params.objectId === 'marked-el-18') return { node: { backendNodeId: 18 } };
+        if (params.backendNodeId === 12) {
+          flipDescribes += 1;
+          return { node: { nodeName: 'INPUT', attributes: ['type', flipDescribes === 1 ? 'password' : 'text'] } };
+        }
+        return { node: dom[params.backendNodeId] };
+      },
+      'Runtime.evaluate': (params) => (params?.returnByValue === false && String(params?.expression ?? '').includes('data-impeccable-secret-field') ? { result: { objectId: 'marked-arr', subtype: 'array' } } : was['Runtime.evaluate'](params)),
+      'Runtime.getProperties': () => ({ result: [{ name: '0', value: { objectId: 'marked-el-14' } }, { name: '1', value: { objectId: 'marked-el-18' } }] }),
+      'Runtime.releaseObject': () => ({}),
+    });
+    try {
+      const { value } = await ops.hear({ what: 'tree' });
+      const byId = new Map(value.nodes.map((n) => [n.nodeId, n]));
+      for (const [id, name] of [['2', 'Email'], ['3', 'Postal code'], ['4', 'Promo code'], ['5', 'Card title'], ['6', 'Map pin'], ['7', 'Remember password'], ['8', 'Pay with credit card']]) {
+        assert.equal(byId.get(id)?.name?.value, name, `ordinary field ${name} stays readable`);
+        assert.equal(byId.get(id)?.secret, undefined, `ordinary field ${name} is not marked secret`);
+      }
+      for (const id of ['9', '10', '110', '12', '13', '14', '16', '17', '18']) {
+        assert.equal(byId.get(id)?.secret, true, `node ${id} is hidden`);
+      }
+      assert.equal(secretFrameLoaded, false, 'marked iframe inner document is never loaded');
+      assert.equal(byId.has('140'), false, 'marked wrapper subtree is dropped');
+      assert.deepEqual([byId.get('15')?.withheld, byId.get('15')?.name], [true, undefined], 'label referencing secret field is withheld');
+      assert.doesNotMatch(JSON.stringify(value), /hunter22|991|flipped-secret|hidden-value|wrapped-secret|secret-newpwd|secret-passWd|leaked-iframe/);
+
+      // Unreadable tree reports unavailable: true rather than an empty tree.
+      answers['Accessibility.getFullAXTree'] = () => ({ nodes: [] });
+      const failed = await ops.hear({ what: 'tree' });
+      assert.deepEqual(failed.value, { nodes: [], frames: [], unavailable: true });
+    } finally {
+      Object.assign(answers, was);
+      for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'Runtime.evaluate', 'Runtime.getProperties', 'Runtime.releaseObject']) if (!(key in was)) delete answers[key];
     }
   });
 
