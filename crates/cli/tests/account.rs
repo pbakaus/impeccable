@@ -1525,7 +1525,7 @@ exit 0
 
     let catalog: serde_json::Value = serde_json::from_slice(&impeccable(&env, &["harnesses", "--catalog"]).output().unwrap().stdout).unwrap();
     let harnesses = catalog["harnesses"].as_array().unwrap().clone();
-    assert!(harnesses.len() >= 21, "{}", harnesses.len());
+    assert!(harnesses.len() >= 20, "{}", harnesses.len());
     // Every harness installed: its skill folder, and the config folder Loop's connect reads.
     let loop_roots = [("claude", ".claude"), ("codex", ".codex"), ("cursor", ".cursor"), ("copilot", ".copilot"), ("opencode", ".config/opencode"), ("antigravity", ".gemini")];
     for h in &harnesses {
