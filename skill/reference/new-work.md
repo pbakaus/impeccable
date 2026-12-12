@@ -1,15 +1,16 @@
 # New visual work
 
-Use this flow for a new surface or replacement visual identity. PRODUCT.md owns product truth, DESIGN.md owns durable visual decisions, and a surface brief holds route strategy. Complete [init.md](init.md) first if PRODUCT.md is missing (never for missing DESIGN.md). See [region-map.md](region-map.md) for region maps.
+Use this flow for a new surface or replacement visual identity. PRODUCT.md owns product truth, DESIGN.md owns durable visual decisions, and a surface brief holds route strategy. Complete [init.md](init.md) first if PRODUCT.md is missing (never for missing DESIGN.md).
 
 ## 1. Decide what is already true
 
 Read DESIGN.md, representative code, tokens, components, and assets.
 
-- **Redesign:** preserve product truth, content, function, constraints, and explicit brand commitments; replace the old visual world rather than polishing it. The old look is evidence of the subject, not authority over what it becomes.
+- **Redesign:** preserve product truth, content, function, constraints, and explicit brand commitments; replace the old visual world rather than polishing it.
 - **Established world:** inherit it. Missing DESIGN.md never erases coherent code identity; document it instead of inventing one. <!-- rule:skill-new-work-gate -->
 - **Incomplete brand:** preserve confirmed assets and recognizable traits, then expand the system with the user for this surface.
 - **Seeded world:** DESIGN.md's frontmatter names a catalog `world:` (from `impeccable world <id>`) with no code carrying it yet (starter CSS does not count). Treat it as established even when boot reports no visual authority, and never roll or replace it unless the user explicitly asks for a redesign (step 4 of [new-work-world.md](new-work-world.md)). Its prose and colors stay directional until the first build resolves them and `document` records the system. Surface rolls deal structures only for this world, where the world's `Reference image:` line in DESIGN.md is the comps' anchor; on code-led builds download it into `.impeccable/reference/` (never `.impeccable/mocks/`) and open that path before coding.
+- **World named in the request:** unless DESIGN.md names it, first run `{{scripts_path}}/impeccable world <id>` (stop on failure; never rerun `context`; while shaping, only read `--print`). If it writes nothing, ask, then replace DESIGN.md and `.impeccable/design.json` with `--print`'s `design_md` and `sidecar`. Then step 2 and `concept-seed --scope surface`.
 - **No visual authority:** create a new world with the user.
 
 A section, component, feature, or state inside an established surface inherits that surface. Never turn a local addition into a new identity exercise.
@@ -39,7 +40,7 @@ Keep the visual system fixed. Derive five to seven materially different structur
 
 The script deals three structures. Present them on the decision page as equal-salience cards (dealt lead first, with steer and re-roll controls), each carrying plain-word `label`, `thesis`, `title` (like "Pick a layout for your Subscribe page"), and `kind` (`assigned` on dealt lead, `dealt` on the others, or `challenger` with `catalogId` for a winning challenger; no canon or pick card at surface scope).
 
-- **Comp-led (with image generation):** Follow concept-seed's PRESENTATION block. Declare a `comp` under `.impeccable/mocks/decision/` per card and generate them after serving in reading order under [visualize.md](visualize.md) and MODE RULES. Anchor each comp on an existing page screenshot (or a seeded world's `Reference image:`) as a reference image (the harness image tool's input image, or `impeccable generate-image --ref`) with a short prompt in visualize.md's shape; pixel references stay faithful while prose paraphrases drift.
+- **Comp-led (with image generation):** Follow concept-seed's PRESENTATION block. Declare a `comp` under `.impeccable/mocks/decision/` per card and generate them after serving in reading order under [visualize.md](visualize.md) and MODE RULES. Anchor each comp on a seeded world's `Reference image:` (else an existing page screenshot) as a reference image (the harness image tool's input image, or `impeccable generate-image --ref`) with a short prompt in visualize.md's shape.
 - **Code-led (or without image generation):** Give each card a first-viewport `html` sketch per PRESENTATION, or fall back to `wireframe` (`impeccable serve-question --schema`). Where pages already built in this world exist, the round is code-led whatever the PRESENTATION block printed, with `buildPath.value` `code`: sketches, never generated comps, unless the person asks for pictures.
 - **Locking a card sets the build path:** A locked comp builds comp-led and discharges [visualize.md](visualize.md)'s three-option round; a locked sketch builds code-led matching that composition. Skip the roll for local extensions or narrow, specified requests.
 

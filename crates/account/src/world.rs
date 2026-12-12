@@ -73,6 +73,30 @@ fn with_world_line(design_md: &str, id: &str) -> Option<String> {
     (impeccable_context::context::seeded_world(Some(&out)).as_deref() == Some(id)).then_some(out)
 }
 
+/// The seed as both writing and `--print` hand it over: DESIGN.md naming its
+/// world, and the sidecar's `seededFrom` naming its source. An agent that
+/// replaces an existing design system with `--print` output gets the same
+/// files a fresh seed writes, so the next roll settles on this world.
+fn seeded(mut seed: Seed) -> Option<Seed> {
+    seed.design_md = with_world_line(&seed.design_md, &seed.id)?;
+    seed.sidecar.insert(
+        "seededFrom".into(),
+        serde_json::json!({ "world": seed.id, "name": seed.name }),
+    );
+    Some(seed)
+}
+
+/// `--print`: the seed as one JSON line.
+fn printed(seed: &Seed) -> String {
+    let out = serde_json::json!({
+        "id": seed.id,
+        "name": seed.name,
+        "design_md": seed.design_md,
+        "sidecar": seed.sidecar,
+    });
+    format!("{out}\n")
+}
+
 /// A catalog id: lowercase letters, digits and single dashes. It goes into a
 /// URL path, so nothing else is allowed through.
 fn valid_id(id: &str) -> bool {
@@ -210,7 +234,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     };
     let answer =
         Session::load(&account).and_then(|mut s| s.get(&format!("/cli/v1/worlds/{id}/seed")));
-    let mut seed = match answer {
+    let seed = match answer {
         Ok(v) => match parse(&id, &v) {
             Some(seed) => seed,
             None => {
@@ -223,26 +247,17 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             return 1;
         }
     };
+    // Checked before anything is written or printed: a seed that cannot name
+    // its world would leave every later roll dealing catalog worlds and palettes.
+    let Some(seed) = seeded(seed) else {
+        io.err(&format!(
+            "The DESIGN.md your Impeccable account sent for {id} can't record which world it came from, so nothing was written. Update the Impeccable CLI and try again.\n"
+        ));
+        return 1;
+    };
     if print {
-        let out = serde_json::json!({
-            "id": seed.id,
-            "name": seed.name,
-            "design_md": seed.design_md,
-            "sidecar": seed.sidecar,
-        });
-        io.out(&format!("{out}\n"));
+        io.out(&printed(&seed));
         return 0;
-    }
-    // Checked before anything is written: a seed that cannot name its world
-    // would leave every later roll dealing catalog worlds and palettes.
-    match with_world_line(&seed.design_md, &seed.id) {
-        Some(md) => seed.design_md = md,
-        None => {
-            io.err(&format!(
-                "The DESIGN.md your Impeccable account sent for {id} can't record which world it came from, so nothing was written. Update the Impeccable CLI and try again.\n"
-            ));
-            return 1;
-        }
     }
     match write(&root, &design_root, &seed) {
         Ok(()) => {
@@ -589,13 +604,8 @@ fn write(root: &Path, design_root: &Path, seed: &Seed) -> Result<(), WriteError>
     if let Some(found) = existing(design_root).or_else(|| existing(root)) {
         return Err(Exists(found));
     }
-    let mut sidecar = seed.sidecar.clone();
-    sidecar.insert(
-        "seededFrom".into(),
-        serde_json::json!({ "world": seed.id, "name": seed.name }),
-    );
     let mut sidecar_bytes =
-        serde_json::to_vec_pretty(&sidecar).map_err(|e| Failed(e.to_string()))?;
+        serde_json::to_vec_pretty(&seed.sidecar).map_err(|e| Failed(e.to_string()))?;
     sidecar_bytes.push(b'\n');
     let top = Dir::root(root)?;
     // Walk each local component from the pinned project root. Passing a
@@ -724,6 +734,21 @@ mod tests {
         ] {
             assert_eq!(w(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn printed_seeds_name_their_world_like_written_ones() {
+        // Catches: `--print` handing over a DESIGN.md without `world:`, so an
+        // agent that replaces a design system with it gets random worlds rolled.
+        let answer = serde_json::json!({ "id": "kinpaku", "name": "Kinpaku", "design_md": "---\nname: K\n---\n# K\n", "sidecar": { "colors": {} } });
+        let seed = seeded(parse("kinpaku", &answer).unwrap()).unwrap();
+        let out: serde_json::Value = serde_json::from_str(&printed(&seed)).unwrap();
+        let md = out["design_md"].as_str();
+        assert_eq!(impeccable_context::context::seeded_world(md).as_deref(), Some("kinpaku"));
+        assert_eq!(out["sidecar"]["seededFrom"], serde_json::json!({ "world": "kinpaku", "name": "Kinpaku" }));
+        assert_eq!(out["sidecar"]["colors"], serde_json::json!({}));
+        let other = serde_json::json!({ "id": "kinpaku", "name": "K", "design_md": "---\nworld: swiss\n---\n", "sidecar": {} });
+        assert!(seeded(parse("kinpaku", &other).unwrap()).is_none());
     }
 
     #[test]
