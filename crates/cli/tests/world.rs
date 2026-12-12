@@ -282,7 +282,7 @@ fn an_existing_design_system_is_never_touched_and_print_hands_over_the_seed() {
     assert!(out.status.success());
     let printed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(printed["name"], "Kinpaku");
-    assert_eq!(printed["design_md"], "# Kinpaku\n\nGold leaf on lacquer.\n");
+    assert_eq!(printed["design_md"], "---\nworld: \"kinpaku\"\n---\n# Kinpaku\n\nGold leaf on lacquer.\n");
     assert_eq!(
         std::fs::read_to_string(dir.join("DESIGN.md")).unwrap(),
         "mine\n"
