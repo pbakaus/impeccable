@@ -4,22 +4,96 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Instant;
 
 use crate::cdp::{default_chrome_args, Browser, Page, Viewport};
 use crate::discovery;
 
+/// True only for strictly local page targets (`file://` without a remote host,
+/// or `http(s)://` on `localhost`, `127.0.0.0/8`, or `[::1]`). Every other
+/// scheme, host, or malformed URL fails closed to `false`.
+pub fn is_local_target(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "file" => match parsed.host() {
+            None => true,
+            Some(url::Host::Domain(h)) => h.eq_ignore_ascii_case("localhost"),
+            _ => false,
+        },
+        "http" | "https" => match parsed.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            Some(url::Host::Domain(h)) => h.eq_ignore_ascii_case("localhost"),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// Pure sandbox-flag policy: honors explicit `PUPPETEER_DANGEROUS_NO_SANDBOX=true`,
+/// or — only when the kernel reports we are already confined by macOS Seatbelt —
+/// permits `--no-sandbox` strictly for verified local targets so Chromium does
+/// not abort trying to nest a second Seatbelt sandbox. Never disables the
+/// browser sandbox for remote URLs or on unsandboxed hosts.
+pub fn allow_no_sandbox_for_target(
+    explicit_dangerous: bool,
+    in_seatbelt: bool,
+    target_url: Option<&str>,
+) -> bool {
+    explicit_dangerous || (in_seatbelt && target_url.is_some_and(is_local_target))
+}
+
+/// Evaluate [`allow_no_sandbox_for_target`] against `env` and the current
+/// process's macOS Seatbelt state.
+pub fn no_sandbox_for_target(env: &HashMap<String, String>, target_url: Option<&str>) -> bool {
+    let explicit_dangerous =
+        env.get("PUPPETEER_DANGEROUS_NO_SANDBOX").map(String::as_str) == Some("true");
+    allow_no_sandbox_for_target(explicit_dangerous, discovery::in_macos_seatbelt(), target_url)
+}
+
 /// Launch a headless browser from the environment's discovery and sandbox
-/// settings (`CI`, `PUPPETEER_DANGEROUS_NO_SANDBOX`).
+/// settings (`CI`, `PUPPETEER_DANGEROUS_NO_SANDBOX`). Without a target URL,
+/// Seatbelt `--no-sandbox` fallback stays off (fail closed).
 pub fn launch(env: &HashMap<String, String>) -> Result<Browser, String> {
+    launch_inner(env, None, None)
+}
+
+/// Launch a headless browser for `target_url`, permitting the macOS Seatbelt
+/// nested-sandbox fallback strictly when `target_url` is local (`file://` or
+/// loopback).
+pub fn launch_for_target(env: &HashMap<String, String>, target_url: &str) -> Result<Browser, String> {
+    launch_inner(env, Some(target_url), None)
+}
+
+/// [`launch_for_target`] with a job deadline on browser launch and CDP calls.
+pub fn launch_for_target_until(
+    env: &HashMap<String, String>,
+    target_url: &str,
+    deadline: Instant,
+) -> Result<Browser, String> {
+    launch_inner(env, Some(target_url), Some(deadline))
+}
+
+fn launch_inner(
+    env: &HashMap<String, String>,
+    target_url: Option<&str>,
+    deadline: Option<Instant>,
+) -> Result<Browser, String> {
     let exe = discovery::find_browser(env)?;
     let mut user_args: Vec<String> = Vec::new();
     if env.get("CI").map(|v| !v.is_empty()).unwrap_or(false) {
         user_args.push("--no-sandbox".into());
         user_args.push("--disable-setuid-sandbox".into());
     }
-    let dangerous = env.get("PUPPETEER_DANGEROUS_NO_SANDBOX").map(String::as_str) == Some("true");
-    let _ = default_chrome_args(&user_args, dangerous);
-    Browser::launch(&exe, &user_args, dangerous).map_err(|e| e.message)
+    let no_sandbox = no_sandbox_for_target(env, target_url);
+    let _ = default_chrome_args(&user_args, no_sandbox);
+    match deadline {
+        Some(d) => Browser::launch_until(&exe, &user_args, no_sandbox, d),
+        None => Browser::launch(&exe, &user_args, no_sandbox),
+    }
+    .map_err(|e| e.message)
 }
 
 /// A `file://` URL for an absolute path, on Windows too (without the `\\?\\`
@@ -52,4 +126,72 @@ pub fn settle(page: &mut Page<'_>) {
          await Promise.all([...document.images].map((i) => i.complete ? null : new Promise((r) => { i.addEventListener('load', r, { once: true }); i.addEventListener('error', r, { once: true }); setTimeout(r, 5000); }))); \
          await document.fonts.ready; await new Promise((r) => setTimeout(r, 400)); })()",
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_local_target_accepts_only_local_file_and_loopback_urls() {
+        for ok in [
+            "file:///Users/alice/site/index.html",
+            "file:///C:/Users/alice/index.html",
+            "file://localhost/Users/alice/index.html",
+            "http://localhost:3000/app",
+            "https://LOCALHOST:8443/",
+            "http://127.0.0.1:5173/",
+            "http://127.0.0.2:8080/page",
+            "https://[::1]:3000/dashboard",
+        ] {
+            assert!(is_local_target(ok), "expected local target: {ok}");
+        }
+
+        for bad in [
+            "",
+            "not-a-url",
+            "https://example.com/",
+            "http://example.com:3000/",
+            "http://evil.localhost:3000/",
+            "http://localhost.evil.com/",
+            "http://127.0.0.1.nip.io/",
+            "http://0.0.0.0:3000/",
+            "http://192.168.1.10:3000/",
+            "http://10.0.0.5/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::]:3000/",
+            "http://[::ffff:127.0.0.1]:3000/",
+            "file://evil.com/share/index.html",
+            "file://192.168.1.5/share/index.html",
+            "data:text/html,<h1>hi</h1>",
+            "javascript:alert(1)",
+            "about:blank",
+            "ws://127.0.0.1:9222/",
+        ] {
+            assert!(!is_local_target(bad), "must reject non-local target: {bad}");
+        }
+    }
+
+    #[test]
+    fn allow_no_sandbox_requires_seatbelt_and_local_target_unless_explicit() {
+        // Unsandboxed host never auto-disables Chrome's sandbox, even for local files.
+        assert!(!allow_no_sandbox_for_target(false, false, Some("file:///tmp/index.html")));
+        assert!(!allow_no_sandbox_for_target(false, false, Some("http://127.0.0.1:3000/")));
+        assert!(!allow_no_sandbox_for_target(false, false, Some("https://example.com/")));
+        assert!(!allow_no_sandbox_for_target(false, false, None));
+
+        // Inside macOS Seatbelt: local targets only; missing or remote targets fail closed.
+        assert!(allow_no_sandbox_for_target(false, true, Some("file:///tmp/index.html")));
+        assert!(allow_no_sandbox_for_target(false, true, Some("http://localhost:3000/")));
+        assert!(allow_no_sandbox_for_target(false, true, Some("http://127.0.0.1:5173/")));
+        assert!(allow_no_sandbox_for_target(false, true, Some("http://[::1]:8080/")));
+        assert!(!allow_no_sandbox_for_target(false, true, None));
+        assert!(!allow_no_sandbox_for_target(false, true, Some("https://example.com/")));
+        assert!(!allow_no_sandbox_for_target(false, true, Some("http://evil.localhost/")));
+        assert!(!allow_no_sandbox_for_target(false, true, Some("file://evil.com/x.html")));
+
+        // Explicit PUPPETEER_DANGEROUS_NO_SANDBOX=true continues to work as before.
+        assert!(allow_no_sandbox_for_target(true, false, Some("https://example.com/")));
+        assert!(allow_no_sandbox_for_target(true, false, None));
+    }
 }

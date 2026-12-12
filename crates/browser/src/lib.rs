@@ -112,10 +112,25 @@ impl BrowserEngine {
             == Some("true")
     }
 
-    /// `launchBrowser()`: discover, then launch headless.
+    fn no_sandbox_for_target(&self, target_url: Option<&str>) -> bool {
+        acquire::allow_no_sandbox_for_target(
+            self.dangerous_no_sandbox(),
+            discovery::in_macos_seatbelt(),
+            target_url,
+        )
+    }
+
+    /// `launchBrowser()`: discover, then launch headless (no target URL -> fail closed on Seatbelt fallback).
     pub fn launch(&self) -> Result<Browser, EngineError> {
+        self.launch_for_target(None)
+    }
+
+    /// Discover and launch headless for `target_url`, permitting the macOS
+    /// Seatbelt nested-sandbox fallback strictly for local `file://` and
+    /// loopback targets.
+    pub fn launch_for_target(&self, target_url: Option<&str>) -> Result<Browser, EngineError> {
         let exe = discovery::find_browser(&self.env).map_err(EngineError::new)?;
-        Browser::launch(&exe, &self.launch_args(), self.dangerous_no_sandbox())
+        Browser::launch(&exe, &self.launch_args(), self.no_sandbox_for_target(target_url))
             .map_err(|e| EngineError::new(e.message))
     }
 }
@@ -142,6 +157,7 @@ impl UrlEngine for BrowserEngine {
         Some(Box::new(SharedBrowserHandle {
             engine: self,
             browser: RefCell::new(None),
+            browser_no_sandbox: std::cell::Cell::new(false),
             launch_error: RefCell::new(None),
         }))
     }
@@ -155,6 +171,7 @@ impl UrlEngine for BrowserEngine {
 pub struct SharedBrowserHandle<'a> {
     engine: &'a BrowserEngine,
     browser: RefCell<Option<Browser>>,
+    browser_no_sandbox: std::cell::Cell<bool>,
     launch_error: RefCell<Option<String>>,
 }
 
@@ -167,11 +184,28 @@ impl SharedBrowser for SharedBrowserHandle<'_> {
         if let Some(msg) = self.launch_error.borrow().as_ref() {
             return Err(EngineError::new(msg.clone()));
         }
+        let (clean_url, _) = split_scan_url(url);
+        let want_no_sandbox = self.engine.no_sandbox_for_target(Some(clean_url.as_str()));
+        // Never reuse a `--no-sandbox` browser launched for a local target to
+        // scan a non-local URL: close it and launch a sandboxed browser instead.
+        if self.browser.borrow().is_some() && self.browser_no_sandbox.get() && !want_no_sandbox {
+            if let Some(b) = self.browser.borrow_mut().take() {
+                b.close();
+            }
+            self.browser_no_sandbox.set(false);
+        }
         if self.browser.borrow().is_none() {
-            match self.engine.launch() {
-                Ok(b) => *self.browser.borrow_mut() = Some(b),
+            match self.engine.launch_for_target(Some(clean_url.as_str())) {
+                Ok(b) => {
+                    *self.browser.borrow_mut() = Some(b);
+                    self.browser_no_sandbox.set(want_no_sandbox);
+                }
                 Err(e) => {
-                    *self.launch_error.borrow_mut() = Some(e.message.clone());
+                    // Don't poison subsequent local targets if a non-local URL failed
+                    // to launch a sandboxed browser inside macOS Seatbelt.
+                    if want_no_sandbox || !discovery::in_macos_seatbelt() {
+                        *self.launch_error.borrow_mut() = Some(e.message.clone());
+                    }
                     return Err(e);
                 }
             }
@@ -187,6 +221,7 @@ impl SharedBrowser for SharedBrowserHandle<'_> {
         if let Some(b) = self.browser.borrow_mut().take() {
             b.close();
         }
+        self.browser_no_sandbox.set(false);
     }
 
     fn ensure_launched(&self) -> Result<(), EngineError> {
@@ -196,9 +231,11 @@ impl SharedBrowser for SharedBrowserHandle<'_> {
         if self.browser.borrow().is_some() {
             return Ok(());
         }
-        match self.engine.launch() {
+        let want_no_sandbox = self.engine.no_sandbox_for_target(None);
+        match self.engine.launch_for_target(None) {
             Ok(b) => {
                 *self.browser.borrow_mut() = Some(b);
+                self.browser_no_sandbox.set(want_no_sandbox);
                 Ok(())
             }
             Err(e) => {
@@ -582,7 +619,11 @@ fn detect_url_impl(
             .map_err(EngineError::new)?;
             step(profile, "setup", "read-browser-script", url, || ());
             let launched = step(profile, "load", "launch-browser", url, || {
-                Browser::launch(&exe, &engine.launch_args(), engine.dangerous_no_sandbox())
+                Browser::launch(
+                    &exe,
+                    &engine.launch_args(),
+                    engine.no_sandbox_for_target(Some(url)),
+                )
             })
             .map_err(cdp_err)?;
             owned.insert(launched)

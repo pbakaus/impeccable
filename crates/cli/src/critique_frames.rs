@@ -47,12 +47,8 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     let Ok(exe) = discovery::find_browser(&io.env) else {
         return 0;
     };
-    let dangerous = io
-        .env
-        .get("PUPPETEER_DANGEROUS_NO_SANDBOX")
-        .map(String::as_str)
-        == Some("true");
-    let Ok(mut browser) = Browser::launch_until(&exe, &[], dangerous, deadline) else {
+    let no_sandbox = impeccable_browser::acquire::no_sandbox_for_target(&io.env, Some(url.as_str()));
+    let Ok(mut browser) = Browser::launch_until(&exe, &[], no_sandbox, deadline) else {
         return 0;
     };
     let mut frames = Vec::new();
