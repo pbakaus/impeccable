@@ -16,7 +16,7 @@
 // agent's own covered screenshot, never Chrome's capture of the tab in front.
 // The person's Allow comes from the side panel only, never from the page. How it ends: Stop, the tab
 // closing, `browser_end`, the agent going away, the host going away, ten minutes idle, or an hour in all.
-import { AGENT, DEVICES, ops, stopOpening, walk, hooks } from './driver.js';
+import { AGENT, DEVICES, ops, releaseMouse, stopOpening, walk, hooks } from './driver.js';
 import { askSite } from './control.js';
 import { sync as rulesNow } from './net-hold.js';
 import { isConsentPage, isOwnPage, webOrigin } from './guard.js';
@@ -172,16 +172,45 @@ async function page(note = '') {
   return text(`${note ? `${note}\n` : ''}${head}\n\n${await treeText()}`);
 }
 
+/** Midpoint of a control by its ref at the current scroll position (without scrolling). */
+async function boxOf(ref) {
+  const { value: quad } = await ops.hear({ what: 'box', node: ref });
+  if (!Array.isArray(quad) || quad.length < 8) throw Object.assign(new Error(`nothing with ref ${ref} is on the page now; read the tree again`), { name: 'NotFound' });
+  return { x: (quad[0] + quad[2] + quad[4] + quad[6]) / 4, y: (quad[1] + quad[3] + quad[5] + quad[7]) / 4 };
+}
+
 /** Where a control by its ref is, at its middle, once scrolled into view. */
 async function pointOf(args) {
   if (Number.isInteger(args.ref)) {
     await ops.hear({ what: 'show', node: args.ref });
-    const { value: quad } = await ops.hear({ what: 'box', node: args.ref });
-    if (!Array.isArray(quad) || quad.length < 8) throw Object.assign(new Error(`nothing with ref ${args.ref} is on the page now; read the tree again`), { name: 'NotFound' });
-    return { x: (quad[0] + quad[2] + quad[4] + quad[6]) / 4, y: (quad[1] + quad[3] + quad[5] + quad[7]) / 4 };
+    return boxOf(args.ref);
   }
   if (Number.isFinite(args.x) && Number.isFinite(args.y)) return { x: args.x, y: args.y };
   return null;
+}
+
+const inView = (point, vp) => !vp || (point.x >= 0 && point.x <= vp.width && point.y >= 0 && point.y <= vp.height);
+
+/** Resolves both drag endpoints against the same scroll position, refusing drags that cannot keep both in view. */
+async function dragPoints(args) {
+  const hasFromRef = Number.isInteger(args.ref);
+  const hasFromXY = !hasFromRef && Number.isFinite(args.x) && Number.isFinite(args.y);
+  const hasToRef = Number.isInteger(args.toRef);
+  const hasToXY = !hasToRef && Number.isFinite(args.toX) && Number.isFinite(args.toY);
+  if ((!hasFromRef && !hasFromXY) || (!hasToRef && !hasToXY)) {
+    throw Object.assign(new Error('drag needs a start (ref or x, y) and destination (toRef or toX, toY)'), { name: 'Error' });
+  }
+  if (hasFromRef && hasToRef) {
+    await ops.hear({ what: 'show', node: args.ref });
+    await ops.hear({ what: 'show', node: args.toRef });
+  }
+  const vp = (hasFromRef || hasToRef) ? (await ops.hear({ what: 'viewport' })).value : null;
+  const from = hasFromRef ? await boxOf(args.ref) : { x: args.x, y: args.y };
+  const to = hasToRef ? await boxOf(args.toRef) : { x: args.toX, y: args.toY };
+  if ((hasFromRef || hasToRef) && (!inView(from, vp) || !inView(to, vp))) {
+    throw Object.assign(new Error('drag needs both start and destination in view at once; scroll or resize so both fit on screen'), { name: 'Error' });
+  }
+  return { from, to };
 }
 
 const settle = () => ops.waitForNetworkIdle({ idleTime: 300, timeout: 3000 }).catch(() => undefined);
@@ -300,7 +329,7 @@ async function act(args) {
     logged(COPY.yourAgent.viewport(width, height));
     return page();
   }
-  const at = await pointOf(args);
+  const at = op === 'drag' ? null : await pointOf(args);
   const name = Number.isInteger(args.ref) ? refs.get(args.ref) : null;
   const { blocked } = await watching(async () => {
     if (op === 'click') {
@@ -312,18 +341,20 @@ async function act(args) {
       await ops.mouse({ action: 'move', x: at.x, y: at.y });
       logged(name ? COPY.yourAgent.hovered(name) : COPY.yourAgent.hoveredAt(Math.round(at.x), Math.round(at.y)));
     } else if (op === 'drag') {
-      const to = await pointOf({ ref: args.toRef, x: args.toX, y: args.toY });
-      if (!at || !to) throw Object.assign(new Error('drag needs a start (ref or x, y) and destination (toRef or toX, toY)'), { name: 'Error' });
+      const { from, to } = await dragPoints(args);
       const toName = Number.isInteger(args.toRef) ? refs.get(args.toRef) : null;
-      await ops.mouse({ action: 'move', x: at.x, y: at.y });
-      await ops.mouse({ action: 'down' });
+      await ops.mouse({ action: 'move', x: from.x, y: from.y });
+      let completed = false;
       try {
+        await ops.mouse({ action: 'down' });
         for (let step = 1; step <= DRAG_STEPS; step += 1) {
           const t = step / DRAG_STEPS;
-          await ops.mouse({ action: 'move', x: at.x + (to.x - at.x) * t, y: at.y + (to.y - at.y) * t });
+          await ops.mouse({ action: 'move', x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t });
         }
+        await ops.mouse({ action: 'up' });
+        completed = true;
       } finally {
-        await ops.mouse({ action: 'up' }).catch(() => undefined);
+        if (!completed) await releaseMouse();
       }
       logged(COPY.yourAgent.dragged(name, toName));
     } else if (op === 'type') {

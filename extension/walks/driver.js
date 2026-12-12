@@ -96,10 +96,24 @@ export const hushed = () => hush;
  */
 let fences = 0;
 export const fenced = () => fences;
+/**
+ * Cancels a held mouse press directly, bypassing `control.js`'s pause/takeover wait so a pause, takeover, or aborted
+ * drag never leaves the mouse button held down. Sending `button: 'none', clickCount: 0` clears the press without
+ * firing `mouseup` or `click`.
+ */
+export function releaseMouse(tab = walk) {
+  const m = tab?.mouse;
+  if (!m?.down || tab.lost) return Promise.resolve();
+  m.down = false;
+  return sendTo(tab.tabId)('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'none', buttons: 0, clickCount: 0 }).catch(() => undefined);
+}
+
 export function fence() {
   fences += 1;
   // Writes opened for a deed close with it: whatever stops the walk walking settles that deed.
   shutWrites();
+  // A held drag never outlives walking: cancel the press right away before the person touches the tab.
+  void releaseMouse();
 }
 
 /**
@@ -773,6 +787,8 @@ export function seal(kind = 'sign-in') {
   }
   tab.secret = kind === 'sign-in' || Boolean(tab.withdrawn && tab.secret);
   tab.withdrawn = true;
+  // Clear in-flight request records on any seal so requests started before or during sign-in/takeover never surface after resume.
+  tab.requests?.clear();
   // Drop any console/network logs recorded on a sign-in page before spotted() sealed it.
   if (tab.secret && tab.agent && tab.url) {
     tab.consoleErrors = tab.consoleErrors.filter((entry) => entry.page !== tab.url);
@@ -1650,13 +1666,15 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       }
       if (walk.agent && !blind(walk) && params.response?.status >= 400) {
         const req = walk.requests?.get(params.requestId);
-        recordNetworkFailure(walk, {
-          method: req?.method ?? 'GET',
-          url: params.response.url || req?.url || '',
-          status: params.response.status,
-          statusText: params.response.statusText,
-          type: params.type || req?.type,
-        });
+        if (req) {
+          recordNetworkFailure(walk, {
+            method: req.method ?? 'GET',
+            url: params.response.url || req.url,
+            status: params.response.status,
+            statusText: params.response.statusText,
+            type: params.type || req.type,
+          });
+        }
       }
       break;
     case 'Network.loadingFinished':
@@ -2685,6 +2703,12 @@ export const ops = {
   async hear({ what, node }) {
     if (what === 'tree') return { value: await hearTree() };
     if (what === 'focused') return { value: await focusedNode() };
+    if (what === 'viewport') {
+      const { cssVisualViewport: vis, cssLayoutViewport: lay } = await cmd('Page.getLayoutMetrics');
+      const width = vis?.clientWidth || lay?.clientWidth || 0;
+      const height = vis?.clientHeight || lay?.clientHeight || 0;
+      return { value: width > 0 && height > 0 ? { width, height } : null };
+    }
     if (what === 'console' || what === 'network') {
       if (walk?.agent !== true) throw fail('NotSupported', `${what} is the person’s own agent’s`);
       if (await passwordIn()) throw fail('Paused', 'not read while a password is in a field');
@@ -2737,6 +2761,7 @@ export const ops = {
     if (tab) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
     walk = null;
     if (tab) {
+      await releaseMouse(tab);
       await unsize(tab);
       await unhook(tab);
       await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined);

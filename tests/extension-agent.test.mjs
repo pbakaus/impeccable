@@ -97,17 +97,43 @@ describe('agent on our staging app', async () => {
 
 describe('agent log redaction', async () => {
   const { redactUrl, redactText, formatConsoleArgs } = await import('../extension/walks/redact.js');
-  it('strips credentials, queries, fragments, and secret path segments from URLs', () => {
+  it('strips credentials, queries, fragments, secret path segments, and card numbers from URLs', () => {
     assert.equal(redactUrl('https://user:pass@api.example.com/v1/items?token=abc&code=123#access_token=xyz'), 'https://api.example.com/v1/items');
     assert.equal(redactUrl('https://example.com/auth/reset/secret-token-999/confirm'), 'https://example.com/auth/reset/[redacted]/confirm');
+    assert.equal(redactUrl('https://shop.example/pay/4242-4242-4242-4242/receipt'), 'https://shop.example/pay/[redacted]/receipt');
+    assert.equal(redactUrl('//cdn.example/auth/tok999?key=secret#frag'), '//cdn.example/auth/[redacted]');
+    assert.equal(redactUrl('/api/save?key=secret#access_token=xyz'), '/api/save');
     assert.equal(redactUrl('data:text/html,secret'), 'data:');
+    // Percent-encoded keywords, double encoding, encoded separators, empty segments, encoded queries, and malformed %.
+    for (const encoded of [
+      'https://example.com/%72eset/opaque-reset-credential',
+      'https://example.com/%2572eset/opaque-reset-credential',
+      'https://example.com/reset%2fopaque-reset-credential',
+      'https://example.com/reset//opaque-reset-credential',
+      'https://example.com/%ZZ/opaque-reset-credential',
+    ]) {
+      const cleaned = redactUrl(encoded);
+      assert.ok(!cleaned.includes('opaque-reset-credential'), `leaked encoded credential from ${encoded}: ${cleaned}`);
+    }
+    assert.equal(redactUrl('https://example.com/users/42%3Ftoken=secret'), 'https://example.com/users/42');
+    // Malformed URLs fail closed without infinite recursion.
+    assert.equal(redactUrl('https://%'), '[redacted]');
+    assert.equal(redactUrl('//%'), '[redacted]');
+    assert.equal(redactText('fetch failed for https://% and //%'), 'fetch failed for [redacted] and [redacted]');
   });
-  it('scrubs bearer headers, JWTs, API keys, labeled secrets, and card numbers from text', () => {
-    const out = redactText('Failed https://ex.test/p?key=123 Bearer abcdef123456 eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U ghp_1234567890abcdef {"password": "hunter22"} card 4242 4242 4242 4242');
-    for (const secret of ['key=123', 'abcdef123456', 'eyJhbGci', 'ghp_1234567890abcdef', 'hunter22', '4242 4242']) {
+  it('scrubs full cookie/authorization values, relative/query URLs, JWTs, API keys, labeled secrets, and card numbers from text', () => {
+    const out = redactText('Failed https://ex.test/p?key=123 //cdn.test/v1?k=secret /api/save?api_key=abc#access_token=zzz ?key=baresecret #access_token=fragsecret Bearer abcdef123456 eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U ghp_1234567890abcdef {"password": "hunter22"} card 4242 4242 4242 4242');
+    for (const secret of ['key=123', 'k=secret', 'api_key=abc', 'access_token=zzz', 'baresecret', 'fragsecret', 'abcdef123456', 'eyJhbGci', 'ghp_1234567890abcdef', 'hunter22', '4242 4242']) {
       assert.ok(!out.includes(secret), `leaked ${secret} in: ${out}`);
     }
     assert.ok(out.includes('https://ex.test/p'));
+    assert.ok(out.includes('//cdn.test/v1'));
+    assert.ok(out.includes('/api/save'));
+    // Multi-pair Cookie / Set-Cookie / Authorization values must not stop at ';'.
+    const headers = redactText('Cookie: a=1; sid=secret999; theme=dark\nSet-Cookie: sess=tok888; HttpOnly; Secure\nAuthorization: CustomScheme secret777; extra=leak555');
+    for (const secret of ['secret999', 'tok888', 'secret777', 'leak555']) {
+      assert.ok(!headers.includes(secret), `leaked ${secret} in: ${headers}`);
+    }
   });
   it('omits DOM node values and object previews when formatting console arguments', () => {
     const out = formatConsoleArgs([
@@ -666,7 +692,8 @@ describe('agent session', () => {
       },
     });
 
-    // Network events: 200 and canceled requests are ignored; 500 and loadingFailed are captured with queries stripped.
+    // Network events: 200, canceled, and orphan responses with no captured request (e.g. started during sign-in or sealed) are ignored.
+    fire('Network.responseReceived', { requestId: 'r-orphan-signin', type: 'Fetch', response: { status: 401, statusText: 'Unauthorized', url: 'http://app.localhost:5173/api/signin-leaked' } });
     fire('Network.requestWillBeSent', { requestId: 'r-ok', loaderId: 'l1', type: 'Fetch', request: { method: 'GET', url: 'http://app.localhost:5173/ok' } });
     fire('Network.responseReceived', { requestId: 'r-ok', type: 'Fetch', response: { status: 200, statusText: 'OK', url: 'http://app.localhost:5173/ok' } });
     fire('Network.loadingFinished', { requestId: 'r-ok' });
@@ -725,6 +752,73 @@ describe('agent session', () => {
     const badDrag = await call('browser_act', { op: 'drag', x: 10, y: 20 });
     assert.equal(badDrag.isError, true);
     assert.equal(sent.slice(beforeBadDrag).filter((m) => m === 'Input.dispatchMouseEvent').length, 0);
+
+    // Drag with ref + toRef resolves both endpoints after scrolling toRef into view (never stale pre-scroll coords),
+    // and refuses cleanly when scrolling toRef pushes the start ref out of the viewport.
+    const prevBox = answers['DOM.getBoxModel'];
+    const prevScroll = answers['DOM.scrollIntoViewIfNeeded'];
+    try {
+      let scrolledY = 0;
+      answers['DOM.scrollIntoViewIfNeeded'] = ({ backendNodeId }) => {
+        if (backendNodeId === 60) scrolledY = 120;
+        return {};
+      };
+      answers['DOM.getBoxModel'] = ({ backendNodeId }) => {
+        if (backendNodeId === 40) {
+          const y = 200 - scrolledY;
+          return { model: { border: [100, y, 180, y, 180, y + 40, 100, y + 40] } };
+        }
+        const y = 620 - scrolledY;
+        return { model: { border: [300, y, 380, y, 380, y + 40, 300, y + 40] } };
+      };
+      const beforeRefDrag = sent.length;
+      const refDragged = await call('browser_act', { op: 'drag', ref: 40, toRef: 60 });
+      assert.equal(refDragged.isError, undefined, said(refDragged));
+      const refDragEvents = args.slice(beforeRefDrag).filter((_, i) => sent[beforeRefDrag + i] === 'Input.dispatchMouseEvent');
+      // After scrolling node 60 into view (scrolledY = 120), node 40's midpoint moved from y=220 to y=100, node 60 to y=520.
+      assert.deepEqual([refDragEvents[0].type, refDragEvents[0].x, refDragEvents[0].y], ['mouseMoved', 140, 100]);
+      assert.deepEqual([refDragEvents[1].type, refDragEvents[1].x, refDragEvents[1].y], ['mousePressed', 140, 100]);
+      assert.deepEqual([refDragEvents.at(-1).type, refDragEvents.at(-1).x, refDragEvents.at(-1).y], ['mouseReleased', 340, 520]);
+
+      // When scrolling toRef pushes ref above the viewport (y < 0), drag refuses before pressing the mouse.
+      answers['DOM.scrollIntoViewIfNeeded'] = ({ backendNodeId }) => {
+        if (backendNodeId === 60) scrolledY = 400;
+        return {};
+      };
+      const beforeFarDrag = sent.length;
+      const farDrag = await call('browser_act', { op: 'drag', ref: 40, toRef: 60 });
+      assert.equal(farDrag.isError, true);
+      assert.match(said(farDrag), /in view at once/);
+      assert.equal(sent.slice(beforeFarDrag).filter((m) => m === 'Input.dispatchMouseEvent').length, 0);
+    } finally {
+      answers['DOM.getBoxModel'] = prevBox;
+      answers['DOM.scrollIntoViewIfNeeded'] = prevScroll;
+    }
+
+    // Takeover mid-drag cancels the held mouse button right away (button: 'none', clickCount: 0) without hanging.
+    const { driver } = await loaded;
+    const prevMouse = answers['Input.dispatchMouseEvent'];
+    try {
+      let triggered = false;
+      answers['Input.dispatchMouseEvent'] = (params) => {
+        if (!triggered && params.type === 'mousePressed') {
+          triggered = true;
+          void press('takeover');
+        }
+        return {};
+      };
+      const beforeTakeover = sent.length;
+      const interrupted = await call('browser_act', { op: 'drag', x: 20, y: 30, toX: 200, toY: 230 });
+      assert.equal(interrupted.isError, true);
+      assert.equal(driver.walk.mouse.down, false, 'mouse button must not remain held after takeover');
+      const takeoverEvents = args.slice(beforeTakeover).filter((_, i) => sent[beforeTakeover + i] === 'Input.dispatchMouseEvent');
+      const cancelRelease = takeoverEvents.find((e) => e.type === 'mouseReleased');
+      assert.ok(cancelRelease, 'takeover mid-drag must dispatch a cancel mouseReleased');
+      assert.deepEqual([cancelRelease.button, cancelRelease.buttons, cancelRelease.clickCount], ['none', 0, 0]);
+      await press('handback');
+    } finally {
+      answers['Input.dispatchMouseEvent'] = prevMouse;
+    }
 
     await call('browser_end');
     toExtension({ type: 'agent-gone' });
