@@ -1410,7 +1410,7 @@ fn append_design(parts: &mut Parts, ctx: &Ctx, provider: &Provider, target: Opti
     if ctx.design_from_account {
         parts.push(format!(
             "# DESIGN.md (map; from Impeccable account)\n\n{}\n{lookup}",
-            design_map::map(design, root, crate::context::ACCOUNT_DESIGN_LABEL)
+            design_map::map_without_file(design, root)
         ));
     } else {
         parts.push(format!("# DESIGN.md (map; full file: {path})\n\n{}\n{lookup}", design_map::map(design, root, path)));

@@ -209,7 +209,10 @@ pub fn load_context(cwd: &str, options: &TargetOptions, env: &Env) -> Ctx {
         context_dir: resolved.context_dir.clone(),
         product_context_dir: resolved.product_path.as_deref().map(jsp::dirname),
         design_context_dir: if design_from_account {
-            Some(resolved.repo_root.clone())
+            Some(
+                find_git_boundary_root(&resolved.repo_root, env)
+                    .unwrap_or_else(|| resolved.repo_root.clone()),
+            )
         } else {
             resolved.design_path.as_deref().map(jsp::dirname)
         },

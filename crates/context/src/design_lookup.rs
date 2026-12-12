@@ -623,4 +623,36 @@ mod tests {
         let out3 = String::from_utf8(cap3.stdout.borrow().clone()).unwrap();
         assert!(out3.starts_with("Nothing matches"), "{out3}");
     }
+
+    #[test]
+    fn account_design_resolves_token_paths_against_git_root_from_subdirectory() {
+        let repo = dir_with(
+            "account-subdir",
+            &[
+                (".git/HEAD", "ref: refs/heads/main\n"),
+                ("src/tokens.css", ":root { --brand: #123456; }\n"),
+            ],
+        );
+        let subdir = repo.join("src");
+        let cache = dir_with("account-subdir-cache", &[]);
+        let cached_md = cache.join("design-file.md");
+        std::fs::write(
+            &cached_md,
+            "---\nname: Remote\n---\n\n# Remote\n\nTokens live in `src/tokens.css`.\n",
+        )
+        .unwrap();
+        let mut env = crate::util::Env::new();
+        env.insert(
+            crate::context::ACCOUNT_DESIGN_FILE_ENV.into(),
+            cached_md.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            crate::context::ACCOUNT_DESIGN_REPO_ROOT_ENV.into(),
+            subdir.to_string_lossy().into_owned(),
+        );
+        let (mut io, cap) = Io::captured("", subdir.clone(), env);
+        assert_eq!(run(&["--brand".into()], &mut io), 0);
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        assert!(out.contains("--brand: #123456"), "{out}");
+    }
 }
