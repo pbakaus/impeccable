@@ -64,11 +64,15 @@ export const PROVIDERS = {
     // DeepSeek Harness reads the Agent Skills spec subset (`name`,
     // `description`, `license`, `compatibility`, `metadata`) plus
     // `user-invocable` and `disable-model-invocation`; unknown keys are
-    // silently ignored. No hook surface (hooks are in-process plugins, not
-    // on-disk manifests) and no native subagent file format, so no
-    // emitHooks / agentFormat. Global skills live at ~/.dsh/skills
-    // ($DSH_HOME/skills when set), matching the engine's home override.
+    // silently ignored. Hooks are in-process plugins, not on-disk manifests,
+    // so there is no emitHooks: the design hook ships as a DSH plugin bundle
+    // (skill/dsh-plugin/) inside the skill payload instead. The user installs
+    // it once from Plugins → Add plugin; the README in that folder
+    // names the path. No native subagent file format, so no agentFormat.
+    // Global skills live at ~/.dsh/skills ($DSH_HOME/skills when set),
+    // matching the engine's home override.
     frontmatterFields: ['user-invocable', 'license', 'compatibility', 'metadata'],
+    pluginPayload: { source: 'dsh-plugin', dest: 'skills/impeccable/dsh-plugin' },
   },
   codex: {
     provider: 'codex',

@@ -356,6 +356,38 @@ describe('hook manifest builders', () => {
       fs.rmSync(distDir, { recursive: true, force: true });
     }
   });
+
+  // DeepSeek Harness has no hook manifest either: its hook is an in-process
+  // plugin bundle, so it ships inside the skill payload rather than beside it.
+  // The bundle carries a nested locale/ directory, which the payload copier has
+  // to preserve.
+  it('emits the DSH design-hook bundle inside the skill payload', () => {
+    assert.equal(PROVIDERS.dsh.emitHooks, undefined);
+    const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-dsh-dist-'));
+    try {
+      createTransformer(PROVIDERS.dsh)(readSourceFiles(REPO_ROOT).skills, distDir);
+      const pluginDir = path.join(distDir, 'dsh/.dsh/skills/impeccable/dsh-plugin');
+      assert.deepEqual(fs.readdirSync(pluginDir).sort(), [
+        'README.md', 'cordis.patch.yml', 'icon.svg', 'index.js', 'locale', 'package.json',
+      ]);
+      assert.deepEqual(fs.readdirSync(path.join(pluginDir, 'locale')), ['en.json']);
+
+      const pkg = JSON.parse(fs.readFileSync(path.join(pluginDir, 'package.json'), 'utf8'));
+      assert.equal(pkg.name, 'impeccable-design-hook');
+      assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml');
+      assert.equal(pkg.exports['./icon'], './icon.svg');
+
+      const patch = fs.readFileSync(path.join(pluginDir, 'cordis.patch.yml'), 'utf8');
+      assert.match(patch, /id: impeccable-design-hook/);
+      assert.match(patch, /stopPass: true/);
+
+      const locale = JSON.parse(fs.readFileSync(path.join(pluginDir, 'locale/en.json'), 'utf8'));
+      assert.equal(locale.meta.title, 'Impeccable design hook');
+      assert.equal(locale.meta.detail, 'README.md');
+    } finally {
+      fs.rmSync(distDir, { recursive: true, force: true });
+    }
+  });
 });
 
 // The tracked provider outputs are regenerated on main by the sync workflow

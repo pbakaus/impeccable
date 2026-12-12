@@ -2260,6 +2260,27 @@ fn admin_run(r: &Runtime, args: &[&str]) -> (String, String, i32) {
 }
 
 #[test]
+fn admin_status_reads_the_dsh_profile_not_the_plugin_copy() {
+    // #1663: the bundle always ships inside the skill, so a copy on disk says
+    // nothing about coverage. The profile's bundle list is the signal, the
+    // same way the Hermes status reads `plugins.enabled`.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    let (before, _, code) = admin_run(&r, &["status"]);
+    assert_eq!(code, 0);
+    assert!(!before.contains("wiring .dsh"), "{before}");
+
+    t.write(
+        ".test-home/.dsh/profiles/web/package.json",
+        r#"{"dsh":{"profile":{"bundles":["impeccable-design-hook"]}}}"#,
+    );
+    let (after, _, code) = admin_run(&r, &["status"]);
+    assert_eq!(code, 0);
+    assert!(after.contains("wiring .dsh: wired (enabled plugin)"), "{after}");
+}
+
+#[test]
 fn admin_ignore_value_scoping_and_idempotency() {
     let t = Tmp::new();
     let cwd = t.path();
@@ -5168,4 +5189,45 @@ fn ren_3039_html_plus_stylesheet_in_one_patch_fails_open_and_reports_cross_file_
         "HTML+CSS multi-file patch must fail open so cross-file low-contrast is never hidden: {}",
         res.stdout
     );
+}
+
+#[test]
+fn dsh_harness_uses_the_advisory_shape_and_reports_findings() {
+    // #1663: `IMPECCABLE_HOOK_HARNESS=dsh` names the harness, and its plugin
+    // forwards whatever this returns. A clean pass says nothing, a finding
+    // arrives in the Claude-shaped advisory payload, and editing the file
+    // again returns the pending reminder instead of a second copy.
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let r = rt_with(&cwd, env(&[("IMPECCABLE_HOOK_HARNESS", "dsh")]));
+    assert_eq!(
+        resolve_harness(&r, Some(&json!({"hook_event_name": "PostToolUse"}).as_object().unwrap().clone())),
+        "dsh"
+    );
+    assert_eq!(
+        payload("t", "PostToolUse", "dsh"),
+        r#"{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"t"}}"#
+    );
+    assert_eq!(
+        payload("t", "Stop", "dsh"),
+        r#"{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"t"}}"#
+    );
+
+    let clean = t.write("src/Clean.tsx", "export const A = () => <p>hi</p>;\n");
+    let quiet = hook::run_hook(&r, &edit_event(&cwd, &clean, "dsh1"));
+    assert_eq!(audit_str(&quiet.audit, "harness"), Some("dsh"));
+    assert!(quiet.stdout.is_empty(), "a clean edit says nothing: {}", quiet.stdout);
+
+    let css = t.write("src/slop.css", GRADIENT_CSS);
+    let first = hook::run_hook(&r, &edit_event(&cwd, &css, "dsh1"));
+    assert!(first.stdout.contains("[gradient-text]"), "{}", first.stdout);
+
+    // The plugin repeats nothing: an edit whose findings this session already
+    // saw is silent, and the Stop pass after it has nothing to add.
+    let again = hook::run_hook(&r, &edit_event(&cwd, &css, "dsh1"));
+    assert_eq!(audit_str(&again.audit, "skipped"), Some("already-reported"));
+    assert!(again.stdout.is_empty(), "{}", again.stdout);
+    let stop = hook::run_stop_hook(&r, &stop_event(&cwd, "dsh1"));
+    assert!(stop.stdout.is_empty(), "{}", stop.stdout);
 }
