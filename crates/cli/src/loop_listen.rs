@@ -2133,11 +2133,14 @@ mod tests {
             .map(|k| (k, std::env::var(k).ok()))
             .collect();
         // SAFETY: serialized by PROXY_TEST_LOCK in unit tests.
+        // Clear lowercase names before setting uppercase so case-insensitive
+        // Windows environments do not drop HTTP_PROXY right after setting it.
         unsafe {
-            std::env::set_var("HTTP_PROXY", &proxy_url);
             std::env::remove_var("http_proxy");
+            std::env::remove_var("HTTP_PROXY");
             std::env::remove_var("NO_PROXY");
             std::env::remove_var("no_proxy");
+            std::env::set_var("HTTP_PROXY", &proxy_url);
         }
         let ws_res = WsClient::connect("ws://proxy-target.invalid/cli/v1/needs-you/events", "tok");
         for (k, v) in saved {

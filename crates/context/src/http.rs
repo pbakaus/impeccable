@@ -696,14 +696,14 @@ tB0WGTOG3QIgdJa8gBPU9Y6WsrursItsnUeGTYHKDCZZ6MjlekLFuoc=
     fn proxy_url_for_honors_wss_ws_and_no_proxy() {
         let _lock = PROXY_ENV_LOCK.lock().unwrap();
         let _env_guard = ProxyEnvGuard::set(&[
-            ("HTTPS_PROXY", Some("http://proxy.corp:8080")),
             ("https_proxy", None),
-            ("HTTP_PROXY", Some("http://plain.corp:8080")),
+            ("HTTPS_PROXY", Some("http://proxy.corp:8080")),
             ("http_proxy", None),
-            ("ALL_PROXY", Some("socks5://all.corp:1080")),
+            ("HTTP_PROXY", Some("http://plain.corp:8080")),
             ("all_proxy", None),
-            ("NO_PROXY", Some("internal.corp")),
+            ("ALL_PROXY", Some("socks5://all.corp:1080")),
             ("no_proxy", None),
+            ("NO_PROXY", Some("internal.corp")),
         ]);
         assert_eq!(
             proxy_url_for("wss://impeccable.style/cli/v1/needs-you/events").as_deref(),
