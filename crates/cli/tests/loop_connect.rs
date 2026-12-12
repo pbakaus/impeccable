@@ -4330,3 +4330,104 @@ fn antigravity_zero_byte_migrated_mcp_config_works_end_to_end() {
     assert!(disc.status.success(), "loop disconnect failed: {}", text(&disc));
     assert!(migrated2.exists());
 }
+
+#[test]
+fn first_run_consolidates_all_engine_copies_and_upgrades_versioned_mcp_configs() {
+    let mut b = every_agent("single-engine-consolidation", "0.2.8");
+    b.env.insert("IMPECCABLE_FORCE_ENGINE_CONSOLIDATION".into(), "1".into());
+    let bin_dir = b.home().join(".impeccable/bin");
+    fs::create_dir_all(bin_dir.join("0.1.36")).unwrap();
+    fs::create_dir_all(bin_dir.join("0.1.41")).unwrap();
+    fs::write(bin_dir.join("0.1.36/impeccable"), b"old-36").unwrap();
+    fs::write(bin_dir.join("0.1.36/impeccable.verified"), "deadbeef 6\n").unwrap();
+    fs::write(bin_dir.join("0.1.41/impeccable"), b"old-41").unwrap();
+    fs::write(bin_dir.join("impeccable"), b"legacy-home-bin").unwrap();
+    fs::write(bin_dir.join("mcp-engine"), b"old-mcp-engine").unwrap();
+    fs::write(bin_dir.join("mcp"), "#!/bin/sh\nconnected_version='0.1.36'\n").unwrap();
+
+    // Stale skill dir with sibling binary + old VERSION pin.
+    let skill = b.home().join(".claude/skills/impeccable");
+    let sibling = skill.join(format!(
+        "scripts/bin/darwin-{}/impeccable",
+        if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }
+    ));
+    fs::create_dir_all(sibling.parent().unwrap()).unwrap();
+    fs::write(&sibling, b"old-sibling").unwrap();
+    fs::write(skill.join("scripts/VERSION"), "0.1.36\n").unwrap();
+    fs::write(skill.join("scripts/engine-checksums.txt"), "0.1.36 impeccable-darwin-arm64 deadbeef\n").unwrap();
+
+    // Cursor MCP config pointing at a versioned 0.1.36 binary path, plus an unrelated server.
+    let cursor_mcp = b.home().join(".cursor/mcp.json");
+    fs::create_dir_all(cursor_mcp.parent().unwrap()).unwrap();
+    fs::write(
+        &cursor_mcp,
+        serde_json::json!({
+            "mcpServers": {
+                "impeccable": {
+                    "command": bin_dir.join("0.1.36/impeccable").display().to_string(),
+                    "args": ["mcp"]
+                },
+                "other-server": {
+                    "command": "/usr/local/bin/other",
+                    "args": []
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Codex config.toml pointing at bin/mcp-engine directly, preserving approval mode.
+    let codex_cfg = b.home().join(".codex/config.toml");
+    fs::write(
+        &codex_cfg,
+        format!(
+            "[mcp_servers.impeccable]\ncommand = \"{}\"\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"approve\"\n",
+            bin_dir.join("mcp-engine").display()
+        ),
+    )
+    .unwrap();
+
+    // Run `agents running --json` first: must NOT trigger consolidation or background work.
+    let running = b.run(&["agents", "running", "--json"]);
+    assert!(running.status.success(), "{}", text(&running));
+    assert!(bin_dir.join("0.1.36").is_dir(), "agents running must not run consolidation");
+
+    // Run a normal command (`loop status --json`): first run consolidates everything.
+    let status = b.run(&["loop", "status", "--json"]);
+    assert!(status.status.success(), "{}", text(&status));
+
+    let cur = env!("CARGO_PKG_VERSION");
+    assert!(bin_dir.join(cur).join("impeccable").is_file(), "current version must be seeded");
+    assert!(bin_dir.join(cur).join("impeccable.verified").is_file(), "verified stamp must be written");
+    assert!(bin_dir.join(format!(".consolidated-{cur}")).is_file(), "consolidation stamp must be written");
+    assert!(!bin_dir.join("0.1.36").exists(), "0.1.36 dir must be pruned");
+    assert!(!bin_dir.join("0.1.41").exists(), "0.1.41 dir must be pruned");
+    assert!(!bin_dir.join("impeccable").exists(), "legacy unversioned bin must be removed");
+    assert_ne!(fs::read(bin_dir.join("mcp-engine")).unwrap(), b"old-mcp-engine");
+    assert!(read(&bin_dir.join("mcp")).contains(&format!("connected_version='{cur}'")));
+    assert!(!sibling.exists(), "stale sibling binary must be removed");
+    assert_eq!(read(&skill.join("scripts/VERSION")).trim(), cur);
+
+    let mcp_path = bin_dir.join("mcp").to_string_lossy().into_owned();
+    let cursor_json: serde_json::Value = serde_json::from_str(&read(&cursor_mcp)).unwrap();
+    assert_eq!(
+        cursor_json["mcpServers"]["impeccable"]["command"].as_str(),
+        Some(mcp_path.as_str()),
+        "versioned Cursor MCP command must be upgraded to ~/.impeccable/bin/mcp: {cursor_json}"
+    );
+    assert_eq!(
+        cursor_json["mcpServers"]["other-server"]["command"].as_str(),
+        Some("/usr/local/bin/other"),
+        "unrelated MCP servers must remain untouched"
+    );
+    let codex_toml = read(&codex_cfg);
+    assert!(
+        codex_toml.contains(&format!("command = \"{mcp_path}\"")),
+        "versioned Codex MCP command must be upgraded to ~/.impeccable/bin/mcp:\n{codex_toml}"
+    );
+    assert!(
+        codex_toml.contains("default_tools_approval_mode = \"approve\""),
+        "Codex tool approval mode must be preserved:\n{codex_toml}"
+    );
+}

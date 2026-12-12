@@ -135,14 +135,19 @@ fn mcp_command(io: &Io) -> Result<String> {
 /// the engine's own folder (`bin/mcp-engine`), so agents keep working when wherever it ran from
 /// goes away (an npx cache cleared, a cargo build rebuilt).
 pub(crate) fn write_launcher(io: &Io) -> Result<()> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    write_launcher_with_exe(io, &exe, env!("CARGO_PKG_VERSION"))
+}
+
+pub(crate) fn write_launcher_with_exe(io: &Io, source_exe: &Path, version: &str) -> Result<()> {
     if !cfg!(unix) {
         return Ok(());
     }
     let home = impeccable_account::config::impeccable_home(&io.env).ok_or("HOME is not set to an absolute path.")?;
     let dir = home.join("bin");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let exe = keep_engine(&dir)?;
-    let script = launcher_script(&home, &exe, env!("CARGO_PKG_VERSION"));
+    let exe = keep_engine_from(&dir, source_exe)?;
+    let script = launcher_script(&home, &exe, version);
     let path = dir.join("mcp");
     if fs::read_to_string(&path).is_ok_and(|s| s == script) {
         return Ok(());
@@ -158,10 +163,9 @@ pub(crate) fn write_launcher(io: &Io) -> Result<()> {
 }
 
 /// The running engine, copied to `<dir>/mcp-engine` unless that copy already has its bytes.
-fn keep_engine(dir: &Path) -> Result<PathBuf> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+fn keep_engine_from(dir: &Path, exe: &Path) -> Result<PathBuf> {
     let kept = dir.join("mcp-engine");
-    let bytes = fs::read(&exe).map_err(|e| e.to_string())?;
+    let bytes = fs::read(exe).map_err(|e| e.to_string())?;
     if fs::read(&kept).is_ok_and(|b| b == bytes) {
         return Ok(kept);
     }
@@ -174,6 +178,40 @@ fn keep_engine(dir: &Path) -> Result<PathBuf> {
     }
     fs::rename(&tmp, &kept).map_err(|e| e.to_string())?;
     Ok(kept)
+}
+
+/// Upgrade any connected harness MCP config whose `impeccable` entry points at
+/// a stale/versioned local engine path (rather than `<IMPECCABLE_HOME>/bin/mcp`).
+/// Never adds MCP for unconnected harnesses, never touches remote web MCP entries,
+/// and never alters user-owned servers.
+pub(crate) fn upgrade_stale_mcp_configs(io: &Io, source_exe: &Path, version: &str) {
+    if init_target(io).is_err() {
+        return;
+    }
+    let Ok(user_home) = home(io) else {
+        return;
+    };
+    let mut stale = Vec::new();
+    for d in AGENTS {
+        let Some(ag) = agent(io, &user_home, d.harness) else {
+            continue;
+        };
+        if matches!(read_entry(&ag), Entry::Ours(ref prior) if prior["url"].is_null()) {
+            stale.push(ag);
+        }
+    }
+    if stale.is_empty() {
+        return;
+    }
+    let Ok(_mcp_lock) = mcp_lock(io) else {
+        return;
+    };
+    if write_launcher_with_exe(io, source_exe, version).is_err() {
+        return;
+    }
+    for ag in stale {
+        let _ = ensure_mcp(&ag, true);
+    }
 }
 
 fn launcher_script(home: &Path, exe: &Path, version: &str) -> String {
@@ -1293,10 +1331,16 @@ fn target_env(io: &Io) -> std::collections::HashMap<String, String> {
     env
 }
 
-/// Whether a session for Loop's account is stored, whatever sign-in offers.
+/// Whether a session for Loop's account is recorded in `state.json`, never
+/// touching the OS keychain (so `loop status` and connect checks never prompt).
 fn signed_in(io: &Io) -> bool {
-    impeccable_account::config::Account::from_env(&target_env(io))
-        .is_ok_and(|a| impeccable_account::session::Session::load_quietly(&a).is_ok())
+    impeccable_account::config::Account::from_env(&target_env(io)).is_ok_and(|a| {
+        impeccable_account::store::Store::new(&a)
+            .try_state()
+            .ok()
+            .flatten()
+            .is_some_and(|s| s.signed_in)
+    })
 }
 
 /// The sign-in step to name: signed out, and only while the service offers sign-in.
@@ -2305,7 +2349,9 @@ fn ours(entry: &Value) -> bool {
     let Some(command) = command else { return false };
     let name = Path::new(command).file_name().and_then(|n| n.to_str()).unwrap_or(command);
     args.last() == Some(&"mcp")
-        && (name.starts_with("impeccable") || name == "mcp" || args.iter().any(|a| a.starts_with("impeccable")))
+        && (name.starts_with("impeccable")
+            || matches!(name, "mcp" | "mcp-engine" | "mcp-engine.exe")
+            || args.iter().any(|a| a.starts_with("impeccable")))
 }
 
 /// The agent's CLI with exactly the configuration selection connect saw, run outside
@@ -4127,5 +4173,53 @@ mod account_tests {
         );
         assert_eq!(ok_line, "Claude Code: MCP server added.\n");
         assert!(ok_row.get("loop").is_none(), "offered harness should not set loop=unsupported: {ok_row}");
+    }
+
+    #[test]
+    fn signed_in_reads_state_json_without_touching_keychain() {
+        let root = std::env::temp_dir().join(format!("impeccable-loop-signed-in-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let imp_home = root.join(".impeccable");
+        let account = impeccable_account::config::Account {
+            issuer: ACCOUNTS[0].into(),
+            home: imp_home.clone(),
+        };
+        let acc_dir = account.dir();
+        fs::create_dir_all(&acc_dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&acc_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let state = serde_json::json!({
+            "taste": false,
+            "schema": 1,
+            "scopes": ["account:read"],
+            "issuer": ACCOUNTS[0],
+            "generation": 1,
+            "signed_in": true,
+            "backend": "file",
+            "token_endpoint": format!("{}/oauth/token", ACCOUNTS[0]),
+            "login": 1,
+            "signed_out_at": 0
+        });
+        impeccable_account::store::write_private(&acc_dir.join("state.json"), state.to_string().as_bytes()).unwrap();
+
+        let env = std::collections::HashMap::from([
+            ("HOME".into(), root.display().to_string()),
+            ("IMPECCABLE_HOME".into(), imp_home.display().to_string()),
+        ]);
+        let (io, _) = Io::captured("", root.clone(), env);
+        init_target(&io).unwrap();
+        // Even with no credentials.json present (where Session::load_quietly would fail),
+        // signed_in reads state.json only and never touches the secret store or keychain.
+        assert!(signed_in(&io));
+
+        let mut signed_out = state;
+        signed_out["signed_in"] = serde_json::json!(false);
+        impeccable_account::store::write_private(&acc_dir.join("state.json"), signed_out.to_string().as_bytes()).unwrap();
+        assert!(!signed_in(&io));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
