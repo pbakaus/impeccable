@@ -156,6 +156,7 @@ pub fn login_with_loop(
             login: generation,
             signed_out_at: previous.as_ref().map(|s| s.signed_out_at).unwrap_or(0),
             file_until_signed: chosen.file_until_signed,
+            pending_file_cleanup: false,
         };
         let secret = Secret {
             generation,
@@ -719,6 +720,7 @@ mod plain_run_tests {
             login: 1,
             signed_out_at: 0,
             file_until_signed: false,
+            pending_file_cleanup: false,
         };
         let secret = store::Secret {
             generation: 1,
