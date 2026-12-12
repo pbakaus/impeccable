@@ -2822,6 +2822,7 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   with the hooks on disconnect, each file and directory too when connect created it). From the first Loop whose helper
   waits for the agent in the background (the first station build containing pristine #10621, REN-3139), `config/hooks.json` gets one named hook, `impeccable-loop`, beside any others (the
   design detector's `impeccable` stays): `SessionStart` `lifecycle` (10 s) and `context` (5 s),
+  `PreInvocation` `nudge` (5 s, from Loop 0.2.9, for mid-turn wakes),
   `PreToolUse` grouped with matcher `run_command` and `permit` (10 s), `PostToolUse` grouped with matcher
   `call_mcp_tool|mcp_.*` and `register` (10 s), and `Stop` `lifecycle` (30 s; it never holds), each
   `'<helper>' antigravity <kind>` in the guarded form; no presence hook yet, until Loop's helper handles Antigravity's prompt-submit event for Pair. Older Loops get the

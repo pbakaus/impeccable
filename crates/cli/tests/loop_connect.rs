@@ -2961,6 +2961,14 @@ fn antigravity_connects_through_the_local_server_and_a_named_hook() {
         assert_eq!(loop_hooks["Stop"][0]["timeout"], 30);
         assert!(loop_hooks["Stop"][0]["command"].as_str().unwrap().ends_with("antigravity lifecycle"));
         assert_eq!(loop_hooks["SessionStart"].as_array().unwrap().len(), 2);
+        if loop_version == "0.2.6" {
+            assert!(loop_hooks.get("PreInvocation").is_none(), "PreInvocation nudge is gated on Loop 0.2.9+: {loop_hooks}");
+        } else {
+            let nudge = &loop_hooks["PreInvocation"][0];
+            assert_eq!(nudge["type"], "command", "{nudge}");
+            assert_eq!(nudge["timeout"], 5, "{nudge}");
+            assert!(nudge["command"].as_str().unwrap().ends_with("antigravity nudge"), "{nudge}");
+        }
         assert!(read(&root.join("GEMINI.md")).contains(INSTRUCTION));
         let record_file = b.support().join("antigravity-install.json");
         let record = read_json(&record_file);
@@ -3024,6 +3032,61 @@ fn an_older_loop_connects_nothing_for_antigravity() {
     assert!(text(&out).contains("Antigravity: not connected. Update Loop to use it with Antigravity"), "{}", text(&out));
     assert!(!b.home().join(".gemini/config/mcp_config.json").exists());
     assert!(!b.home().join(".gemini/config/hooks.json").exists());
+}
+
+#[test]
+fn antigravity_upgrade_adds_preinvocation_nudge_on_loop_0_2_9() {
+    let mut b = Box::new("agy-preinvocation-upgrade");
+    b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
+    b.install_loop_version("0.2.8");
+    script(&b.root.join("bin/agy"), "#!/bin/sh\nexit 99\n");
+    let root = b.home().join(".gemini");
+    fs::create_dir_all(root.join("config")).unwrap();
+    let detector = serde_json::json!({"impeccable": {"Stop": [{"type": "command", "command": "detector", "timeout": 30}]}});
+    fs::write(root.join("config/hooks.json"), detector.to_string()).unwrap();
+
+    let connect = b.run(&["loop", "connect", "--agent", "antigravity", "--no-taste", "--json"]);
+    assert!(connect.status.success(), "{}", text(&connect));
+    let read_json = |p: &Path| -> serde_json::Value { serde_json::from_slice(&fs::read(p).unwrap()).unwrap() };
+    assert!(
+        read_json(&root.join("config/hooks.json"))["impeccable-loop"].get("PreInvocation").is_none(),
+        "Loop 0.2.8 must not register PreInvocation nudge"
+    );
+
+    // Upgrade installed Loop to 0.2.9 and verify --check / --upgrade add PreInvocation:nudge.
+    b.install_loop_version("0.2.9");
+    let hooks_before = fs::read_to_string(root.join("config/hooks.json")).unwrap();
+    let chk = b.run(&["loop", "connect", "--check", "--agent", "antigravity", "--json"]);
+    assert!(chk.status.success(), "{}", text(&chk));
+    let cv: serde_json::Value = serde_json::from_slice(&chk.stdout).unwrap();
+    assert_eq!(cv["ok"], true, "{cv}");
+    let row = cv["folders"].as_array().unwrap().iter().find(|f| f["agent"] == "antigravity").unwrap();
+    assert_eq!(row["added"], serde_json::json!(["PreInvocation:nudge"]), "{row}");
+    assert_eq!(fs::read_to_string(root.join("config/hooks.json")).unwrap(), hooks_before);
+
+    let upg = b.run(&["loop", "connect", "--upgrade", "--agent", "antigravity", "--json"]);
+    assert!(upg.status.success(), "{}", text(&upg));
+    let uv: serde_json::Value = serde_json::from_slice(&upg.stdout).unwrap();
+    assert_eq!(uv["ok"], true, "{uv}");
+    let urow = uv["folders"].as_array().unwrap().iter().find(|f| f["agent"] == "antigravity").unwrap();
+    assert_eq!(urow["added"], serde_json::json!(["PreInvocation:nudge"]), "{urow}");
+
+    let hooks = read_json(&root.join("config/hooks.json"));
+    assert_eq!(hooks["impeccable"], detector["impeccable"]);
+    let nudge = &hooks["impeccable-loop"]["PreInvocation"][0];
+    assert_eq!(nudge["type"], "command", "{nudge}");
+    assert_eq!(nudge["timeout"], 5, "{nudge}");
+    assert!(nudge["command"].as_str().unwrap().ends_with("antigravity nudge"), "{nudge}");
+
+    let chk2 = b.run(&["loop", "connect", "--check", "--agent", "antigravity", "--json"]);
+    assert!(chk2.status.success(), "{}", text(&chk2));
+    let cv2: serde_json::Value = serde_json::from_slice(&chk2.stdout).unwrap();
+    let row2 = cv2["folders"].as_array().unwrap().iter().find(|f| f["agent"] == "antigravity").unwrap();
+    assert_eq!(row2["added"], serde_json::json!([]), "{row2}");
+    assert!(row2["had"].as_array().unwrap().iter().any(|x| x == "PreInvocation:nudge"), "{row2}");
+
+    assert!(b.run(&["loop", "disconnect"]).status.success());
+    assert_eq!(read_json(&root.join("config/hooks.json")), detector);
 }
 
 #[test]
