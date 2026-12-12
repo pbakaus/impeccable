@@ -135,22 +135,56 @@ fn mcp_command(io: &Io) -> Result<String> {
 /// the engine's own folder (`bin/mcp-engine`), so agents keep working when wherever it ran from
 /// goes away (an npx cache cleared, a cargo build rebuilt).
 pub(crate) fn write_launcher(io: &Io) -> Result<()> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    write_launcher_with_exe(io, &exe, env!("CARGO_PKG_VERSION"))
-}
-
-pub(crate) fn write_launcher_with_exe(io: &Io, source_exe: &Path, version: &str) -> Result<()> {
     if !cfg!(unix) {
         return Ok(());
     }
-    let home = impeccable_account::config::impeccable_home(&io.env).ok_or("HOME is not set to an absolute path.")?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bytes = fs::read(&exe).map_err(|e| e.to_string())?;
+    write_launcher_with_bytes(io, &bytes, env!("CARGO_PKG_VERSION"), false)
+}
+
+/// Write `<IMPECCABLE_HOME>/bin/mcp-engine` and `bin/mcp` from in-memory bytes.
+/// When `monotonic` is true, refuses to overwrite an existing `mcp-engine` or
+/// `mcp` launcher whose recorded/probed version is already `>= version`.
+pub(crate) fn write_launcher_with_bytes(
+    io: &Io,
+    bytes: &[u8],
+    version: &str,
+    monotonic: bool,
+) -> Result<()> {
+    if !cfg!(unix) {
+        return Ok(());
+    }
+    let home = impeccable_account::config::impeccable_home(&io.env)
+        .ok_or("HOME is not set to an absolute path.")?;
     let dir = home.join("bin");
+    if crate::engine_cleanup::has_symlink_ancestor(&home, &dir) {
+        return Err("refusing to write launcher through symlink".into());
+    }
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let exe = keep_engine_from(&dir, source_exe)?;
-    let script = launcher_script(&home, &exe, version);
+    let current_ver = crate::engine_cleanup::parse_plain_semver(version);
+    let kept = dir.join("mcp-engine");
+    let skip_engine = monotonic
+        && current_ver.as_ref().is_some_and(|cur| {
+            crate::engine_cleanup::probe_engine_version(&kept).is_some_and(|existing| existing >= *cur)
+        });
+    if !skip_engine {
+        keep_engine_bytes(&dir, bytes)?;
+    }
     let path = dir.join("mcp");
+    let skip_script = monotonic
+        && current_ver.as_ref().is_some_and(|cur| {
+            read_launcher_connected_version(&path).is_some_and(|existing| existing >= *cur)
+        });
+    if skip_script {
+        return Ok(());
+    }
+    let script = launcher_script(&home, &kept, version);
     if fs::read_to_string(&path).is_ok_and(|s| s == script) {
         return Ok(());
+    }
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("refusing to overwrite symlinked launcher".into());
     }
     let tmp = dir.join(format!(".mcp.{}.tmp", std::process::id()));
     fs::write(&tmp, &script).map_err(|e| e.to_string())?;
@@ -162,15 +196,29 @@ pub(crate) fn write_launcher_with_exe(io: &Io, source_exe: &Path, version: &str)
     fs::rename(&tmp, &path).map_err(|e| e.to_string())
 }
 
-/// The running engine, copied to `<dir>/mcp-engine` unless that copy already has its bytes.
-fn keep_engine_from(dir: &Path, exe: &Path) -> Result<PathBuf> {
+fn read_launcher_connected_version(path: &Path) -> Option<semver::Version> {
+    let text = fs::read_to_string(path).ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("connected_version='") {
+            if let Some(ver) = rest.strip_suffix('\'') {
+                return crate::engine_cleanup::parse_plain_semver(ver);
+            }
+        }
+    }
+    None
+}
+
+/// Copy in-memory engine bytes to `<dir>/mcp-engine` unless already identical.
+fn keep_engine_bytes(dir: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let kept = dir.join("mcp-engine");
-    let bytes = fs::read(exe).map_err(|e| e.to_string())?;
+    if fs::symlink_metadata(&kept).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("refusing to overwrite symlinked mcp-engine".into());
+    }
     if fs::read(&kept).is_ok_and(|b| b == bytes) {
         return Ok(kept);
     }
     let tmp = dir.join(format!(".mcp-engine.{}.tmp", std::process::id()));
-    fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -180,37 +228,397 @@ fn keep_engine_from(dir: &Path, exe: &Path) -> Result<PathBuf> {
     Ok(kept)
 }
 
-/// Upgrade any connected harness MCP config whose `impeccable` entry points at
-/// a stale/versioned local engine path (rather than `<IMPECCABLE_HOME>/bin/mcp`).
-/// Never adds MCP for unconnected harnesses, never touches remote web MCP entries,
-/// and never alters user-owned servers.
-pub(crate) fn upgrade_stale_mcp_configs(io: &Io, source_exe: &Path, version: &str) {
-    if init_target(io).is_err() {
-        return;
-    }
-    let Ok(user_home) = home(io) else {
-        return;
+/// Result of inspecting and surgically upgrading stale local MCP config entries.
+pub(crate) struct McpUpgradeOutcome {
+    pub all_ok: bool,
+    pub unreadable_config: bool,
+    pub referenced_versions: std::collections::HashSet<String>,
+    pub legacy_bin_referenced: bool,
+}
+
+/// Surgically upgrade any harness MCP config whose `impeccable` entry's command
+/// points directly at one of our older binaries under `<IMPECCABLE_HOME>/bin/`
+/// (`bin/<older-ver>/impeccable`, `bin/mcp-engine`, or `bin/impeccable`) to
+/// `<IMPECCABLE_HOME>/bin/mcp`, changing ONLY the command path while preserving
+/// every other property (`env`, `startup_timeout_sec`, `default_tools_approval_mode`,
+/// comments). Returns every version still referenced on disk so callers never
+/// prune a binary that a config still points to.
+pub(crate) fn upgrade_stale_mcp_configs(
+    io: &Io,
+    impeccable_home: &Path,
+    exe_bytes: &[u8],
+    version: &str,
+) -> McpUpgradeOutcome {
+    let mut outcome = McpUpgradeOutcome {
+        all_ok: true,
+        unreadable_config: false,
+        referenced_versions: std::collections::HashSet::new(),
+        legacy_bin_referenced: false,
     };
-    let mut stale = Vec::new();
+    let Some(current_ver) = crate::engine_cleanup::parse_plain_semver(version) else {
+        outcome.all_ok = false;
+        return outcome;
+    };
+    let Ok(user_home) = home(io) else {
+        return outcome;
+    };
+    let bin_root = impeccable_home.join("bin");
+    let target_cmd = bin_root.join("mcp").display().to_string();
+    let bin_prefixes = bin_root_prefixes(&bin_root);
+
+    let mut candidates = Vec::new();
     for d in AGENTS {
-        let Some(ag) = agent(io, &user_home, d.harness) else {
-            continue;
-        };
-        if matches!(read_entry(&ag), Entry::Ours(ref prior) if prior["url"].is_null()) {
-            stale.push(ag);
+        if let Some(mcp_file) = harness_mcp_file(io, &user_home, d) {
+            if mcp_file.exists() {
+                candidates.push((d, mcp_file));
+            }
         }
     }
-    if stale.is_empty() {
-        return;
+    if candidates.is_empty() {
+        return outcome;
     }
-    let Ok(_mcp_lock) = mcp_lock(io) else {
-        return;
+
+    let mut launcher_ready = false;
+    let mut lock_guard = None;
+
+    for (d, mcp_file) in candidates {
+        let Ok(text) = fs::read_to_string(&mcp_file) else {
+            outcome.all_ok = false;
+            outcome.unreadable_config = true;
+            continue;
+        };
+        let needs_rewrite = match d.mcp_format {
+            McpFormat::Toml => {
+                codex_has_stale_local_command(&text, &bin_prefixes, &current_ver)
+            }
+            McpFormat::Json { section, .. } => {
+                json_has_stale_local_command(&text, section, &bin_prefixes, &current_ver)
+            }
+        };
+        let final_text = if needs_rewrite {
+            if lock_guard.is_none() {
+                match mcp_lock(io) {
+                    Ok(g) => lock_guard = Some(g),
+                    Err(_) => {
+                        outcome.all_ok = false;
+                        record_bin_references(&text, &bin_prefixes, &mut outcome);
+                        continue;
+                    }
+                }
+            }
+            if !launcher_ready {
+                if write_launcher_with_bytes(io, exe_bytes, version, true).is_err() {
+                    outcome.all_ok = false;
+                    record_bin_references(&text, &bin_prefixes, &mut outcome);
+                    continue;
+                }
+                launcher_ready = true;
+            }
+            let rewritten = match d.mcp_format {
+                McpFormat::Toml => {
+                    rewrite_codex_command_in_place(&text, &bin_prefixes, &current_ver, &target_cmd)
+                }
+                McpFormat::Json { section, .. } => rewrite_json_command_in_place(
+                    &text,
+                    section,
+                    &bin_prefixes,
+                    &current_ver,
+                    &target_cmd,
+                ),
+            };
+            match rewritten {
+                Some(updated) => {
+                    if write_through(&mcp_file, updated.as_bytes()).is_ok() {
+                        updated
+                    } else {
+                        outcome.all_ok = false;
+                        text
+                    }
+                }
+                None => {
+                    outcome.all_ok = false;
+                    text
+                }
+            }
+        } else {
+            text
+        };
+        record_bin_references(&final_text, &bin_prefixes, &mut outcome);
+    }
+
+    outcome
+}
+
+fn harness_mcp_file(io: &Io, user_home: &Path, d: &AgentDescription) -> Option<PathBuf> {
+    let var = |name: &str| {
+        io.env(name).filter(|v| !v.is_empty()).map(|v| {
+            io.cwd
+                .join(v)
+                .components()
+                .filter(|c| !matches!(c, std::path::Component::CurDir))
+                .collect::<PathBuf>()
+        })
     };
-    if write_launcher_with_exe(io, source_exe, version).is_err() {
-        return;
+    let custom = d.root_env.and_then(var);
+    let root = custom
+        .as_ref()
+        .map(|p| d.root_env_suffix.map_or_else(|| p.clone(), |suffix| p.join(suffix)))
+        .unwrap_or_else(|| user_home.join(d.root));
+    let mcp_root = if d.mcp_in_home {
+        custom.as_deref().unwrap_or(user_home)
+    } else {
+        &root
+    };
+    let mcp_file = mcp_root.join(d.mcp_file);
+    if crate::install_sign_in::own_home(&io.env) {
+        let default_root = user_home.join(d.root);
+        let default_mcp = if d.mcp_in_home {
+            user_home.join(d.mcp_file)
+        } else {
+            default_root.join(d.mcp_file)
+        };
+        let same_as_default = custom.is_none()
+            || root == default_root
+            || canonical_target(&root) == canonical_target(&default_root)
+            || mcp_file == default_mcp
+            || canonical_target(&mcp_file) == canonical_target(&default_mcp);
+        if same_as_default {
+            return None;
+        }
     }
-    for ag in stale {
-        let _ = ensure_mcp(&ag, true);
+    // Never touch a test runner's real HOME during tests.
+    let real = if cfg!(test) {
+        std::env::var("HOME").ok()
+    } else {
+        io.env(TEST_REAL_HOME).map(str::to_string)
+    };
+    if let Some(real) = real.filter(|r| !r.is_empty()).map(PathBuf::from) {
+        if mcp_file.starts_with(&real) {
+            return None;
+        }
+    }
+    Some(mcp_file)
+}
+
+fn bin_root_prefixes(bin_root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let raw = bin_root.display().to_string();
+    let raw = raw.trim_end_matches('/').to_string();
+    out.push(format!("{raw}/"));
+    if let Ok(canon) = fs::canonicalize(bin_root) {
+        let c = canon.display().to_string();
+        let c = c.trim_end_matches('/').to_string();
+        let cp = format!("{c}/");
+        if !out.contains(&cp) {
+            out.push(cp);
+        }
+    }
+    out
+}
+
+fn is_our_stale_bin_command(cmd: &str, bin_prefixes: &[String], current_ver: &semver::Version) -> bool {
+    let candidate_canon = fs::canonicalize(cmd)
+        .ok()
+        .map(|p| p.display().to_string());
+    let mut forms = vec![cmd];
+    if let Some(ref c) = candidate_canon {
+        forms.push(c.as_str());
+    }
+    for form in forms {
+        for prefix in bin_prefixes {
+            let Some(rel) = form.strip_prefix(prefix.as_str()) else {
+                continue;
+            };
+            if rel == "mcp-engine" || rel == "impeccable" {
+                return true;
+            }
+            if let Some((ver_part, file_part)) = rel.split_once('/') {
+                if file_part == "impeccable" {
+                    if let Some(v) = crate::engine_cleanup::parse_plain_semver(ver_part) {
+                        if v < *current_ver {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn codex_has_stale_local_command(
+    text: &str,
+    bin_prefixes: &[String],
+    current_ver: &semver::Version,
+) -> bool {
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return false;
+    };
+    let Some(table) = doc
+        .get("mcp_servers")
+        .and_then(|s| s.get(MCP_NAME))
+        .and_then(|t| t.as_table_like())
+    else {
+        return false;
+    };
+    if table.get("url").is_some() {
+        return false;
+    }
+    let Some(cmd) = table.get("command").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    let ends_with_mcp = table
+        .get("args")
+        .and_then(|a| a.as_array())
+        .and_then(|arr| arr.iter().last())
+        .and_then(|v| v.as_str())
+        == Some("mcp");
+    ends_with_mcp && is_our_stale_bin_command(cmd, bin_prefixes, current_ver)
+}
+
+fn rewrite_codex_command_in_place(
+    text: &str,
+    bin_prefixes: &[String],
+    current_ver: &semver::Version,
+    target_cmd: &str,
+) -> Option<String> {
+    let mut doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+    let table = doc
+        .get_mut("mcp_servers")?
+        .get_mut(MCP_NAME)?
+        .as_table_like_mut()?;
+    if table.get("url").is_some() {
+        return None;
+    }
+    let cmd = table.get("command")?.as_str()?;
+    let ends_with_mcp = table
+        .get("args")
+        .and_then(|a| a.as_array())
+        .and_then(|arr| arr.iter().last())
+        .and_then(|v| v.as_str())
+        == Some("mcp");
+    if !ends_with_mcp || !is_our_stale_bin_command(cmd, bin_prefixes, current_ver) {
+        return None;
+    }
+    table.insert("command", toml_edit::value(target_cmd));
+    Some(doc.to_string())
+}
+
+fn json_entry_is_stale(
+    entry: &Value,
+    bin_prefixes: &[String],
+    current_ver: &semver::Version,
+) -> bool {
+    if !entry.is_object() || entry.get("url").is_some() {
+        return false;
+    }
+    match entry.get("command") {
+        Some(Value::String(cmd)) => {
+            let ends_with_mcp = entry
+                .get("args")
+                .and_then(Value::as_array)
+                .and_then(|a| a.last())
+                .and_then(Value::as_str)
+                == Some("mcp");
+            ends_with_mcp && is_our_stale_bin_command(cmd, bin_prefixes, current_ver)
+        }
+        Some(Value::Array(arr)) => {
+            let cmd = arr.first().and_then(Value::as_str);
+            let last = arr.last().and_then(Value::as_str);
+            arr.len() >= 2
+                && last == Some("mcp")
+                && cmd.is_some_and(|c| is_our_stale_bin_command(c, bin_prefixes, current_ver))
+        }
+        _ => false,
+    }
+}
+
+fn json_has_stale_local_command(
+    text: &str,
+    section: &str,
+    bin_prefixes: &[String],
+    current_ver: &semver::Version,
+) -> bool {
+    let Ok((normalized, _)) = impeccable_common::jsonc::strip_jsonc(text) else {
+        return false;
+    };
+    let Ok(doc) = serde_json::from_str::<Value>(&normalized) else {
+        return false;
+    };
+    let Some(entry) = doc.get(section).and_then(|s| s.get(MCP_NAME)) else {
+        return false;
+    };
+    json_entry_is_stale(entry, bin_prefixes, current_ver)
+}
+
+fn rewrite_json_command_in_place(
+    text: &str,
+    section: &str,
+    bin_prefixes: &[String],
+    current_ver: &semver::Version,
+    target_cmd: &str,
+) -> Option<String> {
+    let (normalized, had_jsonc) = impeccable_common::jsonc::strip_jsonc(text).ok()?;
+    let mut doc: Value = serde_json::from_str(&normalized).ok()?;
+    let entry = doc.get_mut(section)?.get_mut(MCP_NAME)?;
+    if !json_entry_is_stale(entry, bin_prefixes, current_ver) {
+        return None;
+    }
+    match entry.get_mut("command") {
+        Some(Value::String(cmd)) => {
+            *cmd = target_cmd.to_string();
+        }
+        Some(Value::Array(arr)) => {
+            if let Some(Value::String(cmd)) = arr.first_mut() {
+                *cmd = target_cmd.to_string();
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    if had_jsonc {
+        let entry_pretty = serde_json::to_string_pretty(doc.get(section)?.get(MCP_NAME)?).ok()?;
+        let spliced = impeccable_common::jsonc::splice_nested_object_entry(
+            text,
+            section,
+            MCP_NAME,
+            Some(&entry_pretty),
+        )?;
+        let (reparsed_norm, _) = impeccable_common::jsonc::strip_jsonc(&spliced).ok()?;
+        let reparsed: Value = serde_json::from_str(&reparsed_norm).ok()?;
+        if reparsed != doc {
+            return None;
+        }
+        Some(spliced)
+    } else {
+        serde_json::to_string_pretty(&doc)
+            .ok()
+            .map(|s| format!("{s}\n"))
+    }
+}
+
+fn record_bin_references(text: &str, bin_prefixes: &[String], outcome: &mut McpUpgradeOutcome) {
+    for prefix in bin_prefixes {
+        let mut search = text;
+        while let Some(idx) = search.find(prefix.as_str()) {
+            let after = &search[idx + prefix.len()..];
+            if let Some(rest) = after.strip_prefix("impeccable") {
+                let boundary = rest
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != '.');
+                if boundary {
+                    outcome.legacy_bin_referenced = true;
+                }
+            }
+            if let Some((ver_part, _)) = after.split_once('/') {
+                if crate::engine_cleanup::parse_plain_semver(ver_part).is_some() {
+                    outcome.referenced_versions.insert(ver_part.to_string());
+                }
+            }
+            search = after;
+        }
     }
 }
 
@@ -1331,16 +1739,26 @@ fn target_env(io: &Io) -> std::collections::HashMap<String, String> {
     env
 }
 
-/// Whether a session for Loop's account is recorded in `state.json`, never
-/// touching the OS keychain (so `loop status` and connect checks never prompt).
+/// Whether a session for Loop's account is stored. For file-backed sign-ins,
+/// verifies the credentials file directly (never touching the OS keychain).
+/// For keychain-backed sign-ins, reads `state.json` alone so `loop status`
+/// never triggers a macOS Keychain prompt.
 fn signed_in(io: &Io) -> bool {
-    impeccable_account::config::Account::from_env(&target_env(io)).is_ok_and(|a| {
-        impeccable_account::store::Store::new(&a)
-            .try_state()
-            .ok()
-            .flatten()
-            .is_some_and(|s| s.signed_in)
-    })
+    let Ok(account) = impeccable_account::config::Account::from_env(&target_env(io)) else {
+        return false;
+    };
+    let Ok(Some(state)) = impeccable_account::store::Store::new(&account).try_state() else {
+        return false;
+    };
+    if !state.signed_in {
+        return false;
+    }
+    match state.backend {
+        impeccable_account::store::Backend::File => {
+            impeccable_account::session::Session::load_quietly(&account).is_ok()
+        }
+        impeccable_account::store::Backend::Keychain => true,
+    }
 }
 
 /// The sign-in step to name: signed out, and only while the service offers sign-in.
@@ -2349,9 +2767,7 @@ fn ours(entry: &Value) -> bool {
     let Some(command) = command else { return false };
     let name = Path::new(command).file_name().and_then(|n| n.to_str()).unwrap_or(command);
     args.last() == Some(&"mcp")
-        && (name.starts_with("impeccable")
-            || matches!(name, "mcp" | "mcp-engine" | "mcp-engine.exe")
-            || args.iter().any(|a| a.starts_with("impeccable")))
+        && (name.starts_with("impeccable") || name == "mcp" || args.iter().any(|a| a.starts_with("impeccable")))
 }
 
 /// The agent's CLI with exactly the configuration selection connect saw, run outside
@@ -4211,8 +4627,21 @@ mod account_tests {
         ]);
         let (io, _) = Io::captured("", root.clone(), env);
         init_target(&io).unwrap();
-        // Even with no credentials.json present (where Session::load_quietly would fail),
-        // signed_in reads state.json only and never touches the secret store or keychain.
+        // File-backed sign-in with missing credentials.json returns false so the login hint still shows.
+        assert!(!signed_in(&io));
+
+        // Once credentials.json exists for the same generation, signed_in returns true.
+        let secret = serde_json::json!({
+            "generation": 1,
+            "refresh_token": "r",
+            "access_token": "a",
+            "access_expires_at": 4_102_444_800u64
+        });
+        impeccable_account::store::write_private(
+            &acc_dir.join("credentials.json"),
+            secret.to_string().as_bytes(),
+        )
+        .unwrap();
         assert!(signed_in(&io));
 
         let mut signed_out = state;
