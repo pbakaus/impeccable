@@ -317,6 +317,9 @@ const CURSOR_WAKE: semver::Version = semver::Version::new(0, 2, 6);
 
 const ANTIGRAVITY_WAKE: semver::Version = semver::Version::new(0, 2, 6);
 
+/// The first Loop whose helper handles `antigravity nudge` on `PreInvocation` to deliver queued wakes mid-turn.
+const ANTIGRAVITY_NUDGE: semver::Version = semver::Version::new(0, 2, 9);
+
 /// A Loop bundle's version as three numbers. Station builds are `26.MMDD.HHMM`, whose `HHMM`
 /// can start with a zero (`26.1126.0905`), which semver refuses: read leniently, so those
 /// builds keep every gate their version earns.
@@ -471,6 +474,8 @@ const AGENTS: &[AgentDescription] = &[
         plugin: None, hooks: &[
             hook("SessionStart", None, "lifecycle", 10, false, Some(ANTIGRAVITY_WAKE)),
             hook("SessionStart", None, "context", 5, false, Some(ANTIGRAVITY_WAKE)),
+            // Checks for queued Loop wakes before each model turn so busy sessions don't wait for Stop.
+            hook("PreInvocation", None, "nudge", 5, false, Some(ANTIGRAVITY_NUDGE)),
             // Loop's helper answers agy's own permission prompt for its shell tool, so an answer can wake the
             // session from the background instead of a Stop that holds the TUI (REN-3139).
             hook("PreToolUse", Some("run_command"), "permit", 10, false, Some(ANTIGRAVITY_WAKE)),
