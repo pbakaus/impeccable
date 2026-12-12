@@ -1008,7 +1008,7 @@ fn name_global_copy(sys: &Sys, io: &mut Io, root: &str, scope: Scope, targets: &
 fn global_copy_line(project: bool, provider: &str, global: Option<String>, here: Option<String>) -> Option<String> {
     let (global, here) = (global?, here?);
     (project && global != here).then(|| format!(
-        "\n{} also has Impeccable {global} installed for all projects and may use it instead of {here}. Update it with: npx impeccable update --user --providers={}",
+        "\n{} also has Impeccable {global} installed for all projects and may use it instead of {here}. Update it with: npx impeccable update --user --providers={} --yes",
         provider_display_name(provider),
         provider_input_name(provider)
     ))
@@ -1224,6 +1224,32 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
     out(io, &format!("Found skills in: {}", copy_providers.join(", ")));
 
     if !yes {
+        if !prompt.stdin_tty {
+            util::rm_rf(&tmp_dir);
+            let mut retry = String::from("npx impeccable update");
+            match scope {
+                Some(Scope::User) => retry.push_str(" --user"),
+                Some(Scope::Project) => retry.push_str(" --project"),
+                None => {}
+            }
+            if let Some(p) = get_flag_value(flags, "--providers") {
+                retry.push_str(&format!(" --providers={p}"));
+            }
+            if let Some(c) = get_flag_value(flags, "--channel") {
+                retry.push_str(&format!(" --channel={c}"));
+            }
+            if !install_hooks {
+                retry.push_str(" --no-hooks");
+            }
+            retry.push_str(" --yes");
+            err(
+                io,
+                &format!(
+                    "Cannot prompt for confirmation because stdin is not a TTY. Re-run with `{retry}`."
+                ),
+            );
+            return Err(Flow::Exit(1));
+        }
         let ans = prompt.ask(io, &format!("Update skills in {} provider folder(s)? (Y/n) ", copy_providers.len()))?;
         if ans == "n" || ans == "no" {
             util::rm_rf(&tmp_dir);
@@ -1477,6 +1503,30 @@ mod offline_install_tests {
         assert!(stderr.starts_with(&format!("Download failed: EACCES: permission denied, open '{zip}'")), "{stderr}");
         assert!(!stderr.contains("blocked writing") && !stderr.contains("sandbox"), "{stderr}");
     }
+
+    #[test]
+    fn non_tty_update_without_yes_fails_fast_and_names_yes() {
+        let fx = fixture("non-tty-update");
+        let Some(skill_md) = install_existing(&fx) else { return };
+        let before = std::fs::read(&skill_md).unwrap();
+        let bundle = format!("{}/bundle", fx.root);
+        std::fs::write(format!("{bundle}/.claude/skills/impeccable/NEW.md"), "new\n").unwrap();
+
+        let (code, stdout, stderr) = run_args(
+            &fx,
+            &["update", "--project", "--providers=claude", "--no-hooks"],
+            &[("IMPECCABLE_BUNDLE_PATH", &bundle)],
+        );
+        assert_eq!(code, 1, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(stderr.contains("stdin is not a TTY"), "{stderr}");
+        assert!(
+            stderr.contains("npx impeccable update --project --providers=claude --no-hooks --yes"),
+            "{stderr}"
+        );
+        assert!(!stdout.contains("Update skills in"), "must not print confirmation prompt when non-TTY:\n{stdout}");
+        assert_eq!(std::fs::read(&skill_md).unwrap(), before, "existing skill must remain untouched");
+        assert!(!std::path::Path::new(&format!("{}/.claude/skills/impeccable/NEW.md", fx.project)).exists());
+    }
 }
 
 #[cfg(test)]
@@ -1490,7 +1540,9 @@ mod global_copy_tests {
         let v = |s: &str| Some(s.to_string());
         let line = global_copy_line(true, ".agents", v("4.8.0"), v("4.9.1")).unwrap();
         assert!(
-            line.contains("Codex CLI") && line.contains("4.8.0") && line.contains("npx impeccable update --user --providers=codex"),
+            line.contains("Codex CLI")
+                && line.contains("4.8.0")
+                && line.contains("npx impeccable update --user --providers=codex --yes"),
             "{line}"
         );
         assert_eq!(global_copy_line(true, ".claude", v("4.9.1"), v("4.9.1")), None);
