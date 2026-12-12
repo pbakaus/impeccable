@@ -37,6 +37,7 @@ mod agent_lines;
 mod switch_sync;
 
 mod setup_report;
+mod engine_cleanup;
 mod install_sign_in;
 mod walkthrough;
 

@@ -98,6 +98,38 @@ async function download() {
   try { fs.writeFileSync(STAMP, `${expected} ${buf.length}\n`); } catch { /* next run hashes again */ }
   return CACHED;
 }
+function isSymlink(p) {
+  try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; }
+}
+function seedCacheFromPackage(fromPkg) {
+  if (!VERSION || process.env.IMPECCABLE_NO_ENGINE_CONSOLIDATION) return;
+  const expected = expectedDigest();
+  if (!expected) return;
+  if (exists(CACHED) && stampValid([expected])) return;
+  try {
+    const binDir = path.dirname(path.dirname(CACHED));
+    const verDir = path.dirname(CACHED);
+    if (isSymlink(CACHE_ROOT) || isSymlink(binDir) || isSymlink(verDir) || isSymlink(CACHED) || isSymlink(STAMP)) return;
+    const buf = fs.readFileSync(fromPkg);
+    if (createHash('sha256').update(buf).digest('hex') !== expected) return;
+    fs.mkdirSync(verDir, { recursive: true });
+    const tmp = `${CACHED}.part.${process.pid}`;
+    try {
+      fs.writeFileSync(tmp, buf, { mode: 0o755, flag: 'wx' });
+      fs.renameSync(tmp, CACHED);
+    } catch (err) {
+      try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
+      throw err;
+    }
+    const stampTmp = `${STAMP}.part.${process.pid}`;
+    try {
+      fs.writeFileSync(stampTmp, `${expected} ${buf.length}\n`, { mode: 0o644, flag: 'wx' });
+      fs.renameSync(stampTmp, STAMP);
+    } catch (err) {
+      try { fs.rmSync(stampTmp, { force: true }); } catch { /* best effort */ }
+    }
+  } catch { /* best effort: read-only cache never breaks the CLI */ }
+}
 async function locate() {
   const envBin = process.env.IMPECCABLE_BIN;
   if (envBin) {
@@ -106,7 +138,10 @@ async function locate() {
     process.exit(127);
   }
   const fromPkg = fromPackage();
-  if (exists(fromPkg)) return fromPkg;
+  if (exists(fromPkg)) {
+    seedCacheFromPackage(fromPkg);
+    return fromPkg;
+  }
   if (exists(CACHED)) {
     // Windows on ARM runs x64 binaries, and the launchers fall back to that asset.
     const accepted = [expectedDigest(), TARGET === 'windows-arm64' && expectedDigest('impeccable-windows-x64.exe')].filter(Boolean);
@@ -144,9 +179,13 @@ if (!bin) {
 // promotion moves `latest` to this same tarball, publishConfig and all, and a
 // stable install must never send its commands to whatever beta ships next.
 const SELF = pkg.publishConfig?.tag === 'beta' ? `npx impeccable@${pkg.version}` : 'npx impeccable';
+const childEnv = { IMPECCABLE_SELF: SELF, ...process.env, IMPECCABLE_CLI_VERSION: pkg.version };
+if (exists(MANIFEST) && !childEnv.IMPECCABLE_ENGINE_MANIFEST) {
+  childEnv.IMPECCABLE_ENGINE_MANIFEST = MANIFEST;
+}
 const result = spawnSync(bin, argv, {
   stdio: 'inherit',
-  env: { IMPECCABLE_SELF: SELF, ...process.env, IMPECCABLE_CLI_VERSION: pkg.version },
+  env: childEnv,
 });
 if (result.error) {
   process.stderr.write(`impeccable: failed to run ${bin}: ${result.error.message}\n`);
