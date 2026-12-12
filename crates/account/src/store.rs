@@ -948,14 +948,60 @@ pub fn private_dir(dir: &Path) -> Result<(), String> {
     {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         use std::os::unix::io::AsRawFd;
-        let d = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-            .open(dir)
-            .map_err(|_| format!("{} is not a plain directory", dir.display()))?;
-        let meta = d.metadata().map_err(|e| e.to_string())?;
         // SAFETY: getuid has no preconditions.
-        if meta.uid() != unsafe { libc::getuid() } {
+        let uid = unsafe { libc::getuid() };
+        let open_dir = || {
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+                .open(dir)
+        };
+        let d = match open_dir() {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                // An owned directory whose mode is 0000/0300 cannot be opened
+                // read-only until its permissions are repaired. Verify it is a
+                // plain owned directory, repair mode without following symlinks,
+                // then re-open with O_NOFOLLOW | O_DIRECTORY.
+                let lmeta = fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
+                if lmeta.file_type().is_symlink() || !lmeta.is_dir() {
+                    return Err(format!("{} is not a plain directory", dir.display()));
+                }
+                if lmeta.uid() != uid {
+                    return Err(format!("{} belongs to another user", dir.display()));
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    use std::ffi::CString;
+                    use std::os::unix::ffi::OsStrExt;
+                    let c_path = CString::new(dir.as_os_str().as_bytes())
+                        .map_err(|_| format!("{} is not a valid path", dir.display()))?;
+                    // SAFETY: `c_path` is a valid NUL-terminated path and
+                    // AT_SYMLINK_NOFOLLOW refuses symlinks in the kernel.
+                    if unsafe {
+                        libc::fchmodat(
+                            libc::AT_FDCWD,
+                            c_path.as_ptr(),
+                            0o700,
+                            libc::AT_SYMLINK_NOFOLLOW,
+                        )
+                    } != 0
+                    {
+                        return Err(std::io::Error::last_os_error().to_string());
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+                        .map_err(|e| e.to_string())?;
+                }
+                open_dir().map_err(|_| format!("{} is not a plain directory", dir.display()))?
+            }
+            Err(_) => return Err(format!("{} is not a plain directory", dir.display())),
+        };
+        let meta = d.metadata().map_err(|e| e.to_string())?;
+        if meta.uid() != uid {
             return Err(format!("{} belongs to another user", dir.display()));
         }
         if meta.mode() & 0o777 != 0o700 {
@@ -1881,6 +1927,28 @@ mod release_gate_tests {
         apply_acl(&file, "everyone allow read");
         assert!(read_private(&file).is_err(), "read_private must refuse a file with a macOS ACL");
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_dir_repairs_unreadable_owned_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("repair-dir-{}", crate::oauth::random_b64(12)));
+        for mode in [0o000, 0o300] {
+            let dir = root.join(format!("mode-{mode:o}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+            private_dir(&dir).unwrap();
+            let repaired = fs::symlink_metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(repaired, 0o700, "mode {mode:o} must be repaired to 0700");
+        }
+        // Symlinks must still be refused even when unreadable or pointing to a directory.
+        let target = root.join("real");
+        fs::create_dir_all(&target).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(private_dir(&link).is_err());
         let _ = fs::remove_dir_all(&root);
     }
 
