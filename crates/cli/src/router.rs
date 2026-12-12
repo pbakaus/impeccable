@@ -82,6 +82,9 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
     io.env.remove(impeccable_context::context_cli::FOUNDATIONS_CONNECT_ENV);
     // The same for its How we build choices.
     io.env.remove(impeccable_context::context_cli::HOW_WE_BUILD_ENV);
+    // And for an account-served DESIGN.md fallback (both path and repo binding).
+    io.env.remove(impeccable_context::context::ACCOUNT_DESIGN_FILE_ENV);
+    io.env.remove(impeccable_context::context::ACCOUNT_DESIGN_REPO_ROOT_ENV);
     // Chrome starts the binary as the Impeccable extension's native-messaging host, its origin first (REN-2053).
     if impeccable_mcp::browser::is_extension_origin(verb) {
         return impeccable_mcp::native_host(args, io);
@@ -234,6 +237,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "critiques" => impeccable_account::critiques::run(rest, io),
         "journeys" => impeccable_account::journeys::run(rest, io),
         "design-refresh" => impeccable_account::design_sync::run_refresh(rest, io),
+        "design-file-refresh" => impeccable_account::design_file::run_refresh(rest, io),
         // Background Pro renewal (pro dispatch spawns it). Not in --help.
         "pro-refresh" => impeccable_account::pro::run_refresh(rest, io),
         "sign-in-offer-refresh" => impeccable_account::run_sign_in_offer_refresh(rest, io),
@@ -317,6 +321,43 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                     io.env.insert(impeccable_context::context_cli::HOW_WE_BUILD_ENV.into(), on);
                 }
             }
+            // Account-served DESIGN.md fallback: only for signed-in users with `design:read`
+            // and only when the resolved target repository has no local DESIGN.md.
+            if impeccable_account::design_file::signed_in_for_read(io) {
+                let cwd = io.cwd.to_string_lossy();
+                let resolved =
+                    impeccable_context::context::resolve_target_context(rest, &cwd, &io.env, true);
+                if resolved.design_path.is_none() {
+                    let target_origin =
+                        impeccable_account::repo::Origin::read(&resolved.repo_root);
+                    if let Some(key) = impeccable_account::design_file::boot_key_at(
+                        io,
+                        &target_origin,
+                        &resolved.repo_root,
+                    ) {
+                        if impeccable_account::design_file::claim_refresh(io, &key) {
+                            impeccable_common::proc::spawn_refresh_args(
+                                io,
+                                &io.cwd,
+                                "design-file-refresh",
+                                &["--key", &key],
+                            );
+                        }
+                        if let Some(path) =
+                            impeccable_account::design_file::boot_cached_path(io, &key)
+                        {
+                            io.env.insert(
+                                impeccable_context::context::ACCOUNT_DESIGN_FILE_ENV.into(),
+                                path.to_string_lossy().into_owned(),
+                            );
+                            io.env.insert(
+                                impeccable_context::context::ACCOUNT_DESIGN_REPO_ROOT_ENV.into(),
+                                resolved.repo_root,
+                            );
+                        }
+                    }
+                }
+            }
             impeccable_hook::run_context(rest, io)
         }
         "pin" => impeccable_context::run_pin(rest, io),
@@ -351,7 +392,36 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "signals" | "context-signals" => impeccable_context::run_signals(rest, io),
         "doctor" => impeccable_context::run_doctor(rest, io),
         "design-compact" => impeccable_context::run_design_compact(rest, io),
-        "design-lookup" => impeccable_context::run_design_lookup(rest, io),
+        "design-lookup" => {
+            if impeccable_account::design_file::signed_in_for_read(io) {
+                let cwd = io.cwd.to_string_lossy();
+                let resolved =
+                    impeccable_context::context::resolve_target_context(rest, &cwd, &io.env, false);
+                if resolved.design_path.is_none() {
+                    let target_origin =
+                        impeccable_account::repo::Origin::read(&resolved.repo_root);
+                    if let Some(key) = impeccable_account::design_file::boot_key_at(
+                        io,
+                        &target_origin,
+                        &resolved.repo_root,
+                    ) {
+                        if let Some(path) =
+                            impeccable_account::design_file::boot_cached_path(io, &key)
+                        {
+                            io.env.insert(
+                                impeccable_context::context::ACCOUNT_DESIGN_FILE_ENV.into(),
+                                path.to_string_lossy().into_owned(),
+                            );
+                            io.env.insert(
+                                impeccable_context::context::ACCOUNT_DESIGN_REPO_ROOT_ENV.into(),
+                                resolved.repo_root,
+                            );
+                        }
+                    }
+                }
+            }
+            impeccable_context::run_design_lookup(rest, io)
+        }
         "font-fetch" => impeccable_context::run_font_fetch(rest, io),
         "concept-seed" => impeccable_context::run_concept_seed(rest, io),
         "telemetry" => impeccable_context::run_telemetry(rest, io),
@@ -607,6 +677,7 @@ const KNOWN_VERBS: &[&str] = &[
     "setup",
     "setup-report",
     "design-refresh",
+    "design-file-refresh",
     "critiques",
     "critiques-refresh",
     "critique-frames",
