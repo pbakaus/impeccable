@@ -26,7 +26,6 @@ pub fn hook_manifests_for(provider_id: &str) -> &'static [&'static str] {
         "codex" | "agents" => &[".codex/hooks.json"],
         "cursor" => &[".cursor/hooks.json"],
         "github" => &[".github/hooks/impeccable.json"],
-        "grok" => &[".grok/hooks/impeccable.json"],
         "gemini" => &[".gemini/settings.json"],
         _ => &[],
     }
@@ -41,7 +40,6 @@ fn hooks_on_skill_folder(provider_id: &str) -> Option<&'static str> {
         "codex" | "agents" => ".agents",
         "cursor" => ".cursor",
         "github" => ".github",
-        "grok" => ".grok",
         "gemini" => ".gemini",
         _ => return None,
     };
@@ -65,9 +63,7 @@ fn claude_config_dir_under(cwd: &str, env: &Env, home: &str) -> String {
 /// Claude's `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude`); Codex and agents `$CODEX_HOME/hooks.json`
 /// (relative to cwd), or `~/.codex/hooks.json` when CODEX_HOME is unset or
 /// empty. A non-empty CODEX_HOME is exclusive. Cursor's `~/.cursor/hooks.json`
-/// and Grok's personal `~/.grok/hooks/impeccable.json` (which, unlike a
-/// project hook, needs no `/hooks-trust`) are where a global install writes
-/// those providers' hooks (#1190).
+/// is where a global install writes its hooks (#1190).
 pub fn user_hook_manifest(provider_id: &str, cwd: &str, env: &Env) -> Option<String> {
     user_hook_manifest_under(provider_id, cwd, env, &crate::util::homedir(env))
 }
@@ -83,12 +79,11 @@ pub fn user_hook_manifest_under(provider_id: &str, cwd: &str, env: &Env, home: &
             None => jsp::join(&[home, ".codex", "hooks.json"]),
         }),
         "cursor" => Some(jsp::join(&[home, ".cursor", "hooks.json"])),
-        "grok" => Some(jsp::join(&[home, ".grok", "hooks", "impeccable.json"])),
         _ => None,
     }
 }
 
-const STOP_REVIEW_PROVIDERS: [&str; 5] = ["antigravity", "claude-code", "codex", "agents", "grok"];
+const STOP_REVIEW_PROVIDERS: [&str; 4] = ["antigravity", "claude-code", "codex", "agents"];
 
 // Only the launcher-era design hook counts as an active automatic hook. A
 // manifest that still names the JS-era `.mjs` script (a pre-launcher install
@@ -447,7 +442,7 @@ fn hook_ran_recently(roots: &[String], env: &Env) -> bool {
 fn current_hook_wiring(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider) -> bool {
     let provider_dir = match provider.id.as_str() {
         "claude-code" => ".claude", "codex" | "agents" => ".agents",
-        "cursor" => ".cursor", "grok" => ".grok", "github" => ".github",
+        "cursor" => ".cursor", "github" => ".github",
         // A plugin install resolves to `source`, so its hook shows only in the cache.
         "source" => return hook_ran_recently(&hook_manifest_search_roots(ctx, cwd, env), env),
         _ => return automatic_hook_mode(ctx, cwd, env, provider) != "none",
@@ -474,7 +469,7 @@ fn append_detector_fallback(parts: &mut Parts, ctx: &Ctx, cwd: &str, env: &Env, 
         return;
     }
     let manifests = match provider.id.as_str() {
-        "claude-code" | "codex" | "agents" | "cursor" | "grok" | "github" => hook_manifests_for(&provider.id),
+        "claude-code" | "codex" | "agents" | "cursor" | "github" => hook_manifests_for(&provider.id),
         _ => &[],
     };
     let wiring = if manifests.is_empty() {
@@ -2016,7 +2011,7 @@ mod user_scope_hook_tests {
 
     #[test]
     fn other_providers_do_not_borrow_codex_user_hooks() {
-        for provider in ["source", "cursor", "grok", "gemini", "claude-code"] {
+        for provider in ["source", "cursor", "gemini", "claude-code"] {
             let mut fixture = UserHookFixture::new(provider);
             fixture.put("home/.codex/hooks.json", CODEX_HOOK);
             fixture.put("custom-home/hooks.json", CODEX_HOOK);
@@ -2026,17 +2021,13 @@ mod user_scope_hook_tests {
     }
 
     #[test]
-    fn cursor_and_grok_user_hooks_supply_automatic_hook_coverage() {
-        // #1190: a global install writes these, so `context` must see them.
+    fn cursor_user_hooks_supply_automatic_hook_coverage() {
+        // #1190: a global install writes this, so `context` must see it.
         let fixture = UserHookFixture::new("cursor");
         fixture.put("home/.cursor/hooks.json", r#"{"version":1,"hooks":{"postToolUse":[{"command":"\"/skills/impeccable/scripts/impeccable\" hook","matcher":"^Write$"}]}}"#);
         assert_eq!(fixture.mode(), "per-edit");
-        let fixture = UserHookFixture::new("grok");
-        fixture.put("home/.grok/hooks/impeccable.json", CODEX_HOOK);
-        assert_eq!(fixture.mode(), "stop");
-        // Neither borrows the other's, nor Codex's.
+        // Cursor does not borrow Codex's user hook.
         let fixture = UserHookFixture::new("cursor");
-        fixture.put("home/.grok/hooks/impeccable.json", CODEX_HOOK);
         fixture.put("home/.codex/hooks.json", CODEX_HOOK);
         assert_eq!(fixture.mode(), "none");
     }
@@ -2344,7 +2335,6 @@ mod hook_not_installed_tests {
         for (provider, skill, hooks_on) in [
             ("claude-code", "project/.claude/skills/impeccable/SKILL.md", true),
             ("codex", "project/.agents/skills/impeccable/SKILL.md", true),
-            ("grok", "project/.grok/skills/impeccable/SKILL.md", true),
             ("claude-code", "home/.claude/skills/impeccable/scripts/impeccable", true),
             ("claude-code", "home/.claude/skills/impeccable/SKILL.md", false),
             ("codex", "home/.agents/skills/impeccable/scripts/impeccable", false),

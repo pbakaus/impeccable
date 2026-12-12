@@ -94,7 +94,6 @@ fn provider_from_skill_dir(skill_dir: &str) -> Option<&'static str> {
         ".trae-cn" => "trae-cn",
         ".rovodev" => "rovo-dev",
         ".vibe" => "vibe",
-        ".grok" => "grok",
         ".agent" => "antigravity",
         ".hermes" => "hermes",
         _ => return None,
