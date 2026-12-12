@@ -306,6 +306,9 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
 /// `run` on a given OS, so the commands people type are testable off macOS.
 fn run_on(args: &[String], io: &mut Io, os: &str) -> i32 {
     use crate::loop_connect::Taste;
+    if args.first().map(String::as_str) == Some("listen") {
+        return crate::loop_listen::run(&args[1..], io);
+    }
     if args.iter().any(|a| a == "--upgrade" || a == "--check") {
         return run_upgrade(args, io, os);
     }

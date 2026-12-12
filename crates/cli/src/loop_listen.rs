@@ -1,0 +1,2319 @@
+//! `impeccable loop listen`: dial-out real-time delivery listener for remote agent hosts.
+//!
+//! Connects out to `GET /cli/v1/needs-you/events` over a zero-content WebSocket and drains
+//! `GET /cli/v1/needs-you/deliveries` on connect and on each `{"refresh":"deliveries"}` ping,
+//! forwarding each metadata-only notice to `--wake <url>`, `--exec <cmd>`, or stdout NDJSON.
+//! Never marks answers fetched (the woken agent reads the actual answer through `loop.answer`)
+//! and never lets our servers dial customer URLs (zero SSRF).
+
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
+use impeccable_account::config::Account;
+use impeccable_account::http::ApiError;
+use impeccable_account::session::{Session, SessionError};
+use impeccable_common::Io;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+use std::io::{self, Read, Write};
+use std::net::TcpStream;
+use std::process::{Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+use ureq::rustls;
+use url::Url;
+
+const USAGE: &str = "\
+Usage: impeccable loop listen [--wake <url>] [--exec <cmd>] [--workspace <slug>] [--once]
+
+Listens for answered Loop cards and wakes your local or remote agent harness.
+Without --wake or --exec, writes one JSON notice per line to stdout.
+
+Options:
+  --wake <url>       POST each zero-content delivery notice as JSON to <url> (http or https)
+  --exec <cmd>       Run <cmd> for each delivery (JSON on stdin, IMPECCABLE_* env vars)
+  --workspace <slug> Watch only one workspace ('-' for personal, or an org slug)
+  --once             Drain pending deliveries once and exit
+";
+
+const PING_INTERVAL: Duration = Duration::from_secs(10);
+const PONG_TIMEOUT: Duration = Duration::from_secs(30);
+const RETRY_INTERVAL: Duration = Duration::from_secs(5);
+const MAX_FRAME_BYTES: usize = 65_536;
+const MAX_DRAIN_PAGES: usize = 1_000;
+const SEEN_CAP: usize = 4_096;
+const WORKER_COUNT: usize = 4;
+const DISPATCH_QUEUE_CAP: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Options {
+    wake: Option<Url>,
+    exec: Option<String>,
+    workspace: Option<String>,
+    once: bool,
+    help: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Notice {
+    id: String,
+    item_id: String,
+    workspace: String,
+    state: String,
+    question_key: Option<String>,
+    session: Option<String>,
+}
+
+impl Notice {
+    fn from_json(v: &Value) -> Option<Self> {
+        Some(Self {
+            id: v.get("id")?.as_str()?.to_string(),
+            item_id: v.get("itemId")?.as_str()?.to_string(),
+            workspace: v.get("workspace")?.as_str()?.to_string(),
+            state: v.get("state")?.as_str()?.to_string(),
+            question_key: v.get("questionKey").and_then(Value::as_str).map(str::to_string),
+            session: v.get("session").and_then(Value::as_str).map(str::to_string),
+        })
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "itemId": self.item_id,
+            "workspace": self.workspace,
+            "state": self.state,
+            "questionKey": self.question_key,
+            "session": self.session,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct TargetMask {
+    wake: bool,
+    exec: bool,
+}
+
+impl TargetMask {
+    fn from_opts(opts: &Options) -> Self {
+        Self {
+            wake: opts.wake.is_some(),
+            exec: opts.exec.is_some(),
+        }
+    }
+
+    fn is_empty(self) -> bool {
+        !self.wake && !self.exec
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotState {
+    InFlight,
+    Failed(TargetMask),
+    Done,
+}
+
+/// Tracks delivery cursor and deduplication without ever skipping a failed or in-flight notice.
+///
+/// `cursor` only advances across a contiguous prefix of confirmed-delivered notices (or pages
+/// with no pending/failed slots), so a failed wake is retried on the next drain while later
+/// already-succeeded notices are skipped via `seen` / `slots[id] == Done`. When both `--wake`
+/// and `--exec` are configured, `SlotState::Failed(remaining)` remembers only the failed
+/// destination(s) so retries never repeat an already-succeeded destination.
+#[derive(Default)]
+struct DeliveryTracker {
+    cursor: Option<String>,
+    seen: HashSet<String>,
+    slots: BTreeMap<String, SlotState>,
+    pending_retry: bool,
+}
+
+impl DeliveryTracker {
+    fn is_seen(&self, id: &str) -> bool {
+        self.seen.contains(id) || matches!(self.slots.get(id), Some(SlotState::Done))
+    }
+
+    fn is_in_flight(&self, id: &str) -> bool {
+        matches!(self.slots.get(id), Some(SlotState::InFlight))
+    }
+
+    fn has_in_flight(&self) -> bool {
+        self.slots.values().any(|s| *s == SlotState::InFlight)
+    }
+
+    fn needs_retry(&self) -> bool {
+        self.pending_retry
+    }
+
+    fn targets_for(&self, id: &str, default: TargetMask) -> TargetMask {
+        match self.slots.get(id) {
+            Some(SlotState::Failed(remaining)) => *remaining,
+            _ => default,
+        }
+    }
+
+    fn mark_in_flight(&mut self, id: &str) {
+        self.slots.insert(id.to_string(), SlotState::InFlight);
+    }
+
+    fn record_done(&mut self, id: &str) {
+        self.trim_seen_if_needed();
+        self.seen.insert(id.to_string());
+        self.slots.insert(id.to_string(), SlotState::Done);
+        self.advance_contiguous_cursor();
+    }
+
+    fn record_failed(&mut self, id: &str, remaining: TargetMask) {
+        self.slots.insert(id.to_string(), SlotState::Failed(remaining));
+        self.pending_retry = true;
+    }
+
+    fn record_outcome(&mut self, id: &str, remaining: TargetMask) {
+        if remaining.is_empty() {
+            self.record_done(id);
+        } else {
+            self.record_failed(id, remaining);
+        }
+    }
+
+    fn advance_cursor_if_unblocked(&mut self, id: &str) {
+        if self.slots.is_empty() && self.cursor.as_deref().is_none_or(|c| id > c) {
+            self.cursor = Some(id.to_string());
+        }
+    }
+
+    fn advance_contiguous_cursor(&mut self) {
+        while matches!(self.slots.first_key_value(), Some((_, SlotState::Done))) {
+            if let Some((id, _)) = self.slots.pop_first() {
+                if self.cursor.as_deref().is_none_or(|c| id.as_str() > c) {
+                    self.cursor = Some(id);
+                }
+            }
+        }
+        self.pending_retry = self
+            .slots
+            .values()
+            .any(|s| matches!(s, SlotState::Failed(_)));
+        if self.slots.is_empty() && self.seen.len() >= SEEN_CAP {
+            self.seen.clear();
+        }
+    }
+
+    fn trim_seen_if_needed(&mut self) {
+        if self.seen.len() < SEEN_CAP {
+            return;
+        }
+        if let Some(ref cur) = self.cursor {
+            self.seen.retain(|id| id.as_str() > cur.as_str());
+        }
+        if self.seen.len() >= SEEN_CAP {
+            // Retain only IDs not already tracked by `slots` (all `Done` slots above a blocked
+            // cursor remain guarded by `self.slots` in `is_seen`).
+            self.seen.clear();
+        }
+    }
+}
+
+struct DispatchPool {
+    tx: Option<mpsc::SyncSender<(Notice, TargetMask)>>,
+    rx: mpsc::Receiver<(String, TargetMask, Option<String>)>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl DispatchPool {
+    fn new(wake: Option<Url>, exec: Option<String>) -> Self {
+        let (job_tx, job_rx) = mpsc::sync_channel::<(Notice, TargetMask)>(DISPATCH_QUEUE_CAP);
+        let shared_rx = Arc::new(Mutex::new(job_rx));
+        let (res_tx, res_rx) = mpsc::channel::<(String, TargetMask, Option<String>)>();
+        let mut workers = Vec::with_capacity(WORKER_COUNT);
+        for _ in 0..WORKER_COUNT {
+            let rx = Arc::clone(&shared_rx);
+            let tx = res_tx.clone();
+            let wake_opt = wake.clone();
+            let exec_opt = exec.clone();
+            workers.push(std::thread::spawn(move || loop {
+                let (notice, targets) = {
+                    let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.recv() {
+                        Ok(item) => item,
+                        Err(_) => break,
+                    }
+                };
+                let (remaining, err) =
+                    dispatch_background(&notice, targets, wake_opt.as_ref(), exec_opt.as_deref());
+                let _ = tx.send((notice.id, remaining, err));
+            }));
+        }
+        Self {
+            tx: Some(job_tx),
+            rx: res_rx,
+            workers,
+        }
+    }
+
+    fn try_submit(&self, notice: Notice, targets: TargetMask) -> Result<(), String> {
+        let Some(ref tx) = self.tx else {
+            return Err("dispatch pool shut down".into());
+        };
+        tx.try_send((notice, targets))
+            .map_err(|e| format!("dispatch queue full or closed: {e}"))
+    }
+
+    fn poll_results(&self, tracker: &mut DeliveryTracker, io: &mut Io) {
+        while let Ok((id, remaining, err)) = self.rx.try_recv() {
+            if let Some(e) = err {
+                io.err(&format!("loop listen: {e}\n"));
+            }
+            tracker.record_outcome(&id, remaining);
+        }
+    }
+
+    fn drain_in_flight(&self, tracker: &mut DeliveryTracker, io: &mut Io, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while tracker.has_in_flight() {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            match self.rx.recv_timeout(remaining.min(Duration::from_millis(50))) {
+                Ok((id, rem, err)) => {
+                    if let Some(e) = err {
+                        io.err(&format!("loop listen: {e}\n"));
+                    }
+                    tracker.record_outcome(&id, rem);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    }
+}
+
+impl Drop for DispatchPool {
+    fn drop(&mut self) {
+        self.tx.take();
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn parse_args(args: &[String]) -> Result<Options, String> {
+    let mut opts = Options {
+        wake: None,
+        exec: None,
+        workspace: None,
+        once: false,
+        help: false,
+    };
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--help" | "-h" => {
+                opts.help = true;
+                return Ok(opts);
+            }
+            "--once" => opts.once = true,
+            "--wake" => {
+                if opts.wake.is_some() {
+                    return Err("--wake may be given only once.".into());
+                }
+                let raw = iter.next().ok_or("--wake requires a URL.")?;
+                let parsed = Url::parse(raw).map_err(|_| format!("Invalid --wake URL: {raw}"))?;
+                if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                    return Err("--wake URL must use http:// or https:// with a host.".into());
+                }
+                opts.wake = Some(parsed);
+            }
+            "--exec" => {
+                if opts.exec.is_some() {
+                    return Err("--exec may be given only once.".into());
+                }
+                let cmd = iter.next().ok_or("--exec requires a command.")?;
+                if cmd.trim().is_empty() {
+                    return Err("--exec command must not be blank.".into());
+                }
+                opts.exec = Some(cmd.clone());
+            }
+            "--workspace" => {
+                if opts.workspace.is_some() {
+                    return Err("--workspace may be given only once.".into());
+                }
+                let ws = iter.next().ok_or("--workspace requires a slug.")?.trim();
+                if !valid_workspace(ws) {
+                    return Err(format!("Invalid --workspace slug: {ws}"));
+                }
+                opts.workspace = Some(ws.to_ascii_lowercase());
+            }
+            other => return Err(format!("Unknown loop listen argument: {other}\n{USAGE}")),
+        }
+    }
+    Ok(opts)
+}
+
+fn valid_workspace(s: &str) -> bool {
+    if s == "-" {
+        return true;
+    }
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || bytes.len() > 40 {
+        return false;
+    }
+    bytes[0].is_ascii_alphanumeric()
+        && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+}
+
+pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
+    let opts = match parse_args(args) {
+        Ok(o) => o,
+        Err(e) => {
+            io.err(&format!("{e}\n"));
+            return 1;
+        }
+    };
+    if opts.help {
+        io.out(USAGE);
+        return 0;
+    }
+    let account = match Account::from_env(&io.env) {
+        Ok(a) => a,
+        Err(e) => {
+            io.err(&format!("{e}\n"));
+            return 1;
+        }
+    };
+    if opts.once {
+        let mut tracker = DeliveryTracker::default();
+        return match drain_deliveries(
+            &account,
+            &opts,
+            &mut tracker,
+            None,
+            MAX_DRAIN_PAGES,
+            io,
+        ) {
+            Ok(_) => 0,
+            Err(e) => {
+                io.err(&format!("{e}\n"));
+                1
+            }
+        };
+    }
+    match listen_loop(&account, &opts, io, None, RETRY_INTERVAL) {
+        Ok(()) => 0,
+        Err(e) => {
+            io.err(&format!("{e}\n"));
+            1
+        }
+    }
+}
+
+fn format_session_error(err: SessionError) -> (String, bool) {
+    match err {
+        SessionError::NotSignedIn => (
+            "You are not signed in to Impeccable. Run `impeccable login` and try again.".into(),
+            true,
+        ),
+        SessionError::Expired => (
+            "Your Impeccable sign-in expired or was revoked. Run `impeccable login` and try again."
+                .into(),
+            true,
+        ),
+        SessionError::Api(ApiError::Status { status: 401, .. }) => (
+            "Your Impeccable sign-in needs attention. Run `impeccable login` and try again.".into(),
+            true,
+        ),
+        SessionError::Api(ApiError::Status { status: 403, code, .. }) => (
+            if code.as_deref() == Some("not_entitled") {
+                "Impeccable requires an active Pro or Team plan for Loop deliveries.".into()
+            } else {
+                "This account does not have access to Loop deliveries.".into()
+            },
+            true,
+        ),
+        SessionError::Api(ApiError::Status { status: 404, .. }) => (
+            "Loop delivery listener is not enabled on this server.".into(),
+            true,
+        ),
+        other => (format!("Loop listener error: {other:?}"), false),
+    }
+}
+
+fn deliveries_url(issuer: &str, workspace: Option<&str>, after: Option<&str>) -> String {
+    let mut url = format!("{}/cli/v1/needs-you/deliveries", issuer.trim_end_matches('/'));
+    let mut sep = '?';
+    if let Some(ws) = workspace {
+        url.push(sep);
+        url.push_str("workspace=");
+        url.push_str(ws);
+        sep = '&';
+    }
+    if let Some(a) = after {
+        url.push(sep);
+        url.push_str("after=");
+        url.push_str(a);
+    }
+    url
+}
+
+fn events_url(issuer: &str, listener: &str, workspace: Option<&str>) -> String {
+    let base = issuer.trim_end_matches('/');
+    let ws_base = if let Some(rest) = base.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = base.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        base.to_string()
+    };
+    let mut url = format!("{ws_base}/cli/v1/needs-you/events?listener={listener}");
+    if let Some(ws) = workspace {
+        url.push_str("&workspace=");
+        url.push_str(ws);
+    }
+    url
+}
+
+fn drain_deliveries(
+    account: &Account,
+    opts: &Options,
+    tracker: &mut DeliveryTracker,
+    pool: Option<&DispatchPool>,
+    max_pages: usize,
+    io: &mut Io,
+) -> Result<usize, String> {
+    let mut session = Session::load_quietly(account).map_err(|e| format_session_error(e).0)?;
+    session.client = impeccable_account::http::Client::with_deadline(account, Duration::from_secs(15));
+    let mut dispatched = 0usize;
+    let mut sync_failures = 0usize;
+    let mut page_after = tracker.cursor.clone();
+    let mut pages = 0usize;
+    let mut truncated = false;
+
+    loop {
+        pages += 1;
+        let url = deliveries_url(&account.issuer, opts.workspace.as_deref(), page_after.as_deref());
+        let body = session
+            .call(|client, token| client.get_json(&url, Some(token)))
+            .map_err(|e| format_session_error(e).0)?;
+        let items = body
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for raw in &items {
+            let Some(notice) = Notice::from_json(raw) else {
+                continue;
+            };
+            if tracker.is_seen(&notice.id) {
+                tracker.advance_cursor_if_unblocked(&notice.id);
+                continue;
+            }
+            if tracker.is_in_flight(&notice.id) {
+                continue;
+            }
+            let targets = tracker.targets_for(&notice.id, TargetMask::from_opts(opts));
+            if let Some(p) = pool {
+                match p.try_submit(notice.clone(), targets) {
+                    Ok(()) => {
+                        tracker.mark_in_flight(&notice.id);
+                        dispatched += 1;
+                    }
+                    Err(e) => {
+                        io.err(&format!("loop listen: {e}\n"));
+                        tracker.record_failed(&notice.id, targets);
+                    }
+                }
+            } else {
+                let (remaining, err) = dispatch_notice_sync(&notice, targets, opts, io);
+                if let Some(e) = err {
+                    io.err(&format!("loop listen: {e}\n"));
+                    sync_failures += 1;
+                }
+                if remaining.is_empty() {
+                    dispatched += 1;
+                }
+                tracker.record_outcome(&notice.id, remaining);
+            }
+        }
+        match body.get("next").and_then(Value::as_str) {
+            Some(next) if !next.is_empty() && page_after.as_deref() != Some(next) => {
+                tracker.advance_cursor_if_unblocked(next);
+                page_after = Some(next.to_string());
+                if pages >= max_pages {
+                    truncated = true;
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+
+    if truncated {
+        tracker.pending_retry = true;
+        return Err(format!(
+            "Delivery backlog exceeded {max_pages} pages; run again to continue."
+        ));
+    }
+    if sync_failures > 0 {
+        return Err(format!("{sync_failures} delivery wake(s) failed."));
+    }
+    Ok(dispatched)
+}
+
+fn dispatch_notice_sync(
+    notice: &Notice,
+    targets: TargetMask,
+    opts: &Options,
+    io: &mut Io,
+) -> (TargetMask, Option<String>) {
+    let payload = notice.to_json();
+    let line = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
+    if opts.wake.is_none() && opts.exec.is_none() {
+        io.out(&format!("{line}\n"));
+        return (TargetMask::default(), None);
+    }
+    dispatch_background(notice, targets, opts.wake.as_ref(), opts.exec.as_deref())
+}
+
+fn dispatch_background(
+    notice: &Notice,
+    targets: TargetMask,
+    wake: Option<&Url>,
+    exec: Option<&str>,
+) -> (TargetMask, Option<String>) {
+    let payload = notice.to_json();
+    let line = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
+    let mut remaining = TargetMask::default();
+    let mut errs = Vec::new();
+    if targets.wake {
+        if let Some(url) = wake {
+            if let Err(e) = post_wake(url, &line) {
+                remaining.wake = true;
+                errs.push(format!("wake POST to {url} failed: {e}"));
+            }
+        }
+    }
+    if targets.exec {
+        if let Some(cmd) = exec {
+            if let Err(e) = run_exec(cmd, notice, &line) {
+                remaining.exec = true;
+                errs.push(format!("--exec failed: {e}"));
+            }
+        }
+    }
+    let err = if errs.is_empty() {
+        None
+    } else {
+        Some(errs.join("; "))
+    };
+    (remaining, err)
+}
+
+fn post_wake(url: &Url, body: &str) -> Result<(), String> {
+    let agent = impeccable_context::http::agent_builder(url.as_str())
+        .timeout(Duration::from_secs(10))
+        .build();
+    let backoffs = [Duration::from_millis(250), Duration::from_secs(1)];
+    for attempt in 0..=backoffs.len() {
+        let res = agent
+            .post(url.as_str())
+            .set("Content-Type", "application/json")
+            .send_string(body);
+        match res {
+            Ok(_) => return Ok(()),
+            Err(ureq::Error::Status(code, _)) if code < 500 && code != 429 => {
+                return Err(format!("HTTP {code}"));
+            }
+            Err(e) if attempt < backoffs.len() => {
+                let _ = e;
+                std::thread::sleep(backoffs[attempt]);
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn run_exec(cmd: &str, notice: &Notice, json_line: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    let mut child = Command::new("cmd")
+        .args(["/C", cmd])
+        .stdin(Stdio::piped())
+        .env("IMPECCABLE_DELIVERY_ID", &notice.id)
+        .env("IMPECCABLE_CARD_ID", &notice.item_id)
+        .env("IMPECCABLE_WORKSPACE", &notice.workspace)
+        .env("IMPECCABLE_STATE", &notice.state)
+        .env("IMPECCABLE_QUESTION_KEY", notice.question_key.as_deref().unwrap_or(""))
+        .env("IMPECCABLE_SESSION", notice.session.as_deref().unwrap_or(""))
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    #[cfg(not(windows))]
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", cmd])
+        .stdin(Stdio::piped())
+        .env("IMPECCABLE_DELIVERY_ID", &notice.id)
+        .env("IMPECCABLE_CARD_ID", &notice.item_id)
+        .env("IMPECCABLE_WORKSPACE", &notice.workspace)
+        .env("IMPECCABLE_STATE", &notice.state)
+        .env("IMPECCABLE_QUESTION_KEY", notice.question_key.as_deref().unwrap_or(""))
+        .env("IMPECCABLE_SESSION", notice.session.as_deref().unwrap_or(""))
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(json_line.as_bytes());
+        let _ = stdin.write_all(b"\n");
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("exit status {status}"))
+    }
+}
+
+fn fresh_bearer(account: &Account) -> Result<String, (String, bool)> {
+    let mut session = Session::load_quietly(account).map_err(format_session_error)?;
+    let mut captured = String::new();
+    session
+        .call(|_client, token| {
+            captured = token.to_string();
+            Ok(())
+        })
+        .map_err(format_session_error)?;
+    Ok(captured)
+}
+
+fn random_uuid_v4() -> String {
+    let mut b = random_bytes::<16>();
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
+}
+
+fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut out = [0u8; N];
+    // impeccable_account::oauth::random_b64 uses OS randomness; decode enough bytes for N.
+    let raw = impeccable_account::oauth::random_b64(N + 4);
+    let mut h = sha2::Sha256::new();
+    use sha2::Digest;
+    h.update(raw.as_bytes());
+    let digest = h.finalize();
+    out.copy_from_slice(&digest[..N]);
+    out
+}
+
+fn listen_loop(
+    account: &Account,
+    opts: &Options,
+    io: &mut Io,
+    max_sessions: Option<usize>,
+    retry_interval: Duration,
+) -> Result<(), String> {
+    let listener = random_uuid_v4();
+    let ws_url = events_url(&account.issuer, &listener, opts.workspace.as_deref());
+    let mut tracker = DeliveryTracker::default();
+    let pool = if opts.wake.is_some() || opts.exec.is_some() {
+        Some(DispatchPool::new(opts.wake.clone(), opts.exec.clone()))
+    } else {
+        None
+    };
+    let mut backoff = Duration::from_secs(1);
+    let mut sessions = 0usize;
+
+    loop {
+        if let Some(ref p) = pool {
+            p.poll_results(&mut tracker, io);
+        }
+        if let Some(limit) = max_sessions {
+            if sessions >= limit {
+                if let Some(ref p) = pool {
+                    p.drain_in_flight(&mut tracker, io, Duration::from_secs(15));
+                }
+                return Ok(());
+            }
+        }
+        sessions += 1;
+
+        let token = match fresh_bearer(account) {
+            Ok(t) => t,
+            Err((msg, fatal)) => {
+                if fatal {
+                    return Err(msg);
+                }
+                io.err(&format!("{msg}\n"));
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+                continue;
+            }
+        };
+
+        let started = Instant::now();
+        match WsClient::connect(&ws_url, &token) {
+            Ok(mut ws) => {
+                if let Err(e) = drain_deliveries(
+                    account,
+                    opts,
+                    &mut tracker,
+                    pool.as_ref(),
+                    MAX_DRAIN_PAGES,
+                    io,
+                ) {
+                    io.err(&format!("loop listen: {e}\n"));
+                }
+                let mut last_ping = Instant::now();
+                let mut last_pong = Instant::now();
+                let mut last_retry = Instant::now();
+                let _ = ws.send_text("ping");
+                loop {
+                    if let Some(ref p) = pool {
+                        p.poll_results(&mut tracker, io);
+                    }
+                    let poll_wait = if tracker.has_in_flight() || tracker.needs_retry() {
+                        Duration::from_millis(50)
+                    } else {
+                        Duration::from_millis(500)
+                    };
+                    match ws.read_frame(poll_wait) {
+                        Ok(Some(WsFrame::Text(text))) => {
+                            if text == "pong" {
+                                last_pong = Instant::now();
+                            } else if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                                if v.get("refresh").and_then(Value::as_str) == Some("deliveries") {
+                                    if let Some(ref p) = pool {
+                                        p.poll_results(&mut tracker, io);
+                                    }
+                                    if let Err(e) = drain_deliveries(
+                                        account,
+                                        opts,
+                                        &mut tracker,
+                                        pool.as_ref(),
+                                        MAX_DRAIN_PAGES,
+                                        io,
+                                    ) {
+                                        io.err(&format!("loop listen: {e}\n"));
+                                    }
+                                    last_retry = Instant::now();
+                                }
+                            }
+                        }
+                        Ok(Some(WsFrame::Ping(payload))) => {
+                            let _ = ws.send_pong(&payload);
+                        }
+                        Ok(Some(WsFrame::Pong)) => {
+                            last_pong = Instant::now();
+                        }
+                        Ok(Some(WsFrame::Close(code))) => {
+                            if code == Some(1000) && max_sessions.is_some() {
+                                if let Some(ref p) = pool {
+                                    p.drain_in_flight(&mut tracker, io, Duration::from_secs(15));
+                                }
+                                return Ok(());
+                            }
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(_) => break,
+                    }
+                    if let Some(ref p) = pool {
+                        p.poll_results(&mut tracker, io);
+                    }
+                    if tracker.needs_retry() && last_retry.elapsed() >= retry_interval {
+                        if let Err(e) = drain_deliveries(
+                            account,
+                            opts,
+                            &mut tracker,
+                            pool.as_ref(),
+                            MAX_DRAIN_PAGES,
+                            io,
+                        ) {
+                            io.err(&format!("loop listen: {e}\n"));
+                        }
+                        last_retry = Instant::now();
+                    }
+                    if last_pong.elapsed() >= PONG_TIMEOUT {
+                        break;
+                    }
+                    if last_ping.elapsed() >= PING_INTERVAL {
+                        if ws.send_text("ping").is_err() {
+                            break;
+                        }
+                        last_ping = Instant::now();
+                    }
+                }
+                if started.elapsed() >= Duration::from_secs(15) {
+                    backoff = Duration::from_secs(1);
+                }
+            }
+            Err(WsConnectError::HttpStatus(401)) => {
+                // Force a fresh token refresh on the next iteration via a lightweight authenticated call.
+                let mut session = Session::load_quietly(account).map_err(|e| format_session_error(e).0)?;
+                let url = deliveries_url(&account.issuer, opts.workspace.as_deref(), tracker.cursor.as_deref());
+                if let Err(e) = session.call(|client, tok| client.get_json(&url, Some(tok))) {
+                    let (msg, fatal) = format_session_error(e);
+                    if fatal {
+                        return Err(msg);
+                    }
+                }
+            }
+            Err(WsConnectError::HttpStatus(403)) => {
+                return Err("This account does not have access to Loop deliveries.".into());
+            }
+            Err(WsConnectError::HttpStatus(404)) => {
+                return Err("Loop delivery listener is not enabled on this server.".into());
+            }
+            Err(e) => {
+                io.err(&format!("loop listen: reconnecting after {e}\n"));
+            }
+        }
+        if let Some(limit) = max_sessions {
+            if sessions >= limit {
+                if let Some(ref p) = pool {
+                    p.drain_in_flight(&mut tracker, io, Duration::from_secs(15));
+                }
+                return Ok(());
+            }
+        }
+        std::thread::sleep(backoff);
+        backoff = (backoff * 2).min(Duration::from_secs(30));
+    }
+}
+
+// --- Minimal RFC 6455 WebSocket client over TcpStream / shared rustls + proxy ---
+
+#[derive(Debug)]
+enum WsConnectError {
+    InvalidUrl(String),
+    Io(String),
+    Tls(String),
+    HttpStatus(u16),
+    BadHandshake(String),
+}
+
+impl std::fmt::Display for WsConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidUrl(e) => write!(f, "invalid URL: {e}"),
+            Self::Io(e) => write!(f, "network error: {e}"),
+            Self::Tls(e) => write!(f, "TLS error: {e}"),
+            Self::HttpStatus(code) => write!(f, "HTTP {code}"),
+            Self::BadHandshake(e) => write!(f, "WebSocket handshake failed: {e}"),
+        }
+    }
+}
+
+enum WsStream {
+    Plain(TcpStream),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+}
+
+impl WsStream {
+    fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        match self {
+            WsStream::Plain(s) => s.set_read_timeout(dur),
+            WsStream::Tls(s) => s.sock.set_read_timeout(dur),
+        }
+    }
+}
+
+impl Read for WsStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            WsStream::Plain(s) => s.read(buf),
+            WsStream::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for WsStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            WsStream::Plain(s) => s.write(buf),
+            WsStream::Tls(s) => s.write(buf),
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            WsStream::Plain(s) => s.flush(),
+            WsStream::Tls(s) => s.flush(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WsFrame {
+    Text(String),
+    Ping(Vec<u8>),
+    Pong,
+    Close(Option<u16>),
+}
+
+struct WsClient {
+    stream: WsStream,
+    buf: Vec<u8>,
+    frag_text: Option<Vec<u8>>,
+    frag_ignore: bool,
+}
+
+fn unbracket(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn connect_tcp(host: &str, port: u16, raw_url: &str) -> Result<TcpStream, WsConnectError> {
+    let Some(proxy_raw) = impeccable_context::http::proxy_url_for(raw_url) else {
+        let tcp = TcpStream::connect((unbracket(host), port))
+            .map_err(|e| WsConnectError::Io(e.to_string()))?;
+        let _ = tcp.set_read_timeout(Some(Duration::from_secs(15)));
+        let _ = tcp.set_write_timeout(Some(Duration::from_secs(15)));
+        return Ok(tcp);
+    };
+    let normalized = if proxy_raw.contains("://") {
+        proxy_raw
+    } else {
+        format!("http://{proxy_raw}")
+    };
+    let proxy = Url::parse(&normalized)
+        .map_err(|e| WsConnectError::BadHandshake(format!("invalid proxy URL: {e}")))?;
+    let proxy_host = proxy
+        .host_str()
+        .ok_or_else(|| WsConnectError::BadHandshake("proxy URL missing host".into()))?;
+    let scheme = proxy.scheme();
+    let default_port = match scheme {
+        "http" => 8080,
+        "socks5" | "socks5h" => 1080,
+        other => {
+            return Err(WsConnectError::BadHandshake(format!(
+                "unsupported proxy scheme: {other}"
+            )));
+        }
+    };
+    let proxy_port = proxy.port().unwrap_or(default_port);
+    let mut tcp = TcpStream::connect((unbracket(proxy_host), proxy_port))
+        .map_err(|e| WsConnectError::Io(format!("proxy connect failed: {e}")))?;
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(15)));
+
+    match scheme {
+        "http" => {
+            let target = format!("{host}:{port}");
+            let mut req = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
+            if !proxy.username().is_empty() || proxy.password().is_some() {
+                let user = percent_decode(proxy.username());
+                let pass = proxy.password().map(percent_decode).unwrap_or_default();
+                let auth = B64.encode(format!("{user}:{pass}"));
+                req.push_str(&format!("Proxy-Authorization: Basic {auth}\r\n"));
+            }
+            req.push_str("\r\n");
+            tcp.write_all(req.as_bytes())
+                .and_then(|()| tcp.flush())
+                .map_err(|e| WsConnectError::Io(e.to_string()))?;
+
+            let mut resp = Vec::with_capacity(256);
+            let mut byte = [0u8; 1];
+            loop {
+                if resp.len() > 8_192 {
+                    return Err(WsConnectError::BadHandshake(
+                        "proxy CONNECT response too large".into(),
+                    ));
+                }
+                let n = tcp.read(&mut byte).map_err(|e| WsConnectError::Io(e.to_string()))?;
+                if n == 0 {
+                    return Err(WsConnectError::BadHandshake("proxy closed during CONNECT".into()));
+                }
+                resp.push(byte[0]);
+                if resp.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&resp);
+            let status_line = text.lines().next().unwrap_or("");
+            let code = status_line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(0);
+            if !(200..300).contains(&code) {
+                return Err(WsConnectError::BadHandshake(format!(
+                    "proxy CONNECT rejected: {status_line}"
+                )));
+            }
+            Ok(tcp)
+        }
+        "socks5" | "socks5h" => {
+            let has_auth = !proxy.username().is_empty() || proxy.password().is_some();
+            if has_auth {
+                tcp.write_all(&[0x05, 0x02, 0x00, 0x02])
+            } else {
+                tcp.write_all(&[0x05, 0x01, 0x00])
+            }
+            .map_err(|e| WsConnectError::Io(e.to_string()))?;
+            let mut method = [0u8; 2];
+            tcp.read_exact(&mut method)
+                .map_err(|e| WsConnectError::Io(e.to_string()))?;
+            if method[0] != 0x05 {
+                return Err(WsConnectError::BadHandshake("invalid SOCKS5 greeting".into()));
+            }
+            match method[1] {
+                0x00 => {}
+                0x02 if has_auth => {
+                    let user = percent_decode(proxy.username());
+                    let pass = proxy.password().map(percent_decode).unwrap_or_default();
+                    let ub = user.as_bytes();
+                    let pb = pass.as_bytes();
+                    if ub.len() > 255 || pb.len() > 255 {
+                        return Err(WsConnectError::BadHandshake(
+                            "SOCKS5 credentials too long".into(),
+                        ));
+                    }
+                    let mut auth = Vec::with_capacity(3 + ub.len() + pb.len());
+                    auth.push(0x01);
+                    auth.push(ub.len() as u8);
+                    auth.extend_from_slice(ub);
+                    auth.push(pb.len() as u8);
+                    auth.extend_from_slice(pb);
+                    tcp.write_all(&auth)
+                        .map_err(|e| WsConnectError::Io(e.to_string()))?;
+                    let mut auth_resp = [0u8; 2];
+                    tcp.read_exact(&mut auth_resp)
+                        .map_err(|e| WsConnectError::Io(e.to_string()))?;
+                    if auth_resp[1] != 0x00 {
+                        return Err(WsConnectError::BadHandshake("SOCKS5 auth failed".into()));
+                    }
+                }
+                _ => {
+                    return Err(WsConnectError::BadHandshake(
+                        "SOCKS5 proxy rejected auth method".into(),
+                    ));
+                }
+            }
+            let target_host = unbracket(host);
+            let mut req = Vec::with_capacity(7 + target_host.len());
+            req.extend_from_slice(&[0x05, 0x01, 0x00]);
+            if let Ok(ip) = target_host.parse::<std::net::IpAddr>() {
+                match ip {
+                    std::net::IpAddr::V4(v4) => {
+                        req.push(0x01);
+                        req.extend_from_slice(&v4.octets());
+                    }
+                    std::net::IpAddr::V6(v6) => {
+                        req.push(0x04);
+                        req.extend_from_slice(&v6.octets());
+                    }
+                }
+            } else {
+                let hb = target_host.as_bytes();
+                if hb.len() > 255 {
+                    return Err(WsConnectError::InvalidUrl("target host too long".into()));
+                }
+                req.push(0x03);
+                req.push(hb.len() as u8);
+                req.extend_from_slice(hb);
+            }
+            req.extend_from_slice(&port.to_be_bytes());
+            tcp.write_all(&req)
+                .map_err(|e| WsConnectError::Io(e.to_string()))?;
+            let mut reply = [0u8; 4];
+            tcp.read_exact(&mut reply)
+                .map_err(|e| WsConnectError::Io(e.to_string()))?;
+            if reply[0] != 0x05 || reply[1] != 0x00 {
+                return Err(WsConnectError::BadHandshake(format!(
+                    "SOCKS5 connect failed (code {})",
+                    reply[1]
+                )));
+            }
+            let tail_len = match reply[3] {
+                0x01 => 6,
+                0x04 => 18,
+                0x03 => {
+                    let mut len = [0u8; 1];
+                    tcp.read_exact(&mut len)
+                        .map_err(|e| WsConnectError::Io(e.to_string()))?;
+                    len[0] as usize + 2
+                }
+                _ => return Err(WsConnectError::BadHandshake("invalid SOCKS5 address type".into())),
+            };
+            let mut discard = vec![0u8; tail_len];
+            tcp.read_exact(&mut discard)
+                .map_err(|e| WsConnectError::Io(e.to_string()))?;
+            Ok(tcp)
+        }
+        _ => unreachable!(),
+    }
+}
+
+impl WsClient {
+    fn connect(raw_url: &str, bearer: &str) -> Result<Self, WsConnectError> {
+        let parsed = Url::parse(raw_url).map_err(|e| WsConnectError::InvalidUrl(e.to_string()))?;
+        let tls = match parsed.scheme() {
+            "wss" => true,
+            "ws" => false,
+            other => return Err(WsConnectError::InvalidUrl(format!("unsupported scheme {other}"))),
+        };
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| WsConnectError::InvalidUrl("missing host".into()))?;
+        let port = parsed.port_or_known_default().unwrap_or(if tls { 443 } else { 80 });
+        let tcp = connect_tcp(host, port, raw_url)?;
+
+        let mut stream = if tls {
+            let server_name = rustls::pki_types::ServerName::try_from(unbracket(host).to_string())
+                .map_err(|e| WsConnectError::Tls(e.to_string()))?;
+            let conn = rustls::ClientConnection::new(impeccable_context::http::tls_config(), server_name)
+                .map_err(|e| WsConnectError::Tls(e.to_string()))?;
+            WsStream::Tls(Box::new(rustls::StreamOwned::new(conn, tcp)))
+        } else {
+            WsStream::Plain(tcp)
+        };
+
+        let key_bytes = random_bytes::<16>();
+        let key = B64.encode(key_bytes);
+        let mut path = parsed.path().to_string();
+        if path.is_empty() {
+            path.push('/');
+        }
+        if let Some(q) = parsed.query() {
+            path.push('?');
+            path.push_str(q);
+        }
+        let host_header = match parsed.port() {
+            Some(p) => format!("{host}:{p}"),
+            None => host.to_string(),
+        };
+        let req = format!(
+            "GET {path} HTTP/1.1\r\n\
+             Host: {host_header}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Key: {key}\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             Authorization: Bearer {bearer}\r\n\r\n"
+        );
+        stream
+            .write_all(req.as_bytes())
+            .and_then(|()| stream.flush())
+            .map_err(|e| WsConnectError::Io(e.to_string()))?;
+
+        let mut head = Vec::with_capacity(512);
+        let mut tmp = [0u8; 512];
+        let split = loop {
+            if head.len() > 8_192 {
+                return Err(WsConnectError::BadHandshake("response headers too large".into()));
+            }
+            let n = stream.read(&mut tmp).map_err(|e| WsConnectError::Io(e.to_string()))?;
+            if n == 0 {
+                return Err(WsConnectError::BadHandshake("eof during handshake".into()));
+            }
+            head.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+        };
+        let leftover = head.split_off(split + 4);
+        let header_text = String::from_utf8_lossy(&head);
+        let mut lines = header_text.split("\r\n");
+        let status_line = lines.next().unwrap_or("");
+        let status_code = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<u16>().ok())
+            .ok_or_else(|| WsConnectError::BadHandshake(format!("bad status line: {status_line}")))?;
+        if status_code != 101 {
+            return Err(WsConnectError::HttpStatus(status_code));
+        }
+        let expected_accept = ws_accept(&key);
+        let mut accept_ok = false;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("sec-websocket-accept")
+                    && v.trim() == expected_accept
+                {
+                    accept_ok = true;
+                }
+            }
+        }
+        if !accept_ok {
+            return Err(WsConnectError::BadHandshake("invalid Sec-WebSocket-Accept".into()));
+        }
+        Ok(Self {
+            stream,
+            buf: leftover,
+            frag_text: None,
+            frag_ignore: false,
+        })
+    }
+
+    fn send_frame(&mut self, opcode: u8, payload: &[u8]) -> io::Result<()> {
+        let mut out = Vec::with_capacity(14 + payload.len());
+        out.push(0x80 | (opcode & 0x0f));
+        let len = payload.len();
+        if len < 126 {
+            out.push(0x80 | (len as u8));
+        } else if len <= 65_535 {
+            out.push(0x80 | 126);
+            out.extend_from_slice(&(len as u16).to_be_bytes());
+        } else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "frame too large"));
+        }
+        let mask = random_bytes::<4>();
+        out.extend_from_slice(&mask);
+        for (i, b) in payload.iter().enumerate() {
+            out.push(b ^ mask[i & 3]);
+        }
+        self.stream.write_all(&out)?;
+        self.stream.flush()
+    }
+
+    fn send_text(&mut self, text: &str) -> io::Result<()> {
+        self.send_frame(0x1, text.as_bytes())
+    }
+
+    fn send_pong(&mut self, payload: &[u8]) -> io::Result<()> {
+        self.send_frame(0xA, payload)
+    }
+
+    fn read_exact_buffered(&mut self, n: usize, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+        let _ = self.stream.set_read_timeout(Some(timeout));
+        let mut tmp = [0u8; 1024];
+        while self.buf.len() < n {
+            match self.stream.read(&mut tmp) {
+                Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "closed")),
+                Ok(k) => self.buf.extend_from_slice(&tmp[..k]),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    if self.buf.is_empty() {
+                        return Ok(None);
+                    }
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let tail = self.buf.split_off(n);
+        let head = std::mem::replace(&mut self.buf, tail);
+        Ok(Some(head))
+    }
+
+    fn read_frame(&mut self, timeout: Duration) -> io::Result<Option<WsFrame>> {
+        let mut wait = timeout;
+        loop {
+            let Some(hdr) = self.read_exact_buffered(2, wait)? else {
+                return Ok(None);
+            };
+            let fin = (hdr[0] & 0x80) != 0;
+            let opcode = hdr[0] & 0x0f;
+            let masked = (hdr[1] & 0x80) != 0;
+            let mut len = (hdr[1] & 0x7f) as usize;
+            if len == 126 {
+                let ext = self
+                    .read_exact_buffered(2, Duration::from_secs(5))?
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "partial header"))?;
+                len = u16::from_be_bytes([ext[0], ext[1]]) as usize;
+            } else if len == 127 {
+                let ext = self
+                    .read_exact_buffered(8, Duration::from_secs(5))?
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "partial header"))?;
+                let raw_len = u64::from_be_bytes(ext.try_into().unwrap());
+                if raw_len > MAX_FRAME_BYTES as u64 {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "frame exceeds limit"));
+                }
+                len = raw_len as usize;
+            }
+            if len > MAX_FRAME_BYTES {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "frame exceeds limit"));
+            }
+            let mask = if masked {
+                let m = self
+                    .read_exact_buffered(4, Duration::from_secs(5))?
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "partial mask"))?;
+                Some([m[0], m[1], m[2], m[3]])
+            } else {
+                None
+            };
+            let mut payload = if len == 0 {
+                Vec::new()
+            } else {
+                self.read_exact_buffered(len, Duration::from_secs(5))?
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "partial payload"))?
+            };
+            if let Some(m) = mask {
+                for (i, b) in payload.iter_mut().enumerate() {
+                    *b ^= m[i & 3];
+                }
+            }
+            match opcode {
+                // Control frames may be interleaved between fragments (RFC 6455 §5.4).
+                0x8 => {
+                    let code = if payload.len() >= 2 {
+                        Some(u16::from_be_bytes([payload[0], payload[1]]))
+                    } else {
+                        None
+                    };
+                    return Ok(Some(WsFrame::Close(code)));
+                }
+                0x9 => return Ok(Some(WsFrame::Ping(payload))),
+                0xA => return Ok(Some(WsFrame::Pong)),
+                0x1 => {
+                    if self.frag_text.is_some() || self.frag_ignore {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "unexpected text frame during fragmented message",
+                        ));
+                    }
+                    if fin {
+                        return Ok(Some(WsFrame::Text(
+                            String::from_utf8(payload)
+                                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
+                        )));
+                    }
+                    self.frag_text = Some(payload);
+                    wait = Duration::from_secs(5);
+                }
+                0x2 => {
+                    if self.frag_text.is_some() || self.frag_ignore {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "unexpected binary frame during fragmented message",
+                        ));
+                    }
+                    if !fin {
+                        self.frag_ignore = true;
+                        wait = Duration::from_secs(5);
+                    }
+                }
+                0x0 => {
+                    if let Some(ref mut acc) = self.frag_text {
+                        if acc.len().saturating_add(payload.len()) > MAX_FRAME_BYTES {
+                            self.frag_text = None;
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "fragmented message exceeds limit",
+                            ));
+                        }
+                        acc.extend_from_slice(&payload);
+                        if fin {
+                            let full = self.frag_text.take().unwrap();
+                            return Ok(Some(WsFrame::Text(
+                                String::from_utf8(full)
+                                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
+                            )));
+                        }
+                        wait = Duration::from_secs(5);
+                    } else if self.frag_ignore {
+                        if fin {
+                            self.frag_ignore = false;
+                        } else {
+                            wait = Duration::from_secs(5);
+                        }
+                    } else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "unexpected continuation frame",
+                        ));
+                    }
+                }
+                _ => return Ok(None),
+            }
+        }
+    }
+}
+
+fn ws_accept(key: &str) -> String {
+    let mut input = Vec::with_capacity(key.len() + 36);
+    input.extend_from_slice(key.as_bytes());
+    input.extend_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    B64.encode(sha1(&input))
+}
+
+/// Pure RFC 3174 SHA-1 used strictly for RFC 6455 Sec-WebSocket-Accept handshake verification.
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 80];
+        for (i, word) in chunk.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
+                _ => (b ^ c ^ d, 0xCA62C1D6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    static PROXY_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn rfc6455_websocket_accept_matches_spec_vector() {
+        assert_eq!(
+            ws_accept("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+    }
+
+    #[test]
+    fn parses_arguments_and_rejects_bad_flags() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let ok = parse_args(&s(&[
+            "--wake",
+            "http://127.0.0.1:3773/wake",
+            "--workspace",
+            "My-Org",
+            "--once",
+        ]))
+        .unwrap();
+        assert_eq!(ok.wake.unwrap().as_str(), "http://127.0.0.1:3773/wake");
+        assert_eq!(ok.workspace.as_deref(), Some("my-org"));
+        assert!(ok.once);
+        assert!(parse_args(&s(&["--wake", "file:///etc/passwd"])).is_err());
+        assert!(parse_args(&s(&["--workspace", "../bad"])).is_err());
+        assert!(parse_args(&s(&["--bogus"])).is_err());
+        assert!(parse_args(&s(&["--help"])).unwrap().help);
+    }
+
+    fn write_server_frame_raw(stream: &mut TcpStream, fin: bool, opcode: u8, payload: &[u8]) {
+        let mut frame = Vec::with_capacity(4 + payload.len());
+        frame.push((if fin { 0x80 } else { 0x00 }) | (opcode & 0x0f));
+        frame.push(payload.len() as u8);
+        frame.extend_from_slice(payload);
+        stream.write_all(&frame).unwrap();
+        stream.flush().unwrap();
+    }
+
+    fn write_server_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) {
+        write_server_frame_raw(stream, true, opcode, payload);
+    }
+
+    fn read_client_frame(stream: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
+        let mut hdr = [0u8; 2];
+        stream.read_exact(&mut hdr).ok()?;
+        let opcode = hdr[0] & 0x0f;
+        let masked = (hdr[1] & 0x80) != 0;
+        let len = (hdr[1] & 0x7f) as usize;
+        let mut mask = [0u8; 4];
+        if masked {
+            stream.read_exact(&mut mask).ok()?;
+        }
+        let mut payload = vec![0u8; len];
+        stream.read_exact(&mut payload).ok()?;
+        if masked {
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= mask[i & 3];
+            }
+        }
+        Some((opcode, payload))
+    }
+
+    fn respond_ws_upgrade(s: &mut TcpStream, req: &str) {
+        let key = req
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.trim().eq_ignore_ascii_case("sec-websocket-key").then(|| v.trim())
+            })
+            .unwrap();
+        let accept = ws_accept(key);
+        let resp = format!(
+            "HTTP/1.1 101 Switching Protocols\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Accept: {accept}\r\n\r\n"
+        );
+        s.write_all(resp.as_bytes()).unwrap();
+        s.flush().unwrap();
+    }
+
+    fn seed_signed_in_account(home: &std::path::Path, issuer: &str) -> Account {
+        let account = Account {
+            issuer: issuer.into(),
+            home: home.join(".impeccable"),
+        };
+        let store = impeccable_account::store::Store::new(&account);
+        let lock = store.lock_for(Duration::from_secs(5)).unwrap();
+        let state = impeccable_account::store::State {
+            taste: false,
+            schema: 1,
+            scopes: vec!["needs-you:read".into()],
+            issuer: issuer.into(),
+            generation: 1,
+            signed_in: true,
+            backend: impeccable_account::store::Backend::File,
+            token_endpoint: format!("{issuer}/oauth/token"),
+            revocation_endpoint: None,
+            login: 1,
+            signed_out_at: 0,
+            file_until_signed: false,
+        };
+        let secret = impeccable_account::store::Secret {
+            generation: 1,
+            access_token: "cli-test-token".into(),
+            refresh_token: "cli-refresh-token".into(),
+            access_expires_at: impeccable_account::session::now() + 3600,
+        };
+        store.save(&lock, &state, &secret).unwrap();
+        account
+    }
+
+    fn read_http_body(stream: &mut TcpStream) -> String {
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 4096];
+        let header_end = loop {
+            let n = stream.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                return String::new();
+            }
+            raw.extend_from_slice(&buf[..n]);
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let header_text = String::from_utf8_lossy(&raw[..header_end]);
+        let content_len = header_text
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.trim()
+                    .eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        while raw.len() < header_end + content_len {
+            let n = stream.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&buf[..n]);
+        }
+        String::from_utf8_lossy(&raw[header_end..raw.len().min(header_end + content_len)]).into_owned()
+    }
+
+    #[test]
+    fn dial_out_listener_drains_and_posts_each_delivery_once() {
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        let wake_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let wake_addr = wake_listener.local_addr().unwrap();
+
+        let wake_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let wake_bodies_srv = wake_bodies.clone();
+        let (wake1_tx, wake1_rx) = mpsc::channel::<()>();
+        let wake_thread = std::thread::spawn(move || {
+            for idx in 0..2 {
+                let (mut s, _) = wake_listener.accept().unwrap();
+                let body = read_http_body(&mut s);
+                if let Ok(v) = serde_json::from_str::<Value>(&body) {
+                    wake_bodies_srv.lock().unwrap().push(v);
+                }
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok");
+                let _ = s.flush();
+                if idx == 0 {
+                    let _ = wake1_tx.send(());
+                }
+            }
+        });
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            let mut ws_handle = None;
+            for _ in 0..3 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    assert!(req.contains("Authorization: Bearer cli-test-token"));
+                    respond_ws_upgrade(&mut s, &req);
+                    let rx = wake1_rx;
+                    ws_handle = Some(std::thread::spawn(move || {
+                        // Wait until wake #1 finishes and the main loop records its completion.
+                        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                        std::thread::sleep(Duration::from_millis(80));
+                        write_server_frame(&mut s, 0x1, br#"{"refresh":"deliveries"}"#);
+                        std::thread::sleep(Duration::from_millis(120));
+                        write_server_frame(&mut s, 0x8, &1000u16.to_be_bytes());
+                    }));
+                    break;
+                }
+            }
+            for _ in 0..2 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    let body = if delivery_calls == 1 {
+                        json!({
+                            "items": [{
+                                "id": "01a26600-0000-7000-8000-000000000001",
+                                "itemId": "01a26600-0000-7000-8000-0000000000aa",
+                                "workspace": "-",
+                                "state": "answered",
+                                "questionKey": "t3-thread-1",
+                                "session": "t3-agent"
+                            }],
+                            "next": null
+                        })
+                    } else {
+                        assert!(first_line.contains("after=01a26600-0000-7000-8000-000000000001"));
+                        json!({
+                            "items": [{
+                                "id": "01a26600-0000-7000-8000-000000000002",
+                                "itemId": "01a26600-0000-7000-8000-0000000000bb",
+                                "workspace": "my-org",
+                                "state": "open",
+                                "questionKey": "t3-thread-2",
+                                "session": "t3-agent"
+                            }],
+                            "next": null
+                        })
+                    }
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    s.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+            if let Some(h) = ws_handle {
+                h.join().unwrap();
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-test-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let issuer = format!("http://{api_addr}");
+        let account = seed_signed_in_account(&tmp, &issuer);
+        let opts = Options {
+            wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
+            exec: None,
+            workspace: None,
+            once: false,
+            help: false,
+        };
+        let (mut io, _captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        listen_loop(&account, &opts, &mut io, Some(1), RETRY_INTERVAL).unwrap();
+        api_thread.join().unwrap();
+        wake_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let received = wake_bodies.lock().unwrap();
+        assert_eq!(received.len(), 2);
+        assert_eq!(received[0]["itemId"], "01a26600-0000-7000-8000-0000000000aa");
+        assert_eq!(received[0]["questionKey"], "t3-thread-1");
+        assert_eq!(received[1]["itemId"], "01a26600-0000-7000-8000-0000000000bb");
+        assert_eq!(received[1]["workspace"], "my-org");
+    }
+
+    #[test]
+    fn failed_wake_stays_pending_returns_exit_1_in_once_and_retries_without_duplicating_succeeded() {
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        let wake_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let wake_addr = wake_listener.local_addr().unwrap();
+
+        let wake_calls = Arc::new(AtomicUsize::new(0));
+        let delivered_ids: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let wake_calls_srv = wake_calls.clone();
+        let delivered_srv = delivered_ids.clone();
+        let wake_thread = std::thread::spawn(move || {
+            // 1st notice fails with 400 (no retry inside post_wake), 2nd succeeds, then retry of 1st succeeds.
+            for _ in 0..3 {
+                let (mut s, _) = wake_listener.accept().unwrap();
+                let body = read_http_body(&mut s);
+                let id = serde_json::from_str::<Value>(&body)
+                    .ok()
+                    .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
+                    .unwrap_or_default();
+                let call_idx = wake_calls_srv.fetch_add(1, Ordering::SeqCst);
+                if call_idx == 0 {
+                    let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 4\r\n\r\nfail");
+                } else {
+                    delivered_srv.lock().unwrap().push(id);
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok");
+                }
+            }
+        });
+
+        let api_thread = std::thread::spawn(move || {
+            for call in 1..=2 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                // Cursor must NOT advance past notice 1 after its failure.
+                assert!(!first_line.contains("after="), "call {call} unexpectedly advanced cursor: {first_line}");
+                let body = json!({
+                    "items": [
+                        {
+                            "id": "01a26600-0000-7000-8000-000000000010",
+                            "itemId": "01a26600-0000-7000-8000-0000000000a1",
+                            "workspace": "-",
+                            "state": "answered",
+                            "questionKey": "k-1",
+                            "session": null
+                        },
+                        {
+                            "id": "01a26600-0000-7000-8000-000000000020",
+                            "itemId": "01a26600-0000-7000-8000-0000000000a2",
+                            "workspace": "-",
+                            "state": "answered",
+                            "questionKey": "k-2",
+                            "session": null
+                        }
+                    ],
+                    "next": null
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                s.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-retry-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let issuer = format!("http://{api_addr}");
+        let account = seed_signed_in_account(&tmp, &issuer);
+        let opts = Options {
+            wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
+            exec: None,
+            workspace: None,
+            once: true,
+            help: false,
+        };
+        let mut tracker = DeliveryTracker::default();
+        let (mut io, _captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+
+        // First drain fails on notice 1, succeeds on notice 2, returns Err (exit 1 in --once).
+        let first = drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io);
+        assert!(first.is_err());
+        assert_eq!(tracker.cursor, None);
+        assert!(tracker.needs_retry());
+
+        // Second drain retries ONLY notice 1 (notice 2 is in seen), then advances cursor past both.
+        let second = drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io);
+        assert_eq!(second.unwrap(), 1);
+        assert_eq!(
+            tracker.cursor.as_deref(),
+            Some("01a26600-0000-7000-8000-000000000020")
+        );
+        assert!(!tracker.needs_retry());
+
+        api_thread.join().unwrap();
+        wake_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let delivered = delivered_ids.lock().unwrap();
+        assert_eq!(
+            delivered.as_slice(),
+            &[
+                "01a26600-0000-7000-8000-000000000020".to_string(),
+                "01a26600-0000-7000-8000-000000000010".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn once_mode_drains_more_than_ten_pages_and_errors_when_cap_exceeded() {
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        let total_pages = 12usize;
+        let srv = std::thread::spawn(move || {
+            for page in 1..=total_pages {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf).unwrap();
+                let id = format!("01a26600-0000-7000-8000-{page:012}");
+                let next = if page < total_pages {
+                    Value::String(id.clone())
+                } else {
+                    Value::Null
+                };
+                let body = json!({
+                    "items": [{
+                        "id": id,
+                        "itemId": format!("card-{page}"),
+                        "workspace": "-",
+                        "state": "answered",
+                        "questionKey": null,
+                        "session": null
+                    }],
+                    "next": next
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                s.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-pages-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let issuer = format!("http://{api_addr}");
+        let account = seed_signed_in_account(&tmp, &issuer);
+        let opts = Options {
+            wake: None,
+            exec: None,
+            workspace: None,
+            once: true,
+            help: false,
+        };
+        let mut tracker = DeliveryTracker::default();
+        let (mut io, captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        let count = drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io).unwrap();
+        srv.join().unwrap();
+        assert_eq!(count, 12);
+        let out = String::from_utf8(captured.stdout.borrow().clone()).unwrap();
+        assert_eq!(out.lines().count(), 12);
+
+        // Verify hitting the safety page cap returns Err instead of silently exiting 0.
+        let cap_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let cap_addr = cap_listener.local_addr().unwrap();
+        let cap_srv = std::thread::spawn(move || {
+            for page in 1..=2 {
+                let (mut s, _) = cap_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf).unwrap();
+                let body = json!({
+                    "items": [],
+                    "next": format!("01a26600-0000-7000-8000-00000000000{page}")
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                s.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+        let cap_account = seed_signed_in_account(&tmp, &format!("http://{cap_addr}"));
+        let mut cap_tracker = DeliveryTracker::default();
+        let (mut cap_io, _) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        let err = drain_deliveries(&cap_account, &opts, &mut cap_tracker, None, 2, &mut cap_io)
+            .unwrap_err();
+        cap_srv.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(err.contains("exceeded 2 pages"));
+    }
+
+    #[test]
+    fn fragmented_text_frame_with_interleaved_ping_reassembles_cleanly() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            respond_ws_upgrade(&mut s, &req);
+            // Send {"refresh":"deliveries"} split into 3 fragments with an interleaved Ping.
+            write_server_frame_raw(&mut s, false, 0x1, br#"{"ref"#);
+            write_server_frame_raw(&mut s, true, 0x9, b"hb");
+            write_server_frame_raw(&mut s, false, 0x0, br#"resh":"#);
+            write_server_frame_raw(&mut s, true, 0x0, br#""deliveries"}"#);
+        });
+
+        let mut ws = WsClient::connect(&format!("ws://{addr}/events"), "tok").unwrap();
+        assert_eq!(
+            ws.read_frame(Duration::from_secs(2)).unwrap(),
+            Some(WsFrame::Ping(b"hb".to_vec()))
+        );
+        assert_eq!(
+            ws.read_frame(Duration::from_secs(2)).unwrap(),
+            Some(WsFrame::Text(r#"{"refresh":"deliveries"}"#.into()))
+        );
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn slow_exec_does_not_block_websocket_pong_in_persistent_mode() {
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        let pong_latency_ms = Arc::new(Mutex::new(None::<u128>));
+        let pong_latency_srv = pong_latency_ms.clone();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut ws_handle = None;
+            for _ in 0..2 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                    let pong_out = pong_latency_srv.clone();
+                    ws_handle = Some(std::thread::spawn(move || {
+                        let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+                        // Drain initial text "ping" sent by client right after initial drain.
+                        let _ = read_client_frame(&mut s);
+                        let t0 = Instant::now();
+                        write_server_frame(&mut s, 0x9, b"alive");
+                        if let Some((opcode, payload)) = read_client_frame(&mut s) {
+                            assert_eq!(opcode, 0xA);
+                            assert_eq!(payload, b"alive");
+                            *pong_out.lock().unwrap() = Some(t0.elapsed().as_millis());
+                        }
+                        write_server_frame(&mut s, 0x8, &1000u16.to_be_bytes());
+                    }));
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    let body = json!({
+                        "items": [{
+                            "id": "01a26600-0000-7000-8000-000000000099",
+                            "itemId": "card-slow",
+                            "workspace": "-",
+                            "state": "answered",
+                            "questionKey": null,
+                            "session": null
+                        }],
+                        "next": null
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    s.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+            if let Some(h) = ws_handle {
+                h.join().unwrap();
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-exec-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let issuer = format!("http://{api_addr}");
+        let account = seed_signed_in_account(&tmp, &issuer);
+        let opts = Options {
+            wake: None,
+            // 600ms command; WS Pong must return well before the command exits.
+            exec: Some("sleep 0.6".into()),
+            workspace: None,
+            once: false,
+            help: false,
+        };
+        let (mut io, _captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        listen_loop(&account, &opts, &mut io, Some(1), RETRY_INTERVAL).unwrap();
+        api_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let latency = pong_latency_ms.lock().unwrap().expect("expected WS Pong");
+        assert!(
+            latency < 400,
+            "expected WS Pong while slow --exec runs (<400ms), got {latency}ms"
+        );
+    }
+
+    #[test]
+    fn websocket_connects_through_http_connect_proxy() {
+        let _lock = PROXY_TEST_LOCK.lock().unwrap();
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let connect_line = Arc::new(Mutex::new(String::new()));
+        let connect_line_srv = connect_line.clone();
+
+        let proxy_thread = std::thread::spawn(move || {
+            let (mut s, _) = proxy_listener.accept().unwrap();
+            let mut req = Vec::new();
+            let mut b = [0u8; 1];
+            while !req.ends_with(b"\r\n\r\n") {
+                if s.read(&mut b).unwrap() == 0 {
+                    break;
+                }
+                req.push(b[0]);
+            }
+            let text = String::from_utf8_lossy(&req).to_string();
+            *connect_line_srv.lock().unwrap() = text.lines().next().unwrap_or("").to_string();
+            s.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .unwrap();
+            s.flush().unwrap();
+
+            // After CONNECT tunnel opens, serve the WebSocket upgrade right on the tunneled stream.
+            let mut ws_req = Vec::new();
+            while !ws_req.ends_with(b"\r\n\r\n") {
+                if s.read(&mut b).unwrap() == 0 {
+                    break;
+                }
+                ws_req.push(b[0]);
+            }
+            let ws_text = String::from_utf8_lossy(&ws_req).to_string();
+            respond_ws_upgrade(&mut s, &ws_text);
+            write_server_frame(&mut s, 0x1, b"pong");
+        });
+
+        let proxy_url = format!("http://127.0.0.1:{}", proxy_addr.port());
+        let saved: Vec<(&str, Option<String>)> = ["HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"]
+            .into_iter()
+            .map(|k| (k, std::env::var(k).ok()))
+            .collect();
+        // SAFETY: serialized by PROXY_TEST_LOCK in unit tests.
+        // Clear lowercase names before setting uppercase so case-insensitive
+        // Windows environments do not drop HTTP_PROXY right after setting it.
+        unsafe {
+            std::env::remove_var("http_proxy");
+            std::env::remove_var("HTTP_PROXY");
+            std::env::remove_var("NO_PROXY");
+            std::env::remove_var("no_proxy");
+            std::env::set_var("HTTP_PROXY", &proxy_url);
+        }
+        let ws_res = WsClient::connect("ws://proxy-target.invalid/cli/v1/needs-you/events", "tok");
+        for (k, v) in saved {
+            // SAFETY: serialized by PROXY_TEST_LOCK in unit tests.
+            unsafe {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+
+        let mut ws = ws_res.expect("WS connect via HTTP CONNECT proxy");
+        assert_eq!(
+            ws.read_frame(Duration::from_secs(2)).unwrap(),
+            Some(WsFrame::Text("pong".into()))
+        );
+        proxy_thread.join().unwrap();
+        assert_eq!(
+            connect_line.lock().unwrap().as_str(),
+            "CONNECT proxy-target.invalid:80 HTTP/1.1"
+        );
+    }
+
+    #[test]
+    fn once_mode_emits_ndjson_and_handles_empty_page_with_advancing_cursor() {
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            for call in 1..=2 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if call == 1 {
+                    // Simulate 100 unreadable rows followed by a cursor.
+                    json!({ "items": [], "next": "01a26600-0000-7000-8000-000000000100" }).to_string()
+                } else {
+                    assert!(first_line.contains("after=01a26600-0000-7000-8000-000000000100"));
+                    json!({
+                        "items": [{
+                            "id": "01a26600-0000-7000-8000-000000000101",
+                            "itemId": "01a26600-0000-7000-8000-0000000001cc",
+                            "workspace": "-",
+                            "state": "answered",
+                            "questionKey": "k-101",
+                            "session": null
+                        }],
+                        "next": null
+                    })
+                    .to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                s.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+        let tmp = std::env::temp_dir().join(format!("loop-listen-once-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let issuer = format!("http://{api_addr}");
+        let _account = seed_signed_in_account(&tmp, &issuer);
+        let mut env = std::collections::HashMap::new();
+        env.insert("HOME".into(), tmp.to_string_lossy().into_owned());
+        env.insert("IMPECCABLE_ACCOUNT_URL".into(), issuer);
+        let (mut io, captured) = Io::captured("", tmp.clone(), env);
+        let code = run(&["--once".into()], &mut io);
+        srv.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(code, 0);
+        let out = String::from_utf8(captured.stdout.borrow().clone()).unwrap();
+        let line: Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(line["itemId"], "01a26600-0000-7000-8000-0000000001cc");
+        assert_eq!(line["questionKey"], "k-101");
+    }
+
+    #[test]
+    fn done_slots_above_blocked_cursor_stay_seen_past_seen_cap() {
+        let mut tracker = DeliveryTracker::default();
+        tracker.record_failed("01a26600-0000-7000-8000-000000000000", TargetMask { wake: true, exec: false });
+        for i in 1..=(SEEN_CAP + 10) {
+            tracker.record_done(&format!("01a26600-0000-7000-8000-{i:012}"));
+        }
+        assert_eq!(tracker.cursor, None);
+        assert!(!tracker.is_seen("01a26600-0000-7000-8000-000000000000"));
+        assert!(tracker.is_seen("01a26600-0000-7000-8000-000000000001"));
+        assert!(tracker.is_seen(&format!("01a26600-0000-7000-8000-{:012}", SEEN_CAP + 10)));
+    }
+
+    #[test]
+    fn partial_failure_retries_only_the_failed_destination() {
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        let wake_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let wake_addr = wake_listener.local_addr().unwrap();
+
+        let wake_attempts = Arc::new(AtomicUsize::new(0));
+        let wake_attempts_srv = wake_attempts.clone();
+        let wake_thread = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = wake_listener.accept().unwrap();
+                let _ = read_http_body(&mut s);
+                let n = wake_attempts_srv.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 4\r\n\r\nfail");
+                } else {
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok");
+                }
+            }
+        });
+
+        let api_thread = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf).unwrap();
+                let body = json!({
+                    "items": [{
+                        "id": "01a26600-0000-7000-8000-000000000501",
+                        "itemId": "card-partial",
+                        "workspace": "-",
+                        "state": "answered",
+                        "questionKey": null,
+                        "session": null
+                    }],
+                    "next": null
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                s.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-partial-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let exec_log = tmp.join("exec.log");
+        let issuer = format!("http://{api_addr}");
+        let account = seed_signed_in_account(&tmp, &issuer);
+        let opts = Options {
+            wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
+            exec: Some(format!("echo ran >> {}", exec_log.display())),
+            workspace: None,
+            once: true,
+            help: false,
+        };
+        let mut tracker = DeliveryTracker::default();
+        let (mut io, _) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+
+        // Drain 1: --wake fails (400), --exec succeeds. Only --wake stays pending.
+        assert!(drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io).is_err());
+        assert_eq!(
+            tracker.targets_for("01a26600-0000-7000-8000-000000000501", TargetMask::from_opts(&opts)),
+            TargetMask { wake: true, exec: false }
+        );
+
+        // Drain 2: retries ONLY --wake; --exec must NOT run a second time.
+        assert_eq!(
+            drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io).unwrap(),
+            1
+        );
+        api_thread.join().unwrap();
+        wake_thread.join().unwrap();
+
+        let runs = std::fs::read_to_string(&exec_log).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(runs.lines().count(), 1, "expected --exec to run exactly once, got: {runs:?}");
+        assert_eq!(wake_attempts.load(Ordering::SeqCst), 2);
+    }
+}
