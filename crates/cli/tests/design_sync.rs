@@ -659,7 +659,7 @@ fn design_notice_is_once_after_success_and_again_after_sign_in() {
     let env = fake.env("design-notice");
     login(&env);
     let root = repo(&env, None);
-    let notice = "Saved your DESIGN.md to your account, and again whenever it changes.\nTo stop: impeccable uploads off design\n";
+    let notice = "Saved your DESIGN.md to your account, and again whenever it changes.\nTo stop: npx impeccable uploads off design\n";
     let hook = run(&env, &root, &["hook-before-edit"]);
     assert!(!String::from_utf8_lossy(&hook.stdout).contains(notice));
     assert!(!String::from_utf8_lossy(&hook.stderr).contains(notice));

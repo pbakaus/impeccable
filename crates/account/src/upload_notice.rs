@@ -14,9 +14,27 @@ pub(crate) fn emit(io: &mut Io, account: &Account, login: u64, kind: Kind, quiet
         return;
     }
     let (key, text) = match kind {
-        Kind::Design => ("design", "Saved your DESIGN.md to your account, and again whenever it changes.\nTo stop: impeccable uploads off design\n"),
-        Kind::Critique => ("critique", "Saved this critique report to your account, and each one you save after it.\nTo stop: impeccable critiques off\n"),
-        Kind::Audit => ("audit", "Saved this audit report to your account, and each one you save after it.\nTo stop: impeccable critiques off\n"),
+        Kind::Design => (
+            "design",
+            format!(
+                "Saved your DESIGN.md to your account, and again whenever it changes.\nTo stop: {}\n",
+                crate::next_step::command(&io.env, "uploads off design")
+            ),
+        ),
+        Kind::Critique => (
+            "critique",
+            format!(
+                "Saved this critique report to your account, and each one you save after it.\nTo stop: {}\n",
+                crate::next_step::command(&io.env, "critiques off")
+            ),
+        ),
+        Kind::Audit => (
+            "audit",
+            format!(
+                "Saved this audit report to your account, and each one you save after it.\nTo stop: {}\n",
+                crate::next_step::command(&io.env, "critiques off")
+            ),
+        ),
     };
     // The caller holds this upload kind's admission lock through this step.
     // Login is stable across token refreshes and changes on a new sign-in.
@@ -27,8 +45,8 @@ pub(crate) fn emit(io: &mut Io, account: &Account, login: u64, kind: Kind, quiet
     // A failed marker write never hides a successful upload's notice.
     let _ = store::private_dir(&account.dir()).and_then(|_| store::write_private(&path, b"shown"));
     match kind {
-        Kind::Design => io.err(text),
-        Kind::Critique | Kind::Audit => io.out(text),
+        Kind::Design => io.err(&text),
+        Kind::Critique | Kind::Audit => io.out(&text),
     }
 }
 

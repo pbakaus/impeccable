@@ -68,7 +68,7 @@ fn signed_in(name: &str) -> (Fake, HashMap<String, String>, std::path::PathBuf) 
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(said.contains("Nothing is sent to Impeccable from this machine until you choose what: impeccable uploads"), "{said}");
+    assert!(!said.contains("Nothing is sent to Impeccable"), "login must no longer print the parting uploads line: {said}");
     (fake, env, root)
 }
 
@@ -141,54 +141,141 @@ fn one_kind_on_sends_only_that_kind() {
     assert_eq!(uploads(&fake), vec!["/cli/v1/critiques".to_string(), "/cli/v1/design".to_string()]);
 }
 
+fn serve_pricing_page() -> (
+    String,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::io::{Read, Write};
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/pricing", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (seen, done) = (hits.clone(), stop.clone());
+    let handle = std::thread::spawn(move || {
+        while !done.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let seen = seen.clone();
+                    std::thread::spawn(move || {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                        let mut buf = [0; 4096];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        if String::from_utf8_lossy(&buf[..n]).starts_with("GET /pricing ") {
+                            seen.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let body = "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>body{background:#fcfaf7;color:#222;font:24px sans-serif}</style><h1>Pricing</h1>";
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (url, hits, stop, handle)
+}
+
 #[test]
-fn screenshots_migrate_with_critiques_for_signed_in_accounts_and_respect_explicit_off() {
-    let (_fake, env, root) = signed_in("uploads-screenshots-migration");
+fn reading_uploads_never_writes_or_enables_screenshots_and_migrated_files_fail_closed() {
+    use std::sync::atomic::Ordering;
+    let (fake, mut env, root) = signed_in("uploads-screenshots-read-only");
+    for key in [
+        "IMPECCABLE_BROWSER",
+        "PUPPETEER_EXECUTABLE_PATH",
+        "CHROME_PATH",
+        "PUPPETEER_DANGEROUS_NO_SANDBOX",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "USERPROFILE",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+    ] {
+        if let Ok(v) = std::env::var(key) {
+            env.insert(key.into(), v);
+        }
+    }
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
     impeccable_account::store::private_dir(&account.dir()).unwrap();
-    // Pre-upgrade signed-in account with critiques on and screenshots never set.
-    impeccable_account::store::write_private(
-        &account.dir().join("uploads.json"),
-        br#"{"on":["critiques"],"healthMigrated":true}"#,
-    )
-    .unwrap();
+    let uploads_path = account.dir().join("uploads.json");
 
-    // Turning critiques on via `impeccable critiques on` (and loading uploads) migrates screenshots on once.
+    // Pre-upgrade signed-in account with critiques on and screenshots never set.
+    let initial = br#"{"on":["critiques"],"healthMigrated":true}"#;
+    impeccable_account::store::write_private(&uploads_path, initial).unwrap();
+
+    // Reading via `critiques on` or `uploads --json` must not turn screenshots on or modify uploads.json.
     assert!(run(&env, &root, &["critiques", "on"]).status.success());
     let status = run(&env, &root, &["uploads", "--json"]);
     assert!(status.status.success());
     let v: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
     assert_eq!(v["uploads"]["critiques"], true, "{v}");
-    assert_eq!(v["uploads"]["screenshots"], true, "{v}");
-    let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(account.dir().join("uploads.json")).unwrap()).unwrap();
-    assert_eq!(stored["screenshotsMigrated"], serde_json::json!(true), "{stored}");
+    assert_eq!(v["uploads"]["screenshots"], false, "{v}");
+    assert_eq!(std::fs::read(&uploads_path).unwrap(), initial, "read must not modify uploads.json");
 
-    // Turning screenshots off on its own records explicit `"off"` and sticks across reloads and `critiques off` / `on`.
-    assert!(run(&env, &root, &["uploads", "off", "screenshots"]).status.success());
-    let stored_off: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(account.dir().join("uploads.json")).unwrap()).unwrap();
-    assert_eq!(stored_off["off"], serde_json::json!(["screenshots"]), "{stored_off}");
-    assert!(run(&env, &root, &["critiques", "off"]).status.success());
-    assert!(run(&env, &root, &["critiques", "on"]).status.success());
-    let after_off = run(&env, &root, &["uploads", "--json"]);
-    assert!(after_off.status.success());
-    let v2: serde_json::Value = serde_json::from_slice(&after_off.stdout).unwrap();
+    // File rewritten by the earlier read-side migration fails closed: screenshots report off,
+    // uploads.json is not rewritten on read, and saving a critique of a live local page does
+    // not load the page or upload screenshots.
+    let migrated = br#"{"on":["critiques","screenshots"],"healthMigrated":true,"screenshotsMigrated":true}"#;
+    impeccable_account::store::write_private(&uploads_path, migrated).unwrap();
+    let status2 = run(&env, &root, &["uploads", "--json"]);
+    assert!(status2.status.success());
+    let v2: serde_json::Value = serde_json::from_slice(&status2.stdout).unwrap();
     assert_eq!(v2["uploads"]["critiques"], true, "{v2}");
     assert_eq!(v2["uploads"]["screenshots"], false, "{v2}");
+    assert_eq!(std::fs::read(&uploads_path).unwrap(), migrated, "fail-closed read must not modify uploads.json");
 
-    // Signed-out account: never migrates screenshots on, even with pre-upgrade critiques on.
-    assert!(run(&env, &root, &["logout"]).status.success());
-    impeccable_account::store::private_dir(&account.dir()).unwrap();
-    impeccable_account::store::write_private(
-        &account.dir().join("uploads.json"),
-        br#"{"on":["critiques"]}"#,
-    )
-    .unwrap();
-    assert!(run(&env, &root, &["critiques", "on"]).status.success());
-    let signed_out = run(&env, &root, &["uploads", "--json"]);
-    assert!(signed_out.status.success());
-    let v3: serde_json::Value = serde_json::from_slice(&signed_out.stdout).unwrap();
-    assert_eq!(v3["uploads"]["critiques"], true, "{v3}");
-    assert_eq!(v3["uploads"]["screenshots"], false, "{v3}");
+    let (page_url, page_hits, stop, server) = serve_pricing_page();
+    let mut meta: serde_json::Value = serde_json::from_str(META).unwrap();
+    meta["url"] = page_url.into();
+    let save_migrated = impeccable(&env, &root, &["critique-storage", "write", "pricing", "report.md"])
+        .env("IMPECCABLE_CRITIQUE_META", meta.to_string())
+        .output()
+        .unwrap();
+    assert!(save_migrated.status.success(), "{}", String::from_utf8_lossy(&save_migrated.stderr));
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert_eq!(page_hits.load(Ordering::SeqCst), 0, "migrated file must not open the page for screenshots");
+    assert_eq!(uploads(&fake), vec!["/cli/v1/critiques".to_string()]);
+    assert!(fake.record.lock().unwrap().captures.is_empty());
+
+    // After explicit opt-in (clean uploads.json without screenshotsMigrated), the same working page
+    // captures and uploads screenshots when a local browser is installed.
+    impeccable_account::uploads::seed(
+        &account,
+        &[impeccable_account::uploads::Kind::Critiques, impeccable_account::uploads::Kind::Screenshots],
+    );
+    if impeccable_browser::discovery::find_browser(&env).is_ok() {
+        let save_opted_in = impeccable(&env, &root, &["critique-storage", "write", "pricing", "report.md"])
+            .env("IMPECCABLE_CRITIQUE_META", meta.to_string())
+            .output()
+            .unwrap();
+        assert!(save_opted_in.status.success(), "{}", String::from_utf8_lossy(&save_opted_in.stderr));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+        while std::time::Instant::now() < deadline {
+            if fake.record.lock().unwrap().captures.len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(page_hits.load(Ordering::SeqCst) >= 2, "explicit opt-in should capture both viewports");
+        assert_eq!(fake.record.lock().unwrap().captures.len(), 2, "explicit opt-in should upload screenshots");
+        assert!(uploads(&fake).contains(&"/cli/v1/critiques/captures".to_string()));
+    }
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
 }

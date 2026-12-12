@@ -20,7 +20,7 @@ use crate::{Flow, R};
 const SUBCOMMAND_HELP: &[(&str, &str)] = &[
     (
         "install",
-        "Usage: impeccable install [options]\n\nInstall compiled Impeccable skills into project or user-level harness folders.\n\nOptions:\n  -y, --yes              Accept detected defaults without prompting\n  --providers=<names>    Comma-separated harnesses to install\n  --scope=<scope>        Install scope: project or global\n  --project              Install into the current project\n  --user, --global       Install at the user level\n  --no-hooks             Install skills without provider hook manifests\n  --force                Replace an existing installation\n  --channel=<name>       Release channel to follow and save: stable or beta\n  -h, --help             Show this help message",
+        "Usage: impeccable install [options]\n\nInstall compiled Impeccable skills into project or user-level harness folders.\n\nOptions:\n  -y, --yes              Accept detected defaults without prompting\n  --providers=<names>    Comma-separated harnesses to install\n  --scope=<scope>        Install scope: project or global\n  --project              Install into the current project\n  --user, --global       Install at the user level\n  --no-hooks             Install skills without provider hook manifests\n  --trust-hooks          Auto-enable/trust user-level hooks across harnesses\n  --force                Replace an existing installation\n  --channel=<name>       Release channel to follow and save: stable or beta\n  -h, --help             Show this help message",
     ),
     (
         "link",
@@ -28,7 +28,7 @@ const SUBCOMMAND_HELP: &[(&str, &str)] = &[
     ),
     (
         "update",
-        "Usage: impeccable update [options]\n\nUpdate an existing Impeccable skill installation.\n\nOptions:\n  -y, --yes              Accept detected defaults without prompting\n  --providers=<names>    Comma-separated harnesses to update\n  --scope=<scope>        Update scope: project or global\n  --project              Update the current project installation\n  --user, --global       Update the user-level installation\n  --no-hooks             Update skills without changing hook manifests\n  --force                Replace installed skill files\n  --channel=<name>       Release channel to follow and save: stable or beta\n  -h, --help             Show this help message",
+        "Usage: impeccable update [options]\n\nUpdate an existing Impeccable skill installation.\n\nOptions:\n  -y, --yes              Accept detected defaults without prompting\n  --providers=<names>    Comma-separated harnesses to update\n  --scope=<scope>        Update scope: project or global\n  --project              Update the current project installation\n  --user, --global       Update the user-level installation\n  --no-hooks             Update skills without changing hook manifests\n  --trust-hooks          Auto-enable/trust user-level hooks across harnesses\n  --force                Replace installed skill files\n  --channel=<name>       Release channel to follow and save: stable or beta\n  -h, --help             Show this help message",
     ),
     (
         "check",
@@ -551,7 +551,7 @@ fn decide_hook_install(sys: &Sys, prompt: &mut Prompt, io: &mut Io, root: &str, 
 /// the manifests at `hook_root` against the skill at `skill_root`. In user
 /// scope those differ (project manifests, home skill), and the home manifests
 /// are repaired as well, since that is where a global install writes the
-/// Cursor, Codex and Grok hooks (#1190). They are repaired, never pruned: a
+/// Cursor and Codex hooks (#1190). They are repaired, never pruned: a
 /// home manifest is global, so removing its entry would drop the hook from
 /// every other project. A stale project copy is pruned only once the home
 /// hook is written (`prune_duplicate_home_hooks`); until then a home and a
@@ -877,7 +877,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
             if want_hooks && scope == Scope::User && hook_targets.contains(&".agent") {
                 hook_manifest::prune_dead_project_antigravity_hook(&sys, &install_root, &hook_root)?;
             }
-            // The same for Codex, Cursor and Grok, whose global hook is in
+            // The same for Codex and Cursor, whose global hook is in
             // home (#1190): a project an older global install wrote a
             // manifest into loses only that stale copy.
             if want_hooks && scope == Scope::User {
@@ -1008,7 +1008,7 @@ fn name_global_copy(sys: &Sys, io: &mut Io, root: &str, scope: Scope, targets: &
 fn global_copy_line(project: bool, provider: &str, global: Option<String>, here: Option<String>) -> Option<String> {
     let (global, here) = (global?, here?);
     (project && global != here).then(|| format!(
-        "\n{} also has Impeccable {global} installed for all projects and may use it instead of {here}. Update it with: npx impeccable update --user --providers={}",
+        "\n{} also has Impeccable {global} installed for all projects and may use it instead of {here}. Update it with: npx impeccable update --user --providers={} --yes",
         provider_display_name(provider),
         provider_input_name(provider)
     ))
@@ -1048,6 +1048,20 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
 
     let target = sys.resolve_update_target(&project_root, explicit_scope, only.as_deref());
     let Some(target) = target else {
+        let home_rooted = sys.is_home_dir(&project_root);
+        let mut removed_grok = false;
+        if only.is_none() {
+            if explicit_scope != Some(Scope::User) && !home_rooted {
+                removed_grok |= hook_manifest::prune_retired_grok_install(&project_root).unwrap_or(false);
+            }
+            if explicit_scope != Some(Scope::Project) {
+                removed_grok |= hook_manifest::prune_retired_grok_install(&home).unwrap_or(false);
+            }
+        }
+        if removed_grok {
+            out(io, "Removed retired .grok install (Grok Build TUI is no longer supported).");
+            return Err(Flow::Exit(0));
+        }
         match explicit_scope {
             Some(scope) => {
                 let where_ = if scope == Scope::User {
@@ -1059,7 +1073,6 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
             }
             None => out(io, "No impeccable skill folders found in this project or at the user level."),
         }
-        let home_rooted = sys.is_home_dir(&project_root);
         if codex_in_scope && explicit_scope != Some(Scope::User) && !home_rooted {
             note_unmanaged_codex_skill(&sys, io, &project_root, false, false, &[]);
         }
@@ -1104,7 +1117,7 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
         .map(|(_, dir)| util::realpath(&dir).unwrap_or(dir))
         .collect();
     // Hook manifests follow install's placement: a user-scope install writes
-    // the Claude, Codex, Cursor and Grok hooks under home and the rest
+    // the Claude, Codex and Cursor hooks under home and the rest
     // (Copilot, Gemini) into the project, against the home skill root
     // (`copy_provider_hooks` picks each destination). `hook_root` is that
     // project, where consent is read and the project manifests are repaired.
@@ -1116,6 +1129,23 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
         out(io, &format!("Linked skills found in: {}", linked_providers.join(", ")));
         out(io, "Update the source checkout with `git submodule update --remote`, then rerun `npx impeccable link --source=.impeccable` if new skills are added.");
         if copy_providers.is_empty() {
+            if only.is_none() {
+                let cleanup: Result<bool, String> = (|| {
+                    let mut removed = hook_manifest::prune_retired_grok_install(&root)?;
+                    if hook_root != root {
+                        removed |= hook_manifest::prune_retired_grok_install(&hook_root)?;
+                    }
+                    Ok(removed)
+                })();
+                match cleanup {
+                    Ok(true) => out(io, "Removed retired .grok install (Grok Build TUI is no longer supported)."),
+                    Ok(false) => {}
+                    Err(e) => {
+                        err(io, &format!("Update failed: {}", util::with_write_denied_advice(&e)));
+                        return Err(Flow::Exit(1));
+                    }
+                }
+            }
             return Err(Flow::Exit(0));
         }
         out(io, &format!("Continuing with copied installs in: {}\n", copy_providers.join(", ")));
@@ -1139,7 +1169,7 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
         }
     };
     if up_to_date {
-        let outcome: R<(Vec<String>, bool)> = (|| {
+        let outcome: R<(Vec<String>, bool, bool)> = (|| {
             // Repair any stale pre-launcher (`node .../hook.mjs`) manifest a v3
             // install left behind, regardless of hook consent (triage E8).
             repair_update_hook_manifests(&sys, &hook_root, &root, &copy_providers).map_err(Flow::Throw)?;
@@ -1149,13 +1179,23 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
             } else {
                 Vec::new()
             };
-            Ok((hook_targets, want_hooks))
+            let mut removed_grok = false;
+            if only.is_none() {
+                removed_grok |= hook_manifest::prune_retired_grok_install(&root).map_err(Flow::Throw)?;
+                if hook_root != root {
+                    removed_grok |= hook_manifest::prune_retired_grok_install(&hook_root).map_err(Flow::Throw)?;
+                }
+            }
+            Ok((hook_targets, want_hooks, removed_grok))
         })();
         util::rm_rf(&tmp_dir);
         return match outcome {
-            Ok((hook_targets, want_hooks)) => {
+            Ok((hook_targets, want_hooks, removed_grok)) => {
                 let v = providers.iter().find_map(|p| sys.provider_skills_version(&root, p, scope));
                 out(io, &format!("Skills are up to date{}.", version_suffix(&v)));
+                if removed_grok {
+                    out(io, "Removed retired .grok install (Grok Build TUI is no longer supported).");
+                }
                 report_hook_targets(&sys, io, &hook_targets, if want_hooks { &copy_providers } else { &[] });
                 if codex_in_scope {
                     note_unmanaged_codex_skill(&sys, io, &root, user_root, has_agents, &managed);
@@ -1184,6 +1224,32 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
     out(io, &format!("Found skills in: {}", copy_providers.join(", ")));
 
     if !yes {
+        if !prompt.stdin_tty {
+            util::rm_rf(&tmp_dir);
+            let mut retry = String::from("npx impeccable update");
+            match scope {
+                Some(Scope::User) => retry.push_str(" --user"),
+                Some(Scope::Project) => retry.push_str(" --project"),
+                None => {}
+            }
+            if let Some(p) = get_flag_value(flags, "--providers") {
+                retry.push_str(&format!(" --providers={p}"));
+            }
+            if let Some(c) = get_flag_value(flags, "--channel") {
+                retry.push_str(&format!(" --channel={c}"));
+            }
+            if !install_hooks {
+                retry.push_str(" --no-hooks");
+            }
+            retry.push_str(" --yes");
+            err(
+                io,
+                &format!(
+                    "Cannot prompt for confirmation because stdin is not a TTY. Re-run with `{retry}`."
+                ),
+            );
+            return Err(Flow::Exit(1));
+        }
         let ans = prompt.ask(io, &format!("Update skills in {} provider folder(s)? (Y/n) ", copy_providers.len()))?;
         if ans == "n" || ans == "no" {
             util::rm_rf(&tmp_dir);
@@ -1210,6 +1276,15 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
         } else {
             Vec::new()
         };
+        if only.is_none() {
+            let mut removed_grok = hook_manifest::prune_retired_grok_install(&root).map_err(Flow::Throw)?;
+            if hook_root != root {
+                removed_grok |= hook_manifest::prune_retired_grok_install(&hook_root).map_err(Flow::Throw)?;
+            }
+            if removed_grok {
+                out(io, "Removed retired .grok install (Grok Build TUI is no longer supported).");
+            }
+        }
         util::rm_rf(&tmp_dir);
         // The updated providers' version, not the first copy in any folder (`--providers`).
         let v = providers.iter().find_map(|p| sys.provider_skills_version(&root, p, scope));
@@ -1428,6 +1503,30 @@ mod offline_install_tests {
         assert!(stderr.starts_with(&format!("Download failed: EACCES: permission denied, open '{zip}'")), "{stderr}");
         assert!(!stderr.contains("blocked writing") && !stderr.contains("sandbox"), "{stderr}");
     }
+
+    #[test]
+    fn non_tty_update_without_yes_fails_fast_and_names_yes() {
+        let fx = fixture("non-tty-update");
+        let Some(skill_md) = install_existing(&fx) else { return };
+        let before = std::fs::read(&skill_md).unwrap();
+        let bundle = format!("{}/bundle", fx.root);
+        std::fs::write(format!("{bundle}/.claude/skills/impeccable/NEW.md"), "new\n").unwrap();
+
+        let (code, stdout, stderr) = run_args(
+            &fx,
+            &["update", "--project", "--providers=claude", "--no-hooks"],
+            &[("IMPECCABLE_BUNDLE_PATH", &bundle)],
+        );
+        assert_eq!(code, 1, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(stderr.contains("stdin is not a TTY"), "{stderr}");
+        assert!(
+            stderr.contains("npx impeccable update --project --providers=claude --no-hooks --yes"),
+            "{stderr}"
+        );
+        assert!(!stdout.contains("Update skills in"), "must not print confirmation prompt when non-TTY:\n{stdout}");
+        assert_eq!(std::fs::read(&skill_md).unwrap(), before, "existing skill must remain untouched");
+        assert!(!std::path::Path::new(&format!("{}/.claude/skills/impeccable/NEW.md", fx.project)).exists());
+    }
 }
 
 #[cfg(test)]
@@ -1441,11 +1540,50 @@ mod global_copy_tests {
         let v = |s: &str| Some(s.to_string());
         let line = global_copy_line(true, ".agents", v("4.8.0"), v("4.9.1")).unwrap();
         assert!(
-            line.contains("Codex CLI") && line.contains("4.8.0") && line.contains("npx impeccable update --user --providers=codex"),
+            line.contains("Codex CLI")
+                && line.contains("4.8.0")
+                && line.contains("npx impeccable update --user --providers=codex --yes"),
             "{line}"
         );
         assert_eq!(global_copy_line(true, ".claude", v("4.9.1"), v("4.9.1")), None);
         assert_eq!(global_copy_line(false, ".claude", v("4.8.0"), v("4.9.1")), None);
         assert_eq!(global_copy_line(true, ".claude", None, v("4.9.1")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_only_update_still_prunes_retired_grok_when_unscoped() {
+        let base = std::env::temp_dir().join(format!("imp-linked-grok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let project = base.join("proj");
+        let home = base.join("home");
+        let source_skill = base.join("src/impeccable");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::create_dir_all(project.join(".claude/skills")).unwrap();
+        std::fs::create_dir_all(project.join(".grok/skills/impeccable")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&source_skill).unwrap();
+        std::fs::write(source_skill.join("SKILL.md"), "---\nname: impeccable\n---\n").unwrap();
+        std::fs::write(project.join(".grok/skills/impeccable/SKILL.md"), "---\nname: impeccable\n---\n").unwrap();
+        std::os::unix::fs::symlink(&source_skill, project.join(".claude/skills/impeccable")).unwrap();
+
+        let mut env = std::collections::HashMap::new();
+        env.insert("HOME".into(), home.to_string_lossy().into_owned());
+
+        // Scoped to --providers=claude keeps .grok untouched.
+        let (mut io_scoped, _) = impeccable_common::Io::captured("", project.clone(), env.clone());
+        let code_scoped = crate::run(&["update".into(), "--project".into(), "--providers=claude".into(), "-y".into()], &mut io_scoped);
+        assert_eq!(code_scoped, 0);
+        assert!(project.join(".grok/skills/impeccable").exists());
+
+        // Unscoped update on linked-only install still prunes retired .grok.
+        let (mut io, cap) = impeccable_common::Io::captured("", project.clone(), env);
+        let code = crate::run(&["update".into(), "--project".into(), "-y".into()], &mut io);
+        assert_eq!(code, 0);
+        let stdout = String::from_utf8_lossy(&cap.stdout.borrow()).into_owned();
+        assert!(stdout.contains("Removed retired .grok install"), "{stdout}");
+        assert!(!project.join(".grok/skills/impeccable").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

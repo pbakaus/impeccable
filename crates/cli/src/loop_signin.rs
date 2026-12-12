@@ -468,6 +468,8 @@ mod tests {
             revocation_endpoint: None,
             login: 1,
             signed_out_at: 0,
+            file_until_signed: false,
+            pending_file_cleanup: false,
         };
         let secret = Secret {
             generation: 1,

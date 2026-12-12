@@ -712,7 +712,7 @@ fn the_service_accepts_optional_labels_only_with_repo_keys() {
 fn every_save_links_its_critique_and_the_first_on_a_sign_in_says_how_to_stop() {
     let (fake, env) = setup("critique-notice");
     let root = Path::new(&env["IMPECCABLE_HOME"]);
-    let stop = "\nEvery critique you save uploads; to stop: impeccable critiques off";
+    let stop = "\nEvery critique you save uploads; to stop: npx impeccable critiques off";
     let hook = impeccable(&env, root, &["hook-before-edit"])
         .output()
         .unwrap();

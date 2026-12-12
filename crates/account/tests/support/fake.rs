@@ -30,6 +30,8 @@ pub struct Knobs {
     pub foundations_denied: bool,
     pub design: bool,
     pub design_denied: bool,
+    pub design_read: bool,
+    pub design_read_denied: bool,
     pub critiques: bool,
     pub critiques_denied: bool,
     /// `scopes_supported` lists `worlds:read`.
@@ -103,6 +105,8 @@ pub struct Record {
     /// The `Impeccable-Project` header of each MCP call (`POST /mcp`).
     pub mcp_projects: Vec<Option<String>>,
     pub designs: Vec<serde_json::Value>,
+    /// Each `GET /cli/v1/design/file`: `(Impeccable-Project, If-None-Match)`.
+    pub design_file_reads: Vec<(Option<String>, Option<String>)>,
     /// The query of each browser landing on Your setup.
     pub setup_landings: Vec<String>,
     /// The query of each `GET /cli/v1/agents`.
@@ -358,6 +362,12 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
     if method == "GET" && path == "/cli/v1/setup" {
         record.lock().unwrap().setup_projects.push(headers.get("impeccable-project").cloned());
     }
+    if method == "GET" && path == "/cli/v1/design/file" {
+        record.lock().unwrap().design_file_reads.push((
+            headers.get("impeccable-project").cloned(),
+            headers.get("if-none-match").cloned(),
+        ));
+    }
     if method == "POST" && path == "/mcp" {
         record.lock().unwrap().mcp_projects.push(headers.get("impeccable-project").cloned());
     }
@@ -455,6 +465,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         if k.foundations { scopes.push("foundations:write"); }
                         if k.taste { scopes.push("taste:read"); }
                         if k.design { scopes.push("design:write"); }
+                        if k.design_read { scopes.push("design:read"); }
                         if k.critiques { scopes.push("critiques:write"); }
                         if k.worlds { scopes.push("worlds:read"); }
                         if k.journeys { scopes.push("journeys:start"); }
@@ -484,6 +495,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         "foundations:write" => k.foundations,
                         "taste:read" => k.taste || k.cli_mcp,
                         "design:write" => k.design,
+                        "design:read" => k.design_read,
                         "worlds:read" => k.worlds,
                         "journeys:start" => k.journeys || k.cli_mcp,
                         "needs-you:read" | "needs-you:write" | "personas:read" | "personas:write" | "taste:write" | "artifacts:write" => k.cli_mcp,
@@ -517,6 +529,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                                     "foundations:write" => !k.foundations_denied,
                                     "taste:read" => !k.taste_denied,
                                     "design:write" => !k.design_denied,
+                                    "design:read" => !k.design_read_denied,
                                     "critiques:write" => !k.critiques_denied,
                                     _ => true,
                                 })

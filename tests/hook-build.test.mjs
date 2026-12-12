@@ -17,7 +17,6 @@ import {
   buildCodexPluginHooksManifest,
   buildCursorHooksManifest,
   buildGitHubHooksManifest,
-  buildGrokHooksManifest,
   buildGeminiHooksManifest,
   buildAntigravityHooksManifest,
   hooksJsonFor,
@@ -116,7 +115,6 @@ describe('hook manifest builders', () => {
       [buildCodexHooksManifest('.agents'), 'codex-hooks.json'],
       [buildCursorHooksManifest(), 'cursor-hooks.json'],
       [buildGitHubHooksManifest(), 'github-hooks.json'],
-      [buildGrokHooksManifest(), 'grok-hooks.json'],
       [buildGeminiHooksManifest(), 'gemini-settings.json'],
     ]) {
       assert.deepEqual(manifest, readJson(`tests/fixtures/hook-manifests/${file}`), file);
@@ -213,27 +211,6 @@ describe('hook manifest builders', () => {
     assert.equal(manifest.hooks.preToolUse, undefined);
   });
 
-  it('builds Grok Build project hooks for the real detector hook', () => {
-    const manifest = buildGrokHooksManifest();
-    const group = manifest.hooks.PostToolUse[0];
-    const handler = group.hooks[0];
-
-    // Claude-compatible schema; Claude tool names alias to Grok tools at runtime.
-    assert.equal(group.matcher, 'Edit|Write|MultiEdit');
-    assert.equal(handler.type, 'command');
-    assert.equal(handler.timeout, 5);
-    assert.equal(handler.statusMessage, 'Checking UI changes');
-    expectCommand(handler.command, '.grok/skills/impeccable/scripts');
-    assert.ok(!handler.command.includes('${CLAUDE_PROJECT_DIR}'));
-    assert.ok(!handler.command.includes('${GROK_PLUGIN_ROOT}'));
-    assert.equal(manifest.hooks.SessionStart, undefined);
-
-    const stop = manifest.hooks.Stop[0].hooks[0];
-    assert.equal(stop.timeout, 30);
-    assert.equal(stop.statusMessage, 'Design deep pass');
-    expectCommand(stop.command, '.grok/skills/impeccable/scripts');
-  });
-
   it('gives the Claude plugin manifest what VS Code needs on every handler (#1249)', () => {
     const manifest = buildClaudePluginHooksManifest();
     // Through `sh`: VS Code's agent host syncs the launcher without its executable bit.
@@ -263,7 +240,6 @@ describe('hook manifest builders', () => {
       buildClaudeSettingsManifest(),
       buildCursorHooksManifest(),
       buildGitHubHooksManifest(),
-      buildGrokHooksManifest(),
     ];
     const entries = (manifest) => {
       const out = [];
@@ -300,7 +276,7 @@ describe('hook manifest builders', () => {
     assert.ok(hooksJsonFor('codex'));
     assert.ok(hooksJsonFor('cursor'));
     assert.ok(hooksJsonFor('github'));
-    assert.ok(hooksJsonFor('grok'));
+    assert.equal(hooksJsonFor('grok'), null);
     assert.ok(hooksJsonFor('gemini'));
     assert.ok(hooksJsonFor('antigravity'));
     assert.equal(hooksJsonFor('omp'), null);

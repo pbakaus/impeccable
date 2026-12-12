@@ -268,7 +268,7 @@ impl Attempt {
         };
         // Bind credentials, scope and the daily key under the same lifecycle
         // lock. A replacement sign-in must never lend its token to this claim.
-        let Some(mut session) = Session::load_for_upload_locked(&self.account) else {
+        let Some(mut session) = Session::load_for_upload_locked(&self.account, &account_lock) else {
             return;
         };
         if session.state.login != self.login || marker(io).is_none_or(|(_, m)| m != self.marker) {
@@ -314,7 +314,12 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             // Signed out, nothing is sent: never say it reports (REN-3177).
             "Setup status: on; nothing is sent while you're signed out.\n"
         } else if crate::stale_grant::status(io, "setup:write") {
-            "Setup status: on, but this sign-in can't save yet. Run npx impeccable login.\n"
+            io.out(&format!(
+                "Setup status: on, but this sign-in can't save yet. Run {}.\n",
+                crate::next_step::login_command(&io.env)
+            ));
+            if let Some(line) = crate::uploads::still_off(io, crate::uploads::Kind::Setup) { io.out(&line); }
+            return 0;
         } else {
             "Setup status: on. This machine reports where Impeccable is installed, once a day.\n"
         });
@@ -350,7 +355,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         let url = format!("{}/cli/v1/setup/forget", a.issuer);
         let store = Store::new(&a);
         let account_lock = store.lock().ok()?;
-        Session::load(&a)
+        Session::load_holding(&a, &account_lock)
             .ok()?
             .call_locked(&account_lock, |c, t| c.post_json(&url, t, json!({})))
             .ok()
@@ -359,7 +364,10 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         io.out("Setup status: off, and what this machine reported was deleted.\n");
         0
     } else {
-        io.err("Setup status is off, but deleting what this machine reported couldn't be confirmed. Run impeccable setup forget again.\n");
+        io.err(&format!(
+            "Setup status is off, but deleting what this machine reported couldn't be confirmed. Run {} again.\n",
+            crate::next_step::command(&io.env, "setup forget")
+        ));
         1
     }
 }

@@ -27,6 +27,7 @@ mod loop_signin;
 mod claude_session;
 mod codex_trust;
 mod codex_session;
+mod hook_trust;
 mod loop_install;
 mod designer;
 mod designer_hook;
@@ -36,6 +37,7 @@ mod agent_lines;
 mod switch_sync;
 
 mod setup_report;
+mod engine_cleanup;
 mod install_sign_in;
 mod walkthrough;
 
