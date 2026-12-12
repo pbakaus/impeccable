@@ -29,9 +29,10 @@ pub(crate) fn offers(account: &Account, scope: &str, within: Duration) -> bool {
 
 /// The scopes a sign-in asks for beyond the base ones, each only while the service
 /// lists it (`oauth::scopes`).
-const OPTIONAL: [&str; 5] = [
+const OPTIONAL: [&str; 6] = [
     "setup:write",
     oauth::DESIGN_SCOPE,
+    oauth::DESIGN_READ_SCOPE,
     oauth::CRITIQUES_SCOPE,
     oauth::TASTE_READ_SCOPE,
     oauth::WORLDS_SCOPE,
@@ -41,6 +42,7 @@ fn offered(m: &oauth::Metadata, scope: &str) -> bool {
     match scope {
         oauth::TASTE_READ_SCOPE => m.taste,
         oauth::DESIGN_SCOPE => m.design,
+        oauth::DESIGN_READ_SCOPE => m.design_read,
         oauth::CRITIQUES_SCOPE => m.critiques,
         oauth::WORLDS_SCOPE => m.worlds,
         oauth::JOURNEYS_SCOPE => m.journeys,
@@ -163,6 +165,7 @@ mod tests {
             login,
             signed_out_at: 0,
             file_until_signed: false,
+            pending_file_cleanup: false,
         }
     }
 

@@ -317,6 +317,9 @@ const CURSOR_WAKE: semver::Version = semver::Version::new(0, 2, 6);
 
 const ANTIGRAVITY_WAKE: semver::Version = semver::Version::new(0, 2, 6);
 
+/// The first Loop whose helper handles `antigravity nudge` on `PreInvocation` to deliver queued wakes mid-turn.
+const ANTIGRAVITY_NUDGE: semver::Version = semver::Version::new(0, 2, 9);
+
 /// A Loop bundle's version as three numbers. Station builds are `26.MMDD.HHMM`, whose `HHMM`
 /// can start with a zero (`26.1126.0905`), which semver refuses: read leniently, so those
 /// builds keep every gate their version earns.
@@ -471,6 +474,8 @@ const AGENTS: &[AgentDescription] = &[
         plugin: None, hooks: &[
             hook("SessionStart", None, "lifecycle", 10, false, Some(ANTIGRAVITY_WAKE)),
             hook("SessionStart", None, "context", 5, false, Some(ANTIGRAVITY_WAKE)),
+            // Checks for queued Loop wakes before each model turn so busy sessions don't wait for Stop.
+            hook("PreInvocation", None, "nudge", 5, false, Some(ANTIGRAVITY_NUDGE)),
             // Loop's helper answers agy's own permission prompt for its shell tool, so an answer can wake the
             // session from the background instead of a Stop that holds the TUI (REN-3139).
             hook("PreToolUse", Some("run_command"), "permit", 10, false, Some(ANTIGRAVITY_WAKE)),
@@ -601,9 +606,14 @@ fn wakes_since(d: &AgentDescription) -> Option<semver::Version> {
 }
 
 /// The step for an installed Loop too old to wake `d`'s sessions, if it is (an unknown version is never nagged).
-fn update_step(d: &AgentDescription, loop_version: Option<&semver::Version>) -> Option<String> {
+fn update_step(
+    d: &AgentDescription,
+    loop_version: Option<&semver::Version>,
+    env: &std::collections::HashMap<String, String>,
+) -> Option<String> {
     let need = wakes_since(d)?;
-    loop_version.filter(|v| **v < need).map(|_| format!("Update Loop to use it with {}: impeccable loop update", d.label))
+    let cmd = impeccable_account::cli_command(env, "loop update");
+    loop_version.filter(|v| **v < need).map(|_| format!("Update Loop to use it with {}: {cmd}", d.label))
 }
 
 /// The refusal for a harness Loop isn't offered for.
@@ -815,7 +825,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
     let home = home(io)?;
     let helper = home.join(APP).join(HELPER);
     if !helper.is_file() {
-        return Err(missing_loop(&helper));
+        return Err(missing_loop(&helper, &io.env));
     }
     let sign_in = sign_in(io);
     // Checked before any agent's configuration changes.
@@ -847,7 +857,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
         };
         // A Loop too old to wake this agent connects nothing there: its agent would post cards whose answers never
         // reach it (Paul, 4 Dec, "Pull Loop from them until they can be woken"; impeccable-lead on #1952).
-        if let Some(step) = update_step(d, installed_loop.as_ref()) {
+        if let Some(step) = update_step(d, installed_loop.as_ref(), &io.env) {
             // Said, not a failure, as for an agent Loop isn't offered for; alone (`--agent`) it is the answer.
             if only.is_some() {
                 return Err(format!("{label}: not connected. {step}"));
@@ -897,7 +907,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
                     out.push_str(&format!("  Couldn't upgrade Loop hooks in {summary}\n"));
                     format!("couldn't upgrade Loop hooks in {summary}")
                 });
-                if let Some(step) = update_step(d, installed_loop.as_ref()) { out.push_str(&format!("  {step}\n")); }
+                if let Some(step) = update_step(d, installed_loop.as_ref(), &io.env) { out.push_str(&format!("  {step}\n")); }
                 if let Some(step) = &sign_in { out.push_str(&format!("  Sign in: {step}\n")); }
                 if !manual.is_empty() {
                     if d.follow_up.is_some() { out.push_str(&format!("  {}\n", manual.join("; "))); }
@@ -961,7 +971,7 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
     };
     let helper = home.join(APP).join(HELPER);
     if !helper.is_file() {
-        return err(missing_loop(&helper));
+        return err(missing_loop(&helper, &io.env));
     }
     let support = if check_only {
         support_path(io, &home)
@@ -1011,7 +1021,7 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
                 }));
                 continue;
             }
-            if update_step(d, installed_loop.as_ref()).is_some() {
+            if update_step(d, installed_loop.as_ref(), &io.env).is_some() {
                 folders.push(json!({
                     "agent": d.harness,
                     "path": path_str,
@@ -1057,16 +1067,20 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
                     && fs::canonicalize(&s.root).unwrap_or_else(|_| s.root.clone()) == root_canon
             });
             match upgrade_folder_hooks(io, &home, d, root.clone(), &helper, &support, existing) {
-                Ok(_) => {
+                Ok(changed) => {
                     let after = existing_loop_hooks(d, &root, &helper);
                     let added: Vec<String> = after.into_iter().filter(|h| !had.contains(h)).collect();
-                    folders.push(json!({
+                    let mut row = json!({
                         "agent": d.harness,
                         "path": path_str,
                         "had": had,
                         "added": added,
                         "skipped": false,
-                    }));
+                    });
+                    if d.harness == "codex" && codex_trust::opted_out(io) && (changed || !row["added"].as_array().is_none_or(Vec::is_empty)) {
+                        row["nextStep"] = json!("Approve hooks in Codex via /hooks");
+                    }
+                    folders.push(row);
                 }
                 Err(e) => {
                     failed += 1;
@@ -1103,7 +1117,7 @@ pub(crate) fn upgrade_text(io: &Io, only: Option<&str>, check_only: bool) -> Res
         return Err(e.to_string());
     }
     let home = home(io).unwrap_or_default();
-    let (upgraded, errors) = format_upgrade_folders(&home, &value, check_only);
+    let (upgraded, errors) = format_upgrade_folders(&home, &value, check_only, &io.env);
     if !ok {
         let mut out = upgraded;
         out.push_str(&errors);
@@ -1124,12 +1138,18 @@ pub(crate) fn upgrade_after_update(io: &Io) -> (String, Option<String>) {
         return (String::new(), Some(e.to_string()));
     }
     let home = home(io).unwrap_or_default();
-    let (upgraded, errors) = format_upgrade_folders(&home, &value, false);
+    let (upgraded, errors) = format_upgrade_folders(&home, &value, false, &io.env);
     (upgraded, (!ok && !errors.is_empty()).then_some(errors))
 }
 
-fn format_upgrade_folders(home: &Path, value: &Value, check_only: bool) -> (String, String) {
+fn format_upgrade_folders(
+    home: &Path,
+    value: &Value,
+    check_only: bool,
+    env: &std::collections::HashMap<String, String>,
+) -> (String, String) {
     let (mut upgraded, mut errors) = (String::new(), String::new());
+    let update_cmd = impeccable_account::cli_command(env, "loop update");
     for f in value["folders"].as_array().into_iter().flatten() {
         let path = Path::new(f["path"].as_str().unwrap_or_default());
         let display = tilde(home, path);
@@ -1141,7 +1161,7 @@ fn format_upgrade_folders(home: &Path, value: &Value, check_only: bool) -> (Stri
             if f["reason"] == "loop_update_required" {
                 let agent = f["agent"].as_str().map(label).unwrap_or("this agent");
                 upgraded.push_str(&format!(
-                    "Skipped Loop hooks in {display}: update Loop to use it with {agent}: impeccable loop update\n"
+                    "Skipped Loop hooks in {display}: update Loop to use it with {agent}: {update_cmd}\n"
                 ));
             }
             continue;
@@ -1152,6 +1172,7 @@ fn format_upgrade_folders(home: &Path, value: &Value, check_only: bool) -> (Stri
             .flatten()
             .filter_map(Value::as_str)
             .collect();
+        let next_step = f["nextStep"].as_str();
         if !added.is_empty() {
             if check_only {
                 upgraded.push_str(&format!(
@@ -1164,6 +1185,11 @@ fn format_upgrade_folders(home: &Path, value: &Value, check_only: bool) -> (Stri
                     added.join(", ")
                 ));
             }
+        } else if next_step.is_some() && !check_only {
+            upgraded.push_str(&format!("Upgraded Loop hooks in {display}.\n"));
+        }
+        if let Some(step) = next_step {
+            upgraded.push_str(&format!("  {step}\n"));
         }
     }
     (upgraded, errors)
@@ -1242,7 +1268,7 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
         let hooks = resources_ok && installed.iter().any(|s| s.harness == harness && s.root == agent.root && (!s.hooks.is_empty() || s.wake_plugin.is_some()));
         agents.push(json!({
             "agent": harness, "label": label, "detected": true, "supported": true,
-            "update": update_step(d, loop_version.as_ref()),
+            "update": update_step(d, loop_version.as_ref(), &io.env),
             "signIn": sign_in, "hooksRequired": hooks_required,
             "mcp": mcp, "hooks": hooks, "instruction": instruction, "instructionRequired": harness == "claude" || (d.writes_rule(&agent.root) && crate::switch_sync::source(io, harness, &agent.root) == crate::switch_sync::Source::Block),
             "manualMcp": manual_mcp(&agent),
@@ -1288,6 +1314,47 @@ pub(crate) fn taste_enabled_for(io: &Io, harness: &str, root: &Path) -> bool {
     taste_hook_answer(&note, harness, root) == Some("on")
 }
 
+/// Whether any detected coding agent on this machine already has an enabled
+/// Impeccable MCP server entry serving the current account locally (read-only,
+/// no subprocesses, no Keychain).
+pub(crate) fn any_mcp_registered(io: &Io) -> bool {
+    let Ok(account_cfg) = impeccable_account::config::Account::from_env(&io.env) else {
+        return false;
+    };
+    if !ACCOUNTS.iter().any(|a| *a == account_cfg.issuer) {
+        return false;
+    }
+    let Ok(home) = home(io) else { return false };
+    let agents: Vec<Agent> = AGENTS
+        .iter()
+        .filter_map(|d| agent(io, &home, d.harness))
+        .collect();
+    any_mcp_registered_in(io, &agents)
+}
+
+fn any_mcp_registered_in(io: &Io, agents: &[Agent]) -> bool {
+    let Ok(account_cfg) = impeccable_account::config::Account::from_env(&io.env) else {
+        return false;
+    };
+    let Some(&account) = ACCOUNTS.iter().find(|a| **a == account_cfg.issuer) else {
+        return false;
+    };
+    let Ok(command) = mcp_command(io) else { return false };
+    let target_home = (!cfg!(unix))
+        .then(|| impeccable_account::config::impeccable_home(&io.env).map(|h| h.display().to_string()))
+        .flatten();
+    let prev = TARGET.replace(Some(Target {
+        account,
+        command,
+        home: target_home,
+    }));
+    let registered = agents
+        .iter()
+        .any(|a| matches!(read_entry(a), Entry::Exact));
+    TARGET.set(prev);
+    registered
+}
+
 /// Whether a `status` agent row is connected all the way: Loop's record names it, and its
 /// MCP server, hooks and instruction are all in place.
 pub(crate) fn agent_connected(a: &Value) -> bool {
@@ -1299,14 +1366,17 @@ pub(crate) fn agent_connected(a: &Value) -> bool {
 }
 
 /// The plain-text form of `status`.
-pub(crate) fn status_text(v: &Value) -> String {
+pub(crate) fn status_text(v: &Value, env: &std::collections::HashMap<String, String>) -> String {
+    let update_cmd = impeccable_account::cli_command(env, "loop update");
+    let install_cmd = impeccable_account::cli_command(env, "loop install");
+    let connect_cmd = impeccable_account::cli_command(env, "loop connect");
     let mut out = match v["loop"]["version"].as_str() {
         _ if v["loop"]["blocked"] == true => {
-            "Loop: macOS is blocking it. Run impeccable loop update to reinstall it.\n".to_string()
+            format!("Loop: macOS is blocking it. Run {update_cmd} to reinstall it.\n")
         }
         Some(ver) if v["loop"]["installed"] == true => format!("Loop {ver}: installed.\n"),
         _ if v["loop"]["installed"] == true => "Loop: installed.\n".to_string(),
-        _ => "Loop: not installed. Run impeccable loop install.\n".to_string(),
+        _ => format!("Loop: not installed. Run {install_cmd}.\n"),
     };
     for a in v["agents"].as_array().into_iter().flatten() {
         let label = a["label"].as_str().unwrap_or("Agent");
@@ -1323,7 +1393,7 @@ pub(crate) fn status_text(v: &Value) -> String {
             out.push_str(&format!("{label}: connected.\n"));
         } else {
             out.push_str(&format!(
-                "{label}: not connected (MCP server {}, hooks {}, instruction {}). Run impeccable loop connect.\n",
+                "{label}: not connected (MCP server {}, hooks {}, instruction {}). Run {connect_cmd}.\n",
                 a["mcp"].as_str().unwrap_or("absent"),
                 if a["hooks"] == true { "present" } else { "missing" },
                 if a["instruction"] == true { "present" } else { "missing" },
@@ -1393,9 +1463,9 @@ fn manual_mcp(agent: &Agent) -> Option<String> {
 /// The local server, in place: added when absent, put in place of an earlier entry of connect's
 /// own, left alone when exact. True when this call wrote it. An entry of that name that isn't
 /// connect's is left alone and is an error.
-fn ensure_mcp(agent: &Agent, mcp_only: bool) -> Result<bool> {
+fn ensure_mcp(agent: &Agent, mcp_only: bool, env: &std::collections::HashMap<String, String>) -> Result<bool> {
     if manual_mcp(agent).is_some() { return Ok(false); }
-    let prior = match replaceable(agent, mcp_only)? {
+    let prior = match replaceable(agent, mcp_only, env)? {
         Some(prior) => prior,
         None => {
             if matches!(agent.description.registration, Registration::Journal) { post_add(agent)?; }
@@ -1482,7 +1552,11 @@ fn remove_args(agent: &Agent) -> &'static [&'static str] {
 /// is none, Some(Some(entry)) for an earlier entry of connect's own. Anything else under the
 /// name is the person's, and an error. A broken or unreadable config file is never overwritten
 /// and gets its own plain line naming the file, what's wrong, and one recovery command.
-fn replaceable(agent: &Agent, mcp_only: bool) -> Result<Option<Option<Value>>> {
+fn replaceable(
+    agent: &Agent,
+    mcp_only: bool,
+    env: &std::collections::HashMap<String, String>,
+) -> Result<Option<Option<Value>>> {
     match read_entry(agent) {
         Entry::Exact => Ok(None),
         Entry::Absent => Ok(Some(None)),
@@ -1493,9 +1567,9 @@ fn replaceable(agent: &Agent, mcp_only: bool) -> Result<Option<Option<Value>>> {
         )),
         Entry::Invalid { why, recoverable_by_backup } => {
             let reconnect = if mcp_only {
-                format!("impeccable loop connect --mcp-only --agent {}", agent.harness)
+                impeccable_account::cli_command(env, &format!("loop connect --mcp-only --agent {}", agent.harness))
             } else {
-                format!("impeccable loop connect --agent {}", agent.harness)
+                impeccable_account::cli_command(env, &format!("loop connect --agent {}", agent.harness))
             };
             if recoverable_by_backup {
                 let cmd = backup_and_reconnect_command(&agent.mcp_file, &reconnect);
@@ -1573,7 +1647,7 @@ pub(crate) fn connect_mcp(io: &Io, only: Option<&str>) -> (Result<String>, Value
                 rows.push(json!({ "agent": harness, "label": label, "result": "not_found" }));
                 continue;
             };
-            match ensure_mcp(&agent, true) {
+            match ensure_mcp(&agent, true, &io.env) {
                 Ok(added) => {
                     connected += 1;
                     let manual = manual_mcp(&agent);
@@ -1647,17 +1721,18 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
             .and_then(|r| r["configDir"].as_str().map(PathBuf::from))
             .filter(|dir| *dir != agent.root)
         {
+            let disconnect_cmd = impeccable_account::cli_command(&io.env, "loop disconnect");
             return Err(format!(
-                "{} is already connected for {}; run impeccable loop disconnect first.",
+                "{} is already connected for {}; run {disconnect_cmd} first.",
                 agent.description.label, other.display()
             ));
         }
     }
     // CLI-owned servers precede the engine apply; journal-owned entries ride with the hooks.
     let added = match agent.description.registration {
-        Registration::Cli { .. } => ensure_mcp(agent, false)?,
+        Registration::Cli { .. } => ensure_mcp(agent, false, &io.env)?,
         Registration::Journal => {
-            if manual_mcp(agent).is_none() { replaceable(agent, false)?; }
+            if manual_mcp(agent).is_none() { replaceable(agent, false, &io.env)?; }
             fs::create_dir_all(agent.mcp_file.parent().unwrap_or(&agent.root)).map_err(|e| e.to_string())?;
             fs::create_dir_all(&agent.root).map_err(|e| e.to_string())?;
             false
@@ -1730,9 +1805,10 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
     if status["installed"] != true
         || resources.iter().any(|r| r["state"] == "conflict")
     {
-        return Err(rollback(
-            "its hooks aren't in place after installing; run impeccable loop connect again".into(),
-        ));
+        let connect_cmd = impeccable_account::cli_command(&io.env, "loop connect");
+        return Err(rollback(format!(
+            "its hooks aren't in place after installing; run {connect_cmd} again"
+        )));
     }
     let mut manual: Vec<String> = status["manualActions"]
         .as_array()
@@ -1776,7 +1852,7 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
     // 5. Codex runs the hooks only once they are trusted (REN-2057). Last, so nothing
     // after it can roll the hooks back. When Codex can't do it (an older Codex, or one
     // that won't start), the engine's own step stays: approve them in /hooks.
-    if agent.harness == "codex" {
+    if agent.harness == "codex" && !codex_trust::opted_out(io) {
         if let Some(exe) = agent.executable.as_deref() {
             let mut written = commands(&spec);
             written.extend(codex_trust::user_skill_hooks(io, &agent.root));
@@ -1905,7 +1981,7 @@ pub(crate) fn disconnect(io: &Io) -> Result<String> {
         let label = label(&spec.harness);
         // The trust connect gave the hooks goes while Codex can still list them. Best
         // effort: an entry left behind names a hook that is gone, so it trusts nothing.
-        if spec.harness == "codex" {
+        if spec.harness == "codex" && !codex_trust::opted_out(io) {
             if let Some(exe) = resolve(io, "codex") {
                 let _ = codex_trust::untrust(&exe, &spec.root, &commands(spec));
             }
@@ -1915,7 +1991,7 @@ pub(crate) fn disconnect(io: &Io) -> Result<String> {
                 if spec.harness == "claude" && impeccable_account::sign_in_recorded(io) {
                     crate::claude_session::install_for(io, &spec.root);
                 }
-                if spec.harness == "codex" {
+                if spec.harness == "codex" && !codex_trust::opted_out(io) {
                     // Removing Loop's groups can shift Impeccable's user-scope skill hooks
                     // (appended after Loop by install/update) to lower indices, whose Codex
                     // trust keys include the group index. Re-trust any remaining user skill
@@ -1992,8 +2068,10 @@ fn legacy_isolated_journal_hint(io: &Io, home: &Path) -> Option<String> {
     if legacy_redirected.is_empty() {
         return None;
     }
+    let undo_cmd = impeccable_account::cli_command(&io.env, "agents undo");
+    let disconnect_cmd = impeccable_account::cli_command(&io.env, "loop disconnect");
     Some(format!(
-        "Earlier connections for redirected profiles were recorded in {}: {}.\nTo remove them without affecting default-home connections, undo each profile with IMPECCABLE_AGENTS_HOME={} impeccable agents undo, or run IMPECCABLE_AGENTS_HOME={} impeccable loop disconnect to remove every journal stored there.\n",
+        "Earlier connections for redirected profiles were recorded in {}: {}.\nTo remove them without affecting default-home connections, undo each profile with IMPECCABLE_AGENTS_HOME={} {undo_cmd}, or run IMPECCABLE_AGENTS_HOME={} {disconnect_cmd} to remove every journal stored there.\n",
         tilde(home, &legacy_dir),
         legacy_redirected.join(", "),
         legacy_dir.display(),
@@ -2028,15 +2106,19 @@ fn mcp_stays(support: &Path, spec: &Spec) -> String {
 
 /// Why connect can't go on without Loop's helper. When agents are already connected,
 /// their hooks call that path and stop waking without an error, so say so.
-fn missing_loop(helper: &Path) -> String {
+fn missing_loop(helper: &Path, env: &std::collections::HashMap<String, String>) -> String {
+    let install_cmd = impeccable_account::cli_command(env, "loop install");
+    let connect_cmd = impeccable_account::cli_command(env, "loop connect");
     let connected = installed_specs(OWNER).is_ok_and(|found| !found.committed.is_empty());
     if connected {
         format!(
-            "Loop's hooks point at a Loop that isn't there: {} is missing, so your agents' sessions won't wake. Loop has to stay in ~/Applications (if you moved it to /Applications, move it back, or run impeccable loop install), then run impeccable loop connect again.",
+            "Loop's hooks point at a Loop that isn't there: {} is missing, so your agents' sessions won't wake. Loop has to stay in ~/Applications (if you moved it to /Applications, move it back, or run {install_cmd}), then run {connect_cmd} again.",
             helper.display()
         )
     } else {
-        "Impeccable Loop isn't installed in ~/Applications, or is too old to connect agents. Run impeccable loop install first.".into()
+        format!(
+            "Impeccable Loop isn't installed in ~/Applications, or is too old to connect agents. Run {install_cmd} first."
+        )
     }
 }
 
@@ -2904,9 +2986,10 @@ fn upgrade_folder_hooks(
     };
     let resources = status["resources"].as_array().cloned().unwrap_or_default();
     if status["installed"] != true || resources.iter().any(|r| r["state"] == "conflict") {
-        return Err(rollback_after_apply(
-            "its hooks aren't in place after installing; run impeccable loop connect again".into(),
-        ));
+        let connect_cmd = impeccable_account::cli_command(&io.env, "loop connect");
+        return Err(rollback_after_apply(format!(
+            "its hooks aren't in place after installing; run {connect_cmd} again"
+        )));
     }
     if was_installed {
         if let Err(e) = drop_legacy_hooks(&target, helper, &upgrade_spec, true) {
@@ -2926,7 +3009,7 @@ fn upgrade_folder_hooks(
         (Some(a), Some(b)) => a != b,
         _ => before != after,
     };
-    if target.harness == "codex" {
+    if target.harness == "codex" && !codex_trust::opted_out(io) {
         let Some(exe) = resolve(io, "codex") else {
             return Err("couldn't find codex to trust its hooks; approve them in Codex with /hooks".into());
         };
@@ -3788,7 +3871,10 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
         }
     }
     if yes.is_none() && (!ask.is_empty() || !ask_hooks.is_empty()) {
-        out.push_str("To let your agents use your Impeccable taste: impeccable loop connect --taste\n");
+        out.push_str(&format!(
+            "To let your agents use your Impeccable taste: {}\n",
+            impeccable_account::cli_command(&io.env, "loop connect --taste")
+        ));
     }
     if note[TASTE_KEY] != before || note[TASTE_HOOKS_KEY] != before_hooks {
         if let Err(e) = publish(&support, TARGETS, &note) {
@@ -4201,6 +4287,117 @@ mod account_tests {
         );
         assert_eq!(ok_line, "Claude Code: MCP server added.\n");
         assert!(ok_row.get("loop").is_none(), "offered harness should not set loop=unsupported: {ok_row}");
+    }
+
+    #[test]
+    fn any_mcp_registered_requires_enabled_entry_for_active_account() {
+        let root = std::env::temp_dir().join(format!(
+            "impeccable-mcp-registered-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let home = root.join("home");
+        let imp_home = home.join(".impeccable");
+        let cursor = home.join(".cursor");
+        fs::create_dir_all(&cursor).unwrap();
+        let launcher = if cfg!(unix) {
+            imp_home.join("bin").join("mcp").display().to_string()
+        } else {
+            std::env::current_exe().unwrap().display().to_string()
+        };
+
+        let cursor_agent = Agent {
+            harness: "cursor",
+            description: description("cursor").unwrap(),
+            executable: None,
+            root: cursor.clone(),
+            mcp_file: cursor.join("mcp.json"),
+            env: None,
+        };
+        let agents = std::slice::from_ref(&cursor_agent);
+        let make_io = |account_url: Option<&str>| {
+            let mut env = std::collections::HashMap::from([
+                ("HOME".into(), home.display().to_string()),
+                ("USERPROFILE".into(), home.display().to_string()),
+                ("IMPECCABLE_HOME".into(), imp_home.display().to_string()),
+            ]);
+            if let Some(url) = account_url {
+                env.insert(ACCOUNT_VAR.into(), url.into());
+            }
+            Io::captured("", home.clone(), env).0
+        };
+
+        // Entry pinned to staging must NOT make production report MCP ready.
+        let mut staging_env = serde_json::Map::from_iter([(
+            ACCOUNT_VAR.into(),
+            json!(ACCOUNTS[1]),
+        )]);
+        if !cfg!(unix) {
+            staging_env.insert("IMPECCABLE_HOME".into(), json!(imp_home.display().to_string()));
+        }
+        fs::write(
+            cursor.join("mcp.json"),
+            json!({
+                "mcpServers": {
+                    "impeccable": {
+                        "command": launcher,
+                        "args": ["mcp"],
+                        "env": staging_env,
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(!any_mcp_registered_in(&make_io(None), agents), "staging entry must not satisfy production");
+        assert!(any_mcp_registered_in(&make_io(Some(ACCOUNTS[1])), agents), "staging entry should satisfy staging");
+
+        // Disabled production entry must NOT count as ready.
+        let mut prod_env = serde_json::Map::from_iter([(
+            ACCOUNT_VAR.into(),
+            json!(ACCOUNTS[0]),
+        )]);
+        if !cfg!(unix) {
+            prod_env.insert("IMPECCABLE_HOME".into(), json!(imp_home.display().to_string()));
+        }
+        fs::write(
+            cursor.join("mcp.json"),
+            json!({
+                "mcpServers": {
+                    "impeccable": {
+                        "command": launcher,
+                        "args": ["mcp"],
+                        "env": prod_env,
+                        "disabled": true,
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(!any_mcp_registered_in(&make_io(None), agents), "disabled entry must not count as ready");
+
+        // Enabled production entry counts for production, not staging.
+        fs::write(
+            cursor.join("mcp.json"),
+            json!({
+                "mcpServers": {
+                    "impeccable": {
+                        "command": launcher,
+                        "args": ["mcp"],
+                        "env": prod_env,
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(any_mcp_registered_in(&make_io(None), agents), "enabled production entry should count as ready");
+        assert!(!any_mcp_registered_in(&make_io(Some(ACCOUNTS[1])), agents), "production entry must not satisfy staging");
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

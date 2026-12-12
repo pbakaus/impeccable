@@ -27,6 +27,7 @@ pub struct Metadata {
     pub setup: bool,
     pub taste: bool,
     pub design: bool,
+    pub design_read: bool,
     pub critiques: bool,
     /// `worlds:read`, for `impeccable world` (`crate::world`).
     pub worlds: bool,
@@ -93,6 +94,10 @@ pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> 
                 .get("scopes_supported")
                 .and_then(|v| v.as_array())
                 .is_some_and(|a| a.iter().any(|s| s == DESIGN_SCOPE)),
+            design_read: doc
+                .get("scopes_supported")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| a.iter().any(|s| s == DESIGN_READ_SCOPE)),
             critiques: doc
                 .get("scopes_supported")
                 .and_then(|v| v.as_array())
@@ -124,6 +129,9 @@ pub const CRITIQUES_SCOPE: &str = "critiques:write";
 
 pub const DESIGN_SCOPE: &str = "design:write";
 
+/// Reading account-served DESIGN.md files (`crate::design_file`).
+pub const DESIGN_READ_SCOPE: &str = "design:read";
+
 /// Reading standing design preferences.
 pub const TASTE_READ_SCOPE: &str = "taste:read";
 
@@ -139,6 +147,7 @@ pub(crate) fn scopes(meta: &Metadata) -> String {
     for (offered, scope) in [
         (meta.setup, "setup:write"),
         (meta.design, DESIGN_SCOPE),
+        (meta.design_read, DESIGN_READ_SCOPE),
         (meta.critiques, CRITIQUES_SCOPE),
         (meta.taste, TASTE_READ_SCOPE),
         (meta.worlds, WORLDS_SCOPE),
@@ -690,6 +699,7 @@ mod scope_tests {
             revocation_endpoint: None,
             setup: false,
             design: false,
+            design_read: false,
             critiques: false,
             taste,
             worlds: false,
@@ -714,6 +724,7 @@ mod scope_tests {
                 revocation_endpoint: None,
                 setup: mask & 2 != 0,
                 design: mask & 8 != 0,
+                design_read: mask & 1 != 0,
                 critiques: mask & 16 != 0,
                 taste: mask & 32 != 0,
                 worlds: mask & 64 != 0,
@@ -725,6 +736,7 @@ mod scope_tests {
             assert_eq!(&requested[..2], &["account:read", "rules:read"]);
             assert!(!requested.contains(&"health:write") && !requested.contains(&"foundations:write"));
             for (bit, scope) in [
+                (1, DESIGN_READ_SCOPE),
                 (2, "setup:write"),
                 (8, DESIGN_SCOPE),
                 (16, CRITIQUES_SCOPE),
@@ -793,6 +805,7 @@ mod omitted_scope_regressions {
             taste: false,
             critiques: false,
             design: false,
+            design_read: false,
             worlds: false,
             journeys: false,
             mcp: vec![],
@@ -821,6 +834,7 @@ mod omitted_scope_regressions {
             taste: false,
             critiques: false,
             design: false,
+            design_read: false,
             worlds: false,
             journeys: false,
             mcp: vec![],

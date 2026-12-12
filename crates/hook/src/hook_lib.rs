@@ -1051,7 +1051,7 @@ pub fn split_findings_by_tier(findings: Vec<Finding>) -> (Vec<Finding>, Vec<Find
 }
 
 /// JS: perEditTieringActive(config, harness) — Claude Code, Codex, and
-/// Grok Build dispatch our Stop hook; Cursor and GitHub Copilot have no
+/// Antigravity dispatch our Stop hook; Cursor and GitHub Copilot have no
 /// deep pass wired, so deferring for them would silently drop the
 /// non-immediate rules entirely. Cursor's `stop` hook can only answer with a
 /// `followup_message` that Cursor submits as a new user turn, which is not
@@ -2411,7 +2411,6 @@ pub fn resolve_harness(rt: &Runtime, event: Option<&Map<String, Value>>) -> &'st
     match rt.env("IMPECCABLE_HOOK_HARNESS") {
         Some("cursor") => return "cursor",
         Some("github") => return "github",
-        Some("grok") => return "grok",
         Some("claude") => return "claude",
         Some("codex") => return "codex",
         Some("gemini") => return "gemini",
@@ -2425,15 +2424,6 @@ pub fn resolve_harness(rt: &Runtime, event: Option<&Map<String, Value>>) -> &'st
         }
         if str_field(ev, "conversationId").is_some() && !ev.contains_key("conversation_id") {
             return "antigravity";
-        }
-        // Grok Build sends camelCase `toolName`/`toolInput`/`hookEventName`
-        // and no snake_case pair. GitHub Copilot sends camelCase
-        // `toolName`/`toolArgs`. Check Grok first: the old GitHub heuristic
-        // (`toolName` and no `tool_input`) also matches Grok, which is how
-        // live PostToolUse was classified as Copilot and then skipped with
-        // no-file-path (#646).
-        if looks_like_grok_envelope(ev) {
-            return "grok";
         }
         let has_tool_name = matches!(ev.get("toolName"), Some(Value::String(_)));
         let has_tool_args = ev.contains_key("toolArgs");
@@ -2454,33 +2444,16 @@ pub fn resolve_harness(rt: &Runtime, event: Option<&Map<String, Value>>) -> &'st
             return "codex";
         }
     }
-    // The plugin manifest sets this in the handler's `env`, which Grok honors too,
-    // so it ranks below the event shapes above.
+    // The plugin manifest sets this in the handler's `env`, so it ranks below
+    // the event shapes above.
     if rt.env("IMPECCABLE_HOOK_HARNESS") == Some("vscode") {
         return "vscode";
     }
     "claude"
 }
 
-/// JS: hook-lib.mjs#looksLikeGrokEnvelope
-fn looks_like_grok_envelope(ev: &Map<String, Value>) -> bool {
-    if ev.contains_key("hook_event_name")
-        || ev.contains_key("tool_name")
-        || ev.contains_key("tool_input")
-    {
-        return false;
-    }
-    if ev.contains_key("toolArgs") {
-        return false;
-    }
-    if matches!(ev.get("hookEventName"), Some(Value::String(_))) {
-        return true;
-    }
-    matches!(ev.get("toolName"), Some(Value::String(_))) && ev.contains_key("toolInput")
-}
-
-/// JS: hook-lib.mjs#isStopEvent — Stop arrives as Claude's
-/// `hook_event_name: "Stop"` or Grok Build's `hookEventName: "stop"`.
+/// JS: hook-lib.mjs#isStopEvent — Stop arrives as `hook_event_name: "Stop"` /
+/// `"AfterAgent"` or Antigravity's Stop envelope.
 /// hook.mjs routes on the raw stdin, before any normalize, so both casings
 /// must match here.
 pub fn is_stop_event(ev: &Map<String, Value>) -> bool {
@@ -2636,62 +2609,6 @@ fn normalize_vscode_event(event: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
-/// JS: hook-lib.mjs#normalizeGrokEvent — Grok Build 1.0.5 (captured
-/// 2026-08-24) sends camelCase `toolName` / `toolInput` / `sessionId` /
-/// `stopHookActive`, plus `cwd` alongside a trailing-slashed
-/// `workspaceRoot` (every consumer path.resolve()s, so no stripping here).
-/// Only the fields the hook reads are copied; the event name stays
-/// camelCase because routing already happened on the raw stdin
-/// (is_stop_event) and nothing downstream reads `hook_event_name`.
-fn normalize_grok_event(
-    rt: &Runtime,
-    event: &Map<String, Value>,
-    project_cwd: &str,
-) -> Map<String, Value> {
-    // JS: event.cwd || event.workspaceRoot || envProjectDir(projectCwd) || projectCwd
-    let cwd = event
-        .get("cwd")
-        .filter(|v| truthy_value(Some(v)))
-        .cloned()
-        .or_else(|| event.get("workspaceRoot").filter(|v| truthy_value(Some(v))).cloned())
-        .or_else(|| {
-            rt.env("CURSOR_PROJECT_DIR")
-                .filter(|v| !v.is_empty())
-                .map(|v| Value::String(v.to_string()))
-        })
-        .unwrap_or_else(|| Value::String(project_cwd.to_string()));
-    let session_id = event
-        .get("sessionId")
-        .filter(|v| truthy_value(Some(v)))
-        .or_else(|| event.get("session_id").filter(|v| truthy_value(Some(v))))
-        .cloned()
-        .unwrap_or_else(|| Value::String("unknown".to_string()));
-    // JS: event.toolInput ?? event.tool_input (nullish coalescing)
-    let raw_input = match event.get("toolInput") {
-        Some(Value::Null) | None => event.get("tool_input"),
-        v => v,
-    };
-    let tool_input = match raw_input {
-        Some(Value::Object(o)) => o.clone(),
-        _ => Map::new(),
-    };
-    let tool_name = event
-        .get("toolName")
-        .filter(|v| truthy_value(Some(v)))
-        .or_else(|| event.get("tool_name").filter(|v| truthy_value(Some(v))))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let mut out = event.clone();
-    out.insert("cwd".into(), cwd);
-    out.insert("session_id".into(), session_id);
-    out.insert("tool_name".into(), tool_name);
-    out.insert("tool_input".into(), Value::Object(tool_input));
-    if event.contains_key("stopHookActive") && !event.contains_key("stop_hook_active") {
-        out.insert("stop_hook_active".into(), event.get("stopHookActive").cloned().unwrap_or(Value::Null));
-    }
-    out
-}
-
 /// The workspace folder that contains `edited` (the deepest one when folders
 /// nest), else the first folder. Separators and, on Windows, case are compared
 /// loosely, since Antigravity may report either spelling.
@@ -2801,9 +2718,6 @@ pub fn normalize_hook_event(
     }
     if harness == "github" {
         return normalize_github_event(rt, event, project_cwd);
-    }
-    if harness == "grok" {
-        return normalize_grok_event(rt, event, project_cwd);
     }
     if harness == "vscode" {
         return normalize_vscode_event(event);
