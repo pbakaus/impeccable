@@ -154,7 +154,10 @@ fn refresh(focus: Option<&str>, io: &Io) -> Result<Value, String> {
     // Another issuer under this home shares the file: order with its changes.
     let taste_lock = Store::taste_lock_for(&account.home, std::time::Duration::from_secs(3))?;
     if !reply_is_current(snapshot.as_ref(), taste::read(&path).as_ref()) {
-        return Err("Taste changed while reading; run impeccable taste again.".into());
+        return Err(format!(
+            "Taste changed while reading; run {} again.",
+            crate::next_step::command(&io.env, "taste")
+        ));
     }
     let next = match answer {
         Ok((200, etag, body)) => cache(&body, &account.issuer, etag).ok_or_else(|| "The account service returned invalid taste.".to_string()),

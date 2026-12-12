@@ -30,7 +30,7 @@ pub mod setup_status;
 mod sign_in_offer;
 pub use sign_in_offer::{offered_for as sign_in_offered_for, run_refresh as run_sign_in_offer_refresh, sign_in_offered, sign_in_offered_at_boot, sign_in_offered_cached, NEVER_OFFER_SIGN_IN};
 mod next_step;
-pub use next_step::login_command;
+pub use next_step::{cli_prefix, command as cli_command, login_command};
 mod stale_grant;
 pub mod store;
 pub mod switches;
@@ -432,6 +432,23 @@ fn already_signed_in(io: &mut Io, unless_stale: bool) -> bool {
 
 fn already_signed_in_inner(io: &mut Io, unless_stale: bool) -> Option<()> {
     let account = Account::from_env(&io.env).ok()?;
+    // If the person explicitly asked for a credential store (`IMPECCABLE_CREDENTIAL_STORE=file`
+    // or `keychain`), never say "Already signed in" and keep a sign-in stored in the other
+    // backend (or a temporary `file_until_signed` copy when explicit `=file` was asked for):
+    // let `login` proceed and store the fresh sign-in in the requested backend.
+    let explicit_store = io
+        .env
+        .get("IMPECCABLE_CREDENTIAL_STORE")
+        .and_then(|v| store::parse_credential_store_override(v));
+    if let Some(wanted) = explicit_store {
+        let recorded = store::Store::new(&account).try_recorded_state().ok()??;
+        if !recorded.signed_in
+            || recorded.backend != wanted
+            || (wanted == store::Backend::File && recorded.file_until_signed)
+        {
+            return None;
+        }
+    }
     // Non-interactive read: if an existing Keychain entry would prompt (for example
     // after a person declined the migration prompt and ran `npx impeccable login`
     // as advised), skip straight to the fresh browser sign-in instead of repeating
@@ -444,10 +461,11 @@ fn already_signed_in_inner(io: &mut Io, unless_stale: bool) -> Option<()> {
     }
     let login = session.state.login;
     let name = account.display_name();
+    let force_cmd = next_step::command(&io.env, "login --force");
     match session::entitlement(&mut session) {
         Ok(e) => {
             pro::settle(&account, login, e.pro);
-            io.err(&format!("Already signed in to {name}. To sign in again: npx impeccable login --force\n"));
+            io.err(&format!("Already signed in to {name}. To sign in again: {force_cmd}\n"));
             report_entitlement(io, &Ok(e));
             Some(())
         }
@@ -753,5 +771,79 @@ mod plain_run_tests {
             body.contains("/oauth/revoke") && body.contains("rt_must_be_revoked_even_on_delete_err"),
             "logout must still revoke the refresh token at the service: {body}"
         );
+    }
+
+    #[test]
+    fn explicit_credential_store_override_does_not_short_circuit_already_signed_in() {
+        let fake = crate::test_fake::Fake::start();
+        let mut env = fake.env("store-override-relogin");
+        let account = Account::from_env(&env).unwrap();
+        let store = Store::new(&account);
+        let secret = store::Secret {
+            generation: 1,
+            refresh_token: "rt_1".into(),
+            access_token: "at_1".into(),
+            access_expires_at: session::now() + 3600,
+        };
+        let state = store::State {
+            taste: false,
+            scopes: vec!["account:read".into(), "rules:read".into()],
+            schema: 1,
+            issuer: account.issuer.clone(),
+            generation: 1,
+            signed_in: true,
+            backend: store::Backend::Keychain,
+            token_endpoint: format!("{}/oauth/token", account.issuer),
+            revocation_endpoint: None,
+            login: 1,
+            signed_out_at: 0,
+            file_until_signed: false,
+        };
+        store.write_state(&state).unwrap();
+
+        // 1. Existing Keychain sign-in + IMPECCABLE_CREDENTIAL_STORE=file -> must NOT say "Already signed in".
+        env.insert("IMPECCABLE_CREDENTIAL_STORE".into(), "file".into());
+        let (mut io, cap) = Io::captured("", account.home.clone(), env.clone());
+        assert!(!already_signed_in(&mut io, false));
+        assert!(cap.stderr.borrow().is_empty());
+
+        // 2. Temporary file_until_signed=true + explicit IMPECCABLE_CREDENTIAL_STORE=file -> also re-signs in.
+        let temp_file_state = store::State {
+            backend: store::Backend::File,
+            file_until_signed: true,
+            ..state.clone()
+        };
+        {
+            let lock = store.lock().unwrap();
+            store.save(&lock, &temp_file_state, &secret).unwrap();
+        }
+        let (mut io2, cap2) = Io::captured("", account.home.clone(), env.clone());
+        assert!(!already_signed_in(&mut io2, false));
+        assert!(cap2.stderr.borrow().is_empty());
+
+        // 3. Explicit File sign-in + IMPECCABLE_CREDENTIAL_STORE=keychain -> must NOT say "Already signed in".
+        let file_state = store::State {
+            backend: store::Backend::File,
+            file_until_signed: false,
+            ..state
+        };
+        {
+            let lock = store.lock().unwrap();
+            store.save(&lock, &file_state, &secret).unwrap();
+        }
+        let mut kc_env = env.clone();
+        kc_env.insert("IMPECCABLE_CREDENTIAL_STORE".into(), "keychain".into());
+        let (mut io3, cap3) = Io::captured("", account.home.clone(), kc_env);
+        assert!(!already_signed_in(&mut io3, false));
+        assert!(cap3.stderr.borrow().is_empty());
+
+        // 4. Explicit File sign-in + IMPECCABLE_CREDENTIAL_STORE=file -> matches, says Already signed in with runnable command.
+        crate::login(&env, &mut |u| crate::test_fake::browser(u), Duration::from_secs(10)).unwrap();
+        let (mut io4, cap4) = Io::captured("", account.home.clone(), env);
+        assert!(already_signed_in(&mut io4, false));
+        let err = String::from_utf8(cap4.stderr.borrow().clone()).unwrap();
+        assert!(err.contains("Already signed in"), "{err}");
+        assert!(err.contains("npx impeccable login --force"), "{err}");
+        let _ = std::fs::remove_dir_all(&account.home);
     }
 }

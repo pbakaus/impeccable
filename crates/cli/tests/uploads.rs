@@ -68,7 +68,7 @@ fn signed_in(name: &str) -> (Fake, HashMap<String, String>, std::path::PathBuf) 
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(said.contains("Nothing is sent to Impeccable from this machine until you choose what: impeccable uploads"), "{said}");
+    assert!(!said.contains("Nothing is sent to Impeccable"), "login must no longer print the parting uploads line: {said}");
     (fake, env, root)
 }
 

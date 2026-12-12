@@ -287,7 +287,7 @@ fn login_offers_loop_connect_only_when_loop_is_installed_and_an_agent_is_not_con
     std::fs::write(macos.join("loop-hook"), "#!/bin/sh\nexit 0\n").unwrap();
     let (out, err) = login_output(&env, &home);
     assert!(
-        err.contains("Loop is installed. Connect Claude Code to it: impeccable loop connect\n"),
+        err.contains("Loop is installed. Connect Claude Code to it: npx impeccable loop connect\n"),
         "{err}"
     );
     assert_eq!(out, "");
@@ -341,9 +341,13 @@ fn login_and_status_draw_the_services_setup_read_for_this_project() {
     fake.route("GET", "/cli/v1/setup", 200, vec![("content-type", "application/json".into())], SETUP);
     let (out, err) = login_output(&env, &repo);
     assert_eq!(out, "", "stdout carries the link alone");
+    assert!(
+        !err.contains("Nothing is sent to Impeccable"),
+        "login must not print the parting uploads line: {err}"
+    );
     assert!(err.contains(
-        "Connected: Your agent.\n\
-         Not connected yet: Agent tools, Loop, GitHub pull requests.\n\
+        "Connected: Impeccable CLI.\n\
+         Not connected yet: MCP tools, Loop, GitHub pull requests.\n\
          Next: Add to GitHub:\n\
          https://github.com/apps/impeccable-critique/installations/new\n"
     ), "{err}");
@@ -355,6 +359,7 @@ fn login_and_status_draw_the_services_setup_read_for_this_project() {
     let status = impeccable(&env, &["status"]).current_dir(&repo).output().unwrap();
     assert!(status.status.success());
     let text = String::from_utf8_lossy(&status.stdout);
+    assert!(text.contains("Signed in as @ada"), "{text}");
     assert!(text.contains("This project: pristine.\n"), "{text}");
     // The Impeccable block in each installed agent's rule file, before the next step (REN-2056).
     let listed = text.replace('\\', "/");
