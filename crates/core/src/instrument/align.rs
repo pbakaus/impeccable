@@ -497,8 +497,11 @@ impl Walk<'_> {
                 if !skip_prose && el_paints && !paints_only_left_border(d, el) {
                     let r = self.doc(rect);
                     // An outline drawn outside the box (with its offset) is
-                    // the edge a reader sees.
-                    let ow = if matches!(d.style(el, "outlineStyle").as_str(), "" | "none") { 0.0 } else { px(&d.style(el, "outlineWidth")) };
+                    // the edge a reader sees — except a transient focus ring
+                    // on the currently focused element (`:focus` / `:focus-visible`).
+                    let focused = d.matches(el, ":focus").unwrap_or(false)
+                        || d.matches(el, ":focus-visible").unwrap_or(false);
+                    let ow = if focused || matches!(d.style(el, "outlineStyle").as_str(), "" | "none") { 0.0 } else { px(&d.style(el, "outlineWidth")) };
                     let out = if ow > 0.0 { (ow + px(&d.style(el, "outlineOffset"))).max(0.0) } else { 0.0 };
                     let r = R { l: r.l - out, t: r.t - out, r: r.r + out, b: r.b + out };
                     if visible_in_doc_and_clip(r, active_clip) {
@@ -4595,5 +4598,47 @@ mod tests {
         }
         let m3 = run(&d3);
         assert_eq!(m3.findings.len(), 2, "unrelated classless blocks must not collapse: {:#?}", m3.findings);
+    }
+
+    #[test]
+    fn focused_element_outline_does_not_expand_surface_edge() {
+        // 1. Focused textarea with :focus-visible outline: 2px solid + outline-offset: 2px
+        // stacked flush on x=40 with its unfocused labels/siblings must NOT fire align.left.
+        let (mut d, body) = page();
+        let form = d.add(Some(body), "form");
+        d.set_rect(form, 40.0, 40.0, 480.0, 320.0);
+        let lbl1 = para(&mut d, form, 40.0, 40.0, 200.0, "left", None);
+        let _ = lbl1;
+        let ta = d.add(Some(form), "textarea");
+        d.set_rect(ta, 40.0, 76.0, 420.0, 96.0);
+        d.set_style(ta, "backgroundColor", "rgb(255, 255, 255)");
+        d.set_style(ta, "borderTopWidth", "1px");
+        d.set_style(ta, "borderTopStyle", "solid");
+        d.set_style(ta, "borderTopColor", "rgb(200, 200, 200)");
+        d.set_style(ta, "outlineStyle", "solid");
+        d.set_style(ta, "outlineWidth", "2px");
+        d.set_style(ta, "outlineOffset", "2px");
+        d.el_mut(ta).selectors.push(":focus".into());
+        d.el_mut(ta).selectors.push(":focus-visible".into());
+        let lbl2 = para(&mut d, form, 40.0, 188.0, 200.0, "left", None);
+        let _ = lbl2;
+        let lbl3 = para(&mut d, form, 40.0, 224.0, 200.0, "left", None);
+        let _ = lbl3;
+        let m = run(&d);
+        assert!(
+            m.findings.is_empty(),
+            "focused element focus-ring outline must not expand its visual box: {:#?}",
+            m.findings
+        );
+
+        // 2. Unfocused surface with a static outline: 2px + outline-offset: 2px
+        // still counts its painted outline edge (4px left of x=40).
+        d.el_mut(ta).selectors.clear();
+        let m2 = run(&d);
+        assert!(
+            m2.findings.iter().any(|f| f.check == "align.left"),
+            "unfocused static outline should still expand the painted surface edge: {:#?}",
+            m2.findings
+        );
     }
 }
