@@ -252,6 +252,25 @@ pub fn build_manual_edit_evidence_value(cwd: &str, env: &Env, page_url: &Value) 
 /// A `sourceHint` comes from the page. It is kept only when its file exists
 /// and really sits inside the project, symlinks resolved, and is rebuilt from
 /// its location fields; anything else becomes null for every later stage.
+pub(crate) fn sanitize_project_source_hint(
+    hint: Option<&Value>,
+    cwd: &str,
+    root: Option<&std::path::Path>,
+) -> Value {
+    if !truthy(hint) {
+        return Value::Null;
+    }
+    let (file, _, line, column) = normalize_source_hint(hint);
+    let inside = !file.is_empty()
+        && std::fs::canonicalize(jsp::resolve(cwd, &[&file]))
+            .is_ok_and(|path| root.is_some_and(|root| path.starts_with(root)));
+    if inside {
+        json!({ "file": file, "line": line, "column": column })
+    } else {
+        Value::Null
+    }
+}
+
 fn keep_project_source_hints(mut entries: Vec<Value>, cwd: &str) -> Vec<Value> {
     let root = std::fs::canonicalize(cwd).ok();
     for entry in &mut entries {
@@ -259,15 +278,7 @@ fn keep_project_source_hints(mut entries: Vec<Value>, cwd: &str) -> Vec<Value> {
             continue;
         };
         for op in ops.iter_mut().filter(|op| truthy(op.get("sourceHint"))) {
-            let (file, _, line, column) = normalize_source_hint(op.get("sourceHint"));
-            let inside = !file.is_empty()
-                && std::fs::canonicalize(jsp::resolve(cwd, &[&file]))
-                    .is_ok_and(|path| root.as_ref().is_some_and(|root| path.starts_with(root)));
-            op["sourceHint"] = if inside {
-                json!({ "file": file, "line": line, "column": column })
-            } else {
-                Value::Null
-            };
+            op["sourceHint"] = sanitize_project_source_hint(op.get("sourceHint"), cwd, root.as_deref());
         }
     }
     entries

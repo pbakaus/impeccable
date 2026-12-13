@@ -70,7 +70,8 @@ pub fn mode_rules_block(env: &Env, cwd: &str, mode: &str) -> String {
 /// The PRESENTATION block printed after every roll: new-work.md's decision
 /// round, condensed. `build_path` is the recorded default and its file.
 pub fn presentation_block(env: &Env, cwd: &str, scope: &str, reroll: usize, degraded: bool, register: Option<&str>, mode: Option<&str>, build_path: Option<&(String, String)>) -> String {
-    let sq = crate::provider::detect(env, cwd).verb_cmd("serve-question");
+    let provider = crate::provider::detect(env, cwd);
+    let sq = provider.verb_cmd("serve-question");
     let present = fill(if reroll > 0 { t::PRESENT_REROLL } else { t::PRESENT_FIRST }, &[("SQ", &sq)]);
     // Operate and Read surfaces build in code whatever the project records;
     // the recorded default governs Persuade and Experience.
@@ -104,7 +105,13 @@ pub fn presentation_block(env: &Env, cwd: &str, scope: &str, reroll: usize, degr
     let wait = fill(t::PRESENT_WAIT, &[("SQ", &sq), ("WHEN", when)]);
     // The ask step leads a first roll only: a re-roll follows answers already given.
     let ask = if reroll == 0 { vec![t::PRESENT_ASK_FIRST] } else { vec![] };
-    [&[t::PRESENTATION_HEADER][..], &ask, &[present.as_str(), comps, &wait, &build, t::PRESENT_FALLBACK]].concat().join("\n") + "\n"
+    let mut out = [&[t::PRESENTATION_HEADER][..], &ask, &[present.as_str(), comps, &wait, &build, t::PRESENT_FALLBACK]].concat().join("\n") + "\n";
+    if !(scope == "direction" && single_card) && env.get("OPENAI_API_KEY").is_some_and(|v| !v.is_empty()) {
+        let gen = provider.verb_cmd("generate-image");
+        out.push_str(&fill(t::PRESENT_IMAGE_GEN, &[("GEN", &gen), ("MODEL", crate::generate_image::DEFAULT_MODEL)]));
+        out.push('\n');
+    }
+    out
 }
 
 struct ApiBudget {
@@ -157,8 +164,8 @@ fn fetch_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, scope: &str, key: &s
     let qs: Vec<String> = params.iter().map(|(k, v)| format!("{}={}", form_encode(k), form_encode(v))).collect();
     let url = format!("{}/roll?{}", api_base(env), qs.join("&"));
     let remaining = budget.remaining();
-    // Opted out: the roll API is not contacted.
-    if remaining.is_zero() || telemetry::telemetry_disabled(env, cwd) {
+    // An opt-out still rolls (it costs nothing); only IMPECCABLE_OFFLINE skips the request.
+    if remaining.is_zero() || telemetry::offline(env) {
         return None;
     }
     let res = telemetry::agent(&url, remaining).get(&url).set(telemetry::CLIENT_HEADER, &telemetry::client_header(env, cwd)).call().ok()?;
@@ -617,12 +624,9 @@ fn render_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &SeedArgs) -> Re
             return Ok((scope, reroll, fill(t::DEGRADED_SAFER, &pairs), true, RollMeta { worlds: vec![], api: false, pool_revision: None, hand_id: None }));
         }
         let degraded_register = if register == Some("bolder") { t::DEGRADED_BOLDER.to_string() } else { String::new() };
-        let no_challengers = match telemetry::opt_out_reason(env, cwd) {
-            Some(reason) => t::DEGRADED_OPTED_OUT.replace("@@OPTOUT@@", &reason),
-            None => t::DEGRADED_UNREACHABLE.to_string(),
-        };
+        let no_challengers = if telemetry::offline(env) { t::DEGRADED_OFFLINE } else { t::DEGRADED_UNREACHABLE };
         let mut pairs = common.clone();
-        pairs.push(("NOCHALLENGERS", &no_challengers));
+        pairs.push(("NOCHALLENGERS", no_challengers));
         pairs.push(("DEGRADEDHEADER", &degraded_header));
         pairs.push(("DEGRADEDREGISTER", &degraded_register));
         pairs.push(("ASSIGNED_OR_DEALT", &assigned_or_dealt));
@@ -668,7 +672,8 @@ fn render_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &SeedArgs) -> Re
     } else {
         String::new()
     };
-    let telemetry_block = if data.source == "api" {
+    // The choice ping is skipped when telemetry is off, so the agent is not asked for it.
+    let telemetry_block = if data.source == "api" && !telemetry::telemetry_disabled(env, cwd) {
         let mut pairs = common.clone();
         pairs.push(("TELEMETRY_CHOICE", if scope == "direction" { t::TELEMETRY_CHOICE_DIRECTION } else { t::TELEMETRY_CHOICE_SURFACE }));
         fill(t::TELEMETRY_BLOCK, &pairs)
@@ -1384,15 +1389,16 @@ mod tests {
             assert!(out.contains("PRESENTATION"));
             assert!(!out.contains("rerun this command once"));
         }
-        for off in [false, true] {
+        for (requests, off) in [(1, false), (2, true)] {
             let out = seed_api_options(&proj, &skill, &base, &["--scope", "surface", "--from", "k1"], true, off);
             assert!(out.contains("WORLD: settled (teletext-service, seeded from the catalog)."));
             assert!(!out.contains("QUALITY BAR:"));
             assert!(!out.contains("Microfiche"));
-            for part in ["COMPOSITION CHALLENGERS (identity-free;", "Working layout", "TELEMETRY:"] {
-                assert_eq!(out.contains(part), !off, "{out}");
+            for part in ["COMPOSITION CHALLENGERS (identity-free;", "Working layout"] {
+                assert!(out.contains(part), "an opt-out still gets compositions: {out}");
             }
-            assert_eq!(seen.lock().unwrap().len(), 1, "opted out, no request");
+            assert_eq!(out.contains("TELEMETRY:"), !off, "{out}");
+            assert_eq!(seen.lock().unwrap().len(), requests, "an opt-out still rolls");
             let req = seen.lock().unwrap().last().unwrap().clone();
             assert_eq!(req.0, "GET");
             assert!(req.2.starts_with("impeccable/"));
@@ -1514,15 +1520,17 @@ mod tests {
     }
 
     #[test]
-    fn opted_out_rolls_never_contact_the_roll_api() {
+    fn opted_out_rolls_deal_worlds_but_track_nothing() {
+        // Catches an opt-out costing the person their catalog worlds (Loop answer
+        // 01a25207), or the roll asking for or storing the choice ping's fields.
         let (proj, skill) = fixture("opt-out", &[("mode-persuade", MODE_FILE)]);
         let (base, seen) = roll_api();
         let home = proj.join("home");
         std::fs::create_dir_all(home.join(".impeccable")).unwrap();
         std::fs::write(home.join(".impeccable/config.json"), r#"{"telemetry": false}"#).unwrap();
         let out = seed_api(&proj, &skill, &base, &["--scope", "direction", "--from", "k1"]);
-        assert!(out.contains("telemetry is off (") && !out.contains("rerun this command once"), "{out}");
-        assert!(seen.lock().unwrap().is_empty(), "no roll request");
+        assert!(out.contains("source: api") && out.contains("Teletext") && !out.contains("TELEMETRY:"), "{out}");
+        assert_eq!(seen.lock().unwrap().iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["GET"], "one roll request");
         // No telemetry fields are written, only the key behind the reference.
         let record: Value = serde_json::from_str(&std::fs::read_to_string(proj.join(".impeccable/questions/roll.json")).unwrap()).unwrap();
         assert!(record.get("poolRevision").is_none() && record.get("source").is_none(), "{record}");
@@ -1683,5 +1691,25 @@ mod tests {
         let key = tl(&proj).resolve(&reference).unwrap();
         assert!(key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()), "{key}");
         assert_eq!(tl(&proj).reference(&key).unwrap(), reference, "the searched path agrees with the fresh one");
+    }
+
+    #[test]
+    fn presentation_emits_image_gen_fallback_when_openai_key_set() {
+        let mut env = Env::from([("IMPECCABLE_SELF".to_string(), "impeccable".to_string())]);
+        let no_key = super::presentation_block(&env, ".", "direction", 0, false, None, Some("persuade"), None);
+        assert!(!no_key.contains("IMAGE_GEN_AVAILABLE:"), "{no_key}");
+
+        env.insert("OPENAI_API_KEY".to_string(), "sk-test".to_string());
+        let with_key = super::presentation_block(&env, ".", "direction", 0, false, None, Some("persuade"), None);
+        assert!(with_key.contains("- IMAGE_GEN_AVAILABLE: Prefer a harness-native image tool whenever one exists."), "{with_key}");
+        assert!(with_key.contains("Visualizing a direction before building it measurably strengthens the result."), "{with_key}");
+
+        // Single-card degraded direction rounds declare no comp, so no image-gen line.
+        let degraded = super::presentation_block(&env, ".", "direction", 0, true, None, Some("persuade"), None);
+        assert!(!degraded.contains("IMAGE_GEN_AVAILABLE:"), "{degraded}");
+
+        // Degraded surface rounds still declare comps, so they keep the image-gen fallback line.
+        let degraded_surface = super::presentation_block(&env, ".", "surface", 0, true, None, Some("persuade"), None);
+        assert!(degraded_surface.contains("- IMAGE_GEN_AVAILABLE: Prefer a harness-native image tool whenever one exists."), "{degraded_surface}");
     }
 }

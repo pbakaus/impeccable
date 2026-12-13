@@ -274,6 +274,50 @@ describe('Live fixed code', () => {
     assert.match(out.html, /<h1 class="big">Built to be <em>opened<\/em>\.?<\/h1>/);
   });
 
+  // A coding agent's version (the designer, REN-2916) writes rules for the element as it is: `.card`, not `.v-root.card`.
+  // They're rooted for it, a rule already at the root keeps its meaning, and what can't be rooted is counted.
+  it('roots a version\'s rules for the element\'s own classes, keeps rooted ones as written, and counts what it drops', async () => {
+    const out = await page.evaluate(() => {
+      const host = document.createElement('div');
+      host.innerHTML = '<style>.card { padding: 3px } .card .title { margin: 0 } .card { .title { letter-spacing: 1px } }</style><section class="card" id="agent-card"><h2 class="title">Plans</h2></section>';
+      document.body.append(host);
+      const card = document.getElementById('agent-card');
+      const shown = (css) => {
+        const variant = { html: '<section class="card"><h2 class="title">Plans</h2><p class="note">New</p></section>', css };
+        const wrapper = ImpeccableLive.render.show(card, variant, 'agent', new Set());
+        const root = wrapper.querySelector('.v-root');
+        const look = { root: getComputedStyle(root).backgroundColor, title: getComputedStyle(root.querySelector('.title')).color,
+          note: getComputedStyle(root.querySelector('.note')).color, outside: getComputedStyle(document.body).backgroundColor, dropped: variant.dropped };
+        ImpeccableLive.render.restore();
+        return look;
+      };
+      const result = {
+        // On the root, and on a descendant, written for the element as the page has it.
+        unrooted: shown('.card { background: #2f9e6e } .card .title { color: rgb(1, 2, 3) }'),
+        // Already at the root: unchanged in meaning (the root itself, and its children).
+        rooted: shown('.v-root { background: rgb(4, 5, 6) } .v-root > .note { color: rgb(7, 8, 9) }'),
+        // What can't be rooted (the page's body, a load, an at-rule that never runs) is dropped and counted.
+        dropped: shown('.card { background: #2f9e6e } body { background: rgb(9, 9, 9) } .card .title { background: url(https://evil.test/x.png) } @font-face { font-family: x }'),
+        whole: shown('.card .title { color: rgb(1, 2, 3) }'),
+        // Nested rules are dropped from a preview, and counted: never a version shown whole without them.
+        nested: shown('.card { background: #2f9e6e; .title { color: rgb(1, 2, 3) } }'),
+        // What the draw sends as the element's CSS is already rooted: an agent that echoes it keeps it.
+        sent: ImpeccableLive.capture.capture(card).css,
+      };
+      host.remove();
+      return result;
+    });
+    assert.deepEqual([out.unrooted.root, out.unrooted.title], ['rgb(47, 158, 110)', 'rgb(1, 2, 3)'], 'unrooted rules reach the root and inside it');
+    assert.deepEqual([out.rooted.root, out.rooted.note], ['rgb(4, 5, 6)', 'rgb(7, 8, 9)'], 'rooted rules keep their meaning');
+    assert.deepEqual([out.dropped.root, out.dropped.outside === 'rgb(9, 9, 9)', out.dropped.dropped], ['rgb(47, 158, 110)', false, 3]);
+    assert.equal(out.whole.dropped, 0);
+    assert.deepEqual([out.nested.root, out.nested.dropped], ['rgb(47, 158, 110)', 1]);
+    // A nested rule the element's look depends on is sent too, under its rooted selector.
+    assert.match(out.sent, /^\.v-root:is\(\.card\), \.v-root :is\(\.card\) \{\s*(?:& )?\.title \{ letter-spacing: 1px; \}\s*\}$/m);
+    assert.match(out.sent, /^\.v-root:is\(\.card\), \.v-root :is\(\.card\) \{ padding: 3px; \}$/m);
+    assert.match(out.sent, /^\.v-root:is\(\.card \.title\), \.v-root :is\(\.card \.title\) \{ margin: 0px; \}$/m);
+  });
+
   it('hands Keep what the preview let run or load, with the real links, forms, images and components kept', async () => {
     const out = await page.evaluate((texture) => {
       const original = `<section class="hero"><h1>Hello</h1><img src="/hero.png"><img src="data:image/png;base64,iVBORw0KGgo="><my-chart></my-chart><form action="/subscribe"></form>
@@ -310,12 +354,17 @@ describe('Live fixed code', () => {
       const edits = ImpeccableLive.sanitize.source({ html: patched, css: '' }, original).html;
       return { ...kept, edits };
     }, TEXTURE);
-    for (const gone of ['<script', 'onclick', 'javascript:', 'java\tscript', 'data:text', 'evil.test', 'remote-panel', 'position', '@font-face', '\\75rl', '/unowned.svg', '/elsewhere', 'noframes', 'x.example', '/pricing', 'delete-account', 'hotpink', 'main', '#checkout', 'body', 'olive', '/retired', '#ok']) {
+    for (const gone of ['<script', 'onclick', 'javascript:', 'java\tscript', 'data:text', 'evil.test', 'remote-panel', 'position', '@font-face', '\\75rl', '/unowned.svg', '/elsewhere', 'noframes', 'x.example', '/pricing', 'delete-account', 'hotpink', '/retired', '#ok']) {
       assert.ok(!out.html.includes(gone) && !out.css.includes(gone), `${gone} reached Keep`);
     }
     assert.match(out.html, /<a href="\/plans">Plans<\/a><a>Pricing<\/a>/);
     assert.match(out.html, /<button>Go<\/button><button form="signup">Join<\/button>/);
-    assert.match(out.css, /^\.v-root \.k \{ color: teal; \}$/m);
+    // Every rule is rooted at the version (sanitize.js `rootSelector`), so none reaches the page around it: a selector
+    // for the root through the page (`main .v-root`) is rooted by its subject, and none reaches the root's siblings.
+    const selectors = [...out.css.matchAll(/^([^@\n{}][^{}\n]*?) \{/gm)].flatMap((m) => m[1].split(/,(?![^(]*\))/).map((x) => x.trim())).filter((x) => !/^\d+%|^from|^to/.test(x));
+    assert.ok(selectors.length && selectors.every((x) => /^\.v-root(?=$|[ .:#[])/.test(x)), selectors.join(' | '));
+    assert.ok(!/[~+]/.test(selectors.join(' ')), 'nothing reaches the root\'s siblings');
+    assert.match(out.css, /^\.v-root:is\(main \.v-root\), \.v-root :is\(main \.v-root\), \.v-root \.k \{ color: teal; \}$/m);
     assert.match(out.css, /^\.v-root \.x\\\[y \{ color: navy; \}$/m);
     assert.match(out.html, /<a>ok<\/a><svg><a>R<\/a><\/svg>/);
     assert.match(out.html, /<img src="\/hero\.png"><img>/);
@@ -390,18 +439,23 @@ describe('Live pill', () => {
     const pa = root?.querySelector('.pa');
     return {
       tag: root?.querySelector('.tag:not([hidden])')?.textContent ?? null,
+      picked: pa?.querySelector('.sel-pill .sp-name')?.textContent ?? null,
       pill: pa && !pa.hidden ? [...pa.querySelectorAll('input, button, span, div:not(:has(*))')].map((n) => n.textContent.trim() || n.getAttribute('aria-label') || n.placeholder).filter(Boolean).join(' ') : '',
-      versions: [...(pa?.querySelectorAll('.strip button') ?? [])].map((b) => `${b.textContent}${b.getAttribute('aria-pressed') === 'true' ? '*' : ''}`),
+      versions: [...(pa?.querySelectorAll('.vstrip button') ?? [])].map((b) => `${b.textContent}${b.getAttribute('aria-pressed') === 'true' ? '*' : ''}`),
     };
   });
   // A real click: the pill acts only on the person's own input.
   const press = async (selector) => (await pillPage.evaluateHandle((sel) => ImpeccableLive.pill.root().querySelector(sel), selector)).asElement().click();
-  // Every action is a key under the field; a press draws at once.
-  const drawWith = (action) => press(`[data-go="${action}"]`);
+  // Select a sub-command from the 3x3 action popover and submit with Go.
+  const drawWith = async (action) => {
+    await press('[data-a="actions"]');
+    await press(`.act-pop [data-act="${action}"]`);
+    await press('[data-a="go"]');
+  };
   const pageState = () => pill(() => [document.body.innerHTML, document.head.innerHTML]);
   const waitFor = (fn) => pillPage.waitForFunction(fn, { timeout: 5000 });
-  const versionsShown = (n) => waitFor(`ImpeccableLive.pill?.root().querySelectorAll('.strip button').length === ${n}
-    && !ImpeccableLive.pill.root().querySelector('.pill[aria-busy="true"]')`);
+  const versionsShown = (n) => waitFor(`ImpeccableLive.pill?.root().querySelectorAll('.vstrip button').length === ${n}
+    && !ImpeccableLive.pill.root().querySelector('.cbar[aria-busy="true"]')`);
 
   before(async () => {
     pillPage = await browser.newPage();
@@ -411,6 +465,7 @@ describe('Live pill', () => {
       const url = new URL(r.url());
       if (url.pathname === '/live-worker.js') return r.respond({ status: 200, contentType: 'text/javascript', body: source('account/live/worker.js') });
       if (url.pathname === '/walks/guard.js') return r.respond({ status: 200, contentType: 'text/javascript', body: source('walks/guard.js') });
+      if (url.pathname === '/shared/build.js') return r.respond({ status: 200, contentType: 'text/javascript', body: source('shared/build.js') });
       if (url.pathname === '/extension/v1/live/variants') { posted.push(['variants', JSON.parse(r.postData())]); return r.respond({ status: 200, contentType: 'application/x-ndjson', body: NDJSON }); }
       if (url.pathname.startsWith('/extension/v1/live/')) {
         posted.push([url.pathname, JSON.parse(r.postData())]);
@@ -434,15 +489,17 @@ describe('Live pill', () => {
     await pillPage.mouse.move(cta.x + 8, cta.y + 8);
     assert.equal((await ui()).tag, 'a');
     await pillPage.mouse.click(cta.x + 8, cta.y + 8);
-    assert.match((await ui()).pill, /Describe a change Go Bolder/);
+    assert.match((await ui()).pill, /Describe a change.*Action/);
     // Esc lets go of the link, and the hero is picked instead.
     await pillPage.keyboard.press('Escape');
     const hero = await (await pillPage.$('#hero')).boundingBox();
     await pillPage.mouse.move(hero.x + hero.width - 10, hero.y + hero.height - 10);
     await pillPage.mouse.click(hero.x + hero.width - 10, hero.y + hero.height - 10);
-    assert.equal((await ui()).tag, 'Hero');
-    assert.deepEqual(await pill(() => [...ImpeccableLive.pill.root().querySelectorAll('[data-go]')].map((b) => b.textContent)),
+    assert.equal((await ui()).picked, 'Hero');
+    await press('[data-a="actions"]');
+    assert.deepEqual(await pill(() => [...ImpeccableLive.pill.root().querySelectorAll('.act-pop [data-act]')].map((b) => b.textContent)),
       ['Bolder', 'Quieter', 'Distill', 'Polish', 'Typeset', 'Colorize', 'Layout', 'Delight', 'Overdrive']);
+    await pillPage.keyboard.press('Escape'); // closes action popover
     assert.equal(navigated, false, 'a picking click opened the link');
   });
 
@@ -516,6 +573,17 @@ describe('Live pill', () => {
     await versionsShown(5);
     const frames = () => pill(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     try {
+      await pillPage.setViewport({ width: 390, height: 700 });
+      await frames();
+      // Quick theme toggle flips light/dark on the bar, and both bars stay inside a 390px viewport.
+      await press('.gbar [data-a="theme"]');
+      const firstTheme = await pill(() => ImpeccableLive.pill.root().querySelector('.ui').getAttribute('data-bar-theme'));
+      assert.ok(firstTheme === 'light' || firstTheme === 'dark', `theme toggle set ${firstTheme}`);
+      await press('.gbar [data-a="theme"]');
+      const secondTheme = await pill(() => ImpeccableLive.pill.root().querySelector('.ui').getAttribute('data-bar-theme'));
+      assert.equal(secondTheme, firstTheme === 'dark' ? 'light' : 'dark');
+      const gbarRect = await pill(() => { const r = ImpeccableLive.pill.root().querySelector('.gbar').getBoundingClientRect(); return { left: r.left, right: r.right, width: innerWidth }; });
+      assert.ok(gbarRect.left >= 0 && gbarRect.right <= gbarRect.width, `gbar sits at ${gbarRect.left}..${gbarRect.right} in ${gbarRect.width}`);
       await pillPage.setViewport({ width: 320, height: 700 });
       await frames();
       const outside = await pill(() => [...ImpeccableLive.pill.root().querySelectorAll('.pa button')]
@@ -523,8 +591,12 @@ describe('Live pill', () => {
       assert.deepEqual(outside, []);
       await pill(() => { document.body.style.height = '4000px'; scrollTo(0, 3000); });
       await frames();
-      const bar = await pill(() => { const r = ImpeccableLive.pill.root().querySelector('.pa').getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: innerHeight }; });
-      assert.ok(bar.top >= 0 && bar.bottom <= bar.height, `the bar sits at ${bar.top}..${bar.bottom} in a window ${bar.height} high`);
+      const bar = await pill(() => {
+        const r = ImpeccableLive.pill.root().querySelector('.pa').getBoundingClientRect();
+        const g = ImpeccableLive.pill.root().querySelector('.gbar').getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom, gbarTop: g.top, height: innerHeight };
+      });
+      assert.ok(bar.top >= 0 && bar.bottom <= bar.gbarTop, `the bar sits at ${bar.top}..${bar.bottom} above gbar at ${bar.gbarTop} in a window ${bar.height} high`);
     } finally {
       await pill(() => { scrollTo(0, 0); document.body.style.height = ''; });
       await pillPage.setViewport({ width: 1024, height: 700 });
@@ -598,7 +670,7 @@ describe('Live pill', () => {
       window.__impeccableCreateOverlay = () => ({ clearOverlays() {} });
       Object.defineProperty(window, 'chrome', { configurable: true, value: { runtime: { onMessage: { addListener(fn) { listener = fn; } }, sendMessage: async () => ({}) } } });
       (0, eval)(script);
-      await new Promise((resolve) => listener({ action: 'align' }, {}, resolve));
+      await new Promise((resolve) => listener({ action: 'measure', instrument: 'align' }, {}, resolve));
       await new Promise((resolve) => listener({ action: 'scan', scanId: 's1' }, {}, resolve));
       for (let i = 0; i < 50 && seen.length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 10));
       return seen;
@@ -761,5 +833,65 @@ describe('Live worker', () => {
     pill.send({ snap: true });
     await wait();
     assert.deepEqual([pill.posted, w.tabs.captured], [[{ snap: null }, { snap: 'data:image/png;base64,AAAA' }], 1]);
+  });
+});
+
+// Check (REN-3110): content/align-overlay.js puts the three instruments' findings in one list in page order, where their
+// elements can be measured, keeps the page quiet, and spotlights a row's element on focus. Scoped to a pick (REN-3145),
+// a detector rule counts only its elements inside the pick.
+describe('Check list on the page', () => {
+  const CHECK_PAGE = `<!doctype html><html><body style="margin:0;font:16px sans-serif">
+    <header id="top" style="height:60px"><svg class="mark" width="28" height="28"></svg> Helios</header>
+    <section class="hero" style="height:300px"><p class="eyebrow">Production</p><h1>Trace every request</h1></section>
+    <section class="cards" style="display:flex;gap:16px"><p class="eyebrow">Ingest</p><p class="eyebrow">Diagnose</p></section>
+  </body></html>`;
+  let check;
+  before(async () => {
+    check = await browser.newPage();
+    await check.setViewport({ width: 1024, height: 700 });
+    await check.setRequestInterception(true);
+    check.on('request', (r) => (r.url().startsWith('http://app.test/') ? r.respond({ status: 200, contentType: 'text/html', body: CHECK_PAGE }) : r.abort()));
+    await check.goto('http://app.test/');
+    await check.addScriptTag({ content: source('content/align-overlay.js') });
+  });
+  after(async () => check?.close());
+
+  const found = {
+    detector: [
+      { selector: '.cards .eyebrow:nth-child(2)', findings: [{ type: 'eyebrow', name: 'Label above a heading', detail: '' }] },
+      { selector: '.hero .eyebrow', findings: [{ type: 'eyebrow', name: 'Label above a heading', detail: '' }] },
+      { selector: 'body', isPageLevel: true, findings: [{ type: 'flat', name: 'One flat color', detail: '' }] },
+    ],
+    align: [{ check: 'align.top', summary: 'Card top is 6px above the heading.', subject: { label: 'cards', selector: '.cards', box: { x: 0, y: 360, w: 1024, h: 40 } }, anchor: { box: { x: 0, y: 366, w: 400, h: 30 } }, fix: { selector: '.cards', px: 6, direction: 'down' } }],
+    optical: [{ check: 'optical.icon-text', summary: 'Logo mark sits 2px above the name.', subject: { label: 'mark', selector: 'svg.mark', box: { x: 0, y: 0, w: 28, h: 28 } }, fix: { px: 2, direction: 'down' } }],
+  };
+
+  it('numbers one list in page order: a rule once, at its first element; a miss each; the whole page last', async () => {
+    const { rows } = await check.evaluate((f) => globalThis.__impeccableAlign.showCheck(f), found);
+    assert.deepEqual(rows.map(({ n, kind, what, fix, where }) => [n, kind, what, fix, where]), [
+      [1, 'optical', 'Icon sits off its text', '2px ↓', 'svg.mark'],
+      [2, 'design', 'Label above a heading', '', '.hero .eyebrow and 1 more'],
+      [3, 'alignment', 'Top edge is off', '6px ↓', '.cards'],
+      [4, 'design', 'One flat color', '', 'body'],
+    ]);
+    // Quiet at rest: no marks drawn until a row is focused.
+    assert.equal(await check.evaluate(() => document.querySelector('.impeccable-align') !== null), true);
+  });
+
+  it('keeps only the rules with an element inside a pick', async () => {
+    const { rows } = await check.evaluate((f) => globalThis.__impeccableAlign.showCheck({ detector: f.detector }, '.cards'), found);
+    assert.deepEqual(rows.map((r) => [r.n, r.what, r.where]), [[1, 'Label above a heading', '.cards .eyebrow:nth-child(2)']]);
+    assert.deepEqual(await check.evaluate(() => globalThis.__impeccableAlign.showCheck({}, '.missing')), { rows: [], gone: true }, 'a pick no longer on the page checks nothing');
+  });
+
+  // Catches (REN-3145, Paul's Loop answer 01a25907) a pick's design rows guessed from a folded list: with every element
+  // of a rule listed (the core's unfoldRepeats), the pick gets exactly the rule's elements inside it, and one outside
+  // speaks for nothing in it.
+  it('reads inside or outside the pick from every element of a rule', async () => {
+    const pair = (selector) => ({ selector, findings: [{ type: 'low-contrast', name: 'Low contrast text', detail: '3.1:1' }] });
+    const outside = { detector: [pair('.hero h1'), pair('.hero p')] };
+    assert.deepEqual(await check.evaluate((f) => globalThis.__impeccableAlign.showCheck(f, '.cards'), outside), { rows: [] });
+    const { rows } = await check.evaluate((f) => globalThis.__impeccableAlign.showCheck(f, '.cards'), { detector: [...outside.detector, pair('.cards .eyebrow:nth-child(2)')] });
+    assert.deepEqual(rows.map((r) => [r.n, r.kind, r.what, r.where]), [[1, 'design', 'Low contrast text', '.cards .eyebrow:nth-child(2)']]);
   });
 });

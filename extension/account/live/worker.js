@@ -234,10 +234,11 @@ export function serveLive({ session, chosen, signIn }) {
     void run.finally(() => { if (injecting.get(tabId) === run) injecting.delete(tabId); });
     return run;
   };
-  /** Live into tab `tabId` and remembered as that tab's document: for Loop (account/live/loop.js). */
+  /** Live into tab `tabId` and remembered as that tab's document: for Loop (account/live/loop.js). Injected quietly so
+   * focusing a tab never enters picker mode before Loop takes ownership in browse mode. */
   async function start(tabId, expected) {
     if ((await state()) !== 'ready') return null;
-    const id = await injectOnce(tabId, expected);
+    const id = await injectOnce(tabId, expected, true);
     if (id) await docs.set(tabId, id);
     return id;
   }

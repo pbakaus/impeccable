@@ -1,7 +1,7 @@
 {
   "steps": [
     {
-      "stdout": "EMBEDDED: assets/a.png (png tEXt, 40 chars)\n",
+      "stdout": "EMBEDDED: assets/a.png (png tEXt, 40 chars)\nIMAGE_TOOLS: <IMAGE_TOOLS_PROBE>\n",
       "stderr": "",
       "exit": 0,
       "signal": null

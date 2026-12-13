@@ -18,22 +18,26 @@ mod critique_frames;
 mod shot;
 mod shot_views;
 mod font_render;
-mod foundations;
 mod router;
 pub use router::{is_scan, run, InstalledPack};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 mod loop_connect;
+mod loop_signin;
+mod claude_session;
 mod codex_trust;
 mod codex_session;
+mod hook_trust;
 mod loop_install;
 mod designer;
+mod designer_hook;
 mod agent_block;
 mod harness_catalog;
 mod agent_lines;
 mod switch_sync;
 
 mod setup_report;
+mod engine_cleanup;
 mod install_sign_in;
 mod walkthrough;
 

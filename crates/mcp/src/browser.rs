@@ -77,14 +77,15 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({ "name": "browser_open", "description": "Open a page in the person's own Chrome (they allow each site once or always); answers with its accessibility tree, each control's [ref] beside it.",
             "inputSchema": { "type": "object", "properties": { "url": { "type": "string" } }, "required": ["url"] } }),
-        json!({ "name": "browser_act", "description": "Act on the open page by a control's ref (or x, y): goto, back, click, type, press, scroll, or set the viewport (a real 390 wide). Answers with the tree after.",
+        json!({ "name": "browser_act", "description": "Act on the open page by a control's ref (or x, y): goto, back, click, hover, drag (toRef or toX, toY), type, press, scroll, or set the viewport (a real 390 wide). Answers with the tree after.",
             "inputSchema": { "type": "object", "properties": {
-                "op": { "type": "string", "enum": ["goto", "back", "click", "type", "press", "scroll", "viewport"] },
-                "ref": { "type": "integer" }, "x": num(), "y": num(), "dx": num(), "dy": num(), "width": num(), "height": num(),
+                "op": { "type": "string", "enum": ["goto", "back", "click", "hover", "drag", "type", "press", "scroll", "viewport"] },
+                "ref": { "type": "integer" }, "x": num(), "y": num(), "toRef": { "type": "integer" }, "toX": num(), "toY": num(),
+                "dx": num(), "dy": num(), "width": num(), "height": num(),
                 "text": { "type": "string" }, "key": { "type": "string" }, "url": { "type": "string" } }, "required": ["op"] } }),
-        json!({ "name": "browser_look", "description": "Look at the open page: a screenshot, a zoomed region (x, y, w, h), a motion filmstrip, computed styles and tokens or ink edges of a ref or point, the tree, align (edges off by a few px, as JSON) or a view of the screen.",
+        json!({ "name": "browser_look", "description": "Look at the open page: a screenshot, a zoomed region (x, y, w, h), a motion filmstrip, computed styles and tokens or ink edges of a ref or point, the tree, console errors, failed network requests, align (edges off by a few px, as JSON) or a view of the screen.",
             "inputSchema": { "type": "object", "properties": {
-                "kind": { "type": "string", "enum": ["screenshot", "zoom", "filmstrip", "styles", "ink", "tree", "align", "view"] },
+                "kind": { "type": "string", "enum": ["screenshot", "zoom", "filmstrip", "styles", "ink", "tree", "console", "network", "align", "view"] },
                 "view": { "type": "string", "enum": ["squint", "notan", "weight", "guides", "boxes", "gaps"] },
                 "ref": { "type": "integer" }, "x": num(), "y": num(), "w": num(), "h": num(), "seconds": num() }, "required": ["kind"] } }),
         json!({ "name": "browser_end", "description": "End your browser session and hand the tab back.",

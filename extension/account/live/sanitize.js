@@ -144,6 +144,24 @@
 
   const ROOTED = /^\.v-root(?=$|[ \t\n\f\r.#:[>~+])/;
 
+  // A selector the agent wrote for the element as it is (`.card`, `.page .card .title`), not at the version's root:
+  // rooted by its subject, as the root itself (`.v-root:is(.card)`) and inside it (`.v-root :is(.card .title)`). `:is()`
+  // matches its ancestors against the page, so a rule that reaches the element through the page around it still does.
+  // One already at the root keeps its meaning. A trailing pseudo-element stays outside `:is()`, where it must be.
+  // `:root` (the captured element's custom properties, capture.js) becomes the root, so they still inherit; `html` and
+  // `body` can't be rooted (their margins and backgrounds would land on the version), so they are dropped.
+  function rootSelector(sel) {
+    if (ROOTED.test(sel)) return [sel];
+    if (/^[ \t\n\f\r]*[>~+]/.test(sel)) return [];
+    if (/^:root$/i.test(sel)) return ['.v-root'];
+    if (/^(?:html|body)(?:[.#:[][^ \t\n\f\r>~+]*)?$/i.test(sel)) return [];
+    const pe = scan(sel, (i) => sel[i] === ':' && sel[i + 1] === ':');
+    const subject = cssTrim(sel.slice(0, pe));
+    const pseudo = sel.slice(pe);
+    if (!subject) return [];
+    return [`.v-root:is(${subject})${pseudo}`, `.v-root :is(${subject})${pseudo}`];
+  }
+
   // Rooted, and not reaching the root's siblings (`.v-root ~ main`, `.v-root + main`): the preview's @scope held such a
   // rule inside the variant, but in the source it would style the page around it.
   function within(sel) {
@@ -171,45 +189,51 @@
     return true;
   }
 
-  function walk(rules, hoisted, allow, names) {
+  function walk(rules, hoisted, allow, names, dropped) {
     const out = [];
     for (const rule of rules) {
-      if (badCss(rule.cssText, allow)) continue;
+      if (badCss(rule.cssText, allow)) { dropped.n += 1; continue; }
       if (rule instanceof CSSStyleRule) {
-        const sels = splitSelectors(rule.selectorText).filter((s) => ROOTED.test(s));
-        if (!sels.length) continue;
-        if (escaped(rule.style)) continue;
+        const sels = splitSelectors(rule.selectorText).flatMap(rootSelector).filter(within);
+        if (!sels.length || escaped(rule.style)) { dropped.n += 1; continue; }
         // A fixed layer could cover the whole page, or pass for browser or extension UI.
         if (pinned(rule.style)) rule.style.removeProperty('position');
         if (rule.style.animationName) {
           rule.style.animationName = rule.style.animationName.split(',').map((n) => names.get(n.trim()) ?? n.trim()).join(', ');
         }
-        // Nested rules (CSS nesting) are dropped; only the rule's own declarations survive.
+        // Nested rules (CSS nesting) are dropped, and counted; only the rule's own declarations survive.
+        dropped.n += rule.cssRules?.length ?? 0;
         const body = rule.style.cssText;
         if (body) out.push(`${sels.map((s) => `:scope > ${s}`).join(', ')} { ${body} }`);
       } else if (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule || (globalThis.CSSContainerRule && rule instanceof CSSContainerRule)) {
-        const inner = walk(rule.cssRules, hoisted, allow, names);
+        const inner = walk(rule.cssRules, hoisted, allow, names, dropped);
         const at = rule instanceof CSSMediaRule ? '@media' : rule instanceof CSSSupportsRule ? '@supports' : '@container';
         if (inner.length) out.push(`${at} ${rule.conditionText} { ${inner.join('\n')} }`);
       } else if (rule instanceof CSSKeyframesRule) {
-        if (!keyframes(rule)) continue;
+        if (!keyframes(rule)) { dropped.n += 1; continue; }
         rule.name = names.get(rule.name);
         hoisted.push(rule.cssText);
-      }
-      // Everything else (@font-face, @import, @layer, @property, @scope, @page…) is dropped.
+      } else dropped.n += 1;
+      // Everything else (@font-face, @import, @layer, @property, @scope, @page…) is dropped, and counted.
     }
     return out;
   }
 
-  // Returns the stylesheet text for one variant, scoped under its wrapper.
-  function css(source, id, allow = new Set()) {
+  /**
+   * The stylesheet text for one variant, scoped under its wrapper, and `dropped`: how many of its rules didn't make it
+   * (a selector that can't be rooted, a load, an escape, an at-rule that never runs), so a version shown without some
+   * of its styles never passes for whole.
+   */
+  function scoped(source, id, allow = new Set()) {
     const sheet = new CSSStyleSheet();
-    try { sheet.replaceSync(String(source ?? '')); } catch { return ''; }
+    try { sheet.replaceSync(String(source ?? '')); } catch { return { text: '', dropped: String(source ?? '').trim() ? 1 : 0 }; }
     const hoisted = [];
+    const dropped = { n: 0 };
     const safeId = String(id).replace(/[^\w-]/g, '');
-    const scoped = walk(sheet.cssRules, hoisted, allow, keyframeNames(sheet.cssRules, new Map(), safeId));
-    return `${hoisted.join('\n')}\n@scope ([data-live-variant="${safeId}"]) {\n${scoped.join('\n')}\n}`;
+    const rules = walk(sheet.cssRules, hoisted, allow, keyframeNames(sheet.cssRules, new Map(), safeId), dropped);
+    return { text: `${hoisted.join('\n')}\n@scope ([data-live-variant="${safeId}"]) {\n${rules.join('\n')}\n}`, dropped: dropped.n };
   }
+  const css = (source, id, allow) => scoped(source, id, allow).text;
 
   /* ------------------------------ source mode (Keep) ------------------------------ */
   // What Keep hands the person's coding agent (REN-2931): the same rules for what may run or load as the preview, without
@@ -237,9 +261,9 @@
     for (const rule of rules) {
       if (badCss(rule.cssText, allow)) continue;
       if (rule instanceof CSSStyleRule) {
-        // As in the preview, only selectors rooted at the variant (.v-root, which its html carries) pass: a rule for
-        // `body` was never shown. Selectors stay as written, unscoped.
-        const sels = splitSelectors(rule.selectorText).filter(within);
+        // As in the preview, selectors are rooted at the variant (.v-root, which its html carries); one that can't be
+        // was never shown. Otherwise unscoped.
+        const sels = splitSelectors(rule.selectorText).flatMap(rootSelector).filter(within);
         if (!sels.length || escaped(rule.style)) continue;
         if (pinned(rule.style)) rule.style.removeProperty('position');
         // As in the preview, nested rules are dropped: the agent gets what was shown.
@@ -272,5 +296,8 @@
     return out;
   }
 
-  (globalThis.ImpeccableLive ??= {}).sanitize = { html, css, urls, source };
+    /** A selector list rooted at the version (`rootSelector` on each), as the captured element's CSS is sent: '' if none can be. */
+  const rooted = (text) => splitSelectors(String(text ?? '')).flatMap(rootSelector).join(', ');
+
+  (globalThis.ImpeccableLive ??= {}).sanitize = { html, css, scoped, urls, source, rooted };
 })();

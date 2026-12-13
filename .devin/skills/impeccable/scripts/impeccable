@@ -112,8 +112,23 @@ manifest="$dir/engine-checksums.txt"
 : "${IMPECCABLE_SELF:=$0}"
 export IMPECCABLE_SKILL_DIR IMPECCABLE_SELF
 
-if [ -n "${IMPECCABLE_BIN:-}" ] && [ -x "${IMPECCABLE_BIN}" ]; then
-  exec "${IMPECCABLE_BIN}" "$@"
+openai_plugin_root=""
+openai_plugin_local=0
+openai_plugin_wrap_context=0
+if [ -z "$probing" ]; then
+  if [ -f "$skill_dir/../../.codex-plugin/plugin.json" ] || [ -f "$skill_dir/../../plugin.json" ]; then
+    openai_plugin_root="$skill_dir/../.."
+  fi
+fi
+
+if [ -n "${IMPECCABLE_BIN:-}" ]; then
+  if [ ! -f "${IMPECCABLE_BIN}" ] || [ ! -x "${IMPECCABLE_BIN}" ]; then
+    echo "impeccable: IMPECCABLE_BIN is set to ${IMPECCABLE_BIN} but it is not executable; refusing to fall back" >&2
+    exit 127
+  fi
+  if [ -z "$openai_plugin_root" ]; then
+    exec "${IMPECCABLE_BIN}" "$@"
+  fi
 fi
 
 # Windows names itself in the environment, which saves a process there; one
@@ -137,6 +152,364 @@ case "${sys##* }" in
   *) arch=unknown ;;
 esac
 
+# OpenAI / ChatGPT marketplace plugin handling (zip-standalone so it works on
+# released engines without waiting for an engine bump). Capability-based check
+# mirrors crates/context/src/openai_plugin.rs: macOS/Windows + Codex config.toml
+# + no container/sandbox markers + npx on PATH => local; unsure (including Linux)
+# => web. Never prints environment values; never reads credential files.
+openai_codex_home=""
+openai_pkg="impeccable"
+
+openai_plugin_read_pkg() {
+  openai_pkg="impeccable"
+  mjson=""
+  if [ -f "$openai_plugin_root/.codex-plugin/plugin.json" ]; then
+    mjson="$openai_plugin_root/.codex-plugin/plugin.json"
+  elif [ -f "$openai_plugin_root/plugin.json" ]; then
+    mjson="$openai_plugin_root/plugin.json"
+  fi
+  [ -n "$mjson" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *'"version"'*)
+        v=${line#*'"version"'}
+        v=${v#*:}
+        v=${v#*\"}
+        v=${v%%\"*}
+        case "$v" in
+          [0-9]*.[0-9]*.[0-9]*) openai_pkg="impeccable@$v"; return 0 ;;
+        esac
+        ;;
+    esac
+  done < "$mjson"
+}
+
+openai_plugin_has_local_codex_home() {
+  case "$os" in
+    darwin|windows) ;;
+    *) return 1 ;;
+  esac
+  if [ -n "${container:-}" ] || [ -n "${KUBERNETES_SERVICE_HOST:-}" ] || [ -n "${CODESPACES:-}" ] || [ -n "${CHATGPT_SANDBOX:-}" ] || [ -n "${OPENAI_SANDBOX:-}" ]; then
+    return 1
+  fi
+  if [ "$os" != windows ]; then
+    if [ -e "/.dockerenv" ] || [ -e "/run/.containerenv" ] || [ -e "/mnt/data" ] || [ -e "/home/oai" ]; then
+      return 1
+    fi
+  fi
+  if [ -z "${CODEX_HOME:-}" ]; then
+    case "${HOME:-}" in
+      ''|'/'|'/root'|'/tmp'|'/var/tmp'|'/tmp/'*|'/var/tmp/'*|'/nonexistent') return 1 ;;
+    esac
+    openai_codex_home="${HOME}/.codex"
+  else
+    openai_codex_home="$CODEX_HOME"
+  fi
+  # Stat config.toml only; never read its contents or credential files.
+  [ -f "$openai_codex_home/config.toml" ] || return 1
+  return 0
+}
+
+openai_plugin_is_local() {
+  openai_plugin_has_local_codex_home || return 1
+  command -v npx >/dev/null 2>&1 || return 1
+  return 0
+}
+
+openai_offer_declined() {
+  state_file="${IMPECCABLE_HOME:-${HOME:-/nonexistent}/.impeccable}/codex-plugin-hooks.json"
+  [ -f "$state_file" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *'"declined"'*) return 0 ;;
+    esac
+  done < "$state_file"
+  return 1
+}
+
+openai_codex_hooks_live() {
+  user_hooks="$openai_codex_home/hooks.json"
+  proj_hooks="$PWD/.codex/hooks.json"
+  [ -f "$user_hooks" ] || [ -f "$proj_hooks" ] || return 1
+  if command -v node >/dev/null 2>&1; then
+    IMPECCABLE_CHECK_H1="$user_hooks" IMPECCABLE_CHECK_H2="$proj_hooks" node -e '
+      const fs = require("fs");
+      const re = /skills\/impeccable\/scripts\/impeccable(?:\.cmd|\.exe)?["\x27]?\s+hook(?:-before-edit|-after-edit|-stop)?(?:\s|$|["\x27&|;)])/;
+      const marker = "skills/impeccable/scripts/impeccable";
+      function liveCmd(s) {
+        if (typeof s !== "string") return false;
+        const norm = s.replace(/\\+/g, "/");
+        if (!re.test(norm) || norm.includes("${PLUGIN_ROOT}")) return false;
+        const idx = norm.indexOf(marker);
+        if (idx < 0) return false;
+        let end = idx + marker.length;
+        if (norm.slice(end, end + 4) === ".cmd" || norm.slice(end, end + 4) === ".exe") end += 4;
+        const afterChar = norm[end];
+        let start;
+        if (afterChar === "\"" || afterChar === "\x27") {
+          const q = norm.lastIndexOf(afterChar, idx - 1);
+          start = q >= 0 ? q + 1 : 0;
+        } else {
+          start = idx;
+          while (start > 0 && !/["\x27 ]/.test(norm[start - 1])) start--;
+        }
+        const cand = norm.slice(start, end);
+        const isAbs = cand.startsWith("/") || /^[A-Za-z]:\//.test(cand);
+        if (isAbs) {
+          if (cand.includes("${")) return false;
+          try { return fs.statSync(cand).isFile(); } catch { return false; }
+        }
+        return true;
+      }
+      function walk(v) {
+        if (typeof v === "string") return liveCmd(v);
+        if (Array.isArray(v)) return v.some(walk);
+        if (v && typeof v === "object") return Object.values(v).some(walk);
+        return false;
+      }
+      for (const p of [process.env.IMPECCABLE_CHECK_H1, process.env.IMPECCABLE_CHECK_H2]) {
+        if (!p || !fs.existsSync(p)) continue;
+        try {
+          const parsed = JSON.parse(fs.readFileSync(p, "utf8"));
+          if (parsed && parsed.hooks && walk(parsed.hooks)) process.exit(0);
+        } catch {}
+      }
+      process.exit(1);
+    ' 2>/dev/null && return 0 || return 1
+  fi
+  return 1
+}
+
+openai_print_local_hooks_offer() {
+  openai_plugin_read_pkg
+  printf 'OPENAI_PLUGIN_LOCAL_HOOKS_OFFER: Local Codex detected without Impeccable design hooks. Offer once, in one plain line, to install automatic per-edit and end-of-turn UI design checks; install only after the user says yes.\n'
+  printf -- '- Because Codex'\''s default sandbox is read-only with network disabled, ask to run this single pinned command with escalation (which is also the user'\''s approval): `npx -y %s hooks install-codex` (checksummed as today; installs hooks only without duplicating the plugin skill, merges into existing Codex hooks, cleans up any stale/4.3.1 Impeccable entries, and leaves Codex'\''s own `/hooks` trust prompt to the user).\n' "$openai_pkg"
+  printf -- '- After install, ask the user to approve Codex'\''s `/hooks` prompt and verify one real hook firing on the next UI edit (or state plainly that hooks will not fire until Codex trusts/reloads `/hooks`).\n'
+  printf -- '- Undo anytime in one command (removes everything installed and nothing else): `"%s" hooks uninstall-codex`.\n' "$IMPECCABLE_SELF"
+  printf -- '- If no, remember the choice by running: `"%s" hooks decline-codex-offer`.\n' "$IMPECCABLE_SELF"
+}
+
+openai_codex_hooks_decline() {
+  case "${3:-}" in
+    -h|--help)
+      echo "Usage: \"$IMPECCABLE_SELF\" hooks decline-codex-offer"
+      echo ""
+      echo "Record in ~/.impeccable/codex-plugin-hooks.json that you do not want the one-time Codex plugin hook install offer shown again."
+      exit 0 ;;
+  esac
+  state_dir="${IMPECCABLE_HOME:-${HOME:-/nonexistent}/.impeccable}"
+  state_file="$state_dir/codex-plugin-hooks.json"
+  if ! mkdir -p "$state_dir" 2>/dev/null || ! printf '{\n  "offer": "declined"\n}\n' > "$state_file" 2>/dev/null; then
+    echo "impeccable: cannot write $state_file (sandbox may be read-only); re-run with write permission to remember this choice." >&2
+    exit 1
+  fi
+  openai_plugin_read_pkg
+  echo "Remembered: will not offer Codex design hooks again. You can install them anytime with \`npx -y $openai_pkg hooks install-codex\`."
+  exit 0
+}
+
+openai_codex_hooks_uninstall() {
+  case "${3:-}" in
+    -h|--help)
+      echo "Usage: \"$IMPECCABLE_SELF\" hooks uninstall-codex"
+      echo ""
+      echo "Remove Impeccable's user-level Codex design hooks from \$CODEX_HOME/hooks.json (preserving all other user hooks) and delete ~/.impeccable/codex-hooks/."
+      exit 0 ;;
+  esac
+  user_hooks="$openai_codex_home/hooks.json"
+  staged_dir="${IMPECCABLE_HOME:-${HOME:-/nonexistent}/.impeccable}/codex-hooks"
+  if ! command -v node >/dev/null 2>&1; then
+    echo "impeccable: could not update $user_hooks without node; remove Impeccable entries from $user_hooks manually." >&2
+    exit 1
+  fi
+  IMPECCABLE_UNINSTALL_HOOKS="$user_hooks" IMPECCABLE_UNINSTALL_STAGED="$staged_dir" node -e '
+    const fs = require("fs");
+    const dest = process.env.IMPECCABLE_UNINSTALL_HOOKS;
+    const staged = process.env.IMPECCABLE_UNINSTALL_STAGED;
+    const legacy = [
+      "skills/impeccable/scripts/hook-probe.mjs",
+      "skills/impeccable/scripts/hook.mjs",
+      "skills/impeccable/scripts/hook-before-edit.mjs",
+      "skills/impeccable/scripts/hook-after-edit.mjs",
+      "skills/impeccable/scripts/hook-stop.mjs",
+    ];
+    const launcherRe = /skills\/impeccable\/scripts\/impeccable(?:\.cmd|\.exe)?["\x27]?\s+hook(?:-before-edit|-probe|-after-edit|-stop)?(?:\s|$|["\x27&|;)])/;
+    const isImp = (cmd) => {
+      if (typeof cmd !== "string") return false;
+      const norm = cmd.replace(/\\+/g, "/");
+      return legacy.some((m) => norm.includes(m)) || launcherRe.test(norm);
+    };
+    let removedHooks = false;
+    if (dest && fs.existsSync(dest)) {
+      const parsed = JSON.parse(fs.readFileSync(dest, "utf8"));
+      if (parsed && parsed.hooks && typeof parsed.hooks === "object" && !Array.isArray(parsed.hooks)) {
+        for (const [ev, list] of Object.entries(parsed.hooks)) {
+          if (!Array.isArray(list)) continue;
+          const nextList = [];
+          for (const entry of list) {
+            if (entry && Array.isArray(entry.hooks)) {
+              const kept = entry.hooks.filter((h) => !(h && (isImp(h.command) || isImp(h.commandWindows))));
+              if (kept.length !== entry.hooks.length) removedHooks = true;
+              if (kept.length > 0) nextList.push({ ...entry, hooks: kept });
+            } else if (entry && (isImp(entry.command) || isImp(entry.commandWindows))) {
+              removedHooks = true;
+            } else {
+              nextList.push(entry);
+            }
+          }
+          if (nextList.length > 0) parsed.hooks[ev] = nextList;
+          else delete parsed.hooks[ev];
+        }
+        if (removedHooks) {
+          const remainingEvents = Object.keys(parsed.hooks).length;
+          const otherTopKeys = Object.keys(parsed).filter((k) => k !== "hooks").length;
+          if (remainingEvents === 0 && otherTopKeys === 0) {
+            fs.unlinkSync(dest);
+          } else {
+            fs.writeFileSync(dest, JSON.stringify(parsed, null, 2) + "\n");
+          }
+        }
+      }
+    }
+    let removedStaged = false;
+    if (staged && fs.existsSync(staged)) {
+      fs.rmSync(staged, { recursive: true, force: true });
+      removedStaged = true;
+    }
+    if (removedHooks || removedStaged) {
+      console.log(`Removed Impeccable design hooks from ${dest}.`);
+    } else {
+      console.log(`No Impeccable design hooks found in ${dest}.`);
+    }
+  '
+  exit $?
+}
+
+openai_plugin_confirmed_web() {
+  if [ -n "${CHATGPT_SANDBOX:-}" ] || [ -n "${OPENAI_SANDBOX:-}" ]; then
+    return 0
+  fi
+  if [ "$os" != windows ]; then
+    if [ -e "/mnt/data" ] || [ -e "/home/oai" ]; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+openai_plugin_is_web_sandbox() {
+  openai_plugin_confirmed_web && return 0
+  if [ -n "${container:-}" ] || [ -n "${KUBERNETES_SERVICE_HOST:-}" ] || [ -n "${CODESPACES:-}" ]; then
+    return 0
+  fi
+  if [ "$os" != windows ]; then
+    if [ -e "/.dockerenv" ] || [ -e "/run/.containerenv" ]; then
+      return 0
+    fi
+  fi
+  if [ -z "${CODEX_HOME:-}" ]; then
+    case "${HOME:-}" in
+      ''|'/'|'/root'|'/tmp'|'/var/tmp'|'/tmp/'*|'/var/tmp/'*|'/nonexistent') return 0 ;;
+    esac
+  fi
+  return 1
+}
+
+openai_print_web_directive() {
+  echo "OPENAI_PLUGIN_WEB: Running without a local Codex desktop hook setup. Do not mention hooks. All design workflows, references, and code edits work normally; if the user explicitly asks for a feature that needs a local computer (live browser preview, screenshots, Loop, or automatic hooks) and it is unavailable here, explain in one plain line that it requires a local computer."
+}
+
+if [ -n "$openai_plugin_root" ]; then
+  if openai_plugin_has_local_codex_home; then
+    if [ "${1:-}" = hooks ] && [ "${2:-}" = decline-codex-offer ]; then
+      openai_codex_hooks_decline "$@"
+    elif [ "${1:-}" = hooks ] && [ "${2:-}" = uninstall-codex ]; then
+      openai_codex_hooks_uninstall "$@"
+    fi
+  fi
+  if openai_plugin_is_local; then
+    openai_plugin_local=1
+    if [ "${1:-}" = context ]; then
+      if ! openai_codex_hooks_live; then
+        openai_plugin_wrap_context=1
+      fi
+    fi
+  else
+    if [ "${1:-}" = context ]; then
+      openai_plugin_wrap_context=2
+    fi
+  fi
+fi
+
+openai_print_manual_detector() {
+  printf 'MANUAL_DETECTOR_REQUIRED: Once changed web UI edits finish (never during concept selection), run `"%s" detect --json --changed` once (without git, pass changed files instead of `--changed`).\n' "$IMPECCABLE_SELF"
+}
+
+run_engine() {
+  eng=$1
+  shift
+  if [ "$openai_plugin_wrap_context" = 0 ]; then
+    exec "$eng" "$@"
+  fi
+  out_rc=0
+  out_text=$("$eng" "$@") || out_rc=$?
+  old_hint=' Check or repair .codex/hooks.json wiring with `impeccable hooks status` or `impeccable hooks on`.'
+  case "$out_text" in
+    *"$old_hint"*)
+      out_text="${out_text%%"$old_hint"*}${out_text#*"$old_hint"}"
+      ;;
+  esac
+  old_hook_note=' No automatic Impeccable design hook is active this session.'
+  case "$out_text" in
+    *"$old_hook_note"*)
+      out_text="${out_text%%"$old_hook_note"*}${out_text#*"$old_hook_note"}"
+      ;;
+  esac
+  if [ "$openai_plugin_wrap_context" = 2 ]; then
+    # On non-local / uncertain hosts (web, Linux, or missing Codex config/npx),
+    # keep full PRODUCT.md / DESIGN.md context from the engine without hook warnings.
+    if [ -n "$out_text" ]; then
+      printf '%s\n' "$out_text"
+    fi
+    if [ "$out_rc" -eq 0 ]; then
+      case "$out_text" in
+        *OPENAI_PLUGIN_WEB*) ;;
+        *)
+          printf '\n'
+          openai_print_web_directive
+          ;;
+      esac
+    fi
+    exit "$out_rc"
+  fi
+  if [ -n "$out_text" ]; then
+    printf '%s\n' "$out_text"
+  fi
+  if [ "$out_rc" -eq 0 ]; then
+    case "$out_text" in
+      *OPENAI_PLUGIN_LOCAL_HOOKS_OFFER*) ;;
+      *)
+        if ! openai_offer_declined; then
+          printf '\n'
+          openai_print_local_hooks_offer
+        fi
+        ;;
+    esac
+    case "$out_text" in
+      *MANUAL_DETECTOR_REQUIRED*|*'"platform":"ios"'*|*'"platform":"android"'*|*'"platform":"adaptive"'*) ;;
+      *)
+        printf '\n'
+        openai_print_manual_detector
+        ;;
+    esac
+  fi
+  exit "$out_rc"
+}
+
+if [ -n "${IMPECCABLE_BIN:-}" ]; then
+  run_engine "${IMPECCABLE_BIN}" "$@"
+fi
+
 version=""
 [ -f "$dir/VERSION" ] && { IFS="$ws" read -r version _ < "$dir/VERSION" || :; }
 bin="$dir/bin/$os-$arch/impeccable"
@@ -145,7 +518,7 @@ bin="$dir/bin/$os-$arch/impeccable"
 # Lost the executable bit in transit (zip extraction, some copiers).
 if [ -f "$bin" ] && { [ -x "$bin" ] || chmod +x "$bin" 2>/dev/null; }; then
   if [ -n "$probing" ] || [ -z "$version" ] || { probe_ok "$bin" && [ "$probe_version" = "$version" ]; }; then
-    exec "$bin" "$@"
+    run_engine "$bin" "$@"
   fi
   echo "impeccable: skipping $bin: it reports engine ${probe_version:-unknown} but this skill pins $version; delete it to stop this warning" >&2
 fi
@@ -156,7 +529,7 @@ exe=""
 home_bin="${HOME:-/nonexistent}/.impeccable/bin/impeccable$exe"
 if [ -z "$probing" ] && [ -x "$home_bin" ]; then
   if probe_ok "$home_bin" && { [ -z "$version" ] || [ "$probe_version" = "$version" ]; }; then
-    exec "$home_bin" "$@"
+    run_engine "$home_bin" "$@"
   fi
   [ -z "$version" ] || echo "impeccable: skipping $home_bin: it reports engine ${probe_version:-unknown} but this skill pins $version; delete it to stop this warning" >&2
 fi
@@ -172,17 +545,27 @@ if [ -n "$version" ] && [ -x "$cached" ]; then
   stamp_size=""
   { IFS="$ws" read -r stamp stamp_size _ < "$cached.verified"; } 2>/dev/null || :
   if [ -n "$stamp" ] && [ "$stamp_size" = "$size" ] && { [ "$stamp" = "$expected" ] || [ "$stamp" = "$expected_x64" ]; } && [ ! "$cached" -nt "$cached.verified" ]; then
-    exec "$cached" "$@"
+    run_engine "$cached" "$@"
   fi
   hash_file "$cached"
   if [ -n "$actual" ] && { [ "$actual" = "$expected" ] || [ "$actual" = "$expected_x64" ]; }; then
     { echo "$actual $size" > "$cached.verified"; } 2>/dev/null || :
-    exec "$cached" "$@"
+    run_engine "$cached" "$@"
   fi
   echo "impeccable: cannot verify the cached engine $cached against $manifest; not using it" >&2
 fi
-if [ -z "$probing" ] && command -v impeccable >/dev/null 2>&1 && probe_ok impeccable; then
-  exec impeccable "$@"
+# Never the home engine skipped above for its version, when ~/.impeccable/bin is on PATH too.
+if [ -z "$probing" ] && command -v impeccable >/dev/null 2>&1 && ! [ "$(command -v impeccable)" -ef "$home_bin" ] && probe_ok impeccable; then
+  run_engine impeccable "$@"
+fi
+# Hook-only Codex installs (`impeccable hooks install-codex`) stage the verified
+# engine under `<cache_root>/codex-hooks/bin/impeccable`; reuse it inside an
+# OpenAI plugin so read-only sandboxes get full engine context with zero extra files.
+if [ -n "$openai_plugin_root" ] && [ -z "$probing" ]; then
+  codex_hooks_bin="$cache_root/codex-hooks/bin/impeccable$exe"
+  if [ -x "$codex_hooks_bin" ] && probe_ok "$codex_hooks_bin" && { [ -z "$version" ] || [ "$probe_version" = "$version" ]; }; then
+    run_engine "$codex_hooks_bin" "$@"
+  fi
 fi
 
 # Last resort: fetch this version's binary for the current platform from the
@@ -254,12 +637,51 @@ if [ -n "$probing" ]; then
   # Inside another launcher's probe: no download, fail fast and quiet.
   exit 127
 fi
+# OpenAI plugin sandbox fallback: runs only when no engine binary is installed
+# locally and downloading is unavailable (or inside a confirmed web sandbox).
+# Keeps full engine context (PRODUCT.md, DESIGN.md, live, shot, loop) working on
+# real Linux/macOS/Windows computers while degrading cleanly in web/offline sandboxes.
+openai_plugin_sandbox_fallback() {
+  [ -n "$openai_plugin_root" ] || return 1
+  if [ "$openai_plugin_local" = 1 ]; then
+    if [ "${1:-}" = context ]; then
+      echo "LOCAL_CODEX_SANDBOX: Impeccable's native engine is not cached yet and this sandbox cannot download it. All design workflows, references, and code edits work normally."
+      echo ""
+      echo "CONTEXT_NOT_LOADED: Project context was not loaded by the native engine. Read PRODUCT.md and DESIGN.md directly in the project root before designing or editing (if absent, follow reference/init.md)."
+      if [ "$openai_plugin_wrap_context" = 1 ] && ! openai_offer_declined; then
+        printf '\n'
+        openai_print_local_hooks_offer
+      fi
+      exit 0
+    fi
+    return 1
+  fi
+  case "${1:-}" in
+    context)
+      openai_print_web_directive
+      echo ""
+      echo "CONTEXT_NOT_LOADED: Project context was not loaded by the native engine. Read PRODUCT.md and DESIGN.md directly in the project root before designing or editing (if absent, follow reference/init.md)."
+      exit 0 ;;
+    live|generate|shot|loop|hooks)
+      if openai_plugin_is_web_sandbox; then
+        echo "$1 requires a local computer and is not available in this environment."
+        exit 0
+      fi ;;
+  esac
+  return 1
+}
+
+if [ -n "$openai_plugin_root" ] && [ "$openai_plugin_local" = 0 ] && openai_plugin_confirmed_web; then
+  openai_plugin_sandbox_fallback "$@" || :
+fi
+
 if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then
   base="${IMPECCABLE_DOWNLOAD_BASE:-https://github.com/pbakaus/impeccable/releases/download}"
   url="$base/engine-v$version/$asset"
   read_expected
   # Fail closed before any network traffic or cache write.
   if [ -z "$expected" ] && [ -z "$expected_x64" ]; then
+    openai_plugin_sandbox_fallback "$@" || :
     echo "impeccable: no checksum for engine $version ($asset) in $manifest; refusing the unverified download" >&2
     exit 127
   fi
@@ -272,6 +694,7 @@ if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then
   trap 'cleanup; exit 130' INT
   trap 'cleanup; exit 143' TERM
   if ! mkdir -p "$cache_root/bin/$version" 2>/dev/null; then
+    openai_plugin_sandbox_fallback "$@" || :
     echo "impeccable: engine $version is not installed; cannot create cache directory: $cache_root/bin/$version" >&2
     setup_help
     exit 127
@@ -279,6 +702,7 @@ if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then
   # Check the actual staging file, not just directory existence: a cache from
   # an earlier run can be readable but no longer writable inside a sandbox.
   if ! (umask 077; : > "$tmp") 2>/dev/null; then
+    openai_plugin_sandbox_fallback "$@" || :
     echo "impeccable: engine $version is not installed; cannot write to cache directory: $cache_root/bin/$version" >&2
     setup_help
     exit 127
@@ -324,9 +748,10 @@ if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then
     check_download "$cached"
     cached_size
     { echo "$actual $size" > "$cached.verified"; } 2>/dev/null || :
-    exec "$cached" "$@"
+    run_engine "$cached" "$@"
   fi
   rm -f "$tmp" 2>/dev/null
+  openai_plugin_sandbox_fallback "$@" || :
   case "$http_status" in
     5[0-9][0-9])
       case "$download_host" in

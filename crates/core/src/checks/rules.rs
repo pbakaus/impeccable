@@ -625,6 +625,9 @@ pub struct SafeTagTextSeen {
     /// itself, to the replacement. Only hits from a named claimant are
     /// recorded.
     copies: Vec<(u64, u64)>,
+    /// When true, `keep_first_keyed_claiming` still applies the caller's `keep`
+    /// filter but never drops duplicate colour-pair hits across elements.
+    unfold_repeats: bool,
 }
 
 /// Who claims a colour pair, for [`SafeTagTextSeen::keep_first_keyed_claiming`]:
@@ -636,6 +639,15 @@ pub struct PairClaim {
 }
 
 impl SafeTagTextSeen {
+    /// A pass-through tracker for unfolded scans: every element keeps its own
+    /// colour-pair finding while still running the caller's `keep` filter.
+    pub fn unfolded() -> Self {
+        Self {
+            unfold_repeats: true,
+            ..Self::default()
+        }
+    }
+
     /// Drops every hit whose rule and snippet this page has already
     /// reported from this path, and every hit `keep` rejects.
     ///
@@ -684,6 +696,10 @@ impl SafeTagTextSeen {
         claim: Option<PairClaim>,
         keep: &mut dyn FnMut(&RuleHit) -> bool,
     ) {
+        if self.unfold_repeats {
+            hits.retain(|h| keep(h));
+            return;
+        }
         let on_screen = claim.map_or(true, |c| c.on_screen);
         hits.retain(|h| {
             let keys: Vec<(String, String)> =
@@ -4257,5 +4273,25 @@ mod tests {
         let asked = std::cell::Cell::new(false);
         check_colors_deduped_shaped(&readable, &mut seen, None, &|| { asked.set(true); true }, &mut keep);
         assert!(!asked.get());
+    }
+
+    #[test]
+    fn unfolded_safe_tag_seen_keeps_every_copy_and_still_honors_keep_filter() {
+        let link = ColorOpts {
+            tag: "span".to_string(),
+            paints_own_text: true,
+            ..white_panel(Rgba::new(187.0, 187.0, 187.0, 1.0), 14.0, 400.0)
+        };
+        let mut seen = SafeTagTextSeen::unfolded();
+        let mut allow = |_: &RuleHit| true;
+        let mut deny = |_: &RuleHit| false;
+        let a = check_colors_deduped_shaped(&link, &mut seen, Some(PairClaim { owner: 1, on_screen: false }), &|| false, &mut allow);
+        let b = check_colors_deduped_shaped(&link, &mut seen, Some(PairClaim { owner: 2, on_screen: true }), &|| false, &mut allow);
+        let c = check_colors_deduped_shaped(&link, &mut seen, Some(PairClaim { owner: 3, on_screen: true }), &|| false, &mut deny);
+        assert_eq!(a.len(), 1, "{a:?}");
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert!(c.is_empty(), "keep=false must still suppress ignored element: {c:?}");
+        assert!(seen.take_copies().is_empty());
+        assert!(seen.take_superseded().is_empty());
     }
 }

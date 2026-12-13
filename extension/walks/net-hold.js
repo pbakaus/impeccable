@@ -21,10 +21,33 @@
 //
 // The rules follow the Fetch hold's own word (driver.js `writesHeld`), so the two never disagree: up while a walk drives
 // with its writes closed; down when writes open, the person takes over, for the moments after the person's own press or
-// key at a sign-in pause, and when the walk ends. Every rule of ours is removed when this worker starts, looked at again
-// with each request the tab asks for, and often while any is up, so none outlives its walk.
-import { hooks, note, walk, writesHeld } from './driver.js';
-import { STAGING_APP, STAGING_READ_ONLY, STAGING_REFUSED } from './guard.js';
+// key at a sign-in pause, and when the walk ends.
+//
+// THE ORIGIN BOUNDARY (REN-3192), apart from that hold and never lifted by a write window. What it promises (Paul, Loop
+// answer 01a2544b-953c-79b5-8984-0d5151588627): while the walk drives, nothing it causes WRITES anywhere but the exact
+// origins it may write to, by any path. Reads are not held, by design: an off-site GET (an image, a script, a frame's
+// page) and a WebSocket, whose messages a rule can't see, go as they would without the walk.
+//   - FRAMES_OUT: in the walked tab, every write but its top document's own navigation (the Fetch hold answers that):
+//     a frame on any site, the page's own fetches. At a sign-in pause, not what the top document itself sends: the
+//     person signs in, and a sign-in on another site posts to itself step after step (Google, Okta, Auth0).
+//   - ELSEWHERE_OUT: anywhere but the walked tab and the person's tabs (a popup, a worker: Chrome's tab -1), every
+//     write the walk's sites start, or any site a frame in the walked tab was loaded from (a frame's shared worker).
+//     A frame's host is added before its page loads (driver.js `frameHosts`), so none of its workers runs ahead of it.
+//   - POPUP_POSTS: in any tab but the walked tab and the person's, every write, whoever started it: a frame on another
+//     site can open a tab or post a form into one, and that tab's page goes on to write. Not tab -1 (every site's
+//     workers, browser-wide): ELSEWHERE_OUT holds the walk's. A tab the person opens while the walk runs joins theirs
+//     (`personOpened`).
+//   - WRITABLE: what lets a write through those three, priority 2 above them: one rule for each exact origin the walk
+//     may write to, by address (`|http://localhost:3000/`), so not its subdomains, other ports, or another scheme
+//     (measured on Chrome for Testing 158). The write hold's rules stand above it (3), the staging app's above all (4).
+// So an open write window lets the walk write to its own origins and nowhere else, as the Fetch hold already does for
+// the walked page itself. Up whenever the walk drives (driver.js `boundaryHeld`): down while the person drives (taken
+// over), on a `free` walk, for the person's own agent, and when the walk ends: then the tab is the person's like any
+// other, and its page's own timers may still send what it holds to its own site (ruled 8 Dec, REN-3192). Every rule
+// of ours is removed when this worker starts, looked at again with each request the tab asks for, and often while any
+// is up, so none outlives its walk.
+import { boundaryHeld, endWalk, fail, frameHosts, hooks, note, signingInFrom, walk, writesHeld, writesHeldElsewhere } from './driver.js';
+import { STAGING_APP, STAGING_READ_ONLY, STAGING_REFUSED, isOwnPage } from './guard.js';
 
 /**
  * A RE2 filter for one of the guard's path patterns on the staging app: what the Fetch hold doesn't see (a frame in a
@@ -35,22 +58,73 @@ const stagingFilter = (pattern) => `^https://${STAGING_APP.replace(/\./g, '\\.')
 
 const FRAMES = 20541;
 const ELSEWHERE = 20542;
+const FRAMES_OUT = 20543;
+const ELSEWHERE_OUT = 20544;
+const POPUP_POSTS = 20545;
+/** While writes are held: every write in a tab neither the walk's nor the person's, above WRITABLE (cross-model read). */
+const POPUP_HOLD = 20546;
 /**
  * The person's own agent on our staging app (guard.js): a rule a page, in its tab and from its sites, numbered from
  * here. One pattern a rule: Chrome takes no regular expression past a small memory bound (measured: the patterns joined
  * into one are refused as `memoryLimitExceeded`, each alone is taken).
  */
 const STAGING_FIRST = 20550;
+/** The exact origins the walk may write to, one allow rule each, numbered from here (no more than `WRITABLE_MAX`). */
+const WRITABLE_FIRST = 20600;
+const WRITABLE_MAX = 40;
 const WRITES = ['post', 'put', 'patch', 'delete', 'connect', 'other'];
 /** Every kind of request, the top of a tab included: a rule leaves that out unless it is named. */
 const EVERY_KIND = { resourceTypes: ['main_frame', 'sub_frame', 'stylesheet', 'script', 'image', 'font', 'object', 'xmlhttprequest', 'ping', 'csp_report', 'media', 'websocket', 'webtransport', 'webbundle', 'other'] };
 const RECHECK_MS = 250;
 /** Each page refused whatever the method, then each the agent may only look at: its filter and the methods held. */
 const STAGING_PAGES = [...STAGING_REFUSED.map((p) => [stagingFilter(p), null]), ...STAGING_READ_ONLY.map((p) => [stagingFilter(p), WRITES])];
-const OURS = [FRAMES, ELSEWHERE, ...STAGING_PAGES.flatMap((_, n) => [STAGING_FIRST + 2 * n, STAGING_FIRST + 2 * n + 1])];
+const OURS = [FRAMES, ELSEWHERE, FRAMES_OUT, ELSEWHERE_OUT, POPUP_POSTS, POPUP_HOLD, ...STAGING_PAGES.flatMap((_, n) => [STAGING_FIRST + 2 * n, STAGING_FIRST + 2 * n + 1]), ...Array.from({ length: WRITABLE_MAX }, (_, n) => WRITABLE_FIRST + n)];
+/** Every kind but a tab's top document, which the Fetch hold answers in the walked tab. */
+const NOT_TOP = { resourceTypes: EVERY_KIND.resourceTypes.filter((kind) => kind !== 'main_frame') };
 
-/** The tabs that were open when the walk began, besides its own: the person's, left alone. None when Chrome would not list them. */
+/**
+ * The person's tabs, left alone: those open when the walk began, besides its own (none when Chrome would not list them),
+ * and those they open while it runs (`personOpened`).
+ */
 let theirs = [];
+
+/**
+ * How a tab's first page came that only the person brings about: typed in the address bar, a bookmark or a shortcut, a
+ * start page, the omnibox's own suggestion (Chrome's transition types). A page opens tabs as `link` or `form_submit`,
+ * and so does a site's service worker (`clients.openWindow`).
+ */
+const BY_HAND = new Set(['typed', 'auto_bookmark', 'generated', 'keyword', 'keyword_generated', 'start_page', 'auto_toplevel']);
+/** New tabs, from their creation until it's known whose they are: id to whether nothing opened them. */
+const pending = new Map();
+
+/**
+ * A tab the person opened while the walk runs joins theirs (cross-model floor read on #1955: a tab with no opener is not
+ * proof). One their own tab opened, at once. One nothing opened, once its first page came by their hand (`BY_HAND`),
+ * as a popup with no opener, or a service worker's window, never does. Chrome names the opener of every tab a page
+ * opens, a noopener popup and a form a frame on another site posts into a new tab included (Chrome for Testing 158).
+ * Every new tab is held until it's let go, so one seen late is held, never let through.
+ */
+function personOpened(tab) {
+  if (!walk || !Number.isInteger(tab.id) || tab.id === walk.tabId) return;
+  if (Number.isInteger(tab.openerTabId)) { if (theirs.includes(tab.openerTabId)) theirsToo(tab.id); return; }
+  pending.set(tab.id, true);
+}
+function theirsToo(tabId) {
+  pending.delete(tabId);
+  if (!walk || theirs.includes(tabId)) return;
+  theirs = [...theirs, tabId];
+  sync().catch(() => undefined);
+}
+chrome.tabs?.onCreated?.addListener(personOpened);
+chrome.webNavigation?.onCommitted?.addListener(({ tabId, frameId, transitionType }) => {
+  if (frameId !== 0 || !pending.has(tabId)) return;
+  if (BY_HAND.has(transitionType)) theirsToo(tabId); else pending.delete(tabId);
+});
+
+/** Exact web origins (scheme, host, port as Chrome writes them), for an address filter: no path, no trailing dot. */
+const exactOrigins = (origins) => [...new Set(origins.map((origin) => {
+  try { const { protocol, origin: exact } = new URL(origin); return /^https?:$/.test(protocol) ? exact.toLowerCase() : ''; } catch { return ''; }
+}).filter(Boolean))];
 
 /** The walk's sites by name, as a rule takes them: no scheme, no port, no brackets. */
 const hostsOf = (origins) => [...new Set(origins.map((origin) => {
@@ -64,10 +138,26 @@ function wanted() {
   if (sites.length === 0) return [];
   const block = { type: 'block' };
   const staging = walk.agent && sites.includes(STAGING_APP) ? stagingRules(sites, block) : [];
-  if (!writesHeld()) return staging;
-  return [...staging,
-    { id: FRAMES, priority: 1, action: block, condition: { tabIds: [walk.tabId], excludedInitiatorDomains: sites, requestMethods: WRITES, ...EVERY_KIND } },
-    { id: ELSEWHERE, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, ...theirs], initiatorDomains: sites, requestMethods: WRITES, ...EVERY_KIND } },
+  // What the walk's own sites, or any frame it loaded, may start: their workers, and tabs they open.
+  const starters = [...new Set([...sites, ...hostsOf(frameHosts().map((host) => `http://${host}`))])];
+  const signingIn = signingInFrom();
+  const boundary = boundaryHeld() ? [
+    { id: FRAMES_OUT, priority: 1, action: block, condition: { tabIds: [walk.tabId], ...(signingIn ? { excludedInitiatorDomains: hostsOf([signingIn]) } : {}), requestMethods: WRITES, ...NOT_TOP } },
+    { id: ELSEWHERE_OUT, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, ...theirs], initiatorDomains: starters, requestMethods: WRITES, ...EVERY_KIND } },
+    { id: POPUP_POSTS, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, -1, ...theirs], requestMethods: WRITES, ...EVERY_KIND } },
+    // Never a write rule for our own app, whatever a walk was given (cross-model read).
+    ...exactOrigins(walk.writable).filter((origin) => !isOwnPage(`${origin}/`, walk.agent)).slice(0, WRITABLE_MAX).map((origin, n) => ({ id: WRITABLE_FIRST + n, priority: 2, action: { type: 'allow' }, condition: { urlFilter: `|${origin}/`, requestMethods: WRITES, ...EVERY_KIND } })),
+  ] : [];
+  // The write hold, above WRITABLE: the walked tab's follows the Fetch hold (lifted for the moments after the person's
+  // own press at a sign-in); beyond it (a tab the walk or a page opened, a worker), it never lifts for that. A tab that
+  // is neither the walk's nor the person's writes nowhere while writes are held, its own site's pages included: an
+  // allowed origin's WRITABLE must not let a popup on another site post to the walk's site (cross-model read).
+  return [...staging, ...boundary,
+    ...(writesHeld() ? [{ id: FRAMES, priority: 3, action: block, condition: { tabIds: [walk.tabId], excludedInitiatorDomains: sites, requestMethods: WRITES, ...EVERY_KIND } }] : []),
+    ...(writesHeldElsewhere() ? [
+      { id: ELSEWHERE, priority: 3, action: block, condition: { excludedTabIds: [walk.tabId, ...theirs], initiatorDomains: starters, requestMethods: WRITES, ...EVERY_KIND } },
+      { id: POPUP_HOLD, priority: 3, action: block, condition: { excludedTabIds: [walk.tabId, -1, ...theirs], requestMethods: WRITES, ...EVERY_KIND } },
+    ] : []),
   ];
 }
 
@@ -77,8 +167,8 @@ function stagingRules(sites, block) {
   return STAGING_PAGES.flatMap(([regexFilter, methods], n) => {
     const page = { regexFilter, isUrlFilterCaseSensitive: false, ...(methods ? { requestMethods: methods } : {}) };
     return [
-      { id: STAGING_FIRST + 2 * n, priority: 2, action: block, condition: { tabIds: [walk.tabId], ...page, ...notTop } },
-      { id: STAGING_FIRST + 2 * n + 1, priority: 2, action: block, condition: { excludedTabIds: [walk.tabId, ...theirs], initiatorDomains: sites, ...page, ...EVERY_KIND } },
+      { id: STAGING_FIRST + 2 * n, priority: 4, action: block, condition: { tabIds: [walk.tabId], ...page, ...notTop } },
+      { id: STAGING_FIRST + 2 * n + 1, priority: 4, action: block, condition: { excludedTabIds: [walk.tabId, ...theirs], initiatorDomains: sites, ...page, ...EVERY_KIND } },
     ];
   });
 }
@@ -90,24 +180,31 @@ let recheck = null;
 async function apply() {
   const rules = wanted();
   const key = JSON.stringify(rules);
-  if (key === shown) return;
   const dnr = chrome.declarativeNetRequest;
-  // A build without the permission has no rules to set: the Fetch hold holds the tab as ever, and the walk goes on.
-  if (!dnr) { shown = '[]'; return; }
-  // Both ours, always, whether or not they are up: Chrome ignores an id it does not have.
   try {
+    // Already so: nothing to set, but the recheck below still stops once nothing is up (it leaked when a first set failed).
+    if (key === shown) return;
+    // A walk is never driven without its rules: the Fetch hold alone doesn't see frames in a process of their own,
+    // popups or workers. A Chrome that can't set them walks nothing.
+    if (!dnr) { if (rules.length > 0) throw new Error('no network rules in this Chrome'); shown = '[]'; return; }
+    // Both ours, always, whether or not they are up: Chrome ignores an id it does not have.
     await dnr.updateSessionRules({ removeRuleIds: OURS, addRules: rules });
     shown = key;
   } catch (err) {
-    // Rules Chrome will not take still leave none of ours behind; the Fetch hold holds the tab as ever.
+    // Rules Chrome won't take leave the last ones up, never none (a looser set is never put in their place), and
+    // the walk ends: it doesn't drive on what it can't guard. They're tried again until Chrome takes them (below).
     console.warn('walk network rules not set', String(err?.message ?? err));
     note('net-rules');
-    await dnr.updateSessionRules({ removeRuleIds: OURS }).then(() => { shown = '[]'; }, () => undefined);
+    if (walk) void endWalk({ event: 'stopped', by: 'guard', reason: 'unguarded' }, 'unguarded');
+    throw fail('NotAllowed', 'the journey could not be guarded');
+  } finally {
+    // While any rule is up, or one Chrome refused stands to be set, looked at again and again: nothing that ends a walk
+    // is missed, and rules left up come down once Chrome takes the change.
+    const settled = shown === key;
+    const again = shown !== '[]' || !settled;
+    if (again && !recheck) recheck = setInterval(() => { sync().catch(() => undefined); }, RECHECK_MS);
+    if (!again && recheck) { clearInterval(recheck); recheck = null; }
   }
-  // While any rule is up, looked at again and again: nothing that ends a walk is missed.
-  const up = shown !== '[]';
-  if (up && !recheck) recheck = setInterval(sync, RECHECK_MS);
-  if (!up && recheck) { clearInterval(recheck); recheck = null; }
 }
 
 /**
@@ -119,7 +216,10 @@ export function sync() {
   return chain;
 }
 
-hooks.opened.push(async (tab) => {
+hooks.opened.push(async (tab, again) => {
+  // The debugger back on the same walk: whose tabs are whose is as it was, kept by Chrome's tab events meanwhile, never
+  // asked afresh, which would take a tab the walk opened for the person's (cross-model read).
+  if (again) { await sync(); return; }
   // Asked twice. Still unknown, the person's tabs are not left out: ELSEWHERE is all that holds a form the walk posts
   // into a new tab, and the site's workers, and a rule cannot leave out tabs it is not told of without letting those
   // through too. Their tabs on the walk's site then cannot write either while the walk's writes are held.
@@ -127,12 +227,14 @@ hooks.opened.push(async (tab) => {
   const open = (await list().catch(() => null)) ?? (await list().catch(() => null));
   if (!open) { console.warn('walk network rules: the person’s tabs could not be listed', 'tabs'); note('tab-query'); }
   theirs = (open ?? []).map((one) => one.id).filter((id) => Number.isInteger(id) && id !== tab.tabId);
+  // New tabs a last walk was still placing aren't this walk's to place.
+  pending.clear();
   await sync();
 });
 hooks.closed.push(() => sync());
 hooks.held.push(() => sync());
 // The Fetch hold decides each request as it comes, on the same clock: the rules are brought in line as it does.
-hooks.event.push((method) => { if (method === 'Fetch.requestPaused') void sync(); });
+hooks.event.push((method) => { if (method === 'Fetch.requestPaused') sync().catch(() => undefined); });
 
 // A worker that starts has no walk: whatever rules a last one left go.
 void sync();

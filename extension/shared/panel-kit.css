@@ -2,6 +2,7 @@
    the colour tokens, and the controls the detector uses in both (shared/scan.css). */
 @font-face { font-family: "Alumni Sans"; src: url("../fonts/alumnisans.ttf") format("truetype"); font-weight: 100 900; font-display: block; }
 @font-face { font-family: "Albert Sans"; src: url("../fonts/albertsans.ttf") format("truetype"); font-weight: 100 900; font-display: block; }
+@font-face { font-family: "JetBrains Mono"; src: url("../fonts/jetbrainsmono.ttf") format("truetype"); font-weight: 100 800; font-display: block; }
 :root {
   --paper: oklch(97.8% 0 0); --paper-raised: oklch(99.5% 0 0); --paper-deep: oklch(95% 0 0);
   --gray: oklch(92% 0 0); --gray-2: oklch(88% 0 0);

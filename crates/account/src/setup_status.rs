@@ -10,25 +10,24 @@ use crate::{
 use impeccable_common::Io;
 use serde_json::Value;
 /// What signing in brings, under signed-out `status` while sign-in is offered.
-pub(crate) const SIGN_IN_BRINGS: &str = "With Impeccable Pro or Team, signing in saves your taste and critiques across projects and brings your agents' questions to Loop.";
 
 
 const PATH: &str = "/cli/v1/setup";
 /// The project this folder is, sent in a header so no log carries it.
 pub const PROJECT_HEADER: &str = "Impeccable-Project";
-/// Set when login's setup lines already named `impeccable loop connect`, so the
-/// CLI's own Loop sentence doesn't print the same command twice.
+/// Set when this process already told the person to run `impeccable loop connect` (the CLI's own Loop sentence
+/// after login), so login's closing setup lines don't name the same command again.
 static NAMED_LOOP_CONNECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether the setup lines this process printed after login named `loop connect`.
-pub fn named_loop_connect() -> bool {
-    NAMED_LOOP_CONNECT.load(std::sync::atomic::Ordering::Relaxed)
+/// Record that the CLI just named `impeccable loop connect` itself.
+pub fn note_named_loop_connect() {
+    NAMED_LOOP_CONNECT.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The read, for the folder at `cwd`. The project key goes along when the
 /// folder has one, so that project comes back marked `current`.
 fn read(session: &mut Session, cwd: &str, env: &std::collections::HashMap<String, String>) -> Result<Value, SessionError> {
-    let key = crate::health::critique_repo(cwd, env).map(|(key, _)| key);
+    let key = crate::repo::critique_repo(cwd, env).map(|(key, _)| key);
     let url = format!("{}{PATH}", session.account().issuer);
     session.call(|client, token| {
         let headers: Vec<(&str, &str)> = key.as_deref().map(|k| (PROJECT_HEADER, k)).into_iter().collect();
@@ -41,16 +40,30 @@ fn usable(v: &Value) -> bool {
     v["version"] == 1 && v["places"].is_array()
 }
 
-/// A server string as one terminal line: control characters (escapes, newlines)
-/// never reach the terminal.
+/// A server string as one terminal line: control, bidi, and zero-width format
+/// characters never reach the terminal.
 fn clean(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string()
+    s.chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{061C}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{FEFF}'
+                )
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn place_name(kind: &str) -> String {
     match kind {
-        "agent" => "Your agent".into(),
-        "agent-tools" => "Agent tools".into(),
+        "agent" => "Impeccable CLI".into(),
+        "agent-tools" => "MCP tools".into(),
         "loop" => "Loop".into(),
         "extension" => "Chrome extension".into(),
         "github" => "GitHub pull requests".into(),
@@ -58,10 +71,74 @@ fn place_name(kind: &str) -> String {
     }
 }
 
+/// Sanitized account display label for the signed-in person from `/cli/v1/setup`
+/// (`person.name` and/or `person.login`), or `None` when absent.
+pub fn person_label(v: &Value) -> Option<String> {
+    let person = v.get("person")?.as_object()?;
+    let name = person
+        .get("name")
+        .and_then(Value::as_str)
+        .map(clean)
+        .filter(|s| !s.is_empty());
+    let login = person
+        .get("login")
+        .and_then(Value::as_str)
+        .map(clean)
+        .filter(|s| !s.is_empty());
+    match (name, login) {
+        (Some(n), Some(l)) if !n.eq_ignore_ascii_case(&l) => {
+            if l.contains('@') {
+                Some(format!("{n} ({l})"))
+            } else {
+                Some(format!("{n} (@{l})"))
+            }
+        }
+        (_, Some(l)) => Some(if l.contains('@') { l } else { format!("@{l}") }),
+        (Some(n), None) => Some(n),
+        (None, None) => None,
+    }
+}
+
+/// Account row label for `login`'s summary and `status`: the person's own name
+/// or handle when `/cli/v1/setup` returned it (with the host for non-production
+/// services), falling back to `account.display_name()`.
+pub fn account_label(account: &Account, setup: Option<&Value>) -> String {
+    let Some(who) = setup.and_then(person_label) else {
+        return account.display_name();
+    };
+    if account.issuer == crate::config::DEFAULT_ACCOUNT_URL {
+        who
+    } else {
+        format!("{who} · {}", account.display_name())
+    }
+}
+
+/// Rewrite an Impeccable CLI command (`impeccable …`, `npx impeccable …`, or
+/// `npx -y impeccable …`) using the active CLI prefix (`npx impeccable …` or
+/// `$IMPECCABLE_SELF …`) so every printed command runs with the invoked CLI.
+fn runnable_command(cmd: String, env: Option<&std::collections::HashMap<String, String>>) -> String {
+    let rest = cmd
+        .strip_prefix("npx -y impeccable ")
+        .or_else(|| cmd.strip_prefix("npx impeccable "))
+        .or_else(|| cmd.strip_prefix("impeccable "));
+    if let Some(rest) = rest {
+        let prefix = env
+            .map(crate::next_step::cli_prefix)
+            .unwrap_or_else(|| "npx impeccable".to_string());
+        format!("{prefix} {rest}")
+    } else {
+        cmd
+    }
+}
+
 /// One step as the service wrote it: its label, then what to run or open.
-fn step_line(step: &Value) -> Option<String> {
+fn step_line(step: &Value, env: Option<&std::collections::HashMap<String, String>>) -> Option<String> {
     let label = step["label"].as_str().map(clean).filter(|l| !l.is_empty())?;
-    let command = step["command"].as_str().map(clean).filter(|a| !a.is_empty());
+    let command = step["command"]
+        .as_str()
+        .map(clean)
+        .filter(|a| !a.is_empty())
+        .map(|c| runnable_command(c, env));
     let url = step["url"].as_str().filter(|u| u.starts_with("https://")).map(clean).filter(|a| !a.is_empty());
     // A command reads inline; a link goes on a line of its own, where a wrap can't split it inside the sentence.
     Some(match (command, url) {
@@ -82,6 +159,10 @@ fn agent_fix(v: &Value) -> Option<String> {
 /// step. A place the service marks `unavailable`, or with a state this
 /// version doesn't know, is left out rather than guessed at.
 pub fn lines(v: &Value) -> String {
+    lines_for(v, None)
+}
+
+pub(crate) fn lines_for(v: &Value, env: Option<&std::collections::HashMap<String, String>>) -> String {
     let mut on = vec![];
     let mut off = vec![];
     for p in v["places"].as_array().into_iter().flatten() {
@@ -91,6 +172,7 @@ pub fn lines(v: &Value) -> String {
         }
         match p["state"].as_str() {
             Some("on") => on.push(name),
+            Some("added") => on.push(format!("{name} (ready on next agent session)")),
             Some("quiet") => on.push(format!("{name} (quiet)")),
             Some("off") => off.push(name),
             // Pro isn't on sale yet: what a plan doesn't include isn't listed (Paul, 17 Nov).
@@ -108,7 +190,11 @@ pub fn lines(v: &Value) -> String {
     if let Some(line) = agent_fix(v) {
         out.push_str(&format!("{line}.\n"));
     }
-    if let Some(next) = v.get("next").filter(|n| n.is_object() && n["id"] != "upgrade").and_then(step_line) {
+    if let Some(next) = v
+        .get("next")
+        .filter(|n| n.is_object() && n["id"] != "upgrade")
+        .and_then(|s| step_line(s, env))
+    {
         out.push_str(&format!("Next: {next}\n"));
     }
     out
@@ -124,13 +210,61 @@ fn project_line(v: &Value) -> Option<String> {
     })
 }
 
-/// After a successful sign-in: the setup lines, on stderr with the rest of
-/// login's words, so stdout keeps only what a script reads. Quiet when the
-/// read fails: the sign-in already worked.
-pub fn after_login(io: &mut Io, account: &Account) {
-    if let Some(v) = read_for(io, account) {
-        print(io, &v);
+/// `login`'s closing lines, after its follow-ups, for the account this environment names: on stderr with the
+/// rest of login's words, so stdout keeps only what a script reads, and quiet when the read fails. When login just gave
+/// an agent Impeccable's tools, the service can't see them until the agent's next start, so `agent-tools` is shown as
+/// ready on next session rather than "Not connected yet", and the next step advances to what actually remains.
+/// Returns the fetched setup payload so the caller can show the signed-in person's account name without a second read.
+pub fn after_login_here(io: &mut Io, tools_added: bool) -> Option<Value> {
+    let account = Account::from_env(&io.env).ok()?;
+    let v = read_for(io, &account)?;
+    let adjusted = closing(
+        v.clone(),
+        tools_added,
+        NAMED_LOOP_CONNECT.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    print(io, &adjusted);
+    Some(v)
+}
+
+/// Adjust the setup answer for what this machine just configured locally:
+/// - When `tools_added` is true (login just registered MCP servers, or `status` sees them
+///   configured locally), mark an `"off"` `agent-tools` place as `"added"` (ready on next
+///   agent session) instead of contradicting the user with `"Not connected yet: MCP tools"`,
+///   and advance `next` past `agent-tools` to the next real step.
+/// - Drop a `loop connect` next step when the CLI's own Loop sentence just named it (`named`).
+fn closing(mut v: Value, tools_added: bool, named: bool) -> Value {
+    if tools_added {
+        if let Some(places) = v.get_mut("places").and_then(Value::as_array_mut) {
+            for p in places.iter_mut() {
+                if p["kind"] == "agent-tools" && p["state"] == "off" {
+                    p["state"] = Value::String("added".into());
+                    p["step"] = Value::Null;
+                }
+            }
+        }
     }
+    let is_suppressed = |step: &Value| {
+        let loop_connect = step["command"]
+            .as_str()
+            .is_some_and(|c| c.contains("loop connect"));
+        (tools_added && step["place"] == "agent-tools") || (named && loop_connect)
+    };
+    if v["next"].is_object() && is_suppressed(&v["next"]) {
+        // Promote the next remaining eligible step from `places` so the person
+        // still gets one clear next step instead of a dead end.
+        let replacement = v["places"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["state"] == "off")
+            .filter_map(|p| p.get("step").filter(|s| s.is_object()))
+            .find(|s| s["id"] != "upgrade" && !is_suppressed(s))
+            .cloned()
+            .unwrap_or(Value::Null);
+        v["next"] = replacement;
+    }
+    v
 }
 
 /// The service's setup answer for this folder, when it gave one this client can draw.
@@ -142,10 +276,7 @@ pub fn read_for(io: &Io, account: &Account) -> Option<Value> {
 
 /// The answer's lines on stderr, as `login` ends.
 pub fn print(io: &mut Io, v: &Value) {
-    let text = lines(v);
-    if text.lines().any(|l| l.starts_with("Next: ") && l.contains("impeccable loop connect")) {
-        NAMED_LOOP_CONNECT.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
+    let text = lines_for(v, Some(&io.env));
     if let Some(steps) = impeccable_common::steps::Steps::new(io) {
         // One step, its places as lines under it, and the next step's link on a line of its own.
         steps.done(io, "Your setup", &[]);
@@ -171,13 +302,20 @@ const USAGE: &str = "Usage: impeccable status [--json]\n\nShows what Impeccable 
 
 /// `impeccable status [--json]`.
 pub fn run(args: &[String], io: &mut Io) -> i32 {
-    run_with(args, io, &|_| String::new())
+    run_with(args, io, false, &|_| String::new())
 }
 
 /// `run`, with `local` building (only when text output prints it) what this machine knows that the service doesn't, such as the
 /// Impeccable block in each agent's rule file) printed after the project line and before
 /// the service's own lines, so the next step stays last. The JSON form never carries it.
-pub fn run_with(args: &[String], io: &mut Io, local: &dyn Fn(&Io) -> String) -> i32 {
+/// When `local_mcp_registered` is true, an `"off"` `agent-tools` place is displayed as
+/// ready on next agent session rather than "Not connected yet".
+pub fn run_with(
+    args: &[String],
+    io: &mut Io,
+    local_mcp_registered: bool,
+    local: &dyn Fn(&Io) -> String,
+) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         io.out(USAGE);
         return 0;
@@ -196,27 +334,44 @@ pub fn run_with(args: &[String], io: &mut Io, local: &dyn Fn(&Io) -> String) -> 
     };
     let cwd = io.cwd.to_string_lossy().into_owned();
     let env = io.env.clone();
-    let result = Session::load(&account).and_then(|mut s| read(&mut s, &cwd, &env));
+    let load = if json {
+        match Session::load_quietly_or_needed(&account) {
+            Ok(Ok(session)) => Ok(session),
+            Ok(Err(reason)) => {
+                let v = serde_json::json!({
+                    "signedIn": false,
+                    "signInNeeded": reason.as_str(),
+                });
+                io.out(&format!("{v}\n"));
+                return 1;
+            }
+            Err(e) => Err(e),
+        }
+    } else {
+        Session::load(&account)
+    };
+    let result = load.and_then(|mut s| read(&mut s, &cwd, &env));
     let v = match result {
         Ok(v) if usable(&v) => v,
         Ok(_) => {
-            io.err("Couldn't read your setup: the account service answered in a shape this version doesn't know. Run impeccable update.\n");
+            io.err(&format!(
+                "Couldn't read your setup: the account service answered in a shape this version doesn't know. Run {}.\n",
+                crate::next_step::command(&io.env, "update")
+            ));
             return 1;
         }
         Err(SessionError::NotSignedIn | SessionError::Expired) => {
-            io.err("Not signed in. Run npx impeccable login.\n");
-            // Not an error: most of Impeccable needs no account (REN-2886, impeccable-lead).
-            io.err("Detection and the skill work without an account.\n");
-            // Why sign in, once, only while sign-in is offered: the day's cached answer, never a wait on the network
-            // (missing or stale reads as closed and refreshes in the background, as context's boot does; REN-2886).
-            if crate::sign_in_offered_at_boot(io) {
-                io.err(&format!("{SIGN_IN_BRINGS}\n"));
-            }
+            // Not an error, and no pitch: Impeccable is whole without an account (REN-2886, REN-3177).
+            io.err("Not signed in. Detection and the skill work without an account.\n");
             // --json promises the service's answer as it came; signed out there is none, so a script still sees a failure.
             return i32::from(json);
         }
         Err(SessionError::Api(ApiError::Status { status: 404, .. })) => {
             io.err("Couldn't read your setup: this account service doesn't offer it yet.\n");
+            return 1;
+        }
+        Err(SessionError::KeychainMigrationRefused(msg)) => {
+            io.err(&format!("{msg}\n"));
             return 1;
         }
         Err(e) => {
@@ -228,19 +383,39 @@ pub fn run_with(args: &[String], io: &mut Io, local: &dyn Fn(&Io) -> String) -> 
         io.out(&format!("{v}\n"));
         return 0;
     }
-    io.out(&format!("Signed in to {}.\n", account.display_name()));
+    if person_label(&v).is_some() {
+        io.out(&format!("Signed in as {}.\n", account_label(&account, Some(&v))));
+    } else {
+        io.out(&format!("Signed in to {}.\n", account.display_name()));
+    }
     if let Some(line) = project_line(&v) {
         io.out(&line);
     }
     // Built only here, where it prints: help, --json and errors never read the files.
     let local = local(io);
     io.out(&local);
-    io.out(&lines(&v));
+    let shown = if local_mcp_registered { closing(v, true, false) } else { v };
+    io.out(&lines_for(&shown, Some(&io.env)));
     0
 }
 
 #[cfg(test)]
 mod tests {
+    // Catches (Paul's walk, REN-3177): login closing on "Next: Add to Claude Code: claude mcp add …" right after it
+    // gave the agents Impeccable's tools itself, while any other next step stays.
+    #[test]
+    fn login_leaves_out_the_agent_tools_step_it_just_did() {
+        let with = |place: &str| json!({ "next": { "id": "x", "place": place, "label": "L", "url": null, "command": "c" } });
+        assert!(closing(with("agent-tools"), true, false)["next"].is_null());
+        assert_eq!(closing(with("agent-tools"), false, false)["next"]["place"], "agent-tools");
+        assert_eq!(closing(with("github"), true, false)["next"]["place"], "github");
+        // Greptile on #1944: the CLI's own "impeccable loop connect" sentence already printed, so the closing lines
+        // don't name it again; without that sentence they still do.
+        let repair = json!({ "next": { "id": "repair-agent", "place": "agent", "label": "Repair", "url": null, "command": "npx impeccable loop connect" } });
+        assert!(closing(repair.clone(), false, true)["next"].is_null());
+        assert_eq!(closing(repair, false, false)["next"]["id"], "repair-agent");
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -265,11 +440,58 @@ mod tests {
     fn draws_the_places_and_the_services_next_step_as_given() {
         assert_eq!(
             lines(&example()),
-            "Connected: Your agent, Loop (quiet), telepathy.\n\
-             Not connected yet: Agent tools.\n\
+            "Connected: Impeccable CLI, Loop (quiet), telepathy.\n\
+             Not connected yet: MCP tools.\n\
              Next: Add to GitHub:\n\
              https://github.com/apps/impeccable-critique/installations/new\n"
         );
+        // When login just added MCP tools locally, never contradict with "Not connected yet: MCP tools",
+        // and advance Next past agent-tools to the real remaining step.
+        let mut with_tools = example();
+        with_tools["next"] = json!({ "id": "add-agent-tools", "place": "agent-tools", "label": "Add to Claude Code", "url": null, "command": "claude mcp add" });
+        with_tools["places"][2]["state"] = json!("off");
+        with_tools["places"][2]["step"] = json!({ "id": "get-loop", "place": "loop", "label": "Get it for Mac", "url": null, "command": "impeccable loop install" });
+        let closed = closing(with_tools, true, false);
+        let text = lines(&closed);
+        assert!(text.contains("Connected: Impeccable CLI, MCP tools (ready on next agent session), telepathy.\n"), "{text}");
+        assert!(text.contains("Not connected yet: Loop.\n"), "{text}");
+        assert!(!text.contains("Not connected yet: MCP tools"), "{text}");
+        assert!(text.contains("Next: Get it for Mac: npx impeccable loop install\n"), "{text}");
+
+        // Both bare `impeccable …` and `npx impeccable …` service commands follow IMPECCABLE_SELF.
+        let beta_env = std::collections::HashMap::from([(
+            "IMPECCABLE_SELF".into(),
+            "npx impeccable@4.13.11-beta.1".into(),
+        )]);
+        assert_eq!(
+            runnable_command("impeccable loop connect".into(), Some(&beta_env)),
+            "npx impeccable@4.13.11-beta.1 loop connect"
+        );
+        assert_eq!(
+            runnable_command("npx impeccable loop connect".into(), Some(&beta_env)),
+            "npx impeccable@4.13.11-beta.1 loop connect"
+        );
+        assert_eq!(
+            runnable_command("npx -y impeccable loop connect".into(), Some(&beta_env)),
+            "npx impeccable@4.13.11-beta.1 loop connect"
+        );
+    }
+
+    #[test]
+    fn person_and_account_labels_show_signed_in_identity() {
+        let prod = Account { issuer: crate::config::DEFAULT_ACCOUNT_URL.into(), home: std::env::temp_dir() };
+        let staging = Account { issuer: "https://api.impeccable-staging.style".into(), home: std::env::temp_dir() };
+        assert_eq!(account_label(&prod, Some(&example())), "@ada");
+        assert_eq!(account_label(&staging, Some(&example())), "@ada · Impeccable (api.impeccable-staging.style)");
+        assert_eq!(account_label(&prod, None), "Impeccable");
+        let full = json!({ "person": { "name": "Jane Doe", "login": "janedoe" } });
+        assert_eq!(account_label(&prod, Some(&full)), "Jane Doe (@janedoe)");
+        let email_only = json!({ "person": { "name": "Jane Doe", "login": "jane@example.com" } });
+        assert_eq!(person_label(&email_only).as_deref(), Some("Jane Doe (jane@example.com)"));
+        let name_only = json!({ "person": { "name": "Jane Doe", "login": null } });
+        assert_eq!(person_label(&name_only).as_deref(), Some("Jane Doe"));
+        let bidi = json!({ "person": { "name": "Jane \u{202E}Doe\u{200B}", "login": "janedoe\u{2066}" } });
+        assert_eq!(person_label(&bidi).as_deref(), Some("Jane Doe (@janedoe)"));
     }
 
     #[test]

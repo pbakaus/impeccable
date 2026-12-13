@@ -55,7 +55,7 @@ describe('token budget', () => {
       spawnSync('git', ['init', '-q'], { cwd: project });
       const env = {
         PATH: process.env.PATH, HOME: home, USERPROFILE: home, IMPECCABLE_SKILL_DIR: path.join(ROOT, 'skill'),
-        IMPECCABLE_QUESTION_DISABLED: '1', CI: '1', IMPECCABLE_TELEMETRY_CHANNEL: 'test', IMPECCABLE_NO_TELEMETRY: '1',
+        IMPECCABLE_QUESTION_DISABLED: '1', CI: '1', IMPECCABLE_TELEMETRY_CHANNEL: 'test', IMPECCABLE_NO_TELEMETRY: '1', IMPECCABLE_OFFLINE: '1',
         IMPECCABLE_NO_STALENESS_CHECK: '1', IMPECCABLE_NO_UPDATE_CHECK: '1', IMPECCABLE_CREDENTIAL_STORE: 'file',
       };
       const run = (args, input) => spawnSync(bin, args, { cwd: project, env, input, encoding: 'utf-8' });

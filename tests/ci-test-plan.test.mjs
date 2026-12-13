@@ -134,6 +134,17 @@ describe('ci-test-plan', () => {
     assert.equal(outputs.framework, 'true');
   });
 
+  it('checks macOS-only Rust targets and designer/loop_connect tests in CI', () => {
+    const workflow = readFileSync('.github/workflows/ci.yml', 'utf-8');
+    const job = workflow.split('\n  rust-macos:')[1].split('\n  launcher-windows:')[0];
+    assert.match(job, /runs-on:\s*macos-15/);
+    assert.match(job, /if:\s*needs\.changes\.outputs\.rust == 'true'/);
+    assert.match(job, /cargo check --workspace --all-targets/);
+    assert.match(job, /cargo test -p impeccable --lib designer::/);
+    assert.match(job, /cargo test -p impeccable --lib loop_connect::/);
+    assert.match(job, /cargo test -p impeccable --test designer --test loop_connect/);
+  });
+
 });
 
 function runPlan(env) {

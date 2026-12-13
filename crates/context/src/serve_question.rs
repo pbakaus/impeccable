@@ -966,13 +966,23 @@ fn new_hand(cwd: &str, payload: &Value) -> Map<String, Value> {
 /// the NEXT line is printed after that, and again by a later `--wait` flip.
 /// `seed` (`roll_seed`) rides in it the same way, for the picker's ping.
 fn new_hand_dealt(cwd: &str, payload: &Value, worlds: &[Value], seed: Option<Value>) -> Map<String, Value> {
+    new_hand_with(cwd, payload, worlds, seed, false)
+}
+
+/// `new_hand_dealt`, with `ready`: when true (`--start --ready`), files
+/// already on disk at declared sketch/comp slots belong to this round (such as
+/// a Loop round falling back to the decision page) and are not recorded as
+/// stale `pre` fingerprints.
+fn new_hand_with(cwd: &str, payload: &Value, worlds: &[Value], seed: Option<Value>, ready: bool) -> Map<String, Value> {
     let comps = declared_comps(payload);
     let mut pre = Map::new();
     // Sketches share the comps' staleness rule: a re-roll that reuses a card
     // id must not show the sketch the last hand left at that path.
-    for c in comps.iter().chain(declared_html(payload).iter()) {
-        if let Some(fp) = file_fingerprint(&jsp::resolve(cwd, &[c.as_str()])) {
-            pre.insert(c.clone(), Value::String(fp));
+    if !ready {
+        for c in comps.iter().chain(declared_html(payload).iter()) {
+            if let Some(fp) = file_fingerprint(&jsp::resolve(cwd, &[c.as_str()])) {
+                pre.insert(c.clone(), Value::String(fp));
+            }
         }
     }
     let mut m = Map::new();
@@ -1037,12 +1047,20 @@ fn hand_marker_id(hand: &Map<String, Value>) -> String {
 /// carries this payload's digest (a restart keeps its fingerprints), else a
 /// new one, written before the server spawns. `worlds` (`dealt_worlds`) go
 /// into a new hand only: a restart keeps the worlds its hand was dealt.
+#[cfg(test)]
 fn start_hand(qdir: &str, key: &str, cwd: &str, payload: &Value, worlds: &[Value], seed: Option<Value>) -> Result<Map<String, Value>, String> {
+    start_hand_ready(qdir, key, cwd, payload, worlds, seed, false)
+}
+
+fn start_hand_ready(qdir: &str, key: &str, cwd: &str, payload: &Value, worlds: &[Value], seed: Option<Value>, ready: bool) -> Result<Map<String, Value>, String> {
     let digest = hand_digest(payload);
-    if let Some(h) = read_hand(qdir, key).filter(|h| h.get("digest").and_then(Value::as_str) == Some(digest.as_str())) {
+    if let Some(h) = read_hand(qdir, key).filter(|h| {
+        h.get("digest").and_then(Value::as_str) == Some(digest.as_str())
+            && (!ready || h.get("pre").and_then(Value::as_object).is_none_or(|p| p.is_empty()))
+    }) {
         return Ok(h);
     }
-    let h = new_hand_dealt(cwd, payload, worlds, seed);
+    let h = new_hand_with(cwd, payload, worlds, seed, ready);
     write_hand(qdir, key, &h)?;
     Ok(h)
 }
@@ -1522,7 +1540,7 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
         // Every round starts here, and its decision comps land in `.impeccable/mocks/decision/` after the page serves.
         impeccable_common::git::ignore_runtime_output(&cwd);
         let key = a.arg("key").unwrap_or_else(random_key);
-        let hand = match start_hand(&qdir, &key, &cwd, &start_payload, &dealt_worlds(roll.as_deref(), &start_payload), seed_with_key(roll_seed(roll.as_deref(), &start_payload), &env, &cwd)) {
+        let hand = match start_hand_ready(&qdir, &key, &cwd, &start_payload, &dealt_worlds(roll.as_deref(), &start_payload), seed_with_key(roll_seed(roll.as_deref(), &start_payload), &env, &cwd), a.has("ready")) {
             Ok(h) => h,
             Err(e) => {
                 io.err(&format!("serve-question: could not record the hand ({}); the page was not served. Make .impeccable/questions/ writable and rerun --start.\n", e));
@@ -2468,6 +2486,16 @@ mod tests {
         assert!(page.contains("--review-media-paper"));
     }
 
+    // Catches (walked): a long card title (white-space: nowrap) widening .card's implicit grid column past its 1fr track,
+    // stretching that card's .pic taller/wider than its neighbors and pushing .larger into the adjacent column.
+    #[test]
+    fn question_page_constrains_card_subgrid_column_against_long_titles() {
+        let page = drawn(json!({ "options": [{ "id": "a", "label": "International Airport Sign System & Counter Board" }] }));
+        assert!(page.contains(".card { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid;"));
+        assert!(page.contains(".head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0;"));
+        assert!(page.contains(".larger { flex: none; margin-right: -10px; }"));
+    }
+
     // REN-3035: the page is for someone choosing a look, not reading the
     // agent's working. A round written for the older page (kicker, lineage,
     // palette, risk, raises, verdicts, registers, the build-path switch) draws
@@ -2722,6 +2750,42 @@ mod tests {
         assert!(!sketch_is_this_hands(&cwd, slot, Some(&old_hand)));
         write_file(&dir.join(slot), b"<p>this round</p>");
         assert!(sketch_is_this_hands(&cwd, slot, Some(&old_hand)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ready_hand_serves_prewritten_sketches_and_comps_immediately() {
+        // Catches Loop-to-decision-page fallback (REN-3035): sketches or comps
+        // already written before `--start` must render immediately under `--ready`
+        // instead of stalling on Drawing... and printing SKETCH STALE / COMP STALE.
+        let dir = temp_project("ready-hand");
+        let cwd = dir.to_string_lossy().into_owned();
+        let qdir = jsp::join(&[&cwd, ".impeccable", "questions"]);
+        std::fs::create_dir_all(&qdir).unwrap();
+        let html_slot = ".impeccable/mocks/decision/lead.html";
+        let comp_slot = ".impeccable/mocks/decision/lead.png";
+        let missing_slot = ".impeccable/mocks/decision/pending.html";
+        write_file(&dir.join(html_slot), b"<p>already written for Loop</p>");
+        write_file(&dir.join(comp_slot), b"png-bytes");
+        let payload = json!({
+            "options": [
+                { "id": "lead", "html": html_slot, "comp": comp_slot },
+                { "id": "pending", "html": missing_slot }
+            ]
+        });
+        // Without --ready, pre-existing files count as stale from an earlier round.
+        let normal = start_hand(&qdir, "k1", &cwd, &payload, &[], None).unwrap();
+        assert!(!sketch_is_this_hands(&cwd, html_slot, Some(&normal)));
+        assert!(!comp_is_this_hands(&cwd, comp_slot, Some(&normal)));
+        // With --ready (even on the same key and digest), pre-existing files count as this hand's;
+        // missing files still wait.
+        let ready = start_hand_ready(&qdir, "k1", &cwd, &payload, &[], None, true).unwrap();
+        assert!(ready.get("pre").and_then(Value::as_object).is_some_and(|p| p.is_empty()));
+        assert!(sketch_is_this_hands(&cwd, html_slot, Some(&ready)));
+        assert!(comp_is_this_hands(&cwd, comp_slot, Some(&ready)));
+        assert!(!sketch_is_this_hands(&cwd, missing_slot, Some(&ready)));
+        assert!(stale_sketches(&cwd, Some(&ready)).is_empty());
+        assert!(stale_comps(&cwd, &[comp_slot.to_string()], Some(&ready)).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

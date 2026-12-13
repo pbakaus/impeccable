@@ -118,7 +118,10 @@
     localize(wrapper, safeId);
     const style = document.createElement('style');
     style.setAttribute('data-live-variant-style', safeId);
-    style.textContent = sanitize.css(variant.css, safeId, urls);
+    const { text, dropped } = sanitize.scoped(variant.css, safeId, urls);
+    style.textContent = text;
+    // How many of its rules didn't make it, kept on the version for the pill to report (never shown as whole).
+    variant.dropped = dropped;
     clear();
     document.head.append(style);
     const display = place ? null : hide(el);

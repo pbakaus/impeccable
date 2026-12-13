@@ -43,11 +43,12 @@ fn only_hints_to_project_files_are_kept() {
     let cwd = root.to_string_lossy().into_owned();
     let env = Env::new();
     let entry = json!({ "id": "entry001", "pageUrl": "http://localhost/", "ops": ops });
-    write_buffer(&cwd, &env, &Buffer { entries: vec![entry] }).unwrap();
+    write_buffer(&cwd, &env, &Buffer { entries: vec![entry.clone()] }).unwrap();
 
     let evidence = build_manual_edit_evidence(&cwd, &env, None);
     let batch = compact_manual_apply_batch(&evidence, &cwd);
-    for built in [&evidence, &batch] {
+    let raw_batch = compact_manual_apply_batch(&json!({ "entries": [entry] }), &cwd);
+    for built in [&evidence, &batch, &raw_batch] {
         assert!(!built.to_string().contains("outside-marker"), "{built}");
         for index in 0..hints.len() {
             let hint = &built["entries"][0]["ops"][index]["sourceHint"];

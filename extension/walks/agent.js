@@ -16,13 +16,14 @@
 // agent's own covered screenshot, never Chrome's capture of the tab in front.
 // The person's Allow comes from the side panel only, never from the page. How it ends: Stop, the tab
 // closing, `browser_end`, the agent going away, the host going away, ten minutes idle, or an hour in all.
-import { AGENT, DEVICES, ops, stopOpening, walk, hooks } from './driver.js';
+import { AGENT, DEVICES, ops, releaseMouse, stopOpening, walk, hooks } from './driver.js';
 import { askSite } from './control.js';
 import { sync as rulesNow } from './net-hold.js';
 import { isConsentPage, isOwnPage, webOrigin } from './guard.js';
 import { current, dispatch, onView } from './store.js';
 import { isLive } from './view.js';
 import { COPY } from './panel/copy.js';
+import { BUILD } from '../shared/build.js';
 
 export const HOST = 'style.impeccable.browser';
 /** Sites the person always allows their agent on, kept in this browser alone. */
@@ -37,6 +38,9 @@ const ALIGN_FINDINGS = 20;
 /** The most characters of one string in a finding, and of the findings in all. */
 const ALIGN_CHARS = 160;
 const ALIGN_BUDGET = 8_000;
+const LOG_ENTRIES = 20;
+const LOG_BUDGET = 8_000;
+const DRAG_STEPS = 6;
 
 /** The relay's port, while Chrome keeps the host running. */
 let port = null;
@@ -60,12 +64,17 @@ let panelBefore = null;
 let idle = null;
 /** The refs of the last tree the agent read: its number for a control, to what that control is called. */
 let refs = new Map();
+/**
+ * Whether the person's account lets an agent in: signed in with Impeccable Pro, as the account worker says (`admit`).
+ * Off until it does. A build loaded unpacked (`devHosts`) needs no account for it.
+ */
+let admitted = BUILD.devHosts;
 
 /** An app's consent or install page: what the agent reads instead, there or when a click led there. */
 const CONSENT_LINE = 'That page grants an app access. Only the person can, in their own tab: ask them.';
 const text = (t) => ({ content: [{ type: 'text', text: t }] });
 const refused = (t) => ({ content: [{ type: 'text', text: t }], isError: true });
-const KNOWN = { 'claude-code': 'Claude Code', codex: 'Codex', 'codex-mcp-client': 'Codex', cursor: 'Cursor', 'cursor-vscode': 'Cursor', gemini: 'Gemini', 'gemini-cli-mcp-client': 'Gemini', windsurf: 'Windsurf', zed: 'Zed' };
+const KNOWN = { 'claude-code': 'Claude Code', codex: 'Codex', 'codex-mcp-client': 'Codex', cursor: 'Grok Build', 'cursor-vscode': 'Grok Build', gemini: 'Gemini', 'gemini-cli-mcp-client': 'Gemini', windsurf: 'Windsurf', zed: 'Zed' };
 /** The agent as the panel names it: its own client name, made plain. */
 export function agentName(raw) {
   const id = String(raw ?? '').toLowerCase().trim().slice(0, 60);
@@ -80,6 +89,20 @@ async function alwaysSites() {
 }
 
 /**
+ * The one writer of the sites the person always allows: each change in turn, reading the list as the one before it
+ * left it, so an Always allow and a Remove never undo each other (Greptile on #1932). Every change goes through here:
+ * the agent's own Always allow, a journey's (account/worker.js), and Options' Remove, which asks the worker.
+ */
+let sitesEdits = Promise.resolve();
+function editSites(change) {
+  const done = sitesEdits.then(async () => { await chrome.storage.local.set({ [SITES_KEY]: change(await alwaysSites()) }); });
+  sitesEdits = done.catch(() => undefined);
+  return done;
+}
+export const addSite = (origin) => editSites((now) => [...new Set([...now, origin])]);
+export const removeSite = (origin) => editSites((now) => now.filter((kept) => kept !== origin));
+
+/**
  * Whether the agent may use `origin`: allowed for this session, always allowed, or the person says so now. By exact
  * scheme, host and port: one site's Allow covers none of its neighbours.
  */
@@ -90,7 +113,7 @@ async function mayUse(origin) {
   const stopNotice = notice(host);
   const said = await askSite(host).finally(stopNotice);
   if (said === 'once' || said === 'always') askNext = false;
-  if (said === 'always') await chrome.storage.local.set({ [SITES_KEY]: [...new Set([...(await alwaysSites()), origin])] });
+  if (said === 'always') await addSite(origin);
   if (said !== 'once' && said !== 'always') return false;
   return allow(origin);
 }
@@ -129,7 +152,7 @@ async function treeText() {
       const ref = CONTROLS.has(role) && Number.isInteger(node.backendDOMNodeId) ? node.backendDOMNodeId : null;
       if (ref !== null) refs.set(ref, name || role);
       const val = node.value?.value;
-      const line = `${'  '.repeat(depth)}${role}${name ? ` "${name}"` : ''}${val !== undefined && val !== '' ? ` = "${String(val).slice(0, 80)}"` : ''}${ref !== null ? ` [${ref}]` : ''}`;
+      const line = `${'  '.repeat(depth)}${role}${name ? ` "${name}"` : ''}${node.secret ? ' (may hold a password, card or code: not read)' : ''}${val !== undefined && val !== '' ? ` = "${String(val).slice(0, 80)}"` : ''}${ref !== null ? ` [${ref}]` : ''}`;
       size += line.length + 1;
       if (size > TREE_CHARS) { cut = true; return; }
       lines.push(line);
@@ -149,16 +172,45 @@ async function page(note = '') {
   return text(`${note ? `${note}\n` : ''}${head}\n\n${await treeText()}`);
 }
 
+/** Midpoint of a control by its ref at the current scroll position (without scrolling). */
+async function boxOf(ref) {
+  const { value: quad } = await ops.hear({ what: 'box', node: ref });
+  if (!Array.isArray(quad) || quad.length < 8) throw Object.assign(new Error(`nothing with ref ${ref} is on the page now; read the tree again`), { name: 'NotFound' });
+  return { x: (quad[0] + quad[2] + quad[4] + quad[6]) / 4, y: (quad[1] + quad[3] + quad[5] + quad[7]) / 4 };
+}
+
 /** Where a control by its ref is, at its middle, once scrolled into view. */
 async function pointOf(args) {
   if (Number.isInteger(args.ref)) {
     await ops.hear({ what: 'show', node: args.ref });
-    const { value: quad } = await ops.hear({ what: 'box', node: args.ref });
-    if (!Array.isArray(quad) || quad.length < 8) throw Object.assign(new Error(`nothing with ref ${args.ref} is on the page now; read the tree again`), { name: 'NotFound' });
-    return { x: (quad[0] + quad[2] + quad[4] + quad[6]) / 4, y: (quad[1] + quad[3] + quad[5] + quad[7]) / 4 };
+    return boxOf(args.ref);
   }
   if (Number.isFinite(args.x) && Number.isFinite(args.y)) return { x: args.x, y: args.y };
   return null;
+}
+
+const inView = (point, vp) => !vp || (point.x >= 0 && point.x <= vp.width && point.y >= 0 && point.y <= vp.height);
+
+/** Resolves both drag endpoints against the same scroll position, refusing drags that cannot keep both in view. */
+async function dragPoints(args) {
+  const hasFromRef = Number.isInteger(args.ref);
+  const hasFromXY = !hasFromRef && Number.isFinite(args.x) && Number.isFinite(args.y);
+  const hasToRef = Number.isInteger(args.toRef);
+  const hasToXY = !hasToRef && Number.isFinite(args.toX) && Number.isFinite(args.toY);
+  if ((!hasFromRef && !hasFromXY) || (!hasToRef && !hasToXY)) {
+    throw Object.assign(new Error('drag needs a start (ref or x, y) and destination (toRef or toX, toY)'), { name: 'Error' });
+  }
+  if (hasFromRef && hasToRef) {
+    await ops.hear({ what: 'show', node: args.ref });
+    await ops.hear({ what: 'show', node: args.toRef });
+  }
+  const vp = (hasFromRef || hasToRef) ? (await ops.hear({ what: 'viewport' })).value : null;
+  const from = hasFromRef ? await boxOf(args.ref) : { x: args.x, y: args.y };
+  const to = hasToRef ? await boxOf(args.toRef) : { x: args.toX, y: args.toY };
+  if ((hasFromRef || hasToRef) && (!inView(from, vp) || !inView(to, vp))) {
+    throw Object.assign(new Error('drag needs both start and destination in view at once; scroll or resize so both fit on screen'), { name: 'Error' });
+  }
+  return { from, to };
 }
 
 const settle = () => ops.waitForNetworkIdle({ idleTime: 300, timeout: 3000 }).catch(() => undefined);
@@ -277,13 +329,34 @@ async function act(args) {
     logged(COPY.yourAgent.viewport(width, height));
     return page();
   }
-  const at = await pointOf(args);
+  const at = op === 'drag' ? null : await pointOf(args);
   const name = Number.isInteger(args.ref) ? refs.get(args.ref) : null;
   const { blocked } = await watching(async () => {
     if (op === 'click') {
       if (!at) throw Object.assign(new Error('click needs a ref or x and y'), { name: 'Error' });
       await ops.mouse({ action: 'click', x: at.x, y: at.y });
       logged(name ? COPY.yourAgent.clicked(name) : COPY.yourAgent.clickedAt(Math.round(at.x), Math.round(at.y)));
+    } else if (op === 'hover') {
+      if (!at) throw Object.assign(new Error('hover needs a ref or x and y'), { name: 'Error' });
+      await ops.mouse({ action: 'move', x: at.x, y: at.y });
+      logged(name ? COPY.yourAgent.hovered(name) : COPY.yourAgent.hoveredAt(Math.round(at.x), Math.round(at.y)));
+    } else if (op === 'drag') {
+      const { from, to } = await dragPoints(args);
+      const toName = Number.isInteger(args.toRef) ? refs.get(args.toRef) : null;
+      await ops.mouse({ action: 'move', x: from.x, y: from.y });
+      let completed = false;
+      try {
+        await ops.mouse({ action: 'down' });
+        for (let step = 1; step <= DRAG_STEPS; step += 1) {
+          const t = step / DRAG_STEPS;
+          await ops.mouse({ action: 'move', x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t });
+        }
+        await ops.mouse({ action: 'up' });
+        completed = true;
+      } finally {
+        if (!completed) await releaseMouse();
+      }
+      logged(COPY.yourAgent.dragged(name, toName));
     } else if (op === 'type') {
       if (at) await ops.mouse({ action: 'click', x: at.x, y: at.y });
       await ops.keyboard({ action: 'type', text: String(args.text ?? '') });
@@ -327,7 +400,28 @@ async function look(args) {
     if (!VIEWS.includes(name)) return refused(`view needs a view: ${VIEWS.join(', ')}.`);
     return image((await ops.measure({ what: 'view', view: name })).value.data, 'image/jpeg');
   }
+  if (kind === 'console' || kind === 'network') {
+    const { value } = await ops.hear({ what: kind });
+    return text(JSON.stringify(logAnswer(kind, value)));
+  }
   return refused(`browser_look has no kind ${String(kind).slice(0, 30)}.`);
+}
+
+/** Keeps the most recent redacted console/network entries within the turn budget. */
+export function logAnswer(kind, list) {
+  const all = Array.isArray(list) ? list : [];
+  const kept = [];
+  let size = 0;
+  for (let i = all.length - 1; i >= 0 && kept.length < LOG_ENTRIES; i -= 1) {
+    const entry = all[i];
+    const cost = JSON.stringify(entry).length;
+    if (size + cost > LOG_BUDGET && kept.length > 0) break;
+    kept.push(entry);
+    size += cost;
+  }
+  kept.reverse();
+  const more = all.length - kept.length;
+  return { kind, entries: kept, ...(more > 0 ? { more } : {}) };
 }
 
 /** The views `browser_look view` draws: the CLI's `shot --view`, but for gray and mirror, which stay the CLI's alone (REN-2750). */
@@ -401,6 +495,8 @@ function over() {
 
 /** One call, answered with what the agent reads. A pause (a sign-in, the person's own) answers at once. */
 async function call(frame) {
+  // One queued before the account let go: the connection it came by is closed.
+  if (!admitted) return refused('This browser isn’t open to agents.');
   // One session a connection: the relay says when its agent goes. A name it sends only labels the panel.
   session ??= { name: agentName(frame.agent), allowed: [], n: 0, since: Date.now(), started: false, stopped: false };
   if (session.stopped) return refused('The person stopped your browser session.');
@@ -474,9 +570,14 @@ onView((view) => {
 
 /** The agent left: its walk ends, and the next connection starts afresh (a Stop's ask stays, `askNext`). */
 async function gone() {
+  // Before the session is forgotten: a tab still opening for it never finishes opening.
+  if (session?.opening) stopOpening();
   session = null;
   await end().catch(() => undefined);
 }
+
+/** Answers on the line the call came by: one closed since (`admit`) throws, and nobody is there to hear it. */
+const post = (to, message) => { try { to?.postMessage(message); } catch { /* closed */ } };
 
 /** One call at a time, in the order they came. */
 let queue = Promise.resolve();
@@ -486,23 +587,23 @@ function heard(frame) {
   if (typeof frame?.id !== 'number' || typeof frame.tool !== 'string') return;
   const from = port;
   // Ending always ends, at once: not behind a call a pause holds.
-  if (frame.tool === 'browser_end') { void end().catch(() => undefined).then(() => from?.postMessage({ id: frame.id, result: text('Ended. The tab is the person’s again.') })); return; }
+  if (frame.tool === 'browser_end') { void end().catch(() => undefined).then(() => post(from, { id: frame.id, result: text('Ended. The tab is the person’s again.') })); return; }
   // Paused or taken over: answered at once, never queued to run after Continue.
   const { state } = current();
-  if (walk?.agent && (state === 'paused' || state === 'takeover')) { from?.postMessage({ id: frame.id, result: pausedLine() }); return; }
+  if (walk?.agent && (state === 'paused' || state === 'takeover')) { post(from, { id: frame.id, result: pausedLine() }); return; }
   queue = queue.then(async () => {
     const { replied, run } = answer(frame);
-    void replied.then((result) => from?.postMessage({ id: frame.id, result }));
+    void replied.then((result) => post(from, { id: frame.id, result }));
     await run;
   }).catch(() => undefined);
 }
 
 /**
- * Connects to the CLI's host while Chrome can start it: a store build without `nativeMessaging` never does, and one
- * without the CLI installed is told so at once and tries again a minute later.
+ * Connects to the CLI's host while Chrome can start it and the account lets an agent in (`admitted`). One without the
+ * CLI installed is told so at once and tries again a minute later.
  */
 export function connect() {
-  if (port || typeof chrome.runtime.connectNative !== 'function') return;
+  if (port || !admitted || !BUILD.agent || typeof chrome.runtime.connectNative !== 'function') return;
   let p;
   try { p = chrome.runtime.connectNative(HOST); } catch { return; }
   port = p;
@@ -515,9 +616,35 @@ export function connect() {
   });
 }
 
-if (typeof chrome.runtime.connectNative === 'function') {
-  chrome.alarms?.create('agent-host', { periodInMinutes: 1 });
-  chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === 'agent-host') connect(); });
+/** The minute's alarm: the host is tried again, and the account worker asks whether an agent is still let in. */
+export const HOST_ALARM = 'agent-host';
+const keepTrying = () => { void Promise.resolve(chrome.alarms?.create(HOST_ALARM, { periodInMinutes: 1 })).catch(() => undefined); };
+
+/**
+ * The account worker's word on whether an agent may use this browser (REN-2053's Pro check): true signed in with Pro,
+ * false not, null not known (the server out of reach), which changes nothing. On false the session under way ends, the
+ * line to the CLI closes, and nothing wakes the worker for it until the next true.
+ */
+export function admit(on) {
+  if (BUILD.devHosts || !BUILD.agent || on === null || typeof chrome.runtime.connectNative !== 'function') return;
+  const was = admitted;
+  admitted = on;
+  if (on) {
+    if (!was) keepTrying();
+    connect();
+    return;
+  }
+  void Promise.resolve(chrome.alarms?.clear(HOST_ALARM)).catch(() => undefined);
+  const p = port;
+  port = null;
+  // Chrome tells the side that disconnects nothing: the session is ended here.
+  p?.disconnect();
+  if (was) void gone();
+}
+
+if (BUILD.agent && typeof chrome.runtime.connectNative === 'function') {
+  if (admitted) keepTrying();
+  chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === HOST_ALARM) connect(); });
   chrome.runtime.onStartup.addListener(connect);
   connect();
 }

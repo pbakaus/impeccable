@@ -49,6 +49,7 @@ import { github, until, NeedsPerson, mergeOrEnqueue } from './release-pro.mjs';
 import { movePointer, cmp, IMPECCABLE, SITE } from './release-finish.mjs';
 import { verifyEnvelope } from './release-publish-skill.mjs';
 import { releaseToken } from './lib/app-token.mjs';
+import { checkReleaseEnvironment } from './check-release-environment.mjs';
 
 const VERSION = /^\d+\.\d+\.\d+$/;
 const CHECKSUMS = 'skill/scripts/engine-checksums.txt';
@@ -85,8 +86,14 @@ export function withoutPublishConfig(text) {
   return `${JSON.stringify(pkg, null, 2)}\n`;
 }
 
-async function getJson(url) {
-  const res = await fetch(url, { headers: { 'cache-control': 'no-cache', 'user-agent': 'impeccable-release' } });
+export async function getJson(url, { token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '', fetchImpl = fetch } = {}) {
+  const headers = { 'cache-control': 'no-cache', 'user-agent': 'impeccable-release' };
+  // Only send GitHub credentials to api.github.com; never forward tokens to npm or impeccable.style.
+  if (token && new URL(url).hostname === 'api.github.com') {
+    headers.authorization = `Bearer ${token}`;
+    headers.accept = 'application/vnd.github+json';
+  }
+  const res = await fetchImpl(url, { headers });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`${url}: ${res.status}`);
   return res.json();
@@ -114,6 +121,7 @@ export function liveDeps(root) {
     }),
     npm: () => getJson('https://registry.npmjs.org/impeccable'),
     site: () => getJson(`https://impeccable.style/api/version?t=${Date.now()}`),
+    environment: () => checkReleaseEnvironment({ repo: process.env.GITHUB_REPOSITORY || IMPECCABLE, environment: 'release' }),
   };
 }
 
@@ -193,6 +201,11 @@ export async function gates({ version, deps }) {
     if (!site) throw new Error('could not read the stable pointer');
     if (cmp(version, site.skills) < 0) throw new Error(`${version} is older than stable ${site.skills}`);
     return cmp(version, site.skills) === 0 ? `stable is already ${version} (a rerun)` : `stable ${site.skills} -> ${version}`;
+  });
+  await gate('environment', async () => {
+    const r = await deps.environment();
+    if (!r?.ok) throw new Error(r?.reason || 'release environment has no required reviewers');
+    return `release environment requires ${r.reviewers.length} reviewer(s): ${r.reviewers.join(', ')}`;
   });
   return { gates: out, sha256, engine, tagSha };
 }

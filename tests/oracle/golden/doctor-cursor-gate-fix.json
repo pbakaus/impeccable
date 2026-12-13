@@ -1,5 +1,5 @@
 {
-  "stdout": "Impeccable doctor: <WS>\n\nautomatic (1):\n  cursor-hook-pre-edit-gate  [.cursor/hooks.json]\n    .cursor/hooks.json still runs the design hook as Cursor's `preToolUse` write gate, which is retired. Cursor now runs it after each edit on `postToolUse` and hands the findings to the agent as context.\n    → Move the entry to `postToolUse`: `impeccable doctor --fix`, `impeccable hooks on`, or the next `impeccable update` does it.\n\nApplied:\n  Moved the design hook in .cursor/hooks.json from preToolUse to postToolUse.\n",
+  "stdout": "Impeccable doctor: <WS>\n\nautomatic (1):\n  cursor-hook-pre-edit-gate  [.cursor/hooks.json]\n    .cursor/hooks.json still runs the design hook as Grok Build's `preToolUse` write gate, which is retired. Grok Build now runs it after each edit on `postToolUse` and hands the findings to the agent as context.\n    → Move the entry to `postToolUse`: `impeccable doctor --fix`, `impeccable hooks on`, or the next `impeccable update` does it.\n\nApplied:\n  Moved the design hook in .cursor/hooks.json from preToolUse to postToolUse.\n",
   "stderr": "",
   "exit": 0,
   "signal": null,

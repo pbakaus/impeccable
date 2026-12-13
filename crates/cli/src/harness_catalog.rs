@@ -249,7 +249,7 @@ mod tests {
         assert_eq!(replit["designHook"], Value::Null, "Replit reads Codex's dir, and the hook there is Codex's");
         assert_eq!(replit["loop"], Value::Null);
         let antigravity = all.iter().find(|h| h["id"] == "antigravity").unwrap();
-        assert_eq!(antigravity["loop"]["offered"], false, "Loop isn't offered in Antigravity yet (REN-3045)");
+        assert_eq!(antigravity["loop"]["offered"], true, "Loop is offered in Antigravity again (REN-3139)");
         assert_eq!(claude["loop"]["offered"], true);
         let copilot = all.iter().find(|h| h["id"] == "copilot").unwrap();
         assert!(copilot["aliases"].as_array().unwrap().iter().any(|a| a == "github"));

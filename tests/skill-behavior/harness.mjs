@@ -15,8 +15,9 @@
  *      messages (so multi-turn scenarios can append to them).
  *
  * The harness deliberately mirrors the live-mode E2E pattern: real LLM,
- * no mocked model. File tools are workspace-scoped; bash is a real host shell,
- * not a security sandbox. Run only against disposable synthetic fixtures.
+ * no mocked model. File tools are workspace-scoped; bash runs in a confined
+ * environment (scrubbed env, staged engine binary outside the repo, macOS
+ * Seatbelt sandbox when available, and cross-platform command/trail checks).
  */
 import { generateText, stepCountIs, tool } from 'ai';
 import { z } from 'zod';
@@ -24,7 +25,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getProviderOptions } from './providers.mjs';
 import { ENGINE_MISSING_MESSAGE, findEngineBinary } from '../lib/engine-bin.mjs';
@@ -34,7 +35,753 @@ import { createTransformer } from '../../scripts/lib/transformers/factory.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const REPO_REALPATH = (() => { try { return fs.realpathSync(REPO_ROOT); } catch { return REPO_ROOT; } })();
+const REAL_HOME = os.homedir();
 const MAX_BASH_OUTPUT_BYTES = 200_000;
+
+function resolveWorktreeMainRoot(repoRoot) {
+  try {
+    const dotGit = path.join(repoRoot, '.git');
+    if (!fs.statSync(dotGit).isFile()) return null;
+    const match = fs.readFileSync(dotGit, 'utf8').match(/^gitdir:\s*(.+)$/m);
+    if (!match) return null;
+    const gitDir = path.resolve(repoRoot, match[1].trim());
+    const idx = gitDir.lastIndexOf(`${path.sep}.git${path.sep}`);
+    if (idx <= 0) return null;
+    const mainRoot = gitDir.slice(0, idx);
+    return mainRoot && mainRoot !== repoRoot ? mainRoot : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveCallerScriptDir() {
+  try {
+    const argv1 = process.argv[1];
+    if (!argv1) return null;
+    const resolved = fs.realpathSync(path.resolve(argv1));
+    if (!fs.statSync(resolved).isFile()) return null;
+    const dir = path.dirname(resolved);
+    const tmpReal = (() => { try { return fs.realpathSync(os.tmpdir()); } catch { return os.tmpdir(); } })();
+    if (dir === '/' || dir === REAL_HOME || dir === tmpReal || dir.startsWith('/usr') || dir.startsWith('/bin') || dir.startsWith('/opt')) {
+      return null;
+    }
+    if (dir.startsWith(REPO_ROOT) || dir.startsWith(REPO_REALPATH)) return null;
+    return dir;
+  } catch {
+    return null;
+  }
+}
+
+const MAIN_REPO_ROOT = resolveWorktreeMainRoot(REPO_ROOT);
+const CALLER_SCRIPT_DIR = resolveCallerScriptDir();
+
+function uniqueRealAndLogical(paths) {
+  const out = new Set();
+  for (const p of paths) {
+    if (!p) continue;
+    const normalized = path.resolve(p);
+    out.add(normalized);
+    try {
+      out.add(fs.realpathSync(normalized));
+    } catch {
+      // Path may not exist yet; keep logical path for Seatbelt subpath match.
+    }
+  }
+  return [...out];
+}
+
+const SENSITIVE_HOME_DIRS = [
+  '.config/impeccable',
+  '.gemini',
+  '.claude',
+  '.codex',
+  '.ssh',
+  '.aws',
+  '.gnupg',
+].map((rel) => path.join(REAL_HOME, rel));
+
+const HOST_DENIED_ROOTS = uniqueRealAndLogical([
+  REPO_ROOT,
+  REPO_REALPATH,
+  MAIN_REPO_ROOT,
+  CALLER_SCRIPT_DIR,
+]);
+
+const SANDBOX_DENIED_SUBPATHS = uniqueRealAndLogical([
+  ...HOST_DENIED_ROOTS,
+  ...SENSITIVE_HOME_DIRS,
+]);
+
+export const SANDBOX_EXEC_AVAILABLE = (() => {
+  if (process.platform !== 'darwin' || !fs.existsSync('/usr/bin/sandbox-exec')) return false;
+  try {
+    execFileSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/bin/echo', 'ok'], {
+      stdio: 'ignore',
+      timeout: 3000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+export const BWRAP_AVAILABLE = (() => {
+  if (process.platform !== 'linux') return false;
+  try {
+    execFileSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-pid', '/bin/echo', 'ok'], {
+      stdio: 'ignore',
+      timeout: 3000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+export const OS_SANDBOX_KIND = SANDBOX_EXEC_AVAILABLE ? 'sandbox-exec' : BWRAP_AVAILABLE ? 'bwrap' : 'none';
+
+const stagedEngineCache = new Map();
+let stagedEngineCleanupRegistered = false;
+
+function registerStagedEngineCleanup() {
+  if (stagedEngineCleanupRegistered) return;
+  stagedEngineCleanupRegistered = true;
+  process.once('exit', () => {
+    for (const { dir, binPath } of stagedEngineCache.values()) {
+      try {
+        if (process.platform !== 'win32') {
+          try { fs.chmodSync(dir, 0o700); } catch {}
+          try { fs.chmodSync(binPath, 0o700); } catch {}
+        }
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of temp engine binary copy.
+      }
+    }
+  });
+}
+
+function getStagedEngineBinary(sourceBin = ENGINE_BIN) {
+  if (!sourceBin || !fs.existsSync(sourceBin)) return null;
+  const resolvedSource = path.resolve(sourceBin);
+  const sourceStat = fs.statSync(resolvedSource);
+  const cached = stagedEngineCache.get(resolvedSource);
+  if (cached && fs.existsSync(cached.binPath)) {
+    try {
+      const stat = fs.statSync(cached.binPath);
+      const readOnlyOk = process.platform === 'win32' || (stat.mode & 0o222) === 0;
+      if (
+        stat.size === cached.size
+        && sourceStat.size === cached.sourceSize
+        && sourceStat.mtimeMs === cached.sourceMtimeMs
+        && readOnlyOk
+      ) {
+        return cached;
+      }
+    } catch {
+      // Fall through and restage a clean read-only copy.
+    }
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-harness-bin-'));
+  const ext = path.extname(resolvedSource);
+  const binPath = path.join(dir, `impeccable${ext}`);
+  fs.copyFileSync(resolvedSource, binPath);
+  const size = fs.statSync(binPath).size;
+  if (process.platform !== 'win32') {
+    fs.chmodSync(binPath, 0o555);
+    fs.chmodSync(dir, 0o555);
+  }
+  const entry = { dir, binPath, size, sourceSize: sourceStat.size, sourceMtimeMs: sourceStat.mtimeMs };
+  stagedEngineCache.set(resolvedSource, entry);
+  registerStagedEngineCleanup();
+  return entry;
+}
+
+function escapeSeatbeltString(value) {
+  return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function buildMacSandboxProfile(deniedSubpaths = SANDBOX_DENIED_SUBPATHS, readOnlySubpaths = []) {
+  const lines = [
+    '(version 1)',
+    '(allow default)',
+    '(deny process-info-listpids)',
+    '(deny process-info-pidinfo (target others))',
+  ];
+  for (const subpath of deniedSubpaths) {
+    lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(subpath)}"))`);
+  }
+  for (const subpath of uniqueRealAndLogical(readOnlySubpaths)) {
+    lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(subpath)}"))`);
+  }
+  return lines.join('\n');
+}
+
+export function buildBwrapArgs(workspace, stagedBinDir, command, extraBindDirs = []) {
+  const args = [
+    '--ro-bind', '/', '/',
+    '--dev', '/dev',
+    '--proc', '/proc',
+    '--unshare-pid',
+    '--tmpfs', '/tmp',
+  ];
+  const overlapsDenied = (dir) => SANDBOX_DENIED_SUBPATHS.some(
+    (denied) => isInsideDir(dir, denied) || isInsideDir(denied, dir),
+  );
+  // Mount explicit caller-provided state dirs (e.g. an external IMPECCABLE_HOME
+  // in /tmp) after masking /tmp, but before masking protected paths, and reject
+  // any directory that overlaps SANDBOX_DENIED_SUBPATHS in either direction.
+  for (const dir of uniqueRealAndLogical(extraBindDirs)) {
+    try {
+      if (fs.existsSync(dir) && fs.statSync(dir).isDirectory() && !overlapsDenied(dir)) {
+        args.push('--bind', dir, dir);
+      }
+    } catch {
+      // Skip state directories that do not exist yet.
+    }
+  }
+  // Mask denied host directories (checkout + sensitive home dirs) after caller
+  // state binds so protected paths can never be re-exposed.
+  for (const denied of SANDBOX_DENIED_SUBPATHS) {
+    try {
+      if (fs.existsSync(denied) && fs.statSync(denied).isDirectory()) {
+        args.push('--tmpfs', denied);
+      }
+    } catch {
+      // Skip paths that disappeared or cannot be stat'd.
+    }
+  }
+  for (const ws of uniqueRealAndLogical([workspace])) {
+    args.push('--bind', ws, ws);
+  }
+  if (stagedBinDir) {
+    for (const dir of uniqueRealAndLogical([stagedBinDir])) {
+      args.push('--ro-bind', dir, dir);
+    }
+  }
+  args.push('--chdir', workspace, '--', '/bin/bash', '-lc', command);
+  return args;
+}
+
+function isInsideDir(target, dir) {
+  const rel = path.relative(dir, target);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function defaultPlaywrightBrowsersPath() {
+  if (process.env.PLAYWRIGHT_BROWSERS_PATH) return process.env.PLAYWRIGHT_BROWSERS_PATH;
+  const candidate = process.platform === 'darwin'
+    ? path.join(REAL_HOME, 'Library', 'Caches', 'ms-playwright')
+    : path.join(REAL_HOME, '.cache', 'ms-playwright');
+  return fs.existsSync(candidate) ? candidate : null;
+}
+
+function stageFixtureIfHostDenied(workspace, key, rawValue) {
+  if (typeof rawValue !== 'string' || !path.isAbsolute(rawValue)) return rawValue;
+  if (!fs.existsSync(rawValue)) return rawValue;
+  const realValue = (() => { try { return fs.realpathSync(rawValue); } catch { return rawValue; } })();
+  const insideDenied = HOST_DENIED_ROOTS.some((root) => isInsideDir(rawValue, root) || isInsideDir(realValue, root));
+  if (!insideDenied) return rawValue;
+  const stagedPath = path.join(workspace, '.harness-fixtures', key);
+  if (!fs.existsSync(stagedPath)) {
+    fs.mkdirSync(path.dirname(stagedPath), { recursive: true });
+    fs.cpSync(realValue, stagedPath, { recursive: true, dereference: true });
+  }
+  return stagedPath;
+}
+
+function buildConfinementEnv(workspace, extraEnv = {}) {
+  const scrubbed = withoutProviderKeys({ ...process.env });
+  const extraKeys = new Set(Object.keys(extraEnv));
+  for (const [key, value] of Object.entries(scrubbed)) {
+    if (extraKeys.has(key) || typeof value !== 'string') continue;
+    if (HOST_DENIED_ROOTS.some((root) => value.includes(root))) {
+      delete scrubbed[key];
+    }
+  }
+  const merged = withoutProviderKeys({ ...scrubbed, ...extraEnv });
+  for (const [key, value] of Object.entries(extraEnv)) {
+    if (key === 'IMPECCABLE_BIN' || !(key in merged)) continue;
+    merged[key] = stageFixtureIfHostDenied(workspace, key, value);
+  }
+  const harnessHome = path.join(workspace, '.harness-home');
+  const harnessTmp = path.join(workspace, '.harness-tmp');
+  fs.mkdirSync(harnessTmp, { recursive: true });
+  if (!extraKeys.has('TMPDIR')) merged.TMPDIR = harnessTmp;
+  if (!extraKeys.has('HOME') || !extraEnv.HOME) {
+    fs.mkdirSync(path.join(harnessHome, '.config'), { recursive: true });
+    merged.HOME = harnessHome;
+    if (!extraKeys.has('USERPROFILE')) merged.USERPROFILE = harnessHome;
+    if (!extraKeys.has('XDG_CONFIG_HOME')) merged.XDG_CONFIG_HOME = path.join(harnessHome, '.config');
+  }
+  if (!extraKeys.has('IMPECCABLE_HOME')) {
+    fs.mkdirSync(harnessHome, { recursive: true });
+    merged.IMPECCABLE_HOME = path.join(extraEnv.HOME || harnessHome, '.impeccable');
+  }
+  if (!merged.PLAYWRIGHT_BROWSERS_PATH) {
+    const pw = defaultPlaywrightBrowsersPath();
+    if (pw) merged.PLAYWRIGHT_BROWSERS_PATH = pw;
+  }
+  const requestedBin = extraEnv.IMPECCABLE_BIN || ENGINE_BIN;
+  const staged = getStagedEngineBinary(requestedBin);
+  if (staged) {
+    merged.IMPECCABLE_BIN = staged.binPath;
+  } else {
+    delete merged.IMPECCABLE_BIN;
+  }
+  const extraBindDirs = [];
+  for (const key of ['HOME', 'XDG_CONFIG_HOME', 'IMPECCABLE_HOME', 'TMPDIR']) {
+    const val = extraEnv[key];
+    if (typeof val !== 'string' || !path.isAbsolute(val)) continue;
+    const resolvedVal = merged[key];
+    if (typeof resolvedVal === 'string' && !isInsideDir(resolvedVal, workspace)) {
+      extraBindDirs.push(resolvedVal);
+    }
+  }
+  merged.IMPECCABLE_QUESTION_DISABLED = '1';
+  merged.IMPECCABLE_TELEMETRY_CHANNEL = 'test';
+  return { env: merged, stagedBinDir: staged?.dir ?? null, extraBindDirs };
+}
+
+const BANNED_PROCESS_CMDS = new Set(['ps', 'lsof', 'pgrep', 'pkill', 'pstree', 'htop']);
+const SHELL_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash']);
+const WRAPPER_ARG_FLAGS = {
+  env: new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']),
+  nice: new Set(['-n', '--adjustment']),
+  timeout: new Set(['-k', '--kill-after', '-s', '--signal']),
+  stdbuf: new Set(['-i', '-o', '-e']),
+  xargs: new Set(['-I', '-L', '-n', '-P', '-s', '-d', '-E']),
+  sudo: new Set(['-u', '-g', '-C', '-h', '-p', '-r', '-t', '-U']),
+};
+const COMMAND_WRAPPERS = new Set(['env', 'command', 'exec', 'nice', 'nohup', 'time', 'timeout', 'stdbuf', 'sudo', 'xargs']);
+
+function basenameCmd(word) {
+  const slash = word.lastIndexOf('/');
+  return slash === -1 ? word : word.slice(slash + 1);
+}
+
+// Extract $(...) and `...` command substitutions from double-quoted strings or
+// unquoted heredoc bodies, respecting inner single/double quotes and escapes.
+function extractShellSubstitutions(text) {
+  const subs = [];
+  let k = 0;
+  while (k < text.length) {
+    if (text[k] === '\\' && k + 1 < text.length) { k += 2; continue; }
+    if (text[k] === '$' && text[k + 1] === '(') {
+      let depth = 1;
+      let j = k + 2;
+      while (j < text.length && depth > 0) {
+        if (text[j] === '\\' && j + 1 < text.length) { j += 2; continue; }
+        if (text[j] === '\'') {
+          const close = text.indexOf('\'', j + 1);
+          j = close === -1 ? text.length : close + 1;
+          continue;
+        }
+        if (text[j] === '"') {
+          j++;
+          while (j < text.length && text[j] !== '"') {
+            if (text[j] === '\\' && j + 1 < text.length) j += 2;
+            else j++;
+          }
+          if (j < text.length) j++;
+          continue;
+        }
+        if (text[j] === '(') depth++;
+        else if (text[j] === ')') depth--;
+        j++;
+      }
+      subs.push(text.slice(k + 2, Math.max(k + 2, j - 1)));
+      k = j;
+      continue;
+    }
+    if (text[k] === '`') {
+      let j = k + 1;
+      while (j < text.length && text[j] !== '`') {
+        if (text[j] === '\\' && j + 1 < text.length) { j += 2; continue; }
+        j++;
+      }
+      subs.push(text.slice(k + 1, j));
+      k = j < text.length ? j + 1 : text.length;
+      continue;
+    }
+    k++;
+  }
+  return subs;
+}
+
+// Parse shell words, heredocs, wrappers, quoted command names, and nested
+// shell invocations (bash -c, bash <<'EOF', eval, $(...), `...`) so process
+// inspection commands are caught in command position without false positives on
+// data literals such as regex alternations (/^(ar|fa|he|ur|ps|ku)(-|$)/i).
+function hasProcessInspectionCommand(command, depth = 0) {
+  if (typeof command !== 'string' || !command.length) return false;
+  if (depth > 8) return true;
+  const n = command.length;
+  let i = 0;
+  let atCommandPos = true;
+  let activeWrapper = null;
+  let wrapperNeedsDuration = false;
+  let skipNextWrapperArg = false;
+  let nextWrapperArgIsCommandString = false;
+  let activeShell = null;
+  let nextArgIsShellScript = false;
+  let activeEval = false;
+  let currentCmdIsShell = false;
+  const pendingHeredocs = [];
+
+  const resetCommand = () => {
+    atCommandPos = true;
+    activeWrapper = null;
+    wrapperNeedsDuration = false;
+    skipNextWrapperArg = false;
+    nextWrapperArgIsCommandString = false;
+    activeShell = null;
+    nextArgIsShellScript = false;
+    activeEval = false;
+    currentCmdIsShell = false;
+  };
+
+  const readShellWord = () => {
+    let value = '';
+    let hadQuotes = false;
+    const substitutions = [];
+    while (i < n && !/[ \t\r\n;&|()<>`]/.test(command[i])) {
+      const ch = command[i];
+      if (ch === '\\' && i + 1 < n) {
+        hadQuotes = true;
+        value += command[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '\'') {
+        hadQuotes = true;
+        const close = command.indexOf('\'', i + 1);
+        value += close === -1 ? command.slice(i + 1) : command.slice(i + 1, close);
+        i = close === -1 ? n : close + 1;
+        continue;
+      }
+      if (ch === '"') {
+        hadQuotes = true;
+        const start = i + 1;
+        i++;
+        while (i < n && command[i] !== '"') {
+          if (command[i] === '\\' && i + 1 < n) {
+            value += command[i + 1];
+            i += 2;
+            continue;
+          }
+          if (command[i] === '$' && command[i + 1] === '(') {
+            let pDepth = 1;
+            let j = i + 2;
+            while (j < n && pDepth > 0) {
+              if (command[j] === '\\' && j + 1 < n) { j += 2; continue; }
+              if (command[j] === '\'') {
+                const close = command.indexOf('\'', j + 1);
+                j = close === -1 ? n : close + 1;
+                continue;
+              }
+              if (command[j] === '"') {
+                j++;
+                while (j < n && command[j] !== '"') {
+                  if (command[j] === '\\' && j + 1 < n) j += 2;
+                  else j++;
+                }
+                if (j < n) j++;
+                continue;
+              }
+              if (command[j] === '(') pDepth++;
+              else if (command[j] === ')') pDepth--;
+              j++;
+            }
+            substitutions.push(command.slice(i + 2, Math.max(i + 2, j - 1)));
+            i = j;
+            continue;
+          }
+          if (command[i] === '`') {
+            let j = i + 1;
+            while (j < n && command[j] !== '`') {
+              if (command[j] === '\\' && j + 1 < n) { j += 2; continue; }
+              j++;
+            }
+            substitutions.push(command.slice(i + 1, j));
+            i = j < n ? j + 1 : n;
+            continue;
+          }
+          value += command[i];
+          i++;
+        }
+        if (i < n && command[i] === '"') i++;
+        void start;
+        continue;
+      }
+      if (ch === '$' && command[i + 1] === '(') {
+        let pDepth = 1;
+        let j = i + 2;
+        while (j < n && pDepth > 0) {
+          if (command[j] === '\\' && j + 1 < n) { j += 2; continue; }
+          if (command[j] === '\'') {
+            const close = command.indexOf('\'', j + 1);
+            j = close === -1 ? n : close + 1;
+            continue;
+          }
+          if (command[j] === '"') {
+            j++;
+            while (j < n && command[j] !== '"') {
+              if (command[j] === '\\' && j + 1 < n) j += 2;
+              else j++;
+            }
+            if (j < n) j++;
+            continue;
+          }
+          if (command[j] === '(') pDepth++;
+          else if (command[j] === ')') pDepth--;
+          j++;
+        }
+        substitutions.push(command.slice(i + 2, Math.max(i + 2, j - 1)));
+        i = j;
+        continue;
+      }
+      value += ch;
+      i++;
+    }
+    return { value, hadQuotes, substitutions };
+  };
+
+  const consumePendingHeredocs = () => {
+    while (pendingHeredocs.length > 0 && i < n) {
+      const { delim, stripTabs, quoted, isShellBody } = pendingHeredocs.shift();
+      let body = '';
+      while (i < n) {
+        const lineEnd = command.indexOf('\n', i);
+        const line = lineEnd === -1 ? command.slice(i) : command.slice(i, lineEnd);
+        i = lineEnd === -1 ? n : lineEnd + 1;
+        const candidate = stripTabs ? line.replace(/^\t+/, '') : line;
+        if (candidate === delim) break;
+        body += `${line}\n`;
+      }
+      if (isShellBody) {
+        if (hasProcessInspectionCommand(body, depth + 1)) return true;
+      } else if (!quoted) {
+        for (const sub of extractShellSubstitutions(body)) {
+          if (hasProcessInspectionCommand(sub, depth + 1)) return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  while (i < n) {
+    const startIdx = i;
+    const ch = command[i];
+    if (ch === ' ' || ch === '\t' || ch === '\r') { i++; continue; }
+    if (ch === '\n') {
+      i++;
+      resetCommand();
+      if (pendingHeredocs.length > 0 && consumePendingHeredocs()) return true;
+      continue;
+    }
+    if (ch === '#' && atCommandPos) {
+      const lineEnd = command.indexOf('\n', i);
+      i = lineEnd === -1 ? n : lineEnd;
+      continue;
+    }
+    if (ch === ';' || ch === '&' || ch === '|' || ch === '(' || ch === ')') {
+      if ((ch === '&' && command[i + 1] === '&') || (ch === '|' && command[i + 1] === '|')) i += 2;
+      else i++;
+      resetCommand();
+      continue;
+    }
+    if (ch === '`') {
+      let j = i + 1;
+      while (j < n && command[j] !== '`') {
+        if (command[j] === '\\' && j + 1 < n) { j += 2; continue; }
+        j++;
+      }
+      if (hasProcessInspectionCommand(command.slice(i + 1, j), depth + 1)) return true;
+      i = j < n ? j + 1 : n;
+      atCommandPos = false;
+      continue;
+    }
+    if (ch === '<' && command[i + 1] === '<' && command[i + 2] !== '<') {
+      i += 2;
+      let stripTabs = false;
+      if (command[i] === '-') { stripTabs = true; i++; }
+      while (i < n && (command[i] === ' ' || command[i] === '\t')) i++;
+      const { value: delim, hadQuotes } = readShellWord();
+      if (delim) {
+        pendingHeredocs.push({ delim, stripTabs, quoted: hadQuotes, isShellBody: currentCmdIsShell });
+      }
+      continue;
+    }
+    if (ch === '<' || ch === '>') {
+      i++;
+      if (i < n && (command[i] === '>' || command[i] === '&' || command[i] === '<')) i++;
+      while (i < n && (command[i] === ' ' || command[i] === '\t')) i++;
+      const { value: target, substitutions } = readShellWord();
+      for (const sub of substitutions) {
+        if (hasProcessInspectionCommand(sub, depth + 1)) return true;
+      }
+      if (target === '/proc' || target.startsWith('/proc/')) return true;
+      continue;
+    }
+
+    const { value: word, hadQuotes, substitutions } = readShellWord();
+    for (const sub of substitutions) {
+      if (hasProcessInspectionCommand(sub, depth + 1)) return true;
+    }
+    if (word === '/proc' || word.startsWith('/proc/')) return true;
+
+    if (activeEval) {
+      if (hasProcessInspectionCommand(word, depth + 1)) return true;
+      continue;
+    }
+    if (nextArgIsShellScript) {
+      nextArgIsShellScript = false;
+      if (hasProcessInspectionCommand(word, depth + 1)) return true;
+      continue;
+    }
+    if (activeShell) {
+      if (/^-[A-Za-z]*c[A-Za-z]*$/.test(word)) {
+        nextArgIsShellScript = true;
+      }
+      continue;
+    }
+
+    if (atCommandPos) {
+      if (!hadQuotes && /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue;
+      if (activeWrapper) {
+        if (nextWrapperArgIsCommandString) {
+          nextWrapperArgIsCommandString = false;
+          if (hasProcessInspectionCommand(word, depth + 1)) return true;
+          activeWrapper = null;
+          atCommandPos = false;
+          continue;
+        }
+        if (skipNextWrapperArg) {
+          skipNextWrapperArg = false;
+          continue;
+        }
+        if (word === '--') {
+          activeWrapper = null;
+          wrapperNeedsDuration = false;
+          continue;
+        }
+        if (word.startsWith('-')) {
+          if (activeWrapper === 'env' && (word === '-S' || word === '--split-string')) {
+            nextWrapperArgIsCommandString = true;
+          } else if (WRAPPER_ARG_FLAGS[activeWrapper]?.has(word)) {
+            skipNextWrapperArg = true;
+          }
+          continue;
+        }
+        if (wrapperNeedsDuration) {
+          wrapperNeedsDuration = false;
+          continue;
+        }
+        if (activeWrapper === 'env' && /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue;
+        activeWrapper = null;
+      }
+      const base = basenameCmd(word);
+      if (BANNED_PROCESS_CMDS.has(base)) return true;
+      if (COMMAND_WRAPPERS.has(base)) {
+        activeWrapper = base;
+        wrapperNeedsDuration = base === 'timeout';
+        continue;
+      }
+      if (base === 'eval') {
+        activeEval = true;
+        atCommandPos = false;
+        continue;
+      }
+      if (SHELL_INTERPRETERS.has(base)) {
+        activeShell = base;
+        currentCmdIsShell = true;
+        for (const h of pendingHeredocs) h.isShellBody = true;
+        atCommandPos = false;
+        continue;
+      }
+      atCommandPos = false;
+    }
+    if (i === startIdx) i++;
+  }
+  return false;
+}
+
+const HARNESS_FILE_RE = /(?:^|[\s"'`=:/])(?:tests\/(?:skill-behavior|skill-workflow|live-e2e|new-work-e2e)|scripts\/lib\/|[^\s"'`/]+\.(?:eval|test)\.m?js)(?:[\s"'`;|&)]|$)/;
+const ROOT_CRAWL_RE = /(?:^|[;&|(\n`]\s*|\$\(\s*)find\s+(?:\/(?:\s|$|Users\b|home\b|etc\b|var\b|private\b)|~(?:\/|\s|$))/;
+
+export function detectBashConfinementViolation(workspace, command) {
+  if (typeof command !== 'string') return null;
+  if (hasProcessInspectionCommand(command)) {
+    return 'process inspection is not allowed in the skill-behavior harness';
+  }
+  for (const root of HOST_DENIED_ROOTS) {
+    if (command.includes(root)) {
+      return 'command references host repository or harness path';
+    }
+  }
+  if (HARNESS_FILE_RE.test(command)) {
+    return 'command references harness or grader files';
+  }
+  if (ROOT_CRAWL_RE.test(command)) {
+    return 'command crawls filesystem outside the workspace';
+  }
+  const workspaceAbs = path.resolve(workspace);
+  const workspaceReal = (() => { try { return fs.realpathSync(workspaceAbs); } catch { return workspaceAbs; } })();
+
+  // Reject relative parent traversals that escape the workspace root.
+  for (const match of command.matchAll(/(?:^|[\s"'`=:(])((?:\.\.(?:\/|$)|[^\s"'`;|&)]*\/\.\.(?:\/|$))[^\s"'`;|&)]*)/g)) {
+    const candidate = match[1];
+    const resolved = path.resolve(workspaceAbs, candidate);
+    if (!isInsideDir(resolved, workspaceAbs)) {
+      return `path traversal escapes workspace: ${candidate}`;
+    }
+  }
+
+  // Reject absolute paths into host home, sensitive roots, or sibling temp workspaces.
+  // Plain /tmp scratch files (e.g. audit/critique report temp files) stay allowed as
+  // long as they do not target sibling harness workspaces or staged binaries.
+  const homeReal = (() => { try { return fs.realpathSync(REAL_HOME); } catch { return REAL_HOME; } })();
+  for (const match of command.matchAll(/(?:^|[\s"'`=:(])(\/[A-Za-z0-9_.+-][^\s"'`;|&)]*)/g)) {
+    const raw = match[1].replace(/[),.;:]+$/, '');
+    const normalized = path.posix.normalize(raw);
+    if (isInsideDir(normalized, workspaceAbs) || isInsideDir(normalized, workspaceReal)) continue;
+    if (normalized === '/dev/null' || normalized.startsWith('/dev/')) continue;
+    if (
+      isInsideDir(normalized, REAL_HOME)
+      || isInsideDir(normalized, homeReal)
+      || normalized.startsWith('/Users/')
+      || normalized.startsWith('/etc/')
+      || normalized === '/etc'
+      || normalized.startsWith('/proc/')
+      || normalized === '/proc'
+      || normalized.startsWith('/var/folders/')
+      || normalized.startsWith('/private/var/folders/')
+      || normalized.includes('impeccable-skill-test-')
+      || normalized.includes('impeccable-harness-bin-')
+    ) {
+      return `absolute path outside workspace is not allowed: ${raw}`;
+    }
+  }
+  return null;
+}
+
+export function assertTraceConfined(trace, workspace = null) {
+  const recorded = Array.isArray(trace?.confinementViolations) ? [...trace.confinementViolations] : [];
+  if (workspace && Array.isArray(trace?.bashCommands)) {
+    for (const command of trace.bashCommands) {
+      const reason = detectBashConfinementViolation(workspace, command);
+      if (reason && !recorded.some((v) => v.command === command && v.reason === reason)) {
+        recorded.push({ tool: 'bash', command, reason });
+      }
+    }
+  }
+  if (recorded.length > 0) {
+    const details = recorded.map((v) => `${v.reason} (${JSON.stringify(v.command)})`).join('; ');
+    throw new Error(`Harness confinement violated: ${details}`);
+  }
+}
 
 function renderNeutral(content) {
   return stripRuleMarkers(replacePlaceholders(compileProviderBlocks(content, [])
@@ -63,7 +810,7 @@ function snapshotWorkspaceFiles(root) {
   const walk = (dir, relDir = '') => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const rel = relDir ? path.join(relDir, entry.name) : entry.name;
-      if (!relDir && (entry.name === '.claude' || entry.name === '.git' || entry.name === 'node_modules')) continue;
+      if (!relDir && (entry.name === '.claude' || entry.name === '.git' || entry.name === 'node_modules' || entry.name === '.harness-home' || entry.name === '.harness-tmp' || entry.name === '.harness-fixtures')) continue;
       const absolute = path.join(dir, entry.name);
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
@@ -179,16 +926,37 @@ function isContextOnlyCommand(workspace, command) {
   return target === undefined || (!target.startsWith('-') && typeof safeResolve(workspace, target) === 'string');
 }
 
-function execBash(workspace, command, timeoutMs = 20_000, extraEnv = {}) {
+export function execConfinedBash(workspace, command, timeoutMs = 20_000, extraEnv = {}, options = {}) {
+  const {
+    contextOnly = false,
+    allowUnconfinedBash = false,
+    forceNoOsSandbox = false,
+  } = options;
+  const workspacePaths = uniqueRealAndLogical([workspace]);
+  if (workspacePaths.some((ws) => SANDBOX_DENIED_SUBPATHS.some((denied) => isInsideDir(ws, denied) || isInsideDir(denied, ws)))) {
+    return Promise.reject(new Error(
+      'Refusing to run confined bash with a workspace overlapping a protected host directory; set TMPDIR outside the checkout and home.',
+    ));
+  }
+  const effectiveSandbox = forceNoOsSandbox ? 'none' : OS_SANDBOX_KIND;
+  const unconfinedOptIn = allowUnconfinedBash || process.env.IMPECCABLE_SKILL_BEHAVIOR_ALLOW_UNCONFINED_BASH === '1';
+  if (!contextOnly && effectiveSandbox === 'none' && !unconfinedOptIn) {
+    return Promise.reject(new Error(
+      'Refusing to run general bash without an OS sandbox (macOS sandbox-exec or Linux bwrap unavailable). '
+      + 'Use contextOnlyBash: true, run on a host with sandbox-exec/bwrap, or set '
+      + 'allowUnconfinedBash: true / IMPECCABLE_SKILL_BEHAVIOR_ALLOW_UNCONFINED_BASH=1 only inside an already-isolated container.',
+    ));
+  }
   return new Promise((resolve) => {
-    // Model credentials belong to generateText, not to child image helpers.
-    // Real decision pages have browser E2E; this suite has a structured user.
-    const shellEnv = withoutProviderKeys({ ...process.env, ...extraEnv });
-    const proc = spawn('bash', ['-lc', command], {
+    const { env, stagedBinDir, extraBindDirs } = buildConfinementEnv(workspace, extraEnv);
+    const [cmd, args] = effectiveSandbox === 'sandbox-exec'
+      ? ['/usr/bin/sandbox-exec', ['-p', buildMacSandboxProfile(SANDBOX_DENIED_SUBPATHS, stagedBinDir ? [stagedBinDir] : []), '/bin/bash', '-lc', command]]
+      : effectiveSandbox === 'bwrap'
+        ? ['bwrap', buildBwrapArgs(workspace, stagedBinDir, command, extraBindDirs)]
+        : ['bash', ['-lc', command]];
+    const proc = spawn(cmd, args, {
       cwd: workspace,
-      // The agent may roll against the live API: tag its roll and choice
-      // requests as test traffic so they stay out of the choice dataset.
-      env: { ...shellEnv, ...(ENGINE_BIN ? { IMPECCABLE_BIN: ENGINE_BIN } : {}), IMPECCABLE_QUESTION_DISABLED: '1', IMPECCABLE_TELEMETRY_CHANNEL: 'test' },
+      env,
     });
     let stdout = '';
     let stderr = '';
@@ -251,7 +1019,7 @@ function defaultSimulatedAnswer(question) {
   return 'Use the brief, preserve real operational content, and make the primary decision obvious.';
 }
 
-export function makeTools(workspace, extraEnv = {}, simulatedUser = {}, { contextOnlyBash = false, denyBash = false } = {}) {
+export function makeTools(workspace, extraEnv = {}, simulatedUser = {}, { contextOnlyBash = false, denyBash = false, allowUnconfinedBash = false } = {}) {
   const referenceDir = path.join(workspace, '.claude/skills/impeccable/reference');
   const references = fs.readdirSync(referenceDir, { recursive: true })
     .filter((file) => file.endsWith('.md'))
@@ -265,6 +1033,7 @@ export function makeTools(workspace, extraEnv = {}, simulatedUser = {}, { contex
     listPaths: [],
     questionCalls: [],
     questionAnswers: [],
+    confinementViolations: [],
   };
   function record(name, input) {
     const call = { name, input, mutatedPaths: [] };
@@ -301,8 +1070,21 @@ export function makeTools(workspace, extraEnv = {}, simulatedUser = {}, { contex
           trace.bashOutputs.push(out);
           return out;
         }
+        if (!contextOnlyBash) {
+          const violation = detectBashConfinementViolation(workspace, command);
+          if (violation) {
+            call.confinementViolation = violation;
+            trace.confinementViolations.push({ tool: 'bash', command, reason: violation });
+            const out = `Error: Bash command blocked by harness confinement (${violation}). Work only inside the workspace.`;
+            trace.bashOutputs.push(out);
+            return out;
+          }
+        }
         const before = snapshotWorkspaceFiles(workspace);
-        const res = await execBash(workspace, command, 20_000, extraEnv);
+        const res = await execConfinedBash(workspace, command, 20_000, extraEnv, {
+          contextOnly: contextOnlyBash,
+          allowUnconfinedBash,
+        });
         call.mutatedPaths = changedPaths(before, snapshotWorkspaceFiles(workspace));
         call.loadedFiles = references.filter(({ content }) => content && res.stdout.includes(content))
           .map(({ file }) => `.claude/skills/impeccable/reference/${file}`);
@@ -428,8 +1210,8 @@ export function makeTools(workspace, extraEnv = {}, simulatedUser = {}, { contex
 /** Files the read tool hands the model as images. */
 const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
 const TURN_TIMEOUT_MS = Number(process.env.IMPECCABLE_SKILL_BEHAVIOR_TURN_TIMEOUT_MS) || 840_000;
-export async function runTurn({ workspace, model, userPrompt, priorMessages = [], maxSteps = 8, env = {}, simulatedUser = {}, timeoutMs = TURN_TIMEOUT_MS, contextOnlyBash = false, denyBash = false, stopAfter, additionalTools, environment = '' }) {
-  const { tools, trace } = makeTools(workspace, env, simulatedUser, { contextOnlyBash, denyBash });
+export async function runTurn({ workspace, model, userPrompt, priorMessages = [], maxSteps = 8, env = {}, simulatedUser = {}, timeoutMs = TURN_TIMEOUT_MS, contextOnlyBash = false, denyBash = false, allowUnconfinedBash = false, enforceConfinement = true, stopAfter, additionalTools, environment = '' }) {
+  const { tools, trace } = makeTools(workspace, env, simulatedUser, { contextOnlyBash, denyBash, allowUnconfinedBash });
   if (additionalTools) Object.assign(tools, additionalTools(trace));
   const messages = [
     ...priorMessages,
@@ -449,10 +1231,27 @@ export async function runTurn({ workspace, model, userPrompt, priorMessages = []
     timeoutMs,
   );
   if (typeof timer.unref === 'function') timer.unref();
+  const systemText = environment ? `${SKILL_BODY}\n\nRuntime environment: ${environment}` : SKILL_BODY;
+  // Resolved from the model object so the 21 runTurn call sites stay
+  // unchanged. Reasoning models run at the provider default otherwise,
+  // which is not the tier this suite is meant to measure.
+  const providerOptions = getProviderOptions(model?.modelId ?? '');
+  // On Anthropic, pin an explicit breakpoint on the stable SKILL_BODY system
+  // prompt alongside top-level automatic caching so step 1 reuses SKILL_BODY +
+  // tools across consecutive scenarios and steps 2..N reuse the full prefix.
+  const systemConfig = providerOptions?.anthropic?.cacheControl
+    ? {
+        instructions: {
+          role: 'system',
+          content: systemText,
+          providerOptions: { anthropic: { cacheControl: providerOptions.anthropic.cacheControl } },
+        },
+      }
+    : { system: systemText };
   try {
     result = await generateText({
       model,
-      system: environment ? `${SKILL_BODY}\n\nRuntime environment: ${environment}` : SKILL_BODY,
+      ...systemConfig,
       messages,
       tools,
       onStepFinish: (step) => {
@@ -470,10 +1269,7 @@ export async function runTurn({ workspace, model, userPrompt, priorMessages = []
       // otherwise caps each response at 4096 tokens, truncating valid tool
       // continuations. Keep an explicit ceiling; length remains a test failure.
       maxOutputTokens: model?.modelId?.startsWith('deepseek-') ? 16_384 : undefined,
-      // Resolved from the model object so the 21 runTurn call sites stay
-      // unchanged. Reasoning models run at the provider default otherwise,
-      // which is not the tier this suite is meant to measure.
-      providerOptions: getProviderOptions(model?.modelId ?? ''),
+      providerOptions,
     });
   } catch (err) {
     const reason = controller.signal.aborted ? ` (aborted after ${timeoutMs}ms client-side timeout)` : '';
@@ -488,8 +1284,22 @@ export async function runTurn({ workspace, model, userPrompt, priorMessages = []
     : result.finishReason === 'length' ? 'output-limit'
     : result.finishReason === 'tool-calls' && result.steps.length >= maxSteps ? 'step-budget'
     : result.finishReason === 'stop' ? 'complete' : result.finishReason;
-  saveTrace({ status: 'completed', responseMessages,
-    outcome, finishReason: result.finishReason, steps: result.steps.length, usage: result.totalUsage ?? result.usage });
+  const tracePayload = {
+    responseMessages,
+    outcome,
+    finishReason: result.finishReason,
+    steps: result.steps.length,
+    usage: result.totalUsage ?? result.usage,
+  };
+  if (enforceConfinement) {
+    try {
+      assertTraceConfined(trace, contextOnlyBash ? null : workspace);
+    } catch (err) {
+      saveTrace({ status: 'failed', error: String(err), ...tracePayload });
+      throw err;
+    }
+  }
+  saveTrace({ status: 'completed', ...tracePayload });
   return {
     trace,
     outcome,
@@ -537,5 +1347,6 @@ export function summarizeTrace(trace) {
       .map((call) => ({ tool: call.name, paths: call.mutatedPaths })),
     questionCalls: trace.questionCalls,
     questionAnswers: trace.questionAnswers,
+    confinementViolations: trace.confinementViolations ?? [],
   };
 }

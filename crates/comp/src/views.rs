@@ -168,16 +168,29 @@ fn heat_color(t: f64) -> [f64; 3] {
     stops[4].1
 }
 
-/// Visual-weight heat map with centre-of-mass crosshair and geometric center
-/// reference axes. Works on both light and dark grounds by measuring value
-/// contrast from the page's dominant background luminance, plus chroma
-/// (saturation) and local edge energy.
-pub fn weight(img: &Image) -> Image {
+/// How strongly each pixel stands out, for [`weight`] and [`weight_scores`].
+struct Standing {
+    gray: Gray,
+    smooth: Gray,
+    /// The smoothed value that counts as 1.
+    ceil: f64,
+    /// Centre of mass, from the values before smoothing.
+    center: (f64, f64),
+}
+
+impl Standing {
+    /// Pixel `i`, from 0 (blends in) to 1 (stands out).
+    fn at(&self, i: usize) -> f64 {
+        (self.smooth.data[i] as f64 / self.ceil).clamp(0.0, 1.0)
+    }
+}
+
+/// Works on both light and dark grounds by measuring value contrast from the
+/// page's dominant background luminance, plus chroma (saturation) and local
+/// edge energy. `img` must not be empty.
+fn standing(img: &Image) -> Standing {
     let w = img.width;
     let h = img.height;
-    if w == 0 || h == 0 {
-        return img.clone();
-    }
     let g = metrics::to_gray(img);
     let bg_luma = metrics::dominant_colors(img, 4, 4)
         .first()
@@ -216,7 +229,7 @@ pub fn weight(img: &Image) -> Image {
         }
     }
 
-    let (cx, cy) = if sum_w > 1e-6 {
+    let center = if sum_w > 1e-6 {
         (sum_x / sum_w, sum_y / sum_w)
     } else {
         (w as f64 / 2.0, h as f64 / 2.0)
@@ -236,11 +249,61 @@ pub fn weight(img: &Image) -> Image {
         .copied()
         .unwrap_or(0.5) as f64;
     let ceil = p99.max(0.30);
+    Standing { gray: g, smooth, ceil, center }
+}
+
+/// [`weight_scores`]: one score per `cell` x `cell` pixels, row by row, the last
+/// column and row over what is left of the picture.
+pub struct Scores {
+    pub cell: usize,
+    pub cols: usize,
+    pub rows: usize,
+    /// 0 (blends in) to 255 (stands out).
+    pub data: Vec<u8>,
+}
+
+/// A smoothed picture whose values are all within this of each other has nothing
+/// on it. On a plain ground it is a tenth of the way up the scale.
+const FLAT: f32 = 0.03;
+
+/// The numbers [`weight`] colors, averaged over a grid and with nothing drawn.
+/// [`weight`] scales every picture to its own strongest part, so one flat strong
+/// color is all 1 there; here a picture with nothing on it is all 0.
+pub fn weight_scores(img: &Image, cell: usize) -> Scores {
+    let cell = cell.max(1);
+    let (w, h) = (img.width, img.height);
+    let (cols, rows) = (w.div_ceil(cell), h.div_ceil(cell));
+    let mut data = vec![0u8; cols * rows];
+    if data.is_empty() {
+        return Scores { cell, cols, rows, data };
+    }
+    let field = standing(img);
+    let (lo, hi) = field.smooth.data.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    if hi - lo >= FLAT {
+        for (k, score) in data.iter_mut().enumerate() {
+            let (x0, y0) = (k % cols * cell, k / cols * cell);
+            let (x1, y1) = ((x0 + cell).min(w), (y0 + cell).min(h));
+            let sum: f64 = (y0..y1).flat_map(|y| (y * w + x0)..(y * w + x1)).map(|i| field.at(i)).sum();
+            *score = (sum / ((x1 - x0) * (y1 - y0)) as f64 * 255.0).round() as u8;
+        }
+    }
+    Scores { cell, cols, rows, data }
+}
+
+/// Visual-weight heat map ([`standing`]) with centre-of-mass crosshair and
+/// geometric center reference axes.
+pub fn weight(img: &Image) -> Image {
+    let w = img.width;
+    let h = img.height;
+    if w == 0 || h == 0 {
+        return img.clone();
+    }
+    let field = standing(img);
+    let (g, (cx, cy)) = (&field.gray, field.center);
 
     let mut out = Image::new(w, h);
-    for i in 0..n {
-        let t = (smooth.data[i] as f64 / ceil).clamp(0.0, 1.0);
-        let hc = heat_color(t);
+    for i in 0..w * h {
+        let hc = heat_color(field.at(i));
         // Subtle 18% grayscale page ghost so the viewer can see which element sits under each mass.
         let lum = g.data[i] as f64;
         let ghost = 0.18;
@@ -718,6 +781,23 @@ mod tests {
         let w2 = weight(&s);
         assert_eq!((w1.width, w1.height), (s.width, s.height));
         assert_eq!(w1.data, w2.data);
+    }
+
+    /// Every pixel is its score's color over the 18% page ghost, but for the lines, crosshair and label drawn on top.
+    #[test]
+    fn weight_scores_are_the_numbers_weight_colors() {
+        let mut img = raster::create_image(640, 400, [250, 250, 250, 255]);
+        raster::fill_rect(&mut img, 40.0, 40.0, 160.0, 48.0, [20.0, 40.0, 210.0, 255.0]);
+        raster::fill_rect(&mut img, 360.0, 220.0, 200.0, 90.0, [130.0, 160.0, 130.0, 255.0]);
+        let (picture, scores, g) = (weight(&img), weight_scores(&img, 1), metrics::to_gray(&img));
+        let off = (0..640 * 400)
+            .filter(|&i| {
+                let color = heat_color(scores.data[i] as f64 / 255.0);
+                (0..3).any(|c| (color[c] * 0.82 + g.data[i] as f64 * 0.18 - picture.data[i * 4 + c] as f64).abs() > 3.0)
+            })
+            .count();
+        assert!(off < 640 * 400 / 25, "{off} pixels differ");
+        assert!(scores.data.contains(&255) && scores.data.iter().any(|&s| s < 20));
     }
 
     #[test]

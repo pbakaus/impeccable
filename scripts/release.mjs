@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { checkEngineRelease } from './check-engine-release.mjs';
 import { readEngineVersion } from './fetch-engine.mjs';
 import { signReleaseBundle } from './sign-bundle.mjs';
-import { lockGate, prelaunchCopyGate, proKeyringGate, signInOffered } from './release-gates.mjs';
+import { lockGate, prelaunchCopyGate, proKeyringGate, signInOffered, workspaceVersion } from './release-gates.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -75,9 +75,11 @@ const COMPONENTS = {
     // binary, so it is exempt from the engine release-order guard.
     engineGated: false,
     buildCmd: 'bun run build:extension',
-    artifacts: ['dist/extension.zip', 'dist/extension-firefox.zip'],
+    // extension-reviewer-test.zip: extension.zip with the manifest's public key, to test the store build unpacked
+    // (the reviewer's sign-in included) before uploading it. Never uploaded.
+    artifacts: ['dist/extension.zip', 'dist/extension-firefox.zip', 'dist/extension-reviewer-test.zip'],
     postReleaseHint:
-      'Upload `dist/extension.zip` to the Chrome Web Store dashboard, and `dist/extension-firefox.zip` to addons.mozilla.org (AMO), to publish.',
+      'Upload `dist/extension.zip` to the Chrome Web Store dashboard, and `dist/extension-firefox.zip` to addons.mozilla.org (AMO), to publish. The app\'s download fallback takes the same one. Never upload `dist/extension-reviewer-test.zip`: it is only for trying the build in your own Chrome first (unzip it, Load unpacked, and chrome://extensions must show ID apffhogljdpdafpcjokfkgbcmhldjmpi, the only ID that can sign in).',
     tweetHeader: (v) => `Impeccable browser extension v${v} is out.`,
     tweetCta: null,
   },
@@ -118,7 +120,7 @@ if (beta && component !== 'skill' && component !== 'cli') {
   console.error(`✗ --channel beta applies to the skill and the CLI; the ${component} release has no channel.`);
   process.exit(1);
 }
-const cfg = COMPONENTS[component];
+const cfg = { ...COMPONENTS[component] };
 
 if (component === 'engine') {
   await releaseEngine();
@@ -575,10 +577,25 @@ async function releaseEngine() {
   if (wrong.length) fail(`package.json pins ${wrong.map(([n, r]) => `${n}@${r}`).join(', ')}; expected ${version}. Bump them with ENGINE_VERSION.`);
   ok(`${pins.length} platform package pins agree`);
 
-  // The release binary is built from this tree; a lock the version bump left
-  // behind makes every `cargo build --locked` refuse (the 0.1.35 bump did).
+  const skillPinPath = path.join(repoRoot, 'skill/scripts/VERSION');
+  if (existsSync(skillPinPath)) {
+    step('Checking skill/scripts/VERSION matches ENGINE_VERSION');
+    const skillPin = readFileSync(skillPinPath, 'utf8').trim();
+    if (skillPin !== version) {
+      fail(`skill/scripts/VERSION says ${skillPin || '(empty)'}; expected ${version}. Run \`bun run build\` or update it with ENGINE_VERSION.`);
+    }
+    ok(`skill/scripts/VERSION agrees (${skillPin})`);
+  }
+
+  // The release binary is built from this tree; both Cargo.toml's workspace
+  // version and Cargo.lock must agree with ENGINE_VERSION before tagging.
   // Skipped where there is no workspace, as in most release-test fixtures.
   if (existsSync(path.join(repoRoot, 'Cargo.toml'))) {
+    const cargoToml = readFileSync(path.join(repoRoot, 'Cargo.toml'), 'utf8');
+    const wsVersion = workspaceVersion(repoRoot);
+    if (wsVersion !== version && (wsVersion || /^\[workspace\.package\]/m.test(cargoToml) || !/^\[package\]/m.test(cargoToml))) {
+      fail(`Cargo.toml [workspace.package] says ${wsVersion ?? '(missing)'}; expected ${version}. Bump it with ENGINE_VERSION and run \`cargo update -w --offline\`.`);
+    }
     step('Checking Cargo.lock matches the workspace manifests');
     const lock = lockGate(repoRoot);
     if (!lock.ok) fail(lock.detail.replace(/^could not/, 'Could not'));

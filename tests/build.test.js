@@ -268,7 +268,6 @@ Do not redesign the approved crop.`;
     const { skills } = utils.readSourceFiles(TEST_DIR);
     const patterns = utils.readPatterns(TEST_DIR);
     transformers.transformClaudeCode(skills, DIST_DIR, patterns);
-    transformers.transformGrok(skills, DIST_DIR, patterns);
     transformers.transformCursor(skills, DIST_DIR, patterns);
 
     const read = (rel) => fs.readFileSync(path.join(DIST_DIR, rel), 'utf-8');
@@ -276,10 +275,6 @@ Do not redesign the approved crop.`;
     expect(claudeReviewer).toContain('disallowedTools: Write, Edit, NotebookEdit');
     expect(claudeReviewer).not.toContain('tools: ');
     expect(read('claude-code/.claude/agents/writer.md')).not.toMatch(/^(tools|disallowedTools):/m);
-
-    // Grok documents no frontmatter denylist, so its reviewer inherits all tools.
-    const grokReviewer = read('grok/.grok/agents/reviewer.md');
-    expect(grokReviewer).not.toMatch(/^(tools|disallowedTools):/m);
 
     // Cursor enforces read-only itself; the denylist still marks the reviewer.
     expect(read('cursor/.cursor/agents/reviewer.md')).toContain('readonly: true');
@@ -707,7 +702,6 @@ describe('agent bodies resolve placeholders on every surface that ships them', (
     // Native agent files.
     ['claude-code/.claude/agents/impeccable-asset-producer.md', '.claude/skills/impeccable/scripts'],
     ['github/.github/agents/impeccable-asset-producer.agent.md', '.github/skills/impeccable/scripts'],
-    ['grok/.grok/agents/impeccable-asset-producer.md', '.grok/skills/impeccable/scripts'],
     // Degraded fallback reference generated from the same agent definition.
     ['codex/.codex/skills/impeccable/reference/degraded/asset-producer.md', '.codex/skills/impeccable/scripts'],
   ];
@@ -720,7 +714,6 @@ describe('agent bodies resolve placeholders on every surface that ships them', (
     transformers.transformAgents(skills, DIST);
     transformers.transformClaudeCode(skills, DIST);
     transformers.transformGitHub(skills, DIST);
-    transformers.transformGrok(skills, DIST);
   });
 
   afterEach(() => {

@@ -140,3 +140,64 @@ fn the_brief_spells_commands_the_way_the_designer_was_launched() {
     assert!(!text.contains("run impeccable designer"), "{text}");
     std::fs::remove_dir_all(&root).ok();
 }
+
+// Catches (REN-2916, pristine-live's film) a version whose css Loop's preview would silently drop reaching Loop:
+// `designer answer` refuses it, naming the version and the selector, before it talks to any designer.
+#[test]
+fn answer_refuses_a_version_with_css_not_rooted_at_v_root() {
+    let dir = std::env::temp_dir().join(format!("impeccable-designer-root-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ok = r#"{"html":"<div class=\"card\">A</div>","css":".v-root { padding: 1rem }"}"#;
+    let bad = r#"{"html":"<div class=\"card\">B</div>","css":"@media (min-width: 40em) { .v-root { gap: 1rem } .card h2 { margin: 0 } }"}"#;
+    std::fs::write(dir.join("v.json"), format!("[{ok},{bad},{ok}]")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_impeccable"))
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", &dir)
+        .env("IMPECCABLE_HOME", dir.join(".impeccable"))
+        .env("IMPECCABLE_CREDENTIAL_STORE", "file")
+        .env("IMPECCABLE_NO_UPDATE_CHECK", "1")
+        .env("IMPECCABLE_TELEMETRY", "off")
+        .args(["designer", "answer", "d1", "v.json"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("Version 2") && err.contains("`.card h2`") && err.contains(".v-root"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Catches (pristine-live, REN-2916): inside Codex's or agy's sandbox `ps` is denied, and the designer said only
+// "Couldn't find the agent process", which gives the agent nothing to do. It now says to run again outside the
+// sandbox, whether `CODEX_SANDBOX` names it or a denied `ps` shows it.
+// The designer runs on macOS only; elsewhere it says so before any of this.
+#[cfg(target_os = "macos")]
+#[test]
+fn in_a_sandbox_the_designer_says_to_run_outside_it() {
+    let root = std::env::temp_dir().join(format!("impeccable-designer-sandbox-{}", std::process::id()));
+    let (repo, fake_bin, home) = (root.join("repo"), root.join("bin"), root.join("home"));
+    for d in [&repo, &fake_bin, &home] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+    // A `ps` that is refused, as a sandbox refuses it.
+    let ps = fake_bin.join("ps");
+    std::fs::write(&ps, "#!/bin/sh\necho 'ps: Operation not permitted' >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&ps, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for codex in [false, true] {
+        let mut c = bin();
+        c.arg("designer").current_dir(&repo).env_clear()
+            .env("HOME", &home).env("IMPECCABLE_HOME", home.join(".impeccable"))
+            .env("IMPECCABLE_CREDENTIAL_STORE", "file").env("IMPECCABLE_NO_UPDATE_CHECK", "1")
+            .env("PATH", format!("{}:/usr/bin:/bin", fake_bin.display()));
+        if codex {
+            c.env("CODEX_SANDBOX", "seatbelt");
+        }
+        let out = c.output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert!(err.contains("Run this command again with permission to run outside the sandbox."), "{err}");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}

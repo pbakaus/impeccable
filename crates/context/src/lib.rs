@@ -7,6 +7,7 @@ pub mod util;
 pub mod url;
 pub mod http;
 pub mod provider;
+pub mod openai_plugin;
 pub mod hook_markers;
 pub mod hook_wiring;
 pub mod hermes;

@@ -84,7 +84,7 @@ function branchDir(branch) {
 // links into ~/workspace, outside the project, so undo could not keep it contained.
 export const PROVIDER_DIRS = {
   antigravity: '.agent', codex: '.agents', replit: '.agents', claude: '.claude', cursor: '.cursor', devin: '.devin',
-  dsh: '.dsh', gemini: '.gemini', github: '.github', grok: '.grok', hermes: '.hermes', kiro: '.kiro',
+  dsh: '.dsh', gemini: '.gemini', github: '.github', hermes: '.hermes', kiro: '.kiro',
   opencode: '.opencode', pi: '.pi', omp: '.omp', qoder: '.qoder', 'rovo-dev': '.rovodev', trae: '.trae',
   'trae-cn': '.trae-cn', vibe: '.vibe',
 };

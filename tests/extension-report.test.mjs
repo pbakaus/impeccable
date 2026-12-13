@@ -91,6 +91,11 @@ test('advisory presentation follows metadata for any rule and registry row', () 
   assert.equal(report.fixSkillFor({ type: 'side-tab', advisory: false }), '/distill, /polish');
 });
 
+test('the report’s address keeps an app’s own route, not a section', () => {
+  const report = formatter();
+  for (const [from, to] of [['#/checkout?step=2', '#/checkout?step=2'], ['#!help', '#!help'], ['#pricing', '']]) assert.match(report.formatFindingsForCopy([], `https://example.test/${from}`), new RegExp(`URL: https://example\\.test/${to.replace('?', '\\?')}\n`));
+});
+
 test('advisories keep a mapped fix command and drop only the generic fallback', () => {
   const report = formatter();
   assert.equal(report.fixSkillFor({ type: 'bounce-easing', category: 'slop', advisory: true }), '/animate');

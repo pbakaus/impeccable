@@ -15,7 +15,7 @@ fn cmd(env: &HashMap<String, String>, args: &[&str]) -> Command {
         .envs(env)
         .current_dir(Path::new(&env["IMPECCABLE_HOME"]))
         .stdin(Stdio::null());
-    // Keep the OS runtime environment, as the health CLI tests do. Windows
+    // Keep the OS runtime environment, as the design sync CLI tests do. Windows
     // needs SystemRoot for child processes; account state stays isolated.
     for key in ["PATH", "SystemRoot", "TEMP", "TMP"] {
         if let Ok(v) = std::env::var(key) {
@@ -82,7 +82,7 @@ fn network_wait_is_detached_and_offline_forget_never_claims_deletion() {
     f.knobs.lock().unwrap().setup = false;
     let out = cmd(&env, &["setup", "forget"]).output().unwrap();
     assert!(!out.status.success());
-    assert_eq!(out.stderr, b"Setup status is off, but deleting what this machine reported couldn't be confirmed. Run impeccable setup forget again.\n");
+    assert_eq!(out.stderr, b"Setup status is off, but deleting what this machine reported couldn't be confirmed. Run npx impeccable setup forget again.\n");
     assert!(
         String::from_utf8_lossy(&cmd(&env, &["setup"]).output().unwrap().stdout).contains("off")
     );
