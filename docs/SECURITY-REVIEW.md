@@ -58,6 +58,21 @@ Everything else that makes a request falls into one of four groups:
 
 No local server exposes a route that fetches a URL taken from a request.
 
+## Agent context directives
+
+When you invoke the skill, `SKILL.md` instructs your agent to run `impeccable context` once to load project files (`PRODUCT.md`, `DESIGN.md`, surface briefs) and short routing directives. Lifecycle hooks (`SessionStart`, `PostToolUse`, `Stop`) never emit these directives; they appear only in `impeccable context` output, defined in `crates/context/src/context_cli.rs` and specified in [docs/CLI-CONTRACT.md](CLI-CONTRACT.md).
+
+None of these directives instruct a model to ignore its system prompt or bypass harness permission prompts. The full set of directives `impeccable context` can emit is:
+
+- `TARGET_SELECTION_REQUIRED` / `MONOREPO_TARGET_REQUIRED`: asks the user which workspace app to target in a monorepo.
+- `NO_PRODUCT_MD` / `INCUMBENT_WORLD_UNDOCUMENTED` / `WORLD_DISCOVERY_REQUIRED` / `SEEDED_WORLD` / `PLATFORM_TARGET_WEB` / `SURFACE_CONTEXT_AVAILABLE` / `RESOLVED_CONTEXT` / `CONTEXT_STALE` / `WARNING`: reports which project files and platform rules exist in the workspace (or flags an unrecognized `## Platform` value).
+- `MANUAL_DETECTOR_REQUIRED` / `INSTRUMENTS` / `IMAGE_GEN_AVAILABLE`: reports whether an automatic hook, measurement tools, or an optional image-generation fallback are available.
+- `OPENAI_PLUGIN_WEB` / `OPENAI_PLUGIN_LOCAL_HOOKS_OFFER` (OpenAI Codex plugin installs only): on web/sandboxed hosts, notes that local hooks are unavailable; on local Codex hosts without hooks yet, asks the agent to offer hook installation once and request explicit user permission to run `npx -y <pkg> hooks install-codex` (leaving Codex's own `/hooks` trust prompt to the user), with undo and decline commands.
+- `UPDATE_AVAILABLE`: surfaces an optional skill-update notice.
+- `PLAN` / `FOUNDATIONS_CONNECT` / `LOOP_ROUND` / `HOW_WE_BUILD` / `YOUR_TASTE` / `TASTE_SETTLED` / `TASTE_APPLY` (only when signed in with cached account data): reports the person's active plan, Loop/Foundations links, and standing preferences.
+
+Previously, `impeccable context` also emitted `AUTONOMY_DIRECTIVE_CHECK` and `SUBAGENT_AUTHORIZATION` directives; both have been removed completely so `context` never injects instructions about harness autonomy defaults or subagent consent.
+
 ## Fixed in source, shipping next
 
 The two fixes above are in source and reach users with the first engine release after 0.1.31. Engine 0.1.31 and earlier still have both.
