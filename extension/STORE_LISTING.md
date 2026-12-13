@@ -29,7 +29,7 @@ From the package (`description` in `manifest.json`). You can't type it in the da
 Check a page before you ship. See what looks vibe coded, what stands out and what's out of line. Copy the list for your agent.
 ```
 
-### Description (2,307 of 16,000)
+### Description (2,286 of 16,000)
 
 ```text
 Impeccable is the design bar for what you ship when you build with AI agents. Click the icon on any page to spot visual slop, check visual hierarchy, catch misaligned elements, and send clean fixes straight to your coding agent, all from Chrome's side panel.
@@ -37,7 +37,7 @@ Impeccable is the design bar for what you ship when you build with AI agents. Cl
 Four instant design checks (free, no account needed)
 Every check runs locally in your browser on any page, including localhost:
 
-• Slop check: Catches the telltale signs of vibe-coded UI, including gradient text, nested cards, overused fonts, low contrast, tiny type, and hover layout shifts. Findings are listed in the panel and highlighted right on the page.
+• Slop check: Catches the telltale signs of vibe-coded UI, including gradient text, nested cards, overused fonts, low contrast, and tiny type. Findings are listed in the panel and highlighted right on the page.
 • Focus check: Blurs the page or strips its color so you can immediately see whether your headline and primary action still stand out.
 • Align check: Finds edges, icons, and corners that are slightly out of line.
 • Heat map: Shows what draws attention first, calculated from the page's layout and contrast (no eye tracking).
