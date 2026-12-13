@@ -7721,4 +7721,4 @@ Adds the URL-only browser rule `hover-layout-shift` (63rd rule, category `qualit
 
 ## Recorded 2026-12-13: `live-poll --data-file` for safe Windows Apply payloads (#1841)
 
-Added `--data-file <path>` to `impeccable live-poll --reply` so structured JSON Apply replies never need shell-quoted double quotes under `impeccable.cmd` on Windows. Re-recorded `live-poll-help` and the four `live-poll-reply-*` usage-error goldens (plus the five `context-*` goldens updated for literal quoting / `--prompt-file`) from the binary and verified by hand that only the new `--data-file` option and quoting changes moved.
+Added `--data-file <path>` to `impeccable live-poll --reply` so structured JSON Apply replies never need shell-quoted double quotes under `impeccable.cmd` on Windows. Re-recorded `live-poll-help` and the four `live-poll-reply-*` usage-error goldens (plus the six `context-*` goldens including `context-command-overdrive` updated for literal quoting / `--prompt-file`) from the binary and verified by hand that only the new `--data-file` option and quoting changes moved.
