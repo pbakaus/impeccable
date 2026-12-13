@@ -54,7 +54,7 @@ fn named_files(design: &str, design_path: &str, repo_root: Option<&str>) -> (Vec
     for line in design.lines() {
         for p in crate::design_map::path_mentions(line) {
             let p = p.split(['#', '?']).next().unwrap_or_default().to_string();
-            if p.contains('/') && crate::design_map::is_relative_path(&p) && !p.starts_with('@') && !p.contains(['*', '{', '}']) && !named.contains(&p) {
+            if p.contains('/') && crate::design_map::is_relative_path(&p) && !p.starts_with(['@', '$']) && !p.contains(['*', '{', '}']) && !named.contains(&p) {
                 named.push(p);
             }
         }
@@ -375,7 +375,7 @@ pub fn check_hook_installation(
                 Some(ia.clone()),
                 "auto",
                 format!(
-                    "{} still runs the design hook as Cursor's `preToolUse` write gate, which is retired. Cursor now runs it after each edit on `postToolUse` and hands the findings to the agent as context.",
+                    "{} still runs the design hook as Grok Build's `preToolUse` write gate, which is retired. Grok Build now runs it after each edit on `postToolUse` and hands the findings to the agent as context.",
                     ia
                 ),
                 "Move the entry to `postToolUse`: `impeccable doctor --fix`, `impeccable hooks on`, or the next `impeccable update` does it.".to_string(),

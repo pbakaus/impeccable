@@ -881,6 +881,23 @@ impl<'a> Page<'a> {
         }
     }
 
+    /// The forced element states and the inspector stylesheet the
+    /// hover-shift pass ([`crate::hover_shift`]) uses, and nothing else. An
+    /// inspector stylesheet is never a page-authored element, so the page's
+    /// mutation observers never see it.
+    pub fn state_command(&mut self, method: &str, params: Value) -> CdpResult<Value> {
+        match method {
+            "DOM.enable" | "DOM.disable" | "DOM.getDocument" | "DOM.querySelectorAll" | "CSS.enable"
+            | "CSS.disable" | "CSS.forcePseudoState" | "CSS.setStyleSheetText" => self.send(method, params),
+            "CSS.createStyleSheet" => {
+                self.pump_events();
+                let frame = self.main_frame_id.clone();
+                self.send(method, json!({ "frameId": frame }))
+            }
+            _ => Err(CdpError::new("Unsupported state protocol command")),
+        }
+    }
+
     /// Start a fresh diagnostic journal before navigation. Cache, authentication,
     /// and service-worker behavior remain unchanged. No response is refetched.
     pub fn begin_response_capture(&mut self) -> CdpResult<()> {

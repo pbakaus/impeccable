@@ -198,25 +198,29 @@ fn session_as(client: &str, calls: &[&str]) -> (Vec<String>, Vec<Value>) {
 }
 
 // Catches (REN-2509) Antigravity seeing Impeccable's tools with no parameters, since it drops the schema of any tool
-// whose name holds a dot; and (REN-3045) Loop's tools reaching it at all, while Loop doesn't work there: they are
-// left out of its list, and a call to one is refused by name without reaching the service.
+// whose name holds a dot, so it could never post a card; and an underscore call losing the claim, receipt and session
+// name the proxy gives `loop.post`. Loop is offered there again (REN-3139), under every name agy gives itself.
 #[test]
-fn antigravity_lists_underscore_names_without_loop_and_a_loop_call_is_refused() {
-    let (names, seen) = session_as("antigravity-client", &["taste_get", "apps_list", "loop_post", "loop.post"]);
-    assert_eq!(names, ["taste_get", "apps_list"]);
-    assert_eq!(seen[0]["name"], "taste.get");
-    assert_eq!(seen[1]["name"], "apps_list");
-    assert_eq!(seen[2], Value::Null, "a refused Loop call never reaches the service");
-    assert_eq!(seen[3], Value::Null);
+fn antigravity_lists_underscore_names_and_either_form_reaches_the_service_dotted() {
+    for client in ["antigravity-client", "Google Antigravity", "agy"] {
+        let (names, seen) = session_as(client, &["loop_post", "taste_get", "loop.post", "apps_list"]);
+        assert_eq!(names, ["loop_post", "taste_get", "apps_list", "inbox_read"], "{client}");
+        assert_eq!(seen[0]["name"], "loop.post");
+        assert_eq!(seen[0]["arguments"]["from"], client, "an underscore Loop call is still named for its agent");
+        assert_eq!(seen[1]["name"], "taste.get");
+        assert_eq!(seen[2]["name"], "loop.post");
+        assert_eq!(seen[3]["name"], "apps_list");
+    }
 }
 
-// Catches (REN-3045) Loop's tools offered half-way: every client but Claude Code and Codex keeps Impeccable's other
-// tools and gets none of Loop's (loop.*, the needs_you.* aliases, the inbox), and is told why when it calls one.
+// Catches (REN-3045) Loop's tools offered half-way: every client but Claude Code, Codex, Antigravity and Cursor (both
+// its app and cursor-agent, REN-2916) keeps Impeccable's other tools and gets none of Loop's (loop.*, the needs_you.*
+// aliases, the inbox), and is told why when it calls one.
 #[test]
-fn only_claude_code_and_codex_are_listed_loops_tools() {
+fn only_claude_code_codex_antigravity_and_cursor_are_listed_loops_tools() {
     for (client, loop_listed) in [
         ("claude-code", true), ("codex-mcp-client", true), ("claude-ai", false), ("Codex Desktop", false), ("", false),
-        ("cursor-vscode", false), ("github-copilot-developer", false), ("opencode", false), ("antigravity-client", false), ("gemini-cli-mcp-client", false),
+        ("cursor-vscode", true), ("Cursor", true), ("github-copilot-developer", false), ("opencode", false), ("antigravity-client", true), ("gemini-cli-mcp-client", false),
     ] {
         let (names, _) = session_as(client, &[]);
         let has = |n: &str| names.iter().any(|x| x == n || x == &n.replace('.', "_"));
@@ -225,7 +229,7 @@ fn only_claude_code_and_codex_are_listed_loops_tools() {
         assert!(has("taste.get") && has("apps_list"), "{client} keeps Impeccable's other tools: {names:?}");
     }
     let lines = [
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "cursor-vscode" } } }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "github-copilot-developer" } } }),
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.post", "arguments": {} } }),
     ];
     let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
@@ -234,7 +238,7 @@ fn only_claude_code_and_codex_are_listed_loops_tools() {
     serve(input.as_bytes(), &mut out, &mut Vec::new(), up.clone());
     let reply: Value = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|r| r["id"] == 2).unwrap();
     assert_eq!(reply["result"]["isError"], true);
-    assert_eq!(reply["result"]["content"][0]["text"], "Loop doesn't support Cursor yet.");
+    assert_eq!(reply["result"]["content"][0]["text"], "Loop doesn't support GitHub Copilot yet.");
     assert_eq!(up.by_id(2), Value::Null);
 }
 
@@ -292,7 +296,7 @@ fn sends_project_header_from_working_folder_and_omits_without_repo() {
 
     // Warm git and read the canonical repo key for comparison.
     let expected = (0..5)
-        .find_map(|_| impeccable_account::health::repo_key(&repo.display().to_string(), &env))
+        .find_map(|_| impeccable_account::repo::repo_key(&repo.display().to_string(), &env))
         .map(|(k, _)| k)
         .expect("repo_key");
     assert_eq!(expected.len(), 64);
@@ -328,4 +332,90 @@ fn sends_project_header_from_working_folder_and_omits_without_repo() {
     let up = std::sync::Arc::new(service_in(env.clone(), Some(plain), false, Box::new(|_: &str| false)));
     serve(one_call.as_bytes(), &mut Vec::new(), &mut Vec::new(), up);
     assert_eq!(fake.record.lock().unwrap().mcp_projects, vec![None]);
+}
+
+// Proves the MCP proxy never fills omitted optional array arguments (such as `assets: []` on
+// `artifact.update`) — for both dotted clients and underscore-renamed clients — and leaves the
+// upstream tool's `inputSchema` untouched.
+#[test]
+fn artifact_update_omitted_optional_arrays_are_not_synthesized() {
+    let schema = json!({
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+            "id": { "type": "string" },
+            "edits": { "type": "array", "items": { "type": "object" } },
+            "assets": { "type": "array", "items": { "type": "string" } }
+        }
+    });
+    for (client, called_name) in [
+        ("claude-code", "artifact.update"),
+        ("antigravity-client", "artifact_update"),
+    ] {
+        let fake = Fake::start();
+        let env = fake.env(&format!("mcp-omitted-assets-{client}"));
+        // Fake::route returns this for every POST /mcp; `tools/list` inspects `result.tools`
+        // while `tools/call` forwards the reply verbatim, and `fake.record.bodies` captures the
+        // exact JSON body sent upstream over HTTP.
+        fake.route(
+            "POST",
+            "/mcp",
+            200,
+            vec![("content-type", "application/json".into())],
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": {
+                    "tools": [{
+                        "name": "artifact.update",
+                        "description": "Update an artifact.",
+                        "inputSchema": schema
+                    }]
+                }
+            })
+            .to_string(),
+        );
+        login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+
+        let edits = json!([{ "old": "before", "new": "after" }]);
+        let session = [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": client } } }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": called_name, "arguments": { "id": "art-1", "edits": edits } } }),
+        ]
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect::<String>();
+
+        let up = std::sync::Arc::new(service(env.clone(), false, Box::new(|_: &str| false)));
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        serve(session.as_bytes(), &mut out, &mut err, up);
+
+        // `tools/list` kept `artifact.update`'s inputSchema untouched (only renamed `name` for underscore clients).
+        let replies: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let listed = replies.iter().find(|r| r["id"] == 2).expect("tools/list reply");
+        assert_eq!(listed["result"]["tools"][0]["name"], called_name, "{client}");
+        assert_eq!(listed["result"]["tools"][0]["inputSchema"], schema, "{client}");
+
+        // The exact JSON forwarded upstream to POST /mcp for tools/call must not contain `assets`.
+        let bodies = fake.record.lock().unwrap().bodies.clone();
+        let forwarded = bodies
+            .iter()
+            .filter(|(path, _)| path == "/mcp")
+            .map(|(_, body)| body)
+            .find(|b| b["method"] == "tools/call")
+            .expect("forwarded tools/call body");
+        assert_eq!(forwarded["params"]["name"], "artifact.update", "{client}: {forwarded}");
+        let args = forwarded["params"]["arguments"].as_object().expect("arguments object");
+        assert!(!args.contains_key("assets"), "{client}: proxy synthesized assets key: {forwarded}");
+        assert_eq!(
+            forwarded["params"]["arguments"],
+            json!({ "id": "art-1", "edits": edits }),
+            "{client}: {forwarded}"
+        );
+    }
 }

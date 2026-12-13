@@ -4,7 +4,8 @@
  *   rest, scanning   the headline, Scan this page, the rules it checks
  *   found            the count, Copy for your agent, Hide outlines, Settings and Scan again (quiet), the list
  *   clean            the headline, Nothing found, Copy for your agent, Settings and Scan again (quiet)
- *   blocked          the headline, one line why
+ *   loading, too-big the headline, one line why
+ *   blocked          a drawing of a page, Open a web page, one line why, centred; in Firefox's popup, Report an issue
  *   failed           the headline, one line why, Scan again (quiet)
  * Settings opens its section under the rest (found and clean only).
  */
@@ -24,14 +25,14 @@
 
 .scan[data-state="rest"], .scan[data-state="scanning"] { grid-template-areas: "hd hd" "go go" "chips chips" "line line"; }
 .scan[data-state="clean"] { grid-template-columns: auto 1fr auto; column-gap: 0; grid-template-areas: "hd hd hd" "clean clean clean" "copy copy copy" "set . go" "line line line" "prefs prefs prefs"; }
-.scan[data-state="blocked"] { grid-template-areas: "hd hd" "line line"; }
+.scan:is([data-state="loading"], [data-state="too-big"]) { grid-template-areas: "hd hd" "line line"; }
 .scan[data-state="failed"] { grid-template-areas: "hd hd" "line line" "go go"; }
 /* Found: three quiet controls on one row, Hide outlines and Scan again on the edges, Settings between. */
 .scan[data-state="found"] { grid-template-columns: auto 1fr auto; column-gap: 0; grid-template-areas: "count count count" "copy copy copy" "toggle set go" "line line line" "list list list" "prefs prefs prefs"; }
 /* What each state shows (everything else in `.scan` stays out of the grid). */
-.scan:not([data-state="found"]) .scan-hd, .scan[data-state="clean"] .scan-clean, .scan[data-state="found"] .findings-list { display: block; }
+.scan:not([data-state="found"], [data-state="blocked"]) .scan-hd, .scan[data-state="clean"] .scan-clean, .scan[data-state="found"] .findings-list { display: block; }
 .scan:is([data-state="rest"], [data-state="scanning"]) .rule-chips, .scan[data-state="found"] .count { display: flex; }
-.scan:not([data-state="blocked"]) .scan-go, .scan[data-state="found"] .scan-acts > .btn, .scan[data-state="clean"] :is(#btn-copy-all, #btn-settings) { display: inline-flex; }
+.scan:not([data-state="loading"], [data-state="too-big"], [data-state="blocked"]) .scan-go, .scan[data-state="found"] .scan-acts > .btn, .scan[data-state="clean"] :is(#btn-copy-all, #btn-settings) { display: inline-flex; }
 .scan:is([data-state="found"], [data-state="clean"]) .scan-prefs:not([hidden]) { display: block; }
 .scan .scan-line { display: block; }
 
@@ -39,7 +40,20 @@
 .scan-go .dots, .scan-go[aria-busy="true"] .arrow { display: none; }
 .scan-go[aria-busy="true"] .dots { display: inline-flex; }
 .scan-go .dots i { background: var(--on-gold); }
-.scan[data-state="blocked"] .scan-line { color: var(--text); font-size: 15px; line-height: 1.45; }
+.scan:is([data-state="loading"], [data-state="too-big"]) .scan-line { color: var(--text); font-size: 15px; line-height: 1.45; }
+
+/* Blocked: one still block, centred a little above the middle where there is room. */
+.scan[data-state="blocked"] { grid-template: "." minmax(16px, 1fr) "pic" "open" "line" "issue" "." minmax(16px, 1.7fr) / 100%; justify-items: center; text-align: center; }
+.scan[data-state="blocked"] :is(.scan-pic, .scan-open) { display: block; }
+.scan[data-state="blocked"] .scan-issue { display: inline-flex; }
+.scan-pic { grid-area: pic; width: min(300px, 78%); color: #171614; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.scan-open { grid-area: open; margin-top: 30px; font-family: var(--wordmark); font-weight: 200; font-size: 50px; line-height: 1; color: var(--ink); }
+@media (max-width: 440px) { .scan-open { font-size: 46px; } }
+/* Its height stays while the line is emptied for a moment, from one such tab to another. */
+.scan[data-state="blocked"] .scan-line { min-height: 1.45em; margin-top: 12px; color: var(--muted); font-size: 15px; line-height: 1.45; }
+/* Firefox's popup alone: the panel has it in the cog. */
+.scan-issue { grid-area: issue; margin-top: 22px; background: var(--paper-deep); text-decoration: none; }
+.scan-issue:hover { background: var(--gray); }
 
 /* Quiet controls: words in the panel's ink, a soft grey on hover. Scan again, once there is something to show. */
 .scan:is([data-state="found"], [data-state="clean"], [data-state="failed"]) .scan-go, .scan #btn-toggle, .scan #btn-settings {
@@ -54,7 +68,9 @@
 .scan #btn-toggle { grid-area: toggle; margin: 6px 0 0 -10px; justify-self: start; }
 .scan:is([data-state="found"], [data-state="clean"]) .scan-go { margin: 6px -10px 0 0; justify-self: end; }
 .scan #btn-settings { grid-area: set; margin-top: 6px; }
-.scan[data-state="clean"] #btn-settings { justify-self: start; margin-left: -10px; }
+/* Nothing outlined on the page (findings about the whole page alone): no Hide outlines, and Settings takes its place. */
+.scan .scan-acts > :is(#btn-toggle, #btn-copy-all)[hidden] { display: none; }
+.scan[data-state="clean"] #btn-settings, .scan #btn-toggle[hidden] ~ #btn-settings { justify-self: start; margin-left: -10px; }
 .scan #btn-copy-all { grid-area: copy; width: 100%; height: 44px; margin-top: 16px; }
 
 /* Found: the count, small, as one line. */
@@ -79,6 +95,13 @@
 button.fl-el:hover, button.fl-el:focus-visible { background: var(--gold-wash); }
 .fl-sel { font-family: var(--mono); font-size: 12px; line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
 .fl-detail { font-size: 12px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+/* A finding about the whole page; a skipped heading's levels as chips, the level to use at the right. */
+.fl-page { display: flex; gap: 16px; padding: 7px 10px; font-size: 13px; line-height: 20px; color: var(--ink); overflow-wrap: anywhere; }
+.fl-els li + li > .fl-page { border-top: 1px solid var(--rule); }
+.fl-say { flex: 1; min-width: 0; }
+.fl-level { padding: 2px 5px; margin-right: 2px; border-radius: 4px; background: var(--gray); font-family: var(--mono); font-size: 11px; line-height: 1; color: var(--muted); white-space: nowrap; }
+.fl-to { margin: 0 4px; color: var(--mute-deep); }
+.fl-use { flex: none; color: var(--muted); white-space: nowrap; }
 
 /* Turn this rule off: the last line of an opened rule, quiet, at the elements' edge. */
 .fl-mute { margin-top: 2px; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.4; color: var(--muted); }

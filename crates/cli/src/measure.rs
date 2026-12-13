@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use impeccable_browser::acquire::{launch, parse_viewport, resolve_page, settle};
+use impeccable_browser::acquire::{launch_for_target, parse_viewport, resolve_page, settle};
 use impeccable_browser::cdp::Viewport;
 use impeccable_browser::instruments;
 use impeccable_comp::raster::{self, Image};
@@ -328,7 +328,7 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
             return 2;
         }
     };
-    let mut browser = match launch(&io.env) {
+    let mut browser = match launch_for_target(&io.env, &url) {
         Ok(b) => b,
         Err(e) => {
             io.err(&format!("measure needs Chrome or Chromium and found none: {e}\n"));

@@ -23,7 +23,6 @@
   const FRAGMENT = { test: (v) => SPELLED.test(v) && sameBase() };
   // A control that submits or resets becomes a plain button: the preview's form is never sent.
   const SUBMITS = new Set(['submit', 'image', 'reset']);
-  const LINKS = new Set(['a', 'area']);
   const RASTER = /^data:image\/(?:png|jpeg|gif|webp|avif)[;,]/i;
   // A position other than these (fixed, or one hidden behind var()) could cover the page or pass for browser UI.
   const PLACES = new Set(['', 'static', 'relative', 'absolute', 'sticky']);
@@ -64,18 +63,18 @@
           // Nothing that runs passes, whoever wrote it: before any ownership below can let a value through. The one data:
           // URL that passes is a raster image the element already had on that tag (an inline icon), which can't run.
           else if (own && (isJsUrl(attr.value) || (/^data:/i.test(attr.value.replace(/[\u0000- ]/g, ''))
-            && !(RASTER.test(attr.value) && own.attrs.has(`${tag} ${local}=${attr.value}`))))) child.removeAttributeNode(attr);
-          // The preview points every link at itself. The source keeps a real link (a, area); any other href (SVG image,
-          // use, xlink) is a load, so it passes as a fragment or when the element already had it on that tag.
+            && !(RASTER.test(attr.value) && own.attrs.has(`${tag} ${name}=${attr.value}`))))) child.removeAttributeNode(attr);
+          // The preview points every link at itself. The source keeps a fragment, or an href the element already had on
+          // that tag (its real links, its SVG image or use): a new link target or load was never shown.
           else if (local === 'href') {
-            const v = attr.value.trim();
-            if (own) { if (!LINKS.has(tag) && !FRAGMENT.test(v) && !own.attrs.has(`${tag} href=${attr.value}`)) child.removeAttributeNode(attr); }
+            const v = attr.value.replace(/^[\u0000- ]+|[\u0000- ]+$/g, '');
+            if (own) { if (!FRAGMENT.test(v) && !own.attrs.has(`${tag} ${name}=${attr.value}`)) child.removeAttributeNode(attr); }
             else if (!FRAGMENT.test(v)) child.setAttributeNS(attr.namespaceURI, attr.name, '#');
           }
-          else if (own && (local === 'form' || local === 'autofocus')) continue;
-          // A load or a target the element already had on the same tag (its image, its form's action) is the person's;
-          // a new one isn't.
-          else if (DROP_ATTRS.has(local)) { if (!own?.attrs.has(`${tag} ${local}=${attr.value}`)) child.removeAttributeNode(attr); }
+          else if (own && local === 'autofocus') continue;
+          // A load or a target the element already had on the same tag (its image, its form's action, the form a control
+          // belongs to) is the person's; a new one isn't.
+          else if (DROP_ATTRS.has(local)) { if (!own?.attrs.has(`${tag} ${name}=${attr.value}`)) child.removeAttributeNode(attr); }
           else if (isJsUrl(attr.value)) child.removeAttributeNode(attr);
           // Test both the raw text and the parsed form, so escapes (\75rl) cannot hide url(.
           else if (local === 'style' && (attr.value.includes('\\') || badCss(attr.value, allow) || badCss(child.style?.cssText ?? '', allow))) child.removeAttributeNode(attr);
@@ -111,22 +110,65 @@
     return doc.importNode(parsed, true);
   }
 
-  function splitSelectors(text) {
-    const out = [];
-    let depth = 0, quote = '', cur = '';
-    for (const ch of text) {
-      if (quote) { if (ch === quote) quote = ''; cur += ch; continue; }
+  // Selectors are read with CSS's own whitespace, [ \t\n\f\r], never JavaScript's \s or trim(): those take U+00A0 and
+  // other characters that CSS reads as part of a name.
+  const cssTrim = (t) => t.replace(/^[ \t\n\f\r]+|[ \t\n\f\r]+$/g, '');
+
+  /**
+   * Calls `at(i)` for each index of `text` outside quotes, escapes, brackets and parentheses; stops when it returns true.
+   * An escape is a backslash and one character, or up to six hex digits and the one whitespace that ends them (`\31 x`).
+   * Returns the index it stopped at, or the length.
+   */
+  function scan(text, at) {
+    let depth = 0, quote = '';
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === '\\') { i += /^[0-9a-fA-F]{1,6}[ \t\n\f\r]?|^[^]?/.exec(text.slice(i + 1, i + 8))[0].length; continue; }
+      if (quote) { if (ch === quote) quote = ''; continue; }
       if (ch === '"' || ch === "'") quote = ch;
       else if (ch === '(' || ch === '[') depth++;
       else if (ch === ')' || ch === ']') depth--;
-      else if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; continue; }
-      cur += ch;
+      else if (!depth && at(i)) return i;
     }
-    if (cur.trim()) out.push(cur.trim());
-    return out;
+    return text.length;
   }
 
-  const ROOTED = /^\.v-root(?![\w-])/;
+  function splitSelectors(text) {
+    const out = [];
+    let start = 0;
+    scan(text, (i) => { if (text[i] === ',') { out.push(cssTrim(text.slice(start, i))); start = i + 1; } });
+    const last = cssTrim(text.slice(start));
+    if (last) out.push(last);
+    return out.filter(Boolean);
+  }
+
+  const ROOTED = /^\.v-root(?=$|[ \t\n\f\r.#:[>~+])/;
+
+  // A selector the agent wrote for the element as it is (`.card`, `.page .card .title`), not at the version's root:
+  // rooted by its subject, as the root itself (`.v-root:is(.card)`) and inside it (`.v-root :is(.card .title)`). `:is()`
+  // matches its ancestors against the page, so a rule that reaches the element through the page around it still does.
+  // One already at the root keeps its meaning. A trailing pseudo-element stays outside `:is()`, where it must be.
+  // `:root` (the captured element's custom properties, capture.js) becomes the root, so they still inherit; `html` and
+  // `body` can't be rooted (their margins and backgrounds would land on the version), so they are dropped.
+  function rootSelector(sel) {
+    if (ROOTED.test(sel)) return [sel];
+    if (/^[ \t\n\f\r]*[>~+]/.test(sel)) return [];
+    if (/^:root$/i.test(sel)) return ['.v-root'];
+    if (/^(?:html|body)(?:[.#:[][^ \t\n\f\r>~+]*)?$/i.test(sel)) return [];
+    const pe = scan(sel, (i) => sel[i] === ':' && sel[i + 1] === ':');
+    const subject = cssTrim(sel.slice(0, pe));
+    const pseudo = sel.slice(pe);
+    if (!subject) return [];
+    return [`.v-root:is(${subject})${pseudo}`, `.v-root :is(${subject})${pseudo}`];
+  }
+
+  // Rooted, and not reaching the root's siblings (`.v-root ~ main`, `.v-root + main`): the preview's @scope held such a
+  // rule inside the variant, but in the source it would style the page around it.
+  function within(sel) {
+    if (!ROOTED.test(sel)) return false;
+    const end = scan(sel, (i) => /[ \t\n\f\r>~+]/.test(sel[i]));
+    return !/^[ \t\n\f\r]*[~+]/.test(sel.slice(end));
+  }
 
   // @keyframes can't live inside @scope, so they are hoisted under the variant's own name: a variant's `fade` must not
   // replace the page's `fade` everywhere else.
@@ -147,45 +189,51 @@
     return true;
   }
 
-  function walk(rules, hoisted, allow, names) {
+  function walk(rules, hoisted, allow, names, dropped) {
     const out = [];
     for (const rule of rules) {
-      if (badCss(rule.cssText, allow)) continue;
+      if (badCss(rule.cssText, allow)) { dropped.n += 1; continue; }
       if (rule instanceof CSSStyleRule) {
-        const sels = splitSelectors(rule.selectorText).filter((s) => ROOTED.test(s));
-        if (!sels.length) continue;
-        if (escaped(rule.style)) continue;
+        const sels = splitSelectors(rule.selectorText).flatMap(rootSelector).filter(within);
+        if (!sels.length || escaped(rule.style)) { dropped.n += 1; continue; }
         // A fixed layer could cover the whole page, or pass for browser or extension UI.
         if (pinned(rule.style)) rule.style.removeProperty('position');
         if (rule.style.animationName) {
           rule.style.animationName = rule.style.animationName.split(',').map((n) => names.get(n.trim()) ?? n.trim()).join(', ');
         }
-        // Nested rules (CSS nesting) are dropped; only the rule's own declarations survive.
+        // Nested rules (CSS nesting) are dropped, and counted; only the rule's own declarations survive.
+        dropped.n += rule.cssRules?.length ?? 0;
         const body = rule.style.cssText;
         if (body) out.push(`${sels.map((s) => `:scope > ${s}`).join(', ')} { ${body} }`);
       } else if (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule || (globalThis.CSSContainerRule && rule instanceof CSSContainerRule)) {
-        const inner = walk(rule.cssRules, hoisted, allow, names);
+        const inner = walk(rule.cssRules, hoisted, allow, names, dropped);
         const at = rule instanceof CSSMediaRule ? '@media' : rule instanceof CSSSupportsRule ? '@supports' : '@container';
         if (inner.length) out.push(`${at} ${rule.conditionText} { ${inner.join('\n')} }`);
       } else if (rule instanceof CSSKeyframesRule) {
-        if (!keyframes(rule)) continue;
+        if (!keyframes(rule)) { dropped.n += 1; continue; }
         rule.name = names.get(rule.name);
         hoisted.push(rule.cssText);
-      }
-      // Everything else (@font-face, @import, @layer, @property, @scope, @page…) is dropped.
+      } else dropped.n += 1;
+      // Everything else (@font-face, @import, @layer, @property, @scope, @page…) is dropped, and counted.
     }
     return out;
   }
 
-  // Returns the stylesheet text for one variant, scoped under its wrapper.
-  function css(source, id, allow = new Set()) {
+  /**
+   * The stylesheet text for one variant, scoped under its wrapper, and `dropped`: how many of its rules didn't make it
+   * (a selector that can't be rooted, a load, an escape, an at-rule that never runs), so a version shown without some
+   * of its styles never passes for whole.
+   */
+  function scoped(source, id, allow = new Set()) {
     const sheet = new CSSStyleSheet();
-    try { sheet.replaceSync(String(source ?? '')); } catch { return ''; }
+    try { sheet.replaceSync(String(source ?? '')); } catch { return { text: '', dropped: String(source ?? '').trim() ? 1 : 0 }; }
     const hoisted = [];
+    const dropped = { n: 0 };
     const safeId = String(id).replace(/[^\w-]/g, '');
-    const scoped = walk(sheet.cssRules, hoisted, allow, keyframeNames(sheet.cssRules, new Map(), safeId));
-    return `${hoisted.join('\n')}\n@scope ([data-live-variant="${safeId}"]) {\n${scoped.join('\n')}\n}`;
+    const rules = walk(sheet.cssRules, hoisted, allow, keyframeNames(sheet.cssRules, new Map(), safeId), dropped);
+    return { text: `${hoisted.join('\n')}\n@scope ([data-live-variant="${safeId}"]) {\n${rules.join('\n')}\n}`, dropped: dropped.n };
   }
+  const css = (source, id, allow) => scoped(source, id, allow).text;
 
   /* ------------------------------ source mode (Keep) ------------------------------ */
   // What Keep hands the person's coding agent (REN-2931): the same rules for what may run or load as the preview, without
@@ -202,7 +250,7 @@
       const tag = el.localName.toLowerCase();
       for (const a of el.attributes) {
         const local = a.localName.toLowerCase();
-        if (DROP_ATTRS.has(local) || (local === 'href' && !LINKS.has(tag))) attrs.add(`${tag} ${local}=${a.value}`);
+        if (DROP_ATTRS.has(local) || local === 'href') attrs.add(`${tag} ${a.name.toLowerCase()}=${a.value}`);
       }
     }
     return { tags, attrs };
@@ -213,11 +261,14 @@
     for (const rule of rules) {
       if (badCss(rule.cssText, allow)) continue;
       if (rule instanceof CSSStyleRule) {
-        if (escaped(rule.style)) continue;
+        // As in the preview, selectors are rooted at the variant (.v-root, which its html carries); one that can't be
+        // was never shown. Otherwise unscoped.
+        const sels = splitSelectors(rule.selectorText).flatMap(rootSelector).filter(within);
+        if (!sels.length || escaped(rule.style)) continue;
         if (pinned(rule.style)) rule.style.removeProperty('position');
         // As in the preview, nested rules are dropped: the agent gets what was shown.
         const body = rule.style.cssText;
-        if (body) out.push(`${rule.selectorText} { ${body} }`);
+        if (body) out.push(`${sels.join(', ')} { ${body} }`);
       } else if (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule || (globalThis.CSSContainerRule && rule instanceof CSSContainerRule)) {
         const inner = sourceRules(rule.cssRules, allow);
         const at = rule instanceof CSSMediaRule ? '@media' : rule instanceof CSSSupportsRule ? '@supports' : '@container';
@@ -245,5 +296,8 @@
     return out;
   }
 
-  (globalThis.ImpeccableLive ??= {}).sanitize = { html, css, urls, source };
+    /** A selector list rooted at the version (`rootSelector` on each), as the captured element's CSS is sent: '' if none can be. */
+  const rooted = (text) => splitSelectors(String(text ?? '')).flatMap(rootSelector).join(', ');
+
+  (globalThis.ImpeccableLive ??= {}).sanitize = { html, css, scoped, urls, source, rooted };
 })();

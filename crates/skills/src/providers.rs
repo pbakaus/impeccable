@@ -8,7 +8,7 @@ use crate::util::{self, jsp, Env};
 pub const API_BASE: &str = "https://impeccable.style";
 
 pub const PROVIDER_DIRS: &[&str] = &[
-    ".claude", ".cursor", ".devin", ".dsh", ".gemini", ".agents", ".agent", ".github", ".grok", ".hermes", ".kiro",
+    ".claude", ".cursor", ".devin", ".dsh", ".gemini", ".agents", ".agent", ".github", ".hermes", ".kiro",
     ".opencode", ".pi", ".omp", ".qoder", ".trae", ".trae-cn", ".rovodev", ".vibe", "workspace",
 ];
 
@@ -27,10 +27,7 @@ const PROVIDER_ALIASES: &[(&str, &str)] = &[
     ("dsh", ".dsh"),
     ("gemini", ".gemini"),
     ("github", ".github"),
-    ("grok", ".grok"),
-    ("grok-build", ".grok"),
     ("hermes", ".hermes"),
-    ("xai", ".grok"),
     ("kiro", ".kiro"),
     ("muse", "workspace"),
     ("opencode", ".opencode"),
@@ -51,12 +48,11 @@ const PROVIDER_DISPLAY: &[(&str, &str, &str)] = &[
     (".agent", "Antigravity", "antigravity"),
     (".agents", "Codex CLI", "codex"),
     (".claude", "Claude Code", "claude"),
-    (".cursor", "Cursor", "cursor"),
+    (".cursor", "Grok Build", "cursor"),
     (".devin", "Devin", "devin"),
     (".dsh", "DeepSeek Harness", "dsh"),
     (".gemini", "Gemini CLI", "gemini"),
     (".github", "GitHub Copilot", "github"),
-    (".grok", "Grok Build", "grok"),
     (".hermes", "Hermes Agent", "hermes"),
     (".kiro", "Kiro", "kiro"),
     (".opencode", "OpenCode", "opencode"),
@@ -76,7 +72,7 @@ const PROVIDER_DISPLAY: &[(&str, &str, &str)] = &[
 const SHARED_DIR_HARNESSES: &[(&str, &str, &str)] = &[("replit", "Replit Agent", ".agents")];
 
 pub const PROVIDER_INPUT_ORDER: &[&str] = &[
-    "antigravity", "claude", "codex", "replit", "cursor", "devin", "dsh", "gemini", "github", "grok", "hermes", "kiro",
+    "antigravity", "claude", "codex", "replit", "cursor", "devin", "dsh", "gemini", "github", "hermes", "kiro",
     "opencode", "pi", "omp", "qoder", "trae", "trae-cn", "rovo-dev", "vibe", "muse",
 ];
 
@@ -574,7 +570,6 @@ const HARNESS_HINTS: &[Hint] = &[
     // relative path; a plain `Home` hint would miss a DSH_HOME-only setup.
     Hint::ConfigDir(dsh_global_home, "dsh"),
     Hint::Home(".gemini", "gemini"),
-    Hint::Home(".grok", "grok"),
     Hint::Home(".hermes", "hermes"),
     Hint::Home(".kiro", "kiro"),
     Hint::Home(".opencode", "opencode"),
@@ -1033,6 +1028,17 @@ mod tests {
         assert_eq!(harness_display_name("replit"), Some((".agents", "Replit Agent")));
         assert_eq!(harness_display_name("codex"), Some((".agents", "Codex CLI")));
         assert_eq!(provider_harness(".agents"), "codex");
+    }
+
+    #[test]
+    fn grok_build_maps_to_cursor_and_grok_tui_is_retired() {
+        assert_eq!(normalize_provider_name("cursor"), Some(".cursor"));
+        assert_eq!(provider_display_name(".cursor"), "Grok Build");
+        assert_eq!(provider_input_name(".cursor"), "cursor");
+        assert_eq!(harness_display_name("cursor"), Some((".cursor", "Grok Build")));
+        assert_eq!(normalize_provider_name("grok"), None);
+        assert_eq!(normalize_provider_name("grok-build"), None);
+        assert_eq!(harness_display_name("grok"), None);
     }
 
     #[test]

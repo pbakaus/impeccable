@@ -1,21 +1,38 @@
-//! What a signed-in CLI sends to the account service, one switch per kind (REN-2530). Every switch is off until the
-//! person turns it on in their own terminal, after reading what that kind sends. Nothing uploads before that: each
-//! upload checks its switch where it builds its request, detached jobs included. A telemetry opt-out (`DO_NOT_TRACK`,
-//! `IMPECCABLE_NO_TELEMETRY`, `telemetry: false`) beats an on switch.
+//! Per-kind consent for what a signed-in CLI sends to the account service.
 //!
-//! The switches live per account service (`<account dir>/uploads.json`, 0600), so a yes on staging is no yes on
-//! production. Signing out clears them: the next sign-in, perhaps someone else's, chooses again. `--quiet`, `--json`
-//! and an agent's tool output never turn a switch on.
+//! Every kind starts off until the person explicitly says yes: either once in place at their own
+//! terminal when a feature first needs it, or in their Impeccable account Settings. Reading the
+//! switches never writes `uploads.json` and never turns any switch on. A remembered "no" stays
+//! quiet and never asks again unless the person turns the kind on in Settings.
+//!
+//! Nothing uploads before its switch is on: each upload checks its switch where it builds its
+//! request, detached jobs included. A telemetry opt-out (`DO_NOT_TRACK`, `IMPECCABLE_NO_TELEMETRY`,
+//! `telemetry: false`) and `CI` always beat an on switch.
+//!
+//! The switches live per account service (`<account dir>/uploads.json`, 0600), so a yes on staging
+//! is no yes on production. Signing out clears them so the next sign-in chooses freshly.
+//! `--quiet`, `--json`, hooks, CI, and non-terminal (agent) runs never prompt and never turn a
+//! switch on.
 use crate::config::Account;
+use crate::http::Client;
+use crate::session::Session;
+use crate::store::Store;
 use impeccable_common::Io;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-/// One kind of upload.
+const SHARING_PATH: &str = "/cli/v1/sharing";
+const SHARING_DEADLINE: Duration = Duration::from_secs(2);
+
+fn remaining(deadline: Instant) -> Option<Duration> {
+    deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
+}
+
+/// One kind of data a signed-in Pro/Team CLI can send to the account service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Scan,
-    Health,
     Design,
     Critiques,
     Screenshots,
@@ -24,13 +41,16 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] =
-        [Kind::Scan, Kind::Health, Kind::Design, Kind::Critiques, Kind::Screenshots, Kind::Prototypes, Kind::Setup];
+    pub const ALL: [Kind; 5] = [
+        Kind::Design,
+        Kind::Critiques,
+        Kind::Screenshots,
+        Kind::Prototypes,
+        Kind::Setup,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
-            Kind::Scan => "scan",
-            Kind::Health => "health",
             Kind::Design => "design",
             Kind::Critiques => "critiques",
             Kind::Screenshots => "screenshots",
@@ -43,17 +63,37 @@ impl Kind {
         Kind::ALL.into_iter().find(|k| k.id() == id)
     }
 
-    /// What goes and when, as the requests build it (health.rs, design.rs, critiques.rs, critique_frames.rs,
-    /// prototypes.rs, setup.rs). A change to a request's fields changes this text in the same commit.
+    /// Plain human label used in prompts and Settings hints.
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Design => "DESIGN.md sync",
+            Kind::Critiques => "critique uploads",
+            Kind::Screenshots => "critique screenshots",
+            Kind::Prototypes => "accepted prototype tracking",
+            Kind::Setup => "machine setup status",
+        }
+    }
+
+    /// What goes and when, matching the exact request payloads (`design_sync.rs`, `critiques.rs`,
+    /// `critique_frames.rs`, `prototypes.rs`, `setup.rs`).
     pub fn sends(self) -> &'static str {
         match self {
-            Kind::Scan => "When you sign in, one scan of the repository you're in: its name (from its git remote), a key for it, finding counts per rule, a fingerprint of each finding (a hash of its rule, file path and snippet), and the foundations checks.",
-            Kind::Health => "After each full scan (impeccable detect, and the scan after a saved critique): the repository's name and key, finding counts per rule, a fingerprint of each finding, and the foundations checks.",
             Kind::Design => "Your DESIGN.md and its sidecar, in full, with the repository's name and key, each time it changes.",
             Kind::Critiques => "Each critique or audit you save, in full: its title, target, scores, findings and report text, with the repository's name and key, the branch, the commit and the pull request number.",
             Kind::Screenshots => "After a saved critique of a web page: a desktop and a phone screenshot of that page, localhost included, taken by a browser on this machine.",
             Kind::Prototypes => "Each prototype you accept: its target path, how many variants it had, when, and the repository's key.",
             Kind::Setup => "Once a day: this device's id, its OS, the CLI, engine and skill versions, and which agents have Impeccable's hooks, MCP servers and instructions.",
+        }
+    }
+
+    /// One-line plain question asked once in place at the person's own terminal.
+    pub fn prompt(self) -> &'static str {
+        match self {
+            Kind::Design => "Save your DESIGN.md to your Impeccable account when it changes?",
+            Kind::Critiques => "Save your critique and audit reports to your Impeccable account?",
+            Kind::Screenshots => "Attach desktop and phone screenshots to your saved web critiques?",
+            Kind::Prototypes => "Record accepted prototypes in your Impeccable account?",
+            Kind::Setup => "Report this machine's installed Impeccable setup once a day to your account?",
         }
     }
 }
@@ -62,331 +102,1041 @@ fn path(account: &Account) -> PathBuf {
     account.dir().join("uploads.json")
 }
 
+/// URL of the person's Settings section where sharing switches can be changed later, or `None` for
+/// custom/rehearsal issuers.
+pub fn settings_url(account: &Account) -> Option<String> {
+    account
+        .home_url()
+        .map(|home| format!("{home}/-/account?line=machines"))
+}
+
+/// Plain "Settings" destination text for user-facing lines.
+pub fn settings_destination(account: &Account) -> String {
+    match settings_url(account) {
+        Some(url) => format!("Settings ({url})"),
+        None => "your Impeccable account Settings".to_string(),
+    }
+}
+
+struct Stored {
+    on: Vec<Kind>,
+    declined: Vec<Kind>,
+    health_migrated: bool,
+    screenshots_migrated: bool,
+    local_rev: u64,
+    server_rev: Option<u64>,
+    server_updated_at: Option<String>,
+}
+
+fn read_raw(account: &Account) -> Option<Stored> {
+    let bytes = crate::store::read_private(&path(account)).ok()??;
+    let v = serde_json::from_slice::<Value>(&bytes).ok()?;
+    let read_kinds = |key: &str| -> Vec<Kind> {
+        v[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str().and_then(Kind::from_id))
+            .collect()
+    };
+    let on = read_kinds("on");
+    let mut declined = read_kinds("declined");
+    // Honor legacy `"off"` entries written by older CLIs so declined kinds stay quiet.
+    for k in read_kinds("off") {
+        if !declined.contains(&k) {
+            declined.push(k);
+        }
+    }
+    let health_migrated = v.get("healthMigrated").and_then(Value::as_bool) == Some(true);
+    let screenshots_migrated = v.get("screenshotsMigrated").and_then(Value::as_bool) == Some(true);
+    let local_rev = v.get("localRev").and_then(Value::as_u64).unwrap_or(0);
+    let server_rev = v.get("serverRev").and_then(Value::as_u64);
+    let server_updated_at = v
+        .get("serverUpdatedAt")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Some(Stored {
+        on,
+        declined,
+        health_migrated,
+        screenshots_migrated,
+        local_rev,
+        server_rev,
+        server_updated_at,
+    })
+}
+
+fn is_signed_in(account: &Account) -> bool {
+    Store::new(account).state().is_some_and(|s| s.signed_in)
+}
+
+fn current_login(account: &Account) -> Option<u64> {
+    Store::new(account)
+        .state()
+        .filter(|s| s.signed_in)
+        .map(|s| s.login)
+}
+
+fn canonical(kinds: &[Kind]) -> Vec<Kind> {
+    Kind::ALL
+        .into_iter()
+        .filter(|k| kinds.contains(k))
+        .collect()
+}
+
+/// Whether a legacy `health.json` (`impeccable health off` or `impeccable health design off`)
+/// turned DESIGN.md uploads off before design health was removed. Missing file: false.
+/// Unreadable or corrupt file: true (fail closed, matching the old reader). Never turns anything on.
+fn legacy_health_design_off(home: &Path) -> bool {
+    let path = home.join("health.json");
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
+        return true;
+    };
+    let Some(obj) = v.as_object() else {
+        return true;
+    };
+    obj.get("sync").and_then(Value::as_bool) == Some(false)
+        || obj.get("design").and_then(Value::as_bool) == Some(false)
+}
+
+fn effective_on(account: &Account, mut stored: Stored) -> Vec<Kind> {
+    if !stored.health_migrated
+        && stored.on.contains(&Kind::Design)
+        && legacy_health_design_off(&account.home)
+    {
+        stored.on.retain(|k| *k != Kind::Design);
+    }
+    // Earlier releases could turn `screenshots` on during a read and mark `screenshotsMigrated: true`.
+    // Fail closed for those files so nobody who did not explicitly choose `screenshots` stays on.
+    if stored.screenshots_migrated {
+        stored.on.retain(|k| *k != Kind::Screenshots);
+    }
+    canonical(&stored.on)
+}
+
 /// The kinds switched on for this account service. Missing or unreadable: none.
+/// Pure read: never writes `uploads.json` and never turns any switch on.
 pub fn on(account: &Account) -> Vec<Kind> {
-    let Ok(Some(bytes)) = crate::store::read_private(&path(account)) else { return Vec::new() };
-    let Ok(v) = serde_json::from_slice::<Value>(&bytes) else { return Vec::new() };
-    v["on"].as_array().into_iter().flatten().filter_map(|x| x.as_str().and_then(Kind::from_id)).collect()
+    let Some(stored) = read_raw(account) else {
+        return Vec::new();
+    };
+    effective_on(account, stored)
+}
+
+/// Whether the person already declined (or turned off) `kind` for this account service.
+/// Pure read: never writes `uploads.json`.
+pub fn is_declined(account: &Account, kind: Kind) -> bool {
+    let Some(stored) = read_raw(account) else {
+        return kind == Kind::Design && legacy_health_design_off(&account.home);
+    };
+    if stored.declined.contains(&kind) {
+        return true;
+    }
+    kind == Kind::Design && !stored.health_migrated && legacy_health_design_off(&account.home)
+}
+
+/// Whether the one-time non-terminal Settings hint for `kind` was already shown on this sign-in.
+/// Pure read: never creates or modifies files.
+pub fn hint_shown(account: &Account, kind: Kind) -> bool {
+    let Some(login) = current_login(account) else {
+        return false;
+    };
+    account
+        .dir()
+        .join(format!("sharing-hint-{}-{login}", kind.id()))
+        .exists()
+}
+
+/// Whether `kind` has neither been turned on nor declined yet for this account service.
+/// Pure read: never writes `uploads.json`.
+pub fn is_undecided(account: &Account, kind: Kind) -> bool {
+    !on(account).contains(&kind) && !is_declined(account, kind)
+}
+
+#[derive(Clone, Default)]
+struct StoredMeta {
+    local_rev: u64,
+    server_rev: Option<u64>,
+    server_updated_at: Option<String>,
+}
+
+fn save_with_meta(
+    account: &Account,
+    kinds: &[Kind],
+    declined: &[Kind],
+    meta: &StoredMeta,
+) -> Result<(), String> {
+    crate::store::private_dir(&account.dir())?;
+    let ids: Vec<&str> = Kind::ALL
+        .into_iter()
+        .filter(|k| kinds.contains(k))
+        .map(Kind::id)
+        .collect();
+    let declined_ids: Vec<&str> = Kind::ALL
+        .into_iter()
+        .filter(|k| declined.contains(k) && !kinds.contains(k))
+        .map(Kind::id)
+        .collect();
+    let mut doc = json!({ "on": ids, "healthMigrated": true });
+    if !declined_ids.is_empty() {
+        doc["declined"] = json!(declined_ids);
+    }
+    if meta.local_rev > 0 {
+        doc["localRev"] = json!(meta.local_rev);
+    }
+    if let Some(rev) = meta.server_rev {
+        doc["serverRev"] = json!(rev);
+    }
+    if let Some(at) = &meta.server_updated_at {
+        doc["serverUpdatedAt"] = json!(at);
+    }
+    crate::store::write_private(&path(account), doc.to_string().as_bytes())
 }
 
 fn save(account: &Account, kinds: &[Kind]) -> Result<(), String> {
-    crate::store::private_dir(&account.dir())?;
-    let ids: Vec<&str> = Kind::ALL.into_iter().filter(|k| kinds.contains(k)).map(Kind::id).collect();
-    crate::store::write_private(&path(account), json!({ "on": ids }).to_string().as_bytes())
+    save_with_meta(account, kinds, &[], &StoredMeta::default())
 }
 
-/// What an older per-feature `on` or `status` adds while `kind`'s own switch is still off: nothing goes until then.
+/// Whether this machine holds a sign-in (the stored state only: no Keychain prompt, no network).
+pub fn signed_in(io: &Io) -> bool {
+    Account::from_env(&io.env).is_ok_and(|a| is_signed_in(&a))
+}
+
+/// One-line Settings hint printed by per-feature status commands when a kind is still off.
 pub fn still_off(io: &Io, kind: Kind) -> Option<String> {
     let account = Account::from_env(&io.env).ok()?;
-    // Someone signed out sends nothing and reads nothing new.
-    let signed_in = crate::store::Store::new(&account).state().is_some_and(|s| s.signed_in);
-    (signed_in && !on(&account).contains(&kind)).then(|| format!("Nothing is sent until you turn it on in your own terminal: impeccable uploads on {}\n", kind.id()))
+    (signed_in(io) && !on(&account).contains(&kind)).then(|| {
+        format!(
+            "Nothing is sent until you turn on {} in {}.\n",
+            kind.label(),
+            settings_destination(&account),
+        )
+    })
 }
 
-/// Switch `kinds` on with no question asked: only for tests, which stand in for a person who said yes. No command
-/// reaches it.
+/// Switch `kinds` on with no question asked: only for tests, which stand in for a person who said
+/// yes. No command reaches it.
 #[doc(hidden)]
 pub fn seed(account: &Account, kinds: &[Kind]) {
     let mut now = on(account);
-    now.extend(kinds.iter().filter(|k| !now.contains(k)).copied().collect::<Vec<_>>());
+    now.extend(
+        kinds
+            .iter()
+            .filter(|k| !now.contains(k))
+            .copied()
+            .collect::<Vec<_>>(),
+    );
     save(account, &now).expect("uploads.json");
 }
 
-/// Every switch off: a sign-out's, so the next sign-in chooses again. Under the uploads lock, so a change already
-/// reading the switches can't write them back after this. A lock that never frees still clears.
+/// Every switch off: a sign-out's, so the next sign-in chooses again. Under the uploads lock, so a
+/// change already reading the switches can't write them back after this. A lock that never frees
+/// still clears.
 pub fn clear(account: &Account) {
-    let _lock = crate::store::Store::uploads_lock_for(&account.home, std::time::Duration::from_secs(3));
+    let _lock = Store::uploads_lock_for(&account.home, Duration::from_secs(3));
     let _ = std::fs::remove_file(path(account));
+    if let Ok(entries) = std::fs::read_dir(account.dir()) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("sharing-hint-") || name.starts_with("uploads-") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
 }
 
-/// Whether `kind` may upload from `io.cwd` (and `root`, when the upload is about another folder): its switch is on
-/// for this account service and no telemetry opt-out applies there.
+/// Whether `kind` may upload from `io.cwd` (and `root`, when the upload is about another folder):
+/// its switch is on for this account service and no telemetry opt-out applies there.
 pub fn allowed(io: &Io, kind: Kind, root: Option<&Path>) -> bool {
     allowed_in(&io.env, &io.cwd, kind, root)
 }
 
-/// [`allowed`], from the environment and folder alone (for checks made on another thread, under an upload's lock).
-pub fn allowed_in(env: &std::collections::HashMap<String, String>, cwd: &Path, kind: Kind, root: Option<&Path>) -> bool {
-    let Ok(account) = Account::from_env(env) else { return false };
+/// [`allowed`], from the environment and folder alone (for checks made on another thread, under an
+/// upload's lock).
+pub fn allowed_in(
+    env: &HashMap<String, String>,
+    cwd: &Path,
+    kind: Kind,
+    root: Option<&Path>,
+) -> bool {
+    if env.get("CI").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    let Ok(account) = Account::from_env(env) else {
+        return false;
+    };
     if !on(&account).contains(&kind) {
         return false;
     }
-    let opted_out = |dir: &Path| impeccable_context::telemetry::opt_out_reason(env, &dir.to_string_lossy()).is_some();
+    let opted_out = |dir: &Path| {
+        impeccable_context::telemetry::opt_out_reason(env, &dir.to_string_lossy()).is_some()
+    };
     !opted_out(cwd) && !root.is_some_and(opted_out)
 }
 
-/// Change the switches under the uploads lock. Turning a kind off also waits for that kind's own upload lock (as
-/// `critiques off` does), so an upload already past its last check finishes first and none starts after `off`
-/// returns.
-fn change(account: &Account, edit: impl FnOnce(Vec<Kind>) -> Vec<Kind>, turning_off: &[Kind]) -> Result<(), String> {
-    let wait = std::time::Duration::from_secs(3);
-    let _design = if turning_off.contains(&Kind::Design) { Some(crate::store::Store::design_lock_for(&account.home, wait)?) } else { None };
-    let _critique = if turning_off.iter().any(|k| matches!(k, Kind::Critiques | Kind::Screenshots)) {
-        Some(crate::store::Store::critique_lock_for(&account.home, wait)?)
+/// Change the switches under the uploads lock, bounded by an optional shared end-to-end deadline.
+/// Turning a kind off also waits for that kind's own upload lock (as `critiques off` does), so an
+/// upload already past its last check finishes first and none starts after `off` returns.
+fn change_within(
+    account: &Account,
+    deadline: Option<Instant>,
+    edit: impl FnOnce(Vec<Kind>, Vec<Kind>, StoredMeta) -> Result<Option<(Vec<Kind>, Vec<Kind>, StoredMeta)>, String>,
+    turning_off: &[Kind],
+) -> Result<(), String> {
+    let lock_wait = || -> Result<Duration, String> {
+        match deadline {
+            Some(end) => remaining(end).ok_or_else(|| "timed out waiting for uploads lock".to_string()),
+            None => Ok(Duration::from_secs(3)),
+        }
+    };
+    let _design = if turning_off.contains(&Kind::Design) {
+        Some(Store::design_lock_for(&account.home, lock_wait()?)?)
     } else {
         None
     };
-    let _lock = crate::store::Store::uploads_lock_for(&account.home, wait)?;
-    save(account, &edit(on(account)))
-}
-
-/// The line a signed-in person reads, at most once a day per kind, when `kind` didn't go because its switch is off.
-/// Nothing for someone signed out, and nothing under `--quiet` or `--json` (`quiet`).
-pub fn skipped(io: &mut Io, kind: Kind, quiet: bool) {
-    if quiet || io.env.get("CI").is_some_and(|v| !v.is_empty()) {
-        return;
-    }
-    let Ok(account) = Account::from_env(&io.env) else { return };
-    if on(&account).contains(&kind) || !crate::store::Store::new(&account).state().is_some_and(|s| s.signed_in) {
-        return;
-    }
-    let today = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 86_400).unwrap_or(0);
-    let marker = |day: u64| account.dir().join(format!("uploads-{}-off-{day}", kind.id()));
-    let _ = crate::store::private_dir(&account.dir());
-    // Creating today's marker is the claim, so parallel commands print the line once.
-    if let Err(e) = std::fs::OpenOptions::new().write(true).create_new(true).open(marker(today)) {
-        if e.kind() == std::io::ErrorKind::AlreadyExists {
-            return;
-        }
-    }
-    let _ = std::fs::remove_file(marker(today.saturating_sub(1)));
-    io.err(&format!("Not sent to Impeccable: {} is off. To choose what's sent: impeccable uploads\n", kind.id()));
-}
-
-/// The line `login` ends with while every kind is off.
-pub const AFTER_LOGIN: &str = "Nothing is sent to Impeccable from this machine until you choose what: impeccable uploads\n";
-
-/// The line `login` ends with: what's on for this account service, or that nothing is (a repeat sign-in keeps the
-/// choices it made).
-pub fn after_login(io: &Io) -> String {
-    let now = Account::from_env(&io.env).map(|a| on(&a)).unwrap_or_default();
-    if now.is_empty() {
-        AFTER_LOGIN.to_string()
+    let _critique = if turning_off
+        .iter()
+        .any(|k| matches!(k, Kind::Critiques | Kind::Screenshots))
+    {
+        Some(Store::critique_lock_for(&account.home, lock_wait()?)?)
     } else {
-        format!("Sent to Impeccable from this machine: {}. To change: impeccable uploads\n", names(&now))
-    }
+        None
+    };
+    let _lock = Store::uploads_lock_for(&account.home, lock_wait()?)?;
+    let (now, declined, meta) = match read_raw(account) {
+        Some(stored) => {
+            let declined = stored.declined.clone();
+            let meta = StoredMeta {
+                local_rev: stored.local_rev,
+                server_rev: stored.server_rev,
+                server_updated_at: stored.server_updated_at.clone(),
+            };
+            (effective_on(account, stored), declined, meta)
+        }
+        None => (Vec::new(), Vec::new(), StoredMeta::default()),
+    };
+    let Some((next_on, mut next_declined, next_meta)) = edit(now, declined, meta)? else {
+        return Ok(());
+    };
+    next_declined.retain(|k| !next_on.contains(k));
+    save_with_meta(account, &next_on, &next_declined, &next_meta)
+}
+
+/// Record an explicit local choice (`on` or `declined`) for `kind` under the uploads lock and
+/// feature admission lock (when turning off).
+pub fn set_choice(account: &Account, kind: Kind, enabled: bool) -> Result<(), String> {
+    set_choice_inner(account, None, kind, enabled)
+}
+
+/// Same as [`set_choice`], additionally verifying under the uploads lock that the active sign-in
+/// is still `expected_login` (so a mid-prompt account switch or logout never writes to the new
+/// account).
+fn set_choice_for_login(
+    account: &Account,
+    expected_login: u64,
+    kind: Kind,
+    enabled: bool,
+) -> Result<(), String> {
+    set_choice_inner(account, Some(expected_login), kind, enabled)
+}
+
+fn set_choice_inner(
+    account: &Account,
+    expected_login: Option<u64>,
+    kind: Kind,
+    enabled: bool,
+) -> Result<(), String> {
+    let turning_off = if enabled { &[][..] } else { &[kind][..] };
+    change_within(
+        account,
+        None,
+        |mut now, mut declined, mut meta| {
+            if let Some(expected) = expected_login {
+                if current_login(account) != Some(expected) {
+                    return Err("sign-in changed while saving your choice".into());
+                }
+            }
+            if enabled {
+                if !now.contains(&kind) {
+                    now.push(kind);
+                }
+                declined.retain(|k| *k != kind);
+            } else {
+                now.retain(|k| *k != kind);
+                if !declined.contains(&kind) {
+                    declined.push(kind);
+                }
+            }
+            meta.local_rev = meta.local_rev.saturating_add(1);
+            Ok(Some((now, declined, meta)))
+        },
+        turning_off,
+    )
 }
 
 /// Whether this is a person at their own terminal: stdin and stderr are terminals, and not CI.
 pub fn at_terminal(io: &Io) -> bool {
-    io.stdin_is_tty && std::io::IsTerminal::is_terminal(&std::io::stderr()) && !io.env.get("CI").is_some_and(|v| !v.is_empty())
+    io.stdin_is_tty
+        && std::io::IsTerminal::is_terminal(&std::io::stderr())
+        && !io.env.get("CI").is_some_and(|v| !v.is_empty())
 }
 
-/// A yes/no question on stderr; only y or yes is yes.
-fn ask(io: &mut Io, question: &str) -> bool {
+/// A yes/no question on stderr; only `y` or `yes` is `Some(true)`. Explicit `n`, `no`, or empty
+/// Enter is `Some(false)`. EOF or an unreadable stream returns `None` so nothing is silently saved.
+fn ask_stdin(io: &mut Io, question: &str) -> Option<bool> {
     use std::io::Write;
     io.err(&format!("{question} [y/N] "));
     let _ = io.stderr.flush();
     let mut line = String::new();
-    std::io::stdin().read_line(&mut line).is_ok_and(|n| n > 0 && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+    match std::io::stdin().read_line(&mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => match line.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => Some(true),
+            "" | "n" | "no" => Some(false),
+            _ => None,
+        },
+    }
 }
 
-/// `impeccable uploads [on|off <kind>|all] [--json]`.
-pub fn run(args: &[String], io: &mut Io) -> i32 {
+/// Ask once, in place, before a Pro/Team feature sends `kind` from this machine.
+///
+/// - Outside `CI` and telemetry opt-outs, pulls the person's own authenticated Settings from
+///   `GET /cli/v1/sharing` first (non-interactive, bounded by `SHARING_DEADLINE`, fail-closed)
+///   so turning a kind on or off in Settings takes effect immediately without needing a manual
+///   terminal `status` run.
+/// - Already enabled (and not opted out) → `true` with no prompt.
+/// - Signed out, `CI`, telemetry opt-out, `quiet` (`--quiet`/`--json`/`--github`/hooks), or
+///   already declined → `false` silently.
+/// - At the person's own terminal → explain what is sent, ask once (`[y/N]`), remember the answer
+///   locally, push it best-effort to account Settings, and return `true` only on an explicit yes.
+/// - Non-terminal (agent, pipe) → never prompts, never enables on its own; emits at most one
+///   Settings hint per sign-in per kind and returns `false`.
+pub fn ask_in_place(io: &mut Io, kind: Kind, root: Option<&Path>, quiet: bool) -> bool {
+    ask_in_place_within(io, kind, root, quiet, SHARING_DEADLINE)
+}
+
+/// [`ask_in_place`] with a caller-supplied maximum wait for the Settings sync.
+pub fn ask_in_place_within(
+    io: &mut Io,
+    kind: Kind,
+    root: Option<&Path>,
+    quiet: bool,
+    max_sync_wait: Duration,
+) -> bool {
     let terminal = at_terminal(io);
-    run_with(args, io, terminal, &mut ask)
+    ask_in_place_with_budget(io, kind, root, quiet, terminal, max_sync_wait, &mut ask_stdin)
 }
 
-/// [`run`] with the terminal check and the question handed in (tests).
-pub fn run_with(args: &[String], io: &mut Io, terminal: bool, ask: &mut dyn FnMut(&mut Io, &str) -> bool) -> i32 {
-    let json_out = args.iter().any(|a| a == "--json");
-    let words: Vec<&str> = args.iter().map(String::as_str).filter(|a| *a != "--json").collect();
-    if words.iter().any(|a| *a == "--help" || *a == "-h") {
-        io.out("impeccable uploads: what this machine sends to Impeccable while you're signed in. Every kind is off until you turn it on.\n  impeccable uploads              list each kind, what it sends, and whether it's on\n  impeccable uploads on <kind>    turn one on (or all), after reading what it sends; in your own terminal\n  impeccable uploads off <kind>   turn one off (or all)\n");
-        return 0;
+/// [`ask_in_place`] with the terminal check and prompt handed in (tests).
+pub fn ask_in_place_with(
+    io: &mut Io,
+    kind: Kind,
+    root: Option<&Path>,
+    quiet: bool,
+    terminal: bool,
+    ask: &mut dyn FnMut(&mut Io, &str) -> Option<bool>,
+) -> bool {
+    ask_in_place_with_budget(io, kind, root, quiet, terminal, SHARING_DEADLINE, ask)
+}
+
+fn ask_in_place_with_budget(
+    io: &mut Io,
+    kind: Kind,
+    root: Option<&Path>,
+    quiet: bool,
+    terminal: bool,
+    max_sync_wait: Duration,
+    ask: &mut dyn FnMut(&mut Io, &str) -> Option<bool>,
+) -> bool {
+    if io.env.get("CI").is_some_and(|v| !v.is_empty()) {
+        return false;
     }
-    let account = match Account::from_env(&io.env) {
-        Ok(a) => a,
-        Err(e) => {
-            io.err(&format!("impeccable uploads: {e}\n"));
-            return 2;
-        }
+    let opted_out = |dir: &Path| {
+        impeccable_context::telemetry::opt_out_reason(&io.env, &dir.to_string_lossy()).is_some()
     };
-    let pick = |word: Option<&&str>| -> Option<Vec<Kind>> {
-        match word.copied() {
-            Some("all") => Some(Kind::ALL.to_vec()),
-            Some(id) => Kind::from_id(id).map(|k| vec![k]),
-            None => None,
-        }
+    if opted_out(&io.cwd) || root.is_some_and(opted_out) {
+        return false;
+    }
+    let Ok(account) = Account::from_env(&io.env) else {
+        return false;
     };
-    match words.as_slice() {
-        [] => {
-            let now = on(&account);
-            if json_out {
-                let state: serde_json::Map<String, Value> = Kind::ALL.into_iter().map(|k| (k.id().to_string(), json!(now.contains(&k)))).collect();
-                io.out(&format!("{}\n", json!({ "uploads": state })));
-            } else {
-                for k in Kind::ALL {
-                    io.out(&format!("{:<12} {}\n             {}\n", k.id(), if now.contains(&k) { "on" } else { "off" }, k.sends()));
+    let Some(login) = current_login(&account) else {
+        return false;
+    };
+    sync_from_server_for_upload(io, &account, root, max_sync_wait);
+    if current_login(&account) != Some(login) {
+        return false;
+    }
+    if allowed(io, kind, root) {
+        return true;
+    }
+    if quiet || is_declined(&account, kind) {
+        return false;
+    }
+    if !terminal {
+        emit_settings_hint_once(io, &account, login, kind);
+        return false;
+    }
+    let where_to_change = settings_destination(&account);
+    io.err(&format!(
+        "\n{}\nChange this any time in {where_to_change}.\n",
+        kind.sends()
+    ));
+    let Some(yes) = ask(io, kind.prompt()) else {
+        return false;
+    };
+    if let Err(e) = set_choice_for_login(&account, login, kind, yes) {
+        io.err(&format!("Couldn't save your choice ({e}); nothing was sent.\n"));
+        return false;
+    }
+    if yes {
+        io.err(&format!(
+            "Saved: {} is on. Change this any time in {where_to_change}.\n",
+            kind.label()
+        ));
+    } else {
+        io.err(&format!(
+            "Okay, {} stays off. Turn it on any time in {where_to_change}.\n",
+            kind.label()
+        ));
+    }
+    push_choice_best_effort(&account, login, kind, yes);
+    yes
+}
+
+fn emit_settings_hint_once(io: &mut Io, account: &Account, login: u64, kind: Kind) {
+    let marker = account
+        .dir()
+        .join(format!("sharing-hint-{}-{login}", kind.id()));
+    let _ = crate::store::private_dir(&account.dir());
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if let Err(e) = opts.open(&marker) {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            return;
+        }
+    }
+    io.err(&format!(
+        "Not sent to Impeccable: {} is off. Turn it on in {}.\n",
+        kind.label(),
+        settings_destination(account),
+    ));
+}
+
+/// Best-effort sync of a single in-place terminal choice to `POST /cli/v1/sharing` so the app's
+/// Settings page reflects what the person answered. Bound to `expected_login` and one shared
+/// end-to-end deadline, using an existing unexpired access token only: never prompts Keychain,
+/// never rotates a refresh token, and ignores 404/network failures cleanly.
+fn push_choice_best_effort(account: &Account, expected_login: u64, kind: Kind, enabled: bool) {
+    let deadline = Instant::now() + SHARING_DEADLINE;
+    let Some(wait) = remaining(deadline) else {
+        return;
+    };
+    let Some(session) = Session::load_for_upload(account, wait) else {
+        return;
+    };
+    if session.state.login != expected_login {
+        return;
+    }
+    let Some(token) = session.existing_access_token() else {
+        return;
+    };
+    let Some(wait) = remaining(deadline) else {
+        return;
+    };
+    let url = format!("{}{SHARING_PATH}", account.issuer);
+    let body = json!({
+        "version": 1,
+        "sharing": { kind.id(): enabled },
+    });
+    let _ = Client::with_deadline(account, wait).post_json(&url, &token, body);
+}
+
+/// Best-effort pull of the person's Settings toggles from `GET /cli/v1/sharing` (called after
+/// interactive `login` and human `status`). Runs only at the person's own terminal (`at_terminal`),
+/// keeping read-only `status --json` / piped `status` pure.
+pub fn sync_from_server(io: &Io, account: &Account) {
+    sync_from_server_with(io, account, at_terminal(io));
+}
+
+/// [`sync_from_server`] with the terminal check handed in (tests).
+pub fn sync_from_server_with(io: &Io, account: &Account, terminal: bool) {
+    if !terminal {
+        return;
+    }
+    sync_from_server_for_upload(io, account, None, SHARING_DEADLINE);
+}
+
+/// Non-terminal-safe pull of the person's own authenticated account Settings from
+/// `GET /cli/v1/sharing` before an upload decision (`ask_in_place`, `design_sync`, `critiques`,
+/// `critique-frames`, `prototypes`, `setup-report`).
+///
+/// Never runs in `CI`, under a telemetry opt-out (in `io.cwd` or `root`), or when signed out.
+/// Uses `Session::load_for_upload` (strictly non-interactive, never prompts Keychain, never
+/// rotates a refresh token) and one shared end-to-end deadline bounded by `SHARING_DEADLINE`.
+/// Fails closed on any 404, network error, missing revision/timestamp, stale revision, account
+/// switch, or concurrent local change. Must be called without any upload or lifecycle lock held.
+pub fn sync_from_server_for_upload(
+    io: &Io,
+    account: &Account,
+    root: Option<&Path>,
+    max_wait: Duration,
+) {
+    let opted_out = |dir: &Path| {
+        impeccable_context::telemetry::opt_out_reason(&io.env, &dir.to_string_lossy()).is_some()
+    };
+    if max_wait.is_zero()
+        || io.env.get("CI").is_some_and(|v| !v.is_empty())
+        || opted_out(&io.cwd)
+        || root.is_some_and(opted_out)
+        || !is_signed_in(account)
+    {
+        return;
+    }
+    let deadline = Instant::now() + max_wait.min(SHARING_DEADLINE);
+    let start_local_rev = read_raw(account).map_or(0, |s| s.local_rev);
+    let Some(wait) = remaining(deadline) else {
+        return;
+    };
+    let Some(session) = Session::load_for_upload(account, wait) else {
+        return;
+    };
+    let Some(token) = session.existing_access_token() else {
+        return;
+    };
+    let expected_login = session.state.login;
+    let Some(wait) = remaining(deadline) else {
+        return;
+    };
+    let url = format!("{}{SHARING_PATH}", account.issuer);
+    let Ok(v) = Client::with_deadline(account, wait).get_json(&url, Some(&token)) else {
+        return;
+    };
+    let _ = apply_server_sharing(account, expected_login, start_local_rev, Some(deadline), &v);
+}
+
+fn apply_server_sharing(
+    account: &Account,
+    expected_login: u64,
+    start_local_rev: u64,
+    deadline: Option<Instant>,
+    v: &Value,
+) -> Result<(), String> {
+    if v["version"] != 1 {
+        return Ok(());
+    }
+    let Some(sharing) = v["sharing"].as_object() else {
+        return Ok(());
+    };
+    // Require a monotonic ordering token (`rev` or `updatedAt`) so concurrent or delayed replies
+    // can never restore an older `true` over a newer opt-out.
+    let incoming_rev = v.get("rev").and_then(Value::as_u64);
+    let incoming_updated_at = v
+        .get("updatedAt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if incoming_rev.is_none() && incoming_updated_at.is_none() {
+        return Ok(());
+    }
+    let mut updates: Vec<(Kind, bool)> = Vec::new();
+    for kind in Kind::ALL {
+        if let Some(enabled) = sharing.get(kind.id()).and_then(Value::as_bool) {
+            updates.push((kind, enabled));
+        }
+    }
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let turning_off: Vec<Kind> = updates
+        .iter()
+        .filter_map(|&(k, enabled)| (!enabled).then_some(k))
+        .collect();
+    change_within(
+        account,
+        deadline,
+        |mut now, mut declined, mut meta| {
+            // If the person signed out, switched accounts, or recorded a newer local choice while
+            // the GET was in flight, never apply this reply.
+            if current_login(account) != Some(expected_login) || meta.local_rev != start_local_rev {
+                return Ok(None);
+            }
+            if let Some(rev) = incoming_rev {
+                if meta.server_rev.is_some_and(|prev| rev <= prev) {
+                    return Ok(None);
                 }
-                io.out("Turn one on: impeccable uploads on <kind>\n");
+                meta.server_rev = Some(rev);
+            } else if let Some(ref at) = incoming_updated_at {
+                if meta.server_updated_at.as_deref().is_some_and(|prev| at.as_str() <= prev) {
+                    return Ok(None);
+                }
             }
-            0
-        }
-        ["off", rest @ ..] if rest.len() == 1 => {
-            let Some(kinds) = pick(rest.first()) else { return unknown(io, rest[0]) };
-            if let Err(e) = change(&account, |now| now.into_iter().filter(|k| !kinds.contains(k)).collect(), &kinds) {
-                io.err(&format!("impeccable uploads: {e}\n"));
-                return 1;
+            if let Some(at) = incoming_updated_at.clone() {
+                meta.server_updated_at = Some(at);
             }
-            if !json_out {
-                io.out(&format!("Off: {}. Nothing of it is sent from this machine.\n", names(&kinds)));
+            for &(kind, enabled) in &updates {
+                if enabled {
+                    if !now.contains(&kind) {
+                        now.push(kind);
+                    }
+                    declined.retain(|k| *k != kind);
+                } else {
+                    now.retain(|k| *k != kind);
+                    if !declined.contains(&kind) {
+                        declined.push(kind);
+                    }
+                }
             }
-            0
-        }
-        ["on", rest @ ..] if rest.len() == 1 => {
-            let Some(kinds) = pick(rest.first()) else { return unknown(io, rest[0]) };
-            // Only a person reading this in their own terminal turns a switch on: never an agent, a script or CI.
-            if !terminal || json_out {
-                io.err("Turning uploads on needs you: run impeccable uploads on <kind> in your own terminal.\n");
-                return 2;
-            }
-            for k in &kinds {
-                io.err(&format!("{}: {}\n", k.id(), k.sends()));
-            }
-            if !ask(io, &format!("Send {} to Impeccable from this machine?", names(&kinds))) {
-                io.err("Nothing changed.\n");
-                return 1;
-            }
-            let adding = kinds.clone();
-            if let Err(e) = change(&account, move |mut now| {
-                now.extend(adding.iter().filter(|k| !now.contains(k)).copied().collect::<Vec<_>>());
-                now
-            }, &[]) {
-                io.err(&format!("impeccable uploads: {e}\n"));
-                return 1;
-            }
-            io.err(&format!("On: {}. To stop: impeccable uploads off <kind>\n", names(&kinds)));
-            0
-        }
-        _ => {
-            io.err("Usage: impeccable uploads [on|off <kind>|all] [--json]\n");
-            2
-        }
-    }
-}
-
-fn names(kinds: &[Kind]) -> String {
-    kinds.iter().map(|k| k.id()).collect::<Vec<_>>().join(", ")
-}
-
-fn unknown(io: &mut Io, word: &str) -> i32 {
-    let ids: Vec<&str> = Kind::ALL.into_iter().map(Kind::id).collect();
-    io.err(&format!("No upload kind {word:?}. Kinds: {}, or all.\n", ids.join(", ")));
-    2
+            Ok(Some((now, declined, meta)))
+        },
+        &turning_off,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
     fn home() -> (PathBuf, HashMap<String, String>) {
-        let dir = std::env::temp_dir().join(format!("impeccable-uploads-{}-{}", std::process::id(), rand_suffix()));
+        let dir = std::env::temp_dir().join(format!(
+            "impeccable-uploads-{}-{}",
+            std::process::id(),
+            rand_suffix()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let mut env = HashMap::new();
         env.insert("HOME".to_string(), dir.display().to_string());
-        env.insert("IMPECCABLE_HOME".to_string(), dir.join(".impeccable").display().to_string());
-        env.insert("IMPECCABLE_ACCOUNT_URL".to_string(), "https://api.impeccable-staging.style".to_string());
+        env.insert(
+            "IMPECCABLE_HOME".to_string(),
+            dir.join(".impeccable").display().to_string(),
+        );
+        env.insert(
+            "IMPECCABLE_ACCOUNT_URL".to_string(),
+            "https://api.impeccable-staging.style".to_string(),
+        );
         (dir, env)
     }
 
-    fn rand_suffix() -> u128 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    fn rand_suffix() -> String {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        format!("{ts}-{n}")
     }
 
-    fn args(a: &[&str]) -> Vec<String> {
-        a.iter().map(|s| s.to_string()).collect()
+    fn seed_signed_in(account: &Account, login: u64) {
+        crate::store::private_dir(&account.dir()).unwrap();
+        let state = json!({
+            "schema": 1,
+            "issuer": account.issuer,
+            "backend": "file",
+            "generation": 1,
+            "signed_in": true,
+            "token_endpoint": format!("{}/oauth/token", account.issuer),
+            "login": login,
+        });
+        crate::store::write_private(
+            &account.dir().join("state.json"),
+            state.to_string().as_bytes(),
+        )
+        .unwrap();
     }
 
-    // Catches two `off`s at once each rewriting the whole list, so the second turns back on what the first turned
-    // off (Greptile on #1682), and login saying nothing goes when a repeat sign-in kept kinds on.
     #[test]
-    fn offs_at_once_both_stick_and_login_says_what_is_on() {
+    fn every_kind_starts_off_and_asks_once_at_a_terminal_only() {
         let (dir, env) = home();
         let account = Account::from_env(&env).unwrap();
-        seed(&account, &Kind::ALL);
-        let (io, _) = Io::captured("", dir.clone(), env.clone());
-        assert!(after_login(&io).starts_with("Sent to Impeccable from this machine: scan, "));
-        let jobs: Vec<_> = Kind::ALL.into_iter().map(|k| {
-            let (env, dir) = (env.clone(), dir.clone());
-            std::thread::spawn(move || {
-                let (mut io, _) = Io::captured("", dir, env);
-                run_with(&args(&["off", k.id()]), &mut io, false, &mut |_, _| false)
-            })
-        }).collect();
-        assert!(jobs.into_iter().all(|j| j.join().unwrap() == 0));
-        assert!(on(&account).is_empty(), "{:?}", on(&account));
-        assert_eq!(after_login(&io), AFTER_LOGIN);
-    }
+        seed_signed_in(&account, 1);
 
-    // Catches a switch that starts on, an agent (no terminal) turning one on, and a no that still saves.
-    #[test]
-    fn every_kind_starts_off_and_only_a_yes_at_a_terminal_turns_one_on() {
-        let (dir, env) = home();
-        let (mut io, _) = Io::captured("", dir.clone(), env.clone());
-        let account = Account::from_env(&env).unwrap();
+        // Starts off and undecided.
         assert!(on(&account).is_empty());
-        assert!(Kind::ALL.iter().all(|k| !allowed(&io, *k, None)));
-        assert_eq!(run_with(&args(&["on", "critiques"]), &mut io, false, &mut |_, _| true), 2);
-        assert_eq!(run_with(&args(&["on", "critiques", "--json"]), &mut io, true, &mut |_, _| true), 2);
-        assert_eq!(run_with(&args(&["on", "critiques"]), &mut io, true, &mut |_, _| false), 1);
+        assert!(Kind::ALL.iter().all(|k| is_undecided(&account, *k)));
+
+        // Non-terminal (agent) never prompts and never turns a switch on; emits Settings hint once.
+        let (mut io, cap) = Io::captured("", dir.clone(), env.clone());
+        let mut prompted = false;
+        assert!(!ask_in_place_with(
+            &mut io,
+            Kind::Critiques,
+            None,
+            false,
+            false,
+            &mut |_, _| {
+                prompted = true;
+                Some(true)
+            }
+        ));
+        assert!(!prompted);
         assert!(on(&account).is_empty());
+        let first_err = String::from_utf8(cap.stderr.borrow().clone()).unwrap();
+        assert!(first_err.contains("Settings"), "{first_err}");
+        assert!(!first_err.contains("impeccable uploads"), "{first_err}");
+        // Second non-terminal call does not repeat the hint.
+        let (mut io2, cap2) = Io::captured("", dir.clone(), env.clone());
+        assert!(!ask_in_place_with(
+            &mut io2,
+            Kind::Critiques,
+            None,
+            false,
+            false,
+            &mut |_, _| Some(true)
+        ));
+        assert!(cap2.stderr.borrow().is_empty());
+
+        // Quiet mode at a terminal never prompts and never turns a switch on.
+        let (mut io_q, _) = Io::captured("", dir.clone(), env.clone());
+        assert!(!ask_in_place_with(
+            &mut io_q,
+            Kind::Critiques,
+            None,
+            true,
+            true,
+            &mut |_, _| Some(true)
+        ));
+        assert!(on(&account).is_empty());
+
+        // EOF (None) leaves it undecided and off.
+        let (mut io_eof, _) = Io::captured("", dir.clone(), env.clone());
+        assert!(!ask_in_place_with(
+            &mut io_eof,
+            Kind::Critiques,
+            None,
+            false,
+            true,
+            &mut |_, _| None
+        ));
+        assert!(is_undecided(&account, Kind::Critiques));
+
+        // Explicit no is remembered and never asks again.
+        let (mut io_no, _) = Io::captured("", dir.clone(), env.clone());
+        assert!(!ask_in_place_with(
+            &mut io_no,
+            Kind::Design,
+            None,
+            false,
+            true,
+            &mut |_, _| Some(false)
+        ));
+        assert!(is_declined(&account, Kind::Design));
+        let mut asked_again = false;
+        assert!(!ask_in_place_with(
+            &mut io_no,
+            Kind::Design,
+            None,
+            false,
+            true,
+            &mut |_, _| {
+                asked_again = true;
+                Some(true)
+            }
+        ));
+        assert!(!asked_again, "a remembered no must never ask again");
+
+        // Explicit yes enables ONLY that kind (never screenshots).
+        let (mut io_yes, _) = Io::captured("", dir.clone(), env.clone());
         let mut asked = String::new();
-        assert_eq!(run_with(&args(&["on", "critiques"]), &mut io, true, &mut |_, q| { asked = q.to_string(); true }), 0);
-        assert!(asked.contains("critiques"));
+        assert!(ask_in_place_with(
+            &mut io_yes,
+            Kind::Critiques,
+            None,
+            false,
+            true,
+            &mut |_, q| {
+                asked = q.to_string();
+                Some(true)
+            }
+        ));
+        assert!(asked.contains("critique"), "{asked}");
         assert_eq!(on(&account), vec![Kind::Critiques]);
-        assert!(allowed(&io, Kind::Critiques, None) && !allowed(&io, Kind::Screenshots, None));
-        // Off works anywhere, an agent included.
-        assert_eq!(run_with(&args(&["off", "all"]), &mut io, false, &mut |_, _| unreachable!()), 0);
-        assert!(on(&account).is_empty());
+        assert!(allowed(&io_yes, Kind::Critiques, None));
+        assert!(!allowed(&io_yes, Kind::Screenshots, None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // Catches an on switch sending past DO_NOT_TRACK, here or at the folder the upload is about.
+    #[test]
+    fn switches_belong_to_one_account_service_and_a_sign_out_clears_them() {
+        let (dir, mut env) = home();
+        let staging = Account::from_env(&env).unwrap();
+        seed(&staging, &[Kind::Critiques]);
+        env.remove("IMPECCABLE_ACCOUNT_URL");
+        let prod = Account::from_env(&env).unwrap();
+        assert!(on(&prod).is_empty());
+        clear(&staging);
+        assert!(on(&staging).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_telemetry_opt_out_beats_an_on_switch() {
         let (dir, mut env) = home();
         let account = Account::from_env(&env).unwrap();
-        save(&account, &Kind::ALL).unwrap();
+        seed(&account, &Kind::ALL);
         let (io, _) = Io::captured("", dir.clone(), env.clone());
-        assert!(allowed(&io, Kind::Scan, None));
-        env.insert("DO_NOT_TRACK".to_string(), "1".to_string());
-        let (io, _) = Io::captured("", dir.clone(), env.clone());
-        assert!(Kind::ALL.iter().all(|k| !allowed(&io, *k, None)));
+        assert!(allowed(&io, Kind::Design, None));
+        env.insert("DO_NOT_TRACK".into(), "1".into());
+        let (io, _) = Io::captured("", dir.clone(), env);
+        assert!(!allowed(&io, Kind::Design, None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // Catches a yes on staging counting on production, and a sign-out keeping the last person's yes.
     #[test]
-    fn switches_belong_to_one_account_service_and_a_sign_out_clears_them() {
+    fn reading_switches_never_writes_or_enables_screenshots_and_migrated_files_fail_closed() {
         let (dir, env) = home();
-        let staging = Account::from_env(&env).unwrap();
-        save(&staging, &[Kind::Health]).unwrap();
-        let mut prod_env = env.clone();
-        prod_env.remove("IMPECCABLE_ACCOUNT_URL");
-        let production = Account::from_env(&prod_env).unwrap();
-        assert!(on(&production).is_empty());
-        let (io, _) = Io::captured("", dir.clone(), prod_env);
-        assert!(!allowed(&io, Kind::Health, None));
-        clear(&staging);
-        assert!(on(&staging).is_empty());
+        let account = Account::from_env(&env).unwrap();
+        crate::store::private_dir(&account.dir()).unwrap();
+        let file = path(&account);
+
+        let before = br#"{"on":["critiques"],"healthMigrated":true}"#;
+        crate::store::write_private(&file, before).unwrap();
+        assert_eq!(on(&account), vec![Kind::Critiques]);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+
+        let migrated =
+            br#"{"on":["critiques","screenshots"],"healthMigrated":true,"screenshotsMigrated":true}"#;
+        crate::store::write_private(&file, migrated).unwrap();
+        assert_eq!(on(&account), vec![Kind::Critiques]);
+        assert!(!on(&account).contains(&Kind::Screenshots));
+        assert!(is_undecided(&account, Kind::Screenshots));
+        assert_eq!(std::fs::read(&file).unwrap(), migrated);
+
+        // Answering yes for another kind MUST NOT silently enable migrated screenshots.
+        set_choice(&account, Kind::Design, true).unwrap();
+        assert_eq!(on(&account), vec![Kind::Design, Kind::Critiques]);
+        assert!(!on(&account).contains(&Kind::Screenshots));
+
+        // Explicit opt-in for screenshots enables it cleanly.
+        set_choice(&account, Kind::Screenshots, true).unwrap();
+        assert_eq!(
+            on(&account),
+            vec![Kind::Design, Kind::Critiques, Kind::Screenshots]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // Catches a listing or JSON state that disagrees with the store.
     #[test]
-    fn the_listing_names_every_kind_and_what_it_sends() {
+    fn legacy_health_json_off_applies_without_mutating_on_read_and_never_turns_anything_on() {
         let (dir, env) = home();
-        save(&Account::from_env(&env).unwrap(), &[Kind::Design]).unwrap();
-        let (mut io, cap) = Io::captured("", dir.clone(), env.clone());
-        assert_eq!(run_with(&[], &mut io, false, &mut |_, _| false), 0);
-        let said = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
-        for k in Kind::ALL {
-            assert!(said.contains(k.sends()), "{said}");
-        }
-        assert!(said.contains("design       on"), "{said}");
-        let (mut io, cap) = Io::captured("", dir, env);
-        assert_eq!(run_with(&args(&["--json"]), &mut io, false, &mut |_, _| false), 0);
-        let v: Value = serde_json::from_slice(&cap.stdout.borrow()).unwrap();
-        assert_eq!(v["uploads"]["design"], true);
-        assert_eq!(v["uploads"]["critiques"], false);
+        let account = Account::from_env(&env).unwrap();
+        let imp_home = dir.join(".impeccable");
+        std::fs::create_dir_all(&imp_home).unwrap();
+        std::fs::write(imp_home.join("health.json"), br#"{"design":false}"#).unwrap();
+
+        assert!(on(&account).is_empty());
+        assert!(!path(&account).exists());
+        assert!(is_declined(&account, Kind::Design));
+
+        crate::store::private_dir(&account.dir()).unwrap();
+        let pre = br#"{"on":["design","critiques"]}"#;
+        crate::store::write_private(&path(&account), pre).unwrap();
+        assert_eq!(on(&account), vec![Kind::Critiques]);
+        assert_eq!(std::fs::read(path(&account)).unwrap(), pre);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_switch_mid_prompt_never_saves_to_the_new_account() {
+        let (dir, env) = home();
+        let account = Account::from_env(&env).unwrap();
+        seed_signed_in(&account, 10);
+        let (mut io, _) = Io::captured("", dir.clone(), env);
+        let switched = ask_in_place_with(
+            &mut io,
+            Kind::Design,
+            None,
+            false,
+            true,
+            &mut |_, _| {
+                // Another terminal signs in as account B (login 11) before the person hits y.
+                seed_signed_in(&account, 11);
+                Some(true)
+            },
+        );
+        assert!(!switched, "mid-prompt account switch must not enable the new account");
+        assert!(on(&account).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_sharing_sync_requires_newer_revision_and_respects_local_changes() {
+        let (dir, env) = home();
+        let account = Account::from_env(&env).unwrap();
+        seed_signed_in(&account, 5);
+        seed(&account, &[Kind::Design]);
+
+        // Unknown version or payload without rev/updatedAt is ignored fail-closed.
+        apply_server_sharing(&account, 5, 0, None, &json!({ "version": 99, "rev": 1, "sharing": { "critiques": true } })).unwrap();
+        apply_server_sharing(&account, 5, 0, None, &json!({ "version": 1, "sharing": { "critiques": true } })).unwrap();
+        assert_eq!(on(&account), vec![Kind::Design]);
+
+        // Newer rev 2 applies cleanly.
+        apply_server_sharing(
+            &account,
+            5,
+            0,
+            None,
+            &json!({
+                "version": 1,
+                "rev": 2,
+                "sharing": { "design": false, "critiques": true, "screenshots": null }
+            }),
+        )
+        .unwrap();
+        assert_eq!(on(&account), vec![Kind::Critiques]);
+        assert!(is_declined(&account, Kind::Design));
+        assert!(is_undecided(&account, Kind::Screenshots));
+
+        // Out-of-order older rev 1 or duplicate rev 2 cannot restore an earlier `true`.
+        apply_server_sharing(
+            &account,
+            5,
+            0,
+            None,
+            &json!({ "version": 1, "rev": 1, "sharing": { "design": true } }),
+        )
+        .unwrap();
+        assert!(!on(&account).contains(&Kind::Design));
+
+        // A local opt-out while a GET was in flight bumps localRev, so the stale GET is ignored.
+        let before_local = read_raw(&account).unwrap().local_rev;
+        set_choice(&account, Kind::Critiques, false).unwrap();
+        apply_server_sharing(
+            &account,
+            5,
+            before_local,
+            None,
+            &json!({ "version": 1, "rev": 3, "sharing": { "critiques": true } }),
+        )
+        .unwrap();
+        assert!(!on(&account).contains(&Kind::Critiques));
+
+        // Stale login (after sign-out/re-login) never overwrites the new sign-in's choices.
+        let cur_local = read_raw(&account).unwrap().local_rev;
+        seed_signed_in(&account, 6);
+        apply_server_sharing(
+            &account,
+            5,
+            cur_local,
+            None,
+            &json!({ "version": 1, "rev": 4, "sharing": { "screenshots": true } }),
+        )
+        .unwrap();
+        assert!(!on(&account).contains(&Kind::Screenshots));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -10,7 +10,7 @@ export const LIVE = ['waiting', 'walking', 'paused', 'takeover'];
 /** The debugger is on the tab. */
 export const ON_TAB = ['walking', 'paused', 'takeover'];
 /** Why a walk failed, as the panel shows it. */
-export const FAILURES = ['tab-closed', 'connection', 'left-site', 'switched-off', 'unanswered'];
+export const FAILURES = ['tab-closed', 'connection', 'left-site', 'unguarded', 'switched-off', 'unanswered'];
 
 const STEPS_KEPT = 200;
 const NOTES_KEPT = 20;
@@ -127,6 +127,9 @@ function step(view, action) {
     case 'takeover': return view.state === 'walking' || view.state === 'paused' ? { ...view, state: 'takeover' } : view;
     case 'handback': return view.state === 'takeover' ? { ...view, state: 'walking', held: null } : view;
     case 'stop': return live ? { ...view, state: 'stopped' } : view;
+    // What the persona left typed as the walk ended (driver.js `rememberTyped`): the fields' names, never their text.
+    // `more`: it may have typed in others too (focus that moved as it typed, or more than four), so the list isn't whole.
+    case 'left': return { ...view, left: Array.isArray(action.fields) ? action.fields.slice(0, 4).map((field) => text(field, 40)) : [], leftMore: action.more === true };
     // The server's word on how it went. It may come before or after the tab is let go.
     case 'finish': {
       if (!live && view.state !== 'done') return view;
@@ -141,6 +144,8 @@ function step(view, action) {
           steps: typeof outcome.steps === 'number' ? outcome.steps : view.steps.length,
           issues: (Array.isArray(outcome.issues) ? outcome.issues : []).slice(0, 50).map((issue) => ({ step: Number(issue.step) || 0, page: text(issue.page, 200), what: text(issue.what, 400), said: text(issue.said, 400) })),
           replayUrl: typeof action.replayUrl === 'string' ? action.replayUrl : null,
+          // The journey's time limit ended it before it got there.
+          ...(outcome.outOfTime === true && outcome.finished !== true ? { outOfTime: true } : {}),
         },
       };
     }
@@ -155,7 +160,7 @@ function step(view, action) {
 /** What the debugger's leaving means for the walk: Chrome's Cancel is the person stopping it; a tab that is gone, a failure. */
 export function detachAction(reason) {
   if (reason === 'closed') return { type: 'closed' };
-  if (reason === 'left-site') return { type: 'fail', reason: 'left-site' };
+  if (reason === 'left-site' || reason === 'unguarded') return { type: 'fail', reason };
   if (reason === 'canceled_by_user') return { type: 'stop' };
   return { type: 'fail', reason: 'tab-closed' };
 }

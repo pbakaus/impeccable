@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="../../shared/panel-kit.css">
   <link rel="stylesheet" href="panel.css">
   <link rel="stylesheet" href="../../shared/scan.css">
+  <link rel="stylesheet" href="issue-cards.css">
 </head>
 <body data-state="loading">
   <main id="app"></main>
@@ -19,6 +20,8 @@
       <span class="count-label" id="count-label">issues</span>
     </div>
     <p class="scan-clean">Nothing found on this page.</p>
+    <svg class="scan-pic" viewBox="22 60 216 120" aria-hidden="true"><rect x="24" y="62" width="212" height="116" rx="10" fill="#fff"/><g transform="translate(36 86)"><rect width="92" height="11" rx="2" fill="currentColor" stroke="none"/><path d="M0 24h104M0 34h78"/><rect y="50" width="46" height="16" rx="8"/><rect x="124" y="18" width="66" height="50" rx="4"/><circle cx="175" cy="30" r="4"/><path d="M124 63l18-16 12 10 10-7 26 17"/></g></svg>
+    <h2 class="scan-open">Open a web page</h2>
     <p class="scan-line" id="scan-error" role="status" aria-live="polite"></p>
     <button class="btn btn-gold btn-big scan-go" id="btn-scan" type="button" aria-busy="false">
       <span id="scan-label">Scan this page</span>
@@ -58,6 +61,8 @@
   </section>
   <script src="../../shared/findings-report.js"></script>
   <script src="../../shared/findings-list.js"></script>
+  <script src="issue-words.js"></script>
+  <script src="issue-cards.js"></script>
   <script src="../../popup/popup.js"></script>
   <script type="module" src="panel.js"></script>
 </body>

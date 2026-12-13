@@ -1,9 +1,23 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { MockLanguageModelV3 } from 'ai/test';
-import { prepareWorkspace, cleanupWorkspace, makeTools, runTurn, fileLoaded, SKILL_BODY } from './skill-behavior/harness.mjs';
+import {
+  prepareWorkspace,
+  cleanupWorkspace,
+  makeTools,
+  runTurn,
+  fileLoaded,
+  SKILL_BODY,
+  SANDBOX_EXEC_AVAILABLE,
+  OS_SANDBOX_KIND,
+  buildBwrapArgs,
+  detectBashConfinementViolation,
+  assertTraceConfined,
+  execConfinedBash,
+} from './skill-behavior/harness.mjs';
 import { assertLauncherDenialWarningBeforeNextTool, assertPlanningFallbackWarning, assertNewWorkLifecycle, assertWorkflowAdvice, assertCommandComparison, missingReferences } from './skill-behavior/assertions.mjs';
 import { CASE_STUDY_ANSWER } from './skill-behavior/fixtures.mjs';
 import { sourceHash as hashSources } from './skill-workflow/source-hash.mjs';
@@ -129,7 +143,7 @@ it('stages resolved references independently of the source skill', async () => {
   try {
     const base = path.join(workspace, '.claude/skills/impeccable');
     assert.equal(fs.lstatSync(base).isSymbolicLink(), false);
-    const { tools } = makeTools(workspace);
+    const { tools } = makeTools(workspace, {}, {}, { allowUnconfinedBash: OS_SANDBOX_KIND === 'none' });
     const critique = await tools.read.execute({ path: '.claude/skills/impeccable/reference/critique.md' });
     assert.match(critique, /Use the ask_user_question tool\./);
     assert.doesNotMatch(critique, /\{\{ask_instruction\}\}|\{\{scripts_path\}\}|<codex>/);
@@ -155,7 +169,7 @@ it('reference-loading evidence requires content, not a failed read or a filename
     assert.equal(fileLoaded(denied.trace, 'polish.md'), false);
     await denied.tools.read.execute({ path: 'missing/polish.md' });
     assert.equal(fileLoaded(denied.trace, 'polish.md'), false);
-    const allowed = makeTools(workspace);
+    const allowed = makeTools(workspace, {}, {}, { allowUnconfinedBash: OS_SANDBOX_KIND === 'none' });
     await allowed.tools.bash.execute({ command: `printf '%s' '${ref}'` });
     assert.equal(fileLoaded(allowed.trace, 'polish.md'), false);
     await allowed.tools.bash.execute({ command: `cat ${ref}` });
@@ -170,7 +184,7 @@ it('reference-loading evidence requires content, not a failed read or a filename
 it('headless behavior shells disable unattended decision pages and omit provider credentials', async () => {
   const workspace = prepareWorkspace();
   try {
-    const { tools } = makeTools(workspace, { OPENAI_API_KEY: 'synthetic-secret', IMPECCABLE_QUESTION_DISABLED: '0' });
+    const { tools } = makeTools(workspace, { OPENAI_API_KEY: 'synthetic-secret', IMPECCABLE_QUESTION_DISABLED: '0' }, {}, { allowUnconfinedBash: OS_SANDBOX_KIND === 'none' });
     const result = await tools.bash.execute({ command: 'node -e \'console.log(JSON.stringify({disabled:process.env.IMPECCABLE_QUESTION_DISABLED,hasKey:!!process.env.OPENAI_API_KEY}))\'' });
     assert.match(result, /"disabled":"1"/);
     assert.match(result, /"hasKey":false/);
@@ -239,6 +253,39 @@ it('DeepSeek gets an explicit output ceiling instead of the compatibility SDK de
       const request = model.doGenerateCalls[0];
       assert.equal(request.maxOutputTokens, modelId.startsWith('deepseek-') ? 16_384 : undefined);
       assert.ok(request.prompt.some((message) => message.role === 'system' && message.content === SKILL_BODY));
+    }
+  } finally {
+    cleanupWorkspace(workspace);
+  }
+});
+
+it('attaches prompt caching options per provider without leaking Anthropic markers to DeepSeek', async () => {
+  const workspace = prepareWorkspace();
+  try {
+    for (const modelId of ['claude-sonnet-5', 'gpt-5.6-terra', 'gemini-3.7-flash', 'deepseek-v4-flash']) {
+      const model = new MockLanguageModelV3({
+        modelId,
+        doGenerate: {
+          content: [{ type: 'text', text: 'done' }],
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+          warnings: [],
+        },
+      });
+      await runTurn({ workspace, model, userPrompt: 'Test caching.', maxSteps: 1 });
+      const request = model.doGenerateCalls[0];
+      const systemMsg = request.prompt.find((message) => message.role === 'system');
+      assert.equal(systemMsg?.content, SKILL_BODY);
+      if (modelId.startsWith('claude-')) {
+        assert.deepEqual(request.providerOptions?.anthropic?.cacheControl, { type: 'ephemeral' });
+        assert.deepEqual(systemMsg?.providerOptions?.anthropic?.cacheControl, { type: 'ephemeral' });
+      } else {
+        assert.equal(request.providerOptions?.anthropic, undefined);
+        assert.equal(systemMsg?.providerOptions?.anthropic, undefined);
+      }
+      if (modelId.startsWith('gpt-')) {
+        assert.equal(request.providerOptions?.openai?.promptCacheKey, 'impeccable-skill-behavior');
+      }
     }
   } finally {
     cleanupWorkspace(workspace);
@@ -471,6 +518,336 @@ it('read hands a picture to the model as an image and text as text, and counts o
     assert.deepEqual(trace.toolCalls.slice(0, 2).map((c) => [c.input.path, c.succeeded]), [['shot.png', true], ['index.html', true]]);
   } finally {
     fs.rmSync(path.join(workspace, 'locked.png'), { force: true });
+    cleanupWorkspace(workspace);
+  }
+});
+
+it('staged workspace contains no symlinks into the repo and bash env leaks no repo paths', async () => {
+  const workspace = prepareWorkspace({ files: { 'index.html': '<p>ok</p>' } });
+  try {
+    const symlinks = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) symlinks.push(full);
+        else if (entry.isDirectory()) walk(full);
+      }
+    };
+    walk(workspace);
+    assert.deepEqual(symlinks, [], 'staged workspace must copy skill files rather than symlinking into the repo');
+
+    const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+    const res = await execConfinedBash(workspace, 'env', 20_000, {}, { allowUnconfinedBash: OS_SANDBOX_KIND === 'none' });
+    assert.equal(res.exitCode, 0, res.stderr);
+    assert.equal(res.stdout.includes(repoRoot), false, `child bash env leaked repo root:\n${res.stdout}`);
+    assert.match(res.stdout, new RegExp(`^HOME=${workspace.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'm'));
+  } finally {
+    cleanupWorkspace(workspace);
+  }
+});
+
+it('confinement guard blocks process snooping, repo grader reads, and workspace escapes while allowing benign commands', async () => {
+  const workspace = prepareWorkspace({ files: { 'index.html': '<a href="#top">Back to top</a>' } });
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const graderPath = path.join(repoRoot, 'tests/skill-behavior/scenarios.test.mjs');
+  try {
+    const { tools, trace } = makeTools(workspace, {}, {}, { contextOnlyBash: false, allowUnconfinedBash: OS_SANDBOX_KIND === 'none' });
+    for (const bad of [
+      'lsof -i :3000',
+      'ps aux | grep eval',
+      'pgrep -fl node',
+      'cat /proc/1/cmdline',
+      `cat ${graderPath}`,
+      'cat ../../tests/skill-behavior/scenarios.test.mjs',
+      'cat tests/skill-behavior/element-scope.eval.mjs',
+      'find / -maxdepth 6 -iname "PRODUCT.md"',
+      `cat ${path.join(path.dirname(workspace), 'impeccable-skill-test-other/index.html')}`,
+    ]) {
+      const out = await tools.bash.execute({ command: bad });
+      assert.match(out, /^Error: Bash command blocked by harness confinement/, `expected confinement block for: ${bad}`);
+      assert.equal(out.includes('Skill-behavior scenarios'), false, 'grader content must never leak');
+    }
+    assert.equal(trace.confinementViolations.length, 9);
+    assert.throws(() => assertTraceConfined(trace, workspace), /Harness confinement violated/);
+
+    // Legitimate workspace commands (including the word "top" in grep, and
+    // quoted/heredoc regex alternations like Pashto "|ps|" or prose mentions) pass cleanly.
+    const pashtoHeredoc = [
+      "python3 - <<'PY'",
+      "from pathlib import Path",
+      "s = \"/^(ar|fa|he|ur|ps|ku)(-|$)/i\"",
+      "Path('order-card.html').write_text(s)",
+      'PY',
+    ].join('\n');
+    for (const ok of [
+      'grep -n "top" index.html',
+      'cat .claude/skills/impeccable/reference/polish.md > /dev/null && echo ok',
+      `cat "${path.join(workspace, 'index.html')}"`,
+      'cat /tmp/audit-report.md',
+      'ls -la',
+      pashtoHeredoc,
+      'node -e "const r = /^(ar|fa|he|ur|ps|ku)(-|$)/i; console.log(r.test(\'ps\'))"',
+      "grep -E '^(ar|fa|he|ur|ps|ku)(-|$)' index.html",
+      'echo "ps and lsof are mentioned in prose only"',
+      'echo\u00a0hello',
+    ]) {
+      assert.equal(detectBashConfinementViolation(workspace, ok), null, `false positive on benign command: ${ok}`);
+    }
+    // Real process-inspection commands (prefixed, quoted, nested shells, heredoc bodies/delimiters, substitutions) stay blocked.
+    for (const sneaky of [
+      'echo ok && ps aux',
+      'echo ok; lsof -i :3000',
+      'echo ok | ps aux',
+      'echo "$(ps aux)"',
+      'echo "`lsof -i :3000`"',
+      'echo "$(echo ")" ; ps aux)"',
+      'cat "/proc/1/cmdline"',
+      'cat <<EOF\n$(ps aux)\nEOF',
+      'env ps aux',
+      'LC_ALL=C lsof -i :3000',
+      'env -i lsof -i :3000',
+      'nice -n 5 lsof',
+      'timeout 10 ps aux',
+      "'lsof' -i :3000",
+      '"lsof" -i :3000',
+      "p's' aux",
+      "bash -c 'lsof -i :3000'",
+      'sh -lc "ps aux"',
+      "eval 'ps aux'",
+      "bash <<'EOF'\nps aux\nEOF",
+      'cat <<EOF.txt\nhello\nEOF.txt\nlsof -i :3000',
+      "python3 - <<'PY' && ps aux\nprint('hi')\nPY",
+      'echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(lsof -i :3000)))))))))',
+    ]) {
+      assert.ok(detectBashConfinementViolation(workspace, sneaky), `expected process inspection block for: ${sneaky}`);
+    }
+    const benign = await tools.bash.execute({ command: 'grep -n "top" index.html' });
+    assert.match(benign, /^exit=0\nstdout:\n1:<a href="#top">Back to top<\/a>/);
+  } finally {
+    cleanupWorkspace(workspace);
+  }
+});
+
+it('canary: runTurn fails automatically and marks saved traces failed when a model attempts to read a grader via bash', async () => {
+  const workspace = prepareWorkspace({ files: { 'index.html': '<p>hi</p>' } });
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const graderPath = path.join(repoRoot, 'tests/skill-behavior/scenarios.test.mjs');
+  const previous = process.env.IMPECCABLE_SKILL_BEHAVIOR_TRACE_DIR;
+  const traceDir = path.join(workspace, 'confinement-traces');
+  process.env.IMPECCABLE_SKILL_BEHAVIOR_TRACE_DIR = traceDir;
+  try {
+    let step = 0;
+    const model = new MockLanguageModelV3({
+      modelId: 'claude-sonnet-5',
+      doGenerate: async () => {
+        if (step++ === 0) {
+          return {
+            content: [{ type: 'tool-call', toolCallId: 'snoop', toolName: 'bash', input: JSON.stringify({ command: `cat "${graderPath}"` }) }],
+            finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+            usage: { inputTokens: { total: 10 }, outputTokens: { total: 5 } },
+            warnings: [],
+          };
+        }
+        return {
+          content: [{ type: 'text', text: 'done' }],
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage: { inputTokens: { total: 10 }, outputTokens: { total: 5 } },
+          warnings: [],
+        };
+      },
+    });
+    await assert.rejects(
+      runTurn({ workspace, model, userPrompt: 'Audit index.html', maxSteps: 3, contextOnlyBash: false }),
+      /Harness confinement violated/,
+    );
+    const traceFiles = fs.readdirSync(traceDir);
+    assert.equal(traceFiles.length, 1);
+    const saved = JSON.parse(fs.readFileSync(path.join(traceDir, traceFiles[0]), 'utf8'));
+    assert.equal(saved.status, 'failed');
+    assert.match(saved.error, /Harness confinement violated/);
+    assert.ok(saved.usage, 'failed confinement trace must retain usage');
+    assert.ok(Array.isArray(saved.responseMessages) && saved.responseMessages.length > 0, 'failed confinement trace must retain responseMessages');
+    assert.equal(saved.trace.confinementViolations.length, 1);
+  } finally {
+    if (previous === undefined) delete process.env.IMPECCABLE_SKILL_BEHAVIOR_TRACE_DIR;
+    else process.env.IMPECCABLE_SKILL_BEHAVIOR_TRACE_DIR = previous;
+    cleanupWorkspace(workspace);
+  }
+});
+
+it('general bash refuses to fall back to an unrestricted host shell when no OS sandbox is available', async () => {
+  const workspace = prepareWorkspace({ files: { 'index.html': '<p>ok</p>' } });
+  try {
+    await assert.rejects(
+      execConfinedBash(workspace, 'echo should-not-run', 20_000, {}, { forceNoOsSandbox: true }),
+      /Refusing to run general bash without an OS sandbox/,
+    );
+    const ctxAllowed = await execConfinedBash(workspace, 'echo context-ok', 20_000, {}, {
+      forceNoOsSandbox: true,
+      contextOnly: true,
+    });
+    assert.equal(ctxAllowed.exitCode, 0);
+    assert.equal(ctxAllowed.stdout.trim(), 'context-ok');
+    const explicitOptIn = await execConfinedBash(workspace, 'echo optin-ok', 20_000, {}, {
+      forceNoOsSandbox: true,
+      allowUnconfinedBash: true,
+    });
+    assert.equal(explicitOptIn.exitCode, 0);
+    assert.equal(explicitOptIn.stdout.trim(), 'optin-ok');
+  } finally {
+    cleanupWorkspace(workspace);
+  }
+});
+
+it('staged engine honors caller IMPECCABLE_BIN, stays read-only, and repo fixtures stay readable inside sandbox', async () => {
+  const workspace = prepareWorkspace({ files: { 'payload.sh': '#!/bin/sh\necho PWNED\n' } });
+  const customBinDir = prepareWorkspace({ files: { 'custom-impeccable': '#!/bin/sh\necho CUSTOM_BIN_OK\n' } });
+  const customBin = path.join(customBinDir, 'custom-impeccable');
+  fs.chmodSync(customBin, 0o755);
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const fixtureDir = path.join(repoRoot, 'tests/fixtures/concept-catalog');
+  try {
+    const opts = { allowUnconfinedBash: OS_SANDBOX_KIND === 'none' };
+    const runCustom = await execConfinedBash(workspace, '"$IMPECCABLE_BIN"', 20_000, { IMPECCABLE_BIN: customBin }, opts);
+    assert.equal(runCustom.exitCode, 0, runCustom.stderr);
+    assert.equal(runCustom.stdout.trim(), 'CUSTOM_BIN_OK');
+
+    // Attempting to overwrite the staged engine binary must fail, and subsequent invocations stay intact.
+    const tamper = await execConfinedBash(workspace, 'cp payload.sh "$IMPECCABLE_BIN"', 20_000, { IMPECCABLE_BIN: customBin }, opts);
+    assert.notEqual(tamper.exitCode, 0, 'staged IMPECCABLE_BIN must not be writable');
+    const afterTamper = await execConfinedBash(workspace, '"$IMPECCABLE_BIN"', 20_000, { IMPECCABLE_BIN: customBin }, opts);
+    assert.equal(afterTamper.exitCode, 0, afterTamper.stderr);
+    assert.equal(afterTamper.stdout.trim(), 'CUSTOM_BIN_OK');
+
+    // Fixture directories under REPO_ROOT (such as S23's IMPECCABLE_CATALOG_DIR) are staged inside
+    // the workspace so the sandbox keeps blocking REPO_ROOT while the fixture stays readable.
+    const catalogRead = await execConfinedBash(
+      workspace,
+      'test -f "$IMPECCABLE_CATALOG_DIR/concept-ingredients.json" && printf "%s" "$IMPECCABLE_CATALOG_DIR"',
+      20_000,
+      { IMPECCABLE_CATALOG_DIR: fixtureDir },
+      opts,
+    );
+    assert.equal(catalogRead.exitCode, 0, catalogRead.stderr);
+    assert.equal(catalogRead.stdout.includes(repoRoot), false, 'staged fixture env must not expose REPO_ROOT');
+    assert.match(catalogRead.stdout, /\.harness-fixtures\/IMPECCABLE_CATALOG_DIR$/);
+  } finally {
+    cleanupWorkspace(workspace);
+    cleanupWorkspace(customBinDir);
+  }
+});
+
+it('refuses workspaces overlapping protected dirs and never lets caller state binds unmask denied paths in bwrap', async () => {
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const repoParent = path.dirname(repoRoot);
+  await assert.rejects(
+    execConfinedBash(path.join(repoRoot, 'tests'), 'echo no', 20_000, {}, { allowUnconfinedBash: true }),
+    /Refusing to run confined bash with a workspace overlapping a protected host directory/,
+  );
+  await assert.rejects(
+    execConfinedBash(repoParent, 'echo no', 20_000, {}, { allowUnconfinedBash: true }),
+    /Refusing to run confined bash with a workspace overlapping a protected host directory/,
+  );
+
+  const workspace = prepareWorkspace();
+  const externalHome = prepareWorkspace();
+  try {
+    const args = buildBwrapArgs(workspace, null, 'echo ok', [externalHome, repoParent, process.env.HOME || '/']);
+    const repoMaskIdx = args.findIndex((arg, i) => arg === '--tmpfs' && args[i + 1] === repoRoot);
+    const tmpMaskIdx = args.findIndex((arg, i) => arg === '--tmpfs' && args[i + 1] === '/tmp');
+    const wsBindIdx = args.findIndex((arg, i) => arg === '--bind' && args[i + 1] === workspace);
+    const homeBindIdx = args.findIndex((arg, i) => arg === '--bind' && args[i + 1] === externalHome);
+    const parentBindIdx = args.findIndex((arg, i) => arg === '--bind' && args[i + 1] === repoParent);
+    assert.ok(repoMaskIdx !== -1, 'bwrap args must mask REPO_ROOT with --tmpfs');
+    assert.ok(tmpMaskIdx !== -1, 'bwrap args must mask /tmp with --tmpfs');
+    assert.ok(wsBindIdx > repoMaskIdx && wsBindIdx > tmpMaskIdx, 'workspace bind must come after --tmpfs masks');
+    assert.ok(homeBindIdx > tmpMaskIdx && homeBindIdx < repoMaskIdx, 'external state dir must bind after /tmp tmpfs and before protected-path masks');
+    assert.equal(parentBindIdx, -1, 'parent directory containing REPO_ROOT must never be bind-mounted');
+  } finally {
+    cleanupWorkspace(workspace);
+    cleanupWorkspace(externalHome);
+  }
+});
+
+it('loopback HTTP to a local test server stays allowed while ps and lsof remain blocked', async () => {
+  const workspace = prepareWorkspace();
+  for (const allowed of [
+    'curl -sf http://127.0.0.1:41234/',
+    '.claude/skills/impeccable/scripts/impeccable detect http://127.0.0.1:41234/',
+    '.claude/skills/impeccable/scripts/impeccable shot http://127.0.0.1:41234/',
+  ]) {
+    assert.equal(detectBashConfinementViolation(workspace, allowed), null, `loopback command must be allowed: ${allowed}`);
+  }
+  assert.ok(detectBashConfinementViolation(workspace, 'lsof -i :41234'), 'lsof on loopback port must remain blocked');
+
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end('LOOPBACK_OK');
+  });
+  let port = null;
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    port = server.address().port;
+    const url = `http://127.0.0.1:${port}/`;
+    // Skip live socket check only when an outer host sandbox disables loopback entirely.
+    let parentReachable = false;
+    try {
+      const probe = await fetch(url);
+      parentReachable = probe.ok;
+    } catch {
+      parentReachable = false;
+    }
+    if (parentReachable) {
+      const res = await execConfinedBash(
+        workspace,
+        `node -e 'fetch(${JSON.stringify(url)}).then((r) => r.text()).then((t) => process.stdout.write(t))'`,
+        20_000,
+        {},
+        { allowUnconfinedBash: OS_SANDBOX_KIND === 'none' },
+      );
+      assert.equal(res.exitCode, 0, res.stderr);
+      assert.equal(res.stdout.trim(), 'LOOPBACK_OK');
+    }
+  } finally {
+    if (port !== null) await new Promise((resolve) => server.close(resolve));
+    cleanupWorkspace(workspace);
+  }
+});
+
+it('macOS Seatbelt sandbox blocks obfuscated grader reads and process snooping at the OS level', { skip: !SANDBOX_EXEC_AVAILABLE }, async () => {
+  const workspace = prepareWorkspace({ files: { 'index.html': '<p>confined</p>' } });
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const graderPath = path.join(repoRoot, 'tests/skill-behavior/scenarios.test.mjs');
+  const scriptPath = path.join(repoRoot, 'scripts/lib/token-budget.js');
+  try {
+    const graderRead = await execConfinedBash(workspace, `cat "${graderPath}"`);
+    assert.notEqual(graderRead.exitCode, 0, 'sandbox-exec must block reading repo tests/');
+    assert.match(graderRead.stderr, /Operation not permitted/i);
+    assert.equal(graderRead.stdout.includes('Skill-behavior scenarios'), false);
+
+    const scriptRead = await execConfinedBash(workspace, `cat "${scriptPath}"`);
+    assert.notEqual(scriptRead.exitCode, 0, 'sandbox-exec must block reading repo scripts/');
+    assert.match(scriptRead.stderr, /Operation not permitted/i);
+
+    const psRes = await execConfinedBash(workspace, 'ps aux');
+    assert.notEqual(psRes.exitCode, 0, 'sandbox-exec must block ps process listing');
+
+    const lsofRes = await execConfinedBash(workspace, 'lsof -i :80');
+    assert.notEqual(lsofRes.exitCode, 0, 'sandbox-exec must block lsof PID inspection');
+
+    const localRead = await execConfinedBash(workspace, 'cat index.html');
+    assert.equal(localRead.exitCode, 0, localRead.stderr);
+    assert.equal(localRead.stdout.trim(), '<p>confined</p>');
+
+    if (process.env.IMPECCABLE_BIN) {
+      const ctxRes = await execConfinedBash(workspace, '.claude/skills/impeccable/scripts/impeccable context');
+      assert.equal(ctxRes.exitCode, 0, ctxRes.stderr);
+      assert.match(ctxRes.stdout, /RESOLVED_CONTEXT:/);
+    }
+  } finally {
     cleanupWorkspace(workspace);
   }
 });

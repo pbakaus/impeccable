@@ -41,11 +41,11 @@
 <section data-zone="flag">
   <h1>should-flag</h1>
 
-  <!-- F1 left, 0.5 px: the third bar starts half a pixel right. -->
+  <!-- F1 left, 1 px: the third bar starts one pixel right. -->
   <div class="card stack" id="f1">
     <div class="b" style="width: 300px"></div>
     <div class="b" style="width: 240px"></div>
-    <div class="b" style="width: 280px; margin-left: 0.5px" data-expect="left left 0.5"></div>
+    <div class="b" style="width: 280px; margin-left: 1px" data-expect="left left 1"></div>
   </div>
 
   <!-- F2 left, 1 px: a paragraph a pixel in from the heading and lead above it. -->
@@ -254,6 +254,13 @@
   <div class="card" id="p17" style="display: flex; flex-direction: column; align-items: flex-end; gap: 6px">
     <span style="font-family: monospace; font-size: 14px">418ms</span>
     <span style="font-family: monospace; font-size: 14px">+165%</span>
+  </div>
+
+  <!-- Sub-pixel (0.5 px): invisible at 1x, never reported. -->
+  <div class="card stack" id="p-subpixel">
+    <div class="b" style="width: 300px"></div>
+    <div class="b" style="width: 240px"></div>
+    <div class="b" style="width: 280px; margin-left: 0.5px"></div>
   </div>
 </section>
 

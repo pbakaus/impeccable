@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 mod listing;
-pub use listing::{scan_listing, ListingOptions, ListingScan, Outcome};
+pub use listing::{scan_listing, ListingOptions, ListingScan, NotApplicable, Outcome};
 
 /// Paths the walk lists before it stops.
 pub const MAX_FILES: usize = 20_000;
@@ -780,7 +780,14 @@ pub struct Report {
     pub unresolved_pages: bool,
     /// The walk or the reads hit a cap: some file went unseen.
     pub incomplete: bool,
+    /// Items that don't apply to this project, with why: `no-web-app`, `no-migrations`, `library`, `notes-only` or
+    /// `no-ui` (REN-3206). Decided from the layout, never from a read, so a capped scan lists them too. An item is
+    /// never both here and in `items`; one in neither couldn't be checked.
+    pub not_applicable: BTreeMap<&'static str, &'static str>,
 }
+
+/// The items only a web app has.
+const WEB_ITEMS: [&str; 5] = ["app-icons", "not-found-page", "social-previews", "legal-pages", "error-tracking"];
 
 struct Project<'a> {
     src: &'a dyn Source,
@@ -912,6 +919,38 @@ pub fn scan(src: &dyn Source) -> Report {
     }
     // Git's file list and its own budget: the walk's caps don't touch it,
     // unless the walk stood in for git.
+    // What doesn't apply here, from the layout alone. The first reason that fits an item names it.
+    let mut not_applicable = BTreeMap::new();
+    let mut doesnt_apply = |id: &'static str, why: &'static str| {
+        if !r.items.contains_key(id) {
+            not_applicable.entry(id).or_insert(why);
+        }
+    };
+    if p.notes_only() {
+        doesnt_apply("ci-runs-tests", "notes-only");
+        doesnt_apply("infrastructure-as-code", "notes-only");
+    }
+    // A web app whose layout isn't recognised stays couldn't-check: only no web app at all is not applicable, and only
+    // once the manifests that would say otherwise were read.
+    if !w.is_web() && w.manifests_read() && p.manifests_read() {
+        for id in WEB_ITEMS {
+            doesnt_apply(id, "no-web-app");
+        }
+    }
+    if !p.has_migrations_folder() {
+        doesnt_apply("reversible-migrations", "no-migrations");
+    }
+    if p.is_library() {
+        doesnt_apply("infrastructure-as-code", "library");
+    }
+    // With no interface file, nothing to judge for tokens, motion, contrast or generic AI patterns (the last two are
+    // the detector's: a host that runs it adds its own states, which win).
+    if !p.has_ui() {
+        for id in ["design-tokens", "reduced-motion", "readable-contrast", "no-generic-ai-patterns"] {
+            doesnt_apply(id, "no-ui");
+        }
+    }
+    r.not_applicable = not_applicable;
     let (secrets, secret_state, walked) = p.secrets();
     let incomplete = walked && (p.read_capped.get() || p.truncated);
     if let Some(s) = secret_state.filter(|s| !incomplete || *s == State::Failing) {
@@ -1483,6 +1522,15 @@ impl<'a> Project<'a> {
             return Some(State::Checked);
         }
         // Package projects without app evidence have nothing to deploy.
+        if self.is_library() {
+            None
+        } else {
+            Some(State::Failing)
+        }
+    }
+
+    /// A package project with no app evidence (no web app, no mobile app): nothing of its own to deploy.
+    fn is_library(&self) -> bool {
         let library = self
             .fact("package.json")
             .is_some_and(|facts| facts.package_library)
@@ -1491,11 +1539,35 @@ impl<'a> Project<'a> {
             || self.has("setup.py")
             || self.has("setup.cfg")
             || self.any(|f| ext(f) == "gemspec");
-        if library && !self.is_web() && !self.dep("expo") && !self.dep("react-native") {
-            None
-        } else {
-            Some(State::Failing)
-        }
+        library && !self.is_web() && !self.dep("expo") && !self.dep("react-native")
+    }
+
+    /// Any file in a migrations folder (`migrations`, `migrate` or `db` in its path), parsed or not.
+    fn has_migrations_folder(&self) -> bool {
+        self.files.iter().any(|f| f.split('/').any(|s| s == "migrations" || s == "migrate" || s == "db"))
+    }
+
+    /// Any UI file (markup, styles or components) outside tests and minified bundles.
+    /// Anything that could hold an interface, outside tests and minified bundles: markup, styles, components, server
+    /// templates (`.ejs`, `.erb`, `.php`, `.liquid` …) and scripts, which can render one too. Only a project with none
+    /// of these has no interface (Greptile on #1956: a claim of `no-ui` must never hide a real one).
+    fn has_ui(&self) -> bool {
+        const SCRIPTS: &[&str] = &["js", "mjs", "cjs", "ts", "mts", "cts"];
+        self.files.iter().any(|f| {
+            let e = ext(f);
+            (UI_EXTS.contains(&e) || PAGE_EXTS.contains(&e) || SCRIPTS.contains(&e))
+                && !matches!(e, "md" | "mdx")
+                && !is_test_path(f)
+                && !is_minified(f)
+        })
+    }
+
+    /// Whether every manifest that names the framework could be read, so `is_web` is a real answer (Greptile on
+    /// #1956: an unread `package.json` must leave the web items unknown, not "no web app").
+    fn manifests_read(&self) -> bool {
+        ["package.json", "Gemfile", "composer.json", "pyproject.toml", "requirements.txt"]
+            .iter()
+            .all(|m| !self.has(m) || self.fact(m).is_some())
     }
 
     fn readme(&self) -> Option<&'static str> {

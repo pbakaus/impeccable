@@ -75,8 +75,11 @@ globalThis.ImpeccableReport = (() => {
     return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([s]) => s);
   }
 
+  /** An address's page: a section's #fragment (#pricing) is not part of it, an app's own route (#/pricing, #!pricing) is, as in content/content-script.js. */
+  const pageOf = (url) => String(url ?? '').replace(/#(?![/!]).*$/, '');
+
   function formatFindingsForCopy(findings, pageUrl = '') {
-    const url = pageUrl.split('#')[0];
+    const url = pageOf(pageUrl);
     const lines = ['# Impeccable findings'];
     const count = findings.reduce((sum, item) => sum + item.findings.length, 0);
     if (url) lines.push(`URL: ${url}`);
@@ -121,5 +124,5 @@ globalThis.ImpeccableReport = (() => {
     return lines.join('\n');
   }
 
-  return { CATEGORY_LABELS, presentationCategory, fixSkillFor, formatFindingsForCopy, pageFor };
+  return { CATEGORY_LABELS, presentationCategory, fixSkillFor, formatFindingsForCopy, pageFor, pageOf };
 })();

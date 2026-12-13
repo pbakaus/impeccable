@@ -38,6 +38,17 @@ pub struct Outcome {
     /// Listed paths the pass tried to read that `contents` doesn't hold,
     /// sorted. Empty when the pass read everything it needed.
     pub wanted: Vec<String>,
+    /// Items that don't apply to this repository, with why (`no-web-app`, `no-migrations`, `library`, `notes-only`,
+    /// `no-ui`), sorted by id; never also in `items` (REN-3206). Serialized as `notApplicable: [{id, why}]`.
+    #[serde(rename = "notApplicable")]
+    pub not_applicable: Vec<NotApplicable>,
+}
+
+/// One item that doesn't apply, and why.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct NotApplicable {
+    pub id: String,
+    pub why: String,
 }
 
 /// The Foundations file checks over a repository's tree, without a
@@ -181,6 +192,11 @@ impl ListingScan {
                 .map(|(id, s)| (id.to_string(), s))
                 .collect(),
             wanted: listing.wanted.into_inner().into_iter().collect(),
+            not_applicable: report
+                .not_applicable
+                .into_iter()
+                .map(|(id, why)| NotApplicable { id: id.to_string(), why: why.to_string() })
+                .collect(),
         }
     }
 

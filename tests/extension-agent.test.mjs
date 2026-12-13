@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-import { stageStore, storeManifest } from '../scripts/lib/extension-manifests.js';
+import { stageStore } from '../scripts/lib/extension-manifests.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MANIFEST = JSON.parse(readFileSync(path.join(ROOT, 'extension/manifest.json'), 'utf8'));
@@ -23,12 +23,14 @@ describe('agent host', () => {
     assert.ok(MANIFEST.permissions.includes('nativeMessaging'));
   });
 
-  it('stays out of the store build until its own submission', () => {
-    assert.equal(storeManifest(MANIFEST).permissions.includes('nativeMessaging'), false);
+  // The store build carries the agent's line to the CLI as well as Live's to Loop (REN-2053, REN-3189; ruled 8 Dec:
+  // a core draw). Its build switch is on there, held to production like the rest.
+  it('is switched on in the store build', () => {
     const root = path.join(mkdtempSync(path.join(tmpdir(), 'impeccable-agent-')), 'extension');
     try {
       stageStore(path.join(ROOT, 'extension'), root);
-      assert.equal(JSON.parse(readFileSync(path.join(root, 'manifest.json'), 'utf8')).permissions.includes('nativeMessaging'), false);
+      assert.match(readFileSync(path.join(root, 'shared/build.js'), 'utf8'), /devHosts: false, agent: true/);
+      assert.match(readFileSync(path.join(root, 'walks/agent.js'), 'utf8'), /if \(BUILD\.agent && typeof chrome\.runtime\.connectNative === 'function'\)/);
     } finally {
       rmSync(path.dirname(root), { recursive: true, force: true });
     }
@@ -69,6 +71,79 @@ describe('agent on our staging app', async () => {
       'http://app.impeccable-staging.style/app/acme', 'https://app.impeccable-staging.style:8443/app/acme']) assert.equal(isOwnPage(url, true), true, url);
     assert.equal(isOwnPage(`${STAGING}/app/acme`), true, 'a persona walk');
   });
+
+  it('allows app.localhost and api.localhost for agents only in unpacked dev builds, never the store build or persona walks', async () => {
+    for (const url of ['http://app.localhost:5173/app/acme', 'http://api.localhost:8787/health', 'https://app.localhost/']) {
+      assert.equal(isOwnPage(url, true, true), false, `dev agent allows ${url}`);
+      assert.equal(isOwnPage(url, true, false), true, `store agent refuses ${url}`);
+      assert.equal(isOwnPage(url, false, true), true, `dev persona refuses ${url}`);
+    }
+    // OAuth consent path stays refused on every host, including encoded/double-slash variants.
+    for (const bad of ['http://app.localhost:5173/app/oauth/authorize', 'http://app.localhost:5173/app//oauth/authorize', 'http://app.localhost:5173/app/%6fauth/authorize']) {
+      assert.equal(isOwnPage(bad, true, true), true, `consent stays refused: ${bad}`);
+    }
+    // Verify the staged store build itself locks app.localhost / api.localhost out via shared/build.js (devHosts: false).
+    const root = path.join(mkdtempSync(path.join(tmpdir(), 'impeccable-store-guard-')), 'extension');
+    try {
+      stageStore(path.join(ROOT, 'extension'), root);
+      const { isOwnPage: storeIsOwnPage } = await import(`${path.join(root, 'walks/guard.js')}?t=${Date.now()}`);
+      assert.equal(storeIsOwnPage('http://app.localhost:5173/app/acme', true), true);
+      assert.equal(storeIsOwnPage('http://api.localhost:8787/health', true), true);
+    } finally {
+      rmSync(path.dirname(root), { recursive: true, force: true });
+    }
+  });
+});
+
+describe('agent log redaction', async () => {
+  const { redactUrl, redactText, formatConsoleArgs } = await import('../extension/walks/redact.js');
+  it('strips credentials, queries, fragments, secret path segments, and card numbers from URLs', () => {
+    assert.equal(redactUrl('https://user:pass@api.example.com/v1/items?token=abc&code=123#access_token=xyz'), 'https://api.example.com/v1/items');
+    assert.equal(redactUrl('https://example.com/auth/reset/secret-token-999/confirm'), 'https://example.com/auth/reset/[redacted]/confirm');
+    assert.equal(redactUrl('https://shop.example/pay/4242-4242-4242-4242/receipt'), 'https://shop.example/pay/[redacted]/receipt');
+    assert.equal(redactUrl('//cdn.example/auth/tok999?key=secret#frag'), '//cdn.example/auth/[redacted]');
+    assert.equal(redactUrl('/api/save?key=secret#access_token=xyz'), '/api/save');
+    assert.equal(redactUrl('data:text/html,secret'), 'data:');
+    // Percent-encoded keywords, double encoding, encoded separators, empty segments, encoded queries, and malformed %.
+    for (const encoded of [
+      'https://example.com/%72eset/opaque-reset-credential',
+      'https://example.com/%2572eset/opaque-reset-credential',
+      'https://example.com/reset%2fopaque-reset-credential',
+      'https://example.com/reset//opaque-reset-credential',
+      'https://example.com/%ZZ/opaque-reset-credential',
+    ]) {
+      const cleaned = redactUrl(encoded);
+      assert.ok(!cleaned.includes('opaque-reset-credential'), `leaked encoded credential from ${encoded}: ${cleaned}`);
+    }
+    assert.equal(redactUrl('https://example.com/users/42%3Ftoken=secret'), 'https://example.com/users/42');
+    // Malformed URLs fail closed without infinite recursion.
+    assert.equal(redactUrl('https://%'), '[redacted]');
+    assert.equal(redactUrl('//%'), '[redacted]');
+    assert.equal(redactText('fetch failed for https://% and //%'), 'fetch failed for [redacted] and [redacted]');
+  });
+  it('scrubs full cookie/authorization values, relative/query URLs, JWTs, API keys, labeled secrets, and card numbers from text', () => {
+    const out = redactText('Failed https://ex.test/p?key=123 //cdn.test/v1?k=secret /api/save?api_key=abc#access_token=zzz ?key=baresecret #access_token=fragsecret Bearer abcdef123456 eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U ghp_1234567890abcdef {"password": "hunter22"} card 4242 4242 4242 4242');
+    for (const secret of ['key=123', 'k=secret', 'api_key=abc', 'access_token=zzz', 'baresecret', 'fragsecret', 'abcdef123456', 'eyJhbGci', 'ghp_1234567890abcdef', 'hunter22', '4242 4242']) {
+      assert.ok(!out.includes(secret), `leaked ${secret} in: ${out}`);
+    }
+    assert.ok(out.includes('https://ex.test/p'));
+    assert.ok(out.includes('//cdn.test/v1'));
+    assert.ok(out.includes('/api/save'));
+    // Multi-pair Cookie / Set-Cookie / Authorization values must not stop at ';'.
+    const headers = redactText('Cookie: a=1; sid=secret999; theme=dark\nSet-Cookie: sess=tok888; HttpOnly; Secure\nAuthorization: CustomScheme secret777; extra=leak555');
+    for (const secret of ['secret999', 'tok888', 'secret777', 'leak555']) {
+      assert.ok(!headers.includes(secret), `leaked ${secret} in: ${headers}`);
+    }
+  });
+  it('omits DOM node values and object previews when formatting console arguments', () => {
+    const out = formatConsoleArgs([
+      { type: 'string', value: 'Submit failed' },
+      { type: 'object', subtype: 'node', description: 'input#secret-value' },
+      { type: 'object', className: 'HTMLInputElement', preview: { properties: [{ name: 'value', value: 'hunter22' }] } },
+    ]);
+    assert.equal(out, 'Submit failed [DOMNode] [HTMLInputElement]');
+    assert.ok(!out.includes('hunter22'));
+  });
 });
 
 describe('agent session', () => {
@@ -94,12 +169,22 @@ describe('agent session', () => {
   let url = 'about:blank';
   const fire = (method, params) => { for (const listener of listeners['debugger-event'] ?? []) listener({ tabId: 11 }, method, params); };
   const TREE = [
-    { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Issues' }, childIds: ['2', '3', '5'] },
+    { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Issues' }, childIds: ['2', '3', '5', '6', '8'] },
     { nodeId: '2', role: { value: 'heading' }, name: { value: 'Active issues' }, childIds: [] },
     { nodeId: '3', role: { value: 'generic' }, childIds: ['4'] },
     { nodeId: '4', role: { value: 'button' }, name: { value: 'New issue' }, backendDOMNodeId: 40, childIds: [] },
     { nodeId: '5', role: { value: 'textbox' }, name: { value: 'Password' }, value: { value: 'hunter22' }, backendDOMNodeId: 50, childIds: [] },
+    // The page that found REN-2935: a one-time-code box whose aria-label, id, class and text hold the code, and a card
+    // number field named by its number.
+    { nodeId: '6', role: { value: 'textbox' }, name: { value: '918273' }, description: { value: 'Code 918273' }, value: { value: '918273' }, properties: [{ name: 'focusable', value: { type: 'booleanOrUndefined', value: true } }, { name: 'keyshortcuts', value: { type: 'string', value: '918273' } }, { name: 'describedby', value: { type: 'idrefList', relatedNodes: [{ backendDOMNodeId: 61, text: '918273' }] } }], backendDOMNodeId: 60, childIds: ['7'] },
+    { nodeId: '7', role: { value: 'StaticText' }, name: { value: '918273' }, childIds: [] },
+    { nodeId: '8', role: { value: 'textbox' }, name: { value: 'Card 4242 4242 4242 4242' }, value: { value: '4242 4242 4242 4242' }, backendDOMNodeId: 80, childIds: [] },
   ];
+  const ELEMENTS = {
+    50: { nodeName: 'INPUT', attributes: ['type', 'password'] },
+    60: { nodeName: 'TEXTAREA', attributes: ['id', 'otp-918273', 'class', 'code-918273', 'aria-label', '918273', 'autocomplete', 'one-time-code'] },
+    80: { nodeName: 'INPUT', attributes: ['autocomplete', 'cc-number', 'aria-label', 'Card 4242 4242 4242 4242'] },
+  };
   const answers = {
     'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url } } }),
     'Page.navigate': ({ url: to }) => {
@@ -110,7 +195,7 @@ describe('agent session', () => {
     'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
     'Runtime.evaluate': () => ({ result: { value: {} } }),
     'Accessibility.getFullAXTree': () => ({ nodes: TREE }),
-    'DOM.describeNode': ({ backendNodeId }) => ({ node: backendNodeId === 50 ? { nodeName: 'INPUT', attributes: ['type', 'password'] } : { nodeName: 'BUTTON', attributes: [] } }),
+    'DOM.describeNode': ({ backendNodeId }) => ({ node: ELEMENTS[backendNodeId] ?? { nodeName: 'BUTTON', attributes: [] } }),
     'DOM.getBoxModel': () => ({ model: { border: [100, 200, 180, 200, 180, 240, 100, 240] } }),
     'Page.captureScreenshot': () => ({ data: btoa('still') }),
     'Page.getLayoutMetrics': () => metrics,
@@ -248,7 +333,9 @@ describe('agent session', () => {
     assert.equal(result.isError, undefined, tree);
     assert.match(tree, /heading "Active issues"/);
     assert.match(tree, /button "New issue" \[40\]/);
-    assert.doesNotMatch(tree, /hunter22/);
+    assert.doesNotMatch(tree, /hunter22|918273|4242/);
+    assert.match(tree, /textbox \(may hold a password, card or code: not read\) \[60\]/, 'the code box by its role only');
+    assert.match(tree, /textbox \(may hold a password, card or code: not read\) \[80\]/, 'the card field by its role only');
     assert.deepEqual([tabs.created, current().state, current().agent], [1, 'walking', true]);
     assert.deepEqual((await chrome.storage.local.get('agentSites')).agentSites, ['https://linear.app']);
   });
@@ -278,11 +365,11 @@ describe('agent session', () => {
       anchor: { selector: '.a', label: 'Pricing', kind: 'text', rect: { x: 100, y: 60, w: 220, h: 40 }, at: 100, measured_by: 'glyph ink' },
     });
     const findings = [...Array.from({ length: 22 }, (_, n) => finding(n, 'align.left')), finding(22, 'align.top'), finding(23, 'align.top')];
-    page.answer = (msg) => (msg.action === 'align' ? { measurement: { schema: 1, instrument: 'align', target: {}, devicePixelRatio: 2, findings, stats: { considered: [] } } } : undefined);
+    page.answer = (msg) => (msg.action === 'measure' && msg.instrument === 'align' ? { measurement: { schema: 1, instrument: 'align', target: {}, devicePixelRatio: 2, findings, stats: { considered: [] } } } : undefined);
     const at = page.asked.length;
     const result = await call('browser_look', { kind: 'align' });
     assert.equal(result.isError, undefined, said(result));
-    assert.deepEqual(page.asked.slice(at).map(([tab, msg]) => [tab, msg.action]), [[11, 'align']], 'the agent’s tab, no other');
+    assert.deepEqual(page.asked.slice(at).map(([tab, msg]) => [tab, msg.action]), [[11, 'measure']], 'the agent’s tab, no other');
     const answer = JSON.parse(said(result));
     assert.equal(answer.findings.length, 20);
     assert.deepEqual(answer.more, { 'align.left': 2, 'align.top': 2 });
@@ -295,7 +382,7 @@ describe('agent session', () => {
 
   it('measures nothing on a page it can’t check, as it pictures nothing there', async () => {
     const { driver } = await loaded;
-    page.answer = (msg) => (msg.action === 'align' ? { measurement: { schema: 1, findings: [] } } : undefined);
+    page.answer = (msg) => (msg.action === 'measure' ? { measurement: { schema: 1, findings: [] } } : undefined);
     const at = page.asked.length;
     driver.walk.lost = true;
     try {
@@ -325,7 +412,7 @@ describe('agent session', () => {
   // Edge 2 of the approved design (Loop answer 01a234ac): a page past the capture's caps is a plain refusal.
   it('refuses plainly a page it couldn’t capture', async () => {
     for (const error of ['page has more than 30000 elements', 'snapshot is 50331649 bytes (limit 50331648)']) {
-      page.answer = (msg) => (msg.action === 'align' || msg.action === 'layout' ? { error } : undefined);
+      page.answer = (msg) => (msg.action === 'measure' || msg.action === 'layout' ? { error } : undefined);
       for (const args of [{ kind: 'align' }, { kind: 'view', view: 'boxes' }]) {
         const result = await call('browser_look', args);
         assert.deepEqual([result.isError, said(result)], [true, 'Couldn’t measure this page.'], `${args.kind}: ${error}`);
@@ -406,6 +493,32 @@ describe('agent session', () => {
     assert.equal(result.isError, undefined, said(result));
     assert.equal(current().ask, null);
     assert.equal(url, 'https://figma.com/file/x');
+  });
+
+  // Greptile on #1932: an Always allow read the whole list, then wrote it back with its site, so a Remove saved in
+  // between came back. Every change goes through one writer, each reading the list as the one before it left it.
+  it('keeps a Remove made while an Always allow is being saved, and the Always allow too', async () => {
+    await loaded;
+    const { addSite, removeSite } = await import('../extension/walks/agent.js');
+    await chrome.storage.local.set({ agentSites: ['https://linear.app', 'https://figma.com'] });
+    const { get } = chrome.storage.local;
+    let release = null;
+    let held = true;
+    chrome.storage.local.get = async (key) => {
+      if (held) { held = false; await new Promise((resolve) => { release = resolve; }); }
+      return get.call(chrome.storage.local, key);
+    };
+    try {
+      const adding = addSite('https://notion.so');
+      const removing = removeSite('https://figma.com');
+      await until(() => release, 'the Always allow reading the list');
+      release();
+      await Promise.all([adding, removing]);
+      assert.deepEqual((await get.call(chrome.storage.local, 'agentSites')).agentSites, ['https://linear.app', 'https://notion.so']);
+    } finally {
+      chrome.storage.local.get = get;
+      await chrome.storage.local.set({ agentSites: ['https://linear.app', 'https://figma.com'] });
+    }
   });
 
   it('ends a session using a site the person takes out of Always allow', async () => {
@@ -540,7 +653,175 @@ describe('agent session', () => {
     (await import('../extension/walks/control.js')).rearm();
     await driver.ops.open({ url: 'http://localhost:3000/', name: 'Mira', agent: true });
     assert.equal(driver.walk.agent, false);
+    await assert.rejects(() => driver.ops.hear({ what: 'console' }), { name: 'NotSupported' });
+    await assert.rejects(() => driver.ops.hear({ what: 'network' }), { name: 'NotSupported' });
     await driver.ops.close();
+  });
+
+  it('captures redacted console errors and failed network requests, and supports hover and drag in browser_act', async () => {
+    const { current } = await loaded;
+    const opening = call('browser_open', { url: 'http://app.localhost:5173/dashboard' });
+    await until(() => current().ask?.kind === 'site', 'site ask on app.localhost');
+    assert.equal(current().ask.what, 'app.localhost:5173');
+    await press('once');
+    const opened = await opening;
+    assert.equal(opened.isError, undefined, said(opened));
+
+    // Register allowed default page context + disallowed cross-origin and isolated contexts.
+    fire('Runtime.executionContextCreated', { context: { id: 1, origin: 'http://app.localhost:5173', auxData: { isDefault: true } } });
+    fire('Runtime.executionContextCreated', { context: { id: 2, origin: 'https://other.example', auxData: { isDefault: true } } });
+    fire('Runtime.executionContextCreated', { context: { id: 3, origin: 'http://app.localhost:5173', auxData: { isDefault: false } } });
+
+    // Console events: non-error log & cross-origin/isolated errors are ignored; allowed errors/exceptions are redacted.
+    fire('Runtime.consoleAPICalled', { type: 'log', executionContextId: 1, args: [{ type: 'string', value: 'ignored info' }] });
+    fire('Runtime.consoleAPICalled', { type: 'error', executionContextId: 2, args: [{ type: 'string', value: 'cross-origin secret' }] });
+    fire('Runtime.consoleAPICalled', { type: 'error', executionContextId: 3, args: [{ type: 'string', value: 'isolated world' }] });
+    fire('Runtime.consoleAPICalled', {
+      type: 'error',
+      executionContextId: 1,
+      args: [{ type: 'string', value: 'API call failed Bearer supersecrettoken https://api.test/v1/x?token=xyz' }, { type: 'object', subtype: 'node' }],
+      stackTrace: { callFrames: [{ url: 'http://app.localhost:5173/app.js?bust=1', lineNumber: 41 }] },
+    });
+    fire('Runtime.exceptionThrown', {
+      exceptionDetails: {
+        executionContextId: 1,
+        text: 'Uncaught',
+        exception: { description: 'TypeError: password=hunter22 undefined\n  at foo' },
+        url: 'http://app.localhost:5173/main.js?v=2',
+        lineNumber: 9,
+      },
+    });
+
+    // Network events: 200, canceled, and orphan responses with no captured request (e.g. started during sign-in or sealed) are ignored.
+    fire('Network.responseReceived', { requestId: 'r-orphan-signin', type: 'Fetch', response: { status: 401, statusText: 'Unauthorized', url: 'http://app.localhost:5173/api/signin-leaked' } });
+    fire('Network.requestWillBeSent', { requestId: 'r-ok', loaderId: 'l1', type: 'Fetch', request: { method: 'GET', url: 'http://app.localhost:5173/ok' } });
+    fire('Network.responseReceived', { requestId: 'r-ok', type: 'Fetch', response: { status: 200, statusText: 'OK', url: 'http://app.localhost:5173/ok' } });
+    fire('Network.loadingFinished', { requestId: 'r-ok' });
+    fire('Network.requestWillBeSent', { requestId: 'r-500', loaderId: 'l1', type: 'Fetch', request: { method: 'POST', url: 'http://app.localhost:5173/api/save?token=abc' } });
+    fire('Network.responseReceived', { requestId: 'r-500', type: 'Fetch', response: { status: 500, statusText: 'Server Error', url: 'http://app.localhost:5173/api/save?token=abc' } });
+    fire('Network.loadingFinished', { requestId: 'r-500' });
+    fire('Network.requestWillBeSent', { requestId: 'r-cancel', loaderId: 'l1', type: 'Fetch', request: { method: 'GET', url: 'http://app.localhost:5173/aborted' } });
+    fire('Network.loadingFailed', { requestId: 'r-cancel', type: 'Fetch', canceled: true, errorText: 'net::ERR_ABORTED' });
+    fire('Network.requestWillBeSent', { requestId: 'r-fail', loaderId: 'l1', type: 'XHR', request: { method: 'GET', url: 'https://cdn.example/data?api_key=secret#frag' } });
+    fire('Network.loadingFailed', { requestId: 'r-fail', type: 'XHR', canceled: false, errorText: 'net::ERR_CONNECTION_REFUSED' });
+
+    const consoleRes = await call('browser_look', { kind: 'console' });
+    assert.equal(consoleRes.isError, undefined, said(consoleRes));
+    const consoleData = JSON.parse(said(consoleRes));
+    assert.equal(consoleData.kind, 'console');
+    assert.equal(consoleData.entries.length, 2);
+    assert.ok(!JSON.stringify(consoleData).includes('supersecrettoken'));
+    assert.ok(!JSON.stringify(consoleData).includes('token=xyz'));
+    assert.ok(!JSON.stringify(consoleData).includes('hunter22'));
+    assert.ok(!JSON.stringify(consoleData).includes('cross-origin'));
+    assert.equal(consoleData.entries[0].url, 'http://app.localhost:5173/app.js');
+    assert.equal(consoleData.entries[0].line, 42);
+    assert.equal(consoleData.entries[1].kind, 'exception');
+
+    const netRes = await call('browser_look', { kind: 'network' });
+    assert.equal(netRes.isError, undefined, said(netRes));
+    const netData = JSON.parse(said(netRes));
+    assert.equal(netData.kind, 'network');
+    assert.equal(netData.entries.length, 2);
+    assert.deepEqual(netData.entries[0], { method: 'POST', url: 'http://app.localhost:5173/api/save', status: 500, statusText: 'Server Error', type: 'Fetch' });
+    assert.deepEqual(netData.entries[1], { method: 'GET', url: 'https://cdn.example/data', status: null, type: 'XHR', error: 'net::ERR_CONNECTION_REFUSED' });
+
+    // Hover dispatches mouseMoved at the ref's midpoint (box [100, 200, 180, 200, 180, 240, 100, 240] -> 140, 220).
+    const beforeHover = sent.length;
+    const hovered = await call('browser_act', { op: 'hover', ref: 40 });
+    assert.equal(hovered.isError, undefined, said(hovered));
+    const hoverEvents = args.slice(beforeHover).filter((_, i) => sent[beforeHover + i] === 'Input.dispatchMouseEvent');
+    assert.equal(hoverEvents.length, 1);
+    assert.deepEqual([hoverEvents[0].type, hoverEvents[0].x, hoverEvents[0].y, hoverEvents[0].buttons], ['mouseMoved', 140, 220, 0]);
+
+    // Drag moves to start, presses left button, steps smoothly with buttons=1, and releases at destination.
+    const beforeDrag = sent.length;
+    const dragged = await call('browser_act', { op: 'drag', x: 10, y: 20, toX: 130, toY: 140 });
+    assert.equal(dragged.isError, undefined, said(dragged));
+    const dragEvents = args.slice(beforeDrag).filter((_, i) => sent[beforeDrag + i] === 'Input.dispatchMouseEvent');
+    assert.equal(dragEvents[0].type, 'mouseMoved');
+    assert.equal(dragEvents[1].type, 'mousePressed');
+    assert.equal(dragEvents.at(-1).type, 'mouseReleased');
+    const midMoves = dragEvents.slice(2, -1);
+    assert.equal(midMoves.length, 6);
+    assert.ok(midMoves.every((e) => e.type === 'mouseMoved' && e.button === 'left' && e.buttons === 1));
+    assert.deepEqual([midMoves.at(-1).x, midMoves.at(-1).y], [130, 140]);
+
+    // Missing drag destination fails cleanly without pressing the mouse button.
+    const beforeBadDrag = sent.length;
+    const badDrag = await call('browser_act', { op: 'drag', x: 10, y: 20 });
+    assert.equal(badDrag.isError, true);
+    assert.equal(sent.slice(beforeBadDrag).filter((m) => m === 'Input.dispatchMouseEvent').length, 0);
+
+    // Drag with ref + toRef resolves both endpoints after scrolling toRef into view (never stale pre-scroll coords),
+    // and refuses cleanly when scrolling toRef pushes the start ref out of the viewport.
+    const prevBox = answers['DOM.getBoxModel'];
+    const prevScroll = answers['DOM.scrollIntoViewIfNeeded'];
+    try {
+      let scrolledY = 0;
+      answers['DOM.scrollIntoViewIfNeeded'] = ({ backendNodeId }) => {
+        if (backendNodeId === 60) scrolledY = 120;
+        return {};
+      };
+      answers['DOM.getBoxModel'] = ({ backendNodeId }) => {
+        if (backendNodeId === 40) {
+          const y = 200 - scrolledY;
+          return { model: { border: [100, y, 180, y, 180, y + 40, 100, y + 40] } };
+        }
+        const y = 620 - scrolledY;
+        return { model: { border: [300, y, 380, y, 380, y + 40, 300, y + 40] } };
+      };
+      const beforeRefDrag = sent.length;
+      const refDragged = await call('browser_act', { op: 'drag', ref: 40, toRef: 60 });
+      assert.equal(refDragged.isError, undefined, said(refDragged));
+      const refDragEvents = args.slice(beforeRefDrag).filter((_, i) => sent[beforeRefDrag + i] === 'Input.dispatchMouseEvent');
+      // After scrolling node 60 into view (scrolledY = 120), node 40's midpoint moved from y=220 to y=100, node 60 to y=520.
+      assert.deepEqual([refDragEvents[0].type, refDragEvents[0].x, refDragEvents[0].y], ['mouseMoved', 140, 100]);
+      assert.deepEqual([refDragEvents[1].type, refDragEvents[1].x, refDragEvents[1].y], ['mousePressed', 140, 100]);
+      assert.deepEqual([refDragEvents.at(-1).type, refDragEvents.at(-1).x, refDragEvents.at(-1).y], ['mouseReleased', 340, 520]);
+
+      // When scrolling toRef pushes ref above the viewport (y < 0), drag refuses before pressing the mouse.
+      answers['DOM.scrollIntoViewIfNeeded'] = ({ backendNodeId }) => {
+        if (backendNodeId === 60) scrolledY = 400;
+        return {};
+      };
+      const beforeFarDrag = sent.length;
+      const farDrag = await call('browser_act', { op: 'drag', ref: 40, toRef: 60 });
+      assert.equal(farDrag.isError, true);
+      assert.match(said(farDrag), /in view at once/);
+      assert.equal(sent.slice(beforeFarDrag).filter((m) => m === 'Input.dispatchMouseEvent').length, 0);
+    } finally {
+      answers['DOM.getBoxModel'] = prevBox;
+      answers['DOM.scrollIntoViewIfNeeded'] = prevScroll;
+    }
+
+    // Takeover mid-drag cancels the held mouse button right away (button: 'none', clickCount: 0) without hanging.
+    const { driver } = await loaded;
+    const prevMouse = answers['Input.dispatchMouseEvent'];
+    try {
+      let triggered = false;
+      answers['Input.dispatchMouseEvent'] = (params) => {
+        if (!triggered && params.type === 'mousePressed') {
+          triggered = true;
+          void press('takeover');
+        }
+        return {};
+      };
+      const beforeTakeover = sent.length;
+      const interrupted = await call('browser_act', { op: 'drag', x: 20, y: 30, toX: 200, toY: 230 });
+      assert.equal(interrupted.isError, true);
+      assert.equal(driver.walk.mouse.down, false, 'mouse button must not remain held after takeover');
+      const takeoverEvents = args.slice(beforeTakeover).filter((_, i) => sent[beforeTakeover + i] === 'Input.dispatchMouseEvent');
+      const cancelRelease = takeoverEvents.find((e) => e.type === 'mouseReleased');
+      assert.ok(cancelRelease, 'takeover mid-drag must dispatch a cancel mouseReleased');
+      assert.deepEqual([cancelRelease.button, cancelRelease.buttons, cancelRelease.clickCount], ['none', 0, 0]);
+      await press('handback');
+    } finally {
+      answers['Input.dispatchMouseEvent'] = prevMouse;
+    }
+
+    await call('browser_end');
+    toExtension({ type: 'agent-gone' });
   });
 });
 

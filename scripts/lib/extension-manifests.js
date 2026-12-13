@@ -2,7 +2,9 @@
  * The builds scripts/build-extension.js derives from the one source `extension/`, whose manifest is the one Load
  * unpacked reads:
  *
- * - Chrome Web Store: the detector and walks, held to the web app's production hosts, with the account left out.
+ * - Chrome Web Store: the detector, walks and the account (REN-2932), held to the web app's production hosts. Sign-in
+ *   and everything account-related show only while the production server offers sign-in (`impeccable_sign_in_open`,
+ *   account/session.js `available`); a store build never signs in to another server.
  * - Firefox: the detector alone. Firefox cannot drive a tab through the debugger.
  */
 import fs from 'fs';
@@ -17,39 +19,42 @@ export const WALK_PERMISSIONS = ['debugger', 'tabs', 'tabGroups', 'sidePanel', '
 
 const under = (folder, file) => file === folder || file.startsWith(`${folder}/`);
 const isWalkFile = (file) => under('walks', file);
-/** What the store build and Firefox leave out: the account, its half of the popup and its options page. */
+/** What Firefox leaves out: the account, its half of the popup and its options page. */
 const isAccountFile = (file) => under('account', file) || ['popup/words.js', 'popup/settings.html', 'popup/settings.js'].includes(file);
 /** Files of a developer's checkout no build ships: the listing's text, Finder's litter, and a browser test's `outing.json` (walks/link.js). */
 const notListing = (rel) => !['STORE_LISTING.md', '.DS_Store'].includes(path.basename(rel)) && rel !== 'outing.json';
+/** Where Live runs: the person's own app on loopback, which only Live's preview fence (REN-2931) is loaded on. */
+const LOOPBACK = /^https?:\/\/(localhost|\*\.localhost|127\.0\.0\.1|\[::1\])\//;
+const FENCE = 'account/live/fence.js';
 const onlyStoreHosts = (entries) => entries
-  .map((entry) => ({ ...entry, matches: entry.matches.filter((match) => STORE_HOSTS.some((host) => match.startsWith(host))) }))
+  .map((entry) => ({ ...entry, matches: entry.matches.filter((match) => STORE_HOSTS.some((host) => match.startsWith(host)) || (entry.js.includes(FENCE) && LOOPBACK.test(match))) }))
   .filter((entry) => entry.matches.length > 0);
 
 /** The account's own permissions: signing in, and the check-in with its notice (account/waiting.js). */
 const ACCOUNT_PERMISSIONS = ['identity', 'alarms', 'notifications'];
-/**
- * The person's own agent's line to the CLI (walks/agent.js, REN-2053): the developer build alone until its threat
- * review and its own store submission, so the store's stated purpose doesn't change mid-review (REN-2005).
- */
+/** The line to Loop (account/live/loop.js REN-2916) and the person's own CLI (walks/agent.js REN-2053, REN-3189). */
 const AGENT_PERMISSIONS = ['nativeMessaging'];
 
-/** The store manifest: no key, none of the account's permissions (the store build does not sign in), content scripts on production hosts only. */
+/**
+ * The store manifest: no key (the store gives the id), content scripts on production hosts only (and Live's fence on
+ * loopback).
+ */
 export function storeManifest(source) {
-  const { key: _key, content_scripts: scripts = [], options_ui: _options, ...rest } = source;
-  const kept = onlyStoreHosts(scripts.filter((entry) => !entry.js.some(isAccountFile)));
-  return { ...rest, permissions: source.permissions.filter((permission) => ![...ACCOUNT_PERMISSIONS, ...AGENT_PERMISSIONS].includes(permission)), ...(kept.length ? { content_scripts: kept } : {}) };
+  const { key: _key, content_scripts: scripts = [], ...rest } = source;
+  const kept = onlyStoreHosts(scripts);
+  return { ...rest, ...(kept.length ? { content_scripts: kept } : {}) };
 }
 
-/** Whether a path in extension/ goes into the store build: everything but the account. */
-export const isStoreFile = (rel) => notListing(rel) && !isAccountFile(rel);
+/** Whether a path in extension/ goes into the store build: all of it but the listing's text and a checkout's litter. */
+export const isStoreFile = (rel) => notListing(rel);
 
-/** Whether a path in extension/ goes into the Firefox build: the store's files without walks or the module worker that loads them. */
-const isFirefoxFile = (rel) => isStoreFile(rel) && !isWalkFile(rel) && !['background/chrome-worker.js', 'shared/build.js'].includes(rel);
+/** Whether a path in extension/ goes into the Firefox build: the detector's files, without the account, walks or the module worker. */
+const isFirefoxFile = (rel) => notListing(rel) && !isAccountFile(rel) && !isWalkFile(rel) && !['background/chrome-worker.js', 'shared/build.js'].includes(rel);
 
-/** The lines the store build changes so that what it switches off is never loaded. */
+/** The lines the store build changes: production alone, never another server (account/flow.js `issuerAllowed`). */
+const SOURCE_BUILD = 'export const BUILD = { account: true, devHosts: true, agent: true };';
 const STORE_LINES = {
-  'shared/build.js': ['export const BUILD = { account: true, devHosts: true };', 'export const BUILD = { account: false, devHosts: false };'],
-  'background/chrome-worker.js': ["import '../account/worker.js';\n", ''],
+  'shared/build.js': [SOURCE_BUILD, 'export const BUILD = { account: true, devHosts: false, agent: true };'],
 };
 
 /** Replaces `line` in `file` with `instead`; a line not found exactly as written stops the build. */
@@ -73,6 +78,19 @@ const sourceManifest = (from) => JSON.parse(fs.readFileSync(path.join(from, 'man
 export function stageStore(from, to) {
   const manifest = stage(from, to, isStoreFile, storeManifest(sourceManifest(from)));
   for (const [rel, change] of Object.entries(STORE_LINES)) rewrite(path.join(to, rel), change);
+  return manifest;
+}
+
+/**
+ * The store build with the source manifest's public key kept, for testing it unpacked before upload: the key pins the
+ * one unpacked ID the server's sign-in knows, where an unpacked copy of the store build gets a random one and every
+ * sign-in is refused. Never uploaded: the store refuses a key.
+ */
+export function stageReviewerTest(from, to) {
+  const { key } = sourceManifest(from);
+  if (!key) throw new Error(`${path.join(from, 'manifest.json')} has no key: the reviewer-test build would get a random ID`);
+  const manifest = { ...stageStore(from, to), key };
+  fs.writeFileSync(path.join(to, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   return manifest;
 }
 

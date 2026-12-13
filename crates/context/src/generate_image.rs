@@ -380,6 +380,7 @@ fn run_with_api_base(args: &[String], io: &mut Io, api_base: &str) -> i32 {
             return 1;
         }
         io.out(&format!("IMAGE: {} ({}x{}, fake synthetic comp, $0.00, no API call)\n", out, w, h));
+        io.out(&format!("{}\n", crate::context_cli::format_image_tools_directive(&io.env)));
         note_generated_slot(io, &out);
         return 0;
     }
@@ -517,7 +518,7 @@ fn run_with_api_base(args: &[String], io: &mut Io, api_base: &str) -> i32 {
     let embedded;
     {
         let mut sub_io = Io::captured("", io.cwd.clone(), io.env.clone()).0;
-        let ret = crate::embed_prompt::run(&[out.clone(), "--prompt".to_string(), prompt.clone()], &mut sub_io);
+        let ret = crate::embed_prompt::run_without_image_tools(&[out.clone(), "--prompt".to_string(), prompt.clone()], &mut sub_io);
         embedded = ret == 0;
         if !embedded {
             io.err("generate-image: failed to embed prompt in the image\n");
@@ -546,6 +547,7 @@ fn run_with_api_base(args: &[String], io: &mut Io, api_base: &str) -> i32 {
         if embedded { "prompt embedded + sidecar" } else { "sidecar" },
         out
     ));
+    io.out(&format!("{}\n", crate::context_cli::format_image_tools_directive(&io.env)));
     0
 }
 

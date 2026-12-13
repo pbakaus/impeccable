@@ -193,6 +193,8 @@ export function badgeState(view) {
 let badge = null;
 /** Why the badge is out of sight right now: a film under way, and pictures being taken or points pressed. A new one for each walk. */
 let veil = { film: false, shots: 0 };
+/** Whether a film veils the pill now: never once a film failed to start (REN-3189). */
+export const filmVeiled = () => veil.film;
 /**
  * Hidden only from a walk that is walking: paused or in the person's hands, the badge and its Stop are theirs to see,
  * but for the moment of the one still of a sign-in page the walk takes as it pauses there (control.js `stillAtSignIn`).
@@ -284,7 +286,15 @@ export function unseen(name, run) {
   if (name === 'cdp') {
     return async (req) => {
       if (req.method === 'Page.startScreencast') { veil.film = true; await draw(); }
-      try { return await run(req); } finally { if (req.method === 'Page.stopScreencast') { veil.film = false; await draw(); } }
+      try {
+        return await run(req);
+      } catch (err) {
+        // A film that didn't start hides nothing: the pill and its Stop show again (a journey your agent started is never filmed).
+        if (req.method === 'Page.startScreencast') { veil.film = false; await draw(); }
+        throw err;
+      } finally {
+        if (req.method === 'Page.stopScreencast') { veil.film = false; await draw(); }
+      }
     };
   }
   return run;

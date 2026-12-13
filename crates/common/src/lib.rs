@@ -10,6 +10,7 @@ pub mod flow;
 pub mod fsx;
 pub mod git;
 pub mod http;
+pub mod jsonc;
 pub mod jsp;
 pub mod launcher;
 pub mod proc;

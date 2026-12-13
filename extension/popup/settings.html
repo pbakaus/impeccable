@@ -5,11 +5,14 @@
   <title>Impeccable</title>
   <link rel="stylesheet" href="../shared/kinpaku.css">
   <style>
+    /* Over the `display` the rows below set: what settings.js hides stays hidden. */
+    [hidden] { display: none !important; }
     body { padding: 20px; font-size: 14px; line-height: 1.4; display: grid; gap: 12px; justify-items: start; }
     .label { font-size: 12px; color: var(--ks-text-muted); }
     .email { font-weight: 600; color: var(--ks-ink); }
     .error { color: var(--ks-vermilion); font-size: 12px; }
     button { font: inherit; height: 36px; padding: 0 16px; border: 0; border-radius: 10px; background: var(--ks-paper-deep); color: var(--ks-ink); cursor: pointer; }
+    button.link { height: auto; padding: 0; background: none; color: var(--ks-text-muted); font-size: 12px; text-decoration: underline; }
     label { display: grid; gap: 4px; }
     #agent-sites { display: grid; gap: 8px; margin-top: 12px; }
     #agent-sites-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
@@ -21,13 +24,15 @@
   <p class="label" id="account-label"></p>
   <p class="email" id="account-email" hidden></p>
   <button id="btn-account" type="button" hidden></button>
+  <button id="btn-reviewer" class="link" type="button" hidden></button>
   <p class="error" id="account-error" role="status"></p>
   <label id="account-server-row" hidden>
     <span class="label">Server</span>
     <input id="account-server" type="url" spellcheck="false">
   </label>
-  <section id="agent-sites" hidden>
+  <section id="agent-sites">
     <p class="label" id="agent-sites-label"></p>
+    <p id="agent-sites-none" hidden></p>
     <ul id="agent-sites-list"></ul>
   </section>
   <script src="words.js"></script>

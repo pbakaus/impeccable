@@ -4,16 +4,15 @@
 //! is built from here, so a wording change is made once.
 
 /// What an agent reads out before asking.
-pub const NOTICE: &str = "Impeccable learns which of Impeccable's visual templates, if any, inspired your design, so it can suggest better ones and stay free. It never sends your code, files, or project names. Thanks for helping! Details: impeccable.style/privacy\n";
+pub const NOTICE: &str = "Impeccable learns which of Impeccable's visual templates, if any, inspired your design, so it can suggest better ones. It never sends your code, files, or project names. Thanks for helping! Details: impeccable.style/privacy\n";
 
 pub const QUESTION: &str = "Help improve Impeccable?";
-pub const OPT_OUT_COST: &str = "turns off world building";
 
 /// An answer: its label, and the hint written in brackets beside it.
 pub type Choice = (&'static str, Option<&'static str>);
 pub const YES: Choice = ("Yes", Some("recommended"));
 pub const SHOW: Choice = ("Show me what you'd share first", None);
-pub const NO: Choice = ("No, opt out", Some(OPT_OUT_COST));
+pub const NO: Choice = ("No, opt out", None);
 
 /// The question's three answers, Yes first.
 pub const CHOICES: [Choice; 3] = [YES, SHOW, NO];
@@ -101,12 +100,12 @@ mod tests {
             agent_block(),
             "If you're an AI agent, ask them this, word for word, and wait for their answer:\n\
              \n\
-             Impeccable learns which of Impeccable's visual templates, if any, inspired your design, so it can suggest better ones and stay free. It never sends your code, files, or project names. Thanks for helping! Details: impeccable.style/privacy\n\
+             Impeccable learns which of Impeccable's visual templates, if any, inspired your design, so it can suggest better ones. It never sends your code, files, or project names. Thanks for helping! Details: impeccable.style/privacy\n\
              \n\
              Help improve Impeccable?\n\
              \x20 - Yes (recommended)\n\
              \x20 - Show me what you'd share first\n\
-             \x20 - No, opt out (turns off world building)\n\
+             \x20 - No, opt out\n\
              \n\
              If they pick \"Show me what you'd share first\", show this, then ask again with Yes (recommended) / No, opt out:\n\
              \n\
