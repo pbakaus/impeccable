@@ -951,12 +951,16 @@ impl Store {
     ) -> Result<SignOutCleanup, String> {
         self.write_tombstone(_lock, previous, fallback)?;
         self.remove_credentials_file_synced()?;
-        let keychain_delete_skipped = previous.is_some_and(|s| s.backend == Backend::Keychain)
-            && keychain::AVAILABLE
-            && !matches!(
+        let kc_removed = if keychain::AVAILABLE {
+            matches!(
                 self.remove_keychain_secret_noninteractive(),
                 Ok(KeychainDeleteOutcome::Removed)
-            );
+            )
+        } else {
+            true
+        };
+        let keychain_delete_skipped =
+            previous.is_some_and(|s| s.backend == Backend::Keychain) && !kc_removed;
         Ok(SignOutCleanup {
             keychain_delete_skipped,
         })

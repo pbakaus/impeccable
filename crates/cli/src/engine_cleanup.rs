@@ -302,7 +302,7 @@ fn read_stale_path_cache(impeccable_home: &Path, fingerprint: &str) -> Option<Ve
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let file = opts.open(&path).ok()?;
     let meta = file.metadata().ok()?;
@@ -388,7 +388,7 @@ struct ProbeScan {
 enum ProbeResult {
     Version(semver::Version),
     NotImpeccable,
-    TimedOut,
+    Incomplete,
 }
 
 fn probe_candidates(
@@ -422,7 +422,7 @@ fn probe_candidates(
                 }
             }
             ProbeResult::NotImpeccable => {}
-            ProbeResult::TimedOut => {
+            ProbeResult::Incomplete => {
                 complete = false;
             }
         }
@@ -651,11 +651,11 @@ fn probe_path_candidate(path: &Path, timeout: Duration) -> ProbeResult {
         opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let Ok(mut file) = opts.open(&out_path) else {
-        return ProbeResult::NotImpeccable;
+        return ProbeResult::Incomplete;
     };
     let _remove = Remove(out_path);
     let Ok(stdout_handle) = file.try_clone() else {
-        return ProbeResult::NotImpeccable;
+        return ProbeResult::Incomplete;
     };
 
     let mut cmd = Command::new(path);
@@ -673,7 +673,7 @@ fn probe_path_candidate(path: &Path, timeout: Duration) -> ProbeResult {
         .stderr(Stdio::null());
     impeccable_common::proc::detach(&mut cmd);
     let Ok(mut child) = cmd.spawn() else {
-        return ProbeResult::NotImpeccable;
+        return ProbeResult::Incomplete;
     };
     let deadline = Instant::now() + timeout;
     loop {
@@ -687,16 +687,16 @@ fn probe_path_candidate(path: &Path, timeout: Duration) -> ProbeResult {
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             _ => {
                 kill_probe_tree(&mut child);
-                return ProbeResult::TimedOut;
+                return ProbeResult::Incomplete;
             }
         }
     }
     if file.seek(SeekFrom::Start(0)).is_err() {
-        return ProbeResult::NotImpeccable;
+        return ProbeResult::Incomplete;
     }
     let mut buf = Vec::new();
     if file.take(256).read_to_end(&mut buf).is_err() {
-        return ProbeResult::NotImpeccable;
+        return ProbeResult::Incomplete;
     }
     let text = String::from_utf8_lossy(&buf);
     let Some(ver) = text.trim().strip_prefix("impeccable-engine ") else {
