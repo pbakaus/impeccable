@@ -3162,6 +3162,7 @@ fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
         signed_out_at: 0,
         file_until_signed: false,
         pending_file_cleanup: false,
+        keychain_migration_attempted: false,
     };
     let secret = impeccable_account::store::Secret {
         generation: 1,
@@ -4661,6 +4662,7 @@ exit 0
         signed_out_at: 0,
         file_until_signed: false,
         pending_file_cleanup: false,
+        keychain_migration_attempted: false,
     };
     let secret = impeccable_account::store::Secret {
         generation: 1,
@@ -4777,4 +4779,68 @@ fn first_run_consolidates_owned_impeccable_bins_without_rewriting_mcp_configs() 
     assert_eq!(fs::read(bin_dir.join("mcp-engine")).unwrap(), exe_bytes);
     assert!(read(&bin_dir.join("mcp")).contains(&format!("connected_version='{cur}'")));
     assert_eq!(read(&codex_cfg), original_codex, "MCP config must never be rewritten");
+}
+
+#[test]
+fn doctor_loop_status_and_update_report_stale_path_binary_without_deleting_it() {
+    let mut b = every_agent("stale-path-binary", "0.2.9");
+    let local_bin = b.home().join(".local/bin");
+    fs::create_dir_all(&local_bin).unwrap();
+    let stale_bin = local_bin.join("impeccable");
+    script(&stale_bin, "#!/bin/sh\necho 'impeccable-engine 0.1.30'\n");
+
+    let existing_path = b.env.get("PATH").cloned().unwrap_or_default();
+    b.env.insert(
+        "PATH".into(),
+        format!("{}:{existing_path}", local_bin.display()),
+    );
+    b.env.remove("IMPECCABLE_NO_PATH_PROBE");
+
+    // 1. `doctor --json` exposes staleBinaries and a stale-path-binary finding.
+    let doc_json = b.run(&["doctor", "--json"]);
+    assert!(doc_json.status.success(), "{}", text(&doc_json));
+    let v: serde_json::Value = serde_json::from_slice(&doc_json.stdout).unwrap();
+    let stale = v["staleBinaries"].as_array().expect("staleBinaries array");
+    assert_eq!(stale.len(), 1, "{v}");
+    assert_eq!(stale[0]["path"], stale_bin.display().to_string());
+    assert_eq!(stale[0]["version"], "0.1.30");
+    assert!(
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["id"] == "stale-path-binary"
+                && f["path"] == stale_bin.display().to_string()
+                && f["summary"].as_str().is_some_and(|s| s.contains("0.1.30"))),
+        "{v}"
+    );
+
+    // 2. `doctor` text output warns with exact path and version.
+    let doc_text = b.run(&["doctor"]);
+    assert!(doc_text.status.success(), "{}", text(&doc_text));
+    let doc_out = String::from_utf8_lossy(&doc_text.stdout);
+    assert!(doc_out.contains("stale-path-binary"), "{doc_out}");
+    assert!(doc_out.contains(&stale_bin.display().to_string()), "{doc_out}");
+    assert!(doc_out.contains("0.1.30"), "{doc_out}");
+
+    // 3. `loop status --json` exposes staleBinaries + signInNeeded: null.
+    let ls_json = b.run(&["loop", "status", "--json"]);
+    assert!(ls_json.status.success(), "{}", text(&ls_json));
+    let lsv: serde_json::Value = serde_json::from_slice(&ls_json.stdout).unwrap();
+    assert_eq!(lsv["signedIn"], false, "{lsv}");
+    assert!(lsv["signInNeeded"].is_null(), "{lsv}");
+    let ls_stale = lsv["staleBinaries"].as_array().expect("staleBinaries array");
+    assert_eq!(ls_stale.len(), 1, "{lsv}");
+    assert_eq!(ls_stale[0]["path"], stale_bin.display().to_string());
+    assert_eq!(ls_stale[0]["version"], "0.1.30");
+
+    // 4. `loop status` text output warns too.
+    let ls_text = b.run(&["loop", "status"]);
+    assert!(ls_text.status.success(), "{}", text(&ls_text));
+    let ls_out = String::from_utf8_lossy(&ls_text.stdout);
+    assert!(ls_out.contains(&stale_bin.display().to_string()), "{ls_out}");
+    assert!(ls_out.contains("0.1.30"), "{ls_out}");
+
+    // 5. Never auto-deleted outside ~/.impeccable.
+    assert!(stale_bin.is_file(), "stale PATH binary must never be auto-deleted");
 }

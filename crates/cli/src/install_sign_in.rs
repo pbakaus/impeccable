@@ -30,6 +30,40 @@ pub(crate) fn after_install(args: &[String], io: &mut Io) {
     telemetry_notice(args, io);
 }
 
+/// Whether an interactive `impeccable update` run may trigger the one-shot
+/// unsigned-macOS Keychain -> File migration.
+fn should_migrate_after_update(args: &[String], terminal: bool, ci: bool) -> bool {
+    if !terminal || ci {
+        return false;
+    }
+    !args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "-h" | "--help" | "-y" | "--yes" | "-q" | "--quiet" | "--json"
+        )
+    })
+}
+
+/// At the end of an interactive `impeccable update`, trigger the one-shot
+/// Keychain -> File migration on unsigned macOS releases so upgrading from
+/// <= 4.13.8 moves credentials out of Keychain immediately and keeps MCP
+/// (`mcp-engine`) working. Never fails `update`'s exit code if declined.
+pub(crate) fn migrate_keychain_after_update(args: &[String], io: &mut Io) {
+    if impeccable_account::store::no_keychain_prompt_in(&io.env) {
+        return;
+    }
+    let terminal = io.stdin_is_tty && std::io::IsTerminal::is_terminal(&std::io::stderr());
+    if !should_migrate_after_update(args, terminal, io.env_truthy("CI")) {
+        return;
+    }
+    let Ok(account) = impeccable_account::config::Account::from_env(&io.env) else {
+        return;
+    };
+    if let Err(msg) = impeccable_account::session::Session::migrate_keychain_if_needed(&account) {
+        io.err(&format!("{msg}\n"));
+    }
+}
+
 const TELEMETRY_QUESTION: &str = "Help improve Impeccable?";
 
 /// Asks a person at the terminal, once, whether to share usage data after
@@ -240,6 +274,30 @@ mod tests {
         ] {
             assert_eq!(
                 end(&args(flags), terminal, ci),
+                want,
+                "{flags:?} {terminal} {ci}"
+            );
+        }
+    }
+
+    #[test]
+    fn update_keychain_migration_runs_only_on_interactive_non_ci_non_quiet_tty() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for (flags, terminal, ci, want) in [
+            (&[][..], true, false, true),
+            (&["--beta"][..], true, false, true),
+            (&["-y"][..], true, false, false),
+            (&["--yes"][..], true, false, false),
+            (&["-q"][..], true, false, false),
+            (&["--quiet"][..], true, false, false),
+            (&["--json"][..], true, false, false),
+            (&["--help"][..], true, false, false),
+            (&["-h"][..], true, false, false),
+            (&[][..], false, false, false),
+            (&[][..], true, true, false),
+        ] {
+            assert_eq!(
+                should_migrate_after_update(&args(flags), terminal, ci),
                 want,
                 "{flags:?} {terminal} {ci}"
             );

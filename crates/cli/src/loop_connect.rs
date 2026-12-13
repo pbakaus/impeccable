@@ -1216,7 +1216,9 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
     // offer.
     let _ = init_target(io);
     let home = home(io)?;
-    let sign_in = sign_in(io);
+    let sign_in_state = sign_in_status(io);
+    let is_signed_in = sign_in_state == impeccable_account::session::QuietSignInStatus::SignedIn;
+    let sign_in = sign_in_for(io, is_signed_in);
     let helper = home.join(APP).join(HELPER);
     let loop_installed = helper.is_file();
     let version = bundle_version(&helper);
@@ -1275,10 +1277,22 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
             "connected": connected && (hooks_required || resources_ok),
         }));
     }
+    let sign_in_needed = match sign_in_state {
+        impeccable_account::session::QuietSignInStatus::NeedsSignIn(reason) => {
+            Value::String(reason.as_str().into())
+        }
+        _ => Value::Null,
+    };
+    let stale_binaries: Vec<Value> = crate::engine_cleanup::find_stale_path_binaries(io)
+        .into_iter()
+        .map(|b| json!({ "path": b.path.display().to_string(), "version": b.version }))
+        .collect();
     Ok(json!({
         "loop": { "installed": loop_installed, "version": version, "blocked": loop_installed && blocked(&helper) },
         "account": target().account,
-        "signedIn": signed_in(io),
+        "signedIn": is_signed_in,
+        "signInNeeded": sign_in_needed,
+        "staleBinaries": stale_binaries,
         "agents": agents,
     }))
 }
@@ -1409,6 +1423,13 @@ pub(crate) fn status_text(v: &Value, env: &std::collections::HashMap<String, Str
     if let Some(step) = v["agents"].as_array().into_iter().flatten().find_map(|a| a["signIn"].as_str()).filter(|_| detected) {
         out.push_str(&format!("Sign in: {step}\n"));
     }
+    for b in v["staleBinaries"].as_array().into_iter().flatten() {
+        if let (Some(path), Some(ver)) = (b["path"].as_str(), b["version"].as_str()) {
+            out.push_str(&format!(
+                "Warning: older impeccable binary on PATH: {path} (engine {ver}). Remove or update it.\n"
+            ));
+        }
+    }
     out
 }
 
@@ -1421,37 +1442,35 @@ fn target_env(io: &Io) -> std::collections::HashMap<String, String> {
     env
 }
 
-/// Whether a session for Loop's account is stored. For file-backed sign-ins,
-/// verifies the credentials file directly (never touching the OS keychain).
-/// For keychain-backed sign-ins, reads `state.json` alone so `loop status`
-/// never triggers a macOS Keychain prompt.
-fn signed_in(io: &Io) -> bool {
+/// Non-interactive sign-in state for Loop's account: verifies usable
+/// credentials without ever triggering a macOS Keychain dialog, and surfaces
+/// `NeedsSignIn(KeychainMigration | KeychainRefused)` when a Keychain sign-in
+/// is recorded in `state.json` but cannot be read without prompting.
+fn sign_in_status(io: &Io) -> impeccable_account::session::QuietSignInStatus {
     let Ok(account) = impeccable_account::config::Account::from_env(&target_env(io)) else {
-        return false;
+        return impeccable_account::session::QuietSignInStatus::SignedOut;
     };
-    let Ok(Some(state)) = impeccable_account::store::Store::new(&account).try_state() else {
-        return false;
-    };
-    if !state.signed_in {
-        return false;
-    }
-    match state.backend {
-        impeccable_account::store::Backend::File => {
-            impeccable_account::session::Session::load_quietly(&account).is_ok()
-        }
-        impeccable_account::store::Backend::Keychain => true,
-    }
+    impeccable_account::session::Session::quiet_sign_in_status(&account)
+}
+
+/// Whether a usable session for Loop's account is readable without prompting.
+fn signed_in(io: &Io) -> bool {
+    sign_in_status(io) == impeccable_account::session::QuietSignInStatus::SignedIn
 }
 
 /// The sign-in step to name: signed out, and only while the service offers sign-in.
-fn sign_in(io: &Io) -> Option<String> {
+fn sign_in_for(io: &Io, is_signed_in: bool) -> Option<String> {
     let account = target().account;
     let login = impeccable_account::login_command(&io.env);
-    (!signed_in(io) && impeccable_account::sign_in_offered_for(&target_env(io), &io.cwd)).then(|| if account == ACCOUNTS[0] {
+    (!is_signed_in && impeccable_account::sign_in_offered_for(&target_env(io), &io.cwd)).then(|| if account == ACCOUNTS[0] {
         format!("run `{login}`.")
     } else {
         format!("run `{ACCOUNT_VAR}={account} {login}`.")
     })
+}
+
+fn sign_in(io: &Io) -> Option<String> {
+    sign_in_for(io, signed_in(io))
 }
 
 /// The step a person takes when connect can't write the agent's MCP file itself.
@@ -4459,5 +4478,22 @@ mod account_tests {
         assert!(!signed_in(&io));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn status_text_surfaces_stale_path_binaries() {
+        let v = serde_json::json!({
+            "loop": { "installed": true, "version": "0.2.9", "blocked": false },
+            "account": ACCOUNTS[0],
+            "signedIn": false,
+            "signInNeeded": "keychain-migration",
+            "staleBinaries": [
+                { "path": "/Users/test/.local/bin/impeccable", "version": "0.1.30" }
+            ],
+            "agents": []
+        });
+        let text = status_text(&v, &std::collections::HashMap::new());
+        assert!(text.contains("/Users/test/.local/bin/impeccable"), "{text}");
+        assert!(text.contains("0.1.30"), "{text}");
     }
 }
