@@ -3894,6 +3894,10 @@ prints the full usage, options and exit codes. It names the persona taking
 the journey by name and role (the one the service picked when `--as` is left
 out), and ends in the web's words: Got through, With friction or Got partway,
 after the persona's name ("Mira got through with friction").
+When the result carries an `answer` (the persona's reply to a goal that
+asks something), a line under that prints it after the persona's name
+("Mira's answer: …"): one line, whitespace runs as one space, control characters
+dropped, at most 600 characters.
 
 - `journeys personas` lists the app's personas by slug, name and role.
 - `journeys saved` lists the app's saved journeys.

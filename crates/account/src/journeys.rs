@@ -42,6 +42,8 @@ const ANYONE: &str = "auto";
 const MAX_SLUG: usize = 64;
 const MAX_GOAL: usize = 2000;
 const MAX_URL: usize = 2048;
+/// Characters of a persona's answer the result prints.
+const MAX_ANSWER: usize = 600;
 
 const POLL: Duration = Duration::from_secs(1);
 /// How long a journey is watched before the command stops watching.
@@ -334,6 +336,18 @@ fn color(io: &Io) -> bool {
 /// sequence in it can move the cursor or recolour the screen.
 fn plain(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// Longer text from the service (a persona's answer) as one line of at most
+/// `max` characters: each run of whitespace one space, no control characters.
+fn one_line(s: &str, max: usize) -> String {
+    let words = plain(&s.replace(char::is_whitespace, " "));
+    let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max {
+        return line;
+    }
+    let cut: String = line.chars().take(max - 1).collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// 48s, 1m 04s.
@@ -1192,6 +1206,12 @@ fn result(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
     say.out(io, &say.bold(&headline));
     if let Some(failure) = &failure {
         say.out(io, &failure_line(failure, ctx));
+    }
+    // What the persona answered, when the goal asked a question.
+    let answer = one_line(outcome.get("answer").and_then(Value::as_str).unwrap_or(""), MAX_ANSWER);
+    if !answer.is_empty() {
+        let whose = who.map_or("Answer".into(), |name| format!("{name}'s answer"));
+        say.out(io, &format!("{whose}: {answer}"));
     }
     for d in outcome["doneWhen"].as_array().into_iter().flatten() {
         let mark = if d["met"] == true {

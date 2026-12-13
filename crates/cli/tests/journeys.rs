@@ -250,3 +250,53 @@ fn a_cancelled_or_failed_journey_still_names_who_took_it() {
         assert!(text.contains(said), "{state}: {text}");
     }
 }
+
+#[test]
+fn the_personas_answer_is_printed_cleaned_and_bounded_when_there_is_one() {
+    // Catches: a goal that asked a question ending without the persona's reply in plain output (only --json had it),
+    // an escape sequence or line break in the reply reaching the terminal, and a huge reply flooding it.
+    let (fake, env) = signed_in("journeys-answer");
+    started(&fake);
+    let long = "quote ".repeat(1000);
+    let said = |reply: Option<&str>| {
+        let mut outcome = json!({ "finished": true, "steps": 1, "ms": 16000, "replayUrl": null, "doneWhen": [], "issues": [] });
+        if let Some(a) = reply {
+            outcome["answer"] = json!(a);
+        }
+        let mut end = status("done", outcome);
+        end["persona"] = json!({ "slug": "maya", "name": "Maya", "role": null });
+        answer(&fake, "GET", ONE, 200, end);
+        let watched = impeccable(&env, &["journeys", "who wrote the first quote?", "--url", "http://localhost:5173", "--repo", "acme/storefront", "--cloud"])
+            .output()
+            .unwrap();
+        let status = impeccable(&env, &["journeys", "status", "j1"]).output().unwrap();
+        [watched, status].map(|out| {
+            assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).to_string()
+        })
+    };
+    let without = said(None);
+    for (answer, shown) in [
+        (Some("It was written by Albert Einstein."), Some("It was written by Albert Einstein.")),
+        (Some("Albert\x1b[2J\n\n Einstein\x07"), Some("Albert[2J Einstein")),
+        (Some(long.as_str()), Some("quote quote")),
+        (Some(""), None),
+        (Some(" \n\t"), None),
+    ] {
+        for (out, plain) in said(answer).iter().zip(&without) {
+            assert!(!out.contains('\x1b') && !out.contains('\x07'), "{answer:?}: {out}");
+            match shown {
+                // One line more than without an answer, carrying the answer and no longer than its bound.
+                Some(text) => {
+                    let extra: Vec<&str> = out.lines().filter(|l| !plain.lines().any(|p| p == *l)).collect();
+                    assert_eq!(extra.len(), 1, "{answer:?}: {out}");
+                    assert!(extra[0].contains(text) && extra[0].chars().count() < 700, "{answer:?}: {}", extra[0]);
+                }
+                None => assert_eq!(out, plain, "{answer:?}"),
+            }
+        }
+    }
+    // --json passes the service's answer on as it came.
+    let out = impeccable(&env, &["journeys", "status", "j1", "--json"]).output().unwrap();
+    assert_eq!(stdout_json(&out)["answer"], json!(" \n\t"));
+}
