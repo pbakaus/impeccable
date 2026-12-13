@@ -36,7 +36,7 @@ function clickByText(wanted, opts) {
   const countNames = [prevWord && stop.indexOf(prevWord) === -1 ? `${prevWord} ${heard[countAt]}` : "", nextWord && stop.indexOf(nextWord) === -1 ? `${heard[countAt]} ${nextWord}` : ""].filter((pair) => pair !== "");
   const namesCount = (el) => {
     const caption = el.tagName.toLowerCase() === "input" && /^(?:submit|reset|button)$/i.test(el.getAttribute("type") ?? "") ? el.value ?? "" : "";
-    const name = ` ${norm(`${el.innerText || el.textContent || ""} ${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""} ${el.getAttribute("alt") ?? ""} ${caption}`)} `;
+    const name = ` ${norm(`${el.innerText || el.textContent || ""} ${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""} ${el.getAttribute("alt") ?? ""} ${caption} ${Array.prototype.map.call(el.labels ?? [], (l) => l.textContent ?? "").join(" ")}`)} `;
     if (!countNames.some((pair) => name.indexOf(` ${pair} `) !== -1))
       return false;
     const b = el.getBoundingClientRect(), style = w.getComputedStyle?.(el);
@@ -2866,4 +2866,4 @@ export const atAPoint = Object.freeze(["clickByText","confirmingControl","fieldR
 export const noSecrets = Object.freeze({"typeInto":3,"fieldReads":1});
 
 /** This file's and consent-rules.js's hash (sha-256 of the two, this line left out): the hello says it. */
-export const HASH = '6050f56188d64f34';
+export const HASH = '5ce60664047e08fb';
