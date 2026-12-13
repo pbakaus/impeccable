@@ -12,7 +12,7 @@ Read DESIGN.md, representative tokens, shared components, patterns, and neighbor
 
 Use the feature yourself at its representative sizes: desktop and mobile on the web (`{{scripts_path}}/impeccable shot <page or url>` captures both), or shipped device classes on native platforms per the platform reference. Check functional completeness, quality bar, time and scope constraints, and real states, content lengths, roles, and input methods.
 
-When `impeccable context` printed `INSTRUMENTS`, run `{{scripts_path}}/impeccable measure align <target>` and `{{scripts_path}}/impeccable shot <target> --view guides`, inspect the guides view, fix real findings at their shared CSS or layout root, and rerun `measure align` to confirm they clear.
+When `impeccable context` printed `INSTRUMENTS`, run `{{scripts_path}}/impeccable measure align <target>` (pass `--selector <scope>` when polishing a named section or component, and ignore any finding outside scope). If it reports no in-scope findings, skip `--view guides` and do not rerun `measure align`. Only when real in-scope findings appear, run `{{scripts_path}}/impeccable shot <target> --view guides` to inspect them, fix them within scope, and rerun `measure align` once to confirm they clear.
 
 If a prior critique exists, read it as one input:
 
