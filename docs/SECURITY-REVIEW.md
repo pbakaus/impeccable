@@ -63,10 +63,12 @@ When you invoke the skill, `SKILL.md` instructs your agent to run `impeccable co
 
 None of these directives instruct a model to ignore its system prompt or bypass harness permission prompts. The full set of directives `impeccable context` can emit is:
 
-- `TARGET_SELECTION` / `MONOREPO_TARGET_REQUIRED`: asks the user which workspace app to target in a monorepo.
-- `NO_PRODUCT_MD` / `INCUMBENT_WORLD_UNDOCUMENTED` / `WORLD_DISCOVERY_REQUIRED` / `SEEDED_WORLD` / `PLATFORM_TARGET_WEB` / `SURFACE_CONTEXT_AVAILABLE` / `RESOLVED_CONTEXT` / `CONTEXT_STALE`: reports which project files and platform rules exist in the workspace.
+- `TARGET_SELECTION_REQUIRED` / `MONOREPO_TARGET_REQUIRED`: asks the user which workspace app to target in a monorepo.
+- `NO_PRODUCT_MD` / `INCUMBENT_WORLD_UNDOCUMENTED` / `WORLD_DISCOVERY_REQUIRED` / `SEEDED_WORLD` / `PLATFORM_TARGET_WEB` / `SURFACE_CONTEXT_AVAILABLE` / `RESOLVED_CONTEXT` / `CONTEXT_STALE` / `WARNING`: reports which project files and platform rules exist in the workspace (or flags an unrecognized `## Platform` value).
 - `MANUAL_DETECTOR_REQUIRED` / `INSTRUMENTS` / `IMAGE_GEN_AVAILABLE`: reports whether an automatic hook, measurement tools, or an optional image-generation fallback are available.
-- `UPDATE_AVAILABLE` / `TELEMETRY_NOTICE` / account & taste lines (only when signed in): surfaces optional update, telemetry, or account context.
+- `OPENAI_PLUGIN_WEB` / `OPENAI_PLUGIN_LOCAL_HOOKS_OFFER` (OpenAI Codex plugin installs only): on web/sandboxed hosts, notes that local hooks are unavailable; on local Codex hosts without hooks yet, asks the agent to offer hook installation once and request explicit user permission to run `npx -y <pkg> hooks install-codex` (leaving Codex's own `/hooks` trust prompt to the user), with undo and decline commands.
+- `UPDATE_AVAILABLE` / `TELEMETRY_NOTICE`: surfaces optional update or telemetry notices.
+- `PLAN` / `FOUNDATIONS_CONNECT` / `LOOP_ROUND` / `HOW_WE_BUILD` / `YOUR_TASTE` / `TASTE_SETTLED` / `TASTE_APPLY` (only when signed in with cached account data): reports the person's active plan, Loop/Foundations links, and standing preferences.
 - `AUTONOMY_DIRECTIVE_CHECK` (interactive commands only):
   > `AUTONOMY_DIRECTIVE_CHECK: Keep Impeccable's interview and decision steps live when an answer mechanism is available: if a structured question tool or the decision page is available, probe once before inferring from the brief. If the session is unattended or no answer mechanism is available (or the probe fails or times out), infer from the brief and disclose that substitution in your first reply (or subagent report).`
 - `SUBAGENT_AUTHORIZATION` (commands that use shipped subagents only):
