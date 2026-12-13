@@ -1847,3 +1847,102 @@ fn account_served_design_file_feeds_context_and_lookup_until_local_or_logout() {
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("No DESIGN.md here"));
 }
+
+#[test]
+fn login_auth_only_streams_single_url_and_skips_install_mcp_and_followups() {
+    let fake = Fake::start();
+    let mut env = fake.env("cli-login-auth-only");
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    // Remove the pre-seeded skill so `impeccable_skills::commands::installed` is false
+    // and a normal `login` would run `install -y` before signing in.
+    std::fs::remove_dir_all(home.join(".claude/skills")).unwrap();
+    std::fs::create_dir_all(home.join(".cursor")).unwrap();
+    // Point IMPECCABLE_HOME at `<HOME>/.impeccable` so `own_home` is false (normal
+    // login would run `add_mcp` and touch harness configs if not skipped).
+    env.insert(
+        "IMPECCABLE_HOME".into(),
+        home.join(".impeccable").to_string_lossy().into_owned(),
+    );
+    env.insert("CI".into(), "1".into());
+    env.insert("IMPECCABLE_NO_KEYCHAIN_PROMPT".into(), "1".into());
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+
+    // 1. `--help` documents `--auth-only` and writes nothing.
+    let help = impeccable(&env, &["login", "--auth-only", "--help"])
+        .current_dir(&home)
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let help_out = String::from_utf8_lossy(&help.stdout);
+    assert!(help_out.contains("--auth-only"), "{help_out}");
+    assert!(!home.join(".claude/skills").exists());
+
+    // 2. Unknown flag fails cleanly and installs nothing.
+    let bad = impeccable(&env, &["login", "--auth-only", "--bogus"])
+        .current_dir(&home)
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(!home.join(".claude/skills").exists());
+
+    // 3. Piped subprocess sign-in with CI=1 + IMPECCABLE_NO_KEYCHAIN_PROMPT=1:
+    //    must flush one URL line immediately before blocking on the loopback callback.
+    let run_auth_only = |args: &[&str]| {
+        let mut child = impeccable(&env, args)
+            .current_dir(&home)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let mut url = String::new();
+        let n = reader.read_line(&mut url).unwrap();
+        assert!(n > 0, "expected flushed authorization URL on stdout before exit");
+        assert!(
+            url.starts_with("http://") || url.starts_with("https://"),
+            "stdout must carry only the authorize URL: {url:?}"
+        );
+        browser(url.trim());
+        let mut rest = String::new();
+        std::io::Read::read_to_string(&mut reader, &mut rest).unwrap();
+        let status = child.wait().unwrap();
+        let mut err = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err).unwrap();
+        assert!(status.success(), "login failed ({status:?}): {err}");
+        assert!(rest.is_empty(), "stdout must contain only the single URL line: {rest:?}");
+        err
+    };
+
+    let err = run_auth_only(&["login", "--auth-only", "--no-browser"]);
+    assert!(err.contains("Signed in to"), "{err}");
+    assert!(!err.contains("You're signed in"), "summary must be skipped: {err}");
+    assert!(!err.contains("Loop"), "Loop follow-up must be skipped: {err}");
+
+    // Verify credentials are stored and readable.
+    let who = impeccable(&env, &["whoami", "--json"])
+        .current_dir(&home)
+        .output()
+        .unwrap();
+    assert!(who.status.success());
+    let who_json: serde_json::Value = serde_json::from_slice(&who.stdout).unwrap();
+    assert_eq!(who_json["signed_in"].as_bool(), Some(true), "{who_json}");
+
+    // Verify zero skill/MCP/browser-host/post-login server side effects.
+    assert!(!home.join(".claude/skills").exists(), "skill install must be skipped");
+    assert!(!home.join(".cursor/skills").exists(), "skill install must be skipped");
+    assert!(!home.join(".cursor/mcp.json").exists(), "MCP setup must be skipped");
+    assert!(!home.join(".claude.json").exists(), "MCP setup must be skipped");
+    assert!(!home.join(".impeccable/browser").exists(), "browser host setup must be skipped");
+    assert_eq!(fake.hits("/cli/v1/sharing"), 0, "sharing sync must be skipped");
+    assert_eq!(fake.hits("/cli/v1/setup/report"), 0, "setup report must be skipped");
+    assert_eq!(fake.hits("/cli/v1/setup/status"), 0, "setup status summary must be skipped");
+
+    // 4. `--force` re-signs in cleanly with the same single-line stdout & zero side effects.
+    let err2 = run_auth_only(&["login", "--auth-only", "--no-browser", "--force"]);
+    assert!(err2.contains("Signed in to"), "{err2}");
+    assert!(!home.join(".claude/skills").exists());
+    assert!(!home.join(".cursor/mcp.json").exists());
+    assert_eq!(fake.hits("/cli/v1/sharing"), 0);
+    assert_eq!(fake.hits("/cli/v1/setup/report"), 0);
+    assert_eq!(fake.hits("/cli/v1/setup/status"), 0);
+}

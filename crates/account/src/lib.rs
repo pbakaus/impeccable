@@ -262,7 +262,7 @@ pub fn run_login(args: &[String], io: &mut Io) -> i32 {
         io.out(LOGIN_USAGE);
         return 0;
     }
-    if unknown_args(args, &["--no-browser", "--force"], io, "login") {
+    if unknown_args(args, &["--no-browser", "--force", "--auth-only"], io, "login") {
         return 1;
     }
     let skip = if has_flag(args, "--force") { Skip::Never } else { Skip::UnlessStale };
@@ -351,6 +351,9 @@ fn sign_in_with_loop(io: &mut Io, no_browser: bool, skip: Skip, loop_opt_in: boo
         }
         if no_browser {
             io.out(&format!("{url}\n"));
+            // Flush immediately so callers reading stdout over a pipe receive the
+            // authorization URL before `pending.wait()` blocks on the loopback callback.
+            let _ = io.stdout.flush();
         } else if open_browser(url) {
             io.err(&format!(
                 // The link alone on its line, so a terminal that wraps it never splits it inside a sentence.
@@ -610,7 +613,7 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
     }
 }
 
-const LOGIN_USAGE: &str = "Usage: impeccable login [--no-browser] [--force]
+const LOGIN_USAGE: &str = "Usage: impeccable login [--no-browser] [--force] [--auth-only]
 
 Set up Impeccable: installs the skills for your coding tools first if they aren't
 there yet (as `impeccable install -y` does), then signs in to your Impeccable
@@ -619,6 +622,7 @@ account in the browser. Already signed in, it says so and opens nothing.
 Options:
   --no-browser   Print the sign-in link on stdout instead of opening a browser
   --force        Sign in again even when already signed in
+  --auth-only    Sign in only; skip skill install, MCP setup, and post-login follow-ups
 ";
 
 /// Start the system browser on `url`. Never through a shell: the URL is an

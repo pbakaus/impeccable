@@ -155,12 +155,15 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             // Login is the one setup command: with no skill in place for this machine's
             // agents yet, it installs as `install -y` does, then signs in.
             let help = rest.iter().any(|a| a == "--help" || a == "-h");
+            let auth_only = rest.iter().any(|a| a == "--auth-only");
             // While the service keeps sign-in closed (production before launch), a missing
             // skill is installed and login stops there, naming no account.
-            // Only a valid login installs: help or a mistyped option goes straight to
-            // login, which answers it, and nothing is written.
-            let valid = rest.iter().all(|a| matches!(a.as_str(), "--no-browser" | "--force"));
-            if valid && !impeccable_skills::commands::installed(io) {
+            // Only a valid login installs: help, `--auth-only`, or a mistyped option goes
+            // straight to login, and nothing is installed.
+            let valid = rest
+                .iter()
+                .all(|a| matches!(a.as_str(), "--no-browser" | "--force" | "--auth-only"));
+            if valid && !auth_only && !impeccable_skills::commands::installed(io) {
                 let install = vec!["install".to_string(), "-y".to_string()];
                 if !impeccable_account::sign_in_offered(io) {
                     let code = impeccable_skills::run(&install, io);
@@ -184,8 +187,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 }
             }
             let code = impeccable_account::run_login(rest, io);
-            // Help exits 0 too; only a finished sign-in earns the follow-ups.
-            if code == 0 && !help {
+            // Help exits 0 too; only a full finished sign-in earns the follow-ups.
+            if code == 0 && !help && !auth_only {
                 if let Ok(account) = impeccable_account::config::Account::from_env(&io.env) {
                     impeccable_account::uploads::sync_from_server(io, &account);
                 }
