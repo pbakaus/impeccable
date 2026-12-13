@@ -182,34 +182,26 @@ pub(crate) struct StalePathBinary {
 /// the running engine is reported as stale.
 const MIN_SAFE_ENGINE: (u64, u64, u64) = (0, 1, 44);
 
-/// Scan `io.env["PATH"]` for older `impeccable` executables (bounded timeout
-/// via `engine-probe`, symlink-safe, skipping relative entries and
-/// `current_exe`). Never deletes or modifies anything on disk.
-pub(crate) fn find_stale_path_binaries(io: &Io) -> Vec<StalePathBinary> {
-    if io
-        .env
-        .get("IMPECCABLE_NO_PATH_PROBE")
-        .is_some_and(|v| !v.is_empty() && v != "0")
-    {
-        return Vec::new();
-    }
-    let Some(path_env) = io.env.get("PATH").filter(|s| !s.is_empty()) else {
-        return Vec::new();
-    };
-    let current_exe = std::env::current_exe().ok();
-    find_stale_path_binaries_in(path_env, current_exe.as_deref(), crate::VERSION)
+/// Max age of a cached `PATH` probe result when the `PATH` candidate
+/// fingerprint (paths + canonical targets + file size/mtime) is unchanged.
+const STALE_PATH_CACHE_TTL_SECS: u64 = 600;
+const STALE_PATH_CACHE_FILE: &str = "stale-path-cache.json";
+
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
-pub(crate) fn find_stale_path_binaries_in(
+/// Pure-`stat` walk of `PATH` collecting trusted `impeccable` candidates and a
+/// SHA-256 fingerprint of `(current_version, current_exe, PATH, candidate
+/// metadata)`. Spawns zero subprocesses.
+fn collect_path_candidates(
     path_env: &str,
     current_exe: Option<&Path>,
     current_version: &str,
-) -> Vec<StalePathBinary> {
-    let min_safe = semver::Version::new(MIN_SAFE_ENGINE.0, MIN_SAFE_ENGINE.1, MIN_SAFE_ENGINE.2);
-    let threshold = match parse_plain_semver(current_version) {
-        Some(cur) if cur > min_safe => cur,
-        _ => min_safe,
-    };
+) -> (String, Vec<(PathBuf, PathBuf)>) {
     let current_canon = current_exe.and_then(|p| fs::canonicalize(p).ok());
     let exe_name = if cfg!(windows) {
         "impeccable.exe"
@@ -218,12 +210,19 @@ pub(crate) fn find_stale_path_binaries_in(
     };
     let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
     let mut seen_canon: HashSet<PathBuf> = HashSet::new();
-    let mut stale = Vec::new();
-    let total_deadline = Instant::now() + Duration::from_secs(4);
-    let mut probed = 0usize;
+    let mut candidates: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut hasher = Sha256::new();
+    hasher.update(b"stale-path-v1\0");
+    hasher.update(current_version.as_bytes());
+    hasher.update(b"\0");
+    if let Some(cur) = current_canon.as_deref().or(current_exe) {
+        hasher.update(cur.to_string_lossy().as_bytes());
+    }
+    hasher.update(b"\0");
+    hasher.update(path_env.as_bytes());
 
     for dir in std::env::split_paths(path_env) {
-        if probed >= 8 || Instant::now() >= total_deadline {
+        if candidates.len() >= 8 {
             break;
         }
         // Never execute relative PATH entries (e.g. `.` or `""`) inside a workspace.
@@ -254,22 +253,238 @@ pub(crate) fn find_stale_path_binaries_in(
         if !seen_canon.insert(canon.clone()) {
             continue;
         }
-        probed += 1;
+        hasher.update(b"\0cand:");
+        hasher.update(cand.to_string_lossy().as_bytes());
+        hasher.update(b"=");
+        hasher.update(canon.to_string_lossy().as_bytes());
+        hasher.update(b":");
+        hasher.update(meta.len().to_le_bytes());
+        if let Ok(mtime) = meta.modified() {
+            if let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH) {
+                hasher.update(dur.as_secs().to_le_bytes());
+                hasher.update(dur.subsec_nanos().to_le_bytes());
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            hasher.update(meta.dev().to_le_bytes());
+            hasher.update(meta.ino().to_le_bytes());
+        }
+        candidates.push((cand, canon));
+    }
+
+    let digest = hasher.finalize();
+    let mut fp = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut fp, "{b:02x}");
+    }
+    (fp, candidates)
+}
+
+fn read_stale_path_cache(impeccable_home: &Path, fingerprint: &str) -> Option<Vec<StalePathBinary>> {
+    if is_symlink(impeccable_home) || !impeccable_home.is_dir() {
+        return None;
+    }
+    let path = impeccable_home.join(STALE_PATH_CACHE_FILE);
+    let lmeta = fs::symlink_metadata(&path).ok()?;
+    if !lmeta.file_type().is_file() || lmeta.len() > 64 * 1024 {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions.
+        if lmeta.uid() != unsafe { libc::geteuid() } || (lmeta.mode() & 0o077) != 0 {
+            return None;
+        }
+    }
+    let bytes = fs::read(&path).ok()?;
+    let cache: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    if cache.get("version").and_then(serde_json::Value::as_u64) != Some(1)
+        || cache.get("fingerprint").and_then(serde_json::Value::as_str) != Some(fingerprint)
+    {
+        return None;
+    }
+    let checked_at = cache.get("checkedAt").and_then(serde_json::Value::as_u64)?;
+    let now = unix_now_secs();
+    if checked_at > now.saturating_add(60)
+        || now.saturating_sub(checked_at) > STALE_PATH_CACHE_TTL_SECS
+    {
+        return None;
+    }
+    let arr = cache.get("stale").and_then(serde_json::Value::as_array)?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let p = item.get("path").and_then(serde_json::Value::as_str)?;
+        let v = item.get("version").and_then(serde_json::Value::as_str)?;
+        out.push(StalePathBinary {
+            path: PathBuf::from(p),
+            version: v.to_string(),
+        });
+    }
+    Some(out)
+}
+
+fn write_stale_path_cache(impeccable_home: &Path, fingerprint: &str, stale: &[StalePathBinary]) {
+    // Only write into an existing non-symlink `<IMPECCABLE_HOME>` directory so
+    // read-only invocations like `doctor` never create `~/.impeccable`.
+    if is_symlink(impeccable_home) || !impeccable_home.is_dir() {
+        return;
+    }
+    let path = impeccable_home.join(STALE_PATH_CACHE_FILE);
+    if is_symlink(&path) {
+        return;
+    }
+    let entries: Vec<serde_json::Value> = stale
+        .iter()
+        .map(|b| {
+            serde_json::json!({
+                "path": b.path.to_string_lossy(),
+                "version": b.version,
+            })
+        })
+        .collect();
+    let payload = serde_json::json!({
+        "version": 1,
+        "fingerprint": fingerprint,
+        "checkedAt": unix_now_secs(),
+        "stale": entries,
+    });
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        let _ = write_atomic(&path, &bytes, 0o600);
+    }
+}
+
+fn probe_candidates(
+    candidates: &[(PathBuf, PathBuf)],
+    current_version: &str,
+    total_budget: Duration,
+    per_probe_budget: Duration,
+) -> Vec<StalePathBinary> {
+    let min_safe = semver::Version::new(MIN_SAFE_ENGINE.0, MIN_SAFE_ENGINE.1, MIN_SAFE_ENGINE.2);
+    let threshold = match parse_plain_semver(current_version) {
+        Some(cur) if cur > min_safe => cur,
+        _ => min_safe,
+    };
+    let mut stale = Vec::new();
+    let total_deadline = Instant::now() + total_budget;
+    for (cand, canon) in candidates {
         let remaining = total_deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
         }
-        let budget = remaining.min(Duration::from_millis(1500));
-        if let Some(ver) = probe_path_candidate(&canon, budget) {
+        let budget = remaining.min(per_probe_budget);
+        if let Some(ver) = probe_path_candidate(canon, budget) {
             if ver < threshold {
                 stale.push(StalePathBinary {
-                    path: cand,
+                    path: cand.clone(),
                     version: ver.to_string(),
                 });
             }
         }
     }
     stale
+}
+
+/// Scan `io.env["PATH"]` for older `impeccable` executables (bounded timeout
+/// via `engine-probe`, symlink-safe, skipping relative entries and
+/// `current_exe`). Always probes fresh (for `update`) and refreshes the
+/// fingerprint cache when `<IMPECCABLE_HOME>` already exists. Never deletes
+/// or modifies anything on `PATH`.
+pub(crate) fn find_stale_path_binaries(io: &Io) -> Vec<StalePathBinary> {
+    if io
+        .env
+        .get("IMPECCABLE_NO_PATH_PROBE")
+        .is_some_and(|v| !v.is_empty() && v != "0")
+    {
+        return Vec::new();
+    }
+    let Some(path_env) = io.env.get("PATH").filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let current_exe = std::env::current_exe().ok();
+    let (fp, candidates) = collect_path_candidates(path_env, current_exe.as_deref(), crate::VERSION);
+    let stale = if candidates.is_empty() {
+        Vec::new()
+    } else {
+        probe_candidates(
+            &candidates,
+            crate::VERSION,
+            Duration::from_secs(4),
+            Duration::from_millis(1500),
+        )
+    };
+    if let Some(home) = impeccable_account::config::impeccable_home(&io.env) {
+        write_stale_path_cache(&home, &fp, &stale);
+    }
+    stale
+}
+
+/// Cached variant for frequent read-only checks (`doctor`, `loop status`):
+/// returns immediately (<1 ms) when the `PATH` candidate fingerprint is
+/// unchanged within 10 minutes, and bounds any cache-miss probe to 1.5 s total.
+pub(crate) fn find_stale_path_binaries_cached(io: &Io) -> Vec<StalePathBinary> {
+    if io
+        .env
+        .get("IMPECCABLE_NO_PATH_PROBE")
+        .is_some_and(|v| !v.is_empty() && v != "0")
+    {
+        return Vec::new();
+    }
+    let Some(path_env) = io.env.get("PATH").filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let current_exe = std::env::current_exe().ok();
+    let home = impeccable_account::config::impeccable_home(&io.env);
+    find_stale_path_binaries_cached_in(
+        path_env,
+        current_exe.as_deref(),
+        crate::VERSION,
+        home.as_deref(),
+    )
+}
+
+pub(crate) fn find_stale_path_binaries_cached_in(
+    path_env: &str,
+    current_exe: Option<&Path>,
+    current_version: &str,
+    impeccable_home: Option<&Path>,
+) -> Vec<StalePathBinary> {
+    let (fp, candidates) = collect_path_candidates(path_env, current_exe, current_version);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    if let Some(home) = impeccable_home {
+        if let Some(cached) = read_stale_path_cache(home, &fp) {
+            return cached;
+        }
+    }
+    let stale = probe_candidates(
+        &candidates,
+        current_version,
+        Duration::from_millis(1500),
+        Duration::from_millis(750),
+    );
+    if let Some(home) = impeccable_home {
+        write_stale_path_cache(home, &fp, &stale);
+    }
+    stale
+}
+
+pub(crate) fn find_stale_path_binaries_in(
+    path_env: &str,
+    current_exe: Option<&Path>,
+    current_version: &str,
+) -> Vec<StalePathBinary> {
+    let (_fp, candidates) = collect_path_candidates(path_env, current_exe, current_version);
+    probe_candidates(
+        &candidates,
+        current_version,
+        Duration::from_secs(4),
+        Duration::from_millis(1500),
+    )
 }
 
 /// Verify that a `PATH` candidate and its resolved canonical target are
@@ -1132,6 +1347,64 @@ mod tests {
             warn_stale_path_binaries(&[flag.into()], &mut io_q);
             assert!(cap_q.stderr.borrow().is_empty(), "{flag} must suppress stderr warning");
         }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cached_path_probe_skips_reprobing_when_unchanged_and_invalidates_on_change() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = temp_root("stale-path-cache");
+        let home = base.join("impeccable-home");
+        let dir_old = base.join("bin-old");
+        let dir_cur = base.join("bin-cur");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&dir_old).unwrap();
+        fs::create_dir_all(&dir_cur).unwrap();
+
+        let count_file = base.join("probe-count.txt");
+        let old_bin = dir_old.join("impeccable");
+        let cur_bin = dir_cur.join("impeccable");
+        let script = format!(
+            "#!/bin/sh\necho x >> '{}'\necho 'impeccable-engine 0.1.30'\n",
+            count_file.display()
+        );
+        fs::write(&old_bin, &script).unwrap();
+        fs::set_permissions(&old_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&cur_bin, "#!/bin/sh\necho 'impeccable-engine 0.1.48'\n").unwrap();
+        fs::set_permissions(&cur_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let path_env = std::env::join_paths([dir_old.as_path(), dir_cur.as_path()])
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        // 1. First cached call probes once and writes the cache.
+        let first = find_stale_path_binaries_cached_in(&path_env, Some(&cur_bin), "0.1.48", Some(&home));
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].version, "0.1.30");
+        assert_eq!(fs::read_to_string(&count_file).unwrap().lines().count(), 1);
+
+        // 2. Second cached call with identical PATH & binary metadata returns cached result without probing.
+        let second = find_stale_path_binaries_cached_in(&path_env, Some(&cur_bin), "0.1.48", Some(&home));
+        assert_eq!(second, first);
+        assert_eq!(
+            fs::read_to_string(&count_file).unwrap().lines().count(),
+            1,
+            "cache hit must not re-spawn probe binary"
+        );
+
+        // 3. Updating the binary in place changes size/mtime -> invalidates cache immediately.
+        let upgraded = format!(
+            "#!/bin/sh\necho x >> '{}'\necho 'impeccable-engine 0.1.48' # upgraded\n",
+            count_file.display()
+        );
+        fs::write(&old_bin, &upgraded).unwrap();
+        let third = find_stale_path_binaries_cached_in(&path_env, Some(&cur_bin), "0.1.48", Some(&home));
+        assert!(third.is_empty(), "updated binary must invalidate cache immediately: {third:?}");
+        assert_eq!(fs::read_to_string(&count_file).unwrap().lines().count(), 2);
 
         let _ = fs::remove_dir_all(&base);
     }

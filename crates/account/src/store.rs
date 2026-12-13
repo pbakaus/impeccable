@@ -606,6 +606,17 @@ impl Store {
         self.try_secret(state)
     }
 
+    /// Read a private file-store secret copy if one exists beside `state.json`
+    /// for the same sign-in generation. Used during non-interactive logout so a
+    /// Keychain sign-in whose file copy is present can still revoke its grant.
+    pub(crate) fn file_secret_fallback(&self, state: &State) -> Option<Secret> {
+        read_private(&self.dir.join("credentials.json"))
+            .ok()
+            .flatten()
+            .and_then(|b| serde_json::from_slice::<Secret>(&b).ok())
+            .filter(|sec| sec.generation == state.generation)
+    }
+
     /// Whether a non-interactive caller (MCP server, background worker) can
     /// save a rotated token to `state.backend` without raising a keychain UI.
     /// Checked before spending a single-use refresh token on the server.

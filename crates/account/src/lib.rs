@@ -191,40 +191,72 @@ pub fn login_with_loop(
     })
 }
 
+/// Outcome of signing out locally and attempting best-effort server revocation.
+#[derive(Debug, Clone)]
+pub struct LogoutOutcome {
+    pub account: Account,
+    /// True when a signed-in Keychain entry could not be read without a Keychain
+    /// prompt (unsigned macOS release or `IMPECCABLE_NO_KEYCHAIN_PROMPT=1`) and
+    /// no file copy was present, so the server grant was not revoked.
+    pub keychain_revoke_skipped: bool,
+}
+
 /// Sign out: tombstone and delete locally under the lock, then revoke the
 /// grant at the service (best effort). Returns whether anyone was signed in.
 pub fn logout(env: &HashMap<String, String>) -> Result<Option<Account>, String> {
+    logout_outcome(env).map(|o| o.map(|x| x.account))
+}
+
+/// Like [`logout`], also reporting whether Keychain-protected token revocation
+/// was skipped to avoid raising a macOS Keychain prompt.
+pub fn logout_outcome(env: &HashMap<String, String>) -> Result<Option<LogoutOutcome>, String> {
     let account = Account::from_env(env)?;
     let store = Store::new(&account);
     let no_prompt = store::no_keychain_prompt_in(env);
-    logout_with(&account, &store, no_prompt, |lock, state| {
-        if no_prompt {
-            store.sign_out_noninteractive(lock, state, store::Backend::File)
-        } else {
-            store.sign_out(lock, state, store::Backend::File)
-        }
-    })
+    logout_with(
+        &account,
+        &store,
+        None,
+        no_prompt || store::macos_unsigned_release(),
+        |lock, state| {
+            if no_prompt {
+                store.sign_out_noninteractive(lock, state, store::Backend::File)
+            } else {
+                store.sign_out(lock, state, store::Backend::File)
+            }
+        },
+    )
 }
 
 fn logout_with(
     account: &Account,
     store: &Store,
-    no_keychain_prompt: bool,
+    state_override: Option<Option<store::State>>,
+    noninteractive_keychain_only: bool,
     sign_out: impl FnOnce(&store::Lock, Option<&store::State>) -> Result<(), String>,
-) -> Result<Option<Account>, String> {
-    let (was, revoke, sign_out_err) = {
+) -> Result<Option<LogoutOutcome>, String> {
+    let (was, revoke, keychain_revoke_skipped, sign_out_err) = {
         let lock = store.lock()?;
-        let state = store.state();
+        let state = match state_override {
+            Some(s) => s,
+            None => store.state(),
+        };
+        let was = state.as_ref().is_some_and(|s| s.signed_in);
+        let noninteractive_keychain = state
+            .as_ref()
+            .is_some_and(|s| s.signed_in && s.backend == store::Backend::Keychain && noninteractive_keychain_only);
         let secret = state.as_ref().and_then(|s| {
-            if s.backend == store::Backend::Keychain
-                && (store::macos_unsigned_release() || no_keychain_prompt)
-            {
-                store.try_secret_noninteractive(s).ok().flatten()
+            if noninteractive_keychain {
+                store
+                    .try_secret_noninteractive(s)
+                    .ok()
+                    .flatten()
+                    .or_else(|| store.file_secret_fallback(s))
             } else {
                 store.secret(s)
             }
         });
-        let was = state.as_ref().is_some_and(|s| s.signed_in);
+        let keychain_revoke_skipped = noninteractive_keychain && secret.is_none();
         // Always a tombstone, even with nothing stored: a sign-in still
         // waiting in the browser sees the generation move and stops. Even if
         // local secret deletion fails (e.g. a missing keychain), finish
@@ -237,7 +269,7 @@ fn logout_with(
         let revoke = state
             .and_then(|s| s.revocation_endpoint)
             .zip(secret.map(|s| s.refresh_token));
-        (was, revoke, sign_out_err)
+        (was, revoke, keychain_revoke_skipped, sign_out_err)
     };
     if let Some((endpoint, refresh_token)) = revoke {
         let _ = oauth::revoke(&http::Client::new(account), &endpoint, &refresh_token, None);
@@ -245,7 +277,18 @@ fn logout_with(
     if let Some(err) = sign_out_err {
         return Err(err);
     }
-    Ok(was.then_some(account.clone()))
+    Ok(was.then_some(LogoutOutcome {
+        account: account.clone(),
+        keychain_revoke_skipped,
+    }))
+}
+
+fn format_logout_stderr(outcome: &LogoutOutcome) -> String {
+    let mut out = format!("Signed out of {}.\n", outcome.account.display_name());
+    if outcome.keychain_revoke_skipped {
+        out.push_str("Note: couldn't read or remove the Keychain copy without a Keychain prompt, so this device's grant wasn't revoked at the server. Revoke it in your Impeccable account Settings if needed.\n");
+    }
+    out
 }
 
 fn has_flag(args: &[String], flag: &str) -> bool {
@@ -537,9 +580,9 @@ pub fn run_logout(args: &[String], io: &mut Io) -> i32 {
     if unknown_args(args, &[], io, "logout") {
         return 1;
     }
-    match logout(&io.env.clone()) {
-        Ok(Some(account)) => {
-            io.err(&format!("Signed out of {}.\n", account.display_name()));
+    match logout_outcome(&io.env.clone()) {
+        Ok(Some(outcome)) => {
+            io.err(&format_logout_stderr(&outcome));
             0
         }
         Ok(None) => {
@@ -819,7 +862,7 @@ mod plain_run_tests {
         let uploads_file = store.dir().join("uploads.json");
         std::fs::write(&uploads_file, b"{}").unwrap();
 
-        let res = logout_with(&account, &store, false, |lock, prev| {
+        let res = logout_with(&account, &store, None, false, |lock, prev| {
             store.sign_out(lock, prev, store::Backend::File)?;
             Err("simulated keychain delete failure".into())
         });
@@ -910,5 +953,96 @@ mod plain_run_tests {
         assert!(err.contains("Already signed in"), "{err}");
         assert!(err.contains("npx impeccable login --force"), "{err}");
         let _ = std::fs::remove_dir_all(&account.home);
+    }
+
+    #[test]
+    fn noninteractive_keychain_logout_warns_when_revoke_skipped_and_uses_file_copy_when_present() {
+        let home = std::env::temp_dir().join(format!("logout-kc-note-{}", oauth::random_b64(12)));
+        let issuer = "http://127.0.0.1:1".to_string();
+        let account = Account {
+            home: home.clone(),
+            issuer: issuer.clone(),
+        };
+        let store = Store::new(&account);
+        let state = store::State {
+            taste: false,
+            scopes: Vec::new(),
+            schema: 1,
+            issuer: issuer.clone(),
+            generation: 1,
+            signed_in: true,
+            backend: store::Backend::Keychain,
+            token_endpoint: format!("{issuer}/oauth/token"),
+            revocation_endpoint: Some(format!("{issuer}/oauth/revoke")),
+            login: 1,
+            signed_out_at: 0,
+            file_until_signed: false,
+            pending_file_cleanup: false,
+            keychain_migration_attempted: false,
+        };
+        store.write_state(&state).unwrap();
+
+        // 1. Keychain-backed sign-in with non-interactive guard and no file copy:
+        // signs out locally and reports keychain_revoke_skipped with an explicit stderr note.
+        let outcome = logout_with(
+            &account,
+            &store,
+            Some(Some(state.clone())),
+            true,
+            |lock, prev| store.sign_out_noninteractive(lock, prev, store::Backend::File),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(outcome.keychain_revoke_skipped);
+        let err = format_logout_stderr(&outcome);
+        assert!(err.contains("Signed out of"), "{err}");
+        assert!(
+            err.contains("grant wasn't revoked at the server"),
+            "expected explicit stderr note when Keychain revoke is skipped: {err}"
+        );
+        assert!(!store.recorded_state().unwrap().signed_in);
+
+        // 2. Same Keychain state, but a matching-generation private file copy exists:
+        // logout uses the file copy for revocation and does NOT emit the skipped-revoke note.
+        let secret = store::Secret {
+            generation: 2,
+            refresh_token: "rt_file_fallback".into(),
+            access_token: "at_2".into(),
+            access_expires_at: session::now() + 600,
+        };
+        let file_state = store::State {
+            generation: 2,
+            backend: store::Backend::File,
+            ..state.clone()
+        };
+        {
+            let lock = store.lock().unwrap();
+            store.save(&lock, &file_state, &secret).unwrap();
+        }
+        let kc_state = store::State {
+            generation: 2,
+            backend: store::Backend::Keychain,
+            ..state
+        };
+        store.write_state(&kc_state).unwrap();
+        let outcome2 = logout_with(
+            &account,
+            &store,
+            Some(Some(kc_state)),
+            true,
+            |lock, prev| store.sign_out_noninteractive(lock, prev, store::Backend::File),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!outcome2.keychain_revoke_skipped);
+        let err2 = format_logout_stderr(&outcome2);
+        assert!(err2.contains("Signed out of"), "{err2}");
+        assert!(
+            !err2.contains("grant wasn't revoked"),
+            "file copy should allow revocation without the skipped note: {err2}"
+        );
+        assert!(!store.recorded_state().unwrap().signed_in);
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
