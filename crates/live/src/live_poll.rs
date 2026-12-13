@@ -138,56 +138,79 @@ fn parse_reply_args(args: &[String], env: &Env, cwd: &str) -> Result<Option<Repl
             ))
         }
     };
-    let file_idx = args.iter().position(|a| a == "--file");
-    let file = file_idx.and_then(|i| args.get(i + 1).cloned());
-    let data_idx = args.iter().position(|a| a == "--data");
-    let data_file_idx = args.iter().position(|a| a == "--data-file");
-    if data_idx.is_some() && data_file_idx.is_some() {
+    let mut file: Option<String> = None;
+    let mut data_raw: Option<String> = None;
+    let mut data_file: Option<String> = None;
+    let mut seen_data = false;
+    let mut seen_data_file = false;
+    let mut message: Option<String> = None;
+    let mut i = reply_idx + 3;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--file" => {
+                if let Some(v) = args.get(i + 1) {
+                    file = Some(v.clone());
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            "--data" => {
+                seen_data = true;
+                if let Some(v) = args.get(i + 1) {
+                    data_raw = Some(v.clone());
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            "--data-file" => {
+                seen_data_file = true;
+                let Some(v) = args.get(i + 1).filter(|p| !p.is_empty()) else {
+                    return Err(format!("{}\nMissing file path after --data-file.", usage));
+                };
+                data_file = Some(v.clone());
+                i += 2;
+            }
+            a if a.starts_with("--") || a.is_empty() => {
+                i += 1;
+            }
+            a => {
+                if message.is_none() {
+                    message = Some(a.to_string());
+                }
+                i += 1;
+            }
+        }
+    }
+    if seen_data && seen_data_file {
         return Err("Use either --data or --data-file, not both.".to_string());
     }
     let mut data: Option<Value> = None;
-    if let Some(i) = data_idx {
-        if let Some(raw) = args.get(i + 1) {
-            match serde_json::from_str::<Value>(raw) {
-                Ok(v) => data = Some(v),
-                Err(_) => {
-                    let msg = crate::json_error::json_parse_error(raw)
-                        .unwrap_or_else(|| "Unexpected token".to_string());
-                    return Err(format!("--data must be valid JSON: {}", msg));
-                }
-            }
-        }
-    } else if let Some(i) = data_file_idx {
-        let Some(path) = args.get(i + 1).filter(|p| !p.is_empty()) else {
-            return Err(format!("{}\nMissing file path after --data-file.", usage));
-        };
-        let raw = std::fs::read_to_string(path)
-            .map_err(|e| format!("Could not read --data-file {}: {}", path, e))?;
+    if let Some(raw) = data_raw {
         match serde_json::from_str::<Value>(&raw) {
             Ok(v) => data = Some(v),
             Err(_) => {
                 let msg = crate::json_error::json_parse_error(&raw)
                     .unwrap_or_else(|| "Unexpected token".to_string());
-                return Err(format!("--data-file must contain valid JSON: {}", msg));
+                return Err(format!("--data must be valid JSON: {}", msg));
+            }
+        }
+    } else if let Some(path) = data_file {
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| format!("Could not read --data-file {}: {}", path, e))?;
+        match serde_json::from_str::<Value>(&raw) {
+            Ok(v) => data = Some(v),
+            Err(e) => {
+                // Never echo file contents in stderr on parse failure.
+                return Err(format!(
+                    "--data-file must contain valid JSON (line {}, column {}).",
+                    e.line(),
+                    e.column()
+                ));
             }
         }
     }
-    let file_next = file_idx.map(|i| i + 1);
-    let data_next = data_idx.map(|i| i + 1);
-    let data_file_next = data_file_idx.map(|i| i + 1);
-    let message = args.iter().enumerate().find_map(|(i, a)| {
-        if i > reply_idx + 2
-            && !a.starts_with("--")
-            && Some(i) != file_next
-            && Some(i) != data_next
-            && Some(i) != data_file_next
-            && !a.is_empty()
-        {
-            Some(a.clone())
-        } else {
-            None
-        }
-    });
     Ok(Some(Reply {
         id,
         ty: status,
@@ -1040,9 +1063,9 @@ mod tests {
         ];
         assert!(parse_reply_args(&both, &Env::new(), ".").is_err());
 
-        // Reject invalid JSON in --data-file.
+        // Reject invalid JSON in --data-file without echoing file contents.
         let bad_path = dir.join("bad.json");
-        std::fs::write(&bad_path, "{not-json").unwrap();
+        std::fs::write(&bad_path, "SECRET_TOKEN_MUST_NOT_ECHO").unwrap();
         let bad: Vec<String> = vec![
             "--reply".into(),
             "ab12cd34".into(),
@@ -1050,7 +1073,9 @@ mod tests {
             "--data-file".into(),
             bad_path.to_string_lossy().into_owned(),
         ];
-        assert!(parse_reply_args(&bad, &Env::new(), ".").is_err());
+        let err = parse_reply_args(&bad, &Env::new(), ".").err().unwrap();
+        assert!(err.contains("--data-file must contain valid JSON"), "{err}");
+        assert!(!err.contains("SECRET_TOKEN_MUST_NOT_ECHO"), "{err}");
 
         // Reject missing path.
         let missing: Vec<String> = vec![
@@ -1060,6 +1085,19 @@ mod tests {
             "--data-file".into(),
         ];
         assert!(parse_reply_args(&missing, &Env::new(), ".").is_err());
+
+        // Positional message after --data-file is parsed in order without swallowing the path.
+        let with_msg: Vec<String> = vec![
+            "--reply".into(),
+            "ab12cd34".into(),
+            "done".into(),
+            "--data-file".into(),
+            payload_path.to_string_lossy().into_owned(),
+            "note".into(),
+        ];
+        let parsed_msg = parse_reply_args(&with_msg, &Env::new(), ".").unwrap().unwrap();
+        assert_eq!(parsed_msg.message.as_deref(), Some("note"));
+        assert_eq!(parsed_msg.data.unwrap()["status"], json!("done"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
