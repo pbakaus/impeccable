@@ -1849,16 +1849,39 @@ fn account_served_design_file_feeds_context_and_lookup_until_local_or_logout() {
 }
 
 #[test]
-fn login_auth_only_streams_single_url_and_skips_install_mcp_and_followups() {
+fn login_auth_only_streams_single_url_and_skips_install_pro_mcp_and_followups() {
     let fake = Fake::start();
+    fake.route("GET", "/cli/v1/setup", 200, vec![("content-type", "application/json".into())], SETUP);
     let mut env = fake.env("cli-login-auth-only");
     let home = std::path::PathBuf::from(&env["HOME"]);
     // Remove the pre-seeded skill so `impeccable_skills::commands::installed` is false
     // and a normal `login` would run `install -y` before signing in.
     std::fs::remove_dir_all(home.join(".claude/skills")).unwrap();
     std::fs::create_dir_all(home.join(".cursor")).unwrap();
-    // Point IMPECCABLE_HOME at `<HOME>/.impeccable` so `own_home` is false (normal
-    // login would run `add_mcp` and touch harness configs if not skipped).
+    // Seed a Loop app bundle and a fake `claude` on PATH so a normal login would also
+    // run `loop_install::after_login` and print the Loop connect offer.
+    let macos = home.join("Applications/Impeccable Loop.app/Contents/MacOS");
+    std::fs::create_dir_all(&macos).unwrap();
+    std::fs::write(macos.join("loop-hook"), "#!/bin/sh\nexit 0\n").unwrap();
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, "#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut path_entries = vec![bin];
+    if let Some(existing) = std::env::var_os("PATH") {
+        path_entries.extend(std::env::split_paths(&existing));
+    }
+    env.insert(
+        "PATH".into(),
+        std::env::join_paths(path_entries)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+    );
+    env.insert("IMPECCABLE_ANTIGRAVITY_BIN".into(), home.join("no-antigravity").display().to_string());
+    env.insert("IMPECCABLE_CURSOR_BIN".into(), home.join("no-cursor").display().to_string());
     env.insert(
         "IMPECCABLE_HOME".into(),
         home.join(".impeccable").to_string_lossy().into_owned(),
@@ -1885,10 +1908,10 @@ fn login_auth_only_streams_single_url_and_skips_install_mcp_and_followups() {
     assert!(!bad.status.success());
     assert!(!home.join(".claude/skills").exists());
 
-    // 3. Piped subprocess sign-in with CI=1 + IMPECCABLE_NO_KEYCHAIN_PROMPT=1:
-    //    must flush one URL line immediately before blocking on the loopback callback.
-    let run_auth_only = |args: &[&str]| {
-        let mut child = impeccable(&env, args)
+    // Helper: run `login --auth-only --no-browser ...` over a pipe and assert
+    // the single authorize URL line flushes before `pending.wait()` blocks.
+    let run_auth_only = |run_env: &std::collections::HashMap<String, String>, args: &[&str]| {
+        let mut child = impeccable(run_env, args)
             .current_dir(&home)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1913,12 +1936,14 @@ fn login_auth_only_streams_single_url_and_skips_install_mcp_and_followups() {
         err
     };
 
-    let err = run_auth_only(&["login", "--auth-only", "--no-browser"]);
+    // 3. Piped subprocess sign-in with CI=1 + IMPECCABLE_NO_KEYCHAIN_PROMPT=1:
+    //    must succeed, flush immediately, and skip skill install, Pro refresh, and router follow-ups.
+    let err = run_auth_only(&env, &["login", "--auth-only", "--no-browser"]);
     assert!(err.contains("Signed in to"), "{err}");
-    assert!(!err.contains("You're signed in"), "summary must be skipped: {err}");
-    assert!(!err.contains("Loop"), "Loop follow-up must be skipped: {err}");
+    assert!(!err.contains("Pro rules:"), "Pro engine refresh must be skipped: {err}");
+    assert!(!err.contains("Connected: Impeccable CLI."), "setup summary must be skipped: {err}");
+    assert!(!err.contains("Loop is installed"), "Loop follow-up must be skipped: {err}");
 
-    // Verify credentials are stored and readable.
     let who = impeccable(&env, &["whoami", "--json"])
         .current_dir(&home)
         .output()
@@ -1926,23 +1951,41 @@ fn login_auth_only_streams_single_url_and_skips_install_mcp_and_followups() {
     assert!(who.status.success());
     let who_json: serde_json::Value = serde_json::from_slice(&who.stdout).unwrap();
     assert_eq!(who_json["signed_in"].as_bool(), Some(true), "{who_json}");
-
-    // Verify zero skill/MCP/browser-host/post-login server side effects.
     assert!(!home.join(".claude/skills").exists(), "skill install must be skipped");
-    assert!(!home.join(".cursor/skills").exists(), "skill install must be skipped");
-    assert!(!home.join(".cursor/mcp.json").exists(), "MCP setup must be skipped");
-    assert!(!home.join(".claude.json").exists(), "MCP setup must be skipped");
     assert!(!home.join(".impeccable/browser").exists(), "browser host setup must be skipped");
-    assert_eq!(fake.hits("/cli/v1/sharing"), 0, "sharing sync must be skipped");
-    assert_eq!(fake.hits("/cli/v1/setup/report"), 0, "setup report must be skipped");
-    assert_eq!(fake.hits("/cli/v1/setup/status"), 0, "setup status summary must be skipped");
+    assert_eq!(fake.hits("/cli/v1/manifest"), 0, "Pro manifest/download refresh must be skipped");
+    assert_eq!(fake.hits("/cli/v1/setup"), 0, "setup status read must be skipped");
 
-    // 4. `--force` re-signs in cleanly with the same single-line stdout & zero side effects.
-    let err2 = run_auth_only(&["login", "--auth-only", "--no-browser", "--force"]);
+    // 4. Non-CI `--force` with default home (where `loop_install::after_login`, `after_login_here`,
+    //    and `pro::refresh` would all fire on a normal login) still skips every follow-up.
+    let mut non_ci_env = env.clone();
+    non_ci_env.remove("CI");
+    let err2 = run_auth_only(&non_ci_env, &["login", "--auth-only", "--no-browser", "--force"]);
     assert!(err2.contains("Signed in to"), "{err2}");
+    assert!(!err2.contains("Pro rules:"), "Pro refresh must be skipped without CI too: {err2}");
+    assert!(!err2.contains("Connected: Impeccable CLI."), "after_login_here must be skipped: {err2}");
+    assert!(!err2.contains("Loop is installed"), "Loop follow-up must be skipped: {err2}");
     assert!(!home.join(".claude/skills").exists());
-    assert!(!home.join(".cursor/mcp.json").exists());
+    assert_eq!(fake.hits("/cli/v1/manifest"), 0);
+    assert_eq!(fake.hits("/cli/v1/setup"), 0);
     assert_eq!(fake.hits("/cli/v1/sharing"), 0);
     assert_eq!(fake.hits("/cli/v1/setup/report"), 0);
-    assert_eq!(fake.hits("/cli/v1/setup/status"), 0);
+
+    // 5. Non-CI `--force` with an isolated `IMPECCABLE_HOME` (where `add_mcp` unconditionally
+    //    prints its own-home notice before checking `known_account`): proves `add_mcp` itself
+    //    is never invoked under `--auth-only`.
+    let mut own_home_env = non_ci_env;
+    own_home_env.insert(
+        "IMPECCABLE_HOME".into(),
+        home.join(".impeccable-scratch").to_string_lossy().into_owned(),
+    );
+    let err3 = run_auth_only(&own_home_env, &["login", "--auth-only", "--no-browser", "--force"]);
+    assert!(err3.contains("Signed in to"), "{err3}");
+    assert!(
+        !err3.contains("This sign-in has its own Impeccable home"),
+        "add_mcp must never be invoked under --auth-only: {err3}"
+    );
+    assert!(!err3.contains("Pro rules:"), "{err3}");
+    assert_eq!(fake.hits("/cli/v1/manifest"), 0);
+    assert_eq!(fake.hits("/cli/v1/setup"), 0);
 }

@@ -266,8 +266,9 @@ pub fn run_login(args: &[String], io: &mut Io) -> i32 {
         return 1;
     }
     let skip = if has_flag(args, "--force") { Skip::Never } else { Skip::UnlessStale };
+    let auth_only = has_flag(args, "--auth-only");
     plain_for_the_run(args, io);
-    match sign_in(io, has_flag(args, "--no-browser"), skip) {
+    match sign_in_with_options(io, has_flag(args, "--no-browser"), skip, false, auth_only) {
         LoginOutcome::Failed => 1,
         LoginOutcome::Already => 0,
         // The setup lines come from the caller, after its follow-ups (MCP, first scan, Loop), so they
@@ -319,11 +320,17 @@ enum Skip {
     AnyUsable,
 }
 
-fn sign_in(io: &mut Io, no_browser: bool, skip: Skip) -> LoginOutcome {
-    sign_in_with_loop(io, no_browser, skip, false)
+fn sign_in_with_loop(io: &mut Io, no_browser: bool, skip: Skip, loop_opt_in: bool) -> LoginOutcome {
+    sign_in_with_options(io, no_browser, skip, loop_opt_in, false)
 }
 
-fn sign_in_with_loop(io: &mut Io, no_browser: bool, skip: Skip, loop_opt_in: bool) -> LoginOutcome {
+fn sign_in_with_options(
+    io: &mut Io,
+    no_browser: bool,
+    skip: Skip,
+    loop_opt_in: bool,
+    auth_only: bool,
+) -> LoginOutcome {
     if skip != Skip::Never && already_signed_in(io, skip == Skip::UnlessStale) {
         return LoginOutcome::Already;
     }
@@ -376,10 +383,14 @@ fn sign_in_with_loop(io: &mut Io, no_browser: bool, skip: Skip, loop_opt_in: boo
         };
         return match result {
             Ok(done) => {
-                // The plan's lines under the step, as the plain path prints them.
-                let ((), plan) = steps.held(io, |io| report_after_sign_in(io, &done, &env));
-                finish(io, waiting.take(), &format!("Signed in to {}", done.account.display_name()), true);
-                steps.details(io, &plan);
+                if auth_only {
+                    finish(io, waiting.take(), &format!("Signed in to {}", done.account.display_name()), true);
+                } else {
+                    // The plan's lines under the step, as the plain path prints them.
+                    let ((), plan) = steps.held(io, |io| report_after_sign_in(io, &done, &env));
+                    finish(io, waiting.take(), &format!("Signed in to {}", done.account.display_name()), true);
+                    steps.details(io, &plan);
+                }
                 LoginOutcome::SignedIn(done.account)
             }
             Err(e) => {
@@ -391,7 +402,9 @@ fn sign_in_with_loop(io: &mut Io, no_browser: bool, skip: Skip, loop_opt_in: boo
     match result {
         Ok(done) => {
             io.err(&format!("Signed in to {}.\n", done.account.display_name()));
-            report_after_sign_in(io, &done, &env);
+            if !auth_only {
+                report_after_sign_in(io, &done, &env);
+            }
             LoginOutcome::SignedIn(done.account)
         }
         Err(e) => {

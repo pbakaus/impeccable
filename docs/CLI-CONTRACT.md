@@ -3226,12 +3226,13 @@ sign-in" notice sends here). `--force` always signs in again. The first scan
 below runs after either kind of success.
 
 `impeccable login --auth-only` signs in and skips the pre-login `install -y`
-skill install as well as all post-login follow-ups (sharing sync, upload
-prompts, setup report, MCP registration, Loop install/connect offer, and setup
-summary), returning `login`'s exit code directly. Combined with `--no-browser`
-(and optionally `--force`), it flushes the single authorization URL line to
-stdout immediately before waiting on the loopback callback so callers reading
-stdout over a pipe can open the URL in-app without deadlocking.
+skill install, the post-login Pro engine refresh/download, and all router
+follow-ups (sharing sync, upload prompts, setup report, MCP registration, Loop
+install/connect offer, and setup summary), returning `login`'s exit code
+directly. Combined with `--no-browser` (and optionally `--force`), it flushes
+the single authorization URL line to stdout immediately before waiting on the
+loopback callback so callers reading stdout over a pipe can open the URL
+in-app without deadlocking.
 
 ## Sign-in failures name the command (REN-2669)
 
