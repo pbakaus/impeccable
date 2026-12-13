@@ -110,6 +110,8 @@ export function releaseMouse(tab = walk) {
 
 export function fence() {
   fences += 1;
+  // A press the person said Yes to never outlives walking: no confirm is accepted for it after this (`pressing`).
+  if (walk) walk.saidYes = walk.pressing = null;
   // Writes opened for a deed close with it: whatever stops the walk walking settles that deed.
   shutWrites();
   // A held drag never outlives walking: cancel the press right away before the person touches the tab.
@@ -1700,9 +1702,12 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
     }
     case 'Page.javascriptDialogOpening': {
       // A native dialog holds every later command on the tab until it is answered. An alert has only OK. A confirm is
-      // accepted only while the press the person just said Yes to is being made (control.js `saidYes`): it is that
-      // deed's own "Are you sure?". Any other confirm, every prompt and every leave-page dialog is dismissed.
-      const accepted = params.type === 'alert' || (params.type === 'confirm' && walk.saidYes === true);
+      // accepted only while the press or key the person just said Yes to is being sent (control.js `saidYes`, `pressing`),
+      // and only once: it is that deed's own "Are you sure?". Any other confirm, every prompt and every leave-page dialog
+      // is dismissed.
+      const yes = params.type === 'confirm' && walk.pressing != null && walk.saidYes === walk.pressing;
+      if (yes) walk.saidYes = null;
+      const accepted = params.type === 'alert' || yes;
       chrome.debugger.sendCommand({ tabId: walk.tabId }, 'Page.handleJavaScriptDialog', { accept: accepted }).catch(() => undefined);
       say({ event: 'dialog', type: params.type, message: String(params.message).slice(0, 200), accepted });
       break;
@@ -2209,6 +2214,17 @@ async function typable(key) {
   if (!MOVES.has(key) && !walk.agent && (await focusHidden())) throw fail('NotAllowed', 'a journey types only where it can see the focus');
 }
 
+/**
+ * Sends the press or key of op `req` itself: only while it is sent, and only if `req` is the op the person said Yes to
+ * (control.js `saidYes`), may its confirm be accepted (`Page.javascriptDialogOpening`). Never while the pointer moves
+ * to it or anything is checked, and never for another op sent meanwhile.
+ */
+async function pressing(req, send) {
+  const tab = walk;
+  tab.pressing = req;
+  try { return await send(); } finally { tab.pressing = null; }
+}
+
 async function press(name) {
   const key = keyOf(name);
   await cmd('Input.dispatchKeyEvent', { type: key.text ? 'keyDown' : 'rawKeyDown', ...key });
@@ -2572,7 +2588,8 @@ export const ops = {
   },
 
   // Never while a film's picture is being taken (`pointer`).
-  async mouse({ action, x, y, dx, dy }) {
+  async mouse(req) {
+    const { action, x, y, dx, dy } = req;
     const at = fences;
     return pointer(async () => {
       const m = walk.mouse;
@@ -2613,7 +2630,7 @@ export const ops = {
         overtaken(at);
         m.down = true;
         walk.lastInputAt = Date.now();
-        await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: m.x, y: m.y, button: 'left', buttons: 1, clickCount: 1 });
+        await pressing(req, () => cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: m.x, y: m.y, button: 'left', buttons: 1, clickCount: 1 }));
       }
       if (action === 'up' || action === 'click') {
         if (action === 'up') {
@@ -2632,7 +2649,7 @@ export const ops = {
         }
         // A button pressed is let go of whatever came meanwhile: a pause never leaves it held down.
         m.down = false;
-        await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'left', buttons: 0, clickCount: 1 });
+        await pressing(req, () => cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'left', buttons: 0, clickCount: 1 }));
       }
       return {};
     });
@@ -2640,7 +2657,8 @@ export const ops = {
 
   // Every key is checked first: none reaches a password, card or one-time-code field, or a frame on another origin, but
   // Tab, Shift+Tab and Escape, which only leave it.
-  async keyboard({ action, key, text }) {
+  async keyboard(req) {
+    const { action, key, text } = req;
     const at = fences;
     walk.lastInputAt = Date.now();
     if (action === 'press') {
@@ -2651,7 +2669,7 @@ export const ops = {
       overtaken(at);
       // On a focused native list, its choice steps (`stepList`); on another site, where the walk only looks, it stays.
       const listed = await inLookout(`(${stepList})(${JSON.stringify(String(key))}, ${!lookOnly()})`);
-      if (listed?.value !== true) await press(key);
+      if (listed?.value !== true) await pressing(req, () => press(key));
     } else {
       let first;
       for (const [i, ch] of [...text].entries()) {

@@ -224,10 +224,10 @@ for (const [name, run] of Object.entries(ops)) {
         }
         let out;
         let failed = null;
-        // While the press the person said Yes to is made, its own confirm dialog is accepted (driver.js).
+        // The press the person said Yes to may have its own confirm accepted, only as it is sent (driver.js `pressing`).
         const tab = saidYes ? walk : null;
-        if (tab) tab.saidYes = true;
-        try { out = await acting(req); } catch (err) { failed = err; } finally { if (tab) tab.saidYes = false; }
+        if (tab) tab.saidYes = req;
+        try { out = await acting(req); } catch (err) { failed = err; } finally { if (tab && tab.saidYes === req) tab.saidYes = null; }
         // A look is checked again once done: a script can wait for a password to be filled, so what it found (or its
         // error) never goes out if a sign-in or a filled field shows now, or the page can't be read.
         if (at === fenced() && LOOKING.has(name)) {

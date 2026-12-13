@@ -2695,16 +2695,19 @@ describe('walk worker', () => {
       // The Yes opened the deed's writes; the server closes them as it settles.
       await ops.writes({ open: false });
       // A press that opens a native dialog as it is let go (a "Click for JS Confirm"): a confirm is accepted only for the
-      // press the person said Yes to, never for one opened writes alone let through; an alert has only OK. Each is told.
+      // press the person said Yes to, and only as that press is sent (not as the pointer moves to it), never for one
+      // opened writes alone let through; a prompt never; an alert has only OK. Each is told.
       const keptPress = answers['Input.dispatchMouseEvent'];
-      for (const [label, req, answer, type, accepted, open] of [
+      for (const [label, req, answer, type, accepted, open, on = 'mouseReleased'] of [
         ['a confirm from a press the person said Yes to', { action: 'click', x: 5, y: 1 }, 'yes', 'confirm', true, false],
+        ['a confirm as the pointer moves to a press the person said Yes to', { action: 'click', x: 5, y: 1 }, 'yes', 'confirm', false, false, 'mouseMoved'],
+        ['a prompt from a press the person said Yes to', { action: 'click', x: 5, y: 1 }, 'yes', 'prompt', false, false],
         ['a confirm from a press nobody was asked about', { action: 'click', x: 4, y: 1 }, 'no', 'confirm', false, false],
         ['a confirm from a press in writes the server opened', { action: 'click', x: 4, y: 1 }, 'no', 'confirm', false, true],
         ['an alert from a press nobody was asked about', { action: 'click', x: 4, y: 1 }, 'no', 'alert', true, false],
       ]) {
         if (open) await ops.writes({ open: true });
-        answers['Input.dispatchMouseEvent'] = (p) => { if (p.type === 'mouseReleased') fire('Page.javascriptDialogOpening', { type, message: 'Sure?' }); return {}; };
+        answers['Input.dispatchMouseEvent'] = (p) => { if (p.type === on) fire('Page.javascriptDialogOpening', { type, message: 'Sure?' }); return {}; };
         const from = sent.length;
         const heard = told.length;
         try {
