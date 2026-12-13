@@ -7722,3 +7722,7 @@ Adds the URL-only browser rule `hover-layout-shift` (63rd rule, category `qualit
 ## Recorded 2026-12-13: `live-poll --data-file` for safe Windows Apply payloads (#1841)
 
 Added `--data-file <path>` to `impeccable live-poll --reply` so structured JSON Apply replies never need shell-quoted double quotes under `impeccable.cmd` on Windows. Re-recorded `live-poll-help` and the four `live-poll-reply-*` usage-error goldens (plus the six `context-*` goldens including `context-command-overdrive` updated for literal quoting / `--prompt-file`) from the binary and verified by hand that only the new `--data-file` option and quoting changes moved.
+
+## Recorded 2026-12-13: stop silent `telemetry: true` write; ask once at World Builder (#2003)
+
+Removed `TELEMETRY_NOTICE`'s silent `"telemetry": true` auto-write in `impeccable context` and moved the one-time usage-data question to World Builder's first `concept-seed` roll (with zero telemetry sent until the person explicitly answers yes, while keeping catalog worlds and update checks available on opt-out). Re-recorded `cli-help`, `context-telemetry-notice`, and `seed-usage-question-unanswered` from the binary and reviewed each by hand.
