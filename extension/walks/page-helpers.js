@@ -457,10 +457,13 @@ function clickByText(wanted, opts) {
     const b = el.getBoundingClientRect();
     return `${Math.round(b.width / 8)}x${Math.round(b.height / 8)}`;
   };
-  const pictures = nth && opts?.any && /\b(?:pictures?|images?|photos?|photographs?|avatars?|thumbnails?|portraits?|pics?)\b/i.test(wanted) && (!best || best.score < 4) ? candidates.filter((el) => {
+  const kindWord = /^(?:pictures?|images?|photos?|photographs?|avatars?|thumbnails?|portraits?|pics?)$/;
+  const shots = nth && opts?.any && /\b(?:pictures?|images?|photos?|photographs?|avatars?|thumbnails?|portraits?|pics?)\b/i.test(wanted) && (!best || best.score < 4) ? candidates.filter((el) => {
     const b = el.getBoundingClientRect();
     return el.tagName.toLowerCase() === "img" && b.width >= 16 && b.height >= 16 && (!within?.contains || within.contains(el));
   }) : [];
+  const altNamed = (el) => words.some((x) => !kindWord.test(x) && ` ${norm(el.getAttribute("alt") ?? "")} `.indexOf(` ${x} `) !== -1);
+  const pictures = shots.some(altNamed) ? shots.filter(altNamed) : shots;
   const sets = new Map;
   for (const el of pictures)
     sets.set(sizeOf(el), [...sets.get(sizeOf(el)) ?? [], el]);
@@ -2860,4 +2863,4 @@ export const atAPoint = Object.freeze(["clickByText","confirmingControl","fieldR
 export const noSecrets = Object.freeze({"typeInto":3,"fieldReads":1});
 
 /** This file's and consent-rules.js's hash (sha-256 of the two, this line left out): the hello says it. */
-export const HASH = '295fdbe82e7f9477';
+export const HASH = '880de0600b2a7fbb';
