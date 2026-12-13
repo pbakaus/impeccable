@@ -1431,7 +1431,9 @@ fn format_finding_ignore_hint(rt: &Runtime, f: &Finding) -> String {
     if normalized.is_empty() {
         return String::new();
     }
-    let value_arg = quote_command_arg(&extract_finding_ignore_value_raw(f, &rule), rt.win32);
+    let Some(value_arg) = impeccable_common::launcher::literal_arg(js::trim(&extract_finding_ignore_value_raw(f, &rule)), rt.win32) else {
+        return String::new();
+    };
     format!("ignore-value {rule} {value_arg}")
 }
 
@@ -1481,7 +1483,7 @@ pub fn directive_footer(rt: &Runtime, short: bool) -> String {
         return "Fix real issues, suppress false positives via `ignore-value`, or note why left.".to_string();
     }
     format!(
-        "Fix real issues. For false positives or intentional exceptions, run `{} ignore-value <rule> \"<value>\" --reason \"<why>\"` (use `\"*\"` with `--file <path>` if no value shown); ask before `ignore-file`/`ignore-rule`. Unsure: leave as is and note why.",
+        "Fix real issues. For false positives or intentional exceptions, run `{} ignore-value <rule> '<value>' --reason '<why>'` (use `'*'` with `--file <path>` if no value shown); ask before `ignore-file`/`ignore-rule`. Unsure: leave as is and note why.",
         rt.hook_admin_command
     )
 }
