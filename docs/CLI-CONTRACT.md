@@ -2637,9 +2637,16 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   them out of the agent's hook file (Claude `settings.json`, Codex and Cursor `hooks.json`):
   the helper run with only the agent and one of connect's kinds as arguments (quoted or not,
   plain or after a guard's `|| exec`), or `<node> …/needs-you-hook.mjs <agent> <state folder>
-  <kind>`. Other agents' and kinds' hooks and every other command stay. `impeccable loop disconnect` removes the hooks,
-  the block and the approval through the same engine journal, and leaves the MCP
-  server in place, printing the command that removes it.
+  <kind>`. Other agents' and kinds' hooks and every other command stay. `impeccable loop disconnect [--agent claude|codex|cursor|copilot|opencode|antigravity] [--remove-mcp] [--json]`
+  removes the hooks, wake record, taste line, block, and approval through the same
+  engine journal. Without `--agent`, every connected harness is disconnected; with
+  `--agent <harness>`, only that harness is disconnected while other connected harnesses
+  stay intact. Without `--remove-mcp`, CLI-registered MCP servers (`claude`, `codex`)
+  stay in place with the removal command printed; with `--remove-mcp`, their own
+  `mcp remove` runs only when the entry belongs to Impeccable (`Exact` or `Ours`),
+  never touching a custom user server or broken config (journal-owned harnesses undo
+  MCP with the journal). With `--json`, stdout is one JSON object
+  `{ ok, agents: [{ agent, label, result, mcp, conflicts, error? }], error? }`.
 - Cursor resolves `cursor-agent` (override: `IMPECCABLE_CURSOR_BIN`) and uses
   `~/.cursor`, with no config-root override. The engine merges the server into
   `mcp.json` and `Mcp(impeccable:*)` into `cli-config.json`'s `permissions.allow`.

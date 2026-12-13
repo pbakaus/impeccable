@@ -13,7 +13,7 @@ use url::Url;
 const PINS: &str = include_str!("../loop-checksums.txt");
 const BASE: &str = "https://github.com/pbakaus/impeccable/releases/download";
 const APP: &str = "Impeccable Loop.app";
-const USAGE: &str = "Usage: impeccable loop install [--version X.Y.Z] [--no-open] [--connect|--no-connect] [--taste|--no-taste]\n       impeccable loop update [--no-open]\n       impeccable loop connect [--agent claude|codex|antigravity] [--taste|--no-taste] [--json]\n       impeccable loop connect --upgrade|--check [--agent claude|codex|antigravity|cursor] [--json]\n       impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]\n       impeccable loop status [--json]\n       impeccable loop disconnect\n";
+const USAGE: &str = "Usage: impeccable loop install [--version X.Y.Z] [--no-open] [--connect|--no-connect] [--taste|--no-taste]\n       impeccable loop update [--no-open]\n       impeccable loop connect [--agent claude|codex|antigravity] [--taste|--no-taste] [--json]\n       impeccable loop connect --upgrade|--check [--agent claude|codex|antigravity|cursor] [--json]\n       impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]\n       impeccable loop status [--json]\n       impeccable loop disconnect [--agent claude|codex|cursor|copilot|opencode|antigravity] [--remove-mcp] [--json]\n";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -341,6 +341,9 @@ fn run_on(args: &[String], io: &mut Io, os: &str) -> i32 {
         .cloned()
         .collect();
     let args = args.as_slice();
+    if args.first().map(String::as_str) == Some("disconnect") {
+        return run_disconnect(args, io, os);
+    }
     // The JSON forms answer one object on stdout whatever happened, for Loop's own UI.
     if args.iter().any(|a| a == "--json") {
         if let Some(code) = run_json(args, io, os, taste) {
@@ -493,6 +496,76 @@ fn run_mcp_only(args: &[String], io: &mut Io) -> i32 {
         return if ok { 0 } else { 1 };
     }
     match result {
+        Ok(message) => {
+            io.out(&message);
+            0
+        }
+        Err(e) => {
+            io.err(&format!("{e}\n"));
+            1
+        }
+    }
+}
+
+/// `loop disconnect [--agent claude|codex|cursor|copilot|opencode|antigravity] [--remove-mcp] [--json]`:
+/// disconnect one harness or all harnesses, optionally removing CLI-registered
+/// Impeccable MCP servers too, with structured JSON output for Loop's UI.
+fn run_disconnect(args: &[String], io: &mut Io, os: &str) -> i32 {
+    let json = args.iter().any(|a| a == "--json");
+    let mut only: Option<&str> = None;
+    let mut remove_mcp = false;
+    let mut idx = 1usize;
+    let usage_err = |io: &mut Io, msg: &str| -> i32 {
+        let e = format!("{msg}\n{USAGE}");
+        if json {
+            io.out(&format!(
+                "{}\n",
+                serde_json::json!({ "ok": false, "error": e.trim_end(), "agents": [] })
+            ));
+        } else {
+            io.err(&e);
+        }
+        1
+    };
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--json" => idx += 1,
+            "--remove-mcp" => {
+                remove_mcp = true;
+                idx += 1;
+            }
+            "--agent" => {
+                if only.is_some() {
+                    return usage_err(io, "--agent may only be passed once to loop disconnect.");
+                }
+                let Some(h) = args.get(idx + 1) else {
+                    return usage_err(io, "--agent needs a harness name.");
+                };
+                only = Some(h.as_str());
+                idx += 2;
+            }
+            other => {
+                return usage_err(io, &format!("Unknown argument for loop disconnect: {other}"));
+            }
+        }
+    }
+    if let Err(e) = check_platform(os) {
+        if json {
+            io.out(&format!(
+                "{}\n",
+                serde_json::json!({ "ok": false, "error": e, "agents": [] })
+            ));
+        } else {
+            io.err(&format!("{e}\n"));
+        }
+        return 1;
+    }
+    if json {
+        let (value, ok) = crate::loop_connect::disconnect_json(io, only, remove_mcp);
+        io.out(&format!("{value}\n"));
+        return if ok { 0 } else { 1 };
+    }
+    match crate::loop_connect::disconnect_text(io, only, remove_mcp) {
         Ok(message) => {
             io.out(&message);
             0
