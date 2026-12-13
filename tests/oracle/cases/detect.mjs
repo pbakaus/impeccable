@@ -188,6 +188,15 @@ export default function cases() {
       args: ['--no-config', '--json', ...(noAdvisory ? ['--no-advisory'] : []), 'shadow.html'],
       setup: ws => fs.writeFileSync(path.join(ws, 'shadow.html'), '<div style="width:220px;height:96px;color:#222;background:#fff;box-shadow:4px 4px 0 #333"></div>'),
     })),
+    // hover-layout-shift forces :hover and :focus in a browser, so
+    // only a URL scan runs it (crates/browser/tests/hover_layout_shift.rs).
+    // The static engine reads the same fixture and must stay quiet on it.
+    {
+      id: 'detect-hover-layout-shift-static',
+      verb: 'detect',
+      args: ['--no-config', '--json', 'states.html'],
+      setup: ws => fs.copyFileSync(path.join(REPO_ROOT, 'tests/fixtures/hover-layout-shift/states.html'), path.join(ws, 'states.html')),
+    },
     { id: 'detect-dir-json-all-fixtures', verb: 'detect', args: ['--no-config', '--json', `<REPO>/tests/fixtures/antipatterns`], isolateHome: false, timeoutMs: 180_000 },
     { id: 'detect-dir-text-all-fixtures', verb: 'detect', args: ['--no-config', `<REPO>/tests/fixtures/antipatterns`], isolateHome: false, timeoutMs: 180_000 },
     { id: 'detect-dir-quiet-all-fixtures', verb: 'detect', args: ['--no-config', '--quiet', `<REPO>/tests/fixtures/antipatterns`], isolateHome: false, timeoutMs: 180_000 },

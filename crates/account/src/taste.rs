@@ -1,8 +1,8 @@
 //! Account taste refresh and explicit design-call capture. Context never loads credentials.
 use crate::config::Account;
 use crate::http::ApiError;
-use crate::session::{now, Session, SessionError};
-use crate::store::{write_private, State, Store};
+use crate::session::{now, Session, SessionError, UploadLoad};
+use crate::store::{self, write_private, State, Store};
 use impeccable_common::Io;
 use impeccable_context::taste;
 use serde_json::{json, Value};
@@ -11,6 +11,46 @@ use serde_json::{json, Value};
 /// opt-out does not stop it; only its own switch does.
 /// A signed-in person with no plan asked for Taste (REN-3034: there is no free account).
 const TASTE_IS_PRO: &str = "Taste comes with Impeccable Pro and Team.";
+
+/// Per-login marker under the private account directory recording why background
+/// `taste-refresh` must stop retrying until the next interactive sign-in (or an
+/// explicit foreground `impeccable taste` read succeeds).
+const BG_PAUSED_FILE: &str = "taste-bg-paused";
+
+fn bg_paused_path(account: &Account) -> std::path::PathBuf {
+    account.dir().join(BG_PAUSED_FILE)
+}
+
+fn read_bg_paused(account: &Account, login: u64) -> Option<String> {
+    let bytes = store::read_private(&bg_paused_path(account)).ok()??;
+    let v: Value = serde_json::from_slice(&bytes).ok()?;
+    (v["login"].as_u64() == Some(login))
+        .then(|| v["reason"].as_str().map(str::to_string))
+        .flatten()
+}
+
+fn write_bg_paused(account: &Account, login: u64, reason: &str) {
+    if store::private_dir(&account.dir()).is_ok() {
+        let entry = json!({ "login": login, "reason": reason });
+        let _ = write_private(&bg_paused_path(account), entry.to_string().as_bytes());
+    }
+}
+
+/// Remove the background taste pause marker (called on logout, new sign-in, or
+/// a successful foreground opted-in Taste read while holding the lifecycle lock).
+pub(crate) fn clear_bg_paused(account: &Account) {
+    let _ = std::fs::remove_file(bg_paused_path(account));
+}
+
+/// Remove the background taste pause marker under the lifecycle lock only if the
+/// recorded sign-in still belongs to `login`.
+fn clear_bg_paused_for_login(store: &Store, login: u64) {
+    if let Ok(_lock) = store.lock_for(std::time::Duration::from_secs(2)) {
+        if store.state().is_some_and(|s| s.signed_in && s.login == login) {
+            clear_bg_paused(&store.account);
+        }
+    }
+}
 
 fn opted_out(io: &Io) -> bool {
     taste::disabled(&io.env)
@@ -25,12 +65,18 @@ pub fn wanted_for(io: &Io, focus: Option<&str>) -> bool {
     // No detached work in CI; an explicit `taste-refresh` still runs there.
     if opted_out(io) || io.env.get("CI").is_some_and(|v| !v.is_empty()) { return false; }
     let Ok(account) = Account::from_env(&io.env) else { return false; };
-    if !Store::new(&account).state().is_some_and(|s| s.signed_in && s.taste) {
+    let Some(state) = Store::new(&account).state().filter(|s| s.signed_in && s.taste) else {
+        return false;
+    };
+    // The login-bound pause marker is the single indefinite gate for background
+    // polling (keychain/auth refusal, Taste beta non-opt-in, plan, or paused).
+    if read_bg_paused(&account, state.login).is_some() {
         return false;
     }
+    let repo = crate::repo::github_repository(&io.cwd.to_string_lossy());
     taste::read(&account.home.join(taste::cache_name(focus))).is_none_or(|v| {
-        v["repository"].as_str() != crate::repo::github_repository(&io.cwd.to_string_lossy()).as_deref()
-            || v["issuer"] != account.issuer
+        v["issuer"] != account.issuer
+            || v["repository"].as_str() != repo.as_deref()
             || v["fetchedAt"].as_u64().is_none_or(|t| t > now() || now().saturating_sub(t) > 60)
     })
 }
@@ -59,7 +105,7 @@ fn cache(body: &Value, issuer: &str, etag: Option<String>) -> Option<Value> {
         Sha256::digest(parts.to_string().as_bytes())
             .iter().map(|b| format!("{b:02x}")).collect()
     });
-    Some(json!({
+    let mut entry = json!({
         "version": 1, "fetchedAt": now(), "etag": etag.unwrap_or_default(),
         "issuer": issuer, "state": state, "rules": rules,
         "repositoryRules": repository_rules, "say": say, "apply": apply, "rev": rev,
@@ -67,10 +113,15 @@ fn cache(body: &Value, issuer: &str, etag: Option<String>) -> Option<Value> {
         "paused": state == "ready" && body["paused"] == true,
         // A distilled principle is in the served slice: context prints TASTE_SETTLED.
         "settled": state == "ready" && body["settled"] == true,
-    }))
+    });
+    if body["beta"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+        entry["beta"] = json!(true);
+    }
+    Some(entry)
 }
 
 /// Use the same credential and renewal mode as setup and critique workers.
+#[cfg(test)]
 pub(crate) fn load_session(account: &Account) -> Option<Session> {
     Session::load_for_upload(account, std::time::Duration::from_secs(2))
 }
@@ -107,7 +158,20 @@ pub fn run_refresh(args: &[String], io: &mut Io) -> i32 {
         [flag, value] if flag == "--focus" && matches!(value.as_str(), "web" | "slides" | "motion") => Some(value.as_str()),
         _ => return 0,
     };
-    if !opted_out(io) { let _ = refresh(focus, io); }
+    if opted_out(io) {
+        return 0;
+    }
+    // Once background taste refresh is paused for this login (keychain, auth,
+    // beta, plan, or paused), never touch credentials or the network from a
+    // detached worker until the next interactive sign-in or foreground read.
+    if let Ok(account) = Account::from_env(&io.env) {
+        if let Some(state) = Store::new(&account).state().filter(|s| s.signed_in && s.taste) {
+            if read_bg_paused(&account, state.login).is_some() {
+                return 0;
+            }
+        }
+    }
+    let _ = refresh_inner(focus, io, true);
     0
 }
 
@@ -118,11 +182,31 @@ pub(crate) fn login_needed(env: &std::collections::HashMap<String, String>) -> S
 
 /// Foreground reads and the detached worker share validators, fallback and locks.
 fn refresh(focus: Option<&str>, io: &Io) -> Result<Value, String> {
+    refresh_inner(focus, io, false)
+}
+
+fn refresh_inner(focus: Option<&str>, io: &Io, background: bool) -> Result<Value, String> {
     let repository = crate::repo::github_repository(&io.cwd.to_string_lossy());
     let account = Account::from_env(&io.env)?;
     let store = Store::new(&account);
     let state = store.state().filter(|s| s.signed_in && s.taste).ok_or_else(|| login_needed(&io.env))?;
-    let mut session = load_session(&account).ok_or_else(|| login_needed(&io.env))?;
+    if background && read_bg_paused(&account, state.login).is_some() {
+        return Err(login_needed(&io.env));
+    }
+    let mut session = match Session::try_load_for_upload(&account, std::time::Duration::from_secs(2)) {
+        UploadLoad::Ready(s) => s,
+        UploadLoad::Busy | UploadLoad::NotSignedIn => return Err(login_needed(&io.env)),
+        UploadLoad::Refused => {
+            if background {
+                if let Ok(_lock) = store.lock_for(std::time::Duration::from_secs(2)) {
+                    if store.state().is_some_and(|s| s.signed_in && s.login == state.login) {
+                        write_bg_paused(&account, state.login, "keychain");
+                    }
+                }
+            }
+            return Err(login_needed(&io.env));
+        }
+    };
     if !session.state.taste || session.state.login != state.login { return Err(login_needed(&io.env)); }
     let path = account.home.join(taste::cache_name(focus));
     let snapshot = taste::read(&path);
@@ -151,26 +235,53 @@ fn refresh(focus: Option<&str>, io: &Io) -> Result<Value, String> {
         }
         Held::Current => {}
     }
+    // Recheck under the lock so a worker started before another worker paused
+    // this login cannot commit stale data or clear the pause marker.
+    if background && read_bg_paused(&account, state.login).is_some() {
+        return Err(login_needed(&io.env));
+    }
     // Another issuer under this home shares the file: order with its changes.
     let taste_lock = Store::taste_lock_for(&account.home, std::time::Duration::from_secs(3))?;
     if !reply_is_current(snapshot.as_ref(), taste::read(&path).as_ref()) {
-        return Err("Taste changed while reading; run impeccable taste again.".into());
+        return Err(format!(
+            "Taste changed while reading; run {} again.",
+            crate::next_step::command(&io.env, "taste")
+        ));
     }
     let next = match answer {
         Ok((200, etag, body)) => cache(&body, &account.issuer, etag).ok_or_else(|| "The account service returned invalid taste.".to_string()),
         Ok((304, _, _)) => previous.map(|mut v| { v["fetchedAt"] = now().into(); v }).ok_or_else(|| "No cached taste for this revision.".to_string()),
         Err(SessionError::Api(ref e)) if e.not_entitled() => {
             store.clear_taste_holding(&taste_lock);
+            if background { write_bg_paused(&account, state.login, "auth"); }
             return Err(TASTE_IS_PRO.into());
         }
         Err(SessionError::Api(ApiError::Status { status: 403 | 404, .. })) => {
             store.clear_taste_holding(&taste_lock);
+            if background { write_bg_paused(&account, state.login, "auth"); }
             return Err(login_needed(&io.env));
         }
-        Err(SessionError::NotSignedIn | SessionError::Expired | SessionError::Api(ApiError::Status { status: 401, .. })) => return Err(login_needed(&io.env)),
+        Err(SessionError::NotSignedIn | SessionError::Expired | SessionError::Api(ApiError::Status { status: 401, .. })) => {
+            if background { write_bg_paused(&account, state.login, "auth"); }
+            return Err(login_needed(&io.env));
+        }
+        Err(SessionError::CredentialStore(ref error)) => {
+            if background { write_bg_paused(&account, state.login, "keychain"); }
+            return Err(error.clone());
+        }
+        Err(SessionError::Busy(ref error)) => return Err(error.clone()),
         Err(error) => return Err(error.to_string()),
         _ => return Err("The account service returned invalid taste.".into()),
     }?;
+    if next["beta"] == true {
+        write_bg_paused(&account, state.login, "beta");
+    } else if next["state"] == "plan" {
+        write_bg_paused(&account, state.login, "plan");
+    } else if next["state"] == "paused" {
+        write_bg_paused(&account, state.login, "paused");
+    } else if !background && matches!(next["state"].as_str(), Some("ready" | "empty")) {
+        clear_bg_paused(&account);
+    }
     let mut next = next;
     next["repository"] = json!(repository);
     write_private(&path, next.to_string().as_bytes())?;
@@ -452,6 +563,7 @@ fn note(args: &[String], io: &Io) -> Result<Value, String> {
         _ => e.to_string(),
     })?;
     if !session.state.scopes.iter().any(|s| s == "taste:write") { return Err(login); }
+    let session_login = session.state.login;
     let url = format!("{}/cli/v1/taste/calls", account.issuer);
     let value = session.call(|c, token| c.post_json(&url, token, body.clone())).map_err(|e| match e {
         SessionError::Api(ref api) if api.not_entitled() => TASTE_IS_PRO.to_string(),
@@ -460,6 +572,9 @@ fn note(args: &[String], io: &Io) -> Result<Value, String> {
     })?;
     if !matches!(value["outcome"].as_str(), Some("recorded" | "duplicate" | "paused" | "full")) {
         return Err("The account service returned an invalid taste outcome.".into());
+    }
+    if matches!(value["outcome"].as_str(), Some("recorded" | "duplicate")) {
+        clear_bg_paused_for_login(&Store::new(&account), session_login);
     }
     Ok(value)
 }

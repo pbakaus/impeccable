@@ -266,7 +266,7 @@ fn an_existing_design_system_is_never_touched_and_print_hands_over_the_seed() {
         assert!(out.status.success());
         assert_eq!(
             text(&out.stdout),
-            format!("{existing} already exists, so nothing was written. To merge this world into it, run impeccable world kinpaku --print and fold its DESIGN.md into yours.\n")
+            format!("{existing} already exists, so nothing was written. To merge this world into it, run npx impeccable world kinpaku --print and fold its DESIGN.md into yours.\n")
         );
         assert_eq!(
             std::fs::read_to_string(dir.join(existing)).unwrap(),
@@ -282,7 +282,7 @@ fn an_existing_design_system_is_never_touched_and_print_hands_over_the_seed() {
     assert!(out.status.success());
     let printed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(printed["name"], "Kinpaku");
-    assert_eq!(printed["design_md"], "# Kinpaku\n\nGold leaf on lacquer.\n");
+    assert_eq!(printed["design_md"], "---\nworld: \"kinpaku\"\n---\n# Kinpaku\n\nGold leaf on lacquer.\n");
     assert_eq!(
         std::fs::read_to_string(dir.join("DESIGN.md")).unwrap(),
         "mine\n"
@@ -310,7 +310,7 @@ fn service_answers_map_to_one_actionable_line_each() {
     let dir = project("errors");
     let cases = [
         (403, r#"{"error":"insufficient_scope"}"#, "Using a world needs a fresh sign-in. Run `npx impeccable login`.\n"),
-        (403, r#"{"error":"forbidden","reason":"pro_required"}"#, "The world kinpaku comes with Impeccable Pro and Team: `impeccable pro` says what they add.\n"),
+        (403, r#"{"error":"forbidden","reason":"pro_required"}"#, "The world kinpaku comes with Impeccable Pro and Team: `npx impeccable pro` says what they add.\n"),
         (404, r#"{"error":"not_found"}"#, "No world has the id kinpaku. Copy the id from the world in the Impeccable worlds catalog.\n"),
         (200, "<html>maintenance</html>", "Your Impeccable account sent a world this CLI can't read. Update the Impeccable CLI and try again.\n"),
         (200, r##"{"id":"other","name":"X","design_md":"# X","sidecar":{}}"##, "Your Impeccable account sent a world this CLI can't read. Update the Impeccable CLI and try again.\n"),

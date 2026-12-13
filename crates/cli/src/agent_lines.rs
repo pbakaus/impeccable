@@ -138,7 +138,10 @@ fn why_nothing(io: &Io, has_origin: bool, answered: bool) -> String {
         if !impeccable_account::sign_in_offered(io) {
             return String::new();
         }
-        format!("Not signed in to {service}: run impeccable login\n")
+        format!(
+            "Not signed in to {service}: run {}\n",
+            impeccable_account::login_command(&io.env)
+        )
     } else if !answered {
         format!("Couldn't reach {service} just now. Try again in a moment.\n")
     } else if !has_origin {
@@ -180,7 +183,7 @@ mod tests {
         print(&mut io, false, true, false, false, None);
         drop(io);
         assert_eq!(text(&out.stdout), "");
-        assert_eq!(text(&out.stderr), "Not signed in to Impeccable (api.staging.impeccable.style): run impeccable login\n");
+        assert_eq!(text(&out.stderr), "Not signed in to Impeccable (api.staging.impeccable.style): run npx impeccable login\n");
         // Before launch: no word about signing in.
         offer(false);
         let (mut io, out) = io_at(&dir);

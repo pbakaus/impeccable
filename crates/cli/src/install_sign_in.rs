@@ -66,18 +66,20 @@ fn telemetry_decided(io: &Io) -> bool {
 /// Records the answer and says how to change it. When it can't be saved, says so: an
 /// opt-out that didn't save leaves telemetry on.
 fn record_telemetry(io: &mut Io, on: bool) {
+    let off_cmd = impeccable_account::cli_command(&io.env, "telemetry off");
+    let on_cmd = impeccable_account::cli_command(&io.env, "telemetry on");
     if let Err(e) = impeccable_context::telemetry::record_choice(&io.env, on, true) {
         io.err(&if on {
             format!("Couldn't save your answer ({e}), so you may be asked again.\n")
         } else {
-            format!("Couldn't save your opt-out ({e}), so telemetry is still on. Fix that, then run: npx impeccable telemetry off\n")
+            format!("Couldn't save your opt-out ({e}), so telemetry is still on. Fix that, then run: {off_cmd}\n")
         });
         return;
     }
-    io.err(if on {
-        "You're all set. Change it any time: npx impeccable telemetry off\n"
+    io.err(&if on {
+        format!("You're all set. Change it any time: {off_cmd}\n")
     } else {
-        "Telemetry is off. Turn it back on any time: npx impeccable telemetry on\n"
+        format!("Telemetry is off. Turn it back on any time: {on_cmd}\n")
     });
 }
 
@@ -91,7 +93,10 @@ pub(crate) fn add_mcp(io: &mut Io) -> bool {
     // A sign-in kept in its own Impeccable home (a walk or a rehearsal) never points this machine's agents at
     // that home's binary (REN-3139, Paul's walk): they keep the tools they have.
     if own_home(&io.env) {
-        io.err("This sign-in has its own Impeccable home, so your agents keep the tools they have. To point one here: impeccable loop connect --mcp-only\n");
+        io.err(&format!(
+            "This sign-in has its own Impeccable home, so your agents keep the tools they have. To point one here: {}\n",
+            impeccable_account::cli_command(&io.env, "loop connect --mcp-only")
+        ));
         return false;
     }
     // The tools serve the account just signed in to, never the one Loop happens to use.
@@ -130,22 +135,23 @@ fn connect_mcp_and_say(io: &mut Io) -> bool {
     // Added for real: a row that still needs a hand edit (`manualMcp`, opencode's .jsonc) isn't, so the closing
     // lines keep the service's step for it (Greptile on #1944).
     let added = report["agents"].as_array().is_some_and(|rows| rows.iter().any(|r| r["result"] == "connected" && r["manualMcp"].is_null()));
+    let mcp_cmd = impeccable_account::cli_command(&io.env, "loop connect --mcp-only");
     match connected {
         Ok(text) => io.err(&text),
         // No agent on this machine: nothing to rerun, the message says so.
         Err(e) if no_agent_found(&report) => io.err(&format!("{e}\n")),
         // Partial success: other agents connected, so don't make the whole setup read as failed.
         Err(e) if added => {
-            if e.contains("impeccable loop connect") {
+            if e.contains("loop connect") {
                 io.err(&format!("{e}\n"))
             } else {
                 io.err(&format!(
-                    "{e}\nYour other coding agents are connected. Run impeccable loop connect --mcp-only once that is sorted.\n"
+                    "{e}\nYour other coding agents are connected. Run {mcp_cmd} once that is sorted.\n"
                 ))
             }
         }
         Err(e) => io.err(&format!(
-            "{e}\nRun impeccable loop connect --mcp-only once that is sorted.\n"
+            "{e}\nRun {mcp_cmd} once that is sorted.\n"
         )),
     }
     added

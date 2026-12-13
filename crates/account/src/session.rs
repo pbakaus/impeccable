@@ -9,9 +9,108 @@ use crate::config::Account;
 use crate::http::{ApiError, Client};
 use crate::oauth;
 use crate::store::{Backend, Lock, Secret, State, Store};
+use std::io::Write;
 
 /// Refresh this long before the access token's stated expiry.
 const SKEW_SECS: u64 = 60;
+
+/// Emitted and flushed to stderr (never stdout) right before the single
+/// Keychain read that moves an existing macOS Keychain sign-in to the private
+/// file store on an unsigned macOS release build.
+pub const MOVE_TO_FILE_NOTICE: &str = "Moving your Impeccable sign-in to a private file in ~/.impeccable so updates stop asking for your Keychain. Choose Allow once if macOS asks.\n";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MigrationPolicy {
+    None,
+    MoveKeychainToFile,
+    ReturnFileToKeychain,
+}
+
+impl MigrationPolicy {
+    fn current() -> Self {
+        if crate::store::macos_unsigned_release() {
+            Self::MoveKeychainToFile
+        } else if crate::store::macos_signed_release() {
+            Self::ReturnFileToKeychain
+        } else {
+            Self::None
+        }
+    }
+}
+
+trait SecretOps {
+    fn try_state(&mut self, store: &Store) -> Result<Option<State>, String>;
+    fn read_interactive(&mut self, store: &Store, state: &State) -> Result<Option<Secret>, String>;
+    fn read_noninteractive(
+        &mut self,
+        store: &Store,
+        state: &State,
+    ) -> Result<Option<Secret>, String>;
+    fn save_interactive(
+        &mut self,
+        store: &Store,
+        lock: &Lock,
+        state: &State,
+        secret: &Secret,
+    ) -> Result<(), String>;
+    fn save_noninteractive(
+        &mut self,
+        store: &Store,
+        lock: &Lock,
+        state: &mut State,
+        secret: &Secret,
+    ) -> Result<(), String>;
+    fn finish_pending_file_cleanup(&mut self, store: &Store, lock: &Lock, state: &mut State);
+    fn keychain_unlocked(&mut self) -> bool;
+    fn emit_stderr_notice(&mut self, msg: &str);
+}
+
+struct RealOps;
+
+impl SecretOps for RealOps {
+    fn try_state(&mut self, store: &Store) -> Result<Option<State>, String> {
+        store.try_state()
+    }
+    fn read_interactive(&mut self, store: &Store, state: &State) -> Result<Option<Secret>, String> {
+        store.try_secret(state)
+    }
+    fn read_noninteractive(
+        &mut self,
+        store: &Store,
+        state: &State,
+    ) -> Result<Option<Secret>, String> {
+        store.try_secret_noninteractive(state)
+    }
+    fn save_interactive(
+        &mut self,
+        store: &Store,
+        lock: &Lock,
+        state: &State,
+        secret: &Secret,
+    ) -> Result<(), String> {
+        store.save(lock, state, secret)
+    }
+    fn save_noninteractive(
+        &mut self,
+        store: &Store,
+        lock: &Lock,
+        state: &mut State,
+        secret: &Secret,
+    ) -> Result<(), String> {
+        store.save_noninteractive_tracking(lock, state, secret)
+    }
+    fn finish_pending_file_cleanup(&mut self, store: &Store, lock: &Lock, state: &mut State) {
+        let _ = store.finish_pending_file_cleanup(lock, state);
+    }
+    fn keychain_unlocked(&mut self) -> bool {
+        crate::store::default_keychain_unlocked()
+    }
+    fn emit_stderr_notice(&mut self, msg: &str) {
+        let mut err = std::io::stderr();
+        let _ = err.write_all(msg.as_bytes());
+        let _ = err.flush();
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SessionError {
@@ -19,6 +118,11 @@ pub enum SessionError {
     NotSignedIn,
     /// The service no longer honours the refresh token; signed out locally.
     Expired,
+    /// Another Impeccable process held the lifecycle lock past the wait budget.
+    Busy(String),
+    /// The OS credential store (e.g. macOS Keychain) refused or was unavailable
+    /// without user interaction.
+    CredentialStore(String),
     Api(ApiError),
     Local(String),
 }
@@ -29,7 +133,9 @@ impl std::fmt::Display for SessionError {
             SessionError::NotSignedIn => f.write_str("not signed in"),
             SessionError::Expired => f.write_str("your sign-in expired"),
             SessionError::Api(e) => write!(f, "{e}"),
-            SessionError::Local(e) => f.write_str(e),
+            SessionError::Busy(e) | SessionError::CredentialStore(e) | SessionError::Local(e) => {
+                f.write_str(e)
+            }
         }
     }
 }
@@ -51,14 +157,212 @@ pub struct Session {
 
 impl Session {
     pub fn load(account: &Account) -> Result<Session, SessionError> {
+        Self::load_with(
+            account,
+            None,
+            MigrationPolicy::current(),
+            crate::store::env_credential_store_override(),
+            &mut RealOps,
+        )
+    }
+
+    /// [`Session::load`] for a caller that already holds the lifecycle lock
+    /// (such as `setup forget`), avoiding self-deadlock during one-time
+    /// credential backend migration.
+    pub(crate) fn load_holding(account: &Account, lock: &Lock) -> Result<Session, SessionError> {
+        Self::load_with(
+            account,
+            Some(lock),
+            MigrationPolicy::current(),
+            crate::store::env_credential_store_override(),
+            &mut RealOps,
+        )
+    }
+
+    /// Shared under-lock return from temporary `file_until_signed` file store
+    /// back to the OS keychain on a Developer ID-signed macOS release build.
+    /// Used by interactive `load`/`load_holding` as well as non-interactive
+    /// `load_quietly` and `load_for_upload_locked` so MCP-only and background
+    /// users also return cleanly to Keychain with zero prompts.
+    fn maybe_return_file_to_keychain_locked(
+        store: &Store,
+        lock: &Lock,
+        state: State,
+        secret: Secret,
+        policy: MigrationPolicy,
+        store_override: Option<Backend>,
+        ops: &mut dyn SecretOps,
+    ) -> (State, Secret) {
+        if policy == MigrationPolicy::ReturnFileToKeychain
+            && store_override != Some(Backend::File)
+            && state.backend == Backend::File
+            && state.file_until_signed
+            && secret.generation == state.generation
+            && ops.keychain_unlocked()
+        {
+            let next_gen = state.generation + 1;
+            let mut next_state = State {
+                backend: Backend::Keychain,
+                file_until_signed: false,
+                pending_file_cleanup: true,
+                generation: next_gen,
+                ..state.clone()
+            };
+            let next_secret = Secret {
+                generation: next_gen,
+                ..secret.clone()
+            };
+            if ops
+                .save_noninteractive(store, lock, &mut next_state, &next_secret)
+                .is_ok()
+            {
+                return (next_state, next_secret);
+            }
+        }
+        (state, secret)
+    }
+
+    fn load_with(
+        account: &Account,
+        held_lock: Option<&Lock>,
+        policy: MigrationPolicy,
+        store_override: Option<Backend>,
+        ops: &mut dyn SecretOps,
+    ) -> Result<Session, SessionError> {
         let store = Store::new(account);
-        let state = store
-            .try_state()
+        let mut state = ops
+            .try_state(&store)
             .map_err(SessionError::Local)?
             .filter(|s| s.signed_in)
             .ok_or(SessionError::NotSignedIn)?;
-        let secret = store
-            .try_secret(&state)
+
+        if state.backend == Backend::Keychain && state.pending_file_cleanup {
+            let owned_lock = if held_lock.is_none() {
+                Some(store.lock().map_err(SessionError::Local)?)
+            } else {
+                None
+            };
+            let lock = held_lock.or(owned_lock.as_ref()).unwrap();
+            state = ops
+                .try_state(&store)
+                .map_err(SessionError::Local)?
+                .filter(|s| s.signed_in)
+                .ok_or(SessionError::NotSignedIn)?;
+            if state.backend == Backend::Keychain && state.pending_file_cleanup {
+                ops.finish_pending_file_cleanup(&store, lock, &mut state);
+            }
+            // Fall through (dropping any lock we acquired) so backend migration
+            // policies still apply to `state`.
+        }
+
+        if policy == MigrationPolicy::MoveKeychainToFile
+            && store_override != Some(Backend::Keychain)
+            && state.backend == Backend::Keychain
+        {
+            let owned_lock = if held_lock.is_none() {
+                Some(store.lock().map_err(SessionError::Local)?)
+            } else {
+                None
+            };
+            let lock = held_lock.or(owned_lock.as_ref()).unwrap();
+            let state = ops
+                .try_state(&store)
+                .map_err(SessionError::Local)?
+                .filter(|s| s.signed_in)
+                .ok_or(SessionError::NotSignedIn)?;
+            if state.backend != Backend::Keychain {
+                let secret = ops
+                    .read_interactive(&store, &state)
+                    .map_err(SessionError::Local)?
+                    .ok_or(SessionError::NotSignedIn)?;
+                return Ok(Session {
+                    client: Client::new(account),
+                    store,
+                    state,
+                    secret,
+                    noninteractive: false,
+                });
+            }
+            // Emit and flush unconditionally to stderr (never stdout, not gated on TTY)
+            // right before the single Keychain read so both humans and agents see why
+            // macOS may prompt.
+            ops.emit_stderr_notice(MOVE_TO_FILE_NOTICE);
+            let secret = match ops.read_interactive(&store, &state) {
+                Ok(Some(secret)) => secret,
+                Ok(None) => return Err(SessionError::NotSignedIn),
+                Err(e) => {
+                    return Err(SessionError::Local(format!(
+                        "Couldn't move your Impeccable sign-in out of the macOS Keychain ({e}). Run `npx impeccable login` to sign in again."
+                    )));
+                }
+            };
+            if secret.generation != state.generation {
+                return Err(SessionError::NotSignedIn);
+            }
+            let next_gen = state.generation + 1;
+            let next_state = State {
+                backend: Backend::File,
+                file_until_signed: true,
+                pending_file_cleanup: false,
+                generation: next_gen,
+                ..state
+            };
+            let next_secret = Secret {
+                generation: next_gen,
+                ..secret
+            };
+            ops.save_interactive(&store, lock, &next_state, &next_secret)
+                .map_err(SessionError::Local)?;
+            return Ok(Session {
+                client: Client::new(account),
+                store,
+                state: next_state,
+                secret: next_secret,
+                noninteractive: false,
+            });
+        }
+
+        if policy == MigrationPolicy::ReturnFileToKeychain
+            && store_override != Some(Backend::File)
+            && state.backend == Backend::File
+            && state.file_until_signed
+            && ops.keychain_unlocked()
+        {
+            let owned_lock = if held_lock.is_none() {
+                Some(store.lock().map_err(SessionError::Local)?)
+            } else {
+                None
+            };
+            let lock = held_lock.or(owned_lock.as_ref()).unwrap();
+            let state = ops
+                .try_state(&store)
+                .map_err(SessionError::Local)?
+                .filter(|s| s.signed_in)
+                .ok_or(SessionError::NotSignedIn)?;
+            let secret = ops
+                .read_interactive(&store, &state)
+                .map_err(SessionError::Local)?
+                .ok_or(SessionError::NotSignedIn)?;
+            let (state, secret) = Self::maybe_return_file_to_keychain_locked(
+                &store,
+                lock,
+                state,
+                secret,
+                policy,
+                store_override,
+                ops,
+            );
+            return Ok(Session {
+                client: Client::new(account),
+                store,
+                state,
+                secret,
+                noninteractive: false,
+            });
+        }
+
+        let secret = ops
+            .read_interactive(&store, &state)
             .map_err(SessionError::Local)?
             .ok_or(SessionError::NotSignedIn)?;
         Ok(Session {
@@ -73,16 +377,102 @@ impl Session {
     /// [`Session::load`] that never prompts (no macOS Keychain dialog): for a process an agent started, which nobody
     /// is watching. A secret that can only be read with a prompt reads as not signed in.
     pub fn load_quietly(account: &Account) -> Result<Session, SessionError> {
+        Self::load_quietly_with(
+            account,
+            MigrationPolicy::current(),
+            crate::store::env_credential_store_override(),
+            &mut RealOps,
+        )
+    }
+
+    fn load_quietly_with(
+        account: &Account,
+        policy: MigrationPolicy,
+        store_override: Option<Backend>,
+        ops: &mut dyn SecretOps,
+    ) -> Result<Session, SessionError> {
         let store = Store::new(account);
-        let state = store
-            .try_state()
+        // Never create ~/.impeccable/account/<hash>/lock on disk for a signed-out user.
+        if matches!(
+            std::fs::symlink_metadata(store.dir().join("state.json")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        ) {
+            return Err(SessionError::NotSignedIn);
+        }
+        // Read state and secret under a bounded lock so a concurrent backend
+        // move or rotation cannot hand back a mismatched pair.
+        let lock = store
+            .lock_for(std::time::Duration::from_secs(2))
+            .map_err(SessionError::Local)?;
+        Self::load_noninteractive_locked_with(account, &lock, policy, store_override, ops)
+    }
+
+    /// Shared under-lock non-interactive loader for `load_quietly` and
+    /// `load_for_upload_locked`: validates `secret.generation == state.generation`,
+    /// retries pending `credentials.json` cleanup, moves Keychain -> File on
+    /// unsigned macOS releases, and returns File -> Keychain on signed macOS releases.
+    fn load_noninteractive_locked_with(
+        account: &Account,
+        lock: &Lock,
+        policy: MigrationPolicy,
+        store_override: Option<Backend>,
+        ops: &mut dyn SecretOps,
+    ) -> Result<Session, SessionError> {
+        let store = Store::new(account);
+        let mut state = ops
+            .try_state(&store)
             .map_err(SessionError::Local)?
             .filter(|s| s.signed_in)
             .ok_or(SessionError::NotSignedIn)?;
-        let secret = store
-            .try_secret_noninteractive(&state)
+        if state.backend == Backend::Keychain && state.pending_file_cleanup {
+            ops.finish_pending_file_cleanup(&store, lock, &mut state);
+        }
+        let secret = ops
+            .read_noninteractive(&store, &state)
             .map_err(SessionError::Local)?
             .ok_or(SessionError::NotSignedIn)?;
+        // Never adopt the secret-first crash window of a replacement login or rotation.
+        if secret.generation != state.generation {
+            return Err(SessionError::NotSignedIn);
+        }
+        if policy == MigrationPolicy::MoveKeychainToFile
+            && store_override != Some(Backend::Keychain)
+            && state.backend == Backend::Keychain
+        {
+            let next_gen = state.generation + 1;
+            let mut next_state = State {
+                backend: Backend::File,
+                file_until_signed: true,
+                pending_file_cleanup: false,
+                generation: next_gen,
+                ..state.clone()
+            };
+            let next_secret = Secret {
+                generation: next_gen,
+                ..secret.clone()
+            };
+            if ops
+                .save_noninteractive(&store, lock, &mut next_state, &next_secret)
+                .is_ok()
+            {
+                return Ok(Session {
+                    client: Client::new(account),
+                    store,
+                    state: next_state,
+                    secret: next_secret,
+                    noninteractive: true,
+                });
+            }
+        }
+        let (state, secret) = Self::maybe_return_file_to_keychain_locked(
+            &store,
+            lock,
+            state,
+            secret,
+            policy,
+            store_override,
+            ops,
+        );
         Ok(Session {
             client: Client::new(account),
             store,
@@ -91,17 +481,54 @@ impl Session {
             noninteractive: true,
         })
     }
+}
+
+/// Outcome of a non-interactive background credential load, distinguishing a
+/// transient lock contention / deadline miss or signed-out state from a
+/// credential/keychain refusal.
+pub(crate) enum UploadLoad {
+    Ready(Session),
+    /// Not signed in (no recorded sign-in or signed out).
+    NotSignedIn,
+    /// Another worker held the account lock, a replacement login was mid-write,
+    /// or the read budget elapsed.
+    Busy,
+    /// Credentials could not be read non-interactively (e.g. keychain locked,
+    /// denied, missing, or missing/corrupt secret for a signed-in account).
+    Refused,
+}
+
+impl Session {
+    /// [`Session::load_for_upload`] distinguishing lock contention and signed-out
+    /// state from a non-interactive credential/keychain refusal.
+    pub(crate) fn try_load_for_upload(
+        account: &Account,
+        wait: std::time::Duration,
+    ) -> UploadLoad {
+        let account = account.clone();
+        read_within(wait, move || {
+            let store = Store::new(&account);
+            let Ok(lock) = store.lock_for(std::time::Duration::ZERO) else {
+                return UploadLoad::Busy;
+            };
+            Self::load_for_upload_outcome_with(
+                &account,
+                &lock,
+                MigrationPolicy::current(),
+                crate::store::env_credential_store_override(),
+                &mut RealOps,
+            )
+        })
+        .unwrap_or(UploadLoad::Busy)
+    }
 
     /// Read existing credentials without prompting, with a caller-owned deadline.
     /// The worker only reads; timing out cannot rotate tokens or upload later.
     pub(crate) fn load_for_upload(account: &Account, wait: std::time::Duration) -> Option<Session> {
-        let account = account.clone();
-        read_within(wait, move || {
-            let store = Store::new(&account);
-            let _lock = store.lock_for(std::time::Duration::ZERO).ok()?;
-            Self::load_for_upload_locked(&account)
-        })
-        .flatten()
+        match Self::try_load_for_upload(account, wait) {
+            UploadLoad::Ready(session) => Some(session),
+            UploadLoad::NotSignedIn | UploadLoad::Busy | UploadLoad::Refused => None,
+        }
     }
 
     /// `load_for_upload`, waiting up to `wait` for the sign-in lock instead of trying it once:
@@ -112,8 +539,8 @@ impl Session {
         let lock_wait = wait.saturating_sub(std::time::Duration::from_millis(250));
         read_within(wait, move || {
             let store = Store::new(&account);
-            let _lock = store.lock_for(lock_wait).ok()?;
-            Self::load_for_upload_locked(&account)
+            let lock = store.lock_for(lock_wait).ok()?;
+            Self::load_for_upload_locked(&account, &lock)
         })
         .flatten()
     }
@@ -130,18 +557,92 @@ impl Session {
     }
 
     /// Caller already holds the lifecycle lock.
-    pub(crate) fn load_for_upload_locked(account: &Account) -> Option<Session> {
-        let store = Store::new(account);
-        let state = store.try_state().ok()??;
-        if !state.signed_in {
-            return None;
+    pub(crate) fn load_for_upload_locked(account: &Account, lock: &Lock) -> Option<Session> {
+        Self::load_for_upload_locked_with(
+            account,
+            lock,
+            MigrationPolicy::current(),
+            crate::store::env_credential_store_override(),
+            &mut RealOps,
+        )
+    }
+
+    fn load_for_upload_locked_with(
+        account: &Account,
+        lock: &Lock,
+        policy: MigrationPolicy,
+        store_override: Option<Backend>,
+        ops: &mut dyn SecretOps,
+    ) -> Option<Session> {
+        match Self::load_for_upload_outcome_with(account, lock, policy, store_override, ops) {
+            UploadLoad::Ready(session) => Some(session),
+            UploadLoad::NotSignedIn | UploadLoad::Busy | UploadLoad::Refused => None,
         }
-        let secret = store.try_secret_noninteractive(&state).ok()??;
+    }
+
+    fn load_for_upload_outcome_with(
+        account: &Account,
+        lock: &Lock,
+        policy: MigrationPolicy,
+        store_override: Option<Backend>,
+        ops: &mut dyn SecretOps,
+    ) -> UploadLoad {
+        let store = Store::new(account);
+        let mut state = match ops.try_state(&store) {
+            Ok(Some(state)) if state.signed_in => state,
+            Ok(_) => return UploadLoad::NotSignedIn,
+            Err(_) => return UploadLoad::Busy,
+        };
+        if state.backend == Backend::Keychain && state.pending_file_cleanup {
+            ops.finish_pending_file_cleanup(&store, lock, &mut state);
+        }
+        let secret = match ops.read_noninteractive(&store, &state) {
+            Ok(Some(secret)) => secret,
+            Ok(None) | Err(_) => return UploadLoad::Refused,
+        };
         // Never adopt the secret-first crash window of a replacement login.
         if secret.generation != state.generation {
-            return None;
+            return UploadLoad::Busy;
         }
-        Some(Session {
+        if policy == MigrationPolicy::MoveKeychainToFile
+            && store_override != Some(Backend::Keychain)
+            && state.backend == Backend::Keychain
+        {
+            let next_gen = state.generation + 1;
+            let mut next_state = State {
+                backend: Backend::File,
+                file_until_signed: true,
+                pending_file_cleanup: false,
+                generation: next_gen,
+                ..state.clone()
+            };
+            let next_secret = Secret {
+                generation: next_gen,
+                ..secret.clone()
+            };
+            if ops
+                .save_noninteractive(&store, lock, &mut next_state, &next_secret)
+                .is_ok()
+            {
+                return UploadLoad::Ready(Session {
+                    client: Client::new(account),
+                    store,
+                    state: next_state,
+                    secret: next_secret,
+                    noninteractive: true,
+                });
+            }
+        }
+        let (state, secret) = Self::maybe_return_file_to_keychain_locked(
+            &store,
+            lock,
+            state,
+            secret,
+            policy,
+            store_override,
+            ops,
+        );
+        UploadLoad::Ready(Session {
             client: Client::new(account),
             store,
             state,
@@ -178,7 +679,7 @@ impl Session {
         if self.secret.access_expires_at > now() + SKEW_SECS {
             return Ok(self.secret.access_token.clone());
         }
-        let lock = self.store.lock_for(wait).map_err(SessionError::Local)?;
+        let lock = self.store.lock_for(wait).map_err(SessionError::Busy)?;
         self.refresh_holding(&lock)?;
         Ok(self.secret.access_token.clone())
     }
@@ -193,7 +694,7 @@ impl Session {
 
     /// Rotate the tokens under the lock (see the module note).
     pub fn refresh(&mut self) -> Result<(), SessionError> {
-        let lock = self.store.lock().map_err(SessionError::Local)?;
+        let lock = self.store.lock().map_err(SessionError::Busy)?;
         self.refresh_holding(&lock)
     }
 
@@ -207,7 +708,10 @@ impl Session {
         let secret = if self.noninteractive {
             self.store
                 .try_secret_noninteractive(&state)
-                .map_err(SessionError::Local)?
+                .map_err(|e| match state.backend {
+                    Backend::Keychain => SessionError::CredentialStore(e),
+                    Backend::File => SessionError::Local(e),
+                })?
         } else {
             self.store.secret(&state)
         }
@@ -220,6 +724,13 @@ impl Session {
             self.state = state;
             self.secret = secret;
             return Ok(());
+        }
+        // Check that a non-interactive caller can persist a rotated token before
+        // spending the single-use refresh token on the server.
+        if self.noninteractive && !self.store.can_save_noninteractive(&state) {
+            return Err(SessionError::CredentialStore(
+                "credential store is unavailable without user interaction".into(),
+            ));
         }
         match oauth::refresh(
             &self.client,
@@ -248,9 +759,16 @@ impl Session {
                     access_token: tokens.access_token,
                     access_expires_at: now() + tokens.expires_in,
                 };
-                self.store
-                    .save(lock, &next_state, &next_secret)
-                    .map_err(SessionError::Local)?;
+                let saved = if self.noninteractive {
+                    self.store
+                        .save_noninteractive(lock, &next_state, &next_secret)
+                } else {
+                    self.store.save(lock, &next_state, &next_secret)
+                };
+                saved.map_err(|e| match next_state.backend {
+                    Backend::Keychain if self.noninteractive => SessionError::CredentialStore(e),
+                    _ => SessionError::Local(e),
+                })?;
                 self.state = next_state;
                 self.secret = next_secret;
                 Ok(())
@@ -258,8 +776,11 @@ impl Session {
             Err(ApiError::Status { status: 400, code })
                 if code.as_deref() == Some("invalid_grant") =>
             {
+                // The service already ended this grant; write the tombstone and
+                // clean up locally without popping a keychain dialog or masking
+                // SessionError::Expired behind a keychain error.
                 self.store
-                    .sign_out(lock, Some(&state), Backend::File)
+                    .sign_out_noninteractive(lock, Some(&state), Backend::File)
                     .map_err(SessionError::Local)?;
                 Err(SessionError::Expired)
             }
@@ -346,9 +867,9 @@ impl Session {
         let lock = self
             .store
             .lock_for(left(by))
-            .map_err(SessionError::Local)?;
+            .map_err(SessionError::Busy)?;
         if left(by).is_zero() {
-            return Err(SessionError::Local("out of time to renew the sign-in".into()));
+            return Err(SessionError::Busy("out of time to renew the sign-in".into()));
         }
         let ordinary = Client::new(self.account());
         let kept = std::mem::replace(&mut self.client, ordinary);
@@ -441,6 +962,8 @@ mod upload_refresh_tests {
             revocation_endpoint: None,
             login: 1,
             signed_out_at: 0,
+            file_until_signed: false,
+            pending_file_cleanup: false,
         };
         let mut secret = Secret {
             generation: 1,
@@ -584,6 +1107,8 @@ mod review_regressions {
             revocation_endpoint: None,
             login: 1,
             signed_out_at: 0,
+            file_until_signed: false,
+            pending_file_cleanup: false,
         };
         let secret = Secret {
             generation: 3,
@@ -682,14 +1207,755 @@ mod review_regressions {
         let lock = store.lock().unwrap();
         store.save(&lock, &state, &secret).unwrap();
         assert!(
-            Session::load_for_upload_locked(&account)
+            Session::load_for_upload_locked(&account, &lock)
                 .unwrap()
                 .noninteractive
         );
         secret.generation += 1;
         store.save(&lock, &state, &secret).unwrap();
-        assert!(Session::load_for_upload_locked(&account).is_none());
+        assert!(Session::load_for_upload_locked(&account, &lock).is_none());
         drop(lock);
         std::fs::remove_dir_all(account.home).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+    use crate::store::{read_private, write_private};
+
+    struct FakeOps {
+        keychain_secret: Option<Secret>,
+        keychain_read_err: Option<String>,
+        keychain_noninteractive_blocked: bool,
+        keychain_write_err: Option<String>,
+        keychain_unlocked: bool,
+        interactive_reads: usize,
+        noninteractive_reads: usize,
+        noninteractive_keychain_writes: usize,
+        keychain_deletes: usize,
+        file_delete_fail: bool,
+        cleanup_attempts: usize,
+        stderr: Vec<String>,
+        /// Optional hook run on the second `try_state` call (inside the lock) to simulate a racing migrator or logout.
+        on_second_state_read: Option<Box<dyn FnOnce(&Store)>>,
+        state_reads: usize,
+    }
+
+    impl FakeOps {
+        fn new(secret: Option<Secret>) -> Self {
+            Self {
+                keychain_secret: secret,
+                keychain_read_err: None,
+                keychain_noninteractive_blocked: false,
+                keychain_write_err: None,
+                keychain_unlocked: true,
+                interactive_reads: 0,
+                noninteractive_reads: 0,
+                noninteractive_keychain_writes: 0,
+                keychain_deletes: 0,
+                file_delete_fail: false,
+                cleanup_attempts: 0,
+                stderr: Vec::new(),
+                on_second_state_read: None,
+                state_reads: 0,
+            }
+        }
+    }
+
+    impl SecretOps for FakeOps {
+        fn try_state(&mut self, store: &Store) -> Result<Option<State>, String> {
+            self.state_reads += 1;
+            if self.state_reads == 2 {
+                if let Some(hook) = self.on_second_state_read.take() {
+                    hook(store);
+                }
+            }
+            store.try_recorded_state()
+        }
+
+        fn read_interactive(
+            &mut self,
+            store: &Store,
+            state: &State,
+        ) -> Result<Option<Secret>, String> {
+            self.interactive_reads += 1;
+            match state.backend {
+                Backend::File => Ok(read_private(&store.dir().join("credentials.json"))?
+                    .and_then(|b| serde_json::from_slice(&b).ok())),
+                Backend::Keychain => {
+                    if let Some(err) = &self.keychain_read_err {
+                        return Err(err.clone());
+                    }
+                    Ok(self.keychain_secret.clone())
+                }
+            }
+        }
+
+        fn read_noninteractive(
+            &mut self,
+            store: &Store,
+            state: &State,
+        ) -> Result<Option<Secret>, String> {
+            self.noninteractive_reads += 1;
+            match state.backend {
+                Backend::File => Ok(read_private(&store.dir().join("credentials.json"))?
+                    .and_then(|b| serde_json::from_slice(&b).ok())),
+                Backend::Keychain => {
+                    if self.keychain_noninteractive_blocked {
+                        return Ok(None);
+                    }
+                    if let Some(err) = &self.keychain_read_err {
+                        return Err(err.clone());
+                    }
+                    Ok(self.keychain_secret.clone())
+                }
+            }
+        }
+
+        fn save_interactive(
+            &mut self,
+            store: &Store,
+            _lock: &Lock,
+            state: &State,
+            secret: &Secret,
+        ) -> Result<(), String> {
+            let bytes = serde_json::to_vec(secret).unwrap();
+            match state.backend {
+                Backend::File => {
+                    write_private(&store.dir().join("credentials.json"), &bytes)?;
+                    store.write_state(state)?;
+                    self.keychain_secret = None;
+                    self.keychain_deletes += 1;
+                }
+                Backend::Keychain => {
+                    if let Some(err) = &self.keychain_write_err {
+                        return Err(err.clone());
+                    }
+                    self.keychain_secret = Some(secret.clone());
+                    store.write_state(state)?;
+                    let _ = std::fs::remove_file(store.dir().join("credentials.json"));
+                }
+            }
+            Ok(())
+        }
+
+        fn save_noninteractive(
+            &mut self,
+            store: &Store,
+            lock: &Lock,
+            state: &mut State,
+            secret: &Secret,
+        ) -> Result<(), String> {
+            let bytes = serde_json::to_vec(secret).unwrap();
+            match state.backend {
+                Backend::File => {
+                    write_private(&store.dir().join("credentials.json"), &bytes)?;
+                    state.pending_file_cleanup = false;
+                    store.write_state(state)?;
+                    self.keychain_secret = None;
+                    self.keychain_deletes += 1;
+                }
+                Backend::Keychain => {
+                    self.noninteractive_keychain_writes += 1;
+                    if let Some(err) = &self.keychain_write_err {
+                        return Err(err.clone());
+                    }
+                    if self.keychain_noninteractive_blocked {
+                        return Err("keychain item could not be verified without user interaction".into());
+                    }
+                    let needs_cleanup = state.pending_file_cleanup
+                        || std::fs::symlink_metadata(store.dir().join("credentials.json")).is_ok();
+                    self.keychain_secret = Some(secret.clone());
+                    state.pending_file_cleanup = needs_cleanup;
+                    store.write_state(state)?;
+                    if needs_cleanup {
+                        self.finish_pending_file_cleanup(store, lock, state);
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn finish_pending_file_cleanup(&mut self, store: &Store, lock: &Lock, state: &mut State) {
+            self.cleanup_attempts += 1;
+            if self.file_delete_fail {
+                return;
+            }
+            let _ = store.finish_pending_file_cleanup(lock, state);
+        }
+
+        fn keychain_unlocked(&mut self) -> bool {
+            self.keychain_unlocked
+        }
+
+        fn emit_stderr_notice(&mut self, msg: &str) {
+            self.stderr.push(msg.to_string());
+        }
+    }
+
+    fn setup_state(backend: Backend, file_until_signed: bool, generation: u64) -> (Account, Store, State, Secret) {
+        let home = std::env::temp_dir().join(format!(
+            "migrate-test-{}",
+            crate::oauth::random_b64(12)
+        ));
+        let account = Account {
+            issuer: "https://api.example.test".into(),
+            home,
+        };
+        let store = Store::new(&account);
+        let state = State {
+            schema: 1,
+            taste: true,
+            scopes: vec!["account:read".into(), "rules:read".into()],
+            issuer: account.issuer.clone(),
+            generation,
+            signed_in: true,
+            backend,
+            token_endpoint: "https://api.example.test/oauth/token".into(),
+            revocation_endpoint: Some("https://api.example.test/oauth/revoke".into()),
+            login: 1,
+            signed_out_at: 0,
+            file_until_signed,
+            pending_file_cleanup: false,
+        };
+        let secret = Secret {
+            generation,
+            refresh_token: "rt-1".into(),
+            access_token: "at-1".into(),
+            access_expires_at: now() + 3600,
+        };
+        store.write_state(&state).unwrap();
+        if backend == Backend::File {
+            let bytes = serde_json::to_vec(&secret).unwrap();
+            write_private(&store.dir().join("credentials.json"), &bytes).unwrap();
+        }
+        (account, store, state, secret)
+    }
+
+    #[test]
+    fn interactive_move_keychain_to_file_emits_notice_moves_once_and_deletes_keychain() {
+        let (account, store, _state, secret) = setup_state(Backend::Keychain, false, 4);
+        let mut ops = FakeOps::new(Some(secret.clone()));
+        let session = Session::load_with(
+            &account,
+            None,
+            MigrationPolicy::MoveKeychainToFile,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+
+        assert_eq!(ops.stderr, vec![MOVE_TO_FILE_NOTICE]);
+        assert_eq!(ops.interactive_reads, 1);
+        assert_eq!(ops.keychain_deletes, 1);
+        assert!(ops.keychain_secret.is_none());
+        assert_eq!(session.state.backend, Backend::File);
+        assert!(session.state.file_until_signed);
+        assert_eq!(session.state.generation, 5);
+        assert_eq!(session.state.login, 1, "login lineage must stay intact");
+        assert_eq!(session.secret.generation, 5);
+        assert_eq!(session.secret.refresh_token, "rt-1");
+
+        let disk_state = store.recorded_state().unwrap();
+        assert_eq!(disk_state.backend, Backend::File);
+        assert!(disk_state.file_until_signed);
+        assert_eq!(disk_state.generation, 5);
+        let disk_secret: Secret =
+            serde_json::from_slice(&read_private(&store.dir().join("credentials.json")).unwrap().unwrap()).unwrap();
+        assert_eq!(disk_secret.generation, 5);
+        assert_eq!(disk_secret.refresh_token, "rt-1");
+
+        // Second load sees Backend::File: no notice, no keychain read.
+        let mut ops2 = FakeOps::new(None);
+        let session2 = Session::load_with(
+            &account,
+            None,
+            MigrationPolicy::MoveKeychainToFile,
+            None,
+            &mut ops2,
+        )
+        .unwrap();
+        assert!(ops2.stderr.is_empty());
+        assert_eq!(session2.state.generation, 5);
+        let _ = std::fs::remove_dir_all(account.home);
+    }
+
+    #[test]
+    fn interactive_move_handles_racing_migrator_and_racing_logout() {
+        // 1. Racing migrator already moved state.json to File before we took the lock.
+        let (account, _store, state, secret) = setup_state(Backend::Keychain, false, 2);
+        let migrated_state = State {
+            backend: Backend::File,
+            file_until_signed: true,
+            generation: 3,
+            ..state.clone()
+        };
+        let migrated_secret = Secret { generation: 3, ..secret.clone() };
+        let mut ops = FakeOps::new(Some(secret.clone()));
+        ops.on_second_state_read = Some(Box::new(move |s| {
+            write_private(
+                &s.dir().join("credentials.json"),
+                &serde_json::to_vec(&migrated_secret).unwrap(),
+            )
+            .unwrap();
+            s.write_state(&migrated_state).unwrap();
+        }));
+        let session = Session::load_with(
+            &account,
+            None,
+            MigrationPolicy::MoveKeychainToFile,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert!(ops.stderr.is_empty(), "must not emit notice when racing migrator already moved");
+        assert_eq!(session.state.backend, Backend::File);
+        assert_eq!(session.state.generation, 3);
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // 2. Racing logout wrote a tombstone before we took the lock.
+        let (account, _store, state, secret) = setup_state(Backend::Keychain, false, 2);
+        let tomb = State { signed_in: false, generation: 3, signed_out_at: 3, login: 0, ..state };
+        let mut ops = FakeOps::new(Some(secret));
+        ops.on_second_state_read = Some(Box::new(move |s| {
+            s.write_state(&tomb).unwrap();
+        }));
+        let err = Session::load_with(
+            &account,
+            None,
+            MigrationPolicy::MoveKeychainToFile,
+            None,
+            &mut ops,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err, SessionError::NotSignedIn);
+        assert!(ops.stderr.is_empty());
+        assert_eq!(ops.interactive_reads, 0);
+        let _ = std::fs::remove_dir_all(account.home);
+    }
+
+    #[test]
+    fn interactive_move_fails_fast_on_keychain_error_and_mismatched_generation() {
+        // 1. Keychain read error (denied/locked/missing) fails fast and names `npx impeccable login`.
+        let (account, store, _state, secret) = setup_state(Backend::Keychain, false, 2);
+        let mut ops = FakeOps::new(Some(secret));
+        ops.keychain_read_err = Some("the keychain prompt was declined".into());
+        let err = Session::load_with(
+            &account,
+            None,
+            MigrationPolicy::MoveKeychainToFile,
+            None,
+            &mut ops,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            matches!(&err, SessionError::Local(msg) if msg.contains("npx impeccable login")),
+            "{err:?}"
+        );
+        assert_eq!(ops.stderr, vec![MOVE_TO_FILE_NOTICE]);
+        assert_eq!(store.recorded_state().unwrap().backend, Backend::Keychain);
+        assert!(!store.dir().join("credentials.json").exists());
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // 2. Generation mismatch refuses migration and keeps state untouched.
+        let (account, store, _state, mut secret) = setup_state(Backend::Keychain, false, 2);
+        secret.generation = 99;
+        let mut ops = FakeOps::new(Some(secret));
+        let err = Session::load_with(
+            &account,
+            None,
+            MigrationPolicy::MoveKeychainToFile,
+            None,
+            &mut ops,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err, SessionError::NotSignedIn);
+        assert_eq!(store.recorded_state().unwrap().backend, Backend::Keychain);
+        assert!(!store.dir().join("credentials.json").exists());
+        let _ = std::fs::remove_dir_all(account.home);
+    }
+
+    #[test]
+    fn explicit_keychain_override_skips_move_to_file() {
+        let (account, store, _state, secret) = setup_state(Backend::Keychain, false, 2);
+        let mut ops = FakeOps::new(Some(secret));
+        let session = Session::load_with(
+            &account,
+            None,
+            MigrationPolicy::MoveKeychainToFile,
+            Some(Backend::Keychain),
+            &mut ops,
+        )
+        .unwrap();
+        assert!(ops.stderr.is_empty());
+        assert_eq!(session.state.backend, Backend::Keychain);
+        assert_eq!(store.recorded_state().unwrap().backend, Backend::Keychain);
+        assert!(!store.dir().join("credentials.json").exists());
+        let _ = std::fs::remove_dir_all(account.home);
+    }
+
+    #[test]
+    fn noninteractive_loaders_migrate_quietly_when_readable_and_fail_fast_without_prompting() {
+        // 1. load_quietly when Keychain is readable without prompt -> migrates quietly.
+        let (account, store, _state, secret) = setup_state(Backend::Keychain, false, 3);
+        let mut ops = FakeOps::new(Some(secret));
+        let session = Session::load_quietly_with(
+            &account,
+            MigrationPolicy::MoveKeychainToFile,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert!(ops.stderr.is_empty());
+        assert_eq!(ops.interactive_reads, 0);
+        assert_eq!(session.state.backend, Backend::File);
+        assert!(session.state.file_until_signed);
+        assert_eq!(session.state.generation, 4);
+        assert_eq!(store.recorded_state().unwrap().backend, Backend::File);
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // 2. load_quietly when Keychain requires interaction -> fails fast, zero prompt, zero notice.
+        let (account, store, _state, secret) = setup_state(Backend::Keychain, false, 3);
+        let mut ops = FakeOps::new(Some(secret));
+        ops.keychain_noninteractive_blocked = true;
+        let err = Session::load_quietly_with(
+            &account,
+            MigrationPolicy::MoveKeychainToFile,
+            None,
+            &mut ops,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err, SessionError::NotSignedIn);
+        assert!(ops.stderr.is_empty());
+        assert_eq!(ops.interactive_reads, 0);
+        assert_eq!(store.recorded_state().unwrap().backend, Backend::Keychain);
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // 3. load_for_upload_locked migrates quietly under caller's lock when readable,
+        // and returns None immediately when blocked.
+        let (account, store, _state, secret) = setup_state(Backend::Keychain, false, 3);
+        let lock = store.lock().unwrap();
+        let mut ops = FakeOps::new(Some(secret.clone()));
+        ops.keychain_noninteractive_blocked = true;
+        assert!(
+            Session::load_for_upload_locked_with(
+                &account,
+                &lock,
+                MigrationPolicy::MoveKeychainToFile,
+                None,
+                &mut ops,
+            )
+            .is_none()
+        );
+        assert_eq!(ops.interactive_reads, 0);
+
+        ops.keychain_noninteractive_blocked = false;
+        let session = Session::load_for_upload_locked_with(
+            &account,
+            &lock,
+            MigrationPolicy::MoveKeychainToFile,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert!(ops.stderr.is_empty());
+        assert_eq!(ops.interactive_reads, 0);
+        assert_eq!(session.state.backend, Backend::File);
+        assert!(session.state.file_until_signed);
+        assert_eq!(session.state.generation, 4);
+        drop(lock);
+        let _ = std::fs::remove_dir_all(account.home);
+    }
+
+    #[test]
+    fn signed_release_returns_file_until_signed_to_keychain_and_preserves_explicit_file() {
+        // 1. file_until_signed=true + unlocked Keychain -> returns cleanly to Keychain, deletes credentials.json.
+        let (account, store, _state, _secret) = setup_state(Backend::File, true, 5);
+        let mut ops = FakeOps::new(None);
+        let session = Session::load_with(
+            &account,
+            None,
+            MigrationPolicy::ReturnFileToKeychain,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert!(ops.stderr.is_empty());
+        assert_eq!(ops.noninteractive_keychain_writes, 1);
+        assert_eq!(session.state.backend, Backend::Keychain);
+        assert!(!session.state.file_until_signed);
+        assert_eq!(session.state.generation, 6);
+        assert_eq!(session.state.login, 1);
+        assert_eq!(ops.keychain_secret.as_ref().unwrap().generation, 6);
+        assert!(!store.dir().join("credentials.json").exists());
+        let disk_state = store.recorded_state().unwrap();
+        assert_eq!(disk_state.backend, Backend::Keychain);
+        assert!(!disk_state.file_until_signed);
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // 2. Explicit =file login (file_until_signed=false) is NEVER auto-migrated.
+        let (account, store, _state, _secret) = setup_state(Backend::File, false, 5);
+        let mut ops = FakeOps::new(None);
+        let session = Session::load_with(
+            &account,
+            None,
+            MigrationPolicy::ReturnFileToKeychain,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert_eq!(ops.noninteractive_keychain_writes, 0);
+        assert_eq!(session.state.backend, Backend::File);
+        assert!(store.dir().join("credentials.json").exists());
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // 3. Runtime IMPECCABLE_CREDENTIAL_STORE=file prevents auto-return.
+        let (account, store, _state, _secret) = setup_state(Backend::File, true, 5);
+        let mut ops = FakeOps::new(None);
+        let session = Session::load_with(
+            &account,
+            None,
+            MigrationPolicy::ReturnFileToKeychain,
+            Some(Backend::File),
+            &mut ops,
+        )
+        .unwrap();
+        assert_eq!(ops.noninteractive_keychain_writes, 0);
+        assert_eq!(session.state.backend, Backend::File);
+        assert!(store.dir().join("credentials.json").exists());
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // 4. Locked keychain stays cleanly on File.
+        let (account, store, _state, _secret) = setup_state(Backend::File, true, 5);
+        let mut ops = FakeOps::new(None);
+        ops.keychain_unlocked = false;
+        let session = Session::load_with(
+            &account,
+            None,
+            MigrationPolicy::ReturnFileToKeychain,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert_eq!(ops.noninteractive_keychain_writes, 0);
+        assert_eq!(session.state.backend, Backend::File);
+        assert!(store.dir().join("credentials.json").exists());
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // 5. Keychain write failure stays cleanly on File with credentials.json intact.
+        let (account, store, _state, _secret) = setup_state(Backend::File, true, 5);
+        let mut ops = FakeOps::new(None);
+        ops.keychain_write_err = Some("keychain write failed (-25308)".into());
+        let session = Session::load_with(
+            &account,
+            None,
+            MigrationPolicy::ReturnFileToKeychain,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert_eq!(ops.noninteractive_keychain_writes, 1);
+        assert_eq!(session.state.backend, Backend::File);
+        assert!(session.state.file_until_signed);
+        assert_eq!(session.state.generation, 5);
+        assert!(store.dir().join("credentials.json").exists());
+        assert_eq!(store.recorded_state().unwrap().backend, Backend::File);
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // 6. Non-interactive load_quietly ALSO returns file_until_signed to Keychain cleanly
+        // (zero prompt, deletes credentials.json) so MCP-only users don't stay stuck on File.
+        let (account, store, _state, _secret) = setup_state(Backend::File, true, 5);
+        let mut ops = FakeOps::new(None);
+        let session = Session::load_quietly_with(
+            &account,
+            MigrationPolicy::ReturnFileToKeychain,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert_eq!(ops.interactive_reads, 0);
+        assert_eq!(ops.noninteractive_keychain_writes, 1);
+        assert_eq!(session.state.backend, Backend::Keychain);
+        assert!(!session.state.file_until_signed);
+        assert!(!session.state.pending_file_cleanup);
+        assert_eq!(session.state.generation, 6);
+        assert!(!store.dir().join("credentials.json").exists());
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // 7. Background load_for_upload_locked ALSO returns file_until_signed to Keychain.
+        let (account, store, _state, _secret) = setup_state(Backend::File, true, 5);
+        let lock = store.lock().unwrap();
+        let mut ops = FakeOps::new(None);
+        let session = Session::load_for_upload_locked_with(
+            &account,
+            &lock,
+            MigrationPolicy::ReturnFileToKeychain,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert_eq!(ops.interactive_reads, 0);
+        assert_eq!(ops.noninteractive_keychain_writes, 1);
+        assert_eq!(session.state.backend, Backend::Keychain);
+        assert!(!session.state.file_until_signed);
+        assert!(!session.state.pending_file_cleanup);
+        assert!(!store.dir().join("credentials.json").exists());
+        drop(lock);
+        let _ = std::fs::remove_dir_all(account.home);
+    }
+
+    #[test]
+    fn failed_credentials_delete_marks_pending_cleanup_and_retries_on_later_loads() {
+        let (account, store, _state, _secret) = setup_state(Backend::File, true, 5);
+        let mut ops = FakeOps::new(None);
+        ops.file_delete_fail = true;
+        // Return to Keychain commits state with pending_file_cleanup=true, then delete fails.
+        let session = Session::load_with(
+            &account,
+            None,
+            MigrationPolicy::ReturnFileToKeychain,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert_eq!(session.state.backend, Backend::Keychain);
+        assert!(session.state.pending_file_cleanup);
+        assert!(store.recorded_state().unwrap().pending_file_cleanup);
+        assert!(store.dir().join("credentials.json").exists());
+        assert_eq!(ops.cleanup_attempts, 1);
+
+        // Next load (even non-interactive load_quietly) retries cleanup, unlinks credentials.json,
+        // and clears pending_file_cleanup on disk.
+        ops.file_delete_fail = false;
+        let session2 = Session::load_quietly_with(
+            &account,
+            MigrationPolicy::ReturnFileToKeychain,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert_eq!(session2.state.backend, Backend::Keychain);
+        assert!(!session2.state.pending_file_cleanup);
+        assert!(!store.recorded_state().unwrap().pending_file_cleanup);
+        assert!(!store.dir().join("credentials.json").exists());
+        assert_eq!(ops.cleanup_attempts, 2);
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // If non-interactive Keychain readback is blocked, background ReturnFileToKeychain
+        // must NOT commit Backend::Keychain or delete credentials.json.
+        let (account, store, _state, _secret) = setup_state(Backend::File, true, 5);
+        let mut ops = FakeOps::new(None);
+        ops.keychain_noninteractive_blocked = true;
+        let session = Session::load_quietly_with(
+            &account,
+            MigrationPolicy::ReturnFileToKeychain,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert_eq!(session.state.backend, Backend::File);
+        assert!(session.state.file_until_signed);
+        assert!(store.dir().join("credentials.json").exists());
+        assert_eq!(store.recorded_state().unwrap().backend, Backend::File);
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // Pending cleanup in load_with must NOT skip the backend policy (e.g. a downgrade
+        // to MoveKeychainToFile while pending_file_cleanup was still true).
+        let (account, store, mut state, secret) = setup_state(Backend::Keychain, false, 6);
+        write_private(&store.dir().join("credentials.json"), b"stale-old-file").unwrap();
+        state.pending_file_cleanup = true;
+        store.write_state(&state).unwrap();
+        let mut ops = FakeOps::new(Some(secret));
+        let session = Session::load_with(
+            &account,
+            None,
+            MigrationPolicy::MoveKeychainToFile,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert_eq!(ops.cleanup_attempts, 1);
+        assert_eq!(session.state.backend, Backend::File);
+        assert!(session.state.file_until_signed);
+        assert!(!session.state.pending_file_cleanup);
+        assert_eq!(session.state.generation, 7);
+        let _ = std::fs::remove_dir_all(account.home);
+    }
+
+    #[test]
+    fn load_quietly_reads_under_lock_and_refuses_generation_mismatch() {
+        // 1. Mismatched generation between state.json and secret is refused with NotSignedIn.
+        let (account, store, state, mut secret) = setup_state(Backend::File, false, 3);
+        secret.generation = 4;
+        write_private(
+            &store.dir().join("credentials.json"),
+            &serde_json::to_vec(&secret).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(state.generation, 3);
+        let mut ops = FakeOps::new(None);
+        let err = Session::load_quietly_with(&account, MigrationPolicy::None, None, &mut ops)
+            .err()
+            .unwrap();
+        assert_eq!(err, SessionError::NotSignedIn);
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // 2. While another process holds store.lock(), load_quietly waits on the bounded lock
+        // instead of reading unlocked state/secret.
+        let (account, store, _state, _secret) = setup_state(Backend::File, false, 3);
+        let lock = store.lock().unwrap();
+        let mut ops = FakeOps::new(None);
+        let err = Session::load_quietly_with(&account, MigrationPolicy::None, None, &mut ops)
+            .err()
+            .unwrap();
+        assert!(matches!(err, SessionError::Local(_)), "{err:?}");
+        assert_eq!(ops.state_reads, 0, "must not read state before acquiring lock");
+        assert_eq!(ops.noninteractive_reads, 0, "must not read secret before acquiring lock");
+        drop(lock);
+        let _ = std::fs::remove_dir_all(account.home);
+    }
+
+    #[test]
+    fn load_holding_migrates_without_deadlocking_in_either_direction() {
+        // 1. Keychain -> File while caller already holds store.lock() (e.g. `setup forget`).
+        let (account, store, _state, secret) = setup_state(Backend::Keychain, false, 2);
+        let lock = store.lock().unwrap();
+        let mut ops = FakeOps::new(Some(secret));
+        let session = Session::load_with(
+            &account,
+            Some(&lock),
+            MigrationPolicy::MoveKeychainToFile,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert_eq!(session.state.backend, Backend::File);
+        assert!(session.state.file_until_signed);
+        assert_eq!(session.state.generation, 3);
+        drop(lock);
+        let _ = std::fs::remove_dir_all(account.home);
+
+        // 2. File -> Keychain while caller already holds store.lock().
+        let (account, store, _state, _secret) = setup_state(Backend::File, true, 4);
+        let lock = store.lock().unwrap();
+        let mut ops = FakeOps::new(None);
+        let session = Session::load_with(
+            &account,
+            Some(&lock),
+            MigrationPolicy::ReturnFileToKeychain,
+            None,
+            &mut ops,
+        )
+        .unwrap();
+        assert_eq!(session.state.backend, Backend::Keychain);
+        assert!(!session.state.file_until_signed);
+        assert_eq!(session.state.generation, 5);
+        drop(lock);
+        let _ = std::fs::remove_dir_all(account.home);
     }
 }

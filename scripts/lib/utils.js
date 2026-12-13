@@ -573,12 +573,6 @@ export const PROVIDER_PLACEHOLDERS = {
     ask_instruction: 'Ask the user directly to clarify what you cannot infer.',
     command_prefix: '/'
   },
-  'grok': {
-    model: 'Grok',
-    config_file: 'AGENTS.md',
-    ask_instruction: 'Ask with the AskUserQuestion tool and wait for the answer before continuing.',
-    command_prefix: '/'
-  },
   'antigravity': {
     model: 'Gemini',
     config_file: 'AGENTS.md',
@@ -613,7 +607,6 @@ export const PROVIDER_BLOCK_TAGS = new Set([
   'dsh',
   'gemini',
   'github',
-  'grok',
   'hermes',
   'kiro',
   'muse',

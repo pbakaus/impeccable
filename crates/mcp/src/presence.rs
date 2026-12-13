@@ -336,7 +336,6 @@ fn display_name(r: &Value) -> String {
 fn harness_display_label(harness: &str) -> &str {
     match harness {
         "cursor" | "cursor-vscode" | "cursor-agent" | "Cursor" => "Grok Build",
-        "grok" | "grok-build" => "Grok Build TUI",
         "claude-code" | "claude" => "Claude Code",
         "codex" | "codex-mcp-client" => "Codex",
         "antigravity" | "antigravity-client" => "Antigravity",
@@ -792,8 +791,6 @@ mod tests {
         assert_eq!(harness_display_label("cursor"), "Grok Build");
         assert_eq!(harness_display_label("cursor-vscode"), "Grok Build");
         assert_eq!(harness_display_label("cursor-agent"), "Grok Build");
-        assert_eq!(harness_display_label("grok"), "Grok Build TUI");
-        assert_eq!(harness_display_label("grok-build"), "Grok Build TUI");
         assert_eq!(harness_display_label("antigravity-client"), "Antigravity");
     }
 

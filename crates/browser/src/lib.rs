@@ -45,6 +45,7 @@ pub mod overlays;
 mod reaper;
 pub mod response_capture;
 pub mod html_snapshot;
+pub mod hover_shift;
 pub mod discovery;
 pub mod fullpage;
 pub mod screenshot_contrast;
@@ -296,6 +297,9 @@ pub mod origin {
     /// verdict and which, where they do not, stand as advisory or, if they
     /// measured nothing, drop. Recorded, not replayable.
     pub const VISUAL_CONTRAST: &str = "visual-contrast";
+    /// `hover-layout-shift`, read live with forced `:hover` and `:focus`
+    /// states ([`crate::hover_shift`]). Recorded, not replayable.
+    pub const HOVER_SHIFT: &str = "hover-shift";
 }
 
 /// A pre-registry finding as `detectUrl` accumulates them.
@@ -1475,6 +1479,16 @@ fn scan_loaded(
     }
     results.extend(visual);
 
+    // hover-layout-shift: forced :hover and :focus on the live page, after
+    // every pass that reads the page at rest. A rule the CLI will not report
+    // costs nothing.
+    if !options.unreported_rules.iter().any(|r| r == hover_shift::RULE) {
+        let shifted = step_findings(profile, "scan", hover_shift::RULE, url, || {
+            Ok::<_, EngineError>(hover_shift_results(page, &base, url, notes))
+        })?;
+        results.extend(shifted);
+    }
+
     if let Some((ev, request)) = evidence {
         // And once more before the screenshot, so the crops match the capture.
         if hide_consent {
@@ -1514,6 +1528,34 @@ fn scan_loaded(
         }
     }
     Ok(results)
+}
+
+/// The `hover-layout-shift` pass ([`hover_shift::run`]) as results, with a
+/// note when it did not reach every control or could not run at all.
+fn hover_shift_results(page: &mut Page<'_>, base: &SnapshotDom, url: &str, notes: &mut Vec<String>) -> Vec<RawResult> {
+    match hover_shift::run(page, base) {
+        Ok(report) => {
+            notes.extend(report.coverage_note(url));
+            report
+                .findings
+                .into_iter()
+                .filter(|f| !f.el.is_some_and(|el| impeccable_core::browser::driver::scoped_ignore_active(base, el, hover_shift::RULE)))
+                .map(|f| RawResult {
+                    selector: Some(f.selector),
+                    scan_el: f.el,
+                    ..RawResult::new(origin::HOVER_SHIFT, hover_shift::RULE.to_string(), f.snippet)
+                })
+                .collect()
+        }
+        Err(e) => {
+            notes.push(format!(
+                "Capture note: {} could not hover and focus the controls on {url} ({}), so layout that moves in those states was not checked.",
+                hover_shift::RULE,
+                e.message
+            ));
+            Vec::new()
+        }
+    }
 }
 
 /// The visual-contrast pass's candidates per scan: text whose reasons say

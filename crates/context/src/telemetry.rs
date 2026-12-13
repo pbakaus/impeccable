@@ -864,10 +864,18 @@ pub fn picker_choice(seed: &Value, payload: &Value, option_id: &str, steer: Opti
 
 pub const PRIVACY_URL: &str = "https://impeccable.style/privacy";
 
+fn cli_prefix(env: &Env) -> String {
+    env.get("IMPECCABLE_SELF")
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
+        .map(|v| impeccable_common::launcher::printed_self(v, std::path::Path::new(v).is_file()))
+        .unwrap_or_else(|| "npx impeccable".to_string())
+}
+
 fn status_line(env: &Env, cwd: &str) -> String {
     match opt_out_reason(env, cwd) {
         Some(reason) => format!("telemetry: off ({}). No choice is sent.\n", reason),
-        None => format!("telemetry: on. The roll request and the choice ping carry the seed key, scope, mode, round, pool revision, the card kind and catalog id that won, and the client version; never your project's names or code. Turn it off with `impeccable telemetry off`, DO_NOT_TRACK=1, or IMPECCABLE_NO_TELEMETRY=1. Details: {}\n", PRIVACY_URL),
+        None => format!("telemetry: on. The roll request and the choice ping carry the seed key, scope, mode, round, pool revision, the card kind and catalog id that won, and the client version; never your project's names or code. Turn it off with `{} telemetry off`, DO_NOT_TRACK=1, or IMPECCABLE_NO_TELEMETRY=1. Details: {}\n", cli_prefix(env), PRIVACY_URL),
     }
 }
 
@@ -887,7 +895,7 @@ pub fn run(args: &[String], io: &mut impeccable_common::Io) -> i32 {
             match record_choice(&env, cmd == "on", true) {
                 Ok(_) => {}
                 Err(RecordError::Unreadable(e)) => {
-                    io.err(&format!("telemetry: {}; fix or remove it, then run `impeccable telemetry {}` again. Nothing was changed.\n", e, cmd));
+                    io.err(&format!("telemetry: {}; fix or remove it, then run `{} telemetry {}` again. Nothing was changed.\n", e, cli_prefix(&env), cmd));
                     return 1;
                 }
                 Err(RecordError::Write(e)) => {

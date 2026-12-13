@@ -287,7 +287,7 @@ mod tests {
         let state = crate::store::State {
             schema: 1, taste: false, scopes: vec![], issuer: account.issuer.clone(),
             generation: 1, signed_in: true, backend: crate::store::Backend::File,
-            token_endpoint: "http://127.0.0.1:1/oauth/token".into(), revocation_endpoint: None, login: 2, signed_out_at: 0,
+            token_endpoint: "http://127.0.0.1:1/oauth/token".into(), revocation_endpoint: None, login: 2, signed_out_at: 0, file_until_signed: false, pending_file_cleanup: false,
         };
         crate::store::Store::new(&account).write_state(&state).unwrap();
         entry["login"] = json!(1);
@@ -467,7 +467,7 @@ mod tests {
         let state = crate::store::State {
             schema: 1, taste: false, scopes: vec![], issuer: account.issuer.clone(),
             generation: 1, signed_in: true, backend: crate::store::Backend::File,
-            token_endpoint: "http://127.0.0.1:9/oauth/token".into(), revocation_endpoint: None, login: 2, signed_out_at: 0,
+            token_endpoint: "http://127.0.0.1:9/oauth/token".into(), revocation_endpoint: None, login: 2, signed_out_at: 0, file_until_signed: false, pending_file_cleanup: false,
         };
         crate::store::Store::new(&account).write_state(&state).unwrap();
         // Signed in, no cache: wanted, for the personal key and a repository's alike.

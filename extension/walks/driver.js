@@ -7,6 +7,48 @@ import { helpers, newDocument, noSecrets, pageWorld } from './page-helpers.js';
 import { asksForPassword, isSignInPage, lookInPage, signingIn } from './signin.js';
 import { seenAs } from './sight.js';
 import { INSPECTS } from './inspect.js';
+import { formatConsoleArgs, redactText, redactUrl } from './redact.js';
+
+/** Max buffered console errors / failed network requests per agent session. */
+const LOG_CAP = 50;
+const REQUEST_CAP = 500;
+
+function pushCapped(list, entry) {
+  list.push(entry);
+  if (list.length > LOG_CAP) list.shift();
+}
+
+/** Whether a CDP Runtime execution context is an allowed default page world (never an isolated world or cross-origin frame). */
+function allowedContext(tab, contextId) {
+  if (!tab.contexts?.size || contextId === undefined) return Boolean(tab.url) && onSite(tab.url, tab.allowed, true);
+  const ctx = tab.contexts.get(contextId);
+  if (!ctx || !ctx.isDefault) return false;
+  return Boolean(ctx.origin) && tab.allowed.includes(ctx.origin) && !isOwnPage(`${ctx.origin}/`, true);
+}
+
+function recordConsole(tab, kind, text, sourceUrl, line) {
+  if (!tab?.agent || blind(tab) || !text) return;
+  if (tab.url && isOwnPage(tab.url, true)) return;
+  const entry = { kind, message: text, ...(sourceUrl ? { url: redactUrl(sourceUrl) } : {}), ...(Number.isInteger(line) && line >= 0 ? { line: line + 1 } : {}), page: tab.url };
+  pushCapped(tab.consoleErrors, entry);
+}
+
+function recordNetworkFailure(tab, { method, url, status, statusText, type, error }) {
+  if (!tab?.agent || blind(tab) || !url) return;
+  if (isOwnPage(url, true) || (tab.url && isOwnPage(tab.url, true))) return;
+  const cleanUrl = redactUrl(url);
+  if (!cleanUrl) return;
+  const entry = {
+    method: String(method || 'GET').toUpperCase().slice(0, 16),
+    url: cleanUrl,
+    status: Number.isInteger(status) ? status : null,
+    ...(statusText ? { statusText: redactText(statusText, 80) } : {}),
+    ...(type ? { type: String(type).slice(0, 32) } : {}),
+    ...(error ? { error: redactText(error, 120) } : {}),
+    page: tab.url,
+  };
+  pushCapped(tab.networkFailures, entry);
+}
 
 /** What filming a wait needs, and nothing that closes or steers a target. */
 const CDP_METHODS = new Set(['Page.startScreencast', 'Page.stopScreencast', 'Page.screencastFrameAck']);
@@ -54,10 +96,24 @@ export const hushed = () => hush;
  */
 let fences = 0;
 export const fenced = () => fences;
+/**
+ * Cancels a held mouse press directly, bypassing `control.js`'s pause/takeover wait so a pause, takeover, or aborted
+ * drag never leaves the mouse button held down. Sending `button: 'none', clickCount: 0` clears the press without
+ * firing `mouseup` or `click`.
+ */
+export function releaseMouse(tab = walk) {
+  const m = tab?.mouse;
+  if (!m?.down || tab.lost) return Promise.resolve();
+  m.down = false;
+  return sendTo(tab.tabId)('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'none', buttons: 0, clickCount: 0 }).catch(() => undefined);
+}
+
 export function fence() {
   fences += 1;
   // Writes opened for a deed close with it: whatever stops the walk walking settles that deed.
   shutWrites();
+  // A held drag never outlives walking: cancel the press right away before the person touches the tab.
+  void releaseMouse();
 }
 
 /**
@@ -731,6 +787,13 @@ export function seal(kind = 'sign-in') {
   }
   tab.secret = kind === 'sign-in' || Boolean(tab.withdrawn && tab.secret);
   tab.withdrawn = true;
+  // Clear in-flight request records on any seal so requests started before or during sign-in/takeover never surface after resume.
+  tab.requests?.clear();
+  // Drop any console/network logs recorded on a sign-in page before spotted() sealed it.
+  if (tab.secret && tab.agent && tab.url) {
+    tab.consoleErrors = tab.consoleErrors.filter((entry) => entry.page !== tab.url);
+    tab.networkFailures = tab.networkFailures.filter((entry) => entry.page !== tab.url);
+  }
 }
 
 /** How many times a script is asked off the tab before the walk counts it as maybe still on. */
@@ -1548,6 +1611,7 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       // What the page before was still loading went with it, and Chrome does not always say so: only what the new
       // document asked for is the network being busy.
       for (const [id, loader] of walk.inflight) if (loader !== params.frame.loaderId) walk.inflight.delete(id);
+      if (walk.requests) for (const [id, req] of walk.requests) if (req.loaderId !== params.frame.loaderId) walk.requests.delete(id);
       if (walk.inflight.size === 0) walk.quietSince = Date.now();
       setUrl(params.frame.url + (params.frame.urlFragment ?? ''));
       tell({ kind: 'navigated', type: params.type, loaderId: params.frame.loaderId });
@@ -1560,20 +1624,80 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
     case 'Page.lifecycleEvent':
       if (params.frameId === walk.mainFrame) tell({ kind: 'lifecycle', name: params.name, loaderId: params.loaderId });
       break;
+    case 'Runtime.executionContextCreated': {
+      const ctx = params.context;
+      if (walk.agent && ctx && Number.isInteger(ctx.id)) {
+        walk.contexts.set(ctx.id, { origin: webOrigin(ctx.origin), isDefault: ctx.auxData?.isDefault !== false });
+      }
+      break;
+    }
+    case 'Runtime.executionContextDestroyed':
+      if (walk.contexts) walk.contexts.delete(params.executionContextId);
+      break;
+    case 'Runtime.executionContextsCleared':
+      walk.contexts?.clear();
+      break;
+    case 'Runtime.consoleAPICalled':
+      if (walk.agent && (params.type === 'error' || params.type === 'assert') && allowedContext(walk, params.executionContextId)) {
+        const frame = params.stackTrace?.callFrames?.[0];
+        recordConsole(walk, params.type, formatConsoleArgs(params.args), frame?.url, frame?.lineNumber);
+      }
+      break;
+    case 'Runtime.exceptionThrown':
+      if (walk.agent && allowedContext(walk, params.exceptionDetails?.executionContextId)) {
+        const d = params.exceptionDetails ?? {};
+        const desc = d.exception?.description ? String(d.exception.description).split('\n')[0] : '';
+        const msg = redactText(desc && (!d.text || desc.includes(d.text)) ? desc : [d.text, desc].filter(Boolean).join(': '));
+        const frame = d.stackTrace?.callFrames?.[0];
+        recordConsole(walk, 'exception', msg, d.url || frame?.url, Number.isInteger(d.lineNumber) ? d.lineNumber : frame?.lineNumber);
+      }
+      break;
     case 'Network.requestWillBeSent':
       walk.inflight.set(params.requestId, params.loaderId);
+      if (walk.agent && !blind(walk) && params.request?.url) {
+        if (walk.requests.size >= REQUEST_CAP) walk.requests.delete(walk.requests.keys().next().value);
+        walk.requests.set(params.requestId, { method: params.request.method, url: params.request.url, type: params.type, loaderId: params.loaderId });
+      }
       break;
     case 'Network.responseReceived':
       if (params.type === 'Document' && params.frameId === walk.mainFrame) {
         walk.statuses.set(params.loaderId, params.response.status);
         if (asksForPassword(params.response)) spotted();
       }
+      if (walk.agent && !blind(walk) && params.response?.status >= 400) {
+        const req = walk.requests?.get(params.requestId);
+        if (req) {
+          recordNetworkFailure(walk, {
+            method: req.method ?? 'GET',
+            url: params.response.url || req.url,
+            status: params.response.status,
+            statusText: params.response.statusText,
+            type: params.type || req.type,
+          });
+        }
+      }
       break;
     case 'Network.loadingFinished':
-    case 'Network.loadingFailed':
       walk.inflight.delete(params.requestId);
+      walk.requests?.delete(params.requestId);
       if (walk.inflight.size === 0) walk.quietSince = Date.now();
       break;
+    case 'Network.loadingFailed': {
+      walk.inflight.delete(params.requestId);
+      const req = walk.requests?.get(params.requestId);
+      walk.requests?.delete(params.requestId);
+      if (walk.agent && !blind(walk) && !params.canceled && req?.url) {
+        recordNetworkFailure(walk, {
+          method: req.method,
+          url: req.url,
+          status: null,
+          type: params.type || req.type,
+          error: params.errorText || 'failed',
+        });
+      }
+      if (walk.inflight.size === 0) walk.quietSince = Date.now();
+      break;
+    }
     case 'Page.javascriptDialogOpening':
       // A native dialog holds every later command on the tab until it is answered. Dismissed, never accepted.
       chrome.debugger.sendCommand({ tabId: walk.tabId }, 'Page.handleJavaScriptDialog', { accept: false }).catch(() => undefined);
@@ -1623,6 +1747,8 @@ async function lost(tab) {
   // Its frames' targets went with the debugger: judged afresh when it comes back, never by where they were (cross-model read).
   tab.frames?.clear();
   tab.frameTargets?.clear();
+  tab.contexts?.clear();
+  tab.requests?.clear();
   // Gone with the debugger that added them, as are any `seal` asked off.
   for (const script of tab.newDocument ?? []) script.identifier = null;
   tab.unsealed = new Set();
@@ -2208,7 +2334,7 @@ export const ops = {
       still();
       await chrome.debugger.attach({ tabId: tab.id }, '1.3');
       still();
-      walk = { tabId: tab.id, name, url: 'about:blank', origin: site.origin, allowed: site.allowed, writable: site.allowed, free: free === true, agent, strict: held, named: named === true, signInPage: signInPage === true, mainFrame: undefined, loader: undefined, inflight: new Map(), quietSince: Date.now(), statuses: new Map(), watchers: new Set(), mouse: { x: 0, y: 0, down: false } };
+      walk = { tabId: tab.id, name, url: 'about:blank', origin: site.origin, allowed: site.allowed, writable: site.allowed, free: free === true, agent, strict: held, named: named === true, signInPage: signInPage === true, mainFrame: undefined, loader: undefined, inflight: new Map(), quietSince: Date.now(), statuses: new Map(), watchers: new Set(), mouse: { x: 0, y: 0, down: false }, consoleErrors: [], networkFailures: [], requests: new Map(), contexts: new Map() };
       await cmd('Page.enable');
       await watchNetwork();
       await cmd('Page.setLifecycleEventsEnabled', { enabled: true });
@@ -2577,6 +2703,18 @@ export const ops = {
   async hear({ what, node }) {
     if (what === 'tree') return { value: await hearTree() };
     if (what === 'focused') return { value: await focusedNode() };
+    if (what === 'viewport') {
+      const { cssVisualViewport: vis, cssLayoutViewport: lay } = await cmd('Page.getLayoutMetrics');
+      const width = vis?.clientWidth || lay?.clientWidth || 0;
+      const height = vis?.clientHeight || lay?.clientHeight || 0;
+      return { value: width > 0 && height > 0 ? { width, height } : null };
+    }
+    if (what === 'console' || what === 'network') {
+      if (walk?.agent !== true) throw fail('NotSupported', `${what} is the person’s own agent’s`);
+      if (await passwordIn()) throw fail('Paused', 'not read while a password is in a field');
+      const list = what === 'console' ? walk.consoleErrors : walk.networkFailures;
+      return { value: list.map(({ page: _page, ...entry }) => entry) };
+    }
     if (!Number.isInteger(node) || node <= 0) throw fail('Error', 'hear needs a node by its number');
     if (what === 'box') return { value: (await cmd('DOM.getBoxModel', { backendNodeId: node }).catch(() => null))?.model?.border ?? null };
     if (what === 'show') await cmd('DOM.scrollIntoViewIfNeeded', { backendNodeId: node });
@@ -2623,6 +2761,7 @@ export const ops = {
     if (tab) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
     walk = null;
     if (tab) {
+      await releaseMouse(tab);
       await unsize(tab);
       await unhook(tab);
       await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined);

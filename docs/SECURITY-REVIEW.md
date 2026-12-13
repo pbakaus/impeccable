@@ -13,7 +13,7 @@ Most of what a whole-repo scan reads is not that. Exclude these paths, or triage
 | `tests/` | Test suites, the oracle cases (about 1,800 files) and HTML fixtures written to contain the patterns the detector flags |
 | `crates/*/tests/`, `crates/*/examples/`, `crates/wasm/tools/` | Rust integration tests, examples, and developer scripts |
 | `demos/` | Demo pages |
-| `.agent/`, `.agents/`, `.claude/`, `.cursor/`, `.devin/`, `.dsh/`, `.gemini/`, `.github/skills/`, `.grok/`, `.hermes/`, `.kiro/`, `.omp/`, `.opencode/`, `.pi/`, `.qoder/`, `.rovodev/`, `.trae/`, `.trae-cn/`, `.veto/`, `.vibe/`, `plugin/`, `cursor-plugin/`, `workspace/custom-skills/` | Generated copies of `skill/`, one per agent harness. `live-browser.js` alone is tracked 24 times, so one pattern there becomes 24 findings |
+| `.agent/`, `.agents/`, `.claude/`, `.cursor/`, `.devin/`, `.dsh/`, `.gemini/`, `.github/skills/`, `.hermes/`, `.kiro/`, `.omp/`, `.opencode/`, `.pi/`, `.qoder/`, `.rovodev/`, `.trae/`, `.trae-cn/`, `.veto/`, `.vibe/`, `plugin/`, `cursor-plugin/`, `workspace/custom-skills/` | Generated copies of `skill/`, one per agent harness. `live-browser.js` alone is tracked 23 times, so one pattern there becomes 23 findings |
 | `crates/live/assets/detect-antipatterns-browser.js`, `crates/context/assets/component-review.js`, `skill/scripts/modern-screenshot.umd.js` | Generated or vendored bundles. Review their sources (`browser-bundle/`, `ui/component-review/`) instead |
 
 Scan `skill/`, `crates/*/src/`, `cli/`, `ui/`, and `extension/` (without the generated `extension/detector/`).

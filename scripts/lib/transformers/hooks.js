@@ -7,12 +7,9 @@
  *      - Claude Code: `.claude/settings.json`   (${CLAUDE_PROJECT_DIR}-relative)
  *      - Codex:       `.codex/hooks.json`
  *      - Cursor:      `.cursor/hooks.json`
- *      - Grok Build:  `.grok/hooks/impeccable.json`
  *
  * 2. Claude Code plugin package (the marketplace / `/plugin install` path):
  *      - `plugin/hooks/hooks.json`              (${CLAUDE_PLUGIN_ROOT}-relative)
- *        Also consumed by Grok Build via Claude Code plugin compatibility
- *        (`CLAUDE_PLUGIN_ROOT` is aliased to `GROK_PLUGIN_ROOT`).
  *
  * 3. OpenAI plugin package:
  *      - `hooks/hooks.json`                     (${PLUGIN_ROOT}-relative)
@@ -119,9 +116,6 @@ const CODEX_PLUGIN_SCRIPTS = '${PLUGIN_ROOT}/skills/impeccable/scripts';
 const codexProjectScripts = (skillDir) => `${skillDir}/skills/impeccable/scripts`;
 const CURSOR_SCRIPTS = '.cursor/skills/impeccable/scripts';
 const GITHUB_PROJECT_SCRIPTS = '$(git rev-parse --show-toplevel)/.github/skills/impeccable/scripts';
-// Grok project hooks are relative to the git/workspace root. Claude tool names
-// in the matcher (Edit|Write|MultiEdit) alias to Grok's search_replace family.
-const GROK_PROJECT_SCRIPTS = '.grok/skills/impeccable/scripts';
 
 // `windowsKey` names the per-OS field the consuming harness reads its Windows
 // command from (`commandWindows` for Codex, `windows` for VS Code Copilot
@@ -172,8 +166,8 @@ export function buildClaudeSettingsManifest() {
 // sibling over `command`, which its `cmd.exe /c` runner cannot parse (#1249).
 // Codex reads `commandWindows` instead; keep both forms because their runners
 // quote substituted plugin roots differently. The `env` tells the hook it runs
-// under VS Code, whose two runners read different output fields; Grok honors
-// `env` too, so the hook checks the event shape first.
+// under VS Code, whose two runners read different output fields; the hook
+// checks the event shape first.
 export function buildClaudePluginHooksManifest() {
   return {
     hooks: buildClaudeCompatibleHooks('Edit|Write', CLAUDE_PLUGIN_SCRIPTS, {
@@ -255,19 +249,6 @@ export function buildGitHubHooksManifest() {
   };
 }
 
-// Grok Build discovers project hooks from `.grok/hooks/*.json` and requires
-// folder trust (`/hooks-trust` or `--trust`) before they run. Event schema is
-// Claude-compatible (PostToolUse / Stop / PreToolUse); Claude tool names in
-// matchers are aliased to Grok tools (Edit|Write|MultiEdit → search_replace).
-// There is no per-OS command field; a Windows install rewrites `command` to
-// the `cmd /c` form (crates/skills hook_manifest.rs).
-// https://docs.x.ai/build/features/hooks
-export function buildGrokHooksManifest() {
-  return {
-    hooks: buildClaudeCompatibleHooks('Edit|Write|MultiEdit', GROK_PROJECT_SCRIPTS),
-  };
-}
-
 // Gemini's hook timeouts are milliseconds. BeforeTool carries the session id
 // into `build-phase` shell calls only; AfterAgent uses the engine's shared
 // completion check. Gemini substitutes `$GEMINI_PROJECT_DIR` in the command
@@ -335,8 +316,6 @@ export function hooksJsonFor(provider, options = {}) {
       return buildCursorHooksManifest();
     case 'github':
       return buildGitHubHooksManifest();
-    case 'grok':
-      return buildGrokHooksManifest();
     case 'gemini':
       return buildGeminiHooksManifest();
     default:

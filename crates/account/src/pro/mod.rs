@@ -460,7 +460,9 @@ fn from_session(e: SessionError, account: &Account, login: Option<u64>) -> Refre
             Refreshed::NotSignedIn
         }
         SessionError::Api(e) => from_api(e, account, login),
-        SessionError::Local(e) => Refreshed::Failed(e),
+        SessionError::Busy(e) | SessionError::CredentialStore(e) | SessionError::Local(e) => {
+            Refreshed::Failed(e)
+        }
     }
 }
 

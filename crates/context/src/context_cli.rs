@@ -26,7 +26,6 @@ pub fn hook_manifests_for(provider_id: &str) -> &'static [&'static str] {
         "codex" | "agents" => &[".codex/hooks.json"],
         "cursor" => &[".cursor/hooks.json"],
         "github" => &[".github/hooks/impeccable.json"],
-        "grok" => &[".grok/hooks/impeccable.json"],
         "gemini" => &[".gemini/settings.json"],
         _ => &[],
     }
@@ -41,7 +40,6 @@ fn hooks_on_skill_folder(provider_id: &str) -> Option<&'static str> {
         "codex" | "agents" => ".agents",
         "cursor" => ".cursor",
         "github" => ".github",
-        "grok" => ".grok",
         "gemini" => ".gemini",
         _ => return None,
     };
@@ -65,9 +63,7 @@ fn claude_config_dir_under(cwd: &str, env: &Env, home: &str) -> String {
 /// Claude's `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude`); Codex and agents `$CODEX_HOME/hooks.json`
 /// (relative to cwd), or `~/.codex/hooks.json` when CODEX_HOME is unset or
 /// empty. A non-empty CODEX_HOME is exclusive. Cursor's `~/.cursor/hooks.json`
-/// and Grok's personal `~/.grok/hooks/impeccable.json` (which, unlike a
-/// project hook, needs no `/hooks-trust`) are where a global install writes
-/// those providers' hooks (#1190).
+/// is where a global install writes its hooks (#1190).
 pub fn user_hook_manifest(provider_id: &str, cwd: &str, env: &Env) -> Option<String> {
     user_hook_manifest_under(provider_id, cwd, env, &crate::util::homedir(env))
 }
@@ -83,12 +79,11 @@ pub fn user_hook_manifest_under(provider_id: &str, cwd: &str, env: &Env, home: &
             None => jsp::join(&[home, ".codex", "hooks.json"]),
         }),
         "cursor" => Some(jsp::join(&[home, ".cursor", "hooks.json"])),
-        "grok" => Some(jsp::join(&[home, ".grok", "hooks", "impeccable.json"])),
         _ => None,
     }
 }
 
-const STOP_REVIEW_PROVIDERS: [&str; 5] = ["antigravity", "claude-code", "codex", "agents", "grok"];
+const STOP_REVIEW_PROVIDERS: [&str; 4] = ["antigravity", "claude-code", "codex", "agents"];
 
 // Only the launcher-era design hook counts as an active automatic hook. A
 // manifest that still names the JS-era `.mjs` script (a pre-launcher install
@@ -447,7 +442,7 @@ fn hook_ran_recently(roots: &[String], env: &Env) -> bool {
 fn current_hook_wiring(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider) -> bool {
     let provider_dir = match provider.id.as_str() {
         "claude-code" => ".claude", "codex" | "agents" => ".agents",
-        "cursor" => ".cursor", "grok" => ".grok", "github" => ".github",
+        "cursor" => ".cursor", "github" => ".github",
         // A plugin install resolves to `source`, so its hook shows only in the cache.
         "source" => return hook_ran_recently(&hook_manifest_search_roots(ctx, cwd, env), env),
         _ => return automatic_hook_mode(ctx, cwd, env, provider) != "none",
@@ -474,7 +469,7 @@ fn append_detector_fallback(parts: &mut Parts, ctx: &Ctx, cwd: &str, env: &Env, 
         return;
     }
     let manifests = match provider.id.as_str() {
-        "claude-code" | "codex" | "agents" | "cursor" | "grok" | "github" => hook_manifests_for(&provider.id),
+        "claude-code" | "codex" | "agents" | "cursor" | "github" => hook_manifests_for(&provider.id),
         _ => &[],
     };
     let wiring = if manifests.is_empty() {
@@ -786,6 +781,8 @@ fn append_resolved_context(parts: &mut Parts, ctx: &Ctx, cwd: &str, options: &Ta
     }
     if let Some(d) = &ctx.design_path {
         m.insert("designPath".into(), Value::String(d.clone()));
+    } else if ctx.design_from_account {
+        m.insert("designSource".into(), Value::String("account".into()));
     }
     if let Some(sb) = &ctx.surface_brief_path {
         m.insert("surfaceBriefPath".into(), Value::String(sb.clone()));
@@ -1093,14 +1090,94 @@ fn beta_cache_path(stable: &str) -> String {
     }
 }
 
-/// `cmd` is `npx impeccable update`, or `npx impeccable@beta update` when the
-/// version came from the beta pointer: npm's `latest` shim may carry an engine that
-/// predates channels, which would ignore the saved channel and fetch the stable
-/// bundle. The release that moves the beta pointer publishes the npm `beta` tag, so
+fn same_path(a: &str, b: &str) -> bool {
+    a == b
+        || std::path::Path::new(a) == std::path::Path::new(b)
+        || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(ca), Ok(cb)) if ca == cb)
+}
+
+fn user_override_skill_dirs(cwd: &str, env: &Env, home: &str) -> Vec<String> {
+    let opencode_cfg = if let Some(v) = env.get("OPENCODE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        v.clone()
+    } else if let Some(v) = env.get("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        jsp::join(&[v, "opencode"])
+    } else {
+        jsp::join(&[home, ".config", "opencode"])
+    };
+    let devin_cfg = if cfg!(windows) {
+        if let Some(v) = env.get("APPDATA").filter(|v| !v.is_empty()) {
+            jsp::join(&[v, "devin"])
+        } else if let Some(v) = env.get("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+            jsp::join(&[v, "devin"])
+        } else {
+            jsp::join(&[home, ".config", "devin"])
+        }
+    } else if let Some(v) = env.get("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        jsp::join(&[v, "devin"])
+    } else {
+        jsp::join(&[home, ".config", "devin"])
+    };
+    let dsh_home = env
+        .get("DSH_HOME")
+        .filter(|v| !v.is_empty())
+        .map(|v| jsp::resolve(cwd, &[v]))
+        .filter(|resolved| {
+            let resolved_home = jsp::resolve(cwd, &[home]);
+            let rel = jsp::relative(cwd, &resolved_home, resolved);
+            !jsp::is_absolute(&rel) && rel != ".." && !rel.starts_with(&format!("..{}", jsp::SEP))
+        })
+        .unwrap_or_else(|| jsp::join(&[home, ".dsh"]));
+    let hermes_home = crate::hermes::hermes_global_home(env, cwd, home);
+
+    vec![
+        jsp::join(&[home, ".gemini", "config", "skills", "impeccable"]),
+        jsp::join(&[&opencode_cfg, "skills", "impeccable"]),
+        jsp::join(&[&devin_cfg, "skills", "impeccable"]),
+        jsp::join(&[&dsh_home, "skills", "impeccable"]),
+        jsp::join(&[&hermes_home, "skills", "impeccable"]),
+        jsp::join(&[home, ".pi", "agent", "skills", "impeccable"]),
+        jsp::join(&[home, ".omp", "agent", "skills", "impeccable"]),
+        jsp::join(&[home, "workspace", "custom-skills", "impeccable"]),
+    ]
+}
+
+/// Detect whether the running skill comes from a user-level (`--user`) or
+/// project-level (`--project`) installation so `UPDATE_AVAILABLE` can print an
+/// explicit, non-interactive command for that scope. Returns `None` for source
+/// checkouts or layouts whose root is neither home nor an ancestor of `cwd`.
+fn skill_install_scope(cwd: &str, env: &Env, provider: &Provider) -> Option<&'static str> {
+    let skill_dir = provider.skill_dir.as_deref()?;
+    let home = homedir(env);
+    if user_override_skill_dirs(cwd, env, &home)
+        .iter()
+        .any(|candidate| same_path(skill_dir, candidate))
+    {
+        return Some("--user");
+    }
+    let install_root = crate::provider::install_root_from_skill_dir(skill_dir)?;
+    if crate::util::is_home_dir(&install_root, &home) {
+        return Some("--user");
+    }
+    let cwd_under_root = std::path::Path::new(cwd).starts_with(std::path::Path::new(&install_root))
+        || matches!(
+            (std::fs::canonicalize(cwd), std::fs::canonicalize(&install_root)),
+            (Ok(c), Ok(r)) if c.starts_with(&r)
+        );
+    if cwd_under_root {
+        return Some("--project");
+    }
+    None
+}
+
+/// `cmd` is `npx impeccable update [--user|--project] --yes`, or
+/// `npx impeccable@beta update [--user|--project] --yes` when the version came
+/// from the beta pointer: npm's `latest` shim may carry an engine that predates
+/// channels, which would ignore the saved channel and fetch the stable bundle.
+/// The release that moves the beta pointer publishes the npm `beta` tag, so
 /// `@beta` is named only once a beta pointer exists.
 fn build_update_directive(local: &str, latest: &str, cmd: &str) -> String {
     format!(
-        "UPDATE_AVAILABLE: A newer Impeccable skill is available (installed v{}, latest v{}). Mention it once, in this form: \"A newer Impeccable (v{}) is available. Update now? It runs `{cmd}`.\" Do not run `{cmd}` in this turn, whatever the user answers: it rewrites the skill files this session is reading, and the update only takes effect in the next session, so there is nothing to gain now. Run it in a later turn, only after the user has asked for it in their own words. Continue the current task now without waiting, and do not raise this again.",
+        "UPDATE_AVAILABLE: A newer Impeccable skill is available (installed v{}, latest v{}). Mention it once, in this form: \"A newer Impeccable (v{}) is available. Update now? It runs `{cmd}`, which updates installed skills, bundled agent files, the engine, and hook manifests for detected harnesses (add `--no-hooks` to skip installing new hooks; existing legacy hook entries may still be repaired).\" Do not run `{cmd}` in this turn, whatever the user answers: it rewrites the skill files this session is reading, and the update only takes effect in the next session, so there is nothing to gain now. Run it in a later turn with stdin closed (for example `{cmd} < /dev/null`), only after the user has asked for it in their own words. Continue the current task now without waiting, and do not raise this again.",
         local, latest, latest
     )
 }
@@ -1172,8 +1249,12 @@ pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider) -> Op
     cache.insert("notifiedAt".into(), Value::from(now as i64));
     write_update_cache(&cache_path, &cache);
     let via_beta = beta && cache.get("viaBeta").and_then(|v| v.as_bool()) == Some(true);
-    let cmd = if via_beta { "npx impeccable@beta update" } else { "npx impeccable update" };
-    Some(build_update_directive(&local, &latest, cmd))
+    let base = if via_beta { "npx impeccable@beta update" } else { "npx impeccable update" };
+    let cmd = match skill_install_scope(cwd, env, provider) {
+        Some(scope) => format!("{base} {scope} --yes"),
+        None => format!("{base} --yes"),
+    };
+    Some(build_update_directive(&local, &latest, &cmd))
 }
 
 fn write_update_cache(path: &str, cache: &Map<String, Value>) {
@@ -1375,23 +1456,44 @@ pub fn run_with_hook_repair(
 fn append_design(parts: &mut Parts, ctx: &Ctx, provider: &Provider, target: Option<&str>) {
     let path = ctx.design_path.as_deref().unwrap_or_default();
     let design = ctx.design.as_deref().unwrap_or_default();
-    if js_trim(design).len() <= MAP_BUDGET {
-        parts.doc("# DESIGN.md".to_string(), path, design);
-        return;
-    }
     // The workspace `context` was given goes with it, or the lookup would read another DESIGN.md.
     let workspace = target.map(|t| format!(" --target {}", shell_arg(t))).unwrap_or_default();
     let lookup = format!("Lookup: run `{}{workspace} <term>` (component name or token group) for exact import paths, props, and token values before authoring new UI controls.", provider.verb_cmd("design-lookup"));
+    if js_trim(design).len() <= MAP_BUDGET {
+        if ctx.design_from_account {
+            let trimmed = js_trim(design);
+            let compact = format!(
+                "# DESIGN.md (from Impeccable account)\n\nDOCUMENT_NOT_INLINED: DESIGN.md from your Impeccable account ({} characters) is omitted here because inlining it would push this output's directives past agent tool-output limits. {lookup}",
+                trimmed.chars().count()
+            );
+            parts.sized(format!("# DESIGN.md (from Impeccable account)\n\n{trimmed}"), compact);
+        } else {
+            parts.doc("# DESIGN.md".to_string(), path, design);
+        }
+        return;
+    }
     // Already its map (`design-compact`): the body as written, within the map's own cap; mapping it again would lose
     // its rules and the pointer to the original.
     if let Some(at) = design.find(design_map::MAP_MARKER) {
         let body = design[at + design_map::MAP_MARKER.len()..].trim();
         let body: String = body.chars().take(design_map::MAP_SIZE).collect();
-        parts.push(format!("# DESIGN.md (map; {path})\n\n{body}\n{lookup}"));
+        let heading = if ctx.design_from_account {
+            "# DESIGN.md (map; from Impeccable account)".to_string()
+        } else {
+            format!("# DESIGN.md (map; {path})")
+        };
+        parts.push(format!("{heading}\n\n{body}\n{lookup}"));
         return;
     }
     let root = std::path::Path::new(ctx.design_context_dir.as_deref().unwrap_or("."));
-    parts.push(format!("# DESIGN.md (map; full file: {path})\n\n{}\n{lookup}", design_map::map(design, root, path)));
+    if ctx.design_from_account {
+        parts.push(format!(
+            "# DESIGN.md (map; from Impeccable account)\n\n{}\n{lookup}",
+            design_map::map_without_file(design, root)
+        ));
+    } else {
+        parts.push(format!("# DESIGN.md (map; full file: {path})\n\n{}\n{lookup}", design_map::map(design, root, path)));
+    }
 }
 
 /// PRODUCT.md as written, or past the map budget, whole sections up to it: the title and first section, then the
@@ -2016,7 +2118,7 @@ mod user_scope_hook_tests {
 
     #[test]
     fn other_providers_do_not_borrow_codex_user_hooks() {
-        for provider in ["source", "cursor", "grok", "gemini", "claude-code"] {
+        for provider in ["source", "cursor", "gemini", "claude-code"] {
             let mut fixture = UserHookFixture::new(provider);
             fixture.put("home/.codex/hooks.json", CODEX_HOOK);
             fixture.put("custom-home/hooks.json", CODEX_HOOK);
@@ -2026,17 +2128,13 @@ mod user_scope_hook_tests {
     }
 
     #[test]
-    fn cursor_and_grok_user_hooks_supply_automatic_hook_coverage() {
-        // #1190: a global install writes these, so `context` must see them.
+    fn cursor_user_hooks_supply_automatic_hook_coverage() {
+        // #1190: a global install writes this, so `context` must see it.
         let fixture = UserHookFixture::new("cursor");
         fixture.put("home/.cursor/hooks.json", r#"{"version":1,"hooks":{"postToolUse":[{"command":"\"/skills/impeccable/scripts/impeccable\" hook","matcher":"^Write$"}]}}"#);
         assert_eq!(fixture.mode(), "per-edit");
-        let fixture = UserHookFixture::new("grok");
-        fixture.put("home/.grok/hooks/impeccable.json", CODEX_HOOK);
-        assert_eq!(fixture.mode(), "stop");
-        // Neither borrows the other's, nor Codex's.
+        // Cursor does not borrow Codex's user hook.
         let fixture = UserHookFixture::new("cursor");
-        fixture.put("home/.grok/hooks/impeccable.json", CODEX_HOOK);
         fixture.put("home/.codex/hooks.json", CODEX_HOOK);
         assert_eq!(fixture.mode(), "none");
     }
@@ -2157,6 +2255,7 @@ mod user_scope_hook_tests {
             has_design: false,
             design: None,
             design_path: None,
+            design_from_account: false,
             context_dir: project.clone(),
             product_context_dir: None,
             design_context_dir: None,
@@ -2344,7 +2443,6 @@ mod hook_not_installed_tests {
         for (provider, skill, hooks_on) in [
             ("claude-code", "project/.claude/skills/impeccable/SKILL.md", true),
             ("codex", "project/.agents/skills/impeccable/SKILL.md", true),
-            ("grok", "project/.grok/skills/impeccable/SKILL.md", true),
             ("claude-code", "home/.claude/skills/impeccable/scripts/impeccable", true),
             ("claude-code", "home/.claude/skills/impeccable/SKILL.md", false),
             ("codex", "home/.agents/skills/impeccable/scripts/impeccable", false),
@@ -2816,7 +2914,7 @@ mod update_check_tests {
         let out = boot(Some("beta"), &host);
         assert!(out.contains("installed v4.14.0, latest v4.14.2"), "{out}");
         // npm's latest shim may predate channels and fetch stable, so beta names the beta shim.
-        assert!(out.contains("It runs `npx impeccable@beta update`"), "{out}");
+        assert!(out.contains("It runs `npx impeccable@beta update --yes`"), "{out}");
         let stable = read(&stable_cache);
         assert_eq!(stable["latestVersion"], "4.14.0");
         assert!(stable.get("latestBeta").is_none() && stable.get("viaBeta").is_none(), "{stable}");
@@ -2828,8 +2926,67 @@ mod update_check_tests {
         std::fs::write(tmp.join("SKILL.md"), "---\nversion: 4.13.0\n---\n").unwrap();
         let host = version_server(r#"{"skills":"4.14.0"}"#);
         let out = boot(Some("beta"), &host);
-        assert!(out.contains("latest v4.14.0") && out.contains("It runs `npx impeccable update`"), "{out}");
+        assert!(out.contains("latest v4.14.0") && out.contains("It runs `npx impeccable update --yes`"), "{out}");
         assert_eq!(read(&beta_cache)["viaBeta"], false);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn update_directive_includes_detected_scope_yes_and_rewrite_disclosure() {
+        let tmp = std::env::temp_dir().join(format!("impeccable-update-scope-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let home = tmp.join("home");
+        let repo = tmp.join("repo");
+        let sub = repo.join("apps/web");
+        let user_skill = home.join(".claude/skills/impeccable");
+        let agy_skill = home.join(".gemini/config/skills/impeccable");
+        let opencode_skill = home.join(".config/opencode/skills/impeccable");
+        let pi_skill = home.join(".pi/agent/skills/impeccable");
+        let proj_skill = repo.join(".claude/skills/impeccable");
+        for d in [&user_skill, &agy_skill, &opencode_skill, &pi_skill, &proj_skill, &sub] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        for d in [&user_skill, &agy_skill, &opencode_skill, &pi_skill, &proj_skill] {
+            std::fs::write(d.join("SKILL.md"), "---\nversion: 4.13.0\n---\n").unwrap();
+        }
+
+        let boot_for = |skill_dir: &std::path::Path, cwd: &std::path::Path, cache_name: &str| -> String {
+            let cache = tmp.join(cache_name);
+            std::fs::write(&cache, r#"{"lastCheck":0,"latestVersion":"4.14.0"}"#).unwrap();
+            let h = home.to_string_lossy().into_owned();
+            let env = Env::from([
+                ("HOME".to_string(), h.clone()),
+                ("USERPROFILE".to_string(), h),
+                ("IMPECCABLE_SKILL_DIR".to_string(), skill_dir.to_string_lossy().into_owned()),
+                ("IMPECCABLE_UPDATE_CACHE".to_string(), cache.to_string_lossy().into_owned()),
+                ("IMPECCABLE_UPDATE_HOST".to_string(), "http://127.0.0.1:9".to_string()),
+                ("IMPECCABLE_NO_TELEMETRY".to_string(), "1".to_string()),
+                ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ]);
+            let (mut io, cap) = impeccable_common::Io::captured("", cwd.to_path_buf(), env);
+            assert_eq!(super::run(&[], &mut io), 0);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            out
+        };
+
+        let user_out = boot_for(&user_skill, &sub, "cache-user.json");
+        assert!(user_out.contains("It runs `npx impeccable update --user --yes`"), "{user_out}");
+        assert!(user_out.contains("hook manifests for detected harnesses (add `--no-hooks` to skip installing new hooks"), "{user_out}");
+        assert!(user_out.contains("with stdin closed (for example `npx impeccable update --user --yes < /dev/null`)"), "{user_out}");
+
+        let agy_out = boot_for(&agy_skill, &sub, "cache-agy.json");
+        assert!(agy_out.contains("It runs `npx impeccable update --user --yes`"), "{agy_out}");
+
+        let opencode_out = boot_for(&opencode_skill, &sub, "cache-opencode.json");
+        assert!(opencode_out.contains("It runs `npx impeccable update --user --yes`"), "{opencode_out}");
+
+        let pi_out = boot_for(&pi_skill, &sub, "cache-pi.json");
+        assert!(pi_out.contains("It runs `npx impeccable update --user --yes`"), "{pi_out}");
+
+        let proj_out = boot_for(&proj_skill, &sub, "cache-proj.json");
+        assert!(proj_out.contains("It runs `npx impeccable update --project --yes`"), "{proj_out}");
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

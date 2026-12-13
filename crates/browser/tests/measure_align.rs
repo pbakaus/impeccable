@@ -1,7 +1,7 @@
 //! `impeccable measure align` against an installed browser, on
 //! tests/fixtures/instruments/align.html. Skips cleanly when there is none.
 //!
-//! The should-flag column plants one element per card off its anchor by 0.5
+//! The should-flag column plants one element per card off its anchor by 1
 //! to 4 px and marks it `data-expect="<edge> <direction> <px>"`. Recall is
 //! scored on the element, the edge, the direction and the px (within 0.25),
 //! and must reach 95%. The should-pass column holds intentional shapes whose
@@ -287,10 +287,13 @@ fn chart_frame_right_edge_and_compact_legend_row_measure_cleanly() {
     assert!((fix.px - 11.0).abs() <= 1.0, "expected ~11px right fix, got {}", fix.px);
 
     let legend_hits: Vec<_> = m.findings.iter().filter(|f| f.check == "align.centre-y").collect();
-    assert_eq!(legend_hits.len(), 3, "expected 3 legend align.centre-y hits: {:#?}", m.findings);
-    for f in legend_hits {
-        assert!(f.subject.selector.contains("legend-row"), "unexpected legend hit: {:#?}", f);
-    }
+    assert_eq!(legend_hits.len(), 1, "expected 1 deduplicated legend align.centre-y hit: {:#?}", m.findings);
+    assert!(legend_hits[0].subject.selector.contains("legend-row"), "unexpected legend hit: {:#?}", legend_hits[0]);
+    assert!(
+        legend_hits[0].summary.contains("The same miss repeats 2 more times in this structure; fix it once."),
+        "expected repeat count in summary: {}",
+        legend_hits[0].summary
+    );
 }
 
 #[test]

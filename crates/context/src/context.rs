@@ -13,6 +13,15 @@ use std::collections::BTreeMap;
 
 pub const PRODUCT_NAMES: [&str; 3] = ["PRODUCT.md", "Product.md", "product.md"];
 pub const DESIGN_NAMES: [&str; 3] = ["DESIGN.md", "Design.md", "design.md"];
+/// Internal env var set only by the CLI router (scrubbed at entry) pointing to
+/// a cached account-served `DESIGN.md` when the repository has no local file.
+pub const ACCOUNT_DESIGN_FILE_ENV: &str = "IMPECCABLE_ACCOUNT_DESIGN_FILE";
+/// Internal env var paired with [`ACCOUNT_DESIGN_FILE_ENV`] binding the cached
+/// file to the exact resolved `repo_root` so a target-resolution mismatch can
+/// never attach one repository's design to another.
+pub const ACCOUNT_DESIGN_REPO_ROOT_ENV: &str = "IMPECCABLE_ACCOUNT_DESIGN_REPO_ROOT";
+/// Human-readable source label for an account-served `DESIGN.md`.
+pub const ACCOUNT_DESIGN_LABEL: &str = "DESIGN.md (Impeccable account)";
 pub const FALLBACK_DIRS: [&str; 2] = [".agents/context", "docs"];
 pub const MONOREPO_MARKER_FILES: [&str; 4] = ["pnpm-workspace.yaml", "turbo.json", "nx.json", "lerna.json"];
 pub const MONOREPO_FALLBACK_PROJECT_DIRS: [&str; 2] = ["apps", "packages"];
@@ -79,6 +88,9 @@ pub struct Ctx {
     pub has_design: bool,
     pub design: Option<String>,
     pub design_path: Option<String>,
+    /// True when `design` came from the signed-in Impeccable account rather than
+    /// a local repository file (`design_path` stays `None`).
+    pub design_from_account: bool,
     pub context_dir: String,
     pub product_context_dir: Option<String>,
     pub design_context_dir: Option<String>,
@@ -123,12 +135,64 @@ pub fn resolve_context_dir(cwd: &str, options: &TargetOptions, env: &Env) -> Str
     resolve_context(cwd, options, env).context_dir
 }
 
+/// Resolve context from raw CLI args the exact way `context` and `design-lookup`
+/// do, expanding bare workspace names via [`resolve_target_path`] first.
+/// `allow_short_t` matches `context` (`-t`) vs `design-lookup` (`--target` only).
+pub fn resolve_target_context(args: &[String], cwd: &str, env: &Env, allow_short_t: bool) -> Resolved {
+    let mut target: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--target" || (allow_short_t && a == "-t") {
+            if let Some(next) = args.get(i + 1) {
+                if !next.is_empty() && !next.starts_with('-') {
+                    target = Some(next.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(v) = a.strip_prefix("--target=") {
+            if !v.is_empty() {
+                target = Some(v.to_string());
+            }
+        }
+        i += 1;
+    }
+    let resolved_target = target.map(|t| resolve_target_path(cwd, &t, env));
+    resolve_context(cwd, &TargetOptions { target_path: resolved_target }, env)
+}
+
 /// JS: loadContext(cwd, options)
 pub fn load_context(cwd: &str, options: &TargetOptions, env: &Env) -> Ctx {
     let resolved = resolve_context(cwd, options, env);
     let abs_cwd = jsp::resolve(cwd, &[]);
     let product = resolved.product_path.as_deref().and_then(safe_read);
-    let design = resolved.design_path.as_deref().and_then(safe_read);
+    let local_design = resolved.design_path.as_deref().and_then(safe_read);
+    let mut design_from_account = false;
+    let design = match local_design {
+        Some(d) => Some(d),
+        None if resolved.design_path.is_none() => {
+            let repo_matches = env
+                .get(ACCOUNT_DESIGN_REPO_ROOT_ENV)
+                .is_none_or(|expected| expected == &resolved.repo_root);
+            if repo_matches {
+                env.get(ACCOUNT_DESIGN_FILE_ENV)
+                    .filter(|p| !p.is_empty())
+                    .and_then(|p| safe_read(p))
+                    .filter(|d| !js_trim(d).is_empty())
+                    .map(|d| {
+                        design_from_account = true;
+                        d
+                    })
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
     let declared_platform = extract_platform(product.as_deref());
     let target = if has_target_option(options) { options.target_path.as_deref() } else { None };
     let web_target = matches!(declared_platform.as_deref(), Some("ios" | "android" | "adaptive"))
@@ -141,9 +205,17 @@ pub fn load_context(cwd: &str, options: &TargetOptions, env: &Env) -> Ctx {
         product_path: resolved.product_path.as_deref().map(|p| jsp::relative(&abs_cwd, &abs_cwd, p)),
         has_design: design.as_deref().map(|d| !d.is_empty()).unwrap_or(false),
         design_path: resolved.design_path.as_deref().map(|p| jsp::relative(&abs_cwd, &abs_cwd, p)),
+        design_from_account,
         context_dir: resolved.context_dir.clone(),
         product_context_dir: resolved.product_path.as_deref().map(jsp::dirname),
-        design_context_dir: resolved.design_path.as_deref().map(jsp::dirname),
+        design_context_dir: if design_from_account {
+            Some(
+                find_git_boundary_root(&resolved.repo_root, env)
+                    .unwrap_or_else(|| resolved.repo_root.clone()),
+            )
+        } else {
+            resolved.design_path.as_deref().map(jsp::dirname)
+        },
         has_surface_brief: brief.is_some(),
         surface_brief: brief.as_ref().map(|b| b.text.clone()),
         surface_brief_path: brief.as_ref().and_then(|b| b.path.as_deref()).map(|p| jsp::relative(&abs_cwd, &abs_cwd, p)),

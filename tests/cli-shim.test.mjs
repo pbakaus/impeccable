@@ -358,4 +358,24 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
     assert.deepEqual(requests, []);
     assert.deepEqual(cacheEntries(dir), []);
   });
+
+  it('seeds the verified user cache from a platform package whose digest matches the manifest', async () => {
+    const { dir, shim } = stageShim();
+    const pkgDir = path.join(dir, 'node_modules', PLATFORM_PKG);
+    fs.mkdirSync(path.join(pkgDir, 'bin'), { recursive: true });
+    fs.writeFileSync(
+      path.join(pkgDir, 'package.json'),
+      `${JSON.stringify({ name: PLATFORM_PKG, version: VERSION }, null, 2)}\n`,
+    );
+    fs.writeFileSync(path.join(pkgDir, 'bin', 'impeccable'), PAYLOAD, { mode: 0o755 });
+    const env = { ...process.env, IMPECCABLE_HOME: dir, IMPECCABLE_DOWNLOAD_BASE: base };
+    delete env.IMPECCABLE_BIN;
+    const res = await run(shim, ['hi'], env);
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /fake-engine hi/);
+    assert.deepEqual(requests, []);
+    const cached = path.join(dir, 'bin', VERSION, 'impeccable');
+    assert.deepEqual(fs.readFileSync(cached), PAYLOAD);
+    assert.equal(fs.readFileSync(`${cached}.verified`, 'utf8'), `${DIGEST} ${PAYLOAD.length}\n`);
+  });
 });

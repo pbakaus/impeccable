@@ -149,7 +149,7 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "not-started" => format!("Impeccable is still reading {app}'s personas. Try again in a minute."),
         "no-cast" => format!("{app} has no personas yet, so there's no one to take the journey. Add personas to it in Impeccable first."),
         "no-persona" => format!("{app} has no persona called {}. Leave out --as, or pick one of its personas.", or(&c.persona)),
-        "no-errand" => format!("{app} has no saved journey called {}. Run `impeccable journeys saved` to see them.", or(&c.workflow)),
+        "no-errand" => format!("{app} has no saved journey called {}. Run `npx impeccable journeys saved` to see them.", or(&c.workflow)),
         "slug-taken" => format!("{app} already has a saved journey called {}. Save this one under another name.", or(&c.save)),
         "no-browser" => "No Chrome with the Impeccable extension is connected. Open Chrome with the extension, or add --cloud to run the journey in Impeccable's browser.".into(),
         "bad-url" => format!("Impeccable can't open {} for a journey. Check the address and try again.", or(&c.url)),
@@ -265,7 +265,7 @@ fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
             _ => Stop::Unknown,
         },
         SessionError::Api(ApiError::Network(_)) => Stop::Unreachable,
-        SessionError::Local(e) => {
+        SessionError::Busy(e) | SessionError::CredentialStore(e) | SessionError::Local(e) => {
             Stop::SignIn(unreadable(env, e))
         }
     }
@@ -610,7 +610,7 @@ impl Door {
     /// Out of time for the sign-in step, it is a read that didn't answer.
     fn get_by(&mut self, path: &str, by: Instant) -> Result<Value, Stop> {
         self.session.get_by(path, by).map_err(|e| match e {
-            SessionError::Local(_) if Instant::now() >= by => Stop::Unreachable,
+            SessionError::Busy(_) | SessionError::Local(_) if Instant::now() >= by => Stop::Unreachable,
             e => stop_of(e, &self.env),
         })
     }
@@ -768,10 +768,11 @@ fn goal_of(
         .filter(|s| is_slug(s))
         .ok_or(Stop::Outdated)?;
     ctx.workflow = Some(slug.to_string());
+    let rerun_cmd = crate::next_step::command(&io.env, &format!("journeys {slug}"));
     say.info(
         io,
         &format!(
-            "Saved as {}. Run it again any time with `impeccable journeys {slug}`.",
+            "Saved as {}. Run it again any time with `{rerun_cmd}`.",
             say.bold(slug)
         ),
     );
@@ -878,7 +879,9 @@ fn journey(
     };
     say.link(io, words, &page);
     if a.detach {
-        say.info(io, &format!("It goes on without this. See how it's going with `impeccable journeys status {id}`, or stop it with `impeccable journeys stop {id}`."));
+        let status_cmd = crate::next_step::command(&io.env, &format!("journeys status {id}"));
+        let stop_cmd = crate::next_step::command(&io.env, &format!("journeys stop {id}"));
+        say.info(io, &format!("It goes on without this. See how it's going with `{status_cmd}`, or stop it with `{stop_cmd}`."));
         let mut json = json!({ "id": id, "state": state, "page": page });
         if let Some(device) = &ctx.device {
             json["device"] = device.clone().into();
@@ -1266,7 +1269,8 @@ fn going(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
         _ => "Not started yet.".into(),
     };
     say.out(io, &say.bold(&headline));
-    let again = format!("Check again with `impeccable journeys status {} --wait 60`", status.id);
+    let status_cmd = crate::next_step::command(&io.env, &format!("journeys status {} --wait 60", status.id));
+    let again = format!("Check again with `{status_cmd}`");
     match &ctx.page {
         Some(page) => say.link(io, &format!("{again}, or watch it here:"), page),
         None => say.out(io, &format!("{again}.")),
@@ -1290,7 +1294,8 @@ fn stop(id: &str, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> 
         &if state == "cancelled" {
             "The journey is called off.".to_string()
         } else {
-            format!("That journey had already ended. See how it went with `impeccable journeys status {id}`.")
+            let status_cmd = crate::next_step::command(&io.env, &format!("journeys status {id}"));
+            format!("That journey had already ended. See how it went with `{status_cmd}`.")
         },
     );
     Ok(0)
@@ -1354,7 +1359,8 @@ fn saved(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, Stop
         } else {
             format!(" ({})", ctx.app)
         };
-        say.out(io, &format!("No saved journeys for {}{app} yet. Save one with `impeccable journeys \"what to try\" --url <address> --save <name>`.", ctx.repo));
+        let save_cmd = crate::next_step::command(&io.env, "journeys \"what to try\" --url <address> --save <name>");
+        say.out(io, &format!("No saved journeys for {}{app} yet. Save one with `{save_cmd}`.", ctx.repo));
         return Ok(0);
     }
     let text = |e: &Value, k: &str| plain(e[k].as_str().unwrap_or(""));
@@ -1439,7 +1445,8 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
         Some(sub @ ("status" | "stop")) => {
             let id = a.words.get(1).filter(|id| a.words.len() == 2 && id_shape(id));
             let Some(id) = id else {
-                return Err(usage(format!("Name the journey by the id it printed, such as `impeccable journeys {sub} <id>`.")));
+                let example_cmd = crate::next_step::command(&io.env, &format!("journeys {sub} <id>"));
+                return Err(usage(format!("Name the journey by the id it printed, such as `{example_cmd}`.")));
             };
             if starts {
                 let wait = if sub == "status" { ", --wait" } else { "" };

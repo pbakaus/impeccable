@@ -73,6 +73,30 @@ fn with_world_line(design_md: &str, id: &str) -> Option<String> {
     (impeccable_context::context::seeded_world(Some(&out)).as_deref() == Some(id)).then_some(out)
 }
 
+/// The seed as both writing and `--print` hand it over: DESIGN.md naming its
+/// world, and the sidecar's `seededFrom` naming its source. An agent that
+/// replaces an existing design system with `--print` output gets the same
+/// files a fresh seed writes, so the next roll settles on this world.
+fn seeded(mut seed: Seed) -> Option<Seed> {
+    seed.design_md = with_world_line(&seed.design_md, &seed.id)?;
+    seed.sidecar.insert(
+        "seededFrom".into(),
+        serde_json::json!({ "world": seed.id, "name": seed.name }),
+    );
+    Some(seed)
+}
+
+/// `--print`: the seed as one JSON line.
+fn printed(seed: &Seed) -> String {
+    let out = serde_json::json!({
+        "id": seed.id,
+        "name": seed.name,
+        "design_md": seed.design_md,
+        "sidecar": seed.sidecar,
+    });
+    format!("{out}\n")
+}
+
 /// A catalog id: lowercase letters, digits and single dashes. It goes into a
 /// URL path, so nothing else is allowed through.
 fn valid_id(id: &str) -> bool {
@@ -182,8 +206,10 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             .map(|value| std::path::PathBuf::from(jsp::resolve(&cwd, &[value])));
         if !design_root.starts_with(&root) && configured.as_ref() != Some(&design_root) {
             let folder = relative(&design_root);
+            let world_cmd = crate::next_step::command(&io.env, &format!("world {id}"));
+            let print_cmd = crate::next_step::command(&io.env, &format!("world {id} --print"));
             io.err(&format!(
-                "PRODUCT.md is in {folder}. A seed in this workspace would hide that PRODUCT.md, and a seed beside it would apply to every workspace. Run impeccable world {id} from the folder that holds PRODUCT.md to seed the whole repository, or run impeccable world {id} --print and save it where it belongs.\n"
+                "PRODUCT.md is in {folder}. A seed in this workspace would hide that PRODUCT.md, and a seed beside it would apply to every workspace. Run {world_cmd} from the folder that holds PRODUCT.md to seed the whole repository, or run {print_cmd} and save it where it belongs.\n"
             ));
             return 1;
         }
@@ -192,8 +218,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             .or_else(|| existing(&root).map(|found| relative(&root.join(found))))
             .or_else(|| resolved.design_path.as_deref().map(|found| relative(Path::new(found))));
         if let Some(found) = found {
+            let print_cmd = crate::next_step::command(&io.env, &format!("world {id} --print"));
             io.out(&format!(
-                "{found} already exists, so nothing was written. To merge this world into it, run impeccable world {id} --print and fold its DESIGN.md into yours.\n"
+                "{found} already exists, so nothing was written. To merge this world into it, run {print_cmd} and fold its DESIGN.md into yours.\n"
             ));
             return 0;
         }
@@ -207,7 +234,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     };
     let answer =
         Session::load(&account).and_then(|mut s| s.get(&format!("/cli/v1/worlds/{id}/seed")));
-    let mut seed = match answer {
+    let seed = match answer {
         Ok(v) => match parse(&id, &v) {
             Some(seed) => seed,
             None => {
@@ -220,26 +247,17 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             return 1;
         }
     };
+    // Checked before anything is written or printed: a seed that cannot name
+    // its world would leave every later roll dealing catalog worlds and palettes.
+    let Some(seed) = seeded(seed) else {
+        io.err(&format!(
+            "The DESIGN.md your Impeccable account sent for {id} can't record which world it came from, so nothing was written. Update the Impeccable CLI and try again.\n"
+        ));
+        return 1;
+    };
     if print {
-        let out = serde_json::json!({
-            "id": seed.id,
-            "name": seed.name,
-            "design_md": seed.design_md,
-            "sidecar": seed.sidecar,
-        });
-        io.out(&format!("{out}\n"));
+        io.out(&printed(&seed));
         return 0;
-    }
-    // Checked before anything is written: a seed that cannot name its world
-    // would leave every later roll dealing catalog worlds and palettes.
-    match with_world_line(&seed.design_md, &seed.id) {
-        Some(md) => seed.design_md = md,
-        None => {
-            io.err(&format!(
-                "The DESIGN.md your Impeccable account sent for {id} can't record which world it came from, so nothing was written. Update the Impeccable CLI and try again.\n"
-            ));
-            return 1;
-        }
     }
     match write(&root, &design_root, &seed) {
         Ok(()) => {
@@ -259,8 +277,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         Err(Exists(found)) => {
             let base = if found == "DESIGN.md" || found == "DESIGN.json" { &design_root } else { &root };
             let found = relative(&base.join(found));
+            let print_cmd = crate::next_step::command(&io.env, &format!("world {id} --print"));
             io.out(&format!(
-                "{found} already exists, so nothing was written. To merge this world into it, run impeccable world {id} --print and fold its DESIGN.md into yours.\n"
+                "{found} already exists, so nothing was written. To merge this world into it, run {print_cmd} and fold its DESIGN.md into yours.\n"
             ));
             0
         }
@@ -389,7 +408,10 @@ pub(crate) fn failure(id: &str, e: &SessionError, env: &std::collections::HashMa
             format!("Using a world needs a fresh sign-in. {run}\n")
         }
         SessionError::Api(ApiError::Status { status: 403, .. }) => {
-            format!("The world {id} comes with Impeccable Pro and Team: `impeccable pro` says what they add.\n")
+            format!(
+                "The world {id} comes with Impeccable Pro and Team: `{}` says what they add.\n",
+                crate::next_step::command(env, "pro")
+            )
         }
         SessionError::Api(ApiError::Status { status: 404, .. }) => format!(
             "No world has the id {id}. Copy the id from the world in the Impeccable worlds catalog.\n"
@@ -582,13 +604,8 @@ fn write(root: &Path, design_root: &Path, seed: &Seed) -> Result<(), WriteError>
     if let Some(found) = existing(design_root).or_else(|| existing(root)) {
         return Err(Exists(found));
     }
-    let mut sidecar = seed.sidecar.clone();
-    sidecar.insert(
-        "seededFrom".into(),
-        serde_json::json!({ "world": seed.id, "name": seed.name }),
-    );
     let mut sidecar_bytes =
-        serde_json::to_vec_pretty(&sidecar).map_err(|e| Failed(e.to_string()))?;
+        serde_json::to_vec_pretty(&seed.sidecar).map_err(|e| Failed(e.to_string()))?;
     sidecar_bytes.push(b'\n');
     let top = Dir::root(root)?;
     // Walk each local component from the pinned project root. Passing a
@@ -720,6 +737,21 @@ mod tests {
     }
 
     #[test]
+    fn printed_seeds_name_their_world_like_written_ones() {
+        // Catches: `--print` handing over a DESIGN.md without `world:`, so an
+        // agent that replaces a design system with it gets random worlds rolled.
+        let answer = serde_json::json!({ "id": "kinpaku", "name": "Kinpaku", "design_md": "---\nname: K\n---\n# K\n", "sidecar": { "colors": {} } });
+        let seed = seeded(parse("kinpaku", &answer).unwrap()).unwrap();
+        let out: serde_json::Value = serde_json::from_str(&printed(&seed)).unwrap();
+        let md = out["design_md"].as_str();
+        assert_eq!(impeccable_context::context::seeded_world(md).as_deref(), Some("kinpaku"));
+        assert_eq!(out["sidecar"]["seededFrom"], serde_json::json!({ "world": "kinpaku", "name": "Kinpaku" }));
+        assert_eq!(out["sidecar"]["colors"], serde_json::json!({}));
+        let other = serde_json::json!({ "id": "kinpaku", "name": "K", "design_md": "---\nworld: swiss\n---\n", "sidecar": {} });
+        assert!(seeded(parse("kinpaku", &other).unwrap()).is_none());
+    }
+
+    #[test]
     fn a_design_file_the_context_reader_finds_anywhere_is_refused() {
         // Catches: a design system in docs/ or .agents/context/ (or the folder
         // IMPECCABLE_CONTEXT_DIR names) missed, so a new root DESIGN.md shadows it
@@ -747,7 +779,7 @@ mod tests {
             let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
             assert_eq!(
                 out,
-                format!("{rel} already exists, so nothing was written. To merge this world into it, run impeccable world kinpaku --print and fold its DESIGN.md into yours.\n"),
+                format!("{rel} already exists, so nothing was written. To merge this world into it, run npx impeccable world kinpaku --print and fold its DESIGN.md into yours.\n"),
                 "{rel}"
             );
             assert!(root.join("DESIGN.md").symlink_metadata().is_err(), "{rel}");

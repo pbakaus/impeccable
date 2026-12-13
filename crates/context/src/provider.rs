@@ -58,13 +58,13 @@ fn find_skill_dir_from(start: &str) -> Option<String> {
     }
 }
 
-fn provider_from_skill_dir(skill_dir: &str) -> Option<&'static str> {
+fn provider_and_root_from_skill_dir(skill_dir: &str) -> Option<(&'static str, String)> {
     // Muse keeps custom skills at <home>/workspace/custom-skills/impeccable:
     // the folder is named `custom-skills`, not `skills`, and its parent is the
     // Muse workspace folder.
     let parent = jsp::dirname(skill_dir);
     if jsp::basename(&parent) == "custom-skills" && jsp::basename(&jsp::dirname(&parent)) == "workspace" {
-        return Some("muse");
+        return Some(("muse", jsp::dirname(&jsp::dirname(&parent))));
     }
     // <root>/<harness>/skills/impeccable
     let skills = jsp::dirname(skill_dir);
@@ -74,9 +74,9 @@ fn provider_from_skill_dir(skill_dir: &str) -> Option<&'static str> {
     let harness_dir = jsp::dirname(&skills);
     let harness = jsp::basename(&harness_dir);
     if harness == "config" && jsp::basename(&jsp::dirname(&harness_dir)) == ".gemini" {
-        return Some("antigravity");
+        return Some(("antigravity", jsp::dirname(&jsp::dirname(&harness_dir))));
     }
-    Some(match harness.as_str() {
+    let provider = match harness.as_str() {
         ".claude" => "claude-code",
         ".cursor" => "cursor",
         ".devin" => "devin",
@@ -94,11 +94,21 @@ fn provider_from_skill_dir(skill_dir: &str) -> Option<&'static str> {
         ".trae-cn" => "trae-cn",
         ".rovodev" => "rovo-dev",
         ".vibe" => "vibe",
-        ".grok" => "grok",
         ".agent" => "antigravity",
         ".hermes" => "hermes",
         _ => return None,
-    })
+    };
+    Some((provider, jsp::dirname(&harness_dir)))
+}
+
+fn provider_from_skill_dir(skill_dir: &str) -> Option<&'static str> {
+    provider_and_root_from_skill_dir(skill_dir).map(|(p, _)| p)
+}
+
+/// The install root (`<home>` or `<project>`) containing a known harness's
+/// installed skill folder, or `None` for a source checkout or unknown layout.
+pub fn install_root_from_skill_dir(skill_dir: &str) -> Option<String> {
+    provider_and_root_from_skill_dir(skill_dir).map(|(_, root)| root)
 }
 
 pub fn detect(env: &Env, cwd: &str) -> Provider {
