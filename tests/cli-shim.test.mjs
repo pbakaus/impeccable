@@ -333,6 +333,30 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
     }
   });
 
+  it('fails closed without recursing when IMPECCABLE_BIN points to the npm shim, a symlink to it, or a wrapper calling it', async () => {
+    const { dir, shim } = stageShim();
+    fs.chmodSync(shim, 0o755);
+    const symlinkBin = path.join(dir, 'impeccable-link');
+    fs.symlinkSync(shim, symlinkBin);
+    const wrapperBin = path.join(dir, 'impeccable-wrapper');
+    fs.writeFileSync(wrapperBin, `#!/bin/sh\nexec "${process.execPath}" "${shim}" "$@"\n`, { mode: 0o755 });
+
+    for (const target of [shim, symlinkBin, wrapperBin]) {
+      const env = {
+        ...process.env,
+        IMPECCABLE_HOME: dir,
+        IMPECCABLE_DOWNLOAD_BASE: base,
+        IMPECCABLE_BIN: target,
+      };
+      delete env.IMPECCABLE_SHIM_DEPTH;
+      const res = await run(shim, ['engine-probe'], env);
+      assert.equal(res.status, 127, `${target}: ${res.stderr}`);
+      assert.equal(res.stdout, '', `${target}: must not fall back`);
+      assert.match(res.stderr, /IMPECCABLE_BIN.*npm CLI shim.*refusing to fall back/, `${target}: ${res.stderr}`);
+      assert.deepEqual(requests, [], 'no download attempted');
+    }
+  });
+
   // The precedence the download cases above depend on being absent: with the
   // optional dependency installed, the shim never reaches the cache or the
   // download. Those packages ship with every engine release, so a shim run
