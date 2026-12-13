@@ -1601,6 +1601,7 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       void frameLoads(walk, params.url);
       const seen = popups.announce(params.url);
       if (seen !== null) closePopup(seen.id, params.url, addressOf(seen) !== undefined);
+      if (follows(params)) void cmd('Page.navigate', { url: params.url }).catch(() => undefined);
       break;
     }
     case 'Page.frameNavigated':
@@ -1890,6 +1891,16 @@ function closePopup(tabId, url, started) {
   else doomed.set(tabId, setTimeout(() => removePopup(tabId), POPUP_GRACE_MS));
   say({ event: 'popup', url });
   say({ event: 'blocked', what: 'popup', url: String(url).slice(0, 500) });
+}
+
+/**
+ * A new tab the walk's own click or key opened on its own site (a link to a new tab, `window.open`): the walked tab
+ * goes there itself, and the new tab is closed as every popup is. The walk keeps its one tab, so its guard, its film
+ * and its end stay as they were. Never one opened while paused, taken over or going back, nor one to another site.
+ */
+function follows({ url, userGesture }) {
+  if (!walk || hush || driver.by !== null || walk.goingBack || userGesture !== true) return false;
+  return Date.now() - walk.lastInputAt <= ASK_AFTER_INPUT_MS && onSite(url, walk.allowed, walk.agent);
 }
 
 chrome.tabs.onCreated.addListener((tab) => {

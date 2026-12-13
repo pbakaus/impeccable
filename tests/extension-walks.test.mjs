@@ -2204,6 +2204,36 @@ describe('walk worker', () => {
     }
   });
 
+  // A link to a new tab on the walk's own site: the walked tab goes there and the new tab closes, or the persona clicks
+  // a working link again and again and sees nothing happen.
+  for (const [label, url, gesture, paused, follows] of [
+    ['follows a new tab its own click opened on its site', 'http://localhost:3000/windows/new', true, false, true],
+    ['does not follow a new tab to another site', 'https://elsewhere.example/', true, false, false],
+    ['does not follow a new tab no click opened', 'http://localhost:3000/ad', false, false, false],
+    ['does not follow a new tab opened while paused', 'http://localhost:3000/windows/new', true, true, false],
+  ]) {
+    it(label, async () => {
+      const { ops, command } = await walked();
+      page.seen = {};
+      const { remove } = chrome.tabs;
+      const removed = [];
+      chrome.tabs.remove = async (id) => { removed.push(id); };
+      try {
+        await ops.mouse({ action: 'click', x: 5, y: 5 });
+        if (paused) await command('pause');
+        const from = sent.length;
+        fire('Page.windowOpen', { url, windowName: '', windowFeatures: [], userGesture: gesture });
+        for (const listener of listeners.created) listener({ id: 40, openerTabId: 11, pendingUrl: url });
+        await settle(20);
+        const went = args.slice(from).filter((_, i) => sent[from + i] === 'Page.navigate').map((p) => p.url);
+        assert.deepEqual([went, removed], [follows ? [url] : [], [40]]);
+      } finally {
+        chrome.tabs.remove = remove;
+        if (paused) await command('resume');
+      }
+    });
+  }
+
   // A tab list Chrome refuses is asked again; refused twice, the walk's site is held in every other tab rather than let
   // a form posted into a new tab, or a worker, write.
   it('asks Chrome for the person’s tabs again, and never leaves new tabs or workers unheld when it cannot list them', async (t) => {
