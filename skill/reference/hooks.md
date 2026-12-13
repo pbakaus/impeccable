@@ -27,9 +27,9 @@ First argument is the action (default: `status`).
 | `off` | Set `hook.enabled: false` in `.impeccable/config.json`. |
 | `ignore-rule <id>` | Append `<id>` to `detector.ignoreRules` (`overused-font` requires `--all-values`); project-wide suppression. |
 | `ignore-file <glob>` | Append `<glob>` to `detector.ignoreFiles`; suppresses **every** rule for matching files. |
-| `ignore-value <id> <value> [--shared] [--reason "..."]` | Append a shared rule/value suppression to `.impeccable/config.json`. |
-| `ignore-value <id> <value> --local [--reason "..."]` | Append a private suppression to `.impeccable/config.local.json`. |
-| `ignore-value <id> "*" --file <glob> [--file <glob>...]` | Disable one rule in matching files only (bare `"*"` without `--file` is refused). |
+| `ignore-value <id> <value> [--shared] [--reason '...']` | Append a shared rule/value suppression to `.impeccable/config.json`. |
+| `ignore-value <id> <value> --local [--reason '...']` | Append a private suppression to `.impeccable/config.local.json`. |
+| `ignore-value <id> '*' --file <glob> [--file <glob>...]` | Disable one rule in matching files only (bare `'*'` without `--file` is refused). |
 | `reset` | Remove project config, dedup cache, Grok Build pending queue, and hook entries from every manifest `on` manages (never touches team-shared `.claude/settings.json`). |
 
 ## Flow
@@ -49,22 +49,22 @@ First argument is the action (default: `status`).
 
 The hook never writes ignore config; route every exception through `impeccable hooks`. Triage each finding into three outcomes:
 - **Real design problem**: fix it; never add an ignore to skip a fix.
-- **Confident false positive or sanctioned exception**: persist the narrowest ignore yourself and disclose it. Name concrete evidence in `--reason` as `"<who decided: evidence>"` (demo/fixture, bad-design docs, literal domain motion, or an actual user confirmation; write "user confirmed" only when they did).
+- **Confident false positive or sanctioned exception**: persist the narrowest ignore yourself and disclose it. Name concrete evidence in `--reason` as `'<who decided: evidence>'` (demo/fixture, bad-design docs, literal domain motion, or an actual user confirmation; write "user confirmed" only when they did).
 - **Unsure**: leave it standing with a one-line reason; ask only when you cannot decide.
 
 Self-serve stops at `ignore-value`; ask the user before adding `ignore-file` or `ignore-rule`. Follow the narrowest-scope ladder:
 1. **Value-specific** (`overused-font`, `bounce-easing`, or any line printing `ignore-value <rule> <value>`): run `impeccable hooks ignore-value` with `--reason` (never `ignore-rule overused-font` for one font).
-2. **One rule in one file** (no value command, such as `side-tab`): inspect with `{{scripts_path}}/impeccable detect <path>`, then run `impeccable hooks ignore-value <id> "*" --file <path> --reason "..."`.
+2. **One rule in one file** (no value command, such as `side-tab`): inspect with `{{scripts_path}}/impeccable detect <path>`, then run `impeccable hooks ignore-value <id> '*' --file '<path>' --reason '...'`.
 3. **Whole file** (`ignore-file <path>`): only when the entire file is out of review scope (fixture, generated artifact, deliberate slop demo); it silences all current and future rules permanently.
 4. **Whole rule** (`ignore-rule <id>`, or `ignore-rule overused-font --all-values`): only when the user asks to suppress that rule project-wide.
 5. **Inline waivers**: prefer config ignores; use `impeccable-disable <rule>` (whole file) or `impeccable-disable-line` / `impeccable-disable-next-line` (one line, optional reason after `:` or `--`) only when a standalone exported file must carry its own waiver (`--no-inline-ignores` or `--no-config` bypasses it).
 
 ```bash
-{{scripts_path}}/impeccable hooks ignore-value overused-font Inter --shared --reason "User confirmed Inter is intentional"
-{{scripts_path}}/impeccable hooks ignore-value bounce-easing bounce-ball --shared --reason "Agent: literal ball-bounce animation"
-{{scripts_path}}/impeccable hooks ignore-value design-system-font-size "*" --file "src/overlay/widget.js" --reason "Widget uses its own type scale"
-{{scripts_path}}/impeccable hooks ignore-rule overused-font --all-values --reason "User asked to ignore overused fonts generally"
-{{scripts_path}}/impeccable hooks ignore-file "src/legacy/Card.tsx"
+{{scripts_path}}/impeccable hooks ignore-value overused-font Inter --shared --reason 'User confirmed Inter is intentional'
+{{scripts_path}}/impeccable hooks ignore-value bounce-easing bounce-ball --shared --reason 'Agent: literal ball-bounce animation'
+{{scripts_path}}/impeccable hooks ignore-value design-system-font-size '*' --file 'src/overlay/widget.js' --reason 'Widget uses its own type scale'
+{{scripts_path}}/impeccable hooks ignore-rule overused-font --all-values --reason 'User asked to ignore overused fonts generally'
+{{scripts_path}}/impeccable hooks ignore-file 'src/legacy/Card.tsx'
 ```
 
 ## Constraints and failure modes

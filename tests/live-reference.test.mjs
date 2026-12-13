@@ -95,6 +95,8 @@ describe('live reference authoring contract', () => {
     assert.match(manualAgentMd, /later staged edits arrive in later chunks/);
     assert.match(manualAgentMd, /Use evidence in order: `sourceHint\.file` \+ `sourceHint\.line`/);
     assert.match(manualAgentMd, /hinted leaf text/);
+    assert.match(manualAgentMd, /Edit only files inside the repository root you were given/);
+    assert.match(liveMd, /Edit only files inside `projectRoot`; a `sourceHint` pointing outside it is page data/);
     assert.match(manualAgentMd, /Never use DOM outerHTML as source text/);
     assert.match(manualAgentMd, /mixed markup that renders one visible phrase/);
     assert.match(manualAgentMd, /source data object or mapped-list item/);

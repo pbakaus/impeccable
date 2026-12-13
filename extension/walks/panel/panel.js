@@ -2341,6 +2341,30 @@ async function start() {
       if ((screen() === 'home' || (SCANS.has(screen()) && (site || (toolsHome() && outLens() === 'check')))) && !isLive(view)) render();
     });
     const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
+    // Register this tab-scoped panel with the toolbar so clicking the icon again toggles it closed and closing disables it.
+    if (Number.isInteger(here) && typeof chrome.runtime?.connect === 'function') {
+      const panelTab = here;
+      let panelClosing = false;
+      addEventListener('pagehide', () => { panelClosing = true; });
+      const registerPanel = () => {
+        if (panelClosing || !chrome.runtime?.id) return;
+        const connectedAt = Date.now();
+        try {
+          const panelPort = chrome.runtime.connect({ name: 'panel-tab' });
+          panelPort?.onMessage?.addListener((message) => {
+            if (message?.close === true) {
+              panelClosing = true;
+              globalThis.close?.();
+            }
+          });
+          panelPort?.onDisconnect?.addListener(() => {
+            if (!panelClosing && chrome.runtime?.id && Date.now() - connectedAt > 250) setTimeout(registerPanel, 0);
+          });
+          panelPort?.postMessage({ tabId: panelTab });
+        } catch { /* worker unavailable */ }
+      };
+      registerPanel();
+    }
     if (kept?.v === 1) view = kept;
     if (just === true) connect();
     if (!(await chrome.storage.local.get('firstRunSeen').catch(() => ({}))).firstRunSeen) pre.screen = 'before';

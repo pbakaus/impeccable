@@ -17,7 +17,7 @@ When `impeccable context` printed `INSTRUMENTS`, run `{{scripts_path}}/impeccabl
 If a prior critique exists, read it as one input:
 
 ```bash
-{{scripts_path}}/impeccable critique-storage latest "<resolved target>" --json
+{{scripts_path}}/impeccable critique-storage latest '<resolved target>' --json
 ```
 
 Exit 0 returns JSON with the latest snapshot's `body` and exact `snapshot_file` identity; retain `snapshot_file` until the end of the pass. For a local file target, the helper compares the file's exact current content fingerprint against the critique snapshot. Unchanged staged, unstaged, or untracked content remains current; any byte change, deletion, or replacement with a non-file closes the backlog while preserving trend history and exits 2. URL targets stay current until closed. When current, fold relevant P0 and P1 findings from `body` into your pass and name the snapshot read. Exit 2 means none exists or the target changed; run an independent pass either way.
@@ -43,7 +43,7 @@ Follow the quality guidance from `impeccable context` and active hooks, then run
 When this pass clears every Priority Issue taken from a snapshot, close that snapshot:
 
 ```bash
-{{scripts_path}}/impeccable critique-storage close "<resolved target>" "<snapshot_file returned by latest>"
+{{scripts_path}}/impeccable critique-storage close '<resolved target>' '<snapshot_file returned by latest>'
 ```
 
 This closes only the snapshot this pass processed; if a newer critique landed meanwhile, its backlog stays live. Never close when no snapshot was read, `snapshot_file` was not retained, or Priority Issues remain.

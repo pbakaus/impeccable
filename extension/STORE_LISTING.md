@@ -75,6 +75,12 @@ Source code: https://github.com/pbakaus/impeccable
 No rule count: the registry has 62 rules, but some can't fire in the extension, such as the four that need a
 project's DESIGN.md.
 
+### What's new (version notes for 1.5.2)
+
+```text
+The Impeccable side panel now stays on the tab where you opened it instead of opening across every other tab. Your coding agent can also hover, drag, and read redacted console errors and failed requests in the browser. Includes sharper alignment and page checks.
+```
+
 ### What's new (version notes for 1.5.1)
 
 ```text
