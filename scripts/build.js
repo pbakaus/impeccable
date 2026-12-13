@@ -27,6 +27,7 @@ import { hooksJsonFor, buildClaudePluginHooksManifest } from './lib/transformers
 import { createAllZips, createProviderZip } from './lib/zip.js';
 import { collectPluginVersions } from './lib/validate-plugin-versions.js';
 import { collectPluginManifestFindings } from './lib/validate-plugin-manifest.js';
+import { collectTokensHashFindings } from './lib/validate-tokens-hash.js';
 import {
   rewritePluginMarkdownTree,
   rewritePluginAgentMarkdown,
@@ -221,6 +222,26 @@ function validatePluginManifestShape(rootDir) {
     );
   } else {
     console.log('✓ Plugin manifest shape matches the verified loader contract');
+  }
+  return findings.length;
+}
+
+/**
+ * Guard against hand edits to the generated design-token copy. The pure check
+ * lives in ./lib/validate-tokens-hash.js (unit-tested directly); this wrapper
+ * owns the console output and error count the build gates on.
+ */
+function validateTokensHash(rootDir) {
+  const { hash, findings } = collectTokensHashFindings(rootDir);
+  for (const { relPath, reason } of findings) {
+    console.error(`  ❌ ${relPath}: ${reason}`);
+  }
+  if (findings.length > 0) {
+    console.error(
+      `\n❌ ${findings.length} design-token hash problem(s). Edit values at the token source and re-copy the generated file.`,
+    );
+  } else {
+    console.log(`✓ Design tokens match header hash (${hash})`);
   }
   return findings.length;
 }
@@ -1100,7 +1121,10 @@ async function build() {
   // What the skill loads into an agent's context stays under its byte caps.
   const tokenBudgetErrors = validateTokenBudget(ROOT_DIR);
 
-  if (countErrors > 0 || versionErrors > 0 || manifestShapeErrors > 0 || proseErrors > 0 || skillProseErrors > 0 || askSiteErrors > 0 || claudeDescriptionErrors > 0 || batchEolErrors > 0 || tokenBudgetErrors > 0) {
+  // Generated design-token copy must match its own header hash (catches hand edits).
+  const tokensHashErrors = validateTokensHash(ROOT_DIR);
+
+  if (countErrors > 0 || versionErrors > 0 || manifestShapeErrors > 0 || proseErrors > 0 || skillProseErrors > 0 || askSiteErrors > 0 || claudeDescriptionErrors > 0 || batchEolErrors > 0 || tokenBudgetErrors > 0 || tokensHashErrors > 0) {
     process.exit(1);
   }
 
