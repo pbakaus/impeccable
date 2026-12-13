@@ -747,6 +747,12 @@ fn candidates_omitted(ctx: &Ctx, provider: &Provider) -> String {
     )
 }
 
+/// One literal shell argument as a rerun line prints it, using the same safe
+/// literal quoting as the launcher.
+pub(crate) fn shell_word(a: &str) -> String {
+    impeccable_common::launcher::literal_arg(a, cfg!(windows))
+        .unwrap_or_else(|| "<value>".into())
+}
 fn append_surface_brief_context(parts: &mut Parts, ctx: &Ctx, provider: &Provider) {
     if ctx.has_surface_brief {
         if let Some(text) = &ctx.surface_brief {
@@ -1285,10 +1291,7 @@ pub fn run_with_hook_repair(
             io.out(&format!("{}\n", notices.join(" ")));
         }
     }
-    // An opt-out where context runs, or in the workspace `--target` selects.
-    let telemetry_off = crate::telemetry::telemetry_disabled(&env, &cwd) || resolved_target_path.as_deref().is_some_and(|t| crate::telemetry::telemetry_disabled(&env, t));
     let update_directive = compute_update_directive(&cwd, &env, &provider);
-    let telemetry_directive = crate::telemetry::notice_directive(&env, telemetry_off, &provider.verb_cmd("telemetry"));
     let cmd = &provider.command;
     let command = explicit_command(args);
 
@@ -1321,9 +1324,6 @@ pub fn run_with_hook_repair(
         append_staleness_directive(&mut parts, &ctx, &options, &cwd, &env, &provider);
         if let Some(u) = update_directive {
             parts.push(u);
-        }
-        if let Some(t) = telemetry_directive {
-            parts.push(t);
         }
         append_account(&mut parts, &env, crate::taste::focus(args, &ctx));
         io.out(&parts.render());
@@ -1366,9 +1366,6 @@ pub fn run_with_hook_repair(
     }
     if let Some(u) = update_directive {
         parts.push(u);
-    }
-    if let Some(t) = telemetry_directive {
-        parts.push(t);
     }
     append_account(&mut parts, &env, crate::taste::focus(args, &ctx));
     io.out(&parts.render());
@@ -2694,36 +2691,46 @@ mod seeded_world_tests {
 mod update_check_tests {
     use super::*;
 
-    // Catches an opt-out in the workspace `--target` selects still showing the
-    // notice or turning off the update check, and the notice showing more than once.
+    // Catches `context` saying anything about usage data, recording an answer
+    // nobody gave, or letting a telemetry opt-out turn off the update check:
+    // the question belongs to World Builder (`concept_seed`) and opting out costs nothing.
     #[test]
-    fn telemetry_notice_shows_once_and_never_over_an_opt_out() {
+    fn context_checks_for_updates_unanswered_and_never_asks_or_records() {
         let tmp = std::env::temp_dir().join(format!("impeccable-update-off-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join(".git")).unwrap();
         std::fs::create_dir_all(tmp.join("apps/web/.impeccable")).unwrap();
         std::fs::write(tmp.join("SKILL.md"), "---\nversion: 1.0.0\n---\n").unwrap();
         let cache = tmp.join("update-check.json").to_string_lossy().into_owned();
-        std::fs::write(&cache, format!(r#"{{"lastCheck":{},"latestVersion":"99.0.0"}}"#, now_ms() as i64)).unwrap();
         let boot = || {
+            // Seeded afresh: an announced version is not announced again for a while.
+            std::fs::write(&cache, format!(r#"{{"lastCheck":{},"latestVersion":"99.0.0"}}"#, now_ms() as i64)).unwrap();
             let t = tmp.to_string_lossy().into_owned();
-            // Windows reads the home from USERPROFILE: without it the marker would land in the real profile.
+            // Windows reads the home from USERPROFILE: without it the test would read the real profile.
             let env = Env::from([("HOME".to_string(), t.clone()), ("USERPROFILE".to_string(), t.clone()), ("IMPECCABLE_SKILL_DIR".to_string(), t), ("IMPECCABLE_UPDATE_CACHE".to_string(), cache.clone()), ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string())]);
             let (mut io, cap) = impeccable_common::Io::captured("", tmp.clone(), env);
             assert_eq!(super::run(&["--target".to_string(), "apps/web".to_string()], &mut io), 0);
             let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
-            (out.contains("UPDATE_AVAILABLE"), out.contains("TELEMETRY_NOTICE"))
+            let err = String::from_utf8(cap.stderr.borrow().clone()).unwrap();
+            let quiet = err.is_empty() && !out.contains("TELEMETRY_NOTICE") && !out.contains(crate::usage_question::QUESTION) && !out.contains("impeccable.style/privacy");
+            (out.contains("UPDATE_AVAILABLE"), quiet)
         };
+        let user_config = tmp.join(".impeccable/config.json");
         let project = tmp.join("apps/web/.impeccable/config.json");
         std::fs::write(&project, r#"{"telemetry": false}"#).unwrap();
-        assert_eq!(boot(), (true, false), "opting out keeps the update check");
-        assert!(!tmp.join(".impeccable/config.json").exists(), "an opted-out user is not marked as told");
+        assert_eq!(boot(), (true, true), "opting out keeps the update check and stays quiet");
+        assert!(!user_config.exists(), "context records no answer");
         std::fs::remove_file(&project).unwrap();
-        // The first boot marked the update notified; a fresh cache announces it again.
-        std::fs::write(&cache, format!(r#"{{"lastCheck":{},"latestVersion":"99.0.0"}}"#, now_ms() as i64)).unwrap();
-        assert_eq!(boot(), (true, true));
-        assert_eq!(std::fs::read_to_string(tmp.join(".impeccable/config.json")).unwrap(), "{\n  \"telemetry\": true\n}\n");
-        assert!(!boot().1, "told once, never again");
+        // Unanswered: the update check runs, twice over, and nothing is asked or recorded.
+        for _ in 0..2 {
+            assert_eq!(boot(), (true, true));
+            assert!(!user_config.exists(), "context records no answer");
+        }
+        std::fs::create_dir_all(tmp.join(".impeccable")).unwrap();
+        for config in [r#"{"telemetry": true}"#, r#"{"telemetry": false}"#] {
+            std::fs::write(&user_config, config).unwrap();
+            assert_eq!(boot(), (true, true), "{config}");
+        }
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

@@ -68,7 +68,7 @@ None of these directives instruct a model to ignore its system prompt or bypass 
 - `NO_PRODUCT_MD` / `INCUMBENT_WORLD_UNDOCUMENTED` / `WORLD_DISCOVERY_REQUIRED` / `SEEDED_WORLD` / `PLATFORM_TARGET_WEB` / `SURFACE_CONTEXT_AVAILABLE` / `RESOLVED_CONTEXT` / `CONTEXT_STALE` / `WARNING`: reports which project files and platform rules exist in the workspace (or flags an unrecognized `## Platform` value).
 - `MANUAL_DETECTOR_REQUIRED` / `INSTRUMENTS` / `IMAGE_GEN_AVAILABLE`: reports whether an automatic hook, measurement tools, or an optional image-generation fallback are available.
 - `OPENAI_PLUGIN_WEB` / `OPENAI_PLUGIN_LOCAL_HOOKS_OFFER` (OpenAI Codex plugin installs only): on web/sandboxed hosts, notes that local hooks are unavailable; on local Codex hosts without hooks yet, asks the agent to offer hook installation once and request explicit user permission to run `npx -y <pkg> hooks install-codex` (leaving Codex's own `/hooks` trust prompt to the user), with undo and decline commands.
-- `UPDATE_AVAILABLE` / `TELEMETRY_NOTICE`: surfaces optional update or telemetry notices.
+- `UPDATE_AVAILABLE`: surfaces an optional skill-update notice.
 - `PLAN` / `FOUNDATIONS_CONNECT` / `LOOP_ROUND` / `HOW_WE_BUILD` / `YOUR_TASTE` / `TASTE_SETTLED` / `TASTE_APPLY` (only when signed in with cached account data): reports the person's active plan, Loop/Foundations links, and standing preferences.
 
 Previously, `impeccable context` also emitted `AUTONOMY_DIRECTIVE_CHECK` and `SUBAGENT_AUTHORIZATION` directives; both have been removed completely so `context` never injects instructions about harness autonomy defaults or subagent consent.
