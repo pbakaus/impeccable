@@ -2802,6 +2802,127 @@ fn loop_hooks_in(b: &Box, harness: &str) -> Vec<String> {
 }
 
 #[test]
+fn scoped_disconnect_remove_mcp_and_json_leave_other_harnesses_and_custom_servers_intact() {
+    let b = every_agent("scoped-disconnect", "0.2.9");
+
+    // Connect Claude Code, Codex, and Cursor with taste enabled.
+    let conn = b.run(&["loop", "connect", "--taste"]);
+    assert!(conn.status.success(), "{}", text(&conn));
+
+    let claude_json = b.home().join(".claude.json");
+    let codex_toml = b.home().join(".codex/config.toml");
+    let cursor_mcp = b.home().join(".cursor/mcp.json");
+    let cursor_rules = b.home().join(".cursor/rules/impeccable.mdc");
+    let codex_agents = b.home().join(".codex/AGENTS.md");
+    assert!(read(&claude_json).contains("impeccable"));
+    assert!(read(&codex_toml).contains("[mcp_servers.impeccable]"));
+    assert!(read(&cursor_mcp).contains("impeccable"));
+    assert!(read(&codex_agents).contains(INSTRUCTION));
+    assert!(read(&cursor_rules).contains(INSTRUCTION));
+
+    // 1. Unknown agent fails with structured JSON error and leaves everything connected.
+    let bad = b.run(&["loop", "disconnect", "--agent", "nope", "--json"]);
+    assert!(!bad.status.success());
+    let bad_v: serde_json::Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert_eq!(bad_v["ok"], false, "{bad_v}");
+    assert!(bad_v["error"].as_str().unwrap().contains("Unknown agent: nope"), "{bad_v}");
+    assert_eq!(bad_v["agents"].as_array().unwrap().len(), 0);
+
+    // 2. Scoped disconnect of Codex WITHOUT --remove-mcp: Codex hooks/block/record go,
+    //    Codex MCP stays ("kept"), and Claude + Cursor stay completely connected!
+    let d_codex = b.run(&["loop", "disconnect", "--agent", "codex", "--json"]);
+    assert!(d_codex.status.success(), "{}", text(&d_codex));
+    let v_codex: serde_json::Value = serde_json::from_slice(&d_codex.stdout).unwrap();
+    assert_eq!(v_codex["ok"], true, "{v_codex}");
+    let rows = v_codex["agents"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{v_codex}");
+    assert_eq!(rows[0]["agent"], "codex");
+    assert_eq!(rows[0]["label"], "Codex");
+    assert_eq!(rows[0]["result"], "disconnected");
+    assert_eq!(rows[0]["mcp"], "kept");
+    assert_eq!(rows[0]["conflicts"], 0);
+    assert!(read(&codex_toml).contains("[mcp_servers.impeccable]"), "MCP stays without --remove-mcp");
+    assert!(!codex_agents.exists() || !read(&codex_agents).contains(INSTRUCTION));
+
+    // Verify Claude Code and Cursor are still 100% connected via `loop status --json`.
+    let st = b.run(&["loop", "status", "--json"]);
+    assert!(st.status.success(), "{}", text(&st));
+    let st_v: serde_json::Value = serde_json::from_slice(&st.stdout).unwrap();
+    let by_agent = |h: &str| {
+        st_v["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["agent"] == h)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by_agent("codex")["connected"], false, "{st_v}");
+    assert_eq!(by_agent("claude")["connected"], true, "{st_v}");
+    assert_eq!(by_agent("claude")["hooks"], true, "{st_v}");
+    assert_eq!(by_agent("cursor")["connected"], true, "{st_v}");
+    assert_eq!(by_agent("cursor")["hooks"], true, "{st_v}");
+    assert!(cursor_rules.is_file(), "Cursor's rule file must remain untouched");
+
+    // 3. Re-running scoped disconnect for already-disconnected Codex with --remove-mcp
+    //    removes Codex's leftover Impeccable MCP server!
+    let d_codex_mcp = b.run(&["loop", "disconnect", "--agent", "codex", "--remove-mcp", "--json"]);
+    assert!(d_codex_mcp.status.success(), "{}", text(&d_codex_mcp));
+    let v_codex_mcp: serde_json::Value = serde_json::from_slice(&d_codex_mcp.stdout).unwrap();
+    assert_eq!(v_codex_mcp["ok"], true, "{v_codex_mcp}");
+    assert_eq!(v_codex_mcp["agents"][0]["agent"], "codex");
+    assert_eq!(v_codex_mcp["agents"][0]["result"], "disconnected");
+    assert_eq!(v_codex_mcp["agents"][0]["mcp"], "removed");
+    assert!(!read(&codex_toml).contains("[mcp_servers.impeccable]"), "Codex MCP must be removed");
+
+    // 4. Running again when Codex has neither Loop hooks nor MCP returns not_connected + absent.
+    let d_codex_again = b.run(&["loop", "disconnect", "--agent", "codex", "--remove-mcp", "--json"]);
+    assert!(d_codex_again.status.success(), "{}", text(&d_codex_again));
+    let v_again: serde_json::Value = serde_json::from_slice(&d_codex_again.stdout).unwrap();
+    assert_eq!(v_again["ok"], true, "{v_again}");
+    assert_eq!(v_again["agents"][0]["result"], "not_connected");
+    assert_eq!(v_again["agents"][0]["mcp"], "absent");
+
+    // 5. Scoped disconnect of Cursor (journal-owned): hooks + MCP both undone via journal!
+    let d_cursor = b.run(&["loop", "disconnect", "--agent", "cursor", "--remove-mcp", "--json"]);
+    assert!(d_cursor.status.success(), "{}", text(&d_cursor));
+    let v_cursor: serde_json::Value = serde_json::from_slice(&d_cursor.stdout).unwrap();
+    assert_eq!(v_cursor["ok"], true, "{v_cursor}");
+    assert_eq!(v_cursor["agents"][0]["agent"], "cursor");
+    assert_eq!(v_cursor["agents"][0]["result"], "disconnected");
+    assert_eq!(v_cursor["agents"][0]["mcp"], "removed");
+    assert!(!cursor_mcp.exists() || !read(&cursor_mcp).contains("impeccable"));
+
+    // 6. Scoped disconnect of Claude Code WITH --remove-mcp removes Claude's Impeccable MCP server.
+    let d_claude = b.run(&["loop", "disconnect", "--agent", "claude", "--remove-mcp", "--json"]);
+    assert!(d_claude.status.success(), "{}", text(&d_claude));
+    let v_claude: serde_json::Value = serde_json::from_slice(&d_claude.stdout).unwrap();
+    assert_eq!(v_claude["ok"], true, "{v_claude}");
+    assert_eq!(v_claude["agents"][0]["agent"], "claude");
+    assert_eq!(v_claude["agents"][0]["result"], "disconnected");
+    assert_eq!(v_claude["agents"][0]["mcp"], "removed");
+    assert!(!read(&claude_json).contains("\"impeccable\""), "Claude MCP must be removed");
+
+    // 7. Safety check: if a user has an unrelated custom MCP server named `impeccable`,
+    //    `--remove-mcp` MUST NEVER remove it (reports `mcp: "kept"`).
+    fs::write(
+        &claude_json,
+        r#"{"mcpServers":{"impeccable":{"command":"/usr/local/bin/my-custom-mcp"}}}"#,
+    )
+    .unwrap();
+    let d_custom = b.run(&["loop", "disconnect", "--agent", "claude", "--remove-mcp", "--json"]);
+    assert!(d_custom.status.success(), "{}", text(&d_custom));
+    let v_custom: serde_json::Value = serde_json::from_slice(&d_custom.stdout).unwrap();
+    assert_eq!(v_custom["ok"], true, "{v_custom}");
+    assert_eq!(v_custom["agents"][0]["result"], "not_connected");
+    assert_eq!(v_custom["agents"][0]["mcp"], "kept");
+    assert!(
+        read(&claude_json).contains("/usr/local/bin/my-custom-mcp"),
+        "custom user MCP server must never be removed"
+    );
+}
+
+#[test]
 fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
     // Catches (REN-3045, Paul: "the loop should either work, or not"): Loop's hooks, line and record written into a
     // harness whose lifecycle doesn't work (Copilot, opencode), and status or connect silent about why.
