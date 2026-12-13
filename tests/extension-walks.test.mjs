@@ -464,15 +464,17 @@ describe('walk page helpers', () => {
     });
   }
 
-  // A changed element whose class Vite's CSS Modules renamed (`_card_a1b2c_12`), in a real Chrome: its selectors are the
-  // browser's to read. Catches one no longer found, a selector widened past its other parts, and a plain match replaced.
-  it('finds a changed element by the class name Vite gave it, only where its own selector finds nothing', async () => {
+  // A changed element whose class Vite or Turbopack's CSS Modules renamed (`_card_a1b2c_12`, `Card-module__a1b2c3__card`),
+  // in a real Chrome: its selectors are the browser's to read. Catches one no longer found, a selector widened past its
+  // other parts or module name, digit-leading class names, and a plain match replaced.
+  it('finds a changed element by the class name Vite or Turbopack gave it, only where its own selector finds nothing', async () => {
     const { helpers } = await import('../extension/walks/page-helpers.js');
     const { default: puppeteer } = await import('puppeteer');
     const browser = await puppeteer.launch({ headless: true });
     try {
       const page = await browser.newPage();
       const named = (name) => `:is(.${name},[class^="${name}_"],[class*=" ${name}_"])`;
+      const namedMod = (mod, name) => `:is(.${name},[class^="${mod}_${name}__"],[class*=" ${mod}_${name}__"])`;
       const box = (top, tag, cls) => `<${tag} class="${cls}" style="position:absolute;top:${top}px;height:50px;width:100px;margin:0"></${tag}>`;
       const CARD = box(100, 'div', '_card_a1b2c_12');
       for (const [label, body, selector, top] of [
@@ -483,6 +485,10 @@ describe('walk page helpers', () => {
         ['no element has the other part', CARD, `section${named('card')}`, null],
         ['a longer name is another class', box(100, 'div', '_card_title_a1b2c_12'), named('card'), null],
         ['a plain match stays the one found', CARD + box(300, 'div', 'card'), named('card'), 300],
+        ['renamed by Turbopack', box(100, 'div', 'Card-module__a1b2c3__card'), named('card'), 100],
+        ['Turbopack module name filters out another module', box(100, 'div', 'Modal-module__a1b2c3__card') + box(300, 'div', 'Card-module__a1b2c3__card'), namedMod('Card', 'card'), 300],
+        ['Turbopack another module alone does not match', box(100, 'div', 'Modal-module__a1b2c3__card'), namedMod('Card', 'card'), null],
+        ['Turbopack digit-leading module class name', box(100, 'div', '404-module__a1b2c3__card'), namedMod('404', 'card'), 100],
       ]) {
         await page.setContent(`<!doctype html><body>${body}</body>`);
         const marker = `&${selector}`;
