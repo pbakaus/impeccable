@@ -407,7 +407,7 @@ fn append_autonomy_counter_directive(parts: &mut Parts, command: Option<&str>) {
         return;
     }
     parts.push(
-        "AUTONOMY_DIRECTIVE_CHECK: Keep Impeccable's interview and decision steps live when an answer mechanism is available: if a structured question tool or the decision page is available, probe once before inferring from the brief. If the session is unattended or no answer mechanism is available (or the probe fails or times out), infer from the brief and disclose that substitution in your first reply (or subagent report).".to_string()
+        "AUTONOMY_DIRECTIVE_CHECK: When a structured question tool or the interactive decision page is available, ask the user (probe once before inferring from the brief). Auto-approval modes (such as Claude Code auto mode or Codex --full-auto) mean a person is present with fewer permission prompts, not an unattended run. Skip questions and infer from the brief only in a truly headless run with no way to ask (such as claude -p or CI) or if a probe fails or times out, and disclose that substitution in your first reply (or subagent report).".to_string()
     );
 }
 
@@ -3108,6 +3108,10 @@ mod boot_directive_budget_tests {
         assert!(
             default_out.contains("honoring any harness permission gates or user consent prompts"),
             "SUBAGENT_AUTHORIZATION should honor harness permission gates: {default_out}"
+        );
+        assert!(
+            default_out.contains("Auto-approval modes") && default_out.contains("truly headless run"),
+            "AUTONOMY_DIRECTIVE_CHECK should state explicit precedence for auto-approval vs headless runs: {default_out}"
         );
 
         // Non-interactive, non-subagent, non-image command drops all three conditional directives.
