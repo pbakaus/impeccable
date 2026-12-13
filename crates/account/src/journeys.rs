@@ -265,7 +265,10 @@ fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
             _ => Stop::Unknown,
         },
         SessionError::Api(ApiError::Network(_)) => Stop::Unreachable,
-        SessionError::Busy(e) | SessionError::CredentialStore(e) | SessionError::Local(e) => {
+        SessionError::Busy(e)
+        | SessionError::CredentialStore(e)
+        | SessionError::KeychainMigrationRefused(e)
+        | SessionError::Local(e) => {
             Stop::SignIn(unreadable(env, e))
         }
     }

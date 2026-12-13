@@ -126,7 +126,9 @@ pub fn login_with_loop(
             // non-interactively so a user running `login` to recover from a
             // stuck Keychain prompt never hits it again.
             let secret = if s.backend == store::Backend::Keychain
-                && (chosen.file_until_signed || store::macos_unsigned_release())
+                && (chosen.backend == store::Backend::File
+                    || store::macos_unsigned_release()
+                    || store::no_keychain_prompt_in(env))
             {
                 store.try_secret_noninteractive(s).ok().flatten()?
             } else {
@@ -157,6 +159,7 @@ pub fn login_with_loop(
             signed_out_at: previous.as_ref().map(|s| s.signed_out_at).unwrap_or(0),
             file_until_signed: chosen.file_until_signed,
             pending_file_cleanup: false,
+            keychain_migration_attempted: false,
         };
         let secret = Secret {
             generation,
@@ -193,20 +196,34 @@ pub fn login_with_loop(
 pub fn logout(env: &HashMap<String, String>) -> Result<Option<Account>, String> {
     let account = Account::from_env(env)?;
     let store = Store::new(&account);
-    logout_with(&account, &store, |lock, state| {
-        store.sign_out(lock, state, store::Backend::File)
+    let no_prompt = store::no_keychain_prompt_in(env);
+    logout_with(&account, &store, no_prompt, |lock, state| {
+        if no_prompt {
+            store.sign_out_noninteractive(lock, state, store::Backend::File)
+        } else {
+            store.sign_out(lock, state, store::Backend::File)
+        }
     })
 }
 
 fn logout_with(
     account: &Account,
     store: &Store,
+    no_keychain_prompt: bool,
     sign_out: impl FnOnce(&store::Lock, Option<&store::State>) -> Result<(), String>,
 ) -> Result<Option<Account>, String> {
     let (was, revoke, sign_out_err) = {
         let lock = store.lock()?;
         let state = store.state();
-        let secret = state.as_ref().and_then(|s| store.secret(s));
+        let secret = state.as_ref().and_then(|s| {
+            if s.backend == store::Backend::Keychain
+                && (store::macos_unsigned_release() || no_keychain_prompt)
+            {
+                store.try_secret_noninteractive(s).ok().flatten()
+            } else {
+                store.secret(s)
+            }
+        });
         let was = state.as_ref().is_some_and(|s| s.signed_in);
         // Always a tombstone, even with nothing stored: a sign-in still
         // waiting in the browser sees the generation move and stops. Even if
@@ -536,7 +553,28 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
         }
     };
     let mut login = None;
-    let result = Session::load(&account).and_then(|mut s| {
+    let load = if json {
+        match Session::load_quietly_or_needed(&account) {
+            Ok(Ok(session)) => Ok(session),
+            Ok(Err(reason)) => {
+                let v = serde_json::json!({
+                    "account_url": account.issuer,
+                    "signed_in": false,
+                    "sign_in_needed": reason.as_str(),
+                    "error": format!(
+                        "Sign-in stored in macOS Keychain needs re-authentication. {}",
+                        next_step::run_login(&io.env)
+                    ),
+                });
+                io.out(&format!("{v}\n"));
+                return 1;
+            }
+            Err(e) => Err(e),
+        }
+    } else {
+        Session::load(&account)
+    };
+    let result = load.and_then(|mut s| {
         login = Some(s.state.login);
         session::entitlement(&mut s)
     });
@@ -570,6 +608,10 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
                 }
             }
             Err(SessionError::NotSignedIn | SessionError::Expired) => {}
+            Err(SessionError::KeychainMigrationRefused(e)) => {
+                v["sign_in_needed"] = session::SignInNeeded::KeychainRefused.as_str().into();
+                v["error"] = e.clone().into();
+            }
             Err(e) => {
                 v["signed_in"] = true.into();
                 v["error"] = e.to_string().into();
@@ -598,6 +640,10 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
         }
         Err(SessionError::Expired) => {
             io.err(&format!("Your sign-in expired. {}\n", next_step::run_login(&io.env)));
+            1
+        }
+        Err(SessionError::KeychainMigrationRefused(msg)) => {
+            io.err(&format!("{msg}\n"));
             1
         }
         Err(e) => {
@@ -740,6 +786,7 @@ mod plain_run_tests {
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,
+            keychain_migration_attempted: false,
         };
         let secret = store::Secret {
             generation: 1,
@@ -755,7 +802,7 @@ mod plain_run_tests {
         let uploads_file = store.dir().join("uploads.json");
         std::fs::write(&uploads_file, b"{}").unwrap();
 
-        let res = logout_with(&account, &store, |lock, prev| {
+        let res = logout_with(&account, &store, false, |lock, prev| {
             store.sign_out(lock, prev, store::Backend::File)?;
             Err("simulated keychain delete failure".into())
         });
@@ -798,6 +845,7 @@ mod plain_run_tests {
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,
+            keychain_migration_attempted: false,
         };
         store.write_state(&state).unwrap();
 

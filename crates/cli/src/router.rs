@@ -276,6 +276,10 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             if code == 0 && matches!(rest.first().map(String::as_str), Some("install" | "update")) {
                 crate::hook_trust::after_install(&rest[1..], io, false);
                 crate::engine_cleanup::consolidate_force(io, &rest[1..]);
+                if rest.first().map(String::as_str) == Some("update") {
+                    crate::install_sign_in::migrate_keychain_after_update(&rest[1..], io);
+                    crate::engine_cleanup::warn_stale_path_binaries(&rest[1..], io);
+                }
                 crate::install_sign_in::telemetry_notice(&rest[1..], io);
             }
             code
@@ -313,6 +317,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             if code == 0 {
                 crate::hook_trust::after_install(rest, io, false);
                 crate::engine_cleanup::consolidate_force(io, rest);
+                crate::install_sign_in::migrate_keychain_after_update(rest, io);
+                crate::engine_cleanup::warn_stale_path_binaries(rest, io);
                 crate::install_sign_in::telemetry_notice(rest, io);
             }
             code
@@ -415,7 +421,17 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         }
         "embed-prompt" => impeccable_context::run_embed_prompt(rest, io),
         "signals" | "context-signals" => impeccable_context::run_signals(rest, io),
-        "doctor" => impeccable_context::run_doctor(rest, io),
+        "doctor" => {
+            let stale: Vec<(String, String)> = if rest.iter().any(|a| a == "--help" || a == "-h") {
+                Vec::new()
+            } else {
+                crate::engine_cleanup::find_stale_path_binaries(io)
+                    .into_iter()
+                    .map(|b| (b.path.display().to_string(), b.version))
+                    .collect()
+            };
+            impeccable_context::doctor::run_with_stale_binaries(rest, io, &stale, VERSION)
+        }
         "design-compact" => impeccable_context::run_design_compact(rest, io),
         "design-lookup" => {
             if impeccable_account::design_file::signed_in_for_read(io) {
