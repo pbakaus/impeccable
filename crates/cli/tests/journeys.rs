@@ -286,11 +286,15 @@ fn the_personas_answer_is_printed_cleaned_and_bounded_when_there_is_one() {
         for (out, plain) in said(answer).iter().zip(&without) {
             assert!(!out.contains('\x1b') && !out.contains('\x07'), "{answer:?}: {out}");
             match shown {
-                // One line more than without an answer, carrying the answer and no longer than its bound.
+                // One line more than without an answer, carrying the answer within its 600-character bound,
+                // with an ellipsis only when it was cut.
                 Some(text) => {
                     let extra: Vec<&str> = out.lines().filter(|l| !plain.lines().any(|p| p == *l)).collect();
                     assert_eq!(extra.len(), 1, "{answer:?}: {out}");
-                    assert!(extra[0].contains(text) && extra[0].chars().count() < 700, "{answer:?}: {}", extra[0]);
+                    let at = extra[0].find(text).unwrap_or_else(|| panic!("{answer:?}: {}", extra[0]));
+                    let printed = &extra[0][at..];
+                    assert!(printed.chars().count() <= 600, "{answer:?}: {printed}");
+                    assert_eq!(printed.ends_with('…'), answer.unwrap().chars().count() > 600, "{answer:?}: {printed}");
                 }
                 None => assert_eq!(out, plain, "{answer:?}"),
             }
