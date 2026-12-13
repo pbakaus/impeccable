@@ -11,7 +11,15 @@ function clickByText(wanted, opts) {
   const norm = (s) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
   const stop = ["the", "a", "an", "button", "link", "in", "on", "header", "footer", "nav", "menu", "at", "top", "of", "to"];
   const carts = (x) => /^(?:baskets?|bags?|carts?|trolleys?)$/.test(x) ? "(?:baskets?|bags?|carts?|trolleys?)" : x;
-  const spoken = norm(wanted).split(" "), nextTo = / (?:next to|beside) /.test(` ${spoken.join(" ")} `);
+  const heard = norm(wanted).split(" ");
+  const countOf = (x) => ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"].indexOf(x) + 1 || (/^(?:[1-9]|10)(?:st|nd|rd|th)$/.test(x) ? parseInt(x, 10) : 0);
+  const countAt = heard.findIndex((x) => countOf(x) > 0), [prevWord, nextWord] = [heard[countAt - 1], heard[countAt + 1]];
+  const countNames = [prevWord && stop.indexOf(prevWord) === -1 ? `${prevWord} ${heard[countAt]}` : "", nextWord && stop.indexOf(nextWord) === -1 ? `${heard[countAt]} ${nextWord}` : ""].filter((pair) => pair !== "");
+  const nth = countAt !== -1 && heard.filter((x) => stop.indexOf(x) === -1).length > 1 && !Array.prototype.slice.call(doc.querySelectorAll(`${opts?.any ? hoverable : clickable}, img[alt]`)).some((el) => {
+    const name = ` ${norm(`${el.innerText || el.textContent || ""} ${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""} ${el.getAttribute("alt") ?? ""}`)} `;
+    return countNames.some((pair) => name.indexOf(` ${pair} `) !== -1);
+  }) ? countOf(heard[countAt]) : 0;
+  const spoken = nth ? heard.filter((_, i) => i !== countAt) : heard, nextTo = / (?:next to|beside) /.test(` ${spoken.join(" ")} `);
   const lookAt = spoken.findIndex((x, i) => i > 0 && /^(?:for|under|in|inside|within|on|of)$/.test(x) && spoken.slice(0, i).some((y) => stop.indexOf(y) === -1));
   const colour = (i) => (lookAt === -1 || i < lookAt) && /^(?:white|black|grey|gray|blue|red|green|yellow|orange|pink|purple|brown|beige|navy|silver|gold)$/.test(spoken[i]);
   const shownNames = spoken.some((_, i) => colour(i)) ? Array.prototype.map.call(doc.querySelectorAll(clickable), (el) => ` ${norm(`${el.innerText ?? el.textContent ?? ""} ${el.getAttribute("aria-label") ?? ""}`)} `) : [];
@@ -204,7 +212,7 @@ function clickByText(wanted, opts) {
       return b.width >= 2 && b.height >= 2;
     }))))
       continue;
-    const label = norm(`${el.innerText || el.textContent || ""}`) || norm(el.getAttribute("aria-label") ?? "");
+    const label = norm(`${el.innerText || el.textContent || ""}`) || norm(el.getAttribute("aria-label") ?? "") || (el.tagName.toLowerCase() === "img" ? norm(el.getAttribute("alt") ?? "") : "");
     const labelled = Array.prototype.map.call(el.labels ?? [], (l) => l.innerText || l.textContent || "").join(" ");
     const row = rowOf(el), text = norm(`${label} ${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""} ${/^password$/i.test(el.getAttribute("type") ?? "") || el.getAttribute("data-impeccable-secret-field") !== null || el.getAttribute("data-impeccable-secret-maybe") !== null || /(?:^|\s)(?:cc-\S*|one-time-code|current-password|new-password)(?=\s|$)/i.test(el.getAttribute("autocomplete") ?? "") || el.tagName === "INPUT" && !/^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/i.test(el.getAttribute("type") ?? "") && ["name", "id", "placeholder", "aria-label"].some((a) => /passw|pwd/i.test(el.getAttribute(a) ?? "")) ? "" : el.value ?? ""} ${row} ${labelled}`);
     if (!text)
@@ -427,6 +435,36 @@ function clickByText(wanted, opts) {
       }
       return { clicked: norm(`${opt.textContent ?? ""}`).slice(0, 60), exact: true, tag: "option", selector: `select${sel.id ? `#${sel.id}` : ""}${sel.getAttribute("name") ? `[name="${sel.getAttribute("name")}"]` : ""}`, target: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) }, point: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }, scrollY: Math.round(w.scrollY), ...typeof w.innerWidth === "number" ? { view: { width: Math.round(w.innerWidth), height: Math.round(w.innerHeight) }, seen: { x: Math.round(was.left), y: Math.round(was.top) } } : {}, chose: { option: norm(`${opt.textContent ?? ""}`).slice(0, 60), select: selectName.slice(0, 60) } };
     }
+  }
+  const inSight = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.bottom > 0 && r.top < w.innerHeight && (typeof w.innerWidth !== "number" || r.left + r.width > 0 && r.left < w.innerWidth);
+  };
+  const nthOf = (pool) => {
+    const laid = pool.map((el) => ({ el, r: el.getBoundingClientRect() })).sort((a, b) => Math.abs(a.r.top - b.r.top) > 8 ? a.r.top - b.r.top : a.r.left - b.r.left).map(({ el }) => el);
+    const seen = laid.filter(inSight);
+    return (seen.length >= nth ? seen : laid)[nth - 1];
+  };
+  const sizeOf = (el) => {
+    const b = el.getBoundingClientRect();
+    return `${Math.round(b.width / 8)}x${Math.round(b.height / 8)}`;
+  };
+  const pictures = nth && opts?.any && /\b(?:pictures?|images?|photos?|photographs?|avatars?|thumbnails?|portraits?|pics?)\b/i.test(wanted) && (!best || best.el.tagName.toLowerCase() !== "img" && best.score < 4) ? candidates.filter((el) => {
+    const b = el.getBoundingClientRect();
+    return el.tagName.toLowerCase() === "img" && b.width >= 16 && b.height >= 16 && (!within?.contains || within.contains(el));
+  }) : [];
+  const sets = new Map;
+  for (const el of pictures)
+    sets.set(sizeOf(el), [...sets.get(sizeOf(el)) ?? [], el]);
+  const largest = [...sets.values()].sort((a, b) => b.length - a.length);
+  const picture = largest[0] && largest[0].length > 1 && largest[0].length !== largest[1]?.length ? nthOf(largest[0]) : undefined;
+  if (picture)
+    [best, several, ambiguous, one] = [scored.get(picture)?.own ?? { el: picture, score: 0, text: norm(picture.getAttribute("alt") ?? "").slice(0, 60) || "picture" }, 0, false, false];
+  else if (nth && best && scored.has(best.el)) {
+    const name = scored.get(best.el).label, alike = [...scored].filter(([el, s]) => s.label === name && (!within?.contains || within.contains(el))).map(([el]) => el);
+    const taken = alike.length > 1 ? nthOf(alike) : undefined;
+    if (taken)
+      [best, several, ambiguous] = [scored.get(taken).own, 0, false];
   }
   if (!best)
     return null;
@@ -1247,10 +1285,18 @@ function locateChange(markers, perMarker, reveal = false, inView = false, observ
         }).join("") : m.charAt(0) === "." ? "." + g.CSS.escape(m.slice(1)) : "#" + g.CSS.escape(m.slice(1));
         let found = doc.querySelectorAll(selector);
         if (found.length === 0 && m.charAt(0) === "&" && selector.indexOf(":is(.") >= 0) {
-          let anyVite = false;
-          const viteSel = selector.replace(/:is\(\.(-?[A-Za-z_][A-Za-z0-9_-]*)(?:,\[class[\^*]="[^"]+"\])+\)/g, function(full, name) {
-            const cands = doc.querySelectorAll('[class^="_' + name + '_"],[class*=" _' + name + '_"]');
-            const tokenRe = new RegExp("^_" + name + "_[A-Za-z0-9-]{3,10}_\\d+$");
+          let anyHashed = false;
+          const hashedSel = selector.replace(/:is\(\.(-?[A-Za-z_][A-Za-z0-9_-]*)(?:,\[class[\^*]="[^"]+"\])+\)/g, function(full, name) {
+            const modSuffix = "_" + name + '__"]';
+            const mods = full.slice(4, -1).split(",").filter(function(a) {
+              return a.indexOf('[class^="') === 0 && a.slice(-modSuffix.length) === modSuffix;
+            }).map(function(a) {
+              return a.slice(9, -modSuffix.length);
+            });
+            const filePrefix = mods.length > 0 ? "(?:[A-Za-z0-9_-]+-)?(?:" + mods.join("|") + ")" : "[A-Za-z0-9_-]+";
+            const cands = doc.querySelectorAll('[class^="_' + name + '_"],[class*=" _' + name + '_"],[class*="-module__"][class*="__' + name + '"]');
+            const viteRe = new RegExp("^_" + name + "_[A-Za-z0-9-]{3,10}_\\d+$");
+            const turboRe = new RegExp("^" + filePrefix + "-module__(?:[A-Za-z0-9-]|_(?!_[A-Za-z0-9-])){3,16}__" + name + "$");
             const seen = {};
             const tokens = [];
             for (let j = 0;j < cands.length && tokens.length < 16; j++) {
@@ -1258,7 +1304,7 @@ function locateChange(markers, perMarker, reveal = false, inView = false, observ
               const parts = cls.split(/\s+/);
               for (let k = 0;k < parts.length; k++) {
                 const tok = parts[k];
-                if (tokenRe.test(tok) && !seen[tok]) {
+                if ((viteRe.test(tok) || turboRe.test(tok)) && !seen[tok]) {
                   seen[tok] = true;
                   tokens.push(tok);
                 }
@@ -1266,13 +1312,14 @@ function locateChange(markers, perMarker, reveal = false, inView = false, observ
             }
             if (tokens.length === 0)
               return full;
-            anyVite = true;
-            return tokens.length === 1 ? "." + g.CSS.escape(tokens[0]) : ":is(" + tokens.map(function(t) {
-              return "." + g.CSS.escape(t);
-            }).join(",") + ")";
+            anyHashed = true;
+            const asSel = function(t) {
+              return /^\d/.test(t) ? '[class~="' + t + '"]' : "." + g.CSS.escape(t);
+            };
+            return tokens.length === 1 ? asSel(tokens[0]) : ":is(" + tokens.map(asSel).join(",") + ")";
           });
-          if (anyVite)
-            found = doc.querySelectorAll(viteSel);
+          if (anyHashed)
+            found = doc.querySelectorAll(hashedSel);
         }
         let visibleHits = 0;
         let hiddenHits = 0;
@@ -2803,4 +2850,4 @@ export const atAPoint = Object.freeze(["clickByText","confirmingControl","fieldR
 export const noSecrets = Object.freeze({"typeInto":3,"fieldReads":1});
 
 /** This file's and consent-rules.js's hash (sha-256 of the two, this line left out): the hello says it. */
-export const HASH = 'c8f740a7f3fe0bd9';
+export const HASH = 'cb75c0e2822d1b67';
