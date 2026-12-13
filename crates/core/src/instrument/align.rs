@@ -1333,11 +1333,13 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
             // content), is lined up by that content (a header or footer band
             // over a card's body, or a full-bleed band over a padded card).
             // Likewise, a full-bleed band spanning both inner walls of a shared
-            // enclosing card should never be pulled off the card wall to meet
-            // padded content inside the card.
+            // enclosing card and a padded item inset inside that card belong to
+            // different layers (wall vs padded body), so neither should be
+            // pulled onto the other's wall/inset line.
             if content_meets(atoms, &atoms[mover], edge, ar.v)
                 || contents_meet(atoms, &atoms[mover], &atoms[anchor], edge)
                 || full_bleed_band_in_container(atoms, &atoms[mover], &atoms[anchor], edge)
+                || full_bleed_band_in_container(atoms, &atoms[anchor], &atoms[mover], edge)
             {
                 continue;
             }
@@ -1517,31 +1519,31 @@ fn contents_meet(atoms: &[Atom], a: &Atom, b: &Atom, edge: Edge) -> bool {
     inset_a && inset_b && (la - lb).abs() < edge.min_delta().max(1.0)
 }
 
-/// True when `mover` is a full-bleed painted header/footer/divider band flush
+/// True when `band` is a full-bleed painted header/footer/divider band flush
 /// with both horizontal walls of an enclosing painted surface that also
-/// contains `anchor`, while `anchor` is strictly inset inside that container
-/// along `edge`. Moving `mover`'s box off the card wall would detach the band
-/// from its own container; any inner text misalignment is judged on the text
-/// atom directly instead.
-fn full_bleed_band_in_container(atoms: &[Atom], mover: &Atom, anchor: &Atom, edge: Edge) -> bool {
-    if mover.kind != Kind::Surface || !matches!(edge, Edge::Left | Edge::Right) {
+/// contains `inset`, while `inset` is strictly inset inside that container
+/// along `edge`. Comparing the two would either pull `band` off its card wall
+/// or strip `inset`'s container padding; any inner text misalignment is judged
+/// on the text atoms directly instead.
+fn full_bleed_band_in_container(atoms: &[Atom], band: &Atom, inset: &Atom, edge: Edge) -> bool {
+    if band.kind != Kind::Surface || !matches!(edge, Edge::Left | Edge::Right) {
         return false;
     }
     atoms.iter().any(|outer| {
         if outer.kind != Kind::Surface
-            || !mover.ancestors.contains(&outer.el)
-            || !anchor.ancestors.contains(&outer.el)
+            || !band.ancestors.contains(&outer.el)
+            || !inset.ancestors.contains(&outer.el)
         {
             return false;
         }
-        let flush_l = (mover.rect.l - outer.rect.l).abs() <= 2.5;
-        let flush_r = (mover.rect.r - outer.rect.r).abs() <= 2.5;
+        let flush_l = (band.rect.l - outer.rect.l).abs() <= 2.5;
+        let flush_r = (band.rect.r - outer.rect.r).abs() <= 2.5;
         if !(flush_l && flush_r) {
             return false;
         }
         match edge {
-            Edge::Left => anchor.rect.l > outer.rect.l + 3.0,
-            Edge::Right => anchor.rect.r < outer.rect.r - 3.0,
+            Edge::Left => inset.rect.l > outer.rect.l + 3.0,
+            Edge::Right => inset.rect.r < outer.rect.r - 3.0,
             _ => false,
         }
     })
@@ -4754,6 +4756,25 @@ mod tests {
             }),
             "staggered non-full-bleed card must still fire 16px right: {:#?}",
             m3.findings
+        );
+
+        // 4. Reverse direction (header + footer full-bleed bands supporting x=101
+        // around a padded body card at x=117..371): the body card becomes `mover`
+        // with less support than the two bands, and must keep its 16px padding
+        // instead of being pulled left onto the card wall.
+        let (mut d4, body4) = page();
+        let outer4 = bar(&mut d4, body4, 100.0, 40.0, 400.0, 320.0);
+        let hdr4 = bar(&mut d4, outer4, 101.0, 41.0, 398.0, 48.0);
+        make_text(&mut d4, hdr4, "span", "Header", 117.0, 55.0, 120.0, 20.0);
+        let mid4 = bar(&mut d4, outer4, 117.0, 105.0, 254.0, 120.0);
+        make_text(&mut d4, mid4, "p", "Body card", 133.0, 120.0, 120.0, 20.0);
+        let ftr4 = bar(&mut d4, outer4, 101.0, 241.0, 398.0, 48.0);
+        make_text(&mut d4, ftr4, "span", "Footer", 117.0, 255.0, 120.0, 20.0);
+        let m4 = run(&d4);
+        assert!(
+            m4.findings.is_empty(),
+            "padded body card between full-bleed header and footer bands must keep its padding: {:#?}",
+            m4.findings
         );
     }
 }
