@@ -39,10 +39,15 @@ if /I "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "arch=arm64"
 if not defined IMPECCABLE_BIN goto no_env_bin
 if not exist "%IMPECCABLE_BIN%" goto bad_env_bin
 if exist "%IMPECCABLE_BIN%\" goto bad_env_bin
+if /I "%IMPECCABLE_BIN_LAUNCHER_GUARD%"=="%~f0" goto recursive_env_bin
+set "IMPECCABLE_BIN_LAUNCHER_GUARD=%~f0"
 set "env_bin_ok=1"
 goto no_env_bin
 :bad_env_bin
 echo impeccable: IMPECCABLE_BIN is set to "%IMPECCABLE_BIN%" but it is not a runnable file; refusing to fall back 1>&2
+exit /b 127
+:recursive_env_bin
+echo impeccable: IMPECCABLE_BIN is set to "%IMPECCABLE_BIN%", which recursed back into this skill launcher; unset IMPECCABLE_BIN or point it to a native engine binary (refusing to fall back) 1>&2
 exit /b 127
 :no_env_bin
 set "openai_plugin_root="
