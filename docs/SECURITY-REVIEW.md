@@ -70,10 +70,8 @@ None of these directives instruct a model to ignore its system prompt or bypass 
 - `OPENAI_PLUGIN_WEB` / `OPENAI_PLUGIN_LOCAL_HOOKS_OFFER` (OpenAI Codex plugin installs only): on web/sandboxed hosts, notes that local hooks are unavailable; on local Codex hosts without hooks yet, asks the agent to offer hook installation once and request explicit user permission to run `npx -y <pkg> hooks install-codex` (leaving Codex's own `/hooks` trust prompt to the user), with undo and decline commands.
 - `UPDATE_AVAILABLE` / `TELEMETRY_NOTICE`: surfaces optional update or telemetry notices.
 - `PLAN` / `FOUNDATIONS_CONNECT` / `LOOP_ROUND` / `HOW_WE_BUILD` / `YOUR_TASTE` / `TASTE_SETTLED` / `TASTE_APPLY` (only when signed in with cached account data): reports the person's active plan, Loop/Foundations links, and standing preferences.
-- `AUTONOMY_DIRECTIVE_CHECK` (interactive commands only):
-  > `AUTONOMY_DIRECTIVE_CHECK: When a structured question tool or the interactive decision page is available, ask the user (probe once before inferring from the brief). Auto-approval modes (such as Claude Code auto mode or Codex --full-auto) mean a person is present with fewer permission prompts, not an unattended run. Skip questions and infer from the brief only in a truly headless run with no way to ask (such as claude -p or CI) or if a probe fails or times out, and disclose that substitution in your first reply (or subagent report).`
-- `SUBAGENT_AUTHORIZATION` (commands that use shipped subagents only):
-  > `SUBAGENT_AUTHORIZATION: Spawn Impeccable's shipped subagents where reference files direct when a subagent tool is available, honoring any harness permission gates or user consent prompts. Substitute an in-thread pass when no subagent tool exists or permission is declined, and disclose that substitution in one line.`
+
+Previously, `impeccable context` also emitted `AUTONOMY_DIRECTIVE_CHECK` and `SUBAGENT_AUTHORIZATION` directives; both have been removed completely so `context` never injects instructions about harness autonomy defaults or subagent consent.
 
 ## Fixed in source, shipping next
 

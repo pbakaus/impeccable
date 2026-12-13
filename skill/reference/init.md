@@ -26,7 +26,7 @@ Form a platform hypothesis: `web`, `ios`, `android`, or `adaptive` (one product 
 
 Use the structured question tool when available; otherwise ask and wait. Cap rounds at three focused questions, require at least one real answer or approval round before writing a new PRODUCT.md, and confirm inferences.
 
-When a structured question tool or the decision page is available, ask the user (probe once with a real first round; auto-approval modes like Claude Code auto mode or Codex `--full-auto` are interactive, not unattended). Infer from the explicit brief only in a truly headless run with no way to ask (such as `claude -p` or CI) or if a probe errors or times out, label every inferred fact in PRODUCT.md, and disclose the substitution in your **first** reply, not your last.
+If no answer mechanism is available in a headless run (or a probe errors or times out), infer from the explicit brief, label every inferred fact in PRODUCT.md, and disclose the substitution in your **first** reply, not your last.
 
 Lead with the highest-impact unknowns:
 1. Who is the primary user, in what situation, and what job are they doing?

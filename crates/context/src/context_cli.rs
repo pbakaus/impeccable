@@ -259,51 +259,6 @@ fn explicit_command(args: &[String]) -> Option<&str> {
     None
 }
 
-fn command_needs_autonomy_check(command: Option<&str>) -> bool {
-    match command {
-        None => true,
-        Some(c) => matches!(
-            c,
-            "init"
-                | "teach"
-                | "shape"
-                | "new-work"
-                | "craft"
-                | "document"
-                | "routing"
-                | "live"
-                | "generate"
-                | "overdrive"
-                | "critique"
-                | "visualize"
-                | "bolder"
-                | "quieter"
-                | "distill"
-                | "extract"
-        ),
-    }
-}
-
-fn command_needs_subagent_auth(command: Option<&str>) -> bool {
-    match command {
-        None => true,
-        Some(c) => matches!(
-            c,
-            "init"
-                | "teach"
-                | "shape"
-                | "critique"
-                | "new-work"
-                | "craft"
-                | "animate"
-                | "document"
-                | "visualize"
-                | "live"
-                | "generate"
-        ),
-    }
-}
-
 fn command_needs_image_gen(command: Option<&str>) -> bool {
     match command {
         None => true,
@@ -400,24 +355,6 @@ fn append_seeded_world_directive(parts: &mut Parts, ctx: &Ctx) {
     parts.push(format!(
         "SEEDED_WORLD: DESIGN.md names the catalog world `{id}` (from `impeccable world`), and no code carries it yet. Build inside it per reference/new-work.md, and download and inspect its `Reference image:` before designing (on code-led builds too). Never roll, re-pick, or replace it on your own initiative; an explicit request from the person for a redesign or a different world overrides this (follow the redesign flow in reference/new-work.md with `--replace-world`)."
     ));
-}
-
-fn append_autonomy_counter_directive(parts: &mut Parts, command: Option<&str>) {
-    if !command_needs_autonomy_check(command) {
-        return;
-    }
-    parts.push(
-        "AUTONOMY_DIRECTIVE_CHECK: When a structured question tool or the interactive decision page is available, ask the user (probe once before inferring from the brief). Auto-approval modes (such as Claude Code auto mode or Codex --full-auto) mean a person is present with fewer permission prompts, not an unattended run. Skip questions and infer from the brief only in a truly headless run with no way to ask (such as claude -p or CI) or if a probe fails or times out, and disclose that substitution in your first reply (or subagent report).".to_string()
-    );
-}
-
-fn append_subagent_authorization_directive(parts: &mut Parts, command: Option<&str>) {
-    if !command_needs_subagent_auth(command) {
-        return;
-    }
-    parts.push(
-        "SUBAGENT_AUTHORIZATION: Spawn Impeccable's shipped subagents where reference files direct when a subagent tool is available, honoring any harness permission gates or user consent prompts. Substitute an in-thread pass when no subagent tool exists or permission is declined, and disclose that substitution in one line.".to_string()
-    );
 }
 
 const HOOK_EVIDENCE_WINDOW_MS: f64 = 7.0 * 24.0 * 60.0 * 60.0 * 1000.0;
@@ -1378,8 +1315,6 @@ pub fn run_with_hook_repair(
         append_detector_fallback(&mut parts, &ctx, &cwd, &env, &provider);
         append_image_gen_directive(&mut parts, command, &env, &provider);
         append_instruments_directive(&mut parts, &ctx, &cwd, &env);
-        append_autonomy_counter_directive(&mut parts, command);
-        append_subagent_authorization_directive(&mut parts, command);
         if should_warn_missing_target(&ctx, target_provided, target_exists) {
             parts.push(build_missing_target_directive(&provider));
         }
@@ -1405,8 +1340,6 @@ pub fn run_with_hook_repair(
     append_detector_fallback(&mut parts, &ctx, &cwd, &env, &provider);
     append_image_gen_directive(&mut parts, command, &env, &provider);
     append_instruments_directive(&mut parts, &ctx, &cwd, &env);
-    append_autonomy_counter_directive(&mut parts, command);
-    append_subagent_authorization_directive(&mut parts, command);
     if should_warn_missing_target(&ctx, target_provided, target_exists) {
         parts.push(build_missing_target_directive(&provider));
     }
@@ -3098,43 +3031,28 @@ mod boot_directive_budget_tests {
         assert!(default_out.contains(r#""buildPath":"code (.impeccable/config.json)""#), "RESOLVED_CONTEXT should carry compact buildPath: {default_out}");
         assert!(default_out.contains("IMAGE_GEN_AVAILABLE: Prefer a harness-native image tool whenever one exists."), "{default_out}");
         assert!(default_out.contains("Visualizing a direction before building it measurably strengthens the result."), "{default_out}");
-        assert!(default_out.contains("AUTONOMY_DIRECTIVE_CHECK:"), "{default_out}");
-        assert!(default_out.contains("SUBAGENT_AUTHORIZATION:"), "{default_out}");
+        assert!(!default_out.contains("AUTONOMY_DIRECTIVE_CHECK:"), "AUTONOMY_DIRECTIVE_CHECK must not be emitted: {default_out}");
+        assert!(!default_out.contains("SUBAGENT_AUTHORIZATION:"), "SUBAGENT_AUTHORIZATION must not be emitted: {default_out}");
         assert!(
             !default_out.to_ascii_lowercase().contains("ignore harness")
                 && !default_out.to_ascii_lowercase().contains("without re-asking"),
-            "directives must not tell models to ignore harness defaults or bypass consent: {default_out}"
-        );
-        assert!(
-            default_out.contains("honoring any harness permission gates or user consent prompts"),
-            "SUBAGENT_AUTHORIZATION should honor harness permission gates: {default_out}"
-        );
-        assert!(
-            default_out.contains("Auto-approval modes") && default_out.contains("truly headless run"),
-            "AUTONOMY_DIRECTIVE_CHECK should state explicit precedence for auto-approval vs headless runs: {default_out}"
+            "context must never tell models to ignore harness defaults or bypass consent: {default_out}"
         );
 
-        // Non-interactive, non-subagent, non-image command drops all three conditional directives.
+        // Non-image commands drop IMAGE_GEN_AVAILABLE and never emit removed directives.
         let polish_out = boot_in(&tmp, &["--command", "polish"], &[("OPENAI_API_KEY", "sk-test")]);
         assert!(!polish_out.contains("IMAGE_GEN_AVAILABLE:"), "{polish_out}");
         assert!(!polish_out.contains("AUTONOMY_DIRECTIVE_CHECK:"), "{polish_out}");
         assert!(!polish_out.contains("SUBAGENT_AUTHORIZATION:"), "{polish_out}");
 
-        // Interactive commands keep AUTONOMY_DIRECTIVE_CHECK.
-        for cmd in ["overdrive", "critique", "visualize", "document", "bolder", "quieter", "distill", "extract"] {
+        for cmd in ["init", "teach", "shape", "overdrive", "critique", "visualize", "document", "bolder", "quieter", "distill", "extract"] {
             let out = boot_in(&tmp, &["--command", cmd], &[]);
-            assert!(out.contains("AUTONOMY_DIRECTIVE_CHECK:"), "--command {cmd} should keep AUTONOMY_DIRECTIVE_CHECK: {out}");
+            assert!(!out.contains("AUTONOMY_DIRECTIVE_CHECK:"), "--command {cmd} must not emit AUTONOMY_DIRECTIVE_CHECK: {out}");
+            assert!(!out.contains("SUBAGENT_AUTHORIZATION:"), "--command {cmd} must not emit SUBAGENT_AUTHORIZATION: {out}");
         }
 
-        // Commands that resume into new-work without rerunning context keep SUBAGENT_AUTHORIZATION.
-        for cmd in ["init", "teach", "shape"] {
-            let out = boot_in(&tmp, &["--command", cmd], &[]);
-            assert!(out.contains("SUBAGENT_AUTHORIZATION:"), "--command {cmd} should keep SUBAGENT_AUTHORIZATION: {out}");
-        }
-
-        // Critique keeps SUBAGENT_AUTHORIZATION and drops IMAGE_GEN_AVAILABLE.
+        // Critique drops IMAGE_GEN_AVAILABLE.
         let critique_out = boot_in(&tmp, &["--command", "critique"], &[("OPENAI_API_KEY", "sk-test")]);
-        assert!(critique_out.contains("SUBAGENT_AUTHORIZATION:"), "{critique_out}");
         assert!(!critique_out.contains("IMAGE_GEN_AVAILABLE:"), "{critique_out}");
 
         let _ = std::fs::remove_dir_all(&tmp);
