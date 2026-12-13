@@ -58,8 +58,8 @@ function clickByText(wanted, opts) {
   let within = null;
   if (opts?.within) {
     try {
-      const all = doc.querySelectorAll(opts.within);
-      within = all.length === 1 ? all[0] : null;
+      const page = doc.querySelectorAll(opts.within), named = page.length ? Array.prototype.slice.call(page) : all(opts.within);
+      within = named.length === 1 ? named[0] : null;
     } catch {
       within = null;
     }
@@ -671,7 +671,7 @@ function confirmingControl(at, enter = false, wide = false) {
         return "";
       break;
     }
-    el = el.parentElement ?? el.getRootNode?.().host ?? null;
+    el = el.assignedSlot ?? el.parentElement ?? el.getRootNode?.().host ?? null;
   }
   return null;
 }
@@ -2938,4 +2938,4 @@ export const atAPoint = Object.freeze(["clickByText","confirmingControl","fieldR
 export const noSecrets = Object.freeze({"typeInto":3,"fieldReads":1});
 
 /** This file's and consent-rules.js's hash (sha-256 of the two, this line left out): the hello says it. */
-export const HASH = 'f44506869220e667';
+export const HASH = '26fcedab097d6d71';
