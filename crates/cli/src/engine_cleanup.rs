@@ -240,24 +240,18 @@ pub(crate) fn find_stale_path_binaries_in(
         if !meta.is_file() {
             continue;
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = meta.permissions().mode();
-            // Must be executable and must not be world-writable.
-            if (mode & 0o111) == 0 || (mode & 0o002) != 0 {
-                continue;
-            }
-        }
         let Ok(canon) = fs::canonicalize(&cand) else {
             continue;
         };
+        if !trusted_path_candidate(&cand, &canon) {
+            continue;
+        }
         if current_exe.is_some_and(|cur| cur == cand.as_path())
             || current_canon.as_deref() == Some(canon.as_path())
         {
             continue;
         }
-        if !seen_canon.insert(canon) {
+        if !seen_canon.insert(canon.clone()) {
             continue;
         }
         probed += 1;
@@ -266,7 +260,7 @@ pub(crate) fn find_stale_path_binaries_in(
             break;
         }
         let budget = remaining.min(Duration::from_millis(1500));
-        if let Some(ver) = probe_path_candidate(&cand, budget) {
+        if let Some(ver) = probe_path_candidate(&canon, budget) {
             if ver < threshold {
                 stale.push(StalePathBinary {
                     path: cand,
@@ -276,6 +270,77 @@ pub(crate) fn find_stale_path_binaries_in(
         }
     }
     stale
+}
+
+/// Verify that a `PATH` candidate and its resolved canonical target are
+/// trustworthy to execute: owned by the current user or root, executable,
+/// not world-writable, and with no untrusted or writable parent/ancestor
+/// directories that another user could use to plant or replace the binary.
+fn trusted_path_candidate(cand: &Path, canon: &Path) -> bool {
+    #[cfg(not(unix))]
+    {
+        let _ = (cand, canon);
+        true
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        let owned = |m: &fs::Metadata| m.uid() == uid || m.uid() == 0;
+        let dir_safe = |m: &fs::Metadata, is_direct_parent: bool| {
+            let mode = m.mode();
+            if !m.is_dir() || !owned(m) {
+                return false;
+            }
+            // Reject any world-writable direct parent (even sticky /tmp, where
+            // another user could plant `impeccable`). Higher ancestors may be
+            // root-owned sticky dirs (e.g. /tmp on Linux) because the sticky bit
+            // prevents other non-root users from replacing owned subdirs.
+            if (mode & 0o002) != 0 {
+                return !is_direct_parent && m.uid() == 0 && (mode & 0o1000) != 0;
+            }
+            true
+        };
+        let check_chain = |p: &Path| -> bool {
+            let Ok(lmeta) = fs::symlink_metadata(p) else {
+                return false;
+            };
+            if !owned(&lmeta) {
+                return false;
+            }
+            let Some(mut cur) = p.parent() else {
+                return false;
+            };
+            let mut direct = true;
+            loop {
+                let Ok(m) = fs::metadata(cur) else {
+                    return false;
+                };
+                if !dir_safe(&m, direct) {
+                    return false;
+                }
+                direct = false;
+                match cur.parent() {
+                    Some(parent) if parent != cur => cur = parent,
+                    _ => break,
+                }
+            }
+            true
+        };
+        let Ok(target_meta) = fs::symlink_metadata(canon) else {
+            return false;
+        };
+        let mode = target_meta.mode();
+        if !target_meta.file_type().is_file()
+            || !owned(&target_meta)
+            || (mode & 0o111) == 0
+            || (mode & 0o002) != 0
+        {
+            return false;
+        }
+        check_chain(cand) && check_chain(canon)
+    }
 }
 
 /// Emit plain warnings on stderr for any older `impeccable` executables found
@@ -337,6 +402,7 @@ fn probe_path_candidate(path: &Path, timeout: Duration) -> Option<semver::Versio
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_handle))
         .stderr(Stdio::null());
+    impeccable_common::proc::detach(&mut cmd);
     let mut child = cmd.spawn().ok()?;
     let deadline = Instant::now() + timeout;
     loop {
@@ -349,8 +415,7 @@ fn probe_path_candidate(path: &Path, timeout: Duration) -> Option<semver::Versio
             }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_probe_tree(&mut child);
                 return None;
             }
         }
@@ -361,6 +426,37 @@ fn probe_path_candidate(path: &Path, timeout: Duration) -> Option<semver::Versio
     let text = String::from_utf8_lossy(&buf);
     let ver = text.trim().strip_prefix("impeccable-engine ")?;
     semver::Version::parse(ver.trim()).ok()
+}
+
+fn kill_probe_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    unsafe {
+        // Probe runs in its own session (`proc::detach`); kill the whole group so
+        // wrapper descendants (e.g. an npm shim or child process) never leak.
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        let exe = std::env::var_os("SystemRoot")
+            .map(|r| PathBuf::from(r).join("System32/taskkill.exe"))
+            .unwrap_or_else(|| PathBuf::from("taskkill.exe"));
+        let mut cmd = Command::new(exe);
+        cmd.args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        impeccable_common::proc::hide_window(&mut cmd);
+        if let Ok(mut killer) = cmd.spawn() {
+            let end = Instant::now() + Duration::from_secs(2);
+            while matches!(killer.try_wait(), Ok(None)) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = killer.kill();
+            let _ = killer.wait();
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Probe an engine binary's reported version using the `engine-probe`
@@ -927,7 +1023,18 @@ mod tests {
         let dir_newer = base.join("newer-bin");
         let dir_hang = base.join("hang-bin");
         let dir_writable = base.join("writable-bin");
-        for d in [&dir_old, &dir_symlink, &dir_cur, &dir_newer, &dir_hang, &dir_writable] {
+        let dir_shared_parent = base.join("shared-writable-dir");
+        let dir_link_to_shared = base.join("link-to-shared");
+        for d in [
+            &dir_old,
+            &dir_symlink,
+            &dir_cur,
+            &dir_newer,
+            &dir_hang,
+            &dir_writable,
+            &dir_shared_parent,
+            &dir_link_to_shared,
+        ] {
             fs::create_dir_all(d).unwrap();
         }
 
@@ -941,14 +1048,30 @@ mod tests {
         write_probe_script(&cur_bin, "0.1.30");
         // Newer binary (0.1.50) must NOT be flagged.
         write_probe_script(&dir_newer.join("impeccable"), "0.1.50");
-        // Hanging binary must time out cleanly without blocking.
+        // Hanging binary spawning a child must time out AND kill its descendant group.
+        let hang_pid_file = base.join("hang-child.pid");
         let hang_bin = dir_hang.join("impeccable");
-        fs::write(&hang_bin, "#!/bin/sh\nsleep 30\n").unwrap();
+        fs::write(
+            &hang_bin,
+            format!("#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n", hang_pid_file.display()),
+        )
+        .unwrap();
         fs::set_permissions(&hang_bin, fs::Permissions::from_mode(0o755)).unwrap();
         // World-writable binary must be skipped rather than executed.
         let writable_bin = dir_writable.join("impeccable");
         write_probe_script(&writable_bin, "0.1.20");
         fs::set_permissions(&writable_bin, fs::Permissions::from_mode(0o777)).unwrap();
+        // Mode-0755 binary inside a world-writable parent dir (and a symlink to it) must be skipped.
+        let planted_marker = base.join("planted-ran");
+        let planted_bin = dir_shared_parent.join("impeccable");
+        fs::write(
+            &planted_bin,
+            format!("#!/bin/sh\ntouch '{}'\necho 'impeccable-engine 0.1.20'\n", planted_marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&planted_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&dir_shared_parent, fs::Permissions::from_mode(0o777)).unwrap();
+        symlink(&planted_bin, dir_link_to_shared.join("impeccable")).unwrap();
 
         let path_env = std::env::join_paths([
             Path::new("."),
@@ -957,6 +1080,8 @@ mod tests {
             dir_symlink.as_path(),
             dir_newer.as_path(),
             dir_writable.as_path(),
+            dir_shared_parent.as_path(),
+            dir_link_to_shared.as_path(),
             dir_hang.as_path(),
         ])
         .unwrap()
@@ -971,6 +1096,25 @@ mod tests {
                 version: "0.1.30".into(),
             }]
         );
+        assert!(
+            !planted_marker.exists(),
+            "binary inside world-writable parent (direct or symlinked) must never execute"
+        );
+        if let Ok(pid_text) = fs::read_to_string(&hang_pid_file) {
+            if let Ok(pid) = pid_text.trim().parse::<i32>() {
+                // Allow kernel a brief moment to reap SIGKILLed descendant.
+                let mut alive = true;
+                for _ in 0..20 {
+                    // SAFETY: kill(pid, 0) checks existence without sending a signal.
+                    if unsafe { libc::kill(pid, 0) } != 0 {
+                        alive = false;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                assert!(!alive, "hanging probe descendant pid {pid} must be killed on timeout");
+            }
+        }
         // Never deletes the binary.
         assert!(old_bin.is_file());
 
