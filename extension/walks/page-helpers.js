@@ -463,12 +463,15 @@ function clickByText(wanted, opts) {
     return el.tagName.toLowerCase() === "img" && b.width >= 16 && b.height >= 16 && (!within?.contains || within.contains(el));
   }) : [];
   const altNamed = (el) => words.some((x) => !kindWord.test(x) && ` ${norm(el.getAttribute("alt") ?? "")} `.indexOf(` ${x} `) !== -1);
-  const pictures = shots.some(altNamed) ? shots.filter(altNamed) : shots;
-  const sets = new Map;
-  for (const el of pictures)
-    sets.set(sizeOf(el), [...sets.get(sizeOf(el)) ?? [], el]);
-  const largest = [...sets.values()].sort((a, b) => b.length - a.length);
-  const picture = largest[0] && largest[0].length > 1 && largest[0].length !== largest[1]?.length ? nthOf(largest[0]) : undefined;
+  const setOf = (pool) => {
+    const sets = new Map;
+    for (const el of pool)
+      sets.set(sizeOf(el), [...sets.get(sizeOf(el)) ?? [], el]);
+    const largest = [...sets.values()].sort((a, b) => b.length - a.length);
+    return largest[0] && largest[0].length > 1 && largest[0].length !== largest[1]?.length ? largest[0] : undefined;
+  };
+  const alikeShots = setOf(shots.filter(altNamed)) ?? setOf(shots);
+  const picture = alikeShots ? nthOf(alikeShots) : undefined;
   if (picture)
     [best, several, ambiguous, one] = [scored.get(picture)?.own ?? { el: picture, score: 0, text: norm(picture.getAttribute("alt") ?? "").slice(0, 60) || "picture" }, 0, false, false];
   else if (nth && best && scored.has(best.el)) {
@@ -2863,4 +2866,4 @@ export const atAPoint = Object.freeze(["clickByText","confirmingControl","fieldR
 export const noSecrets = Object.freeze({"typeInto":3,"fieldReads":1});
 
 /** This file's and consent-rules.js's hash (sha-256 of the two, this line left out): the hello says it. */
-export const HASH = '880de0600b2a7fbb';
+export const HASH = '6050f56188d64f34';
