@@ -1,0 +1,7 @@
+{
+  "stdout": "",
+  "stderr": "Error: --changed=no-such-ref could not find a merge base with that ref. The ref may be unknown, or this checkout may be shallow. Fetch the base with full history (fetch-depth: 0, or git fetch origin <branch>) and try again.\n",
+  "exit": 1,
+  "signal": null,
+  "files": {}
+}
