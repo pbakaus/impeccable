@@ -104,6 +104,15 @@ fn tokenize_font(value: &str) -> Vec<FontToken<'_>> {
         }
         let start = i;
         let b = bytes[i];
+        // Skip CSS comments (`/* ... */`), which arrive intact in inline `style=`
+        // attributes; otherwise their `/` would look like a line-height separator.
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i = match value[i + 2..].find("*/") {
+                Some(off) => i + 2 + off + 2,
+                None => len,
+            };
+            continue;
+        }
         if b == b'/' {
             i += 1;
             tokens.push(FontToken {
@@ -379,6 +388,42 @@ fn is_line_height_token(tok: &FontToken<'_>) -> bool {
         || (tok.kind == FontTokenKind::Ident && tok.text.eq_ignore_ascii_case("normal"))
 }
 
+fn has_later_font_size(tokens: &[FontToken<'_>], start: usize) -> bool {
+    let mut j = start;
+    let mut saw_prefix_after = false;
+    while j < tokens.len() {
+        let t = &tokens[j];
+        if t.kind == FontTokenKind::Ident && t.text.eq_ignore_ascii_case("oblique") {
+            saw_prefix_after = true;
+            j += 1;
+            if tokens.get(j).is_some_and(|next| {
+                next.kind == FontTokenKind::Dimension
+                    && is_css_angle_unit(dimension_unit(next.text))
+            }) {
+                j += 1;
+            }
+            continue;
+        }
+        if is_font_prefix_keyword(t) || is_explicit_font_weight(t) {
+            saw_prefix_after = true;
+            j += 1;
+            continue;
+        }
+        if is_font_size_length(t) || is_font_size_keyword(t) || is_font_math_fn(t) {
+            return true;
+        }
+        if is_var_fn(t) {
+            if saw_prefix_after && j + 1 < tokens.len() {
+                return true;
+            }
+            j += 1;
+            continue;
+        }
+        return false;
+    }
+    false
+}
+
 /// JS: css-cascade.mjs#parseStaticFont(value)
 pub fn parse_static_font(value: &str) -> Vec<Expanded> {
     let tokens = tokenize_font(value);
@@ -424,19 +469,24 @@ pub fn parse_static_font(value: &str) -> Vec<Expanded> {
                 idx += 1;
                 continue;
             }
-            if is_font_size_length(tok) || is_font_math_fn(tok) || is_font_size_keyword(tok) {
+            if is_font_size_length(tok) || is_font_size_keyword(tok) {
+                size_idx = Some(idx);
+                break;
+            }
+            if is_font_math_fn(tok) {
+                // `font: calc(400 + 300) 32px serif`: a math function can sit in
+                // the weight/stretch prefix when an explicit size follows it.
+                if has_later_font_size(&tokens, idx + 1) {
+                    idx += 1;
+                    continue;
+                }
                 size_idx = Some(idx);
                 break;
             }
             if is_var_fn(tok) {
-                // `font: var(--w) clamp(...) sans-serif`: skip prefix `var()` when
-                // followed immediately by an unmistakable `<font-size>`.
-                let next_is_explicit_size = tokens.get(idx + 1).is_some_and(|next| {
-                    is_font_size_length(next)
-                        || is_font_math_fn(next)
-                        || is_font_size_keyword(next)
-                });
-                if next_is_explicit_size {
+                // `font: var(--weight) italic 32px serif` or `font: var(--w) clamp(...) serif`:
+                // skip prefix `var()` when a later size token appears after optional prefixes.
+                if has_later_font_size(&tokens, idx + 1) {
                     idx += 1;
                     continue;
                 }
@@ -1864,6 +1914,57 @@ mod tests {
                 ("fontSize", "16px"),
                 ("lineHeight", "1.5"),
                 ("fontFamily", "\"Italic Bold\", sans-serif"),
+            ])
+        );
+        // Math/var prefix values before an explicit size (no `/`), and CSS comments
+        // in inline style attributes.
+        assert_eq!(
+            p("calc(400 + 300) 32px serif"),
+            pairs(&[
+                ("fontSize", "32px"),
+                ("fontFamily", "serif"),
+            ])
+        );
+        assert_eq!(
+            p("var(--weight) italic 32px serif"),
+            pairs(&[
+                ("fontStyle", "italic"),
+                ("fontSize", "32px"),
+                ("fontFamily", "serif"),
+            ])
+        );
+        assert_eq!(
+            p("var(--weight) italic clamp(24px, 3vw, 48px) var(--face)"),
+            pairs(&[
+                ("fontStyle", "italic"),
+                ("fontSize", "clamp(24px, 3vw, 48px)"),
+                ("fontFamily", "var(--face)"),
+            ])
+        );
+        assert_eq!(
+            p("850 clamp(30px, 3.6vw, 48px) var(--face-title)"),
+            pairs(&[
+                ("fontWeight", "850"),
+                ("fontSize", "clamp(30px, 3.6vw, 48px)"),
+                ("fontFamily", "var(--face-title)"),
+            ])
+        );
+        assert_eq!(
+            p("italic /* note */ 700 32px serif"),
+            pairs(&[
+                ("fontStyle", "italic"),
+                ("fontWeight", "700"),
+                ("fontSize", "32px"),
+                ("fontFamily", "serif"),
+            ])
+        );
+        assert_eq!(
+            p("700 clamp(24px, 3vw, 40px) /* fluid */ / /* tight */ 1.2 serif"),
+            pairs(&[
+                ("fontWeight", "700"),
+                ("fontSize", "clamp(24px, 3vw, 40px)"),
+                ("lineHeight", "1.2"),
+                ("fontFamily", "serif"),
             ])
         );
     }

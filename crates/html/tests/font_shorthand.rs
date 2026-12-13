@@ -121,3 +121,41 @@ fn font_shorthand_with_var_and_spaced_slash_preserves_line_height_for_checks() {
         "expected tight-leading on both stylesheet var() and inline spaced-slash shorthands: {findings:?}"
     );
 }
+
+#[test]
+fn font_shorthand_clamp_reaches_downstream_checks_and_inline_comments_and_prefix_fns_work() {
+    // Proves `clamp()` from a `font` shorthand is stored on `fontSize` and
+    // positively read by checks that inspect `clamp()` (e.g. italic-serif-display).
+    let scan_italic = |html: &str| {
+        detect_html_source(html, Path::new("/tmp/font-shorthand-display.html"), &DetectHtmlOptions::default())
+            .into_iter()
+            .filter(|f| f.antipattern == "italic-serif-display")
+            .count()
+    };
+    assert_eq!(
+        scan_italic("<h1 style='font: 400 clamp(58px, 5.55vw, 88px)/1 Georgia, serif'>Stay with <em>you</em></h1>"),
+        1
+    );
+    assert_eq!(
+        scan_italic("<h1 style='font: 400 clamp(20px, 2vw, 36px)/1 Georgia, serif'>Stay with <em>you</em></h1>"),
+        0
+    );
+
+    // Inline CSS comments and function-based weight prefixes before a plain size
+    // must still resolve the declared size rather than falling back to inherited body size.
+    let html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>t</title><style>\n\
+        body { margin: 24px; font: 400 17px/1.6 system-ui, sans-serif; }\n\
+        h1 { font: calc(400 + 300) 48px serif; }\n\
+        </style></head><body><main>\n\
+        <h1>Quarterly report</h1>\n\
+        <p>Sample paragraph text that is long enough to count as readable body copy on the page.</p>\n\
+        <h2 style=\"font: italic /* note */ 700 32px serif\">Revenue by region</h2>\n\
+        <p>More sample paragraph text that is long enough to count as readable body copy on the page.</p>\n\
+        <h2 style=\"font: var(--weight) italic 32px serif\">Margins by quarter</h2>\n\
+        </main></body></html>";
+    let flat: Vec<_> = detect_html_source(html, Path::new("/tmp/font-shorthand-inline.html"), &DetectHtmlOptions::default())
+        .into_iter()
+        .filter(|f| f.antipattern == "flat-type-hierarchy")
+        .collect();
+    assert!(flat.is_empty(), "commented and function-prefixed shorthands must not read as flat: {flat:?}");
+}
