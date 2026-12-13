@@ -2696,8 +2696,9 @@ describe('walk worker', () => {
       await ops.writes({ open: false });
       // A press that opens a native dialog as it is let go (a "Click for JS Confirm"): a confirm is accepted only for the
       // press the person said Yes to, and only as that press is sent (not as the pointer moves to it), never for one
-      // opened writes alone let through; a prompt never; an alert has only OK. Each is told.
+      // opened writes alone let through; a prompt never; an alert has only OK. Each is told. So is a key's, in a form that posts.
       const keptPress = answers['Input.dispatchMouseEvent'];
+      const keptKey = answers['Input.dispatchKeyEvent'];
       for (const [label, req, answer, type, accepted, open, on = 'mouseReleased'] of [
         ['a confirm from a press the person said Yes to', { action: 'click', x: 5, y: 1 }, 'yes', 'confirm', true, false],
         ['a confirm as the pointer moves to a press the person said Yes to', { action: 'click', x: 5, y: 1 }, 'yes', 'confirm', false, false, 'mouseMoved'],
@@ -2705,18 +2706,24 @@ describe('walk worker', () => {
         ['a confirm from a press nobody was asked about', { action: 'click', x: 4, y: 1 }, 'no', 'confirm', false, false],
         ['a confirm from a press in writes the server opened', { action: 'click', x: 4, y: 1 }, 'no', 'confirm', false, true],
         ['an alert from a press nobody was asked about', { action: 'click', x: 4, y: 1 }, 'no', 'alert', true, false],
+        ['a confirm from an Enter the person said Yes to', { action: 'press', key: 'Enter' }, 'yes', 'confirm', true, false, 'keyDown'],
+        ['a confirm from a typed newline the person said Yes to', { action: 'type', text: '\n' }, 'yes', 'confirm', true, false, 'keyDown'],
       ]) {
         if (open) await ops.writes({ open: true });
-        answers['Input.dispatchMouseEvent'] = (p) => { if (p.type === on) fire('Page.javascriptDialogOpening', { type, message: 'Sure?' }); return {}; };
+        dom.document.activeElement = node('input', '', { type: 'email', 'aria-label': 'Email' }, post);
+        const dialog = (p) => { if (p.type === on) fire('Page.javascriptDialogOpening', { type, message: 'Sure?' }); return {}; };
+        answers['Input.dispatchMouseEvent'] = dialog;
+        answers['Input.dispatchKeyEvent'] = dialog;
         const from = sent.length;
         const heard = told.length;
         try {
-          const { done } = await tried('mouse', req, answer);
+          const { done } = await tried(req.action === 'click' ? 'mouse' : 'keyboard', req, answer);
           const handled = sent.slice(from).flatMap((m, i) => (m === 'Page.handleJavaScriptDialog' ? [args[from + i].accept] : []));
           const said = told.slice(heard).filter((m) => m.event === 'dialog').map((m) => ({ type: m.type, accepted: m.accepted }));
           assert.deepEqual({ done, handled, said }, { done: true, handled: [accepted], said: [{ type, accepted }] }, label);
         } finally {
           answers['Input.dispatchMouseEvent'] = keptPress;
+          answers['Input.dispatchKeyEvent'] = keptKey;
           await ops.writes({ open: false });
         }
       }

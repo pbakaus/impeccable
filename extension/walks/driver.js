@@ -2677,7 +2677,7 @@ export const ops = {
         await typable();
         if (i === 0) first = await markTyped(at);
         overtaken(at);
-        if (ch === '\n' || ch === '\r') await press('Enter');
+        if (ch === '\n' || ch === '\r') await pressing(req, () => press('Enter'));
         // One code point a key where it has one; anything else is put in as text, as an input method would.
         else if (ch.length === 1 && ch >= ' ' && ch <= '~') await press(ch === ' ' ? 'Space' : ch);
         else await cmd('Input.insertText', { text: ch });
