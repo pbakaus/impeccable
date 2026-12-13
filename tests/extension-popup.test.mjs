@@ -1193,6 +1193,16 @@ test('the side panel’s History opens from the top row, a row opens its journey
   await going.show({ ...STUBS.walking, tab: 7, state: 'done' });
   for (let n = 0; n < 3; n += 1) await tick();
   assert.deepEqual([going.body.dataset.screen, going.app.querySelectorAll('button.hist-row').map((row) => row.attributes['data-outcome']), going.sent.filter((m) => m.account === 'journeys').length], ['history', ['issues'], 2]);
+  // Catches the end sharing a request asked before it: that answer can't have the result, so it's asked again after.
+  let reads = 0;
+  let late;
+  const asked = await sidePanel({ view: STUBS.idle, status: signedIn, personas: mira, journeys: { ok: true, get journeys() { reads += 1; return reads === 1 ? HISTORY.slice(1) : HISTORY; } }, hold: { journeys: new Promise((done) => { late = done; }) } });
+  await asked.press('history');
+  await asked.show({ ...STUBS.walking, tab: 7 });
+  await asked.show({ ...STUBS.walking, tab: 7, state: 'done' });
+  late();
+  for (let n = 0; n < 3; n += 1) await tick();
+  assert.deepEqual([asked.app.querySelectorAll('button.hist-row').map((row) => row.attributes['data-outcome']), asked.sent.filter((m) => m.account === 'journeys').length], [HISTORY.map((j) => j.outcome), 2]);
 });
 
 // Catches the plan outliving the account: it came back to the next sign-in, with no persona to draw it (Greptile, #1970).

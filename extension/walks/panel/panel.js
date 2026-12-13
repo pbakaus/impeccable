@@ -1719,6 +1719,9 @@ function loadHistory(quiet = false) {
 const HISTORY_AGAIN_MS = 3000;
 async function historyAfterWalk(tries = 4) {
   if (pre.screen !== 'history') return;
+  // One already on its way was asked before the end, so can't have it: waited out, then asked again.
+  if (historyLoad) await historyLoad;
+  if (pre.screen !== 'history') return;
   await loadHistory(true);
   if (tries > 1 && pre.screen === 'history' && pre.history?.some((one) => one.outcome === 'running')) setTimeout(() => { void historyAfterWalk(tries - 1); }, HISTORY_AGAIN_MS);
 }
