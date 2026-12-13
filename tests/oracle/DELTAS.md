@@ -7714,3 +7714,7 @@ Because Claude Code is now strictly hook-only for How we build and Loop lines, `
 ## Recorded 2026-12-10: `hover-layout-shift` browser-engine detector rule
 
 Adds the URL-only browser rule `hover-layout-shift` (63rd rule, category `quality`, scope `layout`), which forces `:hover` and `:focus` via CDP and flags controls whose box, siblings, or ancestors shift on hover/focus (while staying quiet on `transform`, color, shadow, and outline changes, and never running in static HTML or edit-hook scans). Re-recorded from the binary and reviewed line by line: `detect-list-rules`, `detect-list-rules-json`, and `detect-list-rules-quiet` (adding only the `hover-layout-shift` entry and bumping the rule count from 62 to 63), plus new static regression case `detect-hover-layout-shift-static` confirming static `detect` on `tests/fixtures/hover-layout-shift/states.html` emits no `hover-layout-shift` finding.
+
+## Recorded 2026-12-13: `context` directives never instruct models to ignore harness defaults or bypass consent (#1836)
+
+Rewrote `AUTONOMY_DIRECTIVE_CHECK` and `SUBAGENT_AUTHORIZATION` in `crates/context/src/context_cli.rs` so `impeccable context` checks tool availability and honors harness permission prompts instead of telling models to ignore harness defaults or spawn subagents without re-asking. Re-recorded 89 `context-*` goldens from the binary and verified programmatically and by hand that only those two directive lines moved; exit codes, stderr, files, and all other stdout lines are unchanged.

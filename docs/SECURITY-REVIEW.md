@@ -57,6 +57,21 @@ Everything else that makes a request falls into one of four groups:
 
 No local server exposes a route that fetches a URL taken from a request.
 
+## Agent context directives
+
+When you invoke the skill, `SKILL.md` instructs your agent to run `impeccable context` once to load project files (`PRODUCT.md`, `DESIGN.md`, surface briefs) and short routing directives. Lifecycle hooks (`SessionStart`, `PostToolUse`, `Stop`) never emit these directives; they appear only in `impeccable context` output, defined in `crates/context/src/context_cli.rs` and specified in [docs/CLI-CONTRACT.md](CLI-CONTRACT.md).
+
+None of these directives instruct a model to ignore its system prompt or bypass harness permission prompts. The full set of directives `impeccable context` can emit is:
+
+- `TARGET_SELECTION` / `MONOREPO_TARGET_REQUIRED`: asks the user which workspace app to target in a monorepo.
+- `NO_PRODUCT_MD` / `INCUMBENT_WORLD_UNDOCUMENTED` / `WORLD_DISCOVERY_REQUIRED` / `SEEDED_WORLD` / `PLATFORM_TARGET_WEB` / `SURFACE_CONTEXT_AVAILABLE` / `RESOLVED_CONTEXT` / `CONTEXT_STALE`: reports which project files and platform rules exist in the workspace.
+- `MANUAL_DETECTOR_REQUIRED` / `INSTRUMENTS` / `IMAGE_GEN_AVAILABLE`: reports whether an automatic hook, measurement tools, or an optional image-generation fallback are available.
+- `UPDATE_AVAILABLE` / `TELEMETRY_NOTICE` / account & taste lines (only when signed in): surfaces optional update, telemetry, or account context.
+- `AUTONOMY_DIRECTIVE_CHECK` (interactive commands only):
+  > `AUTONOMY_DIRECTIVE_CHECK: Keep Impeccable's interview and decision steps live when an answer mechanism is available: if a structured question tool or the decision page is available, probe once before inferring from the brief. If the session is unattended or no answer mechanism is available (or the probe fails or times out), infer from the brief and disclose that substitution in your first reply (or subagent report).`
+- `SUBAGENT_AUTHORIZATION` (commands that use shipped subagents only):
+  > `SUBAGENT_AUTHORIZATION: Spawn Impeccable's shipped subagents where reference files direct when a subagent tool is available, honoring any harness permission gates or user consent prompts. Substitute an in-thread pass when no subagent tool exists or permission is declined, and disclose that substitution in one line.`
+
 ## Fixed in source, shipping next
 
 The two fixes above are in source and reach users with the first engine release after 0.1.31. Engine 0.1.31 and earlier still have both.
