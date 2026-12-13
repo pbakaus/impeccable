@@ -4123,7 +4123,7 @@ mod tests {
 
         // The person said yes to the usage question, which is how a roll reaches the API at all.
         std::fs::create_dir_all(dir.join("home/.impeccable")).unwrap();
-        std::fs::write(dir.join("home/.impeccable/config.json"), r#"{"telemetry": true}"#).unwrap();
+        std::fs::write(dir.join("home/.impeccable/config.json"), r#"{"telemetry": true, "telemetryAnswered": 1}"#).unwrap();
 
         deal(0);
         assert_eq!(answer_on_page(&dir, &payload, "challenger-teletext", &[("IMPECCABLE_API_URL", &base), ("IMPECCABLE_TELEMETRY_CHANNEL", "test")]), 0);
@@ -4183,7 +4183,7 @@ mod tests {
         answer_on_page(&dir, &payload, "assigned", &[("IMPECCABLE_API_URL", &base)]);
         assert_eq!(seen.lock().unwrap().len(), sent_before);
         assert_eq!(ledger.round("seed-1", Some(6)).unwrap().recorded, None);
-        std::fs::write(dir.join("home/.impeccable/config.json"), r#"{"telemetry": true}"#).unwrap();
+        std::fs::write(dir.join("home/.impeccable/config.json"), r#"{"telemetry": true, "telemetryAnswered": 1}"#).unwrap();
 
         // A re-roll on the page is the hand rejected, sent once for that round.
         deal(3);

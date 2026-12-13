@@ -65,18 +65,41 @@ pub fn user_config_path(env: &Env) -> String {
     jsp::join(&[&crate::util::homedir(env), ".impeccable", "config.json"])
 }
 
+/// Consent version written alongside `"telemetry": true|false` whenever the
+/// user explicitly answers the usage question (`telemetry on|off`, or
+/// `concept-seed --usage-answer`). A bare `"telemetry": true` without this
+/// marker (written by older versions that showed a notice without asking) is
+/// treated as unanswered; a bare `"telemetry": false` remains an opt-out.
+const CONSENT_KEY: &str = "telemetryAnswered";
+const CONSENT_VERSION: u64 = 1;
+
 /// A config file's true-or-false value for `key`, when it holds one.
 fn config_bool(path: &str, key: &str) -> Option<bool> {
     safe_read(path).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get(key).and_then(Value::as_bool))
 }
 
-/// A config file's `"telemetry"` choice, when it holds one.
-fn config_choice(path: &str) -> Option<bool> {
-    config_bool(path, "telemetry")
+/// An explicit user answer in a parsed user-config object:
+/// - `"telemetry": false` always counts as an explicit opt-out (even without `telemetryAnswered`).
+/// - `"telemetry": true` counts as an explicit yes only with `"telemetryAnswered"` >= `CONSENT_VERSION`.
+/// - A bare `"telemetry": true` without the marker is treated as unanswered (`None`).
+fn explicit_choice_in_map(m: &Map<String, Value>) -> Option<bool> {
+    match m.get("telemetry").and_then(Value::as_bool) {
+        Some(false) => Some(false),
+        Some(true) => m.get(CONSENT_KEY).and_then(Value::as_u64).is_some_and(|v| v >= CONSENT_VERSION).then_some(true),
+        None => None,
+    }
+}
+
+/// The user config's explicit answer (`Some(true)` / `Some(false)`), or `None` when
+/// unanswered or holding only a legacy bare `"telemetry": true` without `telemetryAnswered`.
+fn explicit_user_choice(path: &str) -> Option<bool> {
+    safe_read(path)
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.as_object().and_then(explicit_choice_in_map))
 }
 
 fn config_says_off(path: &str) -> bool {
-    config_choice(path) == Some(false)
+    config_bool(path, "telemetry") == Some(false)
 }
 
 /// Why telemetry is off, or `None` when it is on: `DO_NOT_TRACK` or
@@ -142,10 +165,11 @@ pub fn offline(env: &Env) -> bool {
 }
 
 /// Whether the user has answered the usage question: an opt-out (`off`, from
-/// `telemetry_disabled` for the roots in play), or a `telemetry` value in the
-/// user config, which `telemetry on|off` writes.
+/// `telemetry_disabled` for the roots in play), or an explicit answer in the
+/// user config (`"telemetry": false`, or `"telemetry": true` with
+/// `"telemetryAnswered": 1`). A bare legacy `"telemetry": true` counts as unanswered.
 pub fn choice_recorded(env: &Env, off: bool) -> bool {
-    off || config_choice(&user_config_path(env)).is_some()
+    off || explicit_user_choice(&user_config_path(env)).is_some()
 }
 
 /// Whether World Builder stops to have the agent ask the person the usage question
@@ -157,18 +181,22 @@ pub fn must_ask(env: &Env, off: bool) -> bool {
 }
 
 /// Whether usage telemetry (`/api/chosen`, tracked roll fields, `TELEMETRY` block)
-/// may be sent: telemetry is not off, and the person has explicitly answered yes
-/// (either saved `"telemetry": true` in user config, or `--usage-answer yes` recorded
-/// in the design's ledger when the home config was not writable). Unanswered runs
-/// (including CI without `"telemetry": true`) send no usage telemetry.
+/// may be sent: telemetry is not off, no per-design `no` overrides it, and the
+/// person has explicitly answered yes (saved `"telemetry": true` with
+/// `"telemetryAnswered": 1` in user config, or `--usage-answer yes` kept in the
+/// user's own temp state outside the project when home config was not writable).
+/// Unanswered runs (including CI and legacy bare `"telemetry": true`) send nothing.
 pub fn may_send(env: &Env, cwd: &str, key: Option<&str>) -> bool {
-    let off = telemetry_disabled(env, cwd);
-    !off
-        && (config_choice(&user_config_path(env)) == Some(true)
-            || key
-                .filter(|k| !k.is_empty())
-                .and_then(|k| Ledger::new(env, cwd).usage_answer(k))
-                == Some(true))
+    if telemetry_disabled(env, cwd) {
+        return false;
+    }
+    let per_design = key
+        .filter(|k| !k.is_empty())
+        .and_then(|k| unsaved_usage_answer(env, cwd, k));
+    if per_design == Some(false) {
+        return false;
+    }
+    explicit_user_choice(&user_config_path(env)) == Some(true) || per_design == Some(true)
 }
 
 /// What `record_choice` did with the user config.
@@ -203,12 +231,146 @@ impl std::fmt::Display for RecordError {
 /// No, or an `updateCheck` the person set, changes nothing about it.
 pub fn record_choice(env: &Env, on: bool, overwrite: bool) -> Result<Recorded, RecordError> {
     update_user_config(env, |m| {
-        if !overwrite && m.get("telemetry").is_some_and(Value::is_boolean) {
+        if !overwrite && explicit_choice_in_map(m).is_some() {
             return false;
         }
         m.insert("telemetry".into(), Value::Bool(on));
+        m.insert(CONSENT_KEY.into(), Value::from(CONSENT_VERSION));
         true
     })
+}
+
+// ---- per-design fallback answers (outside the project) -----------------------
+
+fn sha256_hex16(input: &str) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(input.as_bytes());
+    let mut out = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{:02x}", b);
+    }
+    out
+}
+
+/// Per-user directory outside the project workspace holding fallback `--usage-answer`
+/// records when the home config cannot be written. Keyed by OS user + home directory
+/// so copied workspaces never carry another person's fallback answer.
+fn unsaved_answer_dir(env: &Env) -> std::path::PathBuf {
+    #[cfg(unix)]
+    let user_id = {
+        // SAFETY: getuid has no preconditions.
+        unsafe { libc::getuid() }.to_string()
+    };
+    #[cfg(not(unix))]
+    let user_id = env.get("USERNAME").cloned().unwrap_or_default();
+    let scope = sha256_hex16(&format!("{}\0{}", user_id, crate::util::homedir(env)));
+    std::env::temp_dir().join(format!("impeccable-usage-{}", scope))
+}
+
+fn unsaved_answer_path(env: &Env, cwd: &str, key: &str) -> std::path::PathBuf {
+    let resolved = std::fs::canonicalize(cwd)
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| jsp::resolve(cwd, &[]));
+    let name = sha256_hex16(&format!("{}\0{}", resolved, key));
+    unsaved_answer_dir(env).join(format!("{}.json", name))
+}
+
+#[cfg(unix)]
+fn is_owned_private_dir(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    !meta.file_type().is_symlink() && meta.is_dir() && meta.uid() == uid && (meta.mode() & 0o077) == 0
+}
+
+#[cfg(not(unix))]
+fn is_owned_private_dir(path: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
+}
+
+/// Reads the person's per-design fallback answer stored outside the project when
+/// the home config could not be written. Never trusts symlinks or foreign files.
+pub fn unsaved_usage_answer(env: &Env, cwd: &str, key: &str) -> Option<bool> {
+    let dir = unsaved_answer_dir(env);
+    if !is_owned_private_dir(&dir) {
+        return None;
+    }
+    let path = unsaved_answer_path(env, cwd, key);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut f = opts.open(&path).ok()?;
+    let meta = f.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: getuid has no preconditions.
+        if meta.uid() != unsafe { libc::getuid() } || (meta.mode() & 0o077) != 0 {
+            return None;
+        }
+    }
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut f, &mut text).ok()?;
+    serde_json::from_str::<Value>(&text).ok()?.get("usageAnswer")?.as_bool()
+}
+
+/// Stores a fallback `--usage-answer` for this design in the user's private temp
+/// directory outside the project, pruning entries older than `SEED_TTL_MS`.
+pub fn record_unsaved_usage_answer(env: &Env, cwd: &str, key: &str, on: bool) {
+    let dir = unsaved_answer_dir(env);
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    let _ = builder.create(&dir);
+    if !is_owned_private_dir(&dir) {
+        return;
+    }
+    let path = unsaved_answer_path(env, cwd, key);
+    let temp = dir.join(format!(".tmp-{}", unique_suffix()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let body = json_compact(&json!({ "usageAnswer": on }));
+    if let Ok(mut f) = opts.open(&temp) {
+        use std::io::Write;
+        if f.write_all(body.as_bytes()).is_ok() {
+            if std::fs::rename(&temp, &path).is_err() {
+                let _ = std::fs::remove_file(&temp);
+            }
+        } else {
+            let _ = std::fs::remove_file(&temp);
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_millis() as f64 > SEED_TTL_MS);
+            if old {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
 }
 
 /// The one read-modify-write of the user config: `change` edits the parsed object and
@@ -535,13 +697,18 @@ impl Ledger {
 
     /// A seed value as given to `--from`: a key stands as itself; a
     /// reference resolves to the key this machine recorded for it. `Err`
-    /// names a reference this machine has no record of.
-    pub fn resolve(&self, v: &str) -> Result<String, String> {
+    /// names a reference this machine has no record of. Does not touch or
+    /// create `seed-salt`.
+    pub fn resolve_key(cwd: &str, v: &str) -> Result<String, String> {
         if impeccable_common::seed::parse_reference(v).is_none() {
             return Ok(v.to_string());
         }
         // The ledger is named by the reference itself, whatever salt made it.
-        impeccable_common::seed::resolve(&self.cwd, v).ok_or_else(|| v.to_string())
+        impeccable_common::seed::resolve(cwd, v).ok_or_else(|| v.to_string())
+    }
+
+    pub fn resolve(&self, v: &str) -> Result<String, String> {
+        Self::resolve_key(&self.cwd, v)
     }
 
     /// Records the key behind a reference, for every roll whatever the
@@ -551,23 +718,6 @@ impl Ledger {
             l.insert("key".into(), Value::String(key.to_string()));
         });
         self.prune();
-    }
-
-    /// The person's answer to the usage question for the design rolled from `key`,
-    /// kept here only when it could not be saved to the user config
-    /// (`record_usage_answer`).
-    pub fn usage_answer(&self, key: &str) -> Option<bool> {
-        Self::read_file(&self.file(key))?.get("usageAnswer")?.as_bool()
-    }
-
-    /// Keeps an answer that could not be saved, for this design alone: its re-rolls
-    /// and choice pings read it by key, a new design has a new key and asks again,
-    /// and the ledger is never committed. Pruned with the rounds.
-    pub fn record_usage_answer(&self, key: &str, on: bool) {
-        self.update(key, |l| {
-            l.insert("key".into(), Value::String(key.to_string()));
-            l.insert("usageAnswer".into(), Value::Bool(on));
-        });
     }
 
     /// Records an API-dealt round, replacing an earlier record of the same
@@ -909,7 +1059,7 @@ fn cli_prefix(env: &Env) -> String {
 fn status_line(env: &Env, cwd: &str) -> String {
     match opt_out_reason(env, cwd) {
         Some(reason) => format!("telemetry: off ({}). No choice is sent.\n", reason),
-        None if config_choice(&user_config_path(env)) != Some(true) => format!(
+        None if explicit_user_choice(&user_config_path(env)) != Some(true) => format!(
             "telemetry: not set yet. Nothing is sent until you answer World Builder's question, or run `{} telemetry on` / `{} telemetry off`. Details: {}\n",
             cli_prefix(env),
             cli_prefix(env),
@@ -1414,11 +1564,18 @@ mod tests {
         std::fs::write(&config, "[1]").unwrap();
         assert!(asks(&e(&[])));
         assert_eq!(std::fs::read_to_string(&config).unwrap(), "[1]");
-        for answer in ["true", "false"] {
-            std::fs::write(&config, format!("{{\"telemetry\": {answer}}}")).unwrap();
-            assert!(!asks(&e(&[])), "{answer}");
-            assert_eq!(may_send(&e(&[]), &cwd, None), answer == "true", "{answer}");
-        }
+        // A bare legacy `{"telemetry": true}` (written by older versions without
+        // asking) must be treated as unanswered so those users are asked once and
+        // send no choice telemetry until they answer. A bare `false` stays an opt-out.
+        std::fs::write(&config, r#"{"telemetry": true}"#).unwrap();
+        assert!(asks(&e(&[])), "bare legacy true must still ask");
+        assert!(!may_send(&e(&[]), &cwd, None), "bare legacy true must not send");
+        std::fs::write(&config, r#"{"telemetry": false}"#).unwrap();
+        assert!(!asks(&e(&[])), "bare false stays opted out");
+        assert!(!may_send(&e(&[]), &cwd, None));
+        std::fs::write(&config, r#"{"telemetry": true, "telemetryAnswered": 1}"#).unwrap();
+        assert!(!asks(&e(&[])), "explicit yes does not ask again");
+        assert!(may_send(&e(&[]), &cwd, None), "explicit yes may send");
         // A project opt-out counts too.
         std::fs::remove_file(&config).unwrap();
         std::fs::create_dir_all(format!("{}/.impeccable", cwd)).unwrap();
@@ -1463,7 +1620,7 @@ mod tests {
         let e = env(&[("HOME", home.as_str()), ("USERPROFILE", home.as_str())]);
         assert!(matches!(record_choice(&e, false, true), Ok(Recorded::Written)));
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
-        assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&dotfiles).unwrap()).unwrap(), json!({ "other": 1, "telemetry": false }));
+        assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&dotfiles).unwrap()).unwrap(), json!({ "other": 1, "telemetry": false, "telemetryAnswered": 1 }));
     }
 
     #[test]
@@ -1482,6 +1639,10 @@ mod tests {
         };
         assert!(call("status", &[]).starts_with("telemetry: not set yet."));
         assert!(!std::path::Path::new(&format!("{}/.impeccable/config.json", home)).exists());
+        // Legacy bare `{"telemetry": true}` (written without asking) also reads as not set yet.
+        std::fs::create_dir_all(format!("{}/.impeccable", home)).unwrap();
+        std::fs::write(format!("{}/.impeccable/config.json", home), r#"{"telemetry": true}"#).unwrap();
+        assert!(call("status", &[]).starts_with("telemetry: not set yet."));
         assert!(call("off", &[]).starts_with("telemetry: off"));
         assert!(call("on", &[]).starts_with("telemetry: on."));
         assert!(call("status", &[("DO_NOT_TRACK", "1")]).starts_with("telemetry: off (DO_NOT_TRACK is set)."));
@@ -1537,12 +1698,12 @@ mod tests {
         assert_eq!(code, 0);
         assert!(out.starts_with("telemetry: off (\"telemetry\": false in "), "{out}");
         let cfg: Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/.impeccable/config.json", home)).unwrap()).unwrap();
-        assert_eq!(cfg, json!({ "other": 1, "telemetry": false }));
+        assert_eq!(cfg, json!({ "other": 1, "telemetry": false, "telemetryAnswered": 1 }));
         assert!(call(&["status"]).1.starts_with("telemetry: off"));
         assert!(recorded(&[]));
         assert!(call(&["on"]).1.starts_with("telemetry: on."));
         let cfg: Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/.impeccable/config.json", home)).unwrap()).unwrap();
-        assert_eq!(cfg, json!({ "other": 1, "telemetry": true }));
+        assert_eq!(cfg, json!({ "other": 1, "telemetry": true, "telemetryAnswered": 1 }));
         assert!(recorded(&[]), "keeping it on is a choice too");
         assert_eq!(call(&["maybe"]).0, 1);
     }

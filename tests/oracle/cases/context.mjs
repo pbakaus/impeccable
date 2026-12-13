@@ -199,7 +199,7 @@ const MODE_RULES_SKILL = `${REPO}/tests/fixtures/mode-rules-skill`;
 const seedEnv = (extra = {}) => env({ IMPECCABLE_SKILL_DIR: MODE_RULES_SKILL, IMPECCABLE_CATALOG_DIR: CATALOG, IMPECCABLE_API_URL: 'http://127.0.0.1:9/api', IMPECCABLE_API_TIMEOUT: '300', ...extra });
 // A person who answered yes to the usage question: without a saved answer a roll
 // that needs the roll service stops to ask instead of running degraded.
-const saidYes = (ws) => write(ws, '.oracle-home/.impeccable/config.json', '{"telemetry": true}\n');
+const saidYes = (ws) => write(ws, '.oracle-home/.impeccable/config.json', '{"telemetry": true, "telemetryAnswered": 1}\n');
 const degradedEnv = (extra = {}) => env({ IMPECCABLE_SKILL_DIR: MODE_RULES_SKILL, IMPECCABLE_CATALOG_DIR: `${WS}/no-such-catalog`, IMPECCABLE_API_URL: 'http://127.0.0.1:9/api', IMPECCABLE_API_TIMEOUT: '300', DO_NOT_TRACK: null, IMPECCABLE_NO_TELEMETRY: null, IMPECCABLE_OFFLINE: null, ...extra });
 
 // Two dealt catalog worlds as concept-seed records them in roll.json.
