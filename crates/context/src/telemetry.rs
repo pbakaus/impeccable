@@ -80,12 +80,12 @@ fn config_bool(path: &str, key: &str) -> Option<bool> {
 
 /// An explicit user answer in a parsed user-config object:
 /// - `"telemetry": false` always counts as an explicit opt-out (even without `telemetryAnswered`).
-/// - `"telemetry": true` counts as an explicit yes only with `"telemetryAnswered"` >= `CONSENT_VERSION`.
+/// - `"telemetry": true` counts as an explicit yes only with `"telemetryAnswered"` == `CONSENT_VERSION` (`1`).
 /// - A bare `"telemetry": true` without the marker is treated as unanswered (`None`).
 fn explicit_choice_in_map(m: &Map<String, Value>) -> Option<bool> {
     match m.get("telemetry").and_then(Value::as_bool) {
         Some(false) => Some(false),
-        Some(true) => m.get(CONSENT_KEY).and_then(Value::as_u64).is_some_and(|v| v >= CONSENT_VERSION).then_some(true),
+        Some(true) => (m.get(CONSENT_KEY).and_then(Value::as_u64) == Some(CONSENT_VERSION)).then_some(true),
         None => None,
     }
 }
@@ -114,6 +114,9 @@ pub fn opt_out_reason(env: &Env, cwd: &str) -> Option<String> {
     let user = user_config_path(env);
     if config_says_off(&user) {
         return Some(format!("\"telemetry\": false in {}", impeccable_common::jsp::to_posix(&user)));
+    }
+    if person_opt_out_recorded(env, cwd) {
+        return Some("local opt-out fallback".to_string());
     }
     project_opt_out_reason(env, cwd)
 }
@@ -230,17 +233,23 @@ impl std::fmt::Display for RecordError {
 /// A new No keeps the update check (`opt_out_stops_update_check`); repeating an older
 /// No, or an `updateCheck` the person set, changes nothing about it.
 pub fn record_choice(env: &Env, on: bool, overwrite: bool) -> Result<Recorded, RecordError> {
-    update_user_config(env, |m| {
+    let res = update_user_config(env, |m| {
         if !overwrite && explicit_choice_in_map(m).is_some() {
             return false;
         }
         m.insert("telemetry".into(), Value::Bool(on));
         m.insert(CONSENT_KEY.into(), Value::from(CONSENT_VERSION));
         true
-    })
+    })?;
+    if on && res == Recorded::Written {
+        clear_person_opt_out(env);
+    }
+    Ok(res)
 }
 
-// ---- per-design fallback answers (outside the project) -----------------------
+// ---- fallback answers outside the project ------------------------------------
+
+const PERSON_OPT_OUT_FILE: &str = "opt-out.json";
 
 fn sha256_hex16(input: &str) -> String {
     use sha2::Digest;
@@ -253,10 +262,7 @@ fn sha256_hex16(input: &str) -> String {
     out
 }
 
-/// Per-user directory outside the project workspace holding fallback `--usage-answer`
-/// records when the home config cannot be written. Keyed by OS user + home directory
-/// so copied workspaces never carry another person's fallback answer.
-fn unsaved_answer_dir(env: &Env) -> std::path::PathBuf {
+fn user_scope_dir_name(env: &Env) -> String {
     #[cfg(unix)]
     let user_id = {
         // SAFETY: getuid has no preconditions.
@@ -265,112 +271,369 @@ fn unsaved_answer_dir(env: &Env) -> std::path::PathBuf {
     #[cfg(not(unix))]
     let user_id = env.get("USERNAME").cloned().unwrap_or_default();
     let scope = sha256_hex16(&format!("{}\0{}", user_id, crate::util::homedir(env)));
-    std::env::temp_dir().join(format!("impeccable-usage-{}", scope))
+    format!("impeccable-usage-{}", scope)
 }
 
-fn unsaved_answer_path(env: &Env, cwd: &str, key: &str) -> std::path::PathBuf {
+fn design_answer_file_name(cwd: &str, key: &str) -> String {
     let resolved = std::fs::canonicalize(cwd)
         .ok()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| jsp::resolve(cwd, &[]));
-    let name = sha256_hex16(&format!("{}\0{}", resolved, key));
-    unsaved_answer_dir(env).join(format!("{}.json", name))
+    format!("{}.json", sha256_hex16(&format!("{}\0{}", resolved, key)))
 }
 
 #[cfg(unix)]
-fn is_owned_private_dir(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
-    // SAFETY: getuid has no preconditions.
-    let uid = unsafe { libc::getuid() };
-    !meta.file_type().is_symlink() && meta.is_dir() && meta.uid() == uid && (meta.mode() & 0o077) == 0
+mod fallback_store {
+    use super::*;
+    use std::ffi::{CStr, CString};
+    use std::io::{Read, Write};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::FromRawFd;
+    use std::path::{Path, PathBuf};
+
+    struct DirFd(libc::c_int);
+
+    impl Drop for DirFd {
+        fn drop(&mut self) {
+            // SAFETY: self.0 is a valid open file descriptor owned by DirFd.
+            unsafe {
+                libc::close(self.0);
+            }
+        }
+    }
+
+    fn path_inside_cwd(path: &Path, cwd: &str) -> bool {
+        if cwd.is_empty() {
+            return false;
+        }
+        let Ok(c_cwd) = std::fs::canonicalize(cwd) else { return false };
+        let candidate = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        candidate.starts_with(&c_cwd)
+    }
+
+    /// Candidate base directories for fallback state: pinned `/tmp` first (immune
+    /// to project-controlled `TMPDIR`), then `std::env::temp_dir()` only if outside `cwd`.
+    fn candidate_dirs(env: &Env, cwd: &str) -> Vec<PathBuf> {
+        let name = user_scope_dir_name(env);
+        let mut out = Vec::new();
+        let pinned = Path::new("/tmp").join(&name);
+        if !path_inside_cwd(&pinned, cwd) {
+            out.push(pinned);
+        }
+        let fallback_base = std::env::temp_dir();
+        let alt = fallback_base.join(&name);
+        if !out.contains(&alt) && !path_inside_cwd(&alt, cwd) {
+            out.push(alt);
+        }
+        out
+    }
+
+    fn open_verified_dir(path: &Path, create: bool) -> Option<DirFd> {
+        let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+        if create {
+            // SAFETY: c_path is NUL-terminated.
+            let _ = unsafe { libc::mkdir(c_path.as_ptr(), 0o700) };
+        }
+        // SAFETY: c_path is NUL-terminated; O_DIRECTORY | O_NOFOLLOW refuses symlinks and non-dirs.
+        let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW) };
+        if fd < 0 {
+            return None;
+        }
+        let dir = DirFd(fd);
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: dir.0 is a valid open fd and st is writable.
+        if unsafe { libc::fstat(dir.0, &mut st) } != 0 {
+            return None;
+        }
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        if st.st_uid != uid || (st.st_mode & 0o077) != 0 || (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+            return None;
+        }
+        Some(dir)
+    }
+
+    fn read_json_in(dir: &DirFd, file_name: &str) -> Option<Value> {
+        let c_name = CString::new(file_name).ok()?;
+        // SAFETY: dir.0 is a verified private dir fd; c_name is a plain filename with no slashes.
+        let fd = unsafe { libc::openat(dir.0, c_name.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK) };
+        if fd < 0 {
+            return None;
+        }
+        // SAFETY: fd was just opened exclusively by openat.
+        let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+        let meta = f.metadata().ok()?;
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: getuid has no preconditions.
+        if !meta.is_file() || meta.uid() != unsafe { libc::getuid() } || (meta.mode() & 0o077) != 0 {
+            return None;
+        }
+        let mut text = String::new();
+        f.read_to_string(&mut text).ok()?;
+        serde_json::from_str::<Value>(&text).ok()
+    }
+
+    fn write_json_in(dir: &DirFd, file_name: &str, body: &str) -> bool {
+        let tmp_name = format!(".tmp-{}", unique_suffix());
+        let Ok(c_tmp) = CString::new(tmp_name.as_str()) else { return false };
+        let Ok(c_dst) = CString::new(file_name) else { return false };
+        // SAFETY: dir.0 is a verified private dir fd; O_CREAT|O_EXCL|O_NOFOLLOW prevents clobbering symlinks.
+        let fd = unsafe {
+            libc::openat(
+                dir.0,
+                c_tmp.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
+                0o600 as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            return false;
+        }
+        // SAFETY: fd was just created exclusively.
+        let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+        let ok = f.write_all(body.as_bytes()).is_ok();
+        drop(f);
+        if !ok {
+            // SAFETY: dir.0 and c_tmp are valid.
+            unsafe {
+                libc::unlinkat(dir.0, c_tmp.as_ptr(), 0);
+            }
+            return false;
+        }
+        // SAFETY: dir.0, c_tmp, and c_dst are valid; atomic rename within the held dirfd.
+        if unsafe { libc::renameat(dir.0, c_tmp.as_ptr(), dir.0, c_dst.as_ptr()) } != 0 {
+            unsafe {
+                libc::unlinkat(dir.0, c_tmp.as_ptr(), 0);
+            }
+            return false;
+        }
+        true
+    }
+
+    /// Prunes expired per-design `.json` files via the held `dir_fd`, never touching `opt-out.json`.
+    fn prune_design_files_in(dir: &DirFd) {
+        // SAFETY: dup on a valid fd; fdopendir takes ownership of the duped fd.
+        let dup_fd = unsafe { libc::dup(dir.0) };
+        if dup_fd < 0 {
+            return;
+        }
+        let dp = unsafe { libc::fdopendir(dup_fd) };
+        if dp.is_null() {
+            unsafe {
+                libc::close(dup_fd);
+            }
+            return;
+        }
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let ttl_secs = (SEED_TTL_MS / 1000.0) as i64;
+        loop {
+            // SAFETY: dp is an open DIR* stream.
+            let ent = unsafe { libc::readdir(dp) };
+            if ent.is_null() {
+                break;
+            }
+            // SAFETY: d_name is a NUL-terminated C string inside readdir's entry.
+            let name_c = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+            let Ok(name) = name_c.to_str() else { continue };
+            if name == "." || name == ".." || name == PERSON_OPT_OUT_FILE || !name.ends_with(".json") {
+                continue;
+            }
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: fstatat on the held dirfd with AT_SYMLINK_NOFOLLOW avoids path-based TOCTOU.
+            if unsafe { libc::fstatat(dir.0, name_c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+                continue;
+            }
+            if (st.st_mode & libc::S_IFMT) == libc::S_IFREG && now_secs.saturating_sub(st.st_mtime) > ttl_secs {
+                unsafe {
+                    libc::unlinkat(dir.0, name_c.as_ptr(), 0);
+                }
+            }
+        }
+        // SAFETY: closes dp and its duped fd.
+        unsafe {
+            libc::closedir(dp);
+        }
+    }
+
+    pub fn read_person_opt_out(env: &Env, cwd: &str) -> bool {
+        candidate_dirs(env, cwd)
+            .into_iter()
+            .filter_map(|p| open_verified_dir(&p, false))
+            .any(|dir| read_json_in(&dir, PERSON_OPT_OUT_FILE).and_then(|v| v.get("optOut")?.as_bool()) == Some(true))
+    }
+
+    pub fn write_person_opt_out(env: &Env, cwd: &str) -> bool {
+        let body = json_compact(&json!({ "optOut": true }));
+        for p in candidate_dirs(env, cwd) {
+            if let Some(dir) = open_verified_dir(&p, true) {
+                if write_json_in(&dir, PERSON_OPT_OUT_FILE, &body) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn clear_person_opt_out(env: &Env) {
+        let Ok(c_name) = CString::new(PERSON_OPT_OUT_FILE) else { return };
+        for p in candidate_dirs(env, "") {
+            if let Some(dir) = open_verified_dir(&p, false) {
+                // SAFETY: dir.0 is verified and c_name is NUL-terminated.
+                unsafe {
+                    libc::unlinkat(dir.0, c_name.as_ptr(), 0);
+                }
+            }
+        }
+    }
+
+    pub fn read_design_answer(env: &Env, cwd: &str, key: &str) -> Option<bool> {
+        let file_name = design_answer_file_name(cwd, key);
+        for p in candidate_dirs(env, cwd) {
+            if let Some(dir) = open_verified_dir(&p, false) {
+                if let Some(ans) = read_json_in(&dir, &file_name).and_then(|v| v.get("usageAnswer")?.as_bool()) {
+                    return Some(ans);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn write_design_answer(env: &Env, cwd: &str, key: &str, on: bool) -> bool {
+        let file_name = design_answer_file_name(cwd, key);
+        let body = json_compact(&json!({ "usageAnswer": on }));
+        for p in candidate_dirs(env, cwd) {
+            if let Some(dir) = open_verified_dir(&p, true) {
+                if write_json_in(&dir, &file_name, &body) {
+                    prune_design_files_in(&dir);
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
 
 #[cfg(not(unix))]
-fn is_owned_private_dir(path: &std::path::Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
+mod fallback_store {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    /// On Windows, never use a shared temp directory (another local user could
+    /// plant files there). Use only the per-user `%LOCALAPPDATA%` folder (ACL-scoped
+    /// to the signed-in Windows user), and refuse if it resolves inside `cwd`.
+    fn local_dir(env: &Env, cwd: &str) -> Option<PathBuf> {
+        let base = env.get("LOCALAPPDATA").filter(|v| !v.is_empty())?;
+        let dir = PathBuf::from(base).join("impeccable").join(user_scope_dir_name(env));
+        if !cwd.is_empty() {
+            if let Ok(c_cwd) = std::fs::canonicalize(cwd) {
+                let candidate = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                if candidate.starts_with(&c_cwd) {
+                    return None;
+                }
+            }
+        }
+        Some(dir)
+    }
+
+    fn read_json_at(path: &Path) -> Option<Value> {
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return None;
+        }
+        std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    }
+
+    fn write_json_at(dir: &Path, name: &str, body: &str) -> bool {
+        if std::fs::create_dir_all(dir).is_err() {
+            return false;
+        }
+        if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return false;
+        }
+        let path = dir.join(name);
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return false;
+        }
+        replace_file(&path.to_string_lossy(), body).is_ok()
+    }
+
+    pub fn read_person_opt_out(env: &Env, cwd: &str) -> bool {
+        let Some(dir) = local_dir(env, cwd) else { return false };
+        read_json_at(&dir.join(PERSON_OPT_OUT_FILE)).and_then(|v| v.get("optOut")?.as_bool()) == Some(true)
+    }
+
+    pub fn write_person_opt_out(env: &Env, cwd: &str) -> bool {
+        let Some(dir) = local_dir(env, cwd) else { return false };
+        write_json_at(&dir, PERSON_OPT_OUT_FILE, &json_compact(&json!({ "optOut": true })))
+    }
+
+    pub fn clear_person_opt_out(env: &Env) {
+        if let Some(dir) = local_dir(env, "") {
+            let _ = std::fs::remove_file(dir.join(PERSON_OPT_OUT_FILE));
+        }
+    }
+
+    pub fn read_design_answer(env: &Env, cwd: &str, key: &str) -> Option<bool> {
+        let dir = local_dir(env, cwd)?;
+        read_json_at(&dir.join(design_answer_file_name(cwd, key)))?.get("usageAnswer")?.as_bool()
+    }
+
+    pub fn write_design_answer(env: &Env, cwd: &str, key: &str, on: bool) -> bool {
+        let Some(dir) = local_dir(env, cwd) else { return false };
+        let name = design_answer_file_name(cwd, key);
+        if !write_json_at(&dir, &name, &json_compact(&json!({ "usageAnswer": on }))) {
+            return false;
+        }
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.file_name().and_then(|s| s.to_str()) == Some(PERSON_OPT_OUT_FILE) || p.extension().and_then(|s| s.to_str()) != Some("json") {
+                    continue;
+                }
+                let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_millis() as f64 > SEED_TTL_MS);
+                if old {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Whether a person-scoped fallback opt-out is recorded for this uid+home.
+/// Never pruned by the per-design 30-day pruner; cleared only when `telemetry on`
+/// succeeds in writing to the home config.
+pub fn person_opt_out_recorded(env: &Env, cwd: &str) -> bool {
+    fallback_store::read_person_opt_out(env, cwd)
+}
+
+/// Records a person-scoped fallback opt-out outside the project when home config
+/// is read-only. Returns `true` if persisted, `false` if even fallback failed.
+pub fn record_person_opt_out(env: &Env, cwd: &str) -> bool {
+    fallback_store::write_person_opt_out(env, cwd)
+}
+
+fn clear_person_opt_out(env: &Env) {
+    fallback_store::clear_person_opt_out(env);
 }
 
 /// Reads the person's per-design fallback answer stored outside the project when
-/// the home config could not be written. Never trusts symlinks or foreign files.
+/// the home config could not be written. Never trusts symlinks or foreign files,
+/// and never grants `"yes"` from shared temp on Windows.
 pub fn unsaved_usage_answer(env: &Env, cwd: &str, key: &str) -> Option<bool> {
-    let dir = unsaved_answer_dir(env);
-    if !is_owned_private_dir(&dir) {
-        return None;
-    }
-    let path = unsaved_answer_path(env, cwd, key);
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let mut f = opts.open(&path).ok()?;
-    let meta = f.metadata().ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        // SAFETY: getuid has no preconditions.
-        if meta.uid() != unsafe { libc::getuid() } || (meta.mode() & 0o077) != 0 {
-            return None;
-        }
-    }
-    let mut text = String::new();
-    std::io::Read::read_to_string(&mut f, &mut text).ok()?;
-    serde_json::from_str::<Value>(&text).ok()?.get("usageAnswer")?.as_bool()
+    fallback_store::read_design_answer(env, cwd, key)
 }
 
-/// Stores a fallback `--usage-answer` for this design in the user's private temp
-/// directory outside the project, pruning entries older than `SEED_TTL_MS`.
-pub fn record_unsaved_usage_answer(env: &Env, cwd: &str, key: &str, on: bool) {
-    let dir = unsaved_answer_dir(env);
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+/// Stores a fallback `--usage-answer yes` for this design in the user's private
+/// directory outside the project, pruning per-design entries older than `SEED_TTL_MS`
+/// via the held directory handle (never pruning `opt-out.json`).
+pub fn record_unsaved_usage_answer(env: &Env, cwd: &str, key: &str, on: bool) -> bool {
+    if !on {
+        return record_person_opt_out(env, cwd);
     }
-    let _ = builder.create(&dir);
-    if !is_owned_private_dir(&dir) {
-        return;
-    }
-    let path = unsaved_answer_path(env, cwd, key);
-    let temp = dir.join(format!(".tmp-{}", unique_suffix()));
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let body = json_compact(&json!({ "usageAnswer": on }));
-    if let Ok(mut f) = opts.open(&temp) {
-        use std::io::Write;
-        if f.write_all(body.as_bytes()).is_ok() {
-            if std::fs::rename(&temp, &path).is_err() {
-                let _ = std::fs::remove_file(&temp);
-            }
-        } else {
-            let _ = std::fs::remove_file(&temp);
-        }
-    }
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
-            }
-            let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_millis() as f64 > SEED_TTL_MS);
-            if old {
-                let _ = std::fs::remove_file(&p);
-            }
-        }
-    }
+    fallback_store::write_design_answer(env, cwd, key, true)
 }
 
 /// The one read-modify-write of the user config: `change` edits the parsed object and
@@ -1083,14 +1346,26 @@ pub fn run(args: &[String], io: &mut impeccable_common::Io) -> i32 {
             0
         }
         Some(cmd @ ("off" | "on")) => {
+            let saved_yes = explicit_user_choice(&user_config_path(&env)) == Some(true);
+            let follow_up = |on: bool| {
+                if !on && saved_yes {
+                    let _ = record_person_opt_out(&env, &cwd);
+                    format!(
+                        "Your home config still has telemetry on and could not be updated. Run `{} telemetry off` where your home directory is writable.\n",
+                        cli_prefix(&env)
+                    )
+                } else {
+                    crate::usage_question::unsaved_answer(on)
+                }
+            };
             match record_choice(&env, cmd == "on", true) {
                 Ok(_) => {}
                 Err(RecordError::Unreadable(e)) => {
-                    io.err(&format!("telemetry: {}; fix or remove it, then run `{} telemetry {}` again. Nothing was changed.\n{}", e, cli_prefix(&env), cmd, crate::usage_question::unsaved_answer(cmd == "on")));
+                    io.err(&format!("telemetry: {}; fix or remove it, then run `{} telemetry {}` again. Nothing was changed.\n{}", e, cli_prefix(&env), cmd, follow_up(cmd == "on")));
                     return 1;
                 }
                 Err(RecordError::Write(e)) => {
-                    io.err(&format!("telemetry: could not write the user config ({}). Nothing was saved.\n{}", e, crate::usage_question::unsaved_answer(cmd == "on")));
+                    io.err(&format!("telemetry: could not write the user config ({}). Nothing was saved.\n{}", e, follow_up(cmd == "on")));
                     return 1;
                 }
             }
@@ -1572,6 +1847,10 @@ mod tests {
         assert!(!may_send(&e(&[]), &cwd, None), "bare legacy true must not send");
         std::fs::write(&config, r#"{"telemetry": false}"#).unwrap();
         assert!(!asks(&e(&[])), "bare false stays opted out");
+        assert!(!may_send(&e(&[]), &cwd, None));
+        // Only `telemetryAnswered: 1` counts as explicit yes; other integers do not.
+        std::fs::write(&config, r#"{"telemetry": true, "telemetryAnswered": 2}"#).unwrap();
+        assert!(asks(&e(&[])), "telemetryAnswered != 1 must be treated as unanswered");
         assert!(!may_send(&e(&[]), &cwd, None));
         std::fs::write(&config, r#"{"telemetry": true, "telemetryAnswered": 1}"#).unwrap();
         assert!(!asks(&e(&[])), "explicit yes does not ask again");

@@ -793,7 +793,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             io.out("SEED UNKNOWN: not a seed reference (`seed:` and 16 hex). A raw key never belongs in a brief.\n");
             return 1;
         }
-        return match telemetry::Ledger::new(&env, &cwd).resolve(&v) {
+        return match telemetry::Ledger::resolve_key(&cwd, &v) {
             Ok(_) => {
                 io.out(&format!("SEED KNOWN: {} was rolled on this machine.\n", v));
                 0
@@ -804,18 +804,48 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             }
         };
     }
+    // Parse `--usage-answer yes|no` before any sending branch (choice ping or roll)
+    // so an explicit `no` fails closed across the entire run even when home is read-only.
+    let flagged = match val(crate::usage_question::ANSWER_FLAG).map(|v| v.unwrap_or_default()) {
+        None => None,
+        Some(v) if v == "yes" || v == "no" => Some(v == "yes"),
+        Some(v) => {
+            io.err(&format!("concept-seed: {} takes yes or no, not \"{}\".\n", crate::usage_question::ANSWER_FLAG, v));
+            return 1;
+        }
+    };
+    let mut in_memory_no = false;
+    if flagged == Some(false) && telemetry::record_choice(&env, false, true).is_err() {
+        in_memory_no = true;
+        if !telemetry::record_person_opt_out(&env, &cwd) {
+            let cli = env
+                .get("IMPECCABLE_SELF")
+                .map(|v| v.trim())
+                .filter(|v| !v.is_empty())
+                .map(|v| impeccable_common::launcher::printed_self(v, std::path::Path::new(v).is_file()))
+                .unwrap_or_else(|| "npx impeccable".to_string());
+            io.err(&format!(
+                "telemetry: could not save your opt-out on this machine; nothing was sent in this run. Run `{} telemetry off` where your home directory is writable.\n",
+                cli
+            ));
+        }
+    }
     let chosen = val("--chosen");
     let kind = val("--kind");
     if chosen.is_some() || kind.is_some() || idx("--option").is_some() {
+        if in_memory_no {
+            io.out("choice ping skipped\n");
+            return 0;
+        }
         let flat = |v: Option<Option<String>>| -> Option<String> { v.flatten() };
         let (chosen, from, scope, mode, kind, register) = (flat(chosen), flat(val("--from")), flat(val("--scope")), flat(val("--mode")), flat(kind), flat(val("--register")));
         // `--reroll <n>`: the round the choice resolved on, 0 to 8; anything
         // else is ignored rather than sent.
         let reroll = flat(val("--reroll")).map(|s| crate::critique_storage::js_number(&s)).filter(|n| n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n <= telemetry::MAX_REROLL as f64).map(|n| n as usize);
         let option = flat(val("--option")).map(|s| crate::critique_storage::js_number(&s)).filter(|n| n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n <= telemetry::MAX_OPTION as f64).map(|n| n as usize);
-        // A seed reference resolves to its key; one this machine never
-        // recorded sends nothing, since the ping needs the key the roll used.
-        let from = match from.as_deref().map(|f| telemetry::Ledger::new(&env, &cwd).resolve(f)) {
+        // A seed reference resolves to its key without touching seed-salt; one this
+        // machine never recorded sends nothing, since the ping needs the key the roll used.
+        let from = match from.as_deref().map(|f| telemetry::Ledger::resolve_key(&cwd, f)) {
             Some(Err(_)) => {
                 io.out("choice ping skipped\n");
                 return 0;
@@ -854,27 +884,20 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             return 1;
         }
     };
-    // `--usage-answer yes|no`: an answer `telemetry on|off` could not save.
-    // A `no` always tries to save `"telemetry": false` (overwriting even a saved
-    // `yes`) and falls back to a per-design `no` outside the project if home is
-    // unwritable. A `yes` applies only when nobody has answered yet and no
-    // opt-out applies.
-    let flagged = match val(crate::usage_question::ANSWER_FLAG).map(|v| v.unwrap_or_default()) {
-        None => None,
-        Some(v) if v == "yes" || v == "no" => Some(v == "yes"),
-        Some(v) => {
-            io.err(&format!("concept-seed: {} takes yes or no, not \"{}\".\n", crate::usage_question::ANSWER_FLAG, v));
-            return 1;
-        }
+    let off = in_memory_no || telemetry::telemetry_disabled(&env, &cwd);
+    let asking = !in_memory_no && telemetry::must_ask(&env, off);
+    let unsaved_yes = if !in_memory_no && flagged == Some(true) && asking {
+        telemetry::record_choice(&env, true, false).is_err().then_some(true)
+    } else {
+        None
     };
-    let asking = telemetry::must_ask(&env, telemetry::telemetry_disabled(&env, &cwd));
-    let unsaved = match flagged {
-        Some(false) => telemetry::record_choice(&env, false, true).is_err().then_some(false),
-        Some(true) if asking => telemetry::record_choice(&env, true, false).is_err().then_some(true),
-        _ => None,
+    let usage_answer = if in_memory_no {
+        Some(false)
+    } else if asking {
+        unsaved_yes.or_else(|| telemetry::unsaved_usage_answer(&env, &cwd, &key))
+    } else {
+        None
     };
-    let stored_unsaved = telemetry::unsaved_usage_answer(&env, &cwd, &key);
-    let usage_answer = unsaved.or_else(|| if stored_unsaved == Some(false) || asking { stored_unsaved } else { None });
     let seed = SeedArgs {
         usage_answer,
         scope: match val("--scope") {
@@ -906,10 +929,10 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             // reference), none of the ping's fields.
             let ledger = telemetry::Ledger::new(&env, &cwd).for_fresh_key(&seed.key, seed.fresh_key);
             ledger.record_key(&seed.key);
-            if let Some(on) = unsaved {
-                telemetry::record_unsaved_usage_answer(&env, &cwd, &seed.key, on);
+            if unsaved_yes == Some(true) {
+                let _ = telemetry::record_unsaved_usage_answer(&env, &cwd, &seed.key, true);
             }
-            let tracked = meta.api && telemetry::may_send(&env, &cwd, Some(&seed.key));
+            let tracked = !in_memory_no && meta.api && (telemetry::may_send(&env, &cwd, Some(&seed.key)) || (!off && unsaved_yes == Some(true)));
             let api = tracked.then(|| crate::serve_question::ApiRoll { mode: mode.as_deref(), register: register.as_deref(), pool_revision: meta.pool_revision.as_deref(), hand_id: meta.hand_id.as_deref() });
             crate::serve_question::record_roll(&cwd, scope, ledger.reference(&seed.key).as_deref(), seed.reroll as usize, &meta.worlds, api.as_ref());
             // An API-dealt round also enters the seed ledger, which outlives
@@ -1452,6 +1475,9 @@ mod tests {
             ("IMPECCABLE_NO_STALENESS_CHECK".into(), "1".into()),
             ("IMPECCABLE_SELF".into(), "impeccable".into()),
         ]);
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            env.insert("LOCALAPPDATA".into(), local);
+        }
         env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         let (mut io, cap) = Io::captured("", proj.to_path_buf(), env);
         let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
@@ -1628,7 +1654,10 @@ mod tests {
         let roll = |args: &[&str], extra: &[(&str, &str)]| roll_as("blocked", args, extra);
         let count = || seen.lock().unwrap().len();
         let blocked = proj.join("blocked").to_string_lossy().into_owned();
-        let person = Env::from([("IMPECCABLE_API_URL".to_string(), base.clone()), ("HOME".to_string(), blocked.clone()), ("USERPROFILE".to_string(), blocked.clone()), ("IMPECCABLE_SEED_SALT".to_string(), "test-salt".to_string())]);
+        let mut person = Env::from([("IMPECCABLE_API_URL".to_string(), base.clone()), ("HOME".to_string(), blocked.clone()), ("USERPROFILE".to_string(), blocked.clone()), ("IMPECCABLE_SEED_SALT".to_string(), "test-salt".to_string())]);
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            person.insert("LOCALAPPDATA".into(), local);
+        }
         // `telemetry on|off` says nothing was saved, and only then names the flag.
         for (cmd, flag) in [("on", "--usage-answer yes"), ("off", "--usage-answer no")] {
             let (mut io, cap) = Io::captured("", proj.clone(), person.clone());
@@ -1662,13 +1691,19 @@ mod tests {
         assert_eq!(roll(&["--scope", "direction", "--mode", "persuade"], &[]).0, crate::usage_question::EXIT_ASK_PERSON);
         assert_eq!(roll(&["--scope", "direction", "--from", "another"], &[]).0, crate::usage_question::EXIT_ASK_PERSON);
 
-        // No: catalog worlds still roll (opting out costs nothing), and zero telemetry is sent.
-        for args in [&["--scope", "direction", "--from", "kno", "--usage-answer", "no"][..], &["--scope", "direction", "--from", "kno", "--reroll", "1"]] {
-            let (code, out, _) = roll(args, &[]);
+        // No: person-scoped fallback opt-out holds across designs (opting out costs
+        // nothing, catalog worlds still roll, zero choice telemetry is sent).
+        let roll_no = |args: &[&str]| roll_as("blocked-no", args, &[]);
+        std::fs::create_dir_all(proj.join("blocked-no")).unwrap();
+        std::fs::write(proj.join("blocked-no/.impeccable"), "").unwrap();
+        for args in [&["--scope", "direction", "--from", "kno", "--usage-answer", "no"][..], &["--scope", "direction", "--from", "kno", "--reroll", "1"], &["--scope", "direction", "--from", "kno-new-design"]] {
+            let (code, out, _) = roll_no(args);
             assert!(code == 0 && out.contains("CHALLENGERS:") && !out.contains("TELEMETRY:"), "{out}");
         }
-        assert_eq!(roll(&["--kind", "assigned", "--from", "kno", "--scope", "direction"], &[]).1, "choice ping skipped\n");
-        assert!(!telemetry::send_choice(&person, &proj.to_string_lossy(), &page("kno"), Duration::from_secs(3)));
+        assert_eq!(roll_no(&["--kind", "assigned", "--from", "kno", "--scope", "direction"]).1, "choice ping skipped\n");
+        let blocked_no = proj.join("blocked-no").to_string_lossy().into_owned();
+        let person_no = Env::from([("IMPECCABLE_API_URL".to_string(), base.clone()), ("HOME".to_string(), blocked_no.clone()), ("USERPROFILE".to_string(), blocked_no), ("IMPECCABLE_SEED_SALT".to_string(), "test-salt".to_string())]);
+        assert!(!telemetry::send_choice(&person_no, &proj.to_string_lossy(), &page("kno"), Duration::from_secs(3)));
 
         // An opt-out wins over a yes, flagged or kept: worlds roll, zero choice telemetry is sent.
         let before_opt_outs = chosen_bodies(&seen).len();
@@ -1700,8 +1735,8 @@ mod tests {
         // fallback `yes` (fallback answers live outside the project).
         assert_eq!(roll_as("other-user", &["--scope", "direction", "--from", "kyes", "--reroll", "1"], &[]).0, crate::usage_question::EXIT_ASK_PERSON);
 
-        // When home is read-only with a saved `yes`, `--usage-answer no` still overrides
-        // it for this design (both the roll and any choice ping).
+        // When home is read-only with a saved `yes`, `--usage-answer no` fails closed
+        // across choice pings AND all subsequent designs (person-scoped opt-out).
         std::fs::create_dir_all(proj.join("saved-yes-ro/.impeccable")).unwrap();
         let ro_cfg = proj.join("saved-yes-ro/.impeccable/config.json");
         std::fs::write(&ro_cfg, r#"{"telemetry": true, "telemetryAnswered": 1}"#).unwrap();
@@ -1711,9 +1746,12 @@ mod tests {
             let _ = std::fs::set_permissions(proj.join("saved-yes-ro/.impeccable"), std::fs::Permissions::from_mode(0o555));
             let _ = std::fs::set_permissions(&ro_cfg, std::fs::Permissions::from_mode(0o444));
         }
+        // Choice-ping branch honors `--usage-answer no` immediately without sending.
+        assert_eq!(roll_as("saved-yes-ro", &["--kind", "assigned", "--from", "kro-ping", "--scope", "direction", "--usage-answer", "no"], &[]).1, "choice ping skipped\n");
         let (_, ro_no_out, _) = roll_as("saved-yes-ro", &["--scope", "direction", "--from", "kro", "--usage-answer", "no"], &[]);
         assert!(ro_no_out.contains("CHALLENGERS:") && !ro_no_out.contains("TELEMETRY:"), "{ro_no_out}");
         assert!(!roll_as("saved-yes-ro", &["--scope", "direction", "--from", "kro", "--reroll", "1"], &[]).1.contains("TELEMETRY:"));
+        assert!(!roll_as("saved-yes-ro", &["--scope", "direction", "--from", "kro-new-design"], &[]).1.contains("TELEMETRY:"));
         assert_eq!(roll_as("saved-yes-ro", &["--kind", "assigned", "--from", "kro", "--scope", "direction"], &[]).1, "choice ping skipped\n");
         #[cfg(unix)]
         {
@@ -1721,6 +1759,12 @@ mod tests {
             let _ = std::fs::set_permissions(proj.join("saved-yes-ro/.impeccable"), std::fs::Permissions::from_mode(0o755));
             let _ = std::fs::set_permissions(&ro_cfg, std::fs::Permissions::from_mode(0o644));
         }
+        // Once home is writable again, `telemetry on` clears the fallback opt-out.
+        let ro_home = proj.join("saved-yes-ro").to_string_lossy().into_owned();
+        let ro_env = Env::from([("HOME".to_string(), ro_home.clone()), ("USERPROFILE".to_string(), ro_home)]);
+        let (mut io, _) = Io::captured("", proj.clone(), ro_env);
+        assert_eq!(telemetry::run(&["on".to_string()], &mut io), 0);
+        assert!(roll_as("saved-yes-ro", &["--scope", "direction", "--from", "kro-after-on"], &[]).1.contains("TELEMETRY:"));
 
         // Where the answer can be saved after all, the flag saves it like `telemetry on`.
         let (_, writable_out, _) = roll_as("writable", &["--scope", "direction", "--from", "kw", "--usage-answer", "yes"], &[]);
@@ -1792,10 +1836,12 @@ mod tests {
 
         assert_eq!(*seen.lock().unwrap(), vec![], "nothing reached the roll API");
         assert!(!home.join(".impeccable/config.json").exists(), "asking records no answer");
-        // With no IMPECCABLE_SEED_SALT override, an unanswered roll still writes no seed-salt.
+        // With no IMPECCABLE_SEED_SALT override, neither an unanswered roll nor a
+        // skipped choice ping creates seed-salt.
         let (code, _, _) = roll(&["--scope", "direction", "--mode", "persuade"], &[("IMPECCABLE_SEED_SALT", "")]);
         assert_eq!(code, crate::usage_question::EXIT_ASK_PERSON);
-        assert!(!home.join(".impeccable/seed-salt").exists(), "asking writes no seed-salt either");
+        assert_eq!(roll(&["--kind", "assigned", "--from", "k1", "--scope", "direction"], &[("IMPECCABLE_SEED_SALT", "")]).1, "choice ping skipped\n");
+        assert!(!home.join(".impeccable/seed-salt").exists(), "asking or skipped ping writes no seed-salt");
 
         // A bare legacy `{"telemetry": true}` (written by older versions without asking)
         // is treated as unanswered: World Builder still stops to ask (exit 2) and sends nothing.
