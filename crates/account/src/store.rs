@@ -814,11 +814,12 @@ impl Store {
         Ok(())
     }
 
-    fn remove_keychain_secret_noninteractive(&self) -> Result<(), String> {
+    fn remove_keychain_secret_noninteractive(&self) -> Result<KeychainDeleteOutcome, String> {
         if keychain::AVAILABLE {
-            keychain::delete_noninteractive(SERVICE, &self.keychain_account())?;
+            keychain::delete_noninteractive(SERVICE, &self.keychain_account())
+        } else {
+            Ok(KeychainDeleteOutcome::Removed)
         }
-        Ok(())
     }
 
     pub fn write_state(&self, state: &State) -> Result<(), String> {
@@ -882,6 +883,15 @@ impl Store {
         previous: Option<&State>,
         fallback: Backend,
     ) -> Result<(), String> {
+        self.sign_out_report(_lock, previous, fallback).map(|_| ())
+    }
+
+    pub(crate) fn sign_out_report(
+        &self,
+        _lock: &Lock,
+        previous: Option<&State>,
+        fallback: Backend,
+    ) -> Result<SignOutCleanup, String> {
         self.write_tombstone(_lock, previous, fallback)?;
         self.remove_secret_after_sign_out(
             previous.map(|s| s.backend),
@@ -898,9 +908,10 @@ impl Store {
         keychain_available: bool,
         macos_unsigned: bool,
         delete_interactive: impl FnOnce() -> Result<(), String>,
-        delete_noninteractive: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
+        delete_noninteractive: impl FnOnce() -> Result<KeychainDeleteOutcome, String>,
+    ) -> Result<SignOutCleanup, String> {
         self.remove_credentials_file_synced()?;
+        let mut cleanup = SignOutCleanup::default();
         if previous_backend == Some(Backend::Keychain) && !macos_unsigned {
             if keychain_available {
                 delete_interactive()?;
@@ -909,9 +920,14 @@ impl Store {
             // Best-effort cleanup of any stale keychain entry when signing out
             // of a file-backed store, an empty store, or on an unsigned macOS
             // release build; never fail or prompt on a missing/locked keychain.
-            let _ = delete_noninteractive();
+            let deleted = delete_noninteractive();
+            if previous_backend == Some(Backend::Keychain)
+                && !matches!(deleted, Ok(KeychainDeleteOutcome::Removed))
+            {
+                cleanup.keychain_delete_skipped = true;
+            }
         }
-        Ok(())
+        Ok(cleanup)
     }
 
     /// [`Store::sign_out`] for a non-interactive caller (MCP server, background
@@ -923,10 +939,27 @@ impl Store {
         previous: Option<&State>,
         fallback: Backend,
     ) -> Result<(), String> {
+        self.sign_out_noninteractive_report(_lock, previous, fallback)
+            .map(|_| ())
+    }
+
+    pub(crate) fn sign_out_noninteractive_report(
+        &self,
+        _lock: &Lock,
+        previous: Option<&State>,
+        fallback: Backend,
+    ) -> Result<SignOutCleanup, String> {
         self.write_tombstone(_lock, previous, fallback)?;
-        let _ = self.remove_credentials_file_synced();
-        let _ = self.remove_keychain_secret_noninteractive();
-        Ok(())
+        self.remove_credentials_file_synced()?;
+        let keychain_delete_skipped = previous.is_some_and(|s| s.backend == Backend::Keychain)
+            && keychain::AVAILABLE
+            && !matches!(
+                self.remove_keychain_secret_noninteractive(),
+                Ok(KeychainDeleteOutcome::Removed)
+            );
+        Ok(SignOutCleanup {
+            keychain_delete_skipped,
+        })
     }
 
     fn write_tombstone(
@@ -1318,16 +1351,35 @@ mod keychain {
             return Ok(());
         }
         if super::no_keychain_prompt() {
-            return os::delete_noninteractive(service, account);
+            return os::delete_noninteractive(service, account).map(|_| ());
         }
         os::delete(service, account)
     }
-    pub fn delete_noninteractive(service: &str, account: &str) -> Result<(), String> {
+    pub fn delete_noninteractive(
+        service: &str,
+        account: &str,
+    ) -> Result<super::KeychainDeleteOutcome, String> {
         if !AVAILABLE {
-            return Ok(());
+            return Ok(super::KeychainDeleteOutcome::Removed);
         }
         os::delete_noninteractive(service, account)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeychainDeleteOutcome {
+    /// Entry was deleted, or no Keychain / no matching entry existed.
+    Removed,
+    /// Keychain was locked or required user interaction, so the entry could not
+    /// be deleted non-interactively.
+    Skipped,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SignOutCleanup {
+    /// True when a Keychain-backed sign-in's Keychain entry could not be
+    /// removed non-interactively and may still sit in Keychain.
+    pub(crate) keychain_delete_skipped: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -1594,25 +1646,33 @@ mod os_keychain {
         })
     }
 
-    pub fn delete_noninteractive(service: &str, account: &str) -> Result<(), String> {
+    pub fn delete_noninteractive(
+        service: &str,
+        account: &str,
+    ) -> Result<super::KeychainDeleteOutcome, String> {
         let result = without_user_interaction(|| {
-            if probe_default_keychain_locked() != DefaultKeychain::Unlocked {
-                return Ok(());
+            match probe_default_keychain_locked() {
+                DefaultKeychain::Unlocked => {}
+                DefaultKeychain::Missing(_) => return Ok(super::KeychainDeleteOutcome::Removed),
+                DefaultKeychain::Locked => return Ok(super::KeychainDeleteOutcome::Skipped),
             }
             match passwords::delete_generic_password(service, account) {
-                Ok(()) => Ok(()),
+                Ok(()) => Ok(super::KeychainDeleteOutcome::Removed),
                 Err(e)
                     if matches!(
                         e.code(),
-                        NOT_FOUND
-                            | INTERACTION_NOT_ALLOWED
-                            | AUTH_FAILED
-                            | USER_CANCELED
-                            | NO_DEFAULT_KEYCHAIN
-                            | NO_SUCH_KEYCHAIN
+                        NOT_FOUND | NO_DEFAULT_KEYCHAIN | NO_SUCH_KEYCHAIN
                     ) =>
                 {
-                    Ok(())
+                    Ok(super::KeychainDeleteOutcome::Removed)
+                }
+                Err(e)
+                    if matches!(
+                        e.code(),
+                        INTERACTION_NOT_ALLOWED | AUTH_FAILED | USER_CANCELED
+                    ) =>
+                {
+                    Ok(super::KeychainDeleteOutcome::Skipped)
                 }
                 Err(e) => Err(e.code()),
             }
@@ -1742,8 +1802,11 @@ mod os_keychain {
     pub fn set_noninteractive(service: &str, account: &str, secret: &[u8]) -> Result<(), String> {
         set(service, account, secret)
     }
-    pub fn delete_noninteractive(service: &str, account: &str) -> Result<(), String> {
-        delete(service, account)
+    pub fn delete_noninteractive(
+        service: &str,
+        account: &str,
+    ) -> Result<super::KeychainDeleteOutcome, String> {
+        delete(service, account).map(|()| super::KeychainDeleteOutcome::Removed)
     }
 }
 
@@ -1766,8 +1829,11 @@ mod os_keychain {
     pub fn delete(_: &str, _: &str) -> Result<(), String> {
         Ok(())
     }
-    pub fn delete_noninteractive(_: &str, _: &str) -> Result<(), String> {
-        Ok(())
+    pub fn delete_noninteractive(
+        _: &str,
+        _: &str,
+    ) -> Result<super::KeychainDeleteOutcome, String> {
+        Ok(super::KeychainDeleteOutcome::Removed)
     }
 }
 
@@ -2149,7 +2215,7 @@ mod release_gate_tests {
             );
             assert_eq!(
                 os_keychain::delete_noninteractive(SERVICE, "empty-home-probe"),
-                Ok(())
+                Ok(KeychainDeleteOutcome::Removed)
             );
             assert!(os_keychain::get(SERVICE, "empty-home-probe")
                 .unwrap_err()
@@ -2247,11 +2313,13 @@ mod release_gate_tests {
                 },
             );
             assert!(res.is_ok(), "file-backed sign_out must succeed when keychain is {label}: {res:?}");
+            assert!(!res.unwrap().keychain_delete_skipped);
             assert!(noninteractive_called, "best-effort noninteractive cleanup should run ({label})");
             assert!(!store.dir().join("credentials.json").exists());
         }
         // Keychain-backed sign_out on unsigned macOS releases MUST use noninteractive
-        // delete (best-effort) and never prompt interactively or fail logout.
+        // delete (best-effort) and never prompt interactively or fail logout,
+        // and reports keychain_delete_skipped when delete fails or is skipped.
         let mut unsigned_nonint_called = false;
         let unsigned_kc_res = store.remove_secret_after_sign_out(
             Some(Backend::Keychain),
@@ -2260,11 +2328,30 @@ mod release_gate_tests {
             || panic!("unsigned macOS sign_out must never call interactive keychain delete"),
             || {
                 unsigned_nonint_called = true;
-                Err(keychain_error("delete", -25308))
+                Ok(KeychainDeleteOutcome::Skipped)
             },
         );
-        assert!(unsigned_kc_res.is_ok(), "unsigned macOS sign_out must succeed best-effort: {unsigned_kc_res:?}");
+        assert_eq!(
+            unsigned_kc_res,
+            Ok(SignOutCleanup {
+                keychain_delete_skipped: true
+            })
+        );
         assert!(unsigned_nonint_called);
+
+        let unsigned_kc_removed = store.remove_secret_after_sign_out(
+            Some(Backend::Keychain),
+            true,
+            true,
+            || panic!("unsigned macOS sign_out must never call interactive keychain delete"),
+            || Ok(KeychainDeleteOutcome::Removed),
+        );
+        assert_eq!(
+            unsigned_kc_removed,
+            Ok(SignOutCleanup {
+                keychain_delete_skipped: false
+            })
+        );
 
         // Keychain-backed sign_out on signed builds still propagates interactive delete failures.
         let kc_res = store.remove_secret_after_sign_out(
