@@ -191,6 +191,7 @@ for (const [name, run] of Object.entries(ops)) {
     }
     let ask = askOf(name, req);
     let agreed = ask === null;
+    let saidYes = false;
     // A free walk holds no write: a submit the server did not mark is asked here first, once the walk may act. The
     // person's own agent is trusted at the agent, as their own hands are (REN-2053): it is asked nothing.
     let checked = ask !== null || !ACTS.has(name) || walk?.agent === true;
@@ -218,11 +219,15 @@ for (const [name, run] of Object.entries(ops)) {
           // afresh before it is done: a sign-in that showed meanwhile still pauses it, and closes them.
           await letWrite(asked);
           agreed = true;
+          saidYes = true;
           continue;
         }
         let out;
         let failed = null;
-        try { out = await acting(req); } catch (err) { failed = err; }
+        // While the press the person said Yes to is made, its own confirm dialog is accepted (driver.js).
+        const tab = saidYes ? walk : null;
+        if (tab) tab.saidYes = true;
+        try { out = await acting(req); } catch (err) { failed = err; } finally { if (tab) tab.saidYes = false; }
         // A look is checked again once done: a script can wait for a password to be filled, so what it found (or its
         // error) never goes out if a sign-in or a filled field shows now, or the page can't be read.
         if (at === fenced() && LOOKING.has(name)) {

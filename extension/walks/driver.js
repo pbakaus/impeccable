@@ -1698,11 +1698,15 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       if (walk.inflight.size === 0) walk.quietSince = Date.now();
       break;
     }
-    case 'Page.javascriptDialogOpening':
-      // A native dialog holds every later command on the tab until it is answered. Dismissed, never accepted.
-      chrome.debugger.sendCommand({ tabId: walk.tabId }, 'Page.handleJavaScriptDialog', { accept: false }).catch(() => undefined);
-      say({ event: 'dialog', type: params.type, message: String(params.message).slice(0, 200) });
+    case 'Page.javascriptDialogOpening': {
+      // A native dialog holds every later command on the tab until it is answered. An alert has only OK. A confirm is
+      // accepted only while the press the person just said Yes to is being made (control.js `saidYes`): it is that
+      // deed's own "Are you sure?". Any other confirm, every prompt and every leave-page dialog is dismissed.
+      const accepted = params.type === 'alert' || (params.type === 'confirm' && walk.saidYes === true);
+      chrome.debugger.sendCommand({ tabId: walk.tabId }, 'Page.handleJavaScriptDialog', { accept: accepted }).catch(() => undefined);
+      say({ event: 'dialog', type: params.type, message: String(params.message).slice(0, 200), accepted });
       break;
+    }
   }
 });
 

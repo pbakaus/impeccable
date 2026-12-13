@@ -2694,6 +2694,29 @@ describe('walk worker', () => {
       assert.deepEqual(await tried('mouse', { action: 'click', x: 5, y: 1 }, 'yes'), { asked: ['send', true], told: ['send'], done: true, pressed: true }, 'a form post, Yes');
       // The Yes opened the deed's writes; the server closes them as it settles.
       await ops.writes({ open: false });
+      // A press that opens a native dialog as it is let go (a "Click for JS Confirm"): a confirm is accepted only for the
+      // press the person said Yes to, never for one opened writes alone let through; an alert has only OK. Each is told.
+      const keptPress = answers['Input.dispatchMouseEvent'];
+      for (const [label, req, answer, type, accepted, open] of [
+        ['a confirm from a press the person said Yes to', { action: 'click', x: 5, y: 1 }, 'yes', 'confirm', true, false],
+        ['a confirm from a press nobody was asked about', { action: 'click', x: 4, y: 1 }, 'no', 'confirm', false, false],
+        ['a confirm from a press in writes the server opened', { action: 'click', x: 4, y: 1 }, 'no', 'confirm', false, true],
+        ['an alert from a press nobody was asked about', { action: 'click', x: 4, y: 1 }, 'no', 'alert', true, false],
+      ]) {
+        if (open) await ops.writes({ open: true });
+        answers['Input.dispatchMouseEvent'] = (p) => { if (p.type === 'mouseReleased') fire('Page.javascriptDialogOpening', { type, message: 'Sure?' }); return {}; };
+        const from = sent.length;
+        const heard = told.length;
+        try {
+          const { done } = await tried('mouse', req, answer);
+          const handled = sent.slice(from).flatMap((m, i) => (m === 'Page.handleJavaScriptDialog' ? [args[from + i].accept] : []));
+          const said = told.slice(heard).filter((m) => m.event === 'dialog').map((m) => ({ type: m.type, accepted: m.accepted }));
+          assert.deepEqual({ done, handled, said }, { done: true, handled: [accepted], said: [{ type, accepted }] }, label);
+        } finally {
+          answers['Input.dispatchMouseEvent'] = keptPress;
+          await ops.writes({ open: false });
+        }
+      }
       for (const [label, op, req] of [['a search', 'mouse', { action: 'click', x: 2, y: 1 }], ['a GET form', 'mouse', { action: 'click', x: 3, y: 1 }], ['a plain link', 'mouse', { action: 'click', x: 4, y: 1 }]]) assert.deepEqual(await tried(op, req), NOT_ASKED, label);
       dom.document.activeElement = node('input', '', { type: 'search', 'aria-label': 'Search' }, search);
       assert.deepEqual(await tried('keyboard', { action: 'press', key: 'Enter' }), NOT_ASKED, 'Enter in a search');
