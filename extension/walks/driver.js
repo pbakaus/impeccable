@@ -2459,7 +2459,8 @@ export const ops = {
     const { result, exceptionDetails } = answer;
     if (exceptionDetails) throw fail('Error', String(exceptionDetails.exception?.description ?? exceptionDetails.text).slice(0, 500));
     // The page helper that fills a field leaves it focused: its name is kept for the end, as typing's is (Greptile on #1960).
-    if (req.helper === 'typeInto' && result.value) await markTyped(at);
+    // A field it refused (`{ blocked: 'secret' }`) was never filled.
+    if (req.helper === 'typeInto' && typeof result.value?.typed === 'string') await markTyped(at);
     return result.unserializableValue ? { unserializable: result.unserializableValue } : { value: result.value };
   },
 
