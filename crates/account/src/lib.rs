@@ -35,7 +35,6 @@ mod stale_grant;
 pub mod store;
 pub mod switches;
 pub mod taste;
-mod upload_notice;
 pub mod uploads;
 pub mod world;
 
