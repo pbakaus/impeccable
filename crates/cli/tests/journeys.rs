@@ -140,6 +140,7 @@ fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
         (500, json!({}), "unreachable", 2),
         (418, json!({ "error": "a-new-code" }), "a-new-code", 2),
         (418, json!({}), "unknown", 2),
+        (418, json!({ "error": "" }), "unknown", 2),
         (200, json!({ "id": "j1", "state": "queued", "page": "https://elsewhere.example/j1" }), "outdated", 2),
     ] {
         let sent = if body.is_null() { String::new() } else { body.to_string() };
