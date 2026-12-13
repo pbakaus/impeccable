@@ -3762,6 +3762,43 @@ describe('walk worker', () => {
     }
   });
 
+  // A rich-text editor keeps its field in a frame (TinyMCE's srcdoc body, whose origin Chrome names `://`): with no field
+  // in the top document, the page helper runs in a frame the top document can read, never in one on another origin or a
+  // sandboxed one, and its boxes come back in the top viewport. Catches a type step that finds nothing in a frame, so its
+  // keys never go anywhere.
+  it('fills a field in a frame the page can read when the top document has none, never one on another origin', async () => {
+    const { ops, rearm, dispatch } = await walked();
+    await ops.close().catch(() => undefined);
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
+    page.seen = {};
+    const kept = { tree: answers['Page.getFrameTree'], world: answers['Page.createIsolatedWorld'], evaluate: answers['Runtime.evaluate'], box: answers['DOM.getBoxModel'], resolve: answers['DOM.resolveNode'], call: answers['Runtime.callFunctionOn'] };
+    const owners = { ads: 6, sandboxed: 7, editor: 8 };
+    const tried = [];
+    Object.assign(answers, {
+      'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/', securityOrigin: 'http://localhost:3000' }, childFrames: [{ frame: { id: 'ads', url: 'https://ads.example/' } }, { frame: { id: 'sandboxed', url: 'about:srcdoc', securityOrigin: '://' } }, { frame: { id: 'editor', url: 'about:srcdoc', securityOrigin: '://' } }] } }),
+      'Page.createIsolatedWorld': (params) => (owners[params.frameId] ? (tried.push(params.frameId), { executionContextId: 30 + owners[params.frameId] }) : kept.world(params)),
+      'DOM.getFrameOwner': ({ frameId }) => ({ backendNodeId: owners[frameId] }),
+      'DOM.resolveNode': ({ backendNodeId }) => ({ object: { objectId: `frame-${backendNodeId}` } }),
+      // Only the editor's document is readable from the top: the others are another origin's.
+      'Runtime.callFunctionOn': ({ objectId }) => ({ result: { value: objectId === `frame-${owners.editor}` } }),
+      'DOM.getBoxModel': ({ backendNodeId }) => ({ model: { content: backendNodeId === owners.editor ? [20, 300, 320, 300, 320, 450, 20, 450] : [0, 0, 1, 0, 1, 1, 0, 1] } }),
+      'Runtime.evaluate': (params) => {
+        if (!/function typeInto/.test(params.expression)) return kept.evaluate(params);
+        return { result: { value: params.contextId === 30 + owners.editor ? { typed: 'hello there', target: { x: 8, y: 8, width: 280, height: 100 }, point: { x: 20, y: 58 }, view: { width: 300, height: 150 } } : null } };
+      },
+    });
+    try {
+      const filled = await ops.evaluate({ helper: 'typeInto', args: ['editor', 'hello there', true] });
+      assert.deepEqual(filled.value, { typed: 'hello there', target: { x: 28, y: 308, width: 280, height: 100 }, point: { x: 40, y: 358 } });
+      assert.deepEqual(tried, ['editor'], 'never run in a frame the top document cannot read');
+    } finally {
+      Object.assign(answers, { 'Page.getFrameTree': kept.tree, 'Page.createIsolatedWorld': kept.world, 'Runtime.evaluate': kept.evaluate, 'DOM.getBoxModel': kept.box, 'DOM.resolveNode': kept.resolve, 'Runtime.callFunctionOn': kept.call });
+      delete answers['DOM.getFrameOwner'];
+    }
+  });
+
   // Space or Enter on a button or a checkbox puts no text in a field: the end never says it typed in one (Greptile on
   // #1960; a false claim is worse than a miss). fieldName runs here as the page would run it.
   it('says nothing typed for Space or Enter on a button or a checkbox', async () => {

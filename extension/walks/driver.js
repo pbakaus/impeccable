@@ -2064,6 +2064,33 @@ function fieldName() {
   const label = el.getAttribute('aria-label') || byIds || el.labels?.[0]?.innerText || el.getAttribute('placeholder') || el.getAttribute('name') || '';
   return label.trim().replace(/\s+/g, ' ').slice(0, 40);
 }
+/**
+ * `typeInto` (its `source`, `noSecrets` already set) run in each frame the top document holds and can read, as a key's
+ * check reads focus (`look`), in a world of our own there, until one has the field: the keys that follow go where it
+ * left focus. Its boxes come back in the top viewport. A frame on another origin, or sandboxed, is never tried.
+ */
+async function typeInFrames(source, at) {
+  const { frameTree } = await cmd('Page.getFrameTree');
+  for (const { frame } of (frameTree.childFrames ?? []).slice(0, FRAMES_MAX)) {
+    if (sessionOfFrame(frame.id) || (await inLookout('0')) === null) continue;
+    const owner = await cmd('DOM.getFrameOwner', { frameId: frame.id }).catch(() => null);
+    const element = owner && (await cmd('DOM.resolveNode', { backendNodeId: owner.backendNodeId, executionContextId: walk.lookout.context }).catch(() => null))?.object;
+    if (!element?.objectId) continue;
+    const readable = await cmd('Runtime.callFunctionOn', { objectId: element.objectId, functionDeclaration: 'function () { try { return Boolean(this.contentDocument); } catch { return false; } }', returnByValue: true }).catch(() => null);
+    await cmd('Runtime.releaseObject', { objectId: element.objectId }).catch(() => undefined);
+    // Paused or taken over meanwhile: nothing is focused in the person's tab.
+    if (readable?.result?.value !== true || fences !== at) continue;
+    const world = await cmd('Page.createIsolatedWorld', { frameId: frame.id, worldName: READER }).catch(() => null);
+    if (!world) continue;
+    const { result } = await cmd('Runtime.evaluate', { expression: source, contextId: world.executionContextId, returnByValue: true, awaitPromise: true, userGesture: true }).catch(() => ({}));
+    if (!result?.value) continue;
+    const q = (await cmd('DOM.getBoxModel', { backendNodeId: owner.backendNodeId }).catch(() => null))?.model?.content;
+    const [dx, dy] = q ? [Math.round(q[0]), Math.round(q[1])] : [0, 0];
+    const { typed, target, point } = result.value;
+    return { value: { typed, target: { ...target, x: target.x + dx, y: target.y + dy }, point: { x: point.x + dx, y: point.y + dy } } };
+  }
+  return null;
+}
 async function markTyped(at) {
   const tab = walk;
   // Paused or taken over already: the page is never read while the person holds the tab (Greptile on #1960).
@@ -2456,8 +2483,10 @@ export const ops = {
       tab.reader = null;
       answer = await run();
     }
-    const { result, exceptionDetails } = answer;
+    let { result, exceptionDetails } = answer;
     if (exceptionDetails) throw fail('Error', String(exceptionDetails.exception?.description ?? exceptionDetails.text).slice(0, 500));
+    // No field in the top document: the same helper in its frames, where a rich-text editor keeps its own.
+    if (req.helper === 'typeInto' && result.value == null && fences === at) result = (await typeInFrames(source, at)) ?? result;
     // The page helper that fills a field leaves it focused: its name is kept for the end, as typing's is (Greptile on #1960).
     if (req.helper === 'typeInto' && result.value) await markTyped(at);
     return result.unserializableValue ? { unserializable: result.unserializableValue } : { value: result.value };
