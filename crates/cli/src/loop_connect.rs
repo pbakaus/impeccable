@@ -2017,14 +2017,12 @@ fn disconnect_agents(io: &Io, only: Option<&str>, remove_mcp: bool) -> (Result<S
             return (Err(m.clone()), json!({ "ok": false, "error": m, "agents": rows }), false);
         }
     };
-    if only.is_none() {
-        for path in &found.unreadable {
-            failed = true;
-            out.push_str(&format!(
-                "Couldn't read {}; whatever it installed was left in place.\n",
-                path.display()
-            ));
-        }
+    for path in &found.unreadable {
+        failed = true;
+        out.push_str(&format!(
+            "Couldn't read {}; whatever it installed was left in place.\n",
+            path.display()
+        ));
     }
     let mut kept_reported: Vec<(String, PathBuf)> = Vec::new();
     for (h, r, err) in &kept {
@@ -2178,9 +2176,11 @@ fn disconnect_agents(io: &Io, only: Option<&str>, remove_mcp: bool) -> (Result<S
 
     // When `--agent <h>` was requested and no Loop journal matched it, still
     // handle `--remove-mcp` for CLI-registered servers (e.g. an `--mcp-only`
-    // install) and emit one clean per-agent JSON row.
+    // install) and emit one clean per-agent JSON row — unless unreadable
+    // journals already failed the run (never claim `not_connected` when a
+    // broken journal might belong to `<h>`).
     if let Some(h) = only {
-        if rows.is_empty() {
+        if rows.is_empty() && found.unreadable.is_empty() {
             let d = description(h).unwrap();
             let lbl = d.label;
             let target = agent(io, &home, d.harness);
@@ -2204,6 +2204,34 @@ fn disconnect_agents(io: &Io, only: Option<&str>, remove_mcp: bool) -> (Result<S
                 };
                 out.push_str(&format!("{lbl}: not connected.\n"));
                 rows.push(disconnect_row(d.harness, lbl, "not_connected", mcp_state, 0, None));
+            }
+        }
+    } else if remove_mcp {
+        // Unscoped `loop disconnect --remove-mcp`: also remove CLI-registered
+        // Impeccable MCP servers that have no Loop journal (e.g. after
+        // `connect --mcp-only`, a prior plain disconnect, or a retry after MCP
+        // removal failed once the journal was already undone).
+        for d in AGENTS {
+            if !matches!(d.registration, Registration::Cli { .. }) {
+                continue;
+            }
+            if rows.iter().any(|r| r["agent"] == d.harness) {
+                continue;
+            }
+            let Some(target) = agent(io, &home, d.harness) else {
+                continue;
+            };
+            if !matches!(read_entry(&target), Entry::Exact | Entry::Ours(_)) {
+                continue;
+            }
+            let (mcp_state, mcp_err) = remove_cli_mcp(Some(&target), &mut out);
+            if let Some(e) = mcp_err {
+                failed = true;
+                rows.push(disconnect_row(d.harness, d.label, "failed", mcp_state, 0, Some(&e)));
+            } else if mcp_state == "removed" {
+                disconnected_any = true;
+                out.push_str(&format!("{}: removed the {MCP_NAME} MCP server.\n", d.label));
+                rows.push(disconnect_row(d.harness, d.label, "disconnected", mcp_state, 0, None));
             }
         }
     }

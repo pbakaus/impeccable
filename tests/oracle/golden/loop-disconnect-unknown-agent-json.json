@@ -1,0 +1,7 @@
+{
+  "stdout": "{\"ok\":false,\"error\":\"Unknown agent: nope. Use claude, codex, cursor, copilot, opencode, antigravity.\",\"agents\":[]}\n",
+  "stderr": "",
+  "exit": 1,
+  "signal": null,
+  "files": {}
+}

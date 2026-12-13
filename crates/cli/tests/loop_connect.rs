@@ -2920,6 +2920,45 @@ fn scoped_disconnect_remove_mcp_and_json_leave_other_harnesses_and_custom_server
         read(&claude_json).contains("/usr/local/bin/my-custom-mcp"),
         "custom user MCP server must never be removed"
     );
+
+    // 8. Unscoped `loop disconnect --remove-mcp --json` also removes CLI-owned MCP servers
+    //    that have no Loop journal (e.g. after `connect --mcp-only`), while still leaving
+    //    the unrelated custom Claude server untouched.
+    let mcp_only = b.run(&["loop", "connect", "--mcp-only", "--agent", "codex"]);
+    assert!(mcp_only.status.success(), "{}", text(&mcp_only));
+    assert!(read(&codex_toml).contains("[mcp_servers.impeccable]"));
+    let d_all_mcp = b.run(&["loop", "disconnect", "--remove-mcp", "--json"]);
+    assert!(d_all_mcp.status.success(), "{}", text(&d_all_mcp));
+    let v_all_mcp: serde_json::Value = serde_json::from_slice(&d_all_mcp.stdout).unwrap();
+    assert_eq!(v_all_mcp["ok"], true, "{v_all_mcp}");
+    assert!(
+        v_all_mcp["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["agent"] == "codex" && r["result"] == "disconnected" && r["mcp"] == "removed"),
+        "{v_all_mcp}"
+    );
+    assert!(!read(&codex_toml).contains("[mcp_servers.impeccable]"));
+    assert!(read(&claude_json).contains("/usr/local/bin/my-custom-mcp"));
+
+    // 9. Scoped disconnect fails closed when an unreadable journal exists (never claims not_connected + ok:true).
+    let journal_dir = b.home().join(".impeccable/agents");
+    fs::create_dir_all(&journal_dir).unwrap();
+    let broken_journal = journal_dir.join("impeccable-loop-claude-broken.json");
+    fs::write(&broken_journal, "{not json").unwrap();
+    let d_broken = b.run(&["loop", "disconnect", "--agent", "claude", "--json"]);
+    assert!(!d_broken.status.success(), "{}", text(&d_broken));
+    let v_broken: serde_json::Value = serde_json::from_slice(&d_broken.stdout).unwrap();
+    assert_eq!(v_broken["ok"], false, "{v_broken}");
+    assert!(
+        v_broken["error"]
+            .as_str()
+            .unwrap()
+            .contains("impeccable-loop-claude-broken.json"),
+        "{v_broken}"
+    );
+    let _ = fs::remove_file(&broken_journal);
 }
 
 #[test]
