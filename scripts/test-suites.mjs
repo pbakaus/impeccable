@@ -59,6 +59,7 @@ export const SUITES = {
           'tests/root-commands-sync.test.js',
           'tests/validate-plugin-versions.test.js',
           'tests/validate-plugin-manifest.test.js',
+          'tests/validate-tokens-hash.test.js',
           'tests/plugin-paths.test.js',
           'tests/release-engine-workflow.test.js',
           'tests/workflow-security.test.js',

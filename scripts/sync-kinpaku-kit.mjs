@@ -22,7 +22,7 @@ function sections(css, wanted) {
 const kit = read('styles/kinpaku-kit.css');
 const header = src => `/* VENDORED from impeccable-site/site/${src} (the source of truth).
    Do not edit here: change the site, then run node scripts/sync-kinpaku-kit.mjs. */\n`;
-writeFileSync(out + 'kinpaku-tokens.css', header('styles/kinpaku-tokens.css') + read('styles/kinpaku-tokens.css'));
+writeFileSync(out + 'kinpaku-tokens.css', read('styles/kinpaku-tokens.css'));
 writeFileSync(out + 'kinpaku-kit.css', header('styles/kinpaku-kit.css (buttons, tabs, select, icon button, instrument strip, grain, switch, paper strip, thumb)') +
   sections(kit, ['.ks-button', '.ks-tab-list', '.ks-checkbox', '.ks-icon-button', '.ks-instrument-key', ':root', '.ks-switch', '.ks-tag', '.ks-thumb']) + '\n');
 const docs = read('styles/docs-kinpaku.css');
