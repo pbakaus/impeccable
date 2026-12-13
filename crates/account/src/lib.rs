@@ -279,12 +279,13 @@ pub fn run_login(args: &[String], io: &mut Io) -> i32 {
         io.out(LOGIN_USAGE);
         return 0;
     }
-    if unknown_args(args, &["--no-browser", "--force"], io, "login") {
+    if unknown_args(args, &["--no-browser", "--force", "--auth-only"], io, "login") {
         return 1;
     }
     let skip = if has_flag(args, "--force") { Skip::Never } else { Skip::UnlessStale };
+    let auth_only = has_flag(args, "--auth-only");
     plain_for_the_run(args, io);
-    match sign_in(io, has_flag(args, "--no-browser"), skip) {
+    match sign_in_with_options(io, has_flag(args, "--no-browser"), skip, false, auth_only) {
         LoginOutcome::Failed => 1,
         LoginOutcome::Already => 0,
         // The setup lines come from the caller, after its follow-ups (MCP, first scan, Loop), so they
@@ -336,11 +337,17 @@ enum Skip {
     AnyUsable,
 }
 
-fn sign_in(io: &mut Io, no_browser: bool, skip: Skip) -> LoginOutcome {
-    sign_in_with_loop(io, no_browser, skip, false)
+fn sign_in_with_loop(io: &mut Io, no_browser: bool, skip: Skip, loop_opt_in: bool) -> LoginOutcome {
+    sign_in_with_options(io, no_browser, skip, loop_opt_in, false)
 }
 
-fn sign_in_with_loop(io: &mut Io, no_browser: bool, skip: Skip, loop_opt_in: bool) -> LoginOutcome {
+fn sign_in_with_options(
+    io: &mut Io,
+    no_browser: bool,
+    skip: Skip,
+    loop_opt_in: bool,
+    auth_only: bool,
+) -> LoginOutcome {
     if skip != Skip::Never && already_signed_in(io, skip == Skip::UnlessStale) {
         return LoginOutcome::Already;
     }
@@ -368,6 +375,9 @@ fn sign_in_with_loop(io: &mut Io, no_browser: bool, skip: Skip, loop_opt_in: boo
         }
         if no_browser {
             io.out(&format!("{url}\n"));
+            // Flush immediately so callers reading stdout over a pipe receive the
+            // authorization URL before `pending.wait()` blocks on the loopback callback.
+            let _ = io.stdout.flush();
         } else if open_browser(url) {
             io.err(&format!(
                 // The link alone on its line, so a terminal that wraps it never splits it inside a sentence.
@@ -390,10 +400,14 @@ fn sign_in_with_loop(io: &mut Io, no_browser: bool, skip: Skip, loop_opt_in: boo
         };
         return match result {
             Ok(done) => {
-                // The plan's lines under the step, as the plain path prints them.
-                let ((), plan) = steps.held(io, |io| report_after_sign_in(io, &done, &env));
-                finish(io, waiting.take(), &format!("Signed in to {}", done.account.display_name()), true);
-                steps.details(io, &plan);
+                if auth_only {
+                    finish(io, waiting.take(), &format!("Signed in to {}", done.account.display_name()), true);
+                } else {
+                    // The plan's lines under the step, as the plain path prints them.
+                    let ((), plan) = steps.held(io, |io| report_after_sign_in(io, &done, &env));
+                    finish(io, waiting.take(), &format!("Signed in to {}", done.account.display_name()), true);
+                    steps.details(io, &plan);
+                }
                 LoginOutcome::SignedIn(done.account)
             }
             Err(e) => {
@@ -405,7 +419,9 @@ fn sign_in_with_loop(io: &mut Io, no_browser: bool, skip: Skip, loop_opt_in: boo
     match result {
         Ok(done) => {
             io.err(&format!("Signed in to {}.\n", done.account.display_name()));
-            report_after_sign_in(io, &done, &env);
+            if !auth_only {
+                report_after_sign_in(io, &done, &env);
+            }
             LoginOutcome::SignedIn(done.account)
         }
         Err(e) => {
@@ -656,7 +672,7 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
     }
 }
 
-const LOGIN_USAGE: &str = "Usage: impeccable login [--no-browser] [--force]
+const LOGIN_USAGE: &str = "Usage: impeccable login [--no-browser] [--force] [--auth-only]
 
 Set up Impeccable: installs the skills for your coding tools first if they aren't
 there yet (as `impeccable install -y` does), then signs in to your Impeccable
@@ -665,6 +681,7 @@ account in the browser. Already signed in, it says so and opens nothing.
 Options:
   --no-browser   Print the sign-in link on stdout instead of opening a browser
   --force        Sign in again even when already signed in
+  --auth-only    Sign in only; skip skill install, MCP setup, and post-login follow-ups
 ";
 
 /// Start the system browser on `url`. Never through a shell: the URL is an
