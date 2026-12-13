@@ -1696,17 +1696,31 @@ function end() {
  */
 const historyItems = () => pre.history;
 let historyLoad = null;
-function loadHistory() {
+/** `quiet`: asked again under a list already shown, which stays as it is unless the new one comes. */
+function loadHistory(quiet = false) {
   if (stubbed) return null;
   // Asked once at a time: a second press while it comes waits on the same answer.
   historyLoad ??= (async () => {
-    pre.history = undefined;
+    if (!quiet) pre.history = undefined;
     const answer = await chrome.runtime.sendMessage({ account: 'journeys' }).catch(() => null);
+    if (quiet && !answer?.ok) return;
     pre.history = answer?.ok ? answer.journeys : null;
     pre.historyWhy = answer?.ok ? null : answer?.why ?? null;
-    if (pre.screen === 'history') render();
+    if (screen() === 'history') render();
   })().finally(() => { historyLoad = null; });
   return historyLoad;
+}
+
+/**
+ * A journey in this browser just ended (started here, from the terminal or by an agent) while History was open: its
+ * row is asked for again, and again a few times while one still says it is on the way (the server may not have its
+ * result yet).
+ */
+const HISTORY_AGAIN_MS = 3000;
+async function historyAfterWalk(tries = 4) {
+  if (pre.screen !== 'history') return;
+  await loadHistory(true);
+  if (tries > 1 && pre.screen === 'history' && pre.history?.some((one) => one.outcome === 'running')) setTimeout(() => { void historyAfterWalk(tries - 1); }, HISTORY_AGAIN_MS);
 }
 
 /** A list in named groups (Your journeys, Your personas): each group's rows in one card, under its name. */
@@ -2299,7 +2313,9 @@ async function start() {
       // Signed in from the popup while the panel is open.
       if (changes.connected?.newValue === true) { connect(); void knowAccount().then(render); }
       if (!changes.view) return;
+      const wasLive = isLive(view);
       view = changes.view.newValue ?? emptyView(false);
+      if (wasLive && !isLive(view)) void historyAfterWalk();
       // A refusal is said only for the pause it was refused at: gone once the walk goes on or ends.
       if (view.state !== 'paused' && view.state !== 'takeover') pre.refused = null;
       if (isLive(view)) ended = false;

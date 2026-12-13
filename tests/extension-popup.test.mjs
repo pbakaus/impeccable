@@ -1183,9 +1183,16 @@ test('the side panel’s History opens from the top row, a row opens its journey
     assert.deepEqual([empty.sent.filter((m) => m.account === 'journeys').length, empty.acts().includes('retry')], [2, true]);
   }
   // A journey still going reads as one.
-  const going = await sidePanel({ view: STUBS.idle, status: signedIn, personas: mira, journeys: { ok: true, journeys: [{ ...HISTORY[0], outcome: 'running', issues: 0 }] } });
+  const listed = { ok: true, journeys: [{ ...HISTORY[0], outcome: 'running', issues: 0 }] };
+  const going = await sidePanel({ view: STUBS.idle, status: signedIn, personas: mira, journeys: listed });
   await going.press('history');
   assert.deepEqual(going.app.querySelectorAll('button.hist-row').map((row) => row.attributes['data-outcome']), ['running']);
+  // Catches an open History left stale by a journey started elsewhere (an agent, the terminal) that ran in this browser.
+  listed.journeys = [{ ...HISTORY[0], outcome: 'issues', issues: 1 }];
+  await going.show({ ...STUBS.walking, tab: 7 });
+  await going.show({ ...STUBS.walking, tab: 7, state: 'done' });
+  for (let n = 0; n < 3; n += 1) await tick();
+  assert.deepEqual([going.body.dataset.screen, going.app.querySelectorAll('button.hist-row').map((row) => row.attributes['data-outcome']), going.sent.filter((m) => m.account === 'journeys').length], ['history', ['issues'], 2]);
 });
 
 // Catches the plan outliving the account: it came back to the next sign-in, with no persona to draw it (Greptile, #1970).
