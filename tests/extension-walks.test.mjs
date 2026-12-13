@@ -2205,9 +2205,11 @@ describe('walk worker', () => {
   });
 
   // A link to a new tab on the walk's own site: the walked tab goes there and the new tab closes, or the persona clicks
-  // a working link again and again and sees nothing happen.
-  for (const [label, url, gesture, paused, follows] of [
+  // a working link again and again and sees nothing happen. From a frame in a process of its own too: the walked tab
+  // goes, never the frame.
+  for (const [label, url, gesture, paused, follows, frame] of [
     ['follows a new tab its own click opened on its site', 'http://localhost:3000/windows/new', true, false, true],
+    ['follows a new tab its own click opened in a frame of another process', 'http://localhost:3000/windows/new', true, false, true, 'nt1'],
     ['does not follow a new tab to another site', 'https://elsewhere.example/', true, false, false],
     ['does not follow a new tab no click opened', 'http://localhost:3000/ad', false, false, false],
     ['does not follow a new tab opened while paused', 'http://localhost:3000/windows/new', true, true, false],
@@ -2216,20 +2218,31 @@ describe('walk worker', () => {
       const { ops, command } = await walked();
       page.seen = {};
       const { remove } = chrome.tabs;
+      const { sendCommand } = chrome.debugger;
       const removed = [];
+      const went = [];
       chrome.tabs.remove = async (id) => { removed.push(id); };
       try {
+        if (frame) {
+          fire('Target.attachedToTarget', { sessionId: frame, targetInfo: { type: 'iframe', targetId: `T-${frame}`, url: 'http://localhost:3000/embed' }, waitingForDebugger: true });
+          await settle(20);
+        }
         await ops.mouse({ action: 'click', x: 5, y: 5 });
         if (paused) await command('pause');
-        const from = sent.length;
-        fire('Page.windowOpen', { url, windowName: '', windowFeatures: [], userGesture: gesture });
+        chrome.debugger.sendCommand = (target, method, params) => {
+          if (method === 'Page.navigate') went.push([target.sessionId ?? null, params.url]);
+          return sendCommand(target, method, params);
+        };
+        const opened = { url, windowName: '', windowFeatures: [], userGesture: gesture };
+        for (const listener of listeners['debugger-event']) listener(frame ? { tabId: 11, sessionId: frame } : { tabId: 11 }, 'Page.windowOpen', opened);
         for (const listener of listeners.created) listener({ id: 40, openerTabId: 11, pendingUrl: url });
         await settle(20);
-        const went = args.slice(from).filter((_, i) => sent[from + i] === 'Page.navigate').map((p) => p.url);
-        assert.deepEqual([went, removed], [follows ? [url] : [], [40]]);
+        assert.deepEqual([went, removed], [follows ? [[null, url]] : [], [40]]);
       } finally {
         chrome.tabs.remove = remove;
+        chrome.debugger.sendCommand = sendCommand;
         if (paused) await command('resume');
+        if (frame) fire('Target.detachedFromTarget', { sessionId: frame });
       }
     });
   }

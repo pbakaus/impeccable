@@ -492,6 +492,11 @@ function frameEvent(sessionId, method, params) {
       if (root && !heldAtSignIn && isSignInPage(params.frame?.url) && !signInButton(params.frame?.url)) spotted();
       break;
     }
+    case 'Page.windowOpen':
+      // A new tab the walk's own click in the frame opened on its site: the walked tab goes there, never the frame. The
+      // new tab is closed as before (`chrome.tabs.onCreated`).
+      if (follows(params)) void cmd('Page.navigate', { url: params.url }).catch(() => undefined);
+      break;
   }
 }
 
