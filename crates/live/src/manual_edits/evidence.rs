@@ -209,6 +209,7 @@ pub fn build_manual_edit_evidence_value(cwd: &str, env: &Env, page_url: &Value) 
     } else {
         buffer.entries.clone()
     };
+    let entries = keep_project_source_hints(entries, cwd);
     let op_count = count_ops(&entries);
 
     if op_count == 0 {
@@ -246,6 +247,71 @@ pub fn build_manual_edit_evidence_value(cwd: &str, env: &Env, page_url: &Value) 
     m.insert("context".into(), Value::Object(ctx));
     m.insert("candidates".into(), Value::Array(candidates));
     Value::Object(m)
+}
+
+/// A `sourceHint` comes from the page. It is kept only when its file exists
+/// and really sits inside the project, symlinks resolved without lexical `..`
+/// collapsing first, and is rebuilt with the canonical project-relative path;
+/// anything else becomes null for every later stage.
+pub(crate) fn sanitize_project_source_hint(
+    hint: Option<&Value>,
+    cwd: &str,
+    root: Option<&std::path::Path>,
+) -> Value {
+    if !truthy(hint) {
+        return Value::Null;
+    }
+    let (file, _, line, column) = normalize_source_hint(hint);
+    if file.is_empty() {
+        return Value::Null;
+    }
+    let candidate = {
+        let p = std::path::Path::new(&file);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::path::Path::new(cwd).join(p)
+        }
+    };
+    let canonical_rel = std::fs::canonicalize(&candidate).ok().and_then(|path| {
+        let root = root?;
+        let stripped = path.strip_prefix(root).ok()?;
+        if stripped.as_os_str().is_empty() || !path.is_file() {
+            return None;
+        }
+        Some(impeccable_common::jsp::to_posix(
+            &stripped.to_string_lossy(),
+        ))
+    });
+    match canonical_rel {
+        Some(rel) => json!({ "file": rel, "line": line, "column": column }),
+        None => Value::Null,
+    }
+}
+
+fn sanitize_op_source_hints(op: &mut Value, cwd: &str, root: Option<&std::path::Path>) {
+    if truthy(op.get("sourceHint")) {
+        op["sourceHint"] = sanitize_project_source_hint(op.get("sourceHint"), cwd, root);
+    }
+    if let Some(superseded) = op.get_mut("supersededOp").filter(|v| v.is_object()) {
+        if truthy(superseded.get("sourceHint")) {
+            superseded["sourceHint"] =
+                sanitize_project_source_hint(superseded.get("sourceHint"), cwd, root);
+        }
+    }
+}
+
+fn keep_project_source_hints(mut entries: Vec<Value>, cwd: &str) -> Vec<Value> {
+    let root = std::fs::canonicalize(cwd).ok();
+    for entry in &mut entries {
+        let Some(ops) = entry.get_mut("ops").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for op in ops.iter_mut() {
+            sanitize_op_source_hints(op, cwd, root.as_deref());
+        }
+    }
+    entries
 }
 
 pub(crate) fn count_ops(entries: &[Value]) -> usize {
@@ -511,18 +577,6 @@ fn analyze_source_hint(op: &Value, cwd: &str) -> Value {
     }
     let file = jsp::resolve(cwd, &[&file_s]);
     let relative_file = jsp::relative("/", cwd, &file);
-    if !is_path_inside_or_equal(cwd, &file) {
-        let mut m = hint_map(&file_s, &loc_s, &line_v, &column_v);
-        m.insert("status".into(), json!("outside_cwd"));
-        m.insert("relativeFile".into(), json!(file_s));
-        return Value::Object(m);
-    }
-    if !exists(&file) {
-        let mut m = hint_map(&file_s, &loc_s, &line_v, &column_v);
-        m.insert("status".into(), json!("file_missing"));
-        m.insert("relativeFile".into(), json!(relative_file));
-        return Value::Object(m);
-    }
     if is_generated_file(&file, cwd) {
         let mut m = hint_map(&file_s, &loc_s, &line_v, &column_v);
         m.insert("status".into(), json!("generated"));
