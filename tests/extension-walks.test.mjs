@@ -3274,7 +3274,8 @@ describe('walk worker', () => {
       const meanwhile = ops.url().then(() => { looked = true; });
       await turns(20);
       assert.deepEqual([current().ask?.kind, clicks(at), looked], ['delete', 0, false], 'it waits, and so does everything after it');
-      if (answer === 'timeout') t.mock.timers.tick(120_000); else assert.equal(await command(answer), true);
+      // The server's five minutes (its OUTING_ASK_MS): still asking at two, given up only at five.
+      if (answer === 'timeout') { t.mock.timers.tick(120_000); await turns(20); assert.equal(current().ask?.kind, 'delete', 'still asking at two minutes'); t.mock.timers.tick(180_000); } else assert.equal(await command(answer), true);
       if (!failed) await click; else await assert.rejects(click, { name: failed });
       await meanwhile;
       // The socket closing now ends the walk as a lost connection, unless nobody answered: the server ended it then.
