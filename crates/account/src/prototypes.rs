@@ -69,9 +69,9 @@ fn upload(io: &mut Io, session_id: &str, root: &Path, target: &str, variants: u6
         return None;
     }
     let mut body = body(session_id, root, target, variants, accepted_at)?;
-    let was = crate::health::critique_repo_at(&root.to_string_lossy(), &io.env).and_then(|repo| {
+    let was = crate::repo::critique_repo_at(&root.to_string_lossy(), &io.env).and_then(|repo| {
         body["repoKey"] = repo.key.into();
-        crate::health::Was::put(repo.was.as_ref(), &mut body);
+        crate::repo::Was::put(repo.was.as_ref(), &mut body);
         repo.was
     });
     let answer = match send(io, started, &signed_in, "/cli/v1/prototypes", crate::uploads::Kind::Prototypes, body, quiet) {
@@ -79,7 +79,7 @@ fn upload(io: &mut Io, session_id: &str, root: &Path, target: &str, variants: u6
         Err(stop) => return stopped(stop),
     };
     if answer.is_ok() {
-        crate::health::Was::settled(was.as_ref());
+        crate::repo::Was::settled(was.as_ref());
     }
     Some(match answer {
         Ok(v) if matches!(v["outcome"].as_str(), Some("recorded" | "repeat")) => {
@@ -100,7 +100,7 @@ fn upload(io: &mut Io, session_id: &str, root: &Path, target: &str, variants: u6
 
 fn stopped(stop: Stop) -> Option<String> {
     Some(match stop {
-        Stop::Silent | Stop::OptOut | Stop::SignedOut(_) => return None,
+        Stop::Silent | Stop::OptOut | Stop::SignedOut => return None,
         Stop::NoAccount(e) => e,
         Stop::Slow => "Impeccable took too long to answer".into(),
         Stop::Unreadable => format!("your sign-in couldn't be read; {RELOGIN}"),

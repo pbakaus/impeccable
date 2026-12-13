@@ -180,12 +180,6 @@ fn project_root(snapshot: &SavedReport) -> Option<&std::path::Path> {
         .and_then(|p| p.parent())
 }
 
-/// Signed out: at most once a day per project, so a run of critiques costs the
-/// customer's agent one line, not one per report.
-fn signed_out_nudge(account: &Account, root: Option<&std::path::Path>, report: Report) -> Option<String> {
-    daily_nudge(account, root, "sign-in", format!("With Impeccable Pro, keep this {}'s history: npx impeccable login\n", report.noun()))
-}
-
 fn daily_nudge(account: &Account, root: Option<&std::path::Path>, kind: &str, line: String) -> Option<String> {
     use sha2::{Digest, Sha256};
     let project = root.map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
@@ -231,7 +225,7 @@ pub(crate) enum Stop {
     /// Sync off, CI, or a sign-in the service would not widen: say nothing.
     Silent,
     OptOut,
-    SignedOut(Account),
+    SignedOut,
     NoAccount(String),
     Slow,
     Unreadable,
@@ -262,7 +256,7 @@ pub(crate) fn ready(io: &Io, root: Option<&std::path::Path>) -> Result<(Account,
     }
     match crate::store::Store::new(&account).state().filter(|s| s.signed_in) {
         Some(state) => Ok((account, state)),
-        None => Err(Stop::SignedOut(account)),
+        None => Err(Stop::SignedOut),
     }
 }
 
@@ -281,7 +275,7 @@ pub(crate) fn send(
 ) -> Result<(Result<Value, crate::http::ApiError>, u64), Stop> {
     // Two seconds, which also holds the repo's git questions; a test that lifts
     // their deadline on a loaded runner lifts this with it, as design.rs does (REN-2190).
-    let budget = crate::health::test_git_deadline().map_or(Duration::from_secs(2), |git| git.max(Duration::from_secs(2)));
+    let budget = crate::repo::test_git_deadline().map_or(Duration::from_secs(2), |git| git.max(Duration::from_secs(2)));
     let left = || {
         budget
             .checked_sub(started.elapsed())
@@ -355,19 +349,13 @@ pub(crate) fn send(
 
 fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> Option<String> {
     let started = Instant::now();
-    let (env, cwd) = (io.env.clone(), io.cwd.clone());
     let root = project_root(snapshot);
     const SLOW: &str = "Impeccable took too long to answer; the report is saved locally. Run it again to save it.";
     let stopped = |stop: Stop| match stop {
         Stop::Silent => None,
         Stop::OptOut => None,
-        Stop::SignedOut(account) => {
-            if quiet || !crate::sign_in_offer::offered_for(&env, &cwd) {
-                None
-            } else {
-                signed_out_nudge(&account, root, report)
-            }
-        }
+        // Signed out, a saved report is whole as it is: nothing about Pro or an account (REN-3177).
+        Stop::SignedOut => None,
         Stop::NoAccount(e) => not_saved(e),
         Stop::Slow => not_saved(SLOW),
         Stop::Unreadable => not_saved(format!("your sign-in couldn't be read; {RELOGIN}")),
@@ -391,13 +379,12 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
     let Some(mut body) = payload(snapshot, report) else {
         return not_saved("the report's scores were missing or invalid (IMPECCABLE_CRITIQUE_META); save it again with the metadata critique.md shows");
     };
-    let mut top = None;
     let mut was = None;
     if let Some(root) = root {
-        if let Some(repo) = crate::health::critique_repo_at(&root.to_string_lossy(), &io.env) {
+        if let Some(repo) = crate::repo::critique_repo_at(&root.to_string_lossy(), &io.env) {
             body["repoKey"] = repo.key.into();
-            crate::health::name_body(&mut body, repo.label.as_deref());
-            crate::health::Was::put(repo.was.as_ref(), &mut body);
+            crate::repo::name_body(&mut body, repo.label.as_deref());
+            crate::repo::Was::put(repo.was.as_ref(), &mut body);
             was = repo.was;
             // Where it ran, so a critique of a pull request's checkout files under it (REN-2377).
             if let Some(sha) = repo.head_sha {
@@ -409,7 +396,6 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
             if let Some(n) = pull_number(&snapshot.meta) {
                 body["pr"] = n.into();
             }
-            top = Some(repo.top);
         }
     }
     if serde_json::to_vec(&body).map_or(true, |bytes| bytes.len() > 80 * 1024) {
@@ -422,14 +408,11 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
         Err(stop) => return stopped(stop),
     };
     if answer.is_ok() {
-        crate::health::Was::settled(was.as_ref());
+        crate::repo::Was::settled(was.as_ref());
     }
     use crate::http::ApiError;
     match answer {
         Ok(v) if matches!(v["outcome"].as_str(), Some("recorded" | "repeat")) => {
-            if let Some(top) = &top {
-                crate::health::refresh_after_report(io, top);
-            }
             // Screenshots have their own switch; the job checks it again before it opens a browser.
             let screenshots = crate::uploads::allowed(io, crate::uploads::Kind::Screenshots, root);
             if let Some(url) = snapshot.meta.get("url").and_then(Value::as_str).filter(|_| screenshots).filter(|u| {
@@ -453,7 +436,11 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
                 None => "Saved to Impeccable.".to_string(),
             };
             if first {
-                line.push_str(&format!("\nEvery {} you save uploads; to stop: impeccable critiques off", report.noun()));
+                line.push_str(&format!(
+                    "\nEvery {} you save uploads; to stop: {}",
+                    report.noun(),
+                    crate::next_step::command(&io.env, "critiques off")
+                ));
             }
             if quiet { crate::receipt::saved(io, at, quiet); }
             Some(line + "\n")
@@ -478,7 +465,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     }
     if choice == "status" {
         io.out(if enabled(io) {
-            if crate::stale_grant::status(io, crate::oauth::CRITIQUES_SCOPE) {
+            if !crate::uploads::signed_in(io) {
+                "Critique sync: on; nothing is sent while you're signed out.\n"
+            } else if crate::stale_grant::status(io, crate::oauth::CRITIQUES_SCOPE) {
                 "Critique sync: on, but this sign-in can't save yet. Run npx impeccable login.\n"
             } else {
                 "Critique sync: on.\n"
@@ -512,11 +501,14 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         return 1;
     }
     if choice != "forget" {
-        io.out(if choice == "on" {
-            "Critique sync: on. Each critique report you save uploads to your Impeccable account. To stop: impeccable critiques off\n"
+        if choice == "on" {
+            let off_cmd = crate::next_step::command(&io.env, "critiques off");
+            io.out(&format!(
+                "Critique sync: on. Each critique report you save uploads to your Impeccable account. To stop: {off_cmd}\n"
+            ));
         } else {
-            "Critique sync: off.\n"
-        });
+            io.out("Critique sync: off.\n");
+        }
         if choice == "on" {
             if let Some(line) = crate::uploads::still_off(io, crate::uploads::Kind::Critiques) { io.out(&line); }
         }
@@ -535,7 +527,10 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             0
         }
         _ => {
-            io.err("Critique sync is off, but deleting your history couldn't be confirmed. Run impeccable critiques forget again.\n");
+            let forget_cmd = crate::next_step::command(&io.env, "critiques forget");
+            io.err(&format!(
+                "Critique sync is off, but deleting your history couldn't be confirmed. Run {forget_cmd} again.\n"
+            ));
             1
         }
     }

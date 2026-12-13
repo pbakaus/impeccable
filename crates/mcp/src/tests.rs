@@ -487,6 +487,21 @@ fn receipts_under(prefix: &str) {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+// Catches (Greptile on #1928) a round posted with `wait_seconds` handing the agent its card's answer with no receipt:
+// the reply is a `loop.post`'s, and only a `loop.answer`'s deliveries were collected. An ordinary post still hands none.
+#[test]
+fn a_rounds_answer_in_the_same_reply_is_receipted() {
+    let delivery = "11111111-2222-4333-8444-555555555555";
+    let post = |args: Value| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "loop.post", "arguments": args } });
+    // As `rounded` builds it: the post's own answer, then the waited answer's content.
+    let reply = json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [
+        { "type": "text", "text": json!({ "id": "c1", "state": "open", "looks": { "A": "assigned" } }).to_string() },
+        { "type": "text", "text": json!({ "items": [{ "id": "c1", "state": "answered", "delivery": delivery }] }).to_string() },
+    ] } });
+    assert_eq!(handed(&post(json!({ "round": "payload.json", "wait_seconds": 20 })), &reply), [delivery]);
+    assert!(handed(&post(json!({ "title": "t" })), &reply).is_empty());
+}
+
 // Catches (REN-2509) an underscore Loop call (`loop_post`, as Antigravity calls it) missing the claim settle, the
 // delivery receipt and the session name, which match Loop's tools by name.
 #[test]

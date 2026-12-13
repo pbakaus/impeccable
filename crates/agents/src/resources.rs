@@ -46,8 +46,22 @@ pub(super) fn apply(
             .into_iter()
             .filter(|p| render::json_entries_file(&old.spec, p))
         {
-            let current = fs::read(&path).unwrap_or_default();
-            if render(&old.spec, &path, Some(&current))? != current {
+            // A missing file holds nothing of ours to protect: the apply writes it afresh.
+            let Ok(current) = fs::read(&path) else { continue };
+            // Drift is a change to what we wrote, judged by value: the agent rewriting the file in its own
+            // layout, or adding servers of its own, is no edit of ours (REN-3139: Antigravity, Cursor and
+            // Copilot reformat their MCP files).
+            let rendered = render(&old.spec, &path, Some(&current))?;
+            let allow_jsonc = render::jsonc_allowed(&old.spec.harness);
+            let same = rendered == current
+                || matches!(
+                    (
+                        render::parse_unique_json_for(&rendered, allow_jsonc),
+                        render::parse_unique_json_for(&current, allow_jsonc)
+                    ),
+                    (Ok(a), Ok(b)) if a == b || adopted(&old.spec, &a, b.clone())
+                );
+            if !same {
                 return Err((
                     "mcp_file_drift",
                     "MCP configuration changed outside the engine".into(),
@@ -121,13 +135,11 @@ pub(super) fn apply(
                 } else {
                     old.spec.clone()
                 };
-                if let Some(updated) = render::remove_owned(
-                    &old_spec,
-                    &path,
-                    base.as_deref().unwrap_or_default(),
-                    original,
-                )? {
-                    base = Some(updated);
+                // A file that's gone holds nothing of ours to take out.
+                if let Some(current) = base.as_deref() {
+                    if let Some(updated) = render::remove_owned(&old_spec, &path, current, original)? {
+                        base = Some(updated);
+                    }
                 }
             }
         }
@@ -185,9 +197,12 @@ pub(super) fn apply(
             }
         }
     }
-    let new_dirs = render::own_dir(s)
-        .filter(|p| matches!(fs::symlink_metadata(p), Err(e) if e.kind() == io::ErrorKind::NotFound))
-        .map(|p| canonical_target(&p)).transpose()?.into_iter().collect::<Vec<_>>();
+    let mut new_dirs = Vec::new();
+    for dir in render::own_dirs(s) {
+        if matches!(fs::symlink_metadata(&dir), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+            new_dirs.push(canonical_target(&dir)?);
+        }
+    }
     let mut created_dirs = old.map(|j| j.created_dirs.clone()).unwrap_or_default();
     for dir in &new_dirs { if !created_dirs.contains(dir) { created_dirs.push(dir.clone()); } }
     let pending_path = home.join(format!("{}.pending.json", installation_id(s)));
@@ -365,17 +380,18 @@ pub(super) fn build_resource_records(
             }
             if render::json_entries_file(s, &path)
             {
+                let allow_jsonc = render::jsonc_allowed(&s.harness);
                 add(
                     "json-entries",
                     "entries",
                     &physical.display().to_string(),
-                    render::parse_unique_json(before).ok(),
-                    render::parse_unique_json(after).unwrap_or(Value::Null),
+                    render::parse_unique_json_for(before, allow_jsonc).ok(),
+                    render::parse_unique_json_for(after, allow_jsonc).unwrap_or(Value::Null),
                 );
             }
             if path == render::hooks_file(s) && !s.hooks.is_empty()
             {
-                let pre = render::parse_unique_json(before).ok();
+                let pre = render::parse_unique_json_for(before, render::jsonc_allowed(&s.harness)).ok();
                 for h in &s.hooks {
                     let entry = h.entry(&s.harness);
                     let present = pre
@@ -747,4 +763,30 @@ pub(super) fn undo(
 }
 pub(super) fn hex(b: &[u8]) -> String {
     b.iter().map(|v| format!("{v:02x}")).collect()
+}
+
+/// Whether `current` differs from what the journal last wrote only in what another Impeccable install
+/// sets in a managed entry: which `mcp` binary runs (still run as `mcp`) and the values of the same env
+/// keys, as an earlier `--mcp-only` connect or another Impeccable home writes (REN-3139, Paul's walk).
+/// Anything else a person changed (`disabled`, an env key of their own, other fields) is still drift.
+fn adopted(spec: &Spec, rendered: &Value, mut current: Value) -> bool {
+    let section = if spec.harness == "opencode" { "mcp" } else { "mcpServers" };
+    let mcp_binary = |v: &Value| v["command"].as_str().and_then(|c| Path::new(c).file_name()).is_some_and(|n| n == "mcp");
+    let keys = |v: &Value| v.as_object().map(|o| o.keys().cloned().collect::<std::collections::BTreeSet<_>>());
+    let ours = |found: &Value, wanted: &Value| {
+        let (Some(f), Some(w)) = (found.as_object(), wanted.as_object()) else { return false };
+        let rest_same = f.keys().chain(w.keys()).filter(|k| *k != "command" && *k != "env").all(|k| f.get(k) == w.get(k));
+        mcp_binary(found) && mcp_binary(wanted) && found["args"] == json!(["mcp"]) && rest_same
+            && keys(&found["env"]).unwrap_or_default() == keys(&wanted["env"]).unwrap_or_default()
+    };
+    for name in spec.mcp_entries.keys() {
+        let Some(servers) = current.get_mut(section).and_then(Value::as_object_mut) else { return false };
+        match (servers.get(name), rendered.get(section).and_then(|r| r.get(name))) {
+            (Some(found), Some(wanted)) if ours(found, wanted) => {
+                servers.insert(name.clone(), wanted.clone());
+            }
+            _ => {}
+        }
+    }
+    &current == rendered
 }

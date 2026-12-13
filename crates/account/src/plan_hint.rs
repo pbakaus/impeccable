@@ -146,7 +146,7 @@ mod tests {
 
     /// Sign-in open on file, so the offer costs no read.
     fn offer(account: &Account, open: bool) {
-        std::fs::write(account.dir().join("sign-in-offered"), format!("{} 99999999999\n", u8::from(open))).unwrap();
+        std::fs::write(account.dir().join("sign-in-open"), format!("{} 99999999999\n", u8::from(open))).unwrap();
     }
 
     #[test]

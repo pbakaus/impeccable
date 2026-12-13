@@ -132,15 +132,56 @@ impl Client {
     pub fn get_taste(
         &self, url: &str, bearer: &str, etag: Option<&str>,
     ) -> Result<(u16, Option<String>, serde_json::Value), ApiError> {
+        self.get_conditional(url, bearer, etag, &[])
+    }
+
+    /// Conditional authenticated GET with optional `If-None-Match` and extra
+    /// headers. A 304 has no JSON body.
+    pub fn get_conditional(
+        &self,
+        url: &str,
+        bearer: &str,
+        etag: Option<&str>,
+        headers: &[(&str, &str)],
+    ) -> Result<(u16, Option<String>, serde_json::Value), ApiError> {
+        self.get_conditional_bounded(url, bearer, etag, headers, MAX_JSON)
+    }
+
+    /// [`Client::get_conditional`] with an explicit response-body byte cap:
+    /// streams at most `max_bytes + 1` bytes and refuses larger answers before
+    /// JSON parsing.
+    pub fn get_conditional_bounded(
+        &self,
+        url: &str,
+        bearer: &str,
+        etag: Option<&str>,
+        headers: &[(&str, &str)],
+        max_bytes: u64,
+    ) -> Result<(u16, Option<String>, serde_json::Value), ApiError> {
         self.checked(url)?;
         let mut req = self.agent.get(url)
             .set("accept", "application/json")
             .set("authorization", &bearer_header(bearer)?);
         if let Some(etag) = etag { req = req.set("if-none-match", etag); }
+        for (name, value) in headers {
+            req = req.set(name, value);
+        }
         let resp = req.call().map_err(classify)?;
         let status = resp.status();
         let etag = resp.header("etag").map(str::to_string);
-        let body = if status == 304 { serde_json::Value::Null } else { json_body(Ok(resp))? };
+        let body = if status == 304 {
+            serde_json::Value::Null
+        } else {
+            let mut buf = Vec::new();
+            resp.into_reader()
+                .take(max_bytes + 1)
+                .read_to_end(&mut buf)
+                .map_err(read_error)?;
+            if buf.len() as u64 > max_bytes {
+                return Err(ApiError::Network("answer too large".into()));
+            }
+            serde_json::from_slice(&buf).map_err(|_| ApiError::Network(NOT_JSON.into()))?
+        };
         Ok((status, etag, body))
     }
 
@@ -348,6 +389,59 @@ fn resolve_loopback(netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
         .collect())
 }
 
+/// Whether `raw` is a plain HTTP URL pointing strictly at a loopback host
+/// with an explicit non-zero port and no userinfo.
+pub fn is_loopback_http_redirect(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.scheme() != "http" {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    if !parsed.port().is_some_and(|p| p != 0) {
+        return false;
+    }
+    match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
+
+/// Plain HTTP GET to a strictly loopback URL, never following redirects and
+/// never consulting system DNS or proxy settings. Never quotes the URL in
+/// errors (it may carry a one-use authorization code).
+pub fn get_loopback_no_redirect(raw: &str, timeout: Duration) -> Result<(), &'static str> {
+    if !is_loopback_http_redirect(raw) {
+        return Err("invalid_redirect");
+    }
+    let agent = ureq::AgentBuilder::new()
+        .resolver(resolve_loopback)
+        .redirects(0)
+        .timeout_connect(timeout.min(Duration::from_secs(5)))
+        .timeout_read(timeout)
+        .timeout(timeout)
+        .user_agent(concat!("impeccable/", env!("CARGO_PKG_VERSION")))
+        .build();
+    match agent.get(raw).call() {
+        Ok(resp) => {
+            let mut sink = [0u8; 4096];
+            let _ = resp.into_reader().take(4096).read(&mut sink);
+            Ok(())
+        }
+        Err(ureq::Error::Status(_, resp)) => {
+            let mut sink = [0u8; 4096];
+            let _ = resp.into_reader().take(4096).read(&mut sink);
+            Ok(())
+        }
+        Err(ureq::Error::Transport(_)) => Err("callback_failed"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,6 +522,23 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "refused a request outside the account service"
+        );
+    }
+
+    #[test]
+    fn loopback_http_redirect_accepts_only_loopback_http_with_port() {
+        assert!(is_loopback_http_redirect("http://127.0.0.1:54321/callback?code=abc"));
+        assert!(is_loopback_http_redirect("http://[::1]:54321/callback?code=abc"));
+        assert!(is_loopback_http_redirect("http://localhost:54321/callback?code=abc"));
+        assert!(!is_loopback_http_redirect("https://127.0.0.1:54321/callback?code=abc"));
+        assert!(!is_loopback_http_redirect("http://127.0.0.1/callback?code=abc"));
+        assert!(!is_loopback_http_redirect("http://user:pass@127.0.0.1:54321/callback"));
+        assert!(!is_loopback_http_redirect("http://example.com:8080/callback"));
+        assert!(!is_loopback_http_redirect("http://0.0.0.0:54321/callback"));
+        assert!(!is_loopback_http_redirect("http://sub.localhost:54321/callback"));
+        assert_eq!(
+            get_loopback_no_redirect("https://evil.example/cb?code=SECRET", Duration::from_secs(1)),
+            Err("invalid_redirect")
         );
     }
 }

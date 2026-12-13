@@ -1,6 +1,6 @@
 {
   "stdout": "",
-  "stderr": "Not signed in. Run npx impeccable login.\nDetection and the skill work without an account.\nWith Impeccable Pro or Team, signing in saves your taste and critiques across projects and brings your agents' questions to Loop.\n",
+  "stderr": "Not signed in. Detection and the skill work without an account.\n",
   "exit": 0,
   "signal": null,
   "files": {}

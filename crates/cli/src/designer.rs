@@ -2,9 +2,10 @@
 //!
 //! `impeccable designer` starts `designer serve` in the background. It lives as long as the agent's
 //! process, connects to Loop's `designer.sock` and registers this repository. Loop sends it draws
-//! (an element to draw three versions of) and keeps (the version the person kept). The agent takes
-//! them one at a time with `designer next`, replies with `designer answer <drawId> <file>`, and
-//! reports `designer applied <txId>` once a kept version is in the source.
+//! (an element to draw three versions of), keeps (the version the person kept), applies (a version
+//! drawn elsewhere, by Instant, for the agent to write) and removes (an element the person took
+//! away). The agent takes them one at a time with `designer next`, replies with
+//! `designer answer <drawId> <file>`, and reports `designer applied <txId>` once the source has it.
 //!
 //! Before a draw or a keep reaches the agent, serve checks who serves the origin's port: every
 //! listener this user can see must be this user's own process with its working directory inside the
@@ -20,16 +21,18 @@ use impeccable_common::Io;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "Usage: impeccable designer [next | answer <drawId> <file> | applied <txId> | stop]
+const USAGE: &str = "Usage: impeccable designer [--wait | next | answer <drawId> <file> | applied <txId> | stop]
 
 Lets Impeccable Loop ask your coding agent for versions of what you pick in your page (Live).
 
   impeccable designer              start, for this repository, while your agent runs
+  impeccable designer --wait       start if needed, then wait for the next request with no time limit;
+                                   for a background task beside the dev server
   impeccable designer next         wait for the next request; prints one JSON object
   impeccable designer answer <drawId> <file>
                                    send three versions: a JSON array of {\"html\",\"css\"}
   impeccable designer applied <txId>
-                                   say the kept version is in the source
+                                   say the source has the kept version, or the removal
   impeccable designer stop         stop for this repository
 ";
 
@@ -54,6 +57,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     let rest = args.get(1..).unwrap_or(&[]);
     match args.first().map(String::as_str) {
         None => imp::start(io),
+        Some("--wait") if rest.is_empty() => imp::wait(io),
         Some("serve") => imp::serve(rest, io),
         Some("next") => imp::client(io, json!({ "op": "next" })),
         Some("answer") => match rest {
@@ -132,9 +136,148 @@ fn read_versions(io: &Io, file: &str) -> Result<Value, String> {
         if html.len() + css.len() > VERSION_MAX {
             return Err(format!("Version {} is over 64 KB of html and css together.", i + 1));
         }
+        if let Some(sel) = unrooted(css) {
+            return Err(format!(
+                "Version {}'s css has a rule Loop won't show: `{sel}` doesn't start with .v-root. Start every selector with .v-root, the version's root element: `.v-root` for the root itself, `.v-root .card` inside it.",
+                i + 1
+            ));
+        }
         out.push(json!({ "variantId": (i + 1).to_string(), "html": html, "css": css }));
     }
     Ok(Value::Array(out))
+}
+
+/// The first selector in `css` that Loop's preview drops: the extension's sanitize (extension/account/live/sanitize.js,
+/// `ROOTED`) keeps a style rule's selector only when it starts with `.v-root`, at the top level or inside @media,
+/// @supports or @container, and drops the rest without a word. Other at-rules' blocks (@keyframes and the rest) and
+/// nested rules aren't selectors it judges, so they're skipped here too.
+fn unrooted(css: &str) -> Option<String> {
+    const WS: &[char] = &[' ', '\t', '\n', '\x0C', '\r'];
+    // Calls `at(i)` for each byte index outside quotes, escapes, brackets and parentheses, as sanitize's scan does;
+    // stops when it returns true and gives that index, else the length.
+    fn scan(text: &str, mut at: impl FnMut(usize, char) -> bool) -> usize {
+        let (mut depth, mut quote, mut chars) = (0i32, None, text.char_indices().peekable());
+        while let Some((i, ch)) = chars.next() {
+            if ch == '\\' {
+                chars.next();
+                continue;
+            }
+            if let Some(q) = quote {
+                if ch == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match ch {
+                '"' | '\'' => quote = Some(ch),
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                _ if depth == 0 && at(i, ch) => return i,
+                _ => {}
+            }
+        }
+        text.len()
+    }
+    fn rooted(sel: &str) -> bool {
+        sel.strip_prefix(".v-root").is_some_and(|rest| rest.chars().next().is_none_or(|c| " \t\n\x0C\r.#:[>~+".contains(c)))
+    }
+    // The index just past the `}` that closes the block opened before `from`.
+    /// Where the block opened just before `from` ends: (just past its `}`, where its inside stops).
+    /// An unclosed block runs to the end of the text, inside and all, so no slice lands mid-character.
+    fn block_end(text: &str, from: usize) -> (usize, usize) {
+        let mut depth = 1;
+        let end = scan(&text[from..], |_, ch| {
+            match ch {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        });
+        let brace = from + end;
+        if brace < text.len() { (brace + 1, brace) } else { (text.len(), text.len()) }
+    }
+    fn rules(text: &str) -> Option<String> {
+        let mut pos = 0;
+        while pos < text.len() {
+            let rest = &text[pos..];
+            let stop = scan(rest, |_, ch| ch == '{' || ch == ';' || ch == '}');
+            let prelude = rest[..stop].trim_matches(WS);
+            let Some(ch) = rest[stop..].chars().next() else { return None };
+            if ch != '{' {
+                pos += stop + 1;
+                continue;
+            }
+            let open = pos + stop + 1;
+            let (close, inside) = block_end(text, open);
+            if let Some(at) = prelude.strip_prefix('@') {
+                let name = at.split(|c: char| !(c.is_alphanumeric() || c == '-')).next().unwrap_or("").to_ascii_lowercase();
+                if matches!(name.as_str(), "media" | "supports" | "container") {
+                    if let Some(sel) = rules(&text[open..inside]) {
+                        return Some(sel);
+                    }
+                }
+            } else {
+                let mut start = 0;
+                let mut first = None;
+                let mut check = |part: &str| {
+                    let sel = part.trim_matches(WS);
+                    if first.is_none() && !sel.is_empty() && !rooted(sel) {
+                        first = Some(sel.to_string());
+                    }
+                };
+                scan(prelude, |i, ch| {
+                    if ch == ',' {
+                        check(&prelude[start..i]);
+                        start = i + 1;
+                    }
+                    false
+                });
+                check(&prelude[start..]);
+                if first.is_some() {
+                    return first;
+                }
+            }
+            pos = close;
+        }
+        None
+    }
+    // Comments go first, as the browser's parser drops them; a `/*` inside a string isn't one.
+    let mut plain = String::with_capacity(css.len());
+    let (mut quote, mut chars) = (None, css.chars().peekable());
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) => {
+                plain.push(ch);
+                if ch == '\\' {
+                    plain.extend(chars.next());
+                } else if ch == q {
+                    quote = None;
+                }
+            }
+            None if ch == '/' && chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut last = ' ';
+                for c in chars.by_ref() {
+                    if last == '*' && c == '/' {
+                        break;
+                    }
+                    last = c;
+                }
+                plain.push(' ');
+            }
+            None => {
+                if ch == '"' || ch == '\'' {
+                    quote = Some(ch);
+                }
+                plain.push(ch);
+                if ch == '\\' {
+                    plain.extend(chars.next());
+                }
+            }
+        }
+    }
+    rules(&plain)
 }
 
 /// Who serves an origin: captain-4's rule that a draw is only for pages this repository serves.
@@ -337,6 +480,9 @@ mod imp {
     pub fn start(io: &mut Io) -> i32 {
         unsupported(io)
     }
+    pub fn wait(io: &mut Io) -> i32 {
+        unsupported(io)
+    }
     pub fn serve(_: &[String], io: &mut Io) -> i32 {
         unsupported(io)
     }
@@ -454,6 +600,17 @@ mod imp {
         serde_json::from_slice(&buf).ok()
     }
 
+    /// For an agent whose shell runs commands in a sandbox (Codex, Antigravity): the designer needs the process list,
+    /// `~/.impeccable`, `lsof` and Loop's socket, none of which the sandbox opens. One line the agent can act on, so it
+    /// asks the person once to run the command outside it (pristine-live, REN-2916).
+    const SANDBOXED: &str = "Live's designer can't run inside your sandbox: it needs to see this session's processes and reach Loop. Run this command again with permission to run outside the sandbox.\n";
+
+    /// Whether this looks like a sandboxed agent shell: Codex says so in `CODEX_SANDBOX`, and any sandbox that denies
+    /// `ps` (as Codex's and agy's do) shows it by refusing to list this very process.
+    fn sandboxed(env: &std::collections::HashMap<String, String>) -> bool {
+        env.get("CODEX_SANDBOX").is_some_and(|v| !v.is_empty()) || started(std::process::id()).is_none()
+    }
+
     /// A process as `ps` names it by start time, so a reused pid isn't taken for it.
     fn started(pid: u32) -> Option<String> {
         let out = std::process::Command::new("ps").args(["-o", "lstart=", "-p", &pid.to_string()]).output().ok()?;
@@ -484,6 +641,51 @@ mod imp {
     }
 
     pub fn start(io: &mut Io) -> i32 {
+        start_with(io, false)
+    }
+
+    /// `designer --wait`: the designer started if it isn't running (saying nothing), then the next request with no
+    /// deadline, as one JSON line with `do`, the one thing to do with it. Run as a background task beside the dev
+    /// server, it ends when Live sends something, so the harness wakes its agent (REN-2916, Paul's 9 Dec redirect).
+    pub fn wait(io: &mut Io) -> i32 {
+        let dir = match worktree(io).and_then(|t| session_dir(io, &t)) {
+            Ok(d) => d,
+            Err(e) => {
+                io.err(&format!("{e}\n"));
+                return 1;
+            }
+        };
+        if ask(&dir, &json!({ "op": "ping" })).is_none() && start_with(io, true) != 0 {
+            return 1;
+        }
+        let Some(mut reply) = ask(&dir, &json!({ "op": "next", "wait": true })) else {
+            io.err("The designer stopped before Live sent anything.\n");
+            return 1;
+        };
+        if let Some(e) = reply["error"].as_str() {
+            io.err(&format!("{e}\n"));
+            return 1;
+        }
+        if let Some(what) = to_do(&reply) {
+            reply["do"] = json!(what);
+        }
+        io.out(&format!("{}\n", serde_json::to_string(&reply).unwrap_or_default()));
+        0
+    }
+
+    /// What the agent does with a request `--wait` printed, then waits again; nothing for a stop.
+    fn to_do(item: &Value) -> Option<String> {
+        let me = me();
+        let again = format!("then run {me} designer --wait again in the background.");
+        Some(match item["t"].as_str()? {
+            "draw" => format!("Write three versions of element (html and css, every selector starting with .v-root) as a JSON array of {{\"html\",\"css\"}} in a file, run {me} designer answer {} <file>, {again}", item["drawId"].as_str().unwrap_or("")),
+            "keep" | "apply" => format!("Put version into the source at element.source, run {me} designer applied {}, {again}", item["txId"].as_str().unwrap_or("")),
+            "remove" => format!("Delete element from the source at element.source, run {me} designer applied {}, {again}", item["txId"].as_str().unwrap_or("")),
+            _ => return None,
+        })
+    }
+
+    fn start_with(io: &mut Io, quiet: bool) -> i32 {
         let prepared = worktree(io).and_then(|t| session_dir(io, &t).map(|d| (t, d)));
         let (tree, dir) = match prepared {
             Ok(p) => p,
@@ -501,12 +703,14 @@ mod imp {
         use std::os::unix::io::AsRawFd;
         unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
         if ask(&dir, &json!({ "op": "ping" })).is_some_and(|r| r["ok"] == true) {
-            io.out(&format!("Already designing for {repo}. Run {} designer next to take Loop's next request.\n", me()));
+            if !quiet {
+                io.out(&format!("Already designing for {repo}. Run {} designer next to take Loop's next request.\n", me()));
+            }
             return 0;
         }
         let (agent_pid, agent_name) = agent();
         let Some(agent_start) = started(agent_pid) else {
-            io.err("Couldn't find the agent process the designer should live with.\n");
+            io.err(if sandboxed(&io.env) { SANDBOXED } else { "Couldn't find the agent process the designer should live with.\n" });
             return 1;
         };
         for f in ["ready", "error"] {
@@ -547,12 +751,16 @@ mod imp {
                 return 1;
             }
             if let Ok(state) = std::fs::read_to_string(dir.join("ready")) {
+                if quiet {
+                    return 0;
+                }
                 let me = me();
                 io.out(&format!(
                     "Designing for {repo} as long as this {agent_name} session runs.{}\n\
                      Now loop: run {me} designer next. It prints one JSON request and waits up to {NEXT_WAIT_SECS} s.\n\
-                     - draw: write three versions of element (html and css) as a JSON array of {{\"html\",\"css\"}} in a file, then run {me} designer answer <drawId> <file>. Follow steer if it has one.\n\
-                     - keep: put that version into the source at element.source, then run {me} designer applied <txId>.\n\
+                     - draw: write three versions of element (html and css) as a JSON array of {{\"html\",\"css\"}} in a file, then run {me} designer answer <drawId> <file>. Every css selector starts with .v-root, the version's root element: .v-root for the root itself, .v-root .card inside it. Follow steer if it has one.\n\
+                     - keep or apply: put that version into the source at element.source, then run {me} designer applied <txId>.\n\
+                     - remove: delete element from the source at element.source, then run {me} designer applied <txId>.\n\
                      - idle: run {me} designer next again.\n",
                     if state.trim() == "waiting" { " Loop isn't open yet; requests start when it is." } else { "" }
                 ));
@@ -646,7 +854,7 @@ mod imp {
 
     /// The origin a queued request is for: a draw's own, a keep's from the draw it applies.
     fn origin_of(item: &Value) -> String {
-        if item["t"] == "keep" { item["element"]["origin"].as_str() } else { item["origin"].as_str() }.unwrap_or("").to_string()
+        if item["t"] == "draw" { item["origin"].as_str() } else { item["element"]["origin"].as_str() }.unwrap_or("").to_string()
     }
 
     pub fn serve(args: &[String], io: &mut Io) -> i32 {
@@ -675,11 +883,17 @@ mod imp {
             return fail("Couldn't write the designer's token.");
         }
         let session_gen = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let register = json!({
-            "t": "register", "proto": 1, "sessionId": secret[..16], "sessionGen": session_gen,
-            "worktree": tree.to_string_lossy(), "repoName": tree.file_name().map(|n| n.to_string_lossy().into_owned()),
-            "agentName": agent_name, "pid": parent,
-        });
+        // `agent`: the session's key exactly as `agents running` lists it (and `--url` names as `agent`), so
+        // Loop ties this designer to the session it matched for a page, even with two sessions in one checkout
+        // (REN-2916). Read again at each registration: a session's MCP may connect after the designer starts.
+        let env = io.env.clone();
+        let fixed = register_frame(&secret[..16], session_gen, &tree, &agent_name, parent);
+        let agent_key = Arc::new(move || impeccable_mcp::presence::key_for_harness(&env, parent));
+        let register = move |agent: &Option<String>| {
+            let mut frame = fixed.clone();
+            frame["agent"] = json!(agent);
+            frame
+        };
         let shared = Arc::new(Shared { state: Mutex::new(State::default()), wake: Condvar::new(), writer: Mutex::new(None), tree: tree.clone() });
         let loop_path = loop_socket(io);
 
@@ -700,7 +914,8 @@ mod imp {
                         continue;
                     };
                     let _ = conn.set_write_timeout(Some(Duration::from_secs(2)));
-                    if send_line(&mut conn, &register).is_err() {
+                    let agent = agent_key();
+                    if send_line(&mut conn, &register(&agent)).is_err() {
                         std::thread::sleep(Duration::from_secs(2));
                         continue;
                     }
@@ -730,6 +945,23 @@ mod imp {
                         let _ = write_private(&dir.join("ready"), "connected");
                         said_ready = true;
                     }
+                    // The session's key can change while Loop stays connected (its MCP connects or restarts).
+                    // Then this connection is dropped, so the next registration names the key `agents running`
+                    // now lists and Loop can still match this designer (Greptile on #1931).
+                    let bound = Arc::new(std::sync::atomic::AtomicBool::new(true));
+                    if let Ok(watched) = reader.get_ref().try_clone() {
+                        let (bound, agent_key, agent) = (bound.clone(), agent_key.clone(), agent.clone());
+                        std::thread::spawn(move || loop {
+                            std::thread::sleep(Duration::from_secs(10));
+                            if !bound.load(std::sync::atomic::Ordering::Relaxed) {
+                                return;
+                            }
+                            if agent_key() != agent {
+                                let _ = watched.shutdown(std::net::Shutdown::Both);
+                                return;
+                            }
+                        });
+                    }
                     while let Some(msg) = read_line(&mut reader) {
                         // Connection-level refusal (superseded, account-changed, stopped, bad-frame): unbound, so stop.
                         if msg["t"] == "refused" && msg.get("txId").is_none() {
@@ -741,6 +973,7 @@ mod imp {
                         }
                         handle_from_loop(&shared, binding, msg);
                     }
+                    bound.store(false, std::sync::atomic::Ordering::Relaxed);
                     // Lost: whatever Loop asked for is void until it asks again on a new binding.
                     {
                         let mut w = shared.writer.lock().unwrap();
@@ -800,6 +1033,9 @@ mod imp {
 
     fn handle_from_loop(shared: &Shared, binding: u64, msg: Value) {
         let kind = msg["t"].as_str().unwrap_or("").to_string();
+        if kind == "remove" || kind == "apply" {
+            return take_drawless(shared, binding, &kind, &msg);
+        }
         let draw = msg["drawId"].as_str().unwrap_or("").to_string();
         if draw.is_empty() {
             return;
@@ -872,9 +1108,52 @@ mod imp {
         shared.wake.notify_all();
     }
 
+    /// What this designer tells Loop when it registers. `capabilities`: the requests it takes beyond draws and keeps,
+    /// so Loop sends a removal or an apply only to a designer that won't drop it.
+    fn register_frame(session_id: &str, session_gen: u64, tree: &Path, agent_name: &str, parent: u32) -> Value {
+        json!({
+            "t": "register", "proto": 1, "sessionId": session_id, "sessionGen": session_gen,
+            "worktree": tree.to_string_lossy(), "repoName": tree.file_name().map(|n| n.to_string_lossy().into_owned()),
+            "agentName": agent_name, "pid": parent, "capabilities": ["remove", "apply"],
+        })
+    }
+
+    /// A removal, or a version Instant drew, for the agent to write (REN-2916 wire addendum): a transaction of its own,
+    /// tied to no draw of this designer's. The agent sees the element with its origin and source inside it, as a keep's.
+    fn take_drawless(shared: &Shared, binding: u64, kind: &str, msg: &Value) {
+        let tx = msg["txId"].as_str().unwrap_or("").to_string();
+        let html_ok = msg["element"]["html"].is_string() && (kind == "remove" || msg["version"]["html"].is_string());
+        if tx.is_empty() || !html_ok {
+            return;
+        }
+        let mut element = msg["element"].clone();
+        element["origin"] = msg["origin"].clone();
+        element["source"] = msg["source"].clone();
+        let mut item = json!({ "t": kind, "txId": tx, "element": element });
+        if kind == "apply" {
+            item["version"] = msg["version"].clone();
+        }
+        if shared.state.lock().unwrap().keeps.contains_key(&tx) {
+            return;
+        }
+        if let Err(reason) = owner::check(&origin_of(&item), &shared.tree) {
+            refuse_to_loop(shared, binding, &tx, "", "not-your-server", Some(&reason));
+            return;
+        }
+        let mut st = shared.state.lock().unwrap();
+        if st.binding != binding || st.stop || st.keeps.contains_key(&tx) {
+            return;
+        }
+        st.keeps.insert(tx, Keep { draw: String::new(), handed: false });
+        st.queue.push_back(item);
+        shared.wake.notify_all();
+    }
+
     /// The next request for the agent, checked again as it is handed over: the port's owner may have
     /// changed while it waited.
-    fn next_item(shared: &Shared) -> Value {
+    /// `wait`: no deadline (`designer --wait`, a background task): only a request, a stop, or its caller going away
+    /// (`alive` false: the task was cancelled) ends it, never `idle`. A caller gone takes nothing off the queue.
+    fn next_item(shared: &Shared, wait: bool, alive: &dyn Fn() -> bool) -> Value {
         let until = Instant::now() + Duration::from_secs(NEXT_WAIT_SECS);
         loop {
             let (item, binding) = {
@@ -885,6 +1164,13 @@ mod imp {
                     }
                     if let Some(item) = st.queue.pop_front() {
                         break (item, st.binding);
+                    }
+                    if wait {
+                        if !alive() {
+                            return json!({ "t": "gone" });
+                        }
+                        st = shared.wake.wait_timeout(st, Duration::from_secs(1)).unwrap().0;
+                        continue;
                     }
                     let left = until.saturating_duration_since(Instant::now());
                     if left.is_zero() {
@@ -897,10 +1183,12 @@ mod imp {
             let tx = item["txId"].as_str().unwrap_or("").to_string();
             let checked = owner::check(&origin_of(&item), &shared.tree);
             let mut st = shared.state.lock().unwrap();
-            let live = st.binding == binding && binding != 0 && !st.stop && !matches!(st.draws.get(&draw), Some(Draw::Cancelled) | None);
+            // A removal or an apply belongs to no draw: only its binding has to hold.
+            let drawless = item["t"] == "remove" || item["t"] == "apply";
+            let live = st.binding == binding && binding != 0 && !st.stop && (drawless || !matches!(st.draws.get(&draw), Some(Draw::Cancelled) | None));
             match checked {
                 Ok(()) if live => {
-                    if item["t"] == "keep" {
+                    if item["t"] != "draw" {
                         match st.keeps.get_mut(&tx) {
                             Some(k) => k.handed = true,
                             None => continue,
@@ -922,6 +1210,38 @@ mod imp {
                 }
             }
         }
+    }
+
+    /// `next`'s reply to the agent; a request it can't be written to goes back for the agent's next `next`.
+    /// Whether the other end of an agent's connection is still there: a peek that reads end-of-file means it hung up
+    /// (a cancelled `designer --wait`), so its wait lets go of its thread and socket.
+    fn peer_open(fd: std::os::unix::io::RawFd) -> bool {
+        let mut byte = 0u8;
+        let got = unsafe { libc::recv(fd, (&mut byte as *mut u8).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
+        got != 0
+    }
+
+    fn hand_over(shared: &Shared, conn: &mut UnixStream, item: Value) {
+        if send_line(conn, &item).is_err() {
+            requeue(shared, item);
+        }
+    }
+
+    /// A request whose `next` was gone before it could hear it (the agent's shell timed the command out mid-wait):
+    /// back at the front, unhanded, for the agent's next `next`, which checks it again as any other.
+    fn requeue(shared: &Shared, item: Value) {
+        if !matches!(item["t"].as_str(), Some("draw" | "keep" | "remove" | "apply")) {
+            return;
+        }
+        let mut st = shared.state.lock().unwrap();
+        if item["t"] != "draw" {
+            match st.keeps.get_mut(item["txId"].as_str().unwrap_or("")) {
+                Some(k) => k.handed = false,
+                None => return,
+            }
+        }
+        st.queue.push_front(item);
+        shared.wake.notify_all();
     }
 
     fn answer(shared: &Shared, req: &Value) -> Value {
@@ -972,7 +1292,8 @@ mod imp {
         let tx = req["txId"].as_str().unwrap_or("").to_string();
         let binding = {
             let mut st = shared.state.lock().unwrap();
-            let ok = st.keeps.get(&tx).is_some_and(|k| k.handed && !matches!(st.draws.get(&k.draw), Some(Draw::Cancelled) | None));
+            // A removal's or an apply's transaction has no draw to outlive.
+            let ok = st.keeps.get(&tx).is_some_and(|k| k.handed && (k.draw.is_empty() || !matches!(st.draws.get(&k.draw), Some(Draw::Cancelled) | None)));
             if !ok {
                 return json!({ "error": format!("Keep {tx} isn't open: it wasn't handed to this designer, or Loop moved on.") });
             }
@@ -995,7 +1316,15 @@ mod imp {
         }
         let reply = match req["op"].as_str().unwrap_or("") {
             "ping" => json!({ "ok": true }),
-            "next" => next_item(shared),
+            "next" => {
+                use std::os::unix::io::AsRawFd;
+                let fd = conn.as_raw_fd();
+                let item = next_item(shared, req["wait"] == true, &|| peer_open(fd));
+                if item["t"] != "gone" {
+                    hand_over(shared, &mut conn, item);
+                }
+                return;
+            }
             "answer" => answer(shared, &req),
             "applied" => applied(shared, &req),
             "stop" => {
@@ -1036,6 +1365,43 @@ mod imp {
     mod tests {
         use super::*;
 
+        // Catches (Greptile on #2008) a cancelled background `designer --wait` holding its thread and socket until the
+        // next request: once its caller hangs up, the wait lets go within a second and takes nothing off the queue.
+        #[test]
+        fn a_cancelled_wait_lets_go_and_leaves_the_queue_alone() {
+            let (ours, _loops) = UnixStream::pair().unwrap();
+            let shared = Arc::new(Shared { state: Mutex::new(State::default()), wake: Condvar::new(), writer: Mutex::new(Some((1, ours))), tree: PathBuf::from("/") });
+            let (agent, theirs) = UnixStream::pair().unwrap();
+            use std::os::unix::io::AsRawFd;
+            let fd = theirs.as_raw_fd();
+            let waiting = { let shared = shared.clone(); std::thread::spawn(move || { let _keep = theirs; next_item(&shared, true, &|| peer_open(fd)) }) };
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!waiting.is_finished(), "a wait whose caller is there let go");
+            drop(agent);
+            let started = Instant::now();
+            assert_eq!(waiting.join().unwrap(), json!({ "t": "gone" }));
+            assert!(started.elapsed() < Duration::from_secs(3), "a cancelled wait held on");
+            assert!(shared.state.lock().unwrap().queue.is_empty());
+        }
+
+        // Catches (REN-2916, Paul's 9 Dec redirect) a background `designer --wait` that ends on its own: it must hold
+        // until Live sends something or the designer stops, never answer `idle`, so the harness wakes its agent only
+        // for real work; and what it prints says the one thing to do, then to wait again.
+        #[test]
+        fn a_wait_holds_until_a_stop_and_says_what_to_do_with_a_request() {
+            let (ours, _loops) = UnixStream::pair().unwrap();
+            let shared = Arc::new(Shared { state: Mutex::new(State::default()), wake: Condvar::new(), writer: Mutex::new(Some((1, ours))), tree: PathBuf::from("/") });
+            let waiting = { let shared = shared.clone(); std::thread::spawn(move || next_item(&shared, true, &|| true)) };
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!waiting.is_finished(), "a wait ended with nothing to do");
+            shared.stop();
+            assert_eq!(waiting.join().unwrap(), json!({ "t": "stopped" }));
+            let keep = to_do(&json!({ "t": "keep", "txId": "k1" })).unwrap();
+            assert!(keep.contains("designer applied k1") && keep.ends_with("designer --wait again in the background."), "{keep}");
+            assert!(to_do(&json!({ "t": "draw", "drawId": "d1" })).unwrap().contains("designer answer d1 <file>"));
+            assert_eq!(to_do(&json!({ "t": "stopped" })), None);
+        }
+
         // Catches (review on #1881) a valid keep refused as unknown-version: the versions reached Loop while the
         // draw still read Answering, so a keep that came straight back found nothing proposed to apply.
         #[test]
@@ -1073,6 +1439,180 @@ mod imp {
             shared.state.lock().unwrap().draws.insert("d1".into(), Draw::Cancelled);
             let again = answer(&shared, &json!({ "drawId": "d1", "versions": versions }));
             assert!(again.get("error").is_some(), "{again}");
+        }
+
+        // Catches (REN-2916 item 6) a request lost to an agent shell that killed `designer next` mid-wait: the serve
+        // took it for the dead command, its reply had nowhere to go, and Loop waited on versions no agent ever saw.
+        #[test]
+        fn a_request_its_next_never_heard_waits_for_the_next_next() {
+            let (ours, _loops) = UnixStream::pair().unwrap();
+            let shared = Arc::new(Shared {
+                state: Mutex::new(State::default()),
+                wake: Condvar::new(),
+                writer: Mutex::new(Some((1, ours))),
+                tree: PathBuf::from("/"),
+            });
+            let (mut agent, mut serve) = UnixStream::pair().unwrap();
+            send_line(&mut agent, &json!({ "token": "s", "op": "next" })).unwrap();
+            // Close `serve`'s write side before dropping `agent`: on macOS `socketpair` has no
+            // `SOCK_CLOEXEC`, so a sibling test spawning `lsof`/`ps` can inherit `agent`'s fd
+            // before `FIOCLEX` and keep `serve` writable across `drop(agent)`.
+            serve.shutdown(std::net::Shutdown::Write).unwrap();
+            drop(agent);
+            let draw = json!({ "t": "draw", "drawId": "d1", "txId": "t1" });
+            let keep = json!({ "t": "keep", "drawId": "d1", "txId": "t2" });
+            {
+                let mut st = shared.state.lock().unwrap();
+                st.keeps.insert("t2".into(), Keep { draw: "d1".into(), handed: true });
+                st.queue.push_back(json!({ "t": "draw", "drawId": "d2", "txId": "t3" }));
+            }
+            // The agent's end is gone: each reply can't be written, so neither request is lost.
+            hand_over(&shared, &mut serve, keep);
+            hand_over(&shared, &mut serve, draw);
+            hand_over(&shared, &mut serve, json!({ "t": "idle" }));
+            let st = shared.state.lock().unwrap();
+            let order: Vec<_> = st.queue.iter().map(|i| i["txId"].clone()).collect();
+            assert_eq!(order, [json!("t1"), json!("t2"), json!("t3")]);
+            assert!(!st.keeps["t2"].handed, "a keep no agent heard reads as handed");
+        }
+
+        // Catches a removal or an apply lost the same way: they have no draw, but their transaction still waits on
+        // the agent, so a dead `next` must hand them back too.
+        #[test]
+        fn a_removal_or_apply_its_next_never_heard_waits_for_the_next_next() {
+            let (ours, _loops) = UnixStream::pair().unwrap();
+            let shared = Arc::new(Shared {
+                state: Mutex::new(State::default()),
+                wake: Condvar::new(),
+                writer: Mutex::new(Some((1, ours))),
+                tree: PathBuf::from("/"),
+            });
+            let (mut agent, mut serve) = UnixStream::pair().unwrap();
+            send_line(&mut agent, &json!({ "token": "s", "op": "next" })).unwrap();
+            // Close `serve`'s write side before dropping `agent`: on macOS `socketpair` has no
+            // `SOCK_CLOEXEC`, so a sibling test spawning `lsof`/`ps` can inherit `agent`'s fd
+            // before `FIOCLEX` and keep `serve` writable across `drop(agent)`.
+            serve.shutdown(std::net::Shutdown::Write).unwrap();
+            drop(agent);
+            {
+                let mut st = shared.state.lock().unwrap();
+                st.keeps.insert("r1".into(), Keep { draw: String::new(), handed: true });
+                st.keeps.insert("a1".into(), Keep { draw: String::new(), handed: true });
+            }
+            hand_over(&shared, &mut serve, json!({ "t": "apply", "txId": "a1", "element": {}, "version": {} }));
+            hand_over(&shared, &mut serve, json!({ "t": "remove", "txId": "r1", "element": {} }));
+            let st = shared.state.lock().unwrap();
+            let order: Vec<_> = st.queue.iter().map(|i| i["txId"].clone()).collect();
+            assert_eq!(order, [json!("r1"), json!("a1")]);
+            assert!(!st.keeps["r1"].handed && !st.keeps["a1"].handed, "a removal or apply no agent heard reads as handed");
+        }
+
+        // Catches (REN-2916) Loop sending a removal or an apply to a designer that never said it takes them.
+        #[test]
+        fn registering_says_it_takes_removals_and_applies() {
+            let frame = register_frame("s", 1, Path::new("/tmp/tavola"), "claude", 7);
+            assert_eq!((frame["t"].clone(), frame["repoName"].clone()), (json!("register"), json!("tavola")));
+            assert_eq!(frame["capabilities"], json!(["remove", "apply"]));
+        }
+
+        // Catches (REN-2916, Delete on a pick) a removal or an Instant version dropped for having no draw: the agent
+        // never heard it, and Loop waited on a source change nobody was asked to make.
+        #[test]
+        fn a_removal_and_an_apply_reach_the_agent_and_their_applied_reaches_loop() {
+            // The page's server: this test, listening and accepting, so the port-owner check finds it.
+            let page = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = page.local_addr().unwrap();
+            let origin = format!("http://127.0.0.1:{}", at.port());
+            let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let server = {
+                let done = done.clone();
+                std::thread::spawn(move || {
+                    let mut held = Vec::new();
+                    for c in page.incoming() {
+                        if done.load(std::sync::atomic::Ordering::SeqCst) {
+                            break;
+                        }
+                        held.push(c);
+                    }
+                })
+            };
+            let (ours, loops) = UnixStream::pair().unwrap();
+            let shared = Arc::new(Shared {
+                state: Mutex::new(State::default()),
+                wake: Condvar::new(),
+                writer: Mutex::new(Some((1, ours))),
+                tree: PathBuf::from("/"),
+            });
+            shared.state.lock().unwrap().binding = 1;
+            let element = json!({ "name": "Reserve", "html": "<div class=\"reserve\"></div>", "css": "" });
+            let source = json!({ "file": "book.html", "line": 118 });
+            handle_from_loop(&shared, 1, json!({ "t": "remove", "txId": "r1", "origin": origin, "element": element, "source": source }));
+            handle_from_loop(&shared, 1, json!({ "t": "apply", "txId": "a1", "origin": origin, "element": element, "source": source, "version": { "html": "<b>Reserve</b>", "css": "" } }));
+            // An apply without its version is no request.
+            handle_from_loop(&shared, 1, json!({ "t": "apply", "txId": "a2", "origin": origin, "element": element, "source": source }));
+
+            let removal = next_item(&shared, false, &|| true);
+            assert_eq!((removal["t"].clone(), removal["txId"].clone()), (json!("remove"), json!("r1")), "{removal}");
+            assert_eq!((removal["element"]["origin"].clone(), removal["element"]["source"].clone()), (json!(origin), source.clone()));
+            let apply = next_item(&shared, false, &|| true);
+            assert_eq!((apply["t"].clone(), apply["version"]["html"].clone()), (json!("apply"), json!("<b>Reserve</b>")), "{apply}");
+            assert!(shared.state.lock().unwrap().queue.is_empty(), "an apply without its version was queued");
+
+            let mut from_loop = BufReader::new(loops);
+            for tx in ["r1", "a1"] {
+                let said = applied(&shared, &json!({ "txId": tx }));
+                assert_eq!(said["ok"], true, "{said}");
+                let mut line = String::new();
+                from_loop.read_line(&mut line).unwrap();
+                assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({ "t": "applied", "txId": tx }));
+            }
+            // Once, each.
+            assert!(applied(&shared, &json!({ "txId": "r1" })).get("error").is_some());
+            // The page's server stops: one last connection wakes it to see it's done, and its connections close with it.
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(at);
+            server.join().unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod unrooted_tests {
+    use super::unrooted;
+
+    // Catches (REN-2916, pristine-live's film) an agent's `.card { … }` reaching Loop, where sanitize drops it and the
+    // version looks unchanged: the first selector sanitize would drop is named, inside @media too.
+    #[test]
+    fn names_the_first_selector_sanitize_would_drop() {
+        assert_eq!(unrooted(".card { color: red }").as_deref(), Some(".card"));
+        assert_eq!(unrooted(".v-root, .card { color: red }").as_deref(), Some(".card"));
+        assert_eq!(unrooted(".v-root-ish { color: red }").as_deref(), Some(".v-root-ish"));
+        assert_eq!(unrooted("@media (min-width: 40em) { .v-root { gap: 1rem } h2 { margin: 0 } }").as_deref(), Some("h2"));
+        assert_eq!(unrooted("@supports (display: grid) { @media print { .x {} } }").as_deref(), Some(".x"));
+    }
+
+    // Catches a refusal of css sanitize keeps: rooted selectors, comments, strings and blocks it never judges.
+        // Catches (Greptile on #1931): an unclosed grouping rule ending in a multi-byte character panicking
+    // `designer answer` instead of answering.
+    #[test]
+    fn an_unclosed_block_never_panics() {
+        assert_eq!(unrooted("@media all { .v-root { --label: café"), None);
+        assert_eq!(unrooted("@media all { .card { --label: café").as_deref(), Some(".card"));
+    }
+
+#[test]
+    fn passes_what_sanitize_keeps() {
+        for css in [
+            "",
+            ".v-root { display: grid }",
+            ".v-root .card, .v-root>h2, .v-root:hover, .v-root.big, .v-root[data-x=\"a,b\"] { color: red }",
+            "/* .card { } */ .v-root { content: \"} .card {\" }",
+            "@keyframes fade { from { opacity: 0 } to { opacity: 1 } } .v-root { animation: fade 1s }",
+            "@media (max-width: 30em) { .v-root .card { padding: 0 } }",
+            "@font-face { font-family: X; src: local(X) } @import url(x.css);",
+            ".v-root :is(.a, .b) { color: red }",
+        ] {
+            assert_eq!(unrooted(css), None, "{css}");
         }
     }
 }

@@ -31,7 +31,7 @@ Flags:
                      .impeccable/config.local.json or config.json, then BROWSER, then
                      the platform opener) and wait for it (60 s unless
                      --wait-for-browser says otherwise). On a harness with its own
-                     browser (Cursor, Claude Code) the flag is ignored unless
+                     browser (Grok Build, Claude Code) the flag is ignored unless
                      IMPECCABLE_BROWSER or the config's `browser` names one: the
                      page comes from the harness browser, never a second window
   --target <path>    optional; the file that renders the element (the boot's --target)
@@ -50,7 +50,7 @@ Flags:
                      the target.
 
 With no page connected and neither --open nor --wait-for-browser, the verdict
-is browser_needed with devUrl and the harness's way to open it (Cursor
+is browser_needed with devUrl and the harness's way to open it (Grok Build
 browser_navigate, Claude Code's Browser pane, Codex: --open or the user), so no
 second browser is ever launched behind a harness that has one.
 
@@ -254,7 +254,7 @@ fn open_ignored_note(result: &Map<String, Value>) -> &'static str {
 fn open_in_harness_hint(harness: &str, dev_url: &str, self_cmd: &str) -> String {
     let _ = self_cmd;
     match harness {
-        "cursor" => format!("Open {} with browser_navigate (Cursor's browser; it reuses the tab already on that origin).", dev_url),
+        "cursor" => format!("Open {} with browser_navigate (Grok Build's browser; it reuses the tab already on that origin).", dev_url),
         "claude-code" => format!("Open {} in the Browser pane: navigate the tab already on that origin (tabs_context lists them), or preview_start with that URL when the pane is closed.", dev_url),
         "codex" => format!("Codex has no browser tool: rerun this command with --open (the system browser opens {}), or give the user that URL.", dev_url),
         _ => format!("Open {} with your harness's browser tool, reusing a tab already on that origin; without one, rerun this command with --open (the system browser), or give the user that URL.", dev_url),

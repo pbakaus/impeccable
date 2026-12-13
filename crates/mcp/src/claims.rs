@@ -637,7 +637,7 @@ pub fn find(env: &HashMap<String, String>, cwd: &Path) -> Option<Place> {
     let hash = session_hash(harness.name, &session);
     let rebind = home.join("claims").join(format!("{hash}.json"));
     let earlier = read_private(&rebind).and_then(|r| r["name"].as_str().map(str::to_string));
-    let (project, branch) = impeccable_account::health::repo_key_and_branch(&cwd.display().to_string(), env).unwrap_or_default();
+    let (project, branch) = impeccable_account::repo::repo_key_and_branch(&cwd.display().to_string(), env).unwrap_or_default();
     Some(Place {
         harness: harness.name,
         session,

@@ -147,7 +147,7 @@ Surfaces are neutral paper (chroma 0) and type is ink: no warm cast, no dark sec
 
 ## Typography
 
-Extension pages cannot load web fonts, so the shared surface matches the site faces from system stacks: Avenir Next for everything read, Avenir Next Condensed for the wordmark, ui-monospace for keys, selectors, counts and the tag. The popup and the walks panel bundle Alumni Sans and Albert Sans in the extension package; Alumni Sans at weight 200 sets the big words, such as the popup's count.
+Extension pages cannot load web fonts, so the shared surface matches the site faces from system stacks: Avenir Next for everything read, Avenir Next Condensed for the wordmark, ui-monospace for keys, selectors, counts and the tag. The popup and the walks panel bundle Alumni Sans, Albert Sans and JetBrains Mono in the extension package; Alumni Sans at weight 200 sets the big words, such as the popup's count.
 
 **The Mono Means Machine Rule.** Selectors, counts, section labels and tags are mono, as in the agent. Labels are uppercase and tracked (0.12em).
 

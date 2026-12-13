@@ -68,7 +68,6 @@ const CLAUDE_LAUNCHER: &str = "${CLAUDE_PROJECT_DIR}/.claude/skills/impeccable/s
 const AGENTS_LAUNCHER: &str = ".agents/skills/impeccable/scripts/impeccable";
 const CURSOR_LAUNCHER: &str = ".cursor/skills/impeccable/scripts/impeccable";
 const GITHUB_LAUNCHER: &str = "$(git rev-parse --show-toplevel)/.github/skills/impeccable/scripts/impeccable";
-const GROK_LAUNCHER: &str = ".grok/skills/impeccable/scripts/impeccable";
 
 fn guarded_hook_command(launcher: &str) -> String {
     crate::hook_markers::guarded_launcher_hook_command(&format!("\"{launcher}\""), "hook")
@@ -105,8 +104,7 @@ pub fn claude_manifest_for_command(cmd: &str) -> Value {
     ])
 }
 
-/// Claude-shaped hook events (`buildClaudeCompatibleHooks`); Grok's manifest
-/// has no SessionStart (`buildGrokHooksManifest`), so the entry is opt-in.
+/// Claude-shaped hook events (`buildClaudeCompatibleHooks`).
 fn claude_compatible_hooks(matcher: &str, cmd: &str, session_identity: bool) -> Value {
     let mut events = Vec::new();
     if session_identity {
@@ -133,23 +131,15 @@ fn claude_manifest() -> Value {
     claude_manifest_for_command(&guarded_hook_command(CLAUDE_LAUNCHER))
 }
 
-fn grok_manifest() -> Value {
-    grok_manifest_for(cfg!(windows))
-}
-
-/// Grok's manifest for one platform (tests compare it with install's on any host).
-pub fn grok_manifest_for(win32: bool) -> Value {
-    let command = if win32 {
-        crate::hook_markers::windows_launcher_hook_command(GROK_LAUNCHER, "hook")
-    } else {
-        guarded_hook_command(GROK_LAUNCHER)
-    };
-    obj(vec![("hooks", claude_compatible_hooks("Edit|Write|MultiEdit", &command, false))])
-}
-
 fn agents_manifest() -> Value {
-    let cmd = &guarded_hook_command(AGENTS_LAUNCHER);
-    let win = &crate::hook_markers::windows_launcher_hook_command(AGENTS_LAUNCHER, "hook");
+    codex_manifest_for_launcher(AGENTS_LAUNCHER)
+}
+
+/// Codex `hooks.json` manifest (PostToolUse + Stop) for an arbitrary launcher path.
+pub fn codex_manifest_for_launcher(launcher: &str) -> Value {
+    let posix_launcher = launcher.replace('\\', "/");
+    let cmd = &guarded_hook_command(&posix_launcher);
+    let win = &crate::hook_markers::windows_launcher_hook_command(launcher, "hook");
     obj(vec![(
         "hooks",
         obj(vec![
@@ -327,14 +317,6 @@ pub const HOOK_MANIFEST_TARGETS: &[ManifestTarget] = &[
         user_settings: false,
     },
     ManifestTarget {
-        provider: ".grok",
-        skill_rel: ".grok/skills/impeccable",
-        dest_rel: ".grok/hooks/impeccable.json",
-        shared_dest_rel: None,
-        manifest: grok_manifest,
-        user_settings: false,
-    },
-    ManifestTarget {
         provider: ".gemini",
         skill_rel: ".gemini/skills/impeccable",
         dest_rel: ".gemini/settings.json",
@@ -413,11 +395,10 @@ mod tests {
             (".agents", "codex-hooks.json"),
             (".cursor", "cursor-hooks.json"),
             (".github", "github-hooks.json"),
-            (".grok", "grok-hooks.json"),
             (".gemini", "gemini-settings.json"),
         ] {
-            // Grok's and Gemini's Windows commands intentionally differ from the POSIX JS output.
-            if cfg!(windows) && matches!(provider, ".grok" | ".gemini") {
+            // Gemini's Windows commands intentionally differ from the POSIX JS output.
+            if cfg!(windows) && provider == ".gemini" {
                 continue;
             }
             let target = HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == provider).unwrap();
@@ -441,13 +422,6 @@ mod tests {
             assert_eq!(hooks[event][0]["hooks"][0]["command"], guarded, "{event}");
         }
         assert_eq!(hooks["SessionStart"][0]["hooks"][0]["statusMessage"], "Preparing build session");
-    }
-
-    #[test]
-    fn grok_manifest_has_no_session_start() {
-        let manifest = grok_manifest();
-        let keys: Vec<&str> = manifest["hooks"].as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, ["PostToolUse", "Stop"]);
     }
 
     /// The two-entry, unguarded manifest earlier `hooks on` runs wrote is not

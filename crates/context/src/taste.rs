@@ -141,7 +141,29 @@ pub fn block(env: &HashMap<String, String>) -> Option<String> {
     block_for(env, None)
 }
 
-pub fn block_for(env: &HashMap<String, String>, focus: Option<&str>) -> Option<String> {
+/// Whether the cache [`block_for`] reads says the person's Taste has settled: the service
+/// served a distilled principle (`settled: true`). Only for the repository this boot is in, since
+/// a repository's principle can be what settled it; [`block_for`] decides whether there is a
+/// Taste to print at all.
+pub fn settled_for(env: &HashMap<String, String>, focus: Option<&str>) -> bool {
+    accepted(env, focus).is_some_and(|v| settled_in(&v, env))
+}
+
+fn settled_in(v: &Value, env: &HashMap<String, String>) -> bool {
+    v["settled"] == true
+        && v["repository"].as_str() == env.get("IMPECCABLE_TASTE_REPOSITORY").map(String::as_str)
+}
+
+/// The Taste block and whether that same cache says Taste has settled, from one read of the file,
+/// so a refresh replacing it in between can't pair one reply's block with another's marker.
+pub fn block_and_settled(env: &HashMap<String, String>, focus: Option<&str>) -> Option<(String, bool)> {
+    let v = accepted(env, focus)?;
+    Some((render(&v, env)?, settled_in(&v, env)))
+}
+
+/// The taste cache for `focus` when context may use it: Taste not switched off, this service's,
+/// ready, and fetched within the last day.
+fn accepted(env: &HashMap<String, String>, focus: Option<&str>) -> Option<Value> {
     if disabled(env) { return None; }
     let home = env.get("IMPECCABLE_HOME").filter(|s| !s.is_empty())
         .map(std::path::PathBuf::from).or_else(|| {
@@ -154,6 +176,14 @@ pub fn block_for(env: &HashMap<String, String>, focus: Option<&str>) -> Option<S
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
     let fetched = v["fetchedAt"].as_u64()?;
     if v["state"] != "ready" || fetched > now || now - fetched > 86400 { return None; }
+    Some(v)
+}
+
+pub fn block_for(env: &HashMap<String, String>, focus: Option<&str>) -> Option<String> {
+    render(&accepted(env, focus)?, env)
+}
+
+fn render(v: &Value, env: &HashMap<String, String>) -> Option<String> {
     let mut rules = rules(&v["rules"]);
     if env.get("IMPECCABLE_TASTE_REPOSITORY").is_some_and(|repository| v["repository"].as_str() == Some(repository.as_str())) {
         rules.extend(self::rules(&v["repositoryRules"]));
@@ -165,6 +195,17 @@ pub fn block_for(env: &HashMap<String, String>, focus: Option<&str>) -> Option<S
         out.push_str(&format!("\n- {label}: {}", rule["text"].as_str()?));
     }
     Some(out)
+}
+
+/// The account's line on how to apply a settled Taste, from the cache [`block_for`] reads: control
+/// characters removed and whitespace collapsed, never cut short (it is one paragraph, not a rule).
+/// `None` when the cache carries none. Context prints it only where the person asked to skip
+/// directions and their Taste has settled (REN-3182).
+pub fn apply_for(env: &HashMap<String, String>, focus: Option<&str>) -> Option<String> {
+    let v = accepted(env, focus)?;
+    let apply = v["apply"].as_str()?.chars().filter(|c| !c.is_control()).collect::<String>();
+    let apply = apply.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!apply.is_empty()).then_some(apply)
 }
 
 #[cfg(test)]
@@ -202,6 +243,78 @@ mod tests {
     }
 
     #[test]
+    fn settled_reads_only_the_cache_the_taste_block_accepts() {
+        // Catches (REN-3182): TASTE_SETTLED from a stale, foreign, not-ready or other repository's
+        // cache, or with no Taste printed at all.
+        let home = std::env::temp_dir().join(format!("taste-settled-{}-{}",
+            std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut env = HashMap::from([
+            ("IMPECCABLE_HOME".into(), home.to_string_lossy().into_owned()),
+            ("HOME".into(), home.to_string_lossy().into_owned()),
+            ("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into()),
+            ("IMPECCABLE_NO_STALENESS_CHECK".into(), "1".into()),
+            ("IMPECCABLE_NO_TELEMETRY".into(), "1".into()),
+        ]);
+        let path = home.join("taste.json");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let settled = json!({"version":1,"issuer":expected_issuer(&env),"fetchedAt":now,"state":"ready","settled":true,
+            "repository":null,"rules":[{"id":"one","text":"Keep corners square.","direction":"prefer"}]});
+        let token = crate::context_cli::TASTE_SETTLED;
+        let output = |env: &HashMap<String, String>| {
+            let (mut io, cap) = Io::captured("", home.clone(), env.clone());
+            assert_eq!(crate::context_cli::run(&[], &mut io), 0);
+            let bytes = cap.stdout.borrow().clone();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let printed = |env: &HashMap<String, String>| output(env).lines().filter(|l| *l == token).count();
+        // Absent: no cache.
+        assert!(!settled_for(&env, None));
+        assert_eq!(printed(&env), 0);
+        // On: its own part, right before the Taste block.
+        std::fs::write(&path, settled.to_string()).unwrap();
+        assert!(settled_for(&env, None));
+        let text = output(&env);
+        assert_eq!(text.lines().filter(|l| *l == token).count(), 1, "{text}");
+        assert!(text.contains(&format!("\n{token}\n\n---\n\n{INTRO}")) || text.starts_with(&format!("{token}\n\n---\n\n{INTRO}")), "{text}");
+        // Off, or absent from an older service.
+        for value in [json!(false), json!("true"), json!(1), Value::Null] {
+            let mut v = settled.clone();
+            v["settled"] = value.clone();
+            std::fs::write(&path, v.to_string()).unwrap();
+            assert!(!settled_for(&env, None), "{value}");
+            assert_eq!(printed(&env), 0, "{value}");
+            assert!(output(&env).contains(INTRO));
+        }
+        // Stale, not ready, or no rules to print.
+        for (key, value) in [("fetchedAt", json!(now - 86400 - 60)), ("state", json!("empty")), ("rules", json!([]))] {
+            let mut v = settled.clone();
+            v[key] = value;
+            std::fs::write(&path, v.to_string()).unwrap();
+            assert_eq!(printed(&env), 0, "{key}");
+        }
+        // Another repository's served slice: its principle may be what settled it.
+        let mut other = settled.clone();
+        other["repository"] = json!("owner/other");
+        std::fs::write(&path, other.to_string()).unwrap();
+        assert!(!settled_for(&env, None));
+        env.insert("IMPECCABLE_TASTE_REPOSITORY".into(), "owner/other".into());
+        assert!(settled_for(&env, None));
+        env.insert("IMPECCABLE_TASTE_REPOSITORY".into(), "owner/repo".into());
+        assert!(!settled_for(&env, None));
+        env.remove("IMPECCABLE_TASTE_REPOSITORY");
+        // Wrong issuer, and Taste switched off.
+        std::fs::write(&path, settled.to_string()).unwrap();
+        env.insert("IMPECCABLE_ACCOUNT_URL".into(), "http://127.0.0.1:8787".into());
+        assert!(!settled_for(&env, None));
+        assert_eq!(printed(&env), 0);
+        env.remove("IMPECCABLE_ACCOUNT_URL");
+        env.insert("IMPECCABLE_NO_TASTE".into(), "1".into());
+        assert_eq!(printed(&env), 0);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn context_reads_only_recent_ready_small_cache_and_sanitizes_again() {
         let home = std::env::temp_dir().join(format!("taste-context-{}-{}",
             std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
@@ -233,6 +346,13 @@ mod tests {
         assert!(focused.ends_with("- Prefer: Repository rule"));
         assert!(focused.starts_with(&expected));
         env.remove("IMPECCABLE_TASTE_REPOSITORY");
+        // The account's apply line never joins the block; apply_for reads it, cleaned and whole.
+        assert_eq!(apply_for(&env, Some("motion")), None);
+        let mut applied = ready.clone();
+        applied["apply"] = json!("Treat these\n rules as settled.");
+        std::fs::write(home.join("taste-motion.json"), applied.to_string()).unwrap();
+        assert_eq!(block_for(&env, Some("motion")), Some(expected.clone()));
+        assert_eq!(apply_for(&env, Some("motion")).as_deref(), Some("Treat these rules as settled."));
 
         env.insert("IMPECCABLE_ACCOUNT_URL".into(), "http://127.0.0.1:8787".into());
         assert!(block(&env).is_none());

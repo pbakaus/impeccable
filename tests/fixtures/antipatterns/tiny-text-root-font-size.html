@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>tiny-text reads rem against the root font size</title>
+<!--
+  A rem length is read against the root element's font size, not a fixed
+  16px. This page scales the root to 62.5% (10px), the common pattern that
+  makes 1rem easy to do in your head: 1.1rem is 11px, 1.6rem is 16px. Read
+  against 16px the same declarations would be 17.6px and 25.6px, and the small
+  copy below would pass. The browser engine reads the computed px, so both
+  engines flag the same four paragraphs.
+-->
+<style>
+  html { font-size: 62.5%; }
+  body { font-family: system-ui, sans-serif; font-size: 1.6rem; color: #1a1a1a; background: #fff; margin: 24px; }
+  .col { display: inline-block; width: 440px; vertical-align: top; }
+  h2 { font-size: 20px; margin: 0 0 16px; }
+  p { margin: 0 0 16px; line-height: 1.5; }
+</style>
+</head>
+<body>
+
+<div class="col" id="fails">
+  <h2>Fails</h2>
+
+  <!-- 1.1rem on a 10px root: 11px -->
+  <p class="fail-11" style="font-size: 1.1rem">Three agents at forty dollars a seat, with the report cited line by line so a reviewer can check every claim before it ships to the client.</p>
+
+  <!-- 1.15rem: 11.5px -->
+  <p class="fail-11-5" style="font-size: 1.15rem">Two reviewers and one owner for each change, with the audit trail kept next to the work so nobody has to ask who approved what or when it went out.</p>
+
+  <!-- 0.9rem: 9px -->
+  <p class="fail-9" style="font-size: 0.9rem">Read receipts and delivery notes stay on the page for thirty days, then roll up into the weekly summary that the account owner receives on Monday morning.</p>
+
+  <!-- em under a rem parent: 1.1rem is 11px, so 1em inside it stays 11px -->
+  <div style="font-size: 1.1rem"><p class="fail-inherited" style="font-size: 1em">Notes from the last review are kept with the draft, and the open questions are listed under it so the next reader can pick them up without a call.</p></div>
+</div>
+
+<div class="col" id="passes">
+  <h2>Passes</h2>
+
+  <!-- 1.2rem: 12px -->
+  <p class="pass-12" style="font-size: 1.2rem">Three agents at forty dollars a seat, with the report cited line by line so a reviewer can check every claim before it ships to the client.</p>
+
+  <!-- 1.4rem: 14px -->
+  <p class="pass-14" style="font-size: 1.4rem">Two reviewers and one owner for each change, with the audit trail kept next to the work so nobody has to ask who approved what or when it went out.</p>
+
+  <!-- 1.6rem: 16px, the same as the body -->
+  <p class="pass-16" style="font-size: 1.6rem">Read receipts and delivery notes stay on the page for thirty days, then roll up into the weekly summary that the account owner receives on Monday morning.</p>
+
+  <!-- px is untouched by the root: 14px -->
+  <p class="pass-px" style="font-size: 14px">Notes from the last review are kept with the draft, and the open questions are listed under it so the next reader can pick them up without a call.</p>
+
+  <!-- em of a rem parent: 1.6rem is 16px, so 0.8em inside it is 12.8px -->
+  <div style="font-size: 1.6rem"><p class="pass-em-of-rem" style="font-size: 0.8em">Notes from the last review are kept with the draft, and the open questions are listed under it so the next reader can pick them up without a call.</p></div>
+</div>
+
+</body>
+</html>

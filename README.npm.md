@@ -1,13 +1,13 @@
 # Impeccable CLI
 
-Impeccable is the bar for what you ship when you build with AI agents. This CLI installs the Impeccable skill into your coding agent, and its detector scans HTML, CSS, JSX, TSX, Vue, and Svelte files for 62 deterministic rules, including AI-generated UI tells, accessibility violations, and general design quality problems.
+Impeccable is the bar for what you ship when you build with AI agents. This CLI installs the Impeccable skill into your coding agent, and its detector scans HTML, CSS, JSX, TSX, Vue, and Svelte files for 63 deterministic rules, including AI-generated UI tells, accessibility violations, and general design quality problems.
 
 The npm package is a small launcher. It runs the `impeccable` engine binary for your platform, installed alongside it as an optional dependency (`@impeccable/cli-<os>-<arch>`), and falls back to a per-user cache or a one-time download when that package is missing.
 
 ## Quick Start
 
 ```bash
-# Set up: installs skills into your AI harness (Claude, Cursor, Gemini, etc.). No account needed.
+# Set up: installs skills into your AI harness (Claude, Grok Build, Gemini, etc.). No account needed.
 npx impeccable install
 
 # Non-interactive install for a specific scope
@@ -70,7 +70,7 @@ Upload that log with `github/codeql-action/upload-sarif` (`sarif_file: impeccabl
 
 **Quality**: tiny body text, cramped padding, long line lengths, small touch targets
 
-62 deterministic detector rules in total. See the full catalog at [impeccable.style/slop](https://impeccable.style/slop).
+63 deterministic detector rules in total. See the full catalog at [impeccable.style/slop](https://impeccable.style/slop).
 
 ## Exit Codes
 
@@ -105,7 +105,7 @@ Binary lookup order: `IMPECCABLE_BIN`, the platform package, `~/.impeccable/bin/
 
 ## Part of Impeccable
 
-This CLI is part of [Impeccable](https://impeccable.style), a cross-provider design skill pack for AI-powered development tools. The full suite includes 24 commands for Claude, Cursor, GitHub Copilot, Gemini, Codex, Hermes Agent, Veto, and more.
+This CLI is part of [Impeccable](https://impeccable.style), a cross-provider design skill pack for AI-powered development tools. The full suite includes 24 commands for Claude, Grok Build, GitHub Copilot, Gemini, Codex, Hermes Agent, Veto, and more.
 
 ## License
 

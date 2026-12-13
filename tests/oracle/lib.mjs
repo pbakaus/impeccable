@@ -335,6 +335,8 @@ export function buildInvocation(c, { impl, bin, ws, isolatedHome }) {
     // Sign-in is closed, as on production before launch, and never read from the network.
     IMPECCABLE_NO_SIGN_IN_OFFER: '1',
     DO_NOT_TRACK: '1',
+    // Opting out no longer means offline: this skips the roll request and the update check.
+    IMPECCABLE_OFFLINE: '1',
     // Seed references are salted per user; a pinned salt keeps goldens stable.
     IMPECCABLE_SEED_SALT: 'oracle',
     ...(c.isolateHome === false ? {} : { HOME: isolatedHome, USERPROFILE: isolatedHome, CLAUDE_CONFIG_DIR: '' }),

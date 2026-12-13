@@ -20,7 +20,7 @@ export const PROVIDERS = {
     provider: 'cursor',
     providerTags: ['cursor'],
     configDir: '.cursor',
-    displayName: 'Cursor',
+    displayName: 'Grok Build',
     frontmatterFields: ['license', 'compatibility', 'metadata'],
     // Cursor subagents: `.cursor/agents/<name>.md` at repo level,
     // `~/.cursor/agents/` at user level. Project agents take precedence over
@@ -183,23 +183,6 @@ export const PROVIDERS = {
     configDir: '.veto',
     displayName: 'Veto',
     frontmatterFields: ['license', 'compatibility', 'metadata'],
-  },
-  grok: {
-    provider: 'grok',
-    providerTags: ['grok'],
-    configDir: '.grok',
-    displayName: 'Grok Build',
-    // Grok's skill frontmatter matches the Agent Skills spec plus Claude-style
-    // extensions (user-invocable, argument-hint, allowed-tools, model, effort).
-    // See https://docs.x.ai/build/features/skills-plugins-marketplaces and
-    // ~/.grok/docs/user-guide/08-skills.md.
-    frontmatterFields: ['user-invocable', 'argument-hint', 'license', 'compatibility', 'metadata', 'allowed-tools'],
-    // Project/user agents are markdown with YAML frontmatter (Claude-compatible).
-    agentFormat: 'claude-md',
-    emitHooks: 'grok',
-    // Grok discovers project hooks from `.grok/hooks/*.json` (not a single
-    // settings.json). Claude tool-name matchers alias to Grok tools.
-    hooksManifestRel: 'hooks/impeccable.json',
   },
   antigravity: {
     provider: 'antigravity',

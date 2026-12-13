@@ -40,7 +40,7 @@ describe('workflow execution boundaries', () => {
   // on the `release` environment, even if secrets are added later.
   test('release.yml publishes only from the release-environment job, and only on an explicit real dispatch', () => {
     const release = workflows['release.yml'];
-    expect(release.permissions).toEqual({ contents: 'read' });
+    expect(release.permissions).toEqual({ actions: 'read', contents: 'read' });
     expect(Object.keys(release.on)).toEqual(['workflow_dispatch']);
     expect(release.on.workflow_dispatch.inputs.dry_run.default).toBe(true);
     const publish = release.jobs.publish;
@@ -48,8 +48,14 @@ describe('workflow execution boundaries', () => {
     expect(publish.if).toContain("github.event_name == 'workflow_dispatch'");
     expect(publish.if).toContain('inputs.dry_run == false');
     // Only the approval-gated job may write or mint OIDC tokens, and only these.
-    expect(publish.permissions).toEqual({ contents: 'write', 'id-token': 'write' });
+    expect(publish.permissions).toEqual({ actions: 'read', contents: 'write', 'id-token': 'write' });
     expect(JSON.stringify(publish.steps[0])).toContain('RELEASE_ENVIRONMENT_PROTECTED');
+    // REN-3447: Step 1 also verifies real GitHub required_reviewers via API before checkout/OIDC.
+    expect(JSON.stringify(publish.steps[0])).toContain('/environments/release');
+    expect(JSON.stringify(publish.steps[0])).toContain('required_reviewers');
+    const releaseEnvGate = release.jobs.gates.steps.find((st) => String(st.run ?? '').includes('check-release-environment.mjs'));
+    expect(releaseEnvGate).toBeDefined();
+    expect(releaseEnvGate.env?.GITHUB_TOKEN).toBe('${{ github.token }}');
     for (const [name, job] of Object.entries(release.jobs)) {
       if (name !== 'publish') expect(job.permissions, name).toBeUndefined();
       const text = JSON.stringify(job);
@@ -67,7 +73,7 @@ describe('workflow execution boundaries', () => {
   // names a secret.
   test('promote.yml promotes only from the release-environment job, and only on an explicit real dispatch', () => {
     const promote = workflows['promote.yml'];
-    expect(promote.permissions).toEqual({ contents: 'read' });
+    expect(promote.permissions).toEqual({ actions: 'read', contents: 'read' });
     expect(Object.keys(promote.on)).toEqual(['workflow_dispatch']);
     expect(promote.on.workflow_dispatch.inputs.dry_run.default).toBe(true);
     expect(promote.concurrency.group).toBe(workflows['release.yml'].concurrency.group);
@@ -76,6 +82,12 @@ describe('workflow execution boundaries', () => {
     expect(job.if).toContain("github.event_name == 'workflow_dispatch'");
     expect(job.if).toContain('inputs.dry_run == false');
     expect(JSON.stringify(job.steps[0])).toContain('RELEASE_ENVIRONMENT_PROTECTED');
+    // REN-3447: Step 1 also verifies real GitHub required_reviewers via API before checkout/secrets.
+    expect(JSON.stringify(job.steps[0])).toContain('/environments/release');
+    expect(JSON.stringify(job.steps[0])).toContain('required_reviewers');
+    expect(job.steps[0].env?.GITHUB_TOKEN).toBe('${{ github.token }}');
+    const promoteGatesStep = promote.jobs.gates.steps.find((st) => String(st.run ?? '').includes('release-promote.mjs gates'));
+    expect(promoteGatesStep?.env?.GITHUB_TOKEN).toBe('${{ github.token }}');
     for (const [name, j] of Object.entries(promote.jobs)) {
       expect(j.permissions, name).toBeUndefined();
       if (name !== 'promote') {

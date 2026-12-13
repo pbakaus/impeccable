@@ -1,23 +1,26 @@
-// The detector's findings as one list: Chrome's side panel and Firefox's popup draw it (popup/popup.js). One row per
-// rule with its count, AI tells first, then quality, then advisories; a row opens to that rule's elements (selector and
-// detail), ending with Turn this rule off (`onMute`, when given). Hovering an element outlines it on the page, a click
-// brings it into view (`onHover`, `onReveal`). Built with text nodes only: selectors and details come from the page.
+// The detector's findings as one list: Chrome's side panel and Firefox's popup draw it (popup/popup.js). The whole
+// page's findings first, then AI tells, quality and advisories; one row per rule with its count. A row opens to that
+// rule's elements (selector and detail), ending with Turn this rule off (`onMute`, when given). Hovering an element
+// outlines it on the page, a click brings it into view (`onHover`, `onReveal`). Built with text nodes only: selectors
+// and details come from the page.
 // Needs ImpeccableReport (findings-report.js).
 globalThis.ImpeccableFindingsList = (() => {
-  const ORDER = ['slop', 'quality', 'advisory'];
+  const ORDER = ['page', 'slop', 'quality', 'advisory'];
 
-  /** The findings by category, then by rule, in ORDER; each rule with its elements. */
+  /** The findings by group, then by rule, in ORDER; each rule with its elements. The whole page's: most findings first. */
   function group(findings) {
-    const { presentationCategory } = globalThis.ImpeccableReport;
+    const { presentationCategory, CATEGORY_LABELS } = globalThis.ImpeccableReport;
     const categories = new Map(ORDER.map((key) => [key, new Map()]));
     for (const item of findings) {
       for (const finding of item.findings) {
-        const rules = categories.get(presentationCategory(finding));
+        const rules = categories.get(item.isPageLevel === true ? 'page' : presentationCategory(finding));
         if (!rules.has(finding.type)) rules.set(finding.type, { type: finding.type, name: finding.name, items: [] });
-        rules.get(finding.type).items.push({ selector: item.selector, detail: finding.detail, isPageLevel: item.isPageLevel === true, isHidden: item.isHidden === true });
+        rules.get(finding.type).items.push({ selector: item.selector, place: item.place, detail: finding.detail, isPageLevel: item.isPageLevel === true, isHidden: item.isHidden === true });
       }
     }
-    return ORDER.filter((key) => categories.get(key).size).map((key) => ({ key, label: globalThis.ImpeccableReport.CATEGORY_LABELS[key], rules: [...categories.get(key).values()] }));
+    const labels = { page: 'Whole page', ...CATEGORY_LABELS };
+    const sorted = (key, rules) => (key === 'page' ? rules.sort((a, b) => b.items.length - a.items.length) : rules);
+    return ORDER.filter((key) => categories.get(key).size).map((key) => ({ key, label: labels[key], rules: sorted(key, [...categories.get(key).values()]) }));
   }
 
   function el(tag, className, text) {
@@ -33,10 +36,27 @@ globalThis.ImpeccableFindingsList = (() => {
   /** Which rules are open, per list, kept as the list is drawn again (a scan's results arrive in steps). */
   const opened = new WeakMap();
 
+  /** A finding about the whole page: a skipped heading as its two headings and the level to use, any other in its own words. */
+  function pageRow({ detail }) {
+    const row = el('div', 'fl-page');
+    const skip = /^<(h\d)> "(.*)" followed by <(h\d)> "(.*)" \(missing (h\d)\)$/.exec(detail);
+    if (!skip) {
+      row.textContent = detail;
+      return row;
+    }
+    // The detector keeps a heading's first 60 characters.
+    const words = (text) => (text.length >= 60 ? `${text.trimEnd()}…` : text);
+    const [, from, before, to, after, use] = skip;
+    const say = el('span', 'fl-say');
+    say.append(el('code', 'fl-level', from), el('span', '', ` ${words(before)} `), el('span', 'fl-to', '→'), el('span', '', ' '), el('code', 'fl-level', to), el('span', '', ` ${words(after)} `));
+    row.append(say, el('span', 'fl-use', `Use ${use}`));
+    return row;
+  }
+
   /** One element: a button that outlines it and brings it into view; one with nothing to point at, plain words. */
   function elementRow(item, { onHover, onReveal }) {
-    const where = item.isPageLevel ? 'Whole page' : item.selector;
-    const pointable = !item.isPageLevel && !item.isHidden;
+    if (item.isPageLevel) return pageRow(item);
+    const pointable = !item.isHidden;
     const row = el(pointable ? 'button' : 'div', 'fl-el');
     if (pointable) {
       row.setAttribute('type', 'button');
@@ -48,24 +68,26 @@ globalThis.ImpeccableFindingsList = (() => {
       row.addEventListener('blur', () => onHover(null));
       row.addEventListener('click', () => onReveal(item.selector));
     }
-    row.append(el('code', 'fl-sel', where), el('span', 'fl-detail', item.isHidden ? `${item.detail} (hidden on the page)` : item.detail));
+    row.append(el('code', 'fl-sel', item.selector), el('span', 'fl-detail', item.isHidden ? `${item.detail} (hidden on the page)` : item.detail));
     return row;
   }
 
-  function ruleRow(rule, open, handlers) {
+  /** `group`: the group it is in. A rule can be in two, the whole page's and its own, each row opening by itself. */
+  function ruleRow(rule, group, open, handlers) {
+    const id = group === 'page' ? `page:${rule.type}` : rule.type;
     const li = el('li', 'fl-rule');
     const head = el('button', 'fl-head');
     head.setAttribute('type', 'button');
-    head.dataset.key = `rule:${rule.type}`;
+    head.dataset.key = `rule:${id}`;
     const elements = el('ul', 'fl-els');
     const show = (isOpen) => {
       head.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
       elements.hidden = !isOpen;
     };
-    show(open.has(rule.type));
+    show(open.has(id));
     head.addEventListener('click', () => {
-      if (open.has(rule.type)) open.delete(rule.type); else open.add(rule.type);
-      show(open.has(rule.type));
+      if (open.has(id)) open.delete(id); else open.add(id);
+      show(open.has(id));
     });
     head.append(el('span', 'fl-name', rule.name), el('span', 'fl-n', String(rule.items.length)));
     for (const item of rule.items) {
@@ -77,7 +99,7 @@ globalThis.ImpeccableFindingsList = (() => {
     const page = globalThis.ImpeccableReport?.pageFor?.(rule.type);
     if (page) {
       const learn = el('a', 'fl-learn', 'What this is');
-      learn.dataset.key = `learn:${rule.type}`;
+      learn.dataset.key = `learn:${id}`;
       learn.setAttribute('href', page);
       learn.setAttribute('target', '_blank');
       learn.setAttribute('rel', 'noopener noreferrer');
@@ -88,7 +110,7 @@ globalThis.ImpeccableFindingsList = (() => {
     if (handlers.onMute) {
       const mute = el('button', 'fl-mute', 'Turn this rule off');
       mute.setAttribute('type', 'button');
-      mute.dataset.key = `mute:${rule.type}`;
+      mute.dataset.key = `mute:${id}`;
       mute.addEventListener('click', () => handlers.onMute(rule.type));
       const last = el('li');
       last.append(mute);
@@ -114,8 +136,10 @@ globalThis.ImpeccableFindingsList = (() => {
       const section = el('section', 'fl-group');
       section.dataset.category = key;
       const list = el('ul', 'fl-rules');
-      for (const rule of rules) list.append(ruleRow(rule, open, { onHover, onReveal, onMute }));
-      section.append(el('h3', 'fl-h', label), list);
+      for (const rule of rules) list.append(ruleRow(rule, key, open, { onHover, onReveal, onMute }));
+      // A page may name a group in its own words (`data-label-<key>` on the container); the copied report keeps the shared names.
+      const own = container.dataset?.[`label${key[0].toUpperCase()}${key.slice(1)}`];
+      section.append(el('h3', 'fl-h', own || label), list);
       return section;
     });
     container.replaceChildren(...sections);
@@ -125,5 +149,5 @@ globalThis.ImpeccableFindingsList = (() => {
     }
   }
 
-  return { group, render };
+  return { group, pageRow, render };
 })();

@@ -24,14 +24,14 @@ pub struct Metadata {
     pub authorization_endpoint: String,
     pub token_endpoint: String,
     pub revocation_endpoint: Option<String>,
-    /// The service lists `health:write` in `scopes_supported`, which it does
-    /// only while design health is switched on there. Asking for a scope it
-    /// doesn't list fails the sign-in with `invalid_scope`.
-    pub health: bool,
     pub setup: bool,
-    pub foundations: bool,
     pub taste: bool,
+    /// Server is running Taste as an opt-in beta (`impeccable_taste_beta`):
+    /// the CLI asks for no Taste scopes on sign-in and lets the server's own
+    /// per-user opt-in decide whether to grant them.
+    pub taste_beta: bool,
     pub design: bool,
+    pub design_read: bool,
     pub critiques: bool,
     /// `worlds:read`, for `impeccable world` (`crate::world`).
     pub worlds: bool,
@@ -83,31 +83,31 @@ pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> 
     let authorization_endpoint = s("authorization_endpoint").filter(|e| browser_safe(e, account));
     let token_endpoint = s("token_endpoint").filter(|e| on_origin(e, &account.issuer));
     let revocation_endpoint = s("revocation_endpoint").filter(|e| on_origin(e, &account.issuer));
-    let health = doc
-        .get("scopes_supported")
-        .and_then(|v| v.as_array())
-        .is_some_and(|a| a.iter().any(|s| s == HEALTH_SCOPE));
-    let foundations = doc
-        .get("scopes_supported")
-        .and_then(|v| v.as_array())
-        .is_some_and(|a| a.iter().any(|s| s == FOUNDATIONS_SCOPE));
+    // Taste is an opt-in beta unless the server explicitly advertises
+    // `impeccable_taste_beta: false` (GA). Missing or malformed metadata fails
+    // closed so older or unknown servers never receive unsolicited Taste scope requests.
+    let taste_beta = doc.get("impeccable_taste_beta") != Some(&serde_json::Value::Bool(false));
     match (authorization_endpoint, token_endpoint) {
         (Some(authorization_endpoint), Some(token_endpoint)) => Ok(Metadata {
             authorization_endpoint,
             token_endpoint,
             revocation_endpoint,
-            health,
             setup: doc
                 .get("scopes_supported")
                 .and_then(|v| v.as_array())
                 .is_some_and(|a| a.iter().any(|s| s == "setup:write")),
-            foundations,
-            taste: doc.get("scopes_supported").and_then(|v| v.as_array())
-                .is_some_and(|a| a.iter().any(|s| s == TASTE_READ_SCOPE)),
+            taste: !taste_beta
+                && doc.get("scopes_supported").and_then(|v| v.as_array())
+                    .is_some_and(|a| a.iter().any(|s| s == TASTE_READ_SCOPE)),
+            taste_beta,
             design: doc
                 .get("scopes_supported")
                 .and_then(|v| v.as_array())
                 .is_some_and(|a| a.iter().any(|s| s == DESIGN_SCOPE)),
+            design_read: doc
+                .get("scopes_supported")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| a.iter().any(|s| s == DESIGN_READ_SCOPE)),
             critiques: doc
                 .get("scopes_supported")
                 .and_then(|v| v.as_array())
@@ -124,7 +124,10 @@ pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> 
                 let listed = doc.get("scopes_supported").and_then(|v| v.as_array());
                 MCP_SCOPES
                     .into_iter()
-                    .filter(|m| listed.is_some_and(|a| a.iter().any(|s| s == m)))
+                    .filter(|m| {
+                        !(taste_beta && matches!(*m, TASTE_READ_SCOPE | "taste:write"))
+                            && listed.is_some_and(|a| a.iter().any(|s| s == m))
+                    })
                     .collect()
             } else {
                 Vec::new()
@@ -137,15 +140,13 @@ pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> 
 /// Uploading saved critique reports (`crate::critiques`).
 pub const CRITIQUES_SCOPE: &str = "critiques:write";
 
-/// Uploading design health results (`crate::health`).
-pub const HEALTH_SCOPE: &str = "health:write";
 pub const DESIGN_SCOPE: &str = "design:write";
+
+/// Reading account-served DESIGN.md files (`crate::design_file`).
+pub const DESIGN_READ_SCOPE: &str = "design:read";
 
 /// Reading standing design preferences.
 pub const TASTE_READ_SCOPE: &str = "taste:read";
-
-/// Uploading foundations evidence, separately consented from detector counts.
-pub const FOUNDATIONS_SCOPE: &str = "foundations:write";
 
 /// Reading a catalog world's seed (`crate::world`).
 pub const WORLDS_SCOPE: &str = "worlds:read";
@@ -157,10 +158,9 @@ pub const JOURNEYS_SCOPE: &str = "journeys:start";
 pub(crate) fn scopes(meta: &Metadata) -> String {
     let mut scopes = SCOPES.to_string();
     for (offered, scope) in [
-        (meta.health, HEALTH_SCOPE),
         (meta.setup, "setup:write"),
-        (meta.foundations, FOUNDATIONS_SCOPE),
         (meta.design, DESIGN_SCOPE),
+        (meta.design_read, DESIGN_READ_SCOPE),
         (meta.critiques, CRITIQUES_SCOPE),
         (meta.taste, TASTE_READ_SCOPE),
         (meta.worlds, WORLDS_SCOPE),
@@ -205,6 +205,9 @@ pub struct Pending {
     /// Your setup on the app's own origin (the authorization endpoint's), where a
     /// finished sign-in sends the browser.
     setup_url: Option<String>,
+    /// The plan / trial page on the authorization endpoint's origin, where a
+    /// `plan_required` callback sends the browser.
+    plan_url: Option<String>,
     /// The page a sign-in that didn't finish shows, naming the command to try again.
     fail_page: String,
 }
@@ -260,9 +263,29 @@ fn setup_url(authorization_endpoint: &str) -> Option<String> {
         .then(|| format!("{}/app/-/setup?signed-in=cli", origin.ascii_serialization()))
 }
 
+/// `<origin of the authorization endpoint>/app/-/plan`.
+fn plan_url(authorization_endpoint: &str) -> Option<String> {
+    let url = url::Url::parse(authorization_endpoint).ok()?;
+    let origin = url.origin();
+    origin
+        .is_tuple()
+        .then(|| format!("{}/app/-/plan", origin.ascii_serialization()))
+}
+
 /// Bind the loopback listener and build the authorization URL.
 /// `retry`: the command a sign-in that didn't finish names on its page.
 pub fn start(account: &Account, meta: &Metadata, retry: &str) -> Result<Pending, String> {
+    start_with_loop(account, meta, retry, false)
+}
+
+/// [`start`], optionally adding `loop=1` so the browser consent page asks
+/// whether connecting also signs in Loop on this Mac.
+pub fn start_with_loop(
+    account: &Account,
+    meta: &Metadata,
+    retry: &str,
+    loop_opt_in: bool,
+) -> Result<Pending, String> {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|e| format!("could not open a local port for sign-in: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -270,15 +293,21 @@ pub fn start(account: &Account, meta: &Metadata, retry: &str) -> Result<Pending,
     let (verifier, challenge) = pkce();
     let state = random_b64(24);
     let mut url = url::Url::parse(&meta.authorization_endpoint).map_err(|e| e.to_string())?;
-    url.query_pairs_mut()
-        .append_pair("response_type", "code")
-        .append_pair("client_id", CLIENT_ID)
-        .append_pair("redirect_uri", &redirect_uri)
-        .append_pair("code_challenge", &challenge)
-        .append_pair("code_challenge_method", "S256")
-        .append_pair("resource", &account.resource())
-        .append_pair("scope", &scopes(meta))
-        .append_pair("state", &state);
+    {
+        let mut qp = url.query_pairs_mut();
+        qp.append_pair("response_type", "code")
+            .append_pair("client_id", CLIENT_ID)
+            .append_pair("redirect_uri", &redirect_uri)
+            .append_pair("code_challenge", &challenge)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("resource", &account.resource())
+            .append_pair("scope", &scopes(meta))
+            .append_pair("state", &state)
+            .append_pair("plan_redirect", "1");
+        if loop_opt_in {
+            qp.append_pair("loop", "1");
+        }
+    }
     Ok(Pending {
         listener,
         redirect_uri,
@@ -290,6 +319,7 @@ pub fn start(account: &Account, meta: &Metadata, retry: &str) -> Result<Pending,
             .map(str::to_string)
             .collect(),
         setup_url: setup_url(&meta.authorization_endpoint),
+        plan_url: plan_url(&meta.authorization_endpoint),
         fail_page: fail_page(retry),
     })
 }
@@ -298,6 +328,7 @@ pub fn start(account: &Account, meta: &Metadata, retry: &str) -> Result<Pending,
 pub enum CallbackError {
     StateMismatch,
     WrongIssuer,
+    PlanRequired(Option<String>),
     Denied(String),
     Malformed,
     TimedOut,
@@ -311,6 +342,12 @@ impl std::fmt::Display for CallbackError {
             }
             CallbackError::WrongIssuer => {
                 f.write_str("the sign-in answer came from a different account service")
+            }
+            CallbackError::PlanRequired(Some(url)) => {
+                write!(f, "Impeccable requires a Pro or Team plan. Start your 14-day trial at {url}")
+            }
+            CallbackError::PlanRequired(None) => {
+                f.write_str("Impeccable requires a Pro or Team plan.")
             }
             CallbackError::Denied(code) if code == "access_denied" => {
                 f.write_str("sign-in was declined")
@@ -404,6 +441,18 @@ impl Pending {
                 code,
                 Callback { stream: Some(stream), setup_url: self.setup_url.clone(), fail_page: self.fail_page.clone() },
             ))),
+            Some(Err(CallbackError::PlanRequired(ref url))) => {
+                match url {
+                    Some(plan_url) => {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 303 See Other\r\nlocation: {plan_url}\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                        );
+                    }
+                    None => page(&mut stream, &self.fail_page),
+                }
+                Some(Err(CallbackError::PlanRequired(url.clone())))
+            }
             Some(Err(e)) => {
                 page(&mut stream, &self.fail_page);
                 Some(Err(e))
@@ -434,6 +483,9 @@ impl Pending {
             return Some(Err(CallbackError::WrongIssuer));
         }
         if let Some(error) = seen.get("error") {
+            if error == "plan_required" {
+                return Some(Err(CallbackError::PlanRequired(self.plan_url.clone())));
+            }
             let code = if error.len() <= 64
                 && error
                     .bytes()
@@ -489,7 +541,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 pub struct Tokens {
     pub setup: bool,
-    pub foundations: bool,
     pub taste: bool,
     pub scopes: Option<Vec<String>>,
     pub access_token: String,
@@ -516,7 +567,10 @@ fn tokens(v: serde_json::Value, fallback: &[String]) -> Result<Tokens, ApiError>
         v.get("expires_in").and_then(|e| e.as_u64()),
     ) {
         (Some(access_token), Some(refresh_token), Some(expires_in)) if bearer => {
-            // RFC 6749: omission means the requested (or previously held) scope.
+            // RFC 6749 §5.1: an omitted `scope` means the requested (on exchange) or
+            // previously held (on refresh) scope. During Taste beta (`impeccable_taste_beta`
+            // absent, malformed, or `true`), `pending.requested_scopes` omits `taste:read`
+            // and `taste:write`, so an omitted token `scope` never grants Taste by fallback.
             let scopes: Vec<String> = match v.get("scope") {
                 None => fallback.to_vec(),
                 Some(serde_json::Value::String(s)) => {
@@ -530,7 +584,6 @@ fn tokens(v: serde_json::Value, fallback: &[String]) -> Result<Tokens, ApiError>
             };
             Ok(Tokens {
                 setup: scopes.iter().any(|s| s == "setup:write"),
-                foundations: scopes.iter().any(|s| s == FOUNDATIONS_SCOPE),
                 taste: scopes.iter().any(|s| s == TASTE_READ_SCOPE),
                 scopes: Some(scopes),
                 access_token,
@@ -660,12 +713,12 @@ mod scope_tests {
             authorization_endpoint: String::new(),
             token_endpoint: String::new(),
             revocation_endpoint: None,
-            health: false,
             setup: false,
-            foundations: false,
             design: false,
+            design_read: false,
             critiques: false,
             taste,
+            taste_beta: false,
             worlds: false,
             journeys: false,
             mcp,
@@ -680,17 +733,18 @@ mod scope_tests {
 
     #[test]
     fn feature_scopes_compose_only_when_advertised() {
+        // Design health and Foundations uploads left the CLI (REN-3177): their scopes are never asked for.
         for mask in 0..256 {
             let meta = Metadata {
                 authorization_endpoint: String::new(),
                 token_endpoint: String::new(),
                 revocation_endpoint: None,
-                health: mask & 1 != 0,
                 setup: mask & 2 != 0,
-                foundations: mask & 4 != 0,
                 design: mask & 8 != 0,
+                design_read: mask & 1 != 0,
                 critiques: mask & 16 != 0,
                 taste: mask & 32 != 0,
+                taste_beta: false,
                 worlds: mask & 64 != 0,
                 journeys: mask & 128 != 0,
                 mcp: Vec::new(),
@@ -698,10 +752,10 @@ mod scope_tests {
             let requested = scopes(&meta);
             let requested: Vec<_> = requested.split_whitespace().collect();
             assert_eq!(&requested[..2], &["account:read", "rules:read"]);
+            assert!(!requested.contains(&"health:write") && !requested.contains(&"foundations:write"));
             for (bit, scope) in [
-                (1, HEALTH_SCOPE),
+                (1, DESIGN_READ_SCOPE),
                 (2, "setup:write"),
-                (4, FOUNDATIONS_SCOPE),
                 (8, DESIGN_SCOPE),
                 (16, CRITIQUES_SCOPE),
                 (32, TASTE_READ_SCOPE),
@@ -719,7 +773,6 @@ mod scope_tests {
             )
             .unwrap();
             assert_eq!(granted.setup, meta.setup);
-            assert_eq!(granted.foundations, meta.foundations);
             assert_eq!(granted.taste, meta.taste);
             assert_eq!(
                 granted
@@ -740,9 +793,7 @@ mod omitted_scope_regressions {
     #[test]
     fn omitted_scope_preserves_requested_or_held_features() {
         for scope in [
-            HEALTH_SCOPE,
             "setup:write",
-            FOUNDATIONS_SCOPE,
             DESIGN_SCOPE,
             CRITIQUES_SCOPE,
             TASTE_READ_SCOPE,
@@ -751,11 +802,156 @@ mod omitted_scope_regressions {
             let grant = tokens(serde_json::json!({"access_token":"test-access", "refresh_token":"test-refresh", "expires_in":900, "token_type":"Bearer"}), &fallback).unwrap();
             assert_eq!(grant.scopes.as_ref(), Some(&fallback), "{scope}");
             assert_eq!(grant.setup, scope == "setup:write");
-            assert_eq!(grant.foundations, scope == FOUNDATIONS_SCOPE);
             assert_eq!(grant.taste, scope == TASTE_READ_SCOPE);
             let narrowed = tokens(serde_json::json!({"access_token":"test-access", "refresh_token":"test-refresh", "expires_in":900, "token_type":"Bearer", "scope":""}), &fallback).unwrap();
             assert_eq!(narrowed.scopes, Some(vec![]));
-            assert!(!narrowed.setup && !narrowed.foundations && !narrowed.taste);
+            assert!(!narrowed.setup && !narrowed.taste);
+        }
+    }
+
+    #[test]
+    fn start_with_loop_adds_loop_param_only_when_requested() {
+        let account = Account {
+            issuer: "https://api.impeccable.style".into(),
+            home: std::env::temp_dir(),
+        };
+        let meta = Metadata {
+            authorization_endpoint: "https://impeccable.style/app/oauth/authorize".into(),
+            token_endpoint: "https://api.impeccable.style/oauth/token".into(),
+            revocation_endpoint: None,
+            setup: false,
+            taste: false,
+            taste_beta: false,
+            critiques: false,
+            design: false,
+            design_read: false,
+            worlds: false,
+            journeys: false,
+            mcp: vec![],
+        };
+        let plain = start(&account, &meta, "impeccable login").unwrap();
+        let plain_url = url::Url::parse(&plain.url).unwrap();
+        assert!(!plain_url.query_pairs().any(|(k, _)| k == "loop"), "{}", plain.url);
+
+        let with_loop = start_with_loop(&account, &meta, "impeccable login", true).unwrap();
+        let loop_url = url::Url::parse(&with_loop.url).unwrap();
+        assert!(loop_url.query_pairs().any(|(k, v)| k == "loop" && v == "1"), "{}", with_loop.url);
+        assert!(plain_url.query_pairs().any(|(k, v)| k == "plan_redirect" && v == "1"), "{}", plain.url);
+    }
+
+    #[test]
+    fn plan_required_callback_explains_why_and_redirects_to_plan_page() {
+        let account = Account {
+            issuer: "https://api.impeccable.style".into(),
+            home: std::env::temp_dir(),
+        };
+        let meta = Metadata {
+            authorization_endpoint: "https://impeccable.style/app/oauth/authorize".into(),
+            token_endpoint: "https://api.impeccable.style/oauth/token".into(),
+            revocation_endpoint: None,
+            setup: false,
+            taste: false,
+            taste_beta: false,
+            critiques: false,
+            design: false,
+            design_read: false,
+            worlds: false,
+            journeys: false,
+            mcp: vec![],
+        };
+        let pending = start(&account, &meta, "impeccable login").unwrap();
+        let redirect = url::Url::parse(&pending.redirect_uri).unwrap();
+        let port = redirect.port().unwrap();
+        let state = pending.state.clone();
+        let client_handle = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let req = format!(
+                "GET /callback?error=plan_required&state={state}&iss=https%3A%2F%2Fapi.impeccable.style HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            let _ = stream.read_to_string(&mut resp);
+            resp
+        });
+        let err = match pending.wait(&account.issuer, Duration::from_secs(5)) {
+            Err(e) => e,
+            Ok(_) => panic!("expected PlanRequired callback error"),
+        };
+        let resp = client_handle.join().unwrap();
+        assert_eq!(
+            err,
+            CallbackError::PlanRequired(Some("https://impeccable.style/app/-/plan".into()))
+        );
+        assert_eq!(
+            err.to_string(),
+            "Impeccable requires a Pro or Team plan. Start your 14-day trial at https://impeccable.style/app/-/plan"
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 303 See Other\r\nlocation: https://impeccable.style/app/-/plan\r\n"),
+            "{resp}"
+        );
+    }
+
+    #[test]
+    fn missing_or_malformed_taste_beta_metadata_suppresses_taste_scopes() {
+        let cases: &[(&str, Option<serde_json::Value>, bool)] = &[
+            ("missing", None, true),
+            ("true", Some(serde_json::json!(true)), true),
+            ("string-false", Some(serde_json::json!("false")), true),
+            ("zero", Some(serde_json::json!(0)), true),
+            ("null", Some(serde_json::json!(null)), true),
+            ("explicit-false", Some(serde_json::json!(false)), false),
+        ];
+        for (label, flag, expect_beta) in cases {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let issuer = format!("http://{}", listener.local_addr().unwrap());
+            let mut doc = serde_json::json!({
+                "issuer": issuer,
+                "authorization_endpoint": format!("{issuer}/authorize"),
+                "token_endpoint": format!("{issuer}/token"),
+                "code_challenge_methods_supported": ["S256"],
+                "authorization_response_iss_parameter_supported": true,
+                "impeccable_cli_mcp": true,
+                "scopes_supported": ["entitlement:read", "taste:read", "taste:write", "needs-you:read"]
+            });
+            if let Some(v) = flag {
+                doc["impeccable_taste_beta"] = v.clone();
+            }
+            let body = doc.to_string();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+            });
+            let account = Account {
+                issuer,
+                home: std::env::temp_dir(),
+            };
+            let meta = metadata(&Client::new(&account), &account).unwrap();
+            server.join().unwrap();
+            assert_eq!(meta.taste_beta, *expect_beta, "{label}");
+            assert_eq!(meta.taste, !*expect_beta, "{label}");
+            let requested = scopes(&meta);
+            assert_eq!(
+                requested.split_whitespace().any(|s| s == TASTE_READ_SCOPE),
+                !*expect_beta,
+                "{label}: {requested}"
+            );
+            assert_eq!(
+                requested.split_whitespace().any(|s| s == "taste:write"),
+                !*expect_beta,
+                "{label}: {requested}"
+            );
+            assert!(
+                requested.split_whitespace().any(|s| s == "needs-you:read"),
+                "{label}: {requested}"
+            );
         }
     }
 }

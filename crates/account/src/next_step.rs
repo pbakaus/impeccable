@@ -5,15 +5,25 @@
 
 use std::collections::HashMap;
 
-/// `<self> login`, the command a sign-in failure names.
-pub fn login_command(env: &HashMap<String, String>) -> String {
-    let own = env
-        .get("IMPECCABLE_SELF")
+/// How this CLI was started: the skill's launcher path or npm shim value when
+/// `IMPECCABLE_SELF` is set, else `npx impeccable`, which works with or without
+/// a global install.
+pub fn cli_prefix(env: &HashMap<String, String>) -> String {
+    env.get("IMPECCABLE_SELF")
         .map(|v| v.trim())
         .filter(|v| !v.is_empty())
         .map(|v| impeccable_common::launcher::printed_self(v, std::path::Path::new(v).is_file()))
-        .unwrap_or_else(|| "npx impeccable".to_string());
-    format!("{own} login")
+        .unwrap_or_else(|| "npx impeccable".to_string())
+}
+
+/// `<self> <subcommand>`, spelled the way this run was started.
+pub fn command(env: &HashMap<String, String>, subcommand: &str) -> String {
+    format!("{} {subcommand}", cli_prefix(env))
+}
+
+/// `<self> login`, the command a sign-in failure names.
+pub fn login_command(env: &HashMap<String, String>) -> String {
+    command(env, "login")
 }
 
 /// ` Run \`<self> login\`.`: the closing words of a sign-in failure line.

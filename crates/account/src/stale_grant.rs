@@ -29,11 +29,10 @@ pub(crate) fn offers(account: &Account, scope: &str, within: Duration) -> bool {
 
 /// The scopes a sign-in asks for beyond the base ones, each only while the service
 /// lists it (`oauth::scopes`).
-const OPTIONAL: [&str; 7] = [
-    oauth::HEALTH_SCOPE,
+const OPTIONAL: [&str; 6] = [
     "setup:write",
-    oauth::FOUNDATIONS_SCOPE,
     oauth::DESIGN_SCOPE,
+    oauth::DESIGN_READ_SCOPE,
     oauth::CRITIQUES_SCOPE,
     oauth::TASTE_READ_SCOPE,
     oauth::WORLDS_SCOPE,
@@ -41,10 +40,9 @@ const OPTIONAL: [&str; 7] = [
 
 fn offered(m: &oauth::Metadata, scope: &str) -> bool {
     match scope {
-        oauth::HEALTH_SCOPE => m.health,
-        oauth::FOUNDATIONS_SCOPE => m.foundations,
         oauth::TASTE_READ_SCOPE => m.taste,
         oauth::DESIGN_SCOPE => m.design,
+        oauth::DESIGN_READ_SCOPE => m.design_read,
         oauth::CRITIQUES_SCOPE => m.critiques,
         oauth::WORLDS_SCOPE => m.worlds,
         oauth::JOURNEYS_SCOPE => m.journeys,
@@ -53,23 +51,9 @@ fn offered(m: &oauth::Metadata, scope: &str) -> bool {
     }
 }
 
-fn denied_path(account: &Account, login: u64) -> std::path::PathBuf {
-    account.dir().join(format!("health-denied-{login}"))
-}
-
-/// The service refused this sign-in's health upload (403). Sign-ins from
-/// before 4.9 stored no scopes, so for health only a refusal is evidence.
-pub(crate) fn note_health_denied(account: &Account, login: u64) {
-    let _ = store::write_private(&denied_path(account, login), b"403");
-}
 
 fn holds(account: &Account, state: &State, scope: &str) -> bool {
     match scope {
-        oauth::HEALTH_SCOPE => store::read_private(&denied_path(account, state.login))
-            .ok()
-            .flatten()
-            .is_none(),
-        oauth::FOUNDATIONS_SCOPE => state.foundations,
         oauth::TASTE_READ_SCOPE => state.taste,
         "setup:write" => store::read_private(&account.dir().join("setup-grant.json"))
             .ok()
@@ -122,7 +106,7 @@ pub(crate) fn mark_shown(account: &Account, login: u64) {
     let _ = store::write_private(&notice_path(account, login), b"shown");
 }
 
-/// `scope` is absent for a health 403, which is itself enough evidence.
+/// `scope` is absent when the caller already has the service's refusal as evidence.
 /// `within` is what is left of the upload's wait; with none left the notice stays owed.
 pub(crate) fn emit(
     io: &mut Io,
@@ -170,7 +154,6 @@ mod tests {
     fn state(account: &Account, login: u64) -> State {
         State {
             schema: 1,
-            foundations: false,
             taste: false,
             scopes: vec![],
             issuer: account.issuer.clone(),
@@ -181,6 +164,8 @@ mod tests {
             revocation_endpoint: None,
             login,
             signed_out_at: 0,
+            file_until_signed: false,
+            pending_file_cleanup: false,
         }
     }
 
@@ -203,6 +188,7 @@ mod tests {
                     "token_endpoint":format!("{issuer}/token"),
                     "code_challenge_methods_supported":["S256"],
                     "authorization_response_iss_parameter_supported":true,
+                    "impeccable_taste_beta":false,
                     "scopes_supported":["taste:read"]
                 }).to_string();
                 write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
@@ -238,7 +224,7 @@ mod tests {
         assert!(cap.stderr.borrow().is_empty());
         emit(&mut io, &account, 1, None, DEADLINE, false);
         assert_eq!(&*cap.stderr.borrow(), NOTICE.as_bytes());
-        // A scope-gated feature shares health's marker, without metadata I/O.
+        // A scope-gated feature shares the one marker, without metadata I/O.
         emit(&mut io, &account, 1, Some(oauth::CRITIQUES_SCOPE), DEADLINE, false);
         emit(&mut io, &account, 1, None, DEADLINE, false);
         assert_eq!(&*cap.stderr.borrow(), NOTICE.as_bytes());

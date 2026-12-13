@@ -65,7 +65,22 @@ fn lists_browser_tools_only_while_the_extension_is_connected() {
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     std::fs::write(&socket, b"").unwrap();
     let _ext = relay(&socket);
-    assert_eq!(names(&agent_session(&socket, &[list])[0]), ["taste.get", "browser_open", "browser_act", "browser_look", "browser_end"]);
+    let reply = agent_session(&socket, &[list])[0].clone();
+    assert_eq!(names(&reply), ["taste.get", "browser_open", "browser_act", "browser_look", "browser_end"]);
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let act = tools.iter().find(|t| t["name"] == "browser_act").unwrap();
+    let ops = act["inputSchema"]["properties"]["op"]["enum"].as_array().unwrap();
+    for expected in ["hover", "drag"] {
+        assert!(ops.iter().any(|v| v == expected), "browser_act missing {expected}");
+    }
+    for prop in ["toRef", "toX", "toY"] {
+        assert!(act["inputSchema"]["properties"].get(prop).is_some(), "browser_act missing {prop}");
+    }
+    let look = tools.iter().find(|t| t["name"] == "browser_look").unwrap();
+    let kinds = look["inputSchema"]["properties"]["kind"]["enum"].as_array().unwrap();
+    for expected in ["console", "network"] {
+        assert!(kinds.iter().any(|v| v == expected), "browser_look missing {expected}");
+    }
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!((mode(socket.parent().unwrap()), mode(&socket)), (0o700, 0o600));
     let _ = std::fs::remove_dir_all(dir);

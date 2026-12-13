@@ -89,10 +89,12 @@ export const STUBS = {
   done: run(walking, [finish([])]),
   'done-issues': run(walking, [finish(ISSUES)]),
   stopped: run(walking, [{ type: 'stop' }]),
+  'stopped-left': run(walking, [{ type: 'left', fields: ['Email', 'Message'] }, { type: 'stop' }]),
   'failed-tab-closed': run(walking, [{ type: 'fail', reason: 'tab-closed' }]),
   'failed-connection': run(walking, [{ type: 'fail', reason: 'connection' }]),
   'failed-switched-off': run(walking, [{ type: 'fail', reason: 'switched-off' }]),
   'failed-left-site': run(walking, [{ type: 'fail', reason: 'left-site' }]),
+  'failed-unguarded': run(walking, [{ type: 'fail', reason: 'unguarded' }]),
   'failed-unanswered': run(walking, [{ type: 'fail', reason: 'unanswered' }]),
 };
 
@@ -142,7 +144,7 @@ const LONG = Array.from({ length: 25 }, (_, i) => journey([...JOURNEYS[i % JOURN
 /** Before a walk: the panel's own state, by stub name. */
 export const PRE = {
   home: { personas: PERSONAS, task: TASK, pick: 3, here: 'https://shop.example/' },
-  // The account and its personas still coming: the top bar and the dots.
+  // The account and its personas still coming: the mark alone.
   loading: { here: 'https://shop.example/' },
   // Rosa's card says phone: picking her sets Screen to Phone.
   'home-card-phone': { personas: [{ ...MADE, device: 'mobile' }, ...PERSONAS], task: TASK, pick: 4, here: 'https://shop.example/' },
@@ -199,5 +201,5 @@ STUBS['tab-group'] = STUBS.idle;
 STUBS.home = STUBS.idle;
 STUBS.planning = STUBS.idle;
 STUBS.plan = STUBS.idle;
-for (const name of ['loading', 'home-card-phone', 'account', 'connected', 'home-sam', 'home-app', 'listening', 'listening-quiet', 'make', 'make-typed', 'make-making', 'make-made', 'make-needs', 'make-made-chosen', 'make-refused', 'make-no-apps', 'make-apps-loading', 'make-listening', 'home-made', 'home-full', 'home-long', 'home-wide', 'make-modal', 'make-modal-app', 'home-app-used', 'history', 'history-empty', 'history-loading', 'history-failed', 'history-long', 'personas', 'personas-sure']) STUBS[name] = STUBS.idle;
+for (const name of ['loading', 'home-card-phone', 'home-update', 'account', 'connected', 'home-sam', 'home-app', 'listening', 'listening-quiet', 'make', 'make-typed', 'make-making', 'make-made', 'make-needs', 'make-made-chosen', 'make-refused', 'make-no-apps', 'make-apps-loading', 'make-listening', 'home-made', 'home-full', 'home-long', 'home-wide', 'make-modal', 'make-modal-app', 'home-app-used', 'history', 'history-empty', 'history-loading', 'history-failed', 'history-long', 'personas', 'personas-sure']) STUBS[name] = STUBS.idle;
 STUBS['signing-in'] = STUBS['signed-out'];

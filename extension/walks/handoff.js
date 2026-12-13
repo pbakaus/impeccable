@@ -148,6 +148,22 @@ export function readStartedHandoff(text, server) {
   return read.ok && read.handoff.allow.length > 0 ? no('allow') : read;
 }
 
+/**
+ * Reads the block the server hands over for a journey the person's own agent started, with no page and no press
+ * (REN-3189): its socket on one of our servers, as for a walk of the person's own tab. Taken only when where it starts and
+ * every origin it may drive are sites the person always allows (`sites`, exact origins): anything else is not theirs to
+ * start unasked. `server` is the account server the person chose, as for `readHandoff`.
+ */
+export function readAgentHandoff(text, server, sites) {
+  const always = new Set(Array.isArray(sites) ? sites : []);
+  return readBlock(text, (socket, outing) => startedSocket(socket, outing, server), (url, allow) => {
+    const origin = webOrigin(url);
+    if (!origin || isOwnPage(url) || !always.has(origin)) throw new Error('not a site the person always allows');
+    if (!allow.every((other) => always.has(other) && !isOwnPage(`${other}/`))) throw new Error('drives a site the person does not always allow');
+    return { origin };
+  });
+}
+
 function readBlock(text, socketOk, admitted) {
   if (typeof text !== 'string' || text.length > MAX_TEXT) return no('malformed');
   let block;

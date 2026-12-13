@@ -7,12 +7,9 @@
  *      - Claude Code: `.claude/settings.json`   (${CLAUDE_PROJECT_DIR}-relative)
  *      - Codex:       `.codex/hooks.json`
  *      - Cursor:      `.cursor/hooks.json`
- *      - Grok Build:  `.grok/hooks/impeccable.json`
  *
  * 2. Claude Code plugin package (the marketplace / `/plugin install` path):
  *      - `plugin/hooks/hooks.json`              (${CLAUDE_PLUGIN_ROOT}-relative)
- *        Also consumed by Grok Build via Claude Code plugin compatibility
- *        (`CLAUDE_PLUGIN_ROOT` is aliased to `GROK_PLUGIN_ROOT`).
  *
  * 3. OpenAI plugin package:
  *      - `hooks/hooks.json`                     (${PLUGIN_ROOT}-relative)
@@ -52,11 +49,19 @@ export const LAUNCHER_NAME_WINDOWS = 'impeccable.cmd';
 export const guardedLauncher = (launcherPath, verb = 'hook') =>
   `[ ! -f "${launcherPath}" ] || "${launcherPath}" ${verb}`;
 
-// Same guard, launcher run through `sh`. VS Code's agent host syncs a plugin into
+// Same guard, launcher run through `sh`: VS Code's agent host syncs a plugin into
 // its own directory without the executable bit, so running the launcher directly
-// exits 126 and the agent host swallows the error (#1249).
-const guardedLauncherViaSh = (launcherPath, verb = 'hook') =>
-  `[ ! -f "${launcherPath}" ] || sh "${launcherPath}" ${verb}`;
+// exits 126 and the agent host swallows the error (#1249). Claude Code has no
+// per-OS field and runs `command` in PowerShell on Windows without Git Bash
+// (#878, #1359), so this one line parses in both shells. sh reads an escaped
+// quote, the guard, then a comment. PowerShell reads everything between the
+// quotes as one string it discards, then runs the .cmd shim. The PowerShell half
+// uses `$env:` because VS Code substitutes the `${...}` token textually.
+const guardedPluginLauncher = (launcherPath, verb = 'hook') => {
+  const shim = `${launcherPath.replace('${CLAUDE_PLUGIN_ROOT}', '$env:CLAUDE_PLUGIN_ROOT').replaceAll('/', '\\')}.cmd`;
+  return `echo \\' >/dev/null; [ ! -f "${launcherPath}" ] || sh "${launcherPath}" ${verb} # \\' | Out-Null; `
+    + `if (Test-Path -LiteralPath "${shim}") { & "${shim}" ${verb} }`;
+};
 
 // Windows form for harnesses that read a `commandWindows` sibling (Codex
 // 0.146.0+ selects it on Windows; issue #452). Codex runs it in the session
@@ -111,9 +116,6 @@ const CODEX_PLUGIN_SCRIPTS = '${PLUGIN_ROOT}/skills/impeccable/scripts';
 const codexProjectScripts = (skillDir) => `${skillDir}/skills/impeccable/scripts`;
 const CURSOR_SCRIPTS = '.cursor/skills/impeccable/scripts';
 const GITHUB_PROJECT_SCRIPTS = '$(git rev-parse --show-toplevel)/.github/skills/impeccable/scripts';
-// Grok project hooks are relative to the git/workspace root. Claude tool names
-// in the matcher (Edit|Write|MultiEdit) alias to Grok's search_replace family.
-const GROK_PROJECT_SCRIPTS = '.grok/skills/impeccable/scripts';
 
 // `windowsKey` names the per-OS field the consuming harness reads its Windows
 // command from (`commandWindows` for Codex, `windows` for VS Code Copilot
@@ -161,18 +163,18 @@ export function buildClaudeSettingsManifest() {
 // hooks from `hooks/hooks.json` and its strict parser rejects any field other
 // than `hooks`, failing the whole manifest (issue #330).
 // VS Code Copilot Chat loads this manifest too. On Windows it takes the `windows`
-// sibling over `command`, because the POSIX guard throws a ParserError under its
-// PowerShell runner (#1249). Codex reads `commandWindows` instead; keep both
-// forms because their runners quote substituted plugin roots differently. The `env`
-// tells the hook it runs under VS Code, whose two runners read different output
-// fields; Grok honors `env` too, so the hook checks the event shape first.
+// sibling over `command`, which its `cmd.exe /c` runner cannot parse (#1249).
+// Codex reads `commandWindows` instead; keep both forms because their runners
+// quote substituted plugin roots differently. The `env` tells the hook it runs
+// under VS Code, whose two runners read different output fields; the hook
+// checks the event shape first.
 export function buildClaudePluginHooksManifest() {
   return {
     hooks: buildClaudeCompatibleHooks('Edit|Write', CLAUDE_PLUGIN_SCRIPTS, {
       sessionIdentity: true,
       windowsKey: 'windows',
       codexWindows: true,
-      guard: guardedLauncherViaSh,
+      guard: guardedPluginLauncher,
       env: { IMPECCABLE_HOOK_HARNESS: 'vscode' },
     }),
   };
@@ -247,19 +249,6 @@ export function buildGitHubHooksManifest() {
   };
 }
 
-// Grok Build discovers project hooks from `.grok/hooks/*.json` and requires
-// folder trust (`/hooks-trust` or `--trust`) before they run. Event schema is
-// Claude-compatible (PostToolUse / Stop / PreToolUse); Claude tool names in
-// matchers are aliased to Grok tools (Edit|Write|MultiEdit → search_replace).
-// There is no per-OS command field; a Windows install rewrites `command` to
-// the `cmd /c` form (crates/skills hook_manifest.rs).
-// https://docs.x.ai/build/features/hooks
-export function buildGrokHooksManifest() {
-  return {
-    hooks: buildClaudeCompatibleHooks('Edit|Write|MultiEdit', GROK_PROJECT_SCRIPTS),
-  };
-}
-
 // Gemini's hook timeouts are milliseconds. BeforeTool carries the session id
 // into `build-phase` shell calls only; AfterAgent uses the engine's shared
 // completion check. Gemini substitutes `$GEMINI_PROJECT_DIR` in the command
@@ -327,8 +316,6 @@ export function hooksJsonFor(provider, options = {}) {
       return buildCursorHooksManifest();
     case 'github':
       return buildGitHubHooksManifest();
-    case 'grok':
-      return buildGrokHooksManifest();
     case 'gemini':
       return buildGeminiHooksManifest();
     default:

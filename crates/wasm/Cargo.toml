@@ -32,6 +32,8 @@ impeccable-shot = { workspace = true }
 impeccable-detect = { workspace = true, optional = true }
 impeccable-html = { workspace = true, optional = true, default-features = false }
 wasm-bindgen = "0.2"
+# The Heat map's scores as text (exports_views.rs).
+base64 = "0.22"
 serde_json = { workspace = true }
 
 [dev-dependencies]
