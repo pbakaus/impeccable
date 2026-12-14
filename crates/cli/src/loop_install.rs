@@ -991,9 +991,13 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     platform(io, os)?;
     let home_apps = io.home().ok_or("HOME is not set.")?.join("Applications");
     fs::create_dir_all(&home_apps).map_err(|e| e.to_string())?;
-    // One per-user lock serializes install and update across both ~/Applications and /Applications
-    // so a concurrent install never duplicates a Loop mid-swap in /Applications.
+    // Lock ~/Applications (per-user) and /Applications (shared across macOS accounts, when present)
+    // in fixed order before recovering backups, cleaning stage folders, or swapping bundles.
     let _lock = install_lock(&home_apps)?;
+    let _sys_lock = system_apps_dir(io)
+        .filter(|d| d != &home_apps && d.is_dir())
+        .map(|d| install_lock(&d))
+        .transpose()?;
     // Under the lock, recover any interrupted swap in either Applications folder before discovery.
     for dir in candidate_apps_dirs(io) {
         let candidate = dir.join(APP);

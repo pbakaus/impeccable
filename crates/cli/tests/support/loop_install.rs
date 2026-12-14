@@ -657,9 +657,25 @@ fn installed_app_accepts_system_applications_and_prefers_newer_bundle() {
     assert_eq!(installed_app(&io), Some(user_app));
 
     // Crashed swap in /Applications (only .impeccable-loop-previous.app present):
-    // `loop install` recovers the backup under the shared lock instead of duplicating into ~/Applications.
+    // while another macOS account holds the shared /Applications lock, a second account must fail
+    // with "in progress" without touching the backup or duplicating into its own ~/Applications.
     fs::remove_dir_all(home.join("Applications").join(APP)).unwrap();
     fs::rename(&sys_app, sys_apps.join(".impeccable-loop-previous.app")).unwrap();
+    {
+        let _other_user_lock = install_lock(&sys_apps).unwrap();
+        let other_home = root.join("other-home");
+        fs::create_dir_all(&other_home).unwrap();
+        let other_env = std::collections::HashMap::from([
+            ("HOME".to_string(), other_home.display().to_string()),
+            ("IMPECCABLE_TEST_SYSTEM_APPS".to_string(), sys_apps.display().to_string()),
+        ]);
+        let (other_io, _) = Io::captured("", other_home.clone(), other_env);
+        let err = run_inner(&["install".into(), "--no-open".into()], &other_io, "", "macos").unwrap_err();
+        assert!(err.contains("in progress"), "{err}");
+        assert!(sys_apps.join(".impeccable-loop-previous.app").exists(), "must not touch backup while shared lock is held");
+        assert!(!other_home.join("Applications").join(APP).exists(), "must not duplicate while shared lock is held");
+    }
+    // Once the shared lock is released, `loop install` recovers the backup instead of duplicating.
     let recovered = run_inner(&["install".into(), "--no-open".into()], &io, "", "macos").unwrap();
     assert!(recovered.contains("Loop is already installed"), "{recovered}");
     assert!(sys_app.exists(), "should recover /Applications backup");
