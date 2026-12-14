@@ -178,7 +178,8 @@ struct Ctx {
 
 /// Why the command stopped short.
 enum Stop {
-    /// A refusal code [`refusal_line`] has a line for.
+    /// The service's refusal code. One [`refusal_line`] has no line for
+    /// reads as [`Stop::Unknown`] but keeps its code for `--json`.
     Refusal(String),
     Timeout,
     Stopped,
@@ -211,6 +212,11 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "not-started" => format!("Impeccable is still reading {app}'s personas. Try again in a minute."),
         "no-cast" => format!("{app} has no personas yet, so there's no one to take the journey. Add personas to it in Impeccable first."),
         "no-persona" => format!("{app} has no persona called {}. Leave out --as, or pick one of its personas.", or(&c.persona)),
+        // A --pr start has no address of its own to name: the refusal is of the pull request's preview.
+        "bad-url" if c.url.is_none() => format!(
+            "Impeccable can't open the preview of pull request #{} for a journey. Give --url with an address to start on instead.",
+            c.pr.unwrap_or(0)
+        ),
         "no-errand" => format!("{app} has no saved journey called {}. Run `npx impeccable journeys saved` to see them.", or(&c.workflow)),
         "slug-taken" => format!("{app} already has a saved journey called {}. Save this one under another name.", or(&c.save)),
         "no-browser" => "No Chrome with the Impeccable extension is connected. Open Chrome with the extension, or add --cloud to run the journey in Impeccable's browser.".into(),
@@ -224,6 +230,22 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "no-terms" => "This workspace hasn't accepted Impeccable's terms yet. Ask an owner to accept them in the app, then try again.".into(),
         // Pro isn't on sale yet: an account without it hears nothing about it (docs/CLI-CONTRACT.md).
         "not-pro" => "Journeys aren't on for this account.".into(),
+        "not-team" => format!("Journeys aren't on for {}'s workspace.", repo.split('/').next().unwrap_or("")),
+        // The preview isn't one the repository's host is known to deploy, so a journey won't open it unasked.
+        "needs-plan" => format!(
+            "Journeys can't open {} on their own: they open the previews your host deploys for {repo}. Give --url with another address.",
+            match (&c.url, c.pr) {
+                (Some(url), _) => url.clone(),
+                (None, pr) => format!("the preview of pull request #{}", pr.unwrap_or(0)),
+            }
+        ),
+        "errands-full" => format!("{app} has as many saved journeys as it can hold. Archive one in Impeccable, then save this one again."),
+        "screen-reader" => "This persona hears pages through a screen reader, which a journey in your Chrome can't do. Add --cloud, or pick another persona with --as.".into(),
+        "spent" => "Journeys are paused in this workspace. They start again within 24 hours.".into(),
+        "no-credits" => "This month's journey credits are used up. Buy more on the Plan page in Impeccable, then try again.".into(),
+        "wallet-frozen" => "Journeys are paused because of a payment hold on this account. Email support@impeccable.style to sort it out.".into(),
+        "seat-held" => "You're waiting for a Team seat, so the journey didn't start. Ask an owner to sort it out on the Plan page in Impeccable.".into(),
+        "seats-full" => "All of your team's seats are in use this month. Ask an owner to add a seat.".into(),
         _ => return None,
     })
 }
@@ -339,7 +361,7 @@ impl Stop {
             None => format!("{words}."),
         };
         match self {
-            Stop::Refusal(code) => refusal_line(code, c).unwrap_or_default(),
+            Stop::Refusal(code) => refusal_line(code, c).unwrap_or_else(|| Stop::Unknown.line(c)),
             Stop::Timeout if c.cancelled => format!("The journey took longer than {minutes} minutes, so it was called off."),
             Stop::Timeout => at(&format!("The journey is taking longer than {minutes} minutes, so this stopped watching. It may still be going")),
             Stop::Stopped if c.id.is_none() => "Stopped before the next journey started.".into(),
@@ -362,16 +384,17 @@ impl Stop {
     }
 }
 
-/// A refused request's situation: its code's when the contract lists it,
-/// the sign-in lines for a grant the service won't take, `unreachable` for
-/// no answer or a server error, else `unknown`.
+/// A refused request's situation: its code's (with [`Stop::Unknown`]'s line
+/// for one this version has none for), the sign-in lines for a grant the
+/// service won't take, `unreachable` for no answer or a server error, else
+/// `unknown`.
 fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
     match e {
         SessionError::NotSignedIn => Stop::SignIn(signed_out(env)),
         SessionError::Expired | SessionError::Api(ApiError::Status { status: 401, .. }) => {
             Stop::SignIn(expired(env))
         }
-        SessionError::Api(ApiError::Status { status, code }) => match code.as_deref() {
+        SessionError::Api(ApiError::Status { status, code }) => match code.as_deref().filter(|c| !c.is_empty()) {
             Some("not-signed-in") => Stop::SignIn(expired(env)),
             // A sign-in from before journeys: the grant lacks their scope.
             Some("insufficient_scope") => Stop::SignIn(format!(
@@ -384,7 +407,9 @@ fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
             // Where journeys are switched off the door is not there at all.
             None if status == 404 => Stop::Refusal("not-enabled".into()),
             _ if status >= 500 => Stop::Unreachable,
-            _ => Stop::Unknown,
+            // A code from a newer service: its line says to update, its code is the service's own.
+            Some(code) => Stop::Refusal(code.into()),
+            None => Stop::Unknown,
         },
         SessionError::Api(ApiError::Network(_)) => Stop::Unreachable,
         SessionError::Busy(e) | SessionError::CredentialStore(e) | SessionError::Local(e) => {
