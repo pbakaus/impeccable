@@ -11,9 +11,9 @@ Check these together in each batched render look (web: `{{scripts_path}}/impecca
 - **Spacing:** tight groups, generous separation, more space above a heading than below. Verify computed values. <!-- rule:skill-layout-spacing-rhythm -->
 - **Type:** body 65-75ch, display max 6rem, tracking floor -0.04em, balanced headings, clear scale/weight steps. Test real copy at every breakpoint; fix overflow. <!-- rule:skill-typo-floor --> <!-- rule:skill-ban-text-overflow -->
 - **Motion:** one authored moment, not scattered effects or repeated section fades. Exponential ease-out from visible default. Use blur, backdrop-filter, clip-path, mask, shadow, scroll-driven `animation-timeline`, `@property`, View Transitions, variable axes, and WebGL/GLSL shaders when smooth and gated by `prefers-reduced-motion`. <!-- rule:skill-motion-floor --> <!-- rule:skill-motion-materials-palette --> <!-- rule:skill-motion-no-section-fade -->
-- **States:** hover, disabled, loading, error, empty, real content, working controls, keyboard focus, zero 1440px/390px overflow (`min-width: 0`, scrollable code), reserved `aspect-ratio`/font stability (CLS <= 0.1), and opaque sticky headers. <!-- rule:skill-floor-shipping -->
-- **Browser surfaces:** theme selection, caret, scrollbars, focus rings, underline offset, and tabular numerals. <!-- rule:skill-craft-browser-surfaces -->
-- **Copy:** the product's language; controls name actions; errors name problem and recovery. Ask before replacing facts or adding claims. <!-- rule:skill-copy-design-material -->
+- **States:** hover, disabled, loading, error, empty, real content, working controls, keyboard focus, zero 1440px/390px overflow (`min-width: 0`), single WebGL context (TBT <= 200ms), reserved `aspect-ratio`/heading `min-height` (CLS <= 0.1), opaque sticky chrome. <!-- rule:skill-floor-shipping -->
+- **Browser surfaces:** theme selection, caret, scrollbars, focus rings, underline offset, tabular numerals. <!-- rule:skill-craft-browser-surfaces -->
+- **Copy:** product language; controls name actions; errors name problem and recovery. Ask before changing facts or claims. <!-- rule:skill-copy-design-material -->
 - **Coverage:** every brief requirement present and findable. <!-- rule:skill-floor-brief-coverage -->
 
 ## Refuse

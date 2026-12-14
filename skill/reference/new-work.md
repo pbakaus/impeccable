@@ -70,9 +70,7 @@ Calibration: AI-generated interfaces cluster around a few looks regardless of su
 Your measured rendition prior: warm, bookish, family, and child-facing subjects come out as cream grounds, serif display with italic accents, and lamplight, even when the assigned direction never asked for them. Treat that first palette as already spent. Before writing code, reread your OWN-WORLD block: when it says cream, paper, parchment, ivory, or lamplight for a Persuade surface the brief did not pin, the rendition failed and you rework it from the world's saturated materials first. The same subject renders as bookcloth, thread, jacket, and endpaper color on other models; nothing about the subject requires your default.
 </claude>
 
-<gemini>
-Your measured rendition prior on Persuade surfaces: flat 2D bordered boxes, 1px hairline grids, and a small 2D canvas chart tucked inside a card (or over-correcting into generic dark neon gradients). Refuse both. Keep the palette true to the subject's world (light, warm, saturated, or dark), and stage the hero with real spatial depth: a full-bleed WebGL2/GLSL shader or 3D scene plus native modern CSS scroll and state choreography.
-</gemini>
+On Persuade surfaces, also refuse flat 2D bordered-box datasheets with a small chart tucked inside a card, and never over-correct into generic dark neon gradients. Keep the palette true to the subject's world, and stage the hero with real spatial depth: a full-bleed WebGL2/GLSL shader or 3D scene plus native modern CSS scroll and state choreography.
 
 ## 5. Record the decision
 
