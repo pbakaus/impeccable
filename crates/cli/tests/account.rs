@@ -1105,6 +1105,11 @@ fn agent_lines_tell_a_repositorys_how_we_build_and_fall_back_to_the_persons_own(
     // chosen for the repository wins when the service says it's set, the person's own otherwise,
     // and the repository is named only by its key.
     let fake = Fake::start();
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.taste = true;
+        k.taste_beta = false;
+    }
     let mut env = fake.env("agent-lines");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
     env.insert("IMPECCABLE_TEST_GIT_DEADLINE_MS".into(), "20000".into());
