@@ -58,6 +58,8 @@ const CDP_METHODS = new Set(['Page.startScreencast', 'Page.stopScreencast', 'Pag
  * never become one. Such a walk takes its allow-list from the op alone and never adopts the person's tab.
  */
 export const AGENT = Symbol('agent');
+/** Marks a `close` made because the hub's line dropped (worker.js), never the hub's own: the journey didn't end as planned. */
+export const LOST = Symbol('lost');
 
 /** The one tab this worker walks, while it does. */
 export let walk = null;
@@ -123,7 +125,11 @@ export function fence() {
  * key in it is theirs ({@link feelInput}): a page's timer or autosave stays held. A plain pause holds them as walking does.
  */
 let driver = { by: null, since: 0 };
-export function drivenBy(by) { if (by !== driver.by) { driver = { by, since: Date.now() }; restoring = heldMayChange(); } }
+export function drivenBy(by) {
+  // The tab was in the person's hands once: it stays theirs when the walk ends (`ownsTab`), whatever the view says by then.
+  if (by !== null && walk) walk.handled = true;
+  if (by !== driver.by) { driver = { by, since: Date.now() }; restoring = heldMayChange(); }
+}
 /** How long after the person's own press or key, at a sign-in pause, what the tab sends is taken for theirs. */
 export const INPUT_WINDOW_MS = 5000;
 /** When the person last pressed or typed in the tab while it was paused at a sign-in. */
@@ -295,11 +301,11 @@ export function adoptIn(tab) { adopted = tab; }
 let terminal = null;
 export function watchedFromTerminal(pageTabId) { terminal = typeof pageTabId === 'number' ? pageTabId : null; }
 /**
- * Whether the walk's tab goes when the walk ends as planned: one it opened for itself (never the person's own, `adopted`)
- * for a walk watched from the terminal, or for a journey the person's agent started (`strict`), whose result the agent
- * and the replay hold. Never one the person took over or is signing in on: it is in their hands.
+ * Whether the walk's tab goes when the walk ends: one it opened for itself (never the person's own, `adopted`) for a walk
+ * watched from the terminal, or for a journey the person's agent started (`strict`) that ended as planned, whose result
+ * the agent and the replay hold. Never one the person took over or signed in on at any point: it is in their hands.
  */
-const ownsTab = (tab) => !tab.adopted && (terminal !== null || tab.strict) && driver.by === null;
+const ownsTab = (tab, lost) => !tab.adopted && !tab.handled && driver.by === null && (terminal !== null || (tab.strict && !lost));
 
 /** Whom to ask before a deed or another site (control.js): resolves to `yes`, `no`, or `void` when the walk stopped walking. */
 let asker = async () => 'no';
@@ -2760,10 +2766,10 @@ export const ops = {
 
   // The debugger leaves; the tab stays as the walk left it, unless the walk opened it for itself where nobody watches it
   // (`ownsTab`).
-  async close() {
+  async close(req = {}) {
     stopOpening();
     const tab = walk;
-    const goes = tab ? ownsTab(tab) : false;
+    const goes = tab ? ownsTab(tab, req[LOST] === true) : false;
     if (tab) rememberTyped(tab);
     if (tab) tab.ending = true;
     if (tab) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }

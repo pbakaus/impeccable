@@ -2659,22 +2659,26 @@ describe('walk worker', () => {
     const removed = [];
     const fronted = [];
     Object.assign(chrome.tabs, { async remove(id) { removed.push(id); }, async update(id, how) { fronted.push([id, how]); } });
-    const ends = async ({ agentJourney, takenOver = false }) => {
+    // `handled`: the person took the tab over or signed in on it, then gave it back (as a result arriving does) before the end.
+    const ends = async ({ agentJourney, handled = null, lost = false }) => {
       await ops.close();
       rearm();
       driver.grant([SITE], { agentJourney });
       dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
       await ops.open({ url: `${SITE}/`, name: 'Mira' });
-      if (takenOver) driver.drivenBy('takeover');
+      if (handled) { driver.drivenBy(handled); driver.drivenBy(null); }
       removed.length = 0;
-      await ops.close();
-      driver.drivenBy(null);
+      await ops.close(lost ? { [driver.LOST]: true } : {});
       return [...removed];
     };
     try {
-      assert.deepEqual(await ends({ agentJourney: true }), [11], 'its own tab goes');
-      assert.deepEqual(await ends({ agentJourney: true, takenOver: true }), [], 'a tab the person took over stays');
-      assert.deepEqual(await ends({ agentJourney: false }), [], 'any other walk’s tab stays');
+      for (const [label, how, left] of [
+        ['its own tab goes at the end', { agentJourney: true }, [11]],
+        ['a tab the person took over stays', { agentJourney: true, handled: 'takeover' }, []],
+        ['a tab the person signed in on stays', { agentJourney: true, handled: 'sign-in' }, []],
+        ['a tab whose line dropped stays', { agentJourney: true, lost: true }, []],
+        ['any other walk’s tab stays', { agentJourney: false }, []],
+      ]) assert.deepEqual(await ends(how), left, label);
       assert.deepEqual(fronted, [], 'nothing is brought to the front');
     } finally {
       Object.assign(chrome.tabs, { remove, update });

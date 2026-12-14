@@ -46,7 +46,7 @@ function say(message) {
   for (const piece of pieces(JSON.stringify(message))) socket.send(piece);
 }
 
-import { fail, hushed, ops, speak, walk } from './driver.js';
+import { LOST, fail, hushed, ops, speak, walk } from './driver.js';
 import { needsNoTab } from './control.js';
 import { dial, linked, unlinked, whereTo } from './link.js';
 import { isStartPage } from './handoff.js';
@@ -98,7 +98,7 @@ async function connect() {
     // First, while the walk is still as the socket left it; then nobody is left to ask anything of the tab, and the
     // debugger does not stay on it.
     unlinked({ opened, reason: event.reason });
-    if (!walk?.agent) void ops.close();
+    if (!walk?.agent) void ops.close({ [LOST]: true });
   };
 }
 
