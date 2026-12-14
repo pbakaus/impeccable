@@ -1799,7 +1799,7 @@ describe('walk worker', () => {
         assert.equal(world.document.adoptedStyleSheets.length, 0, 'nor once the film ends');
         field.value = 'kept';
         for (const [helper, args] of [['typeInto', ['Secret', 'hunter2', false]], ['typeInto', ['Secret', 'hunter2', true, false]], ['fieldReads', [{ x: 1, y: 1 }]], ['fieldReads', [null, false]]]) {
-          assert.equal((await ops.evaluate({ helper, args })).value, null, `${helper} ${JSON.stringify(attrs)}`);
+          assert.deepEqual((await ops.evaluate({ helper, args })).value, helper === 'typeInto' ? { blocked: 'secret' } : null, `${helper} ${JSON.stringify(attrs)}`);
         }
         assert.deepEqual([field.value, field.focused], ['kept', false]);
         // A screen reader's keys never go there either: the server asks first, by name.
@@ -2290,6 +2290,49 @@ describe('walk worker', () => {
       await ops.open({ url: `${SITE}/`, name: 'Mira', signInPage: true }).catch(() => undefined);
     }
   });
+
+  // A link to a new tab on the walk's own site: the walked tab goes there and the new tab closes, or the persona clicks
+  // a working link again and again and sees nothing happen. From a frame in a process of its own too: the walked tab
+  // goes, never the frame.
+  for (const [label, url, gesture, paused, follows, frame] of [
+    ['follows a new tab its own click opened on its site', 'http://localhost:3000/windows/new', true, false, true],
+    ['follows a new tab its own click opened in a frame of another process', 'http://localhost:3000/windows/new', true, false, true, 'nt1'],
+    ['does not follow a new tab to another site', 'https://elsewhere.example/', true, false, false],
+    ['does not follow a new tab no click opened', 'http://localhost:3000/ad', false, false, false],
+    ['does not follow a new tab opened while paused', 'http://localhost:3000/windows/new', true, true, false],
+  ]) {
+    it(label, async () => {
+      const { ops, command } = await walked();
+      page.seen = {};
+      const { remove } = chrome.tabs;
+      const { sendCommand } = chrome.debugger;
+      const removed = [];
+      const went = [];
+      chrome.tabs.remove = async (id) => { removed.push(id); };
+      try {
+        if (frame) {
+          fire('Target.attachedToTarget', { sessionId: frame, targetInfo: { type: 'iframe', targetId: `T-${frame}`, url: 'http://localhost:3000/embed' }, waitingForDebugger: true });
+          await settle(20);
+        }
+        await ops.mouse({ action: 'click', x: 5, y: 5 });
+        if (paused) await command('pause');
+        chrome.debugger.sendCommand = (target, method, params) => {
+          if (method === 'Page.navigate') went.push([target.sessionId ?? null, params.url]);
+          return sendCommand(target, method, params);
+        };
+        const opened = { url, windowName: '', windowFeatures: [], userGesture: gesture };
+        for (const listener of listeners['debugger-event']) listener(frame ? { tabId: 11, sessionId: frame } : { tabId: 11 }, 'Page.windowOpen', opened);
+        for (const listener of listeners.created) listener({ id: 40, openerTabId: 11, pendingUrl: url });
+        await settle(20);
+        assert.deepEqual([went, removed], [follows ? [[null, url]] : [], [40]]);
+      } finally {
+        chrome.tabs.remove = remove;
+        chrome.debugger.sendCommand = sendCommand;
+        if (paused) await command('resume');
+        if (frame) fire('Target.detachedFromTarget', { sessionId: frame });
+      }
+    });
+  }
 
   // A tab list Chrome refuses is asked again; refused twice, the walk's site is held in every other tab rather than let
   // a form posted into a new tab, or a worker, write.
@@ -2784,6 +2827,39 @@ describe('walk worker', () => {
       assert.deepEqual(await tried('mouse', { action: 'click', x: 5, y: 1 }, 'yes'), { asked: ['send', true], told: [['send', true]], done: true, pressed: true }, 'a form post, Yes');
       // The Yes opened the deed's writes; the server closes them as it settles.
       await ops.writes({ open: false });
+      // A press that opens a native dialog as it is let go (a "Click for JS Confirm"): a confirm is accepted only for the
+      // press the person said Yes to, and only as that press is sent (not as the pointer moves to it), never for one
+      // opened writes alone let through; a prompt never; an alert has only OK. Each is told. So is a key's, in a form that posts.
+      const keptPress = answers['Input.dispatchMouseEvent'];
+      const keptKey = answers['Input.dispatchKeyEvent'];
+      for (const [label, req, answer, type, accepted, open, on = 'mouseReleased'] of [
+        ['a confirm from a press the person said Yes to', { action: 'click', x: 5, y: 1 }, 'yes', 'confirm', true, false],
+        ['a confirm as the pointer moves to a press the person said Yes to', { action: 'click', x: 5, y: 1 }, 'yes', 'confirm', false, false, 'mouseMoved'],
+        ['a prompt from a press the person said Yes to', { action: 'click', x: 5, y: 1 }, 'yes', 'prompt', false, false],
+        ['a confirm from a press nobody was asked about', { action: 'click', x: 4, y: 1 }, 'no', 'confirm', false, false],
+        ['a confirm from a press in writes the server opened', { action: 'click', x: 4, y: 1 }, 'no', 'confirm', false, true],
+        ['an alert from a press nobody was asked about', { action: 'click', x: 4, y: 1 }, 'no', 'alert', true, false],
+        ['a confirm from an Enter the person said Yes to', { action: 'press', key: 'Enter' }, 'yes', 'confirm', true, false, 'keyDown'],
+        ['a confirm from a typed newline the person said Yes to', { action: 'type', text: '\n' }, 'yes', 'confirm', true, false, 'keyDown'],
+      ]) {
+        if (open) await ops.writes({ open: true });
+        dom.document.activeElement = node('input', '', { type: 'email', 'aria-label': 'Email' }, post);
+        const dialog = (p) => { if (p.type === on) fire('Page.javascriptDialogOpening', { type, message: 'Sure?' }); return {}; };
+        answers['Input.dispatchMouseEvent'] = dialog;
+        answers['Input.dispatchKeyEvent'] = dialog;
+        const from = sent.length;
+        const heard = told.length;
+        try {
+          const { done } = await tried(req.action === 'click' ? 'mouse' : 'keyboard', req, answer);
+          const handled = sent.slice(from).flatMap((m, i) => (m === 'Page.handleJavaScriptDialog' ? [args[from + i].accept] : []));
+          const said = told.slice(heard).filter((m) => m.event === 'dialog').map((m) => ({ type: m.type, accepted: m.accepted }));
+          assert.deepEqual({ done, handled, said }, { done: true, handled: [accepted], said: [{ type, accepted }] }, label);
+        } finally {
+          answers['Input.dispatchMouseEvent'] = keptPress;
+          answers['Input.dispatchKeyEvent'] = keptKey;
+          await ops.writes({ open: false });
+        }
+      }
       for (const [label, op, req] of [['a search', 'mouse', { action: 'click', x: 2, y: 1 }], ['a GET form', 'mouse', { action: 'click', x: 3, y: 1 }], ['a plain link', 'mouse', { action: 'click', x: 4, y: 1 }]]) assert.deepEqual(await tried(op, req), NOT_ASKED, label);
       dom.document.activeElement = node('input', '', { type: 'search', 'aria-label': 'Search' }, search);
       assert.deepEqual(await tried('keyboard', { action: 'press', key: 'Enter' }), NOT_ASKED, 'Enter in a search');
@@ -3370,7 +3446,8 @@ describe('walk worker', () => {
       const meanwhile = ops.url().then(() => { looked = true; });
       await turns(20);
       assert.deepEqual([current().ask?.kind, clicks(at), looked], ['delete', 0, false], 'it waits, and so does everything after it');
-      if (answer === 'timeout') t.mock.timers.tick(120_000); else assert.equal(await command(answer), true);
+      // The server's five minutes (its OUTING_ASK_MS): still asking at two, given up only at five.
+      if (answer === 'timeout') { t.mock.timers.tick(120_000); await turns(20); assert.equal(current().ask?.kind, 'delete', 'still asking at two minutes'); t.mock.timers.tick(180_000); } else assert.equal(await command(answer), true);
       if (!failed) await click; else await assert.rejects(click, { name: failed });
       await meanwhile;
       // The socket closing now ends the walk as a lost connection, unless nobody answered: the server ended it then.
@@ -3860,8 +3937,9 @@ describe('walk worker', () => {
   });
 
   // A field the page helper filled (typeInto, through evaluate) is said at the end too, by the name another element gives
-  // it (aria-labelledby) where it has no label of its own (Greptile on #1960). fieldName runs here as the page would run it.
-  it('says at its end a field the page helper filled, by the name another element gives it', async () => {
+  // it (aria-labelledby) where it has no label of its own (Greptile on #1960), and one it refused as a secret is not.
+  // fieldName runs here as the page would run it.
+  for (const [answer, left, more] of [[{ typed: 'tomorrow' }, ['Delivery date'], false], [{ blocked: 'secret' }, undefined, undefined]]) it(`says at its end a field the page helper ${answer.typed ? 'filled, by the name another element gives it' : 'refused, as none'}`, async () => {
     const { ops, current, rearm, dispatch, command } = await walked();
     await ops.close().catch(() => undefined);
     rearm();
@@ -3875,16 +3953,82 @@ describe('walk worker', () => {
     const field = { localName: 'input', shadowRoot: null, labels: [], getAttribute: (name) => (name === 'aria-labelledby' ? 'when' : null), ownerDocument: { getElementById: (id) => (id === 'when' ? label : null) } };
     answers['Runtime.evaluate'] = (params) => {
       if (/function fieldName/.test(params.expression)) return { result: { value: vm.runInNewContext(params.expression, { document: { activeElement: field, body: {} } }) } };
-      if (/typeInto/.test(params.expression)) return { result: { value: { typed: 'tomorrow' } } };
+      if (/typeInto/.test(params.expression)) return { result: { value: answer } };
       return was(params);
     };
     try {
       await ops.evaluate({ helper: 'typeInto', args: ['When', 'tomorrow', false] });
       await command('stop');
       await settle(20);
-      assert.deepEqual([current().state, current().left, current().leftMore], ['stopped', ['Delivery date'], false]);
+      assert.deepEqual([current().state, current().left, current().leftMore], ['stopped', left, more]);
     } finally {
       answers['Runtime.evaluate'] = was;
+    }
+  });
+
+  // A rich-text editor keeps its field in a frame (TinyMCE's srcdoc body, whose origin Chrome names `://`): with no field
+  // in the top document, the page helper runs in a frame the top document can read, never in one on another origin, a
+  // sandboxed one or one drawn scaled, and its boxes come back in the top viewport. The script that types checks its
+  // access itself (the frame may have moved to another origin since), and a pause while its world is made types nothing.
+  // Catches a type step that finds nothing in a frame, so its keys never go anywhere.
+  it('fills a field in a frame the page can read when the top document has none, never one on another origin', async () => {
+    const { ops, rearm, dispatch, command } = await walked();
+    await ops.close().catch(() => undefined);
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
+    page.seen = {};
+    const kept = { tree: answers['Page.getFrameTree'], world: answers['Page.createIsolatedWorld'], evaluate: answers['Runtime.evaluate'], box: answers['DOM.getBoxModel'], resolve: answers['DOM.resolveNode'], call: answers['Runtime.callFunctionOn'] };
+    const owners = { ads: 6, sandboxed: 7, editor: 8, scaled: 9 };
+    // The editor drawn as laid out (300 by 150); the scaled frame at half that size.
+    const boxes = { 8: [20, 300, 320, 300, 320, 450, 20, 450], 9: [20, 500, 170, 500, 170, 575, 20, 575] };
+    const tried = [];
+    const typedIn = [];
+    let held = null;
+    Object.assign(answers, {
+      'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/', securityOrigin: 'http://localhost:3000' }, childFrames: [{ frame: { id: 'ads', url: 'https://ads.example/' } }, { frame: { id: 'sandboxed', url: 'about:srcdoc', securityOrigin: '://' } }, { frame: { id: 'scaled', url: 'about:srcdoc', securityOrigin: '://' } }, { frame: { id: 'editor', url: 'about:srcdoc', securityOrigin: '://' } }] } }),
+      'Page.createIsolatedWorld': (params) => {
+        if (!owners[params.frameId]) return kept.world(params);
+        tried.push(params.frameId);
+        const world = { executionContextId: 30 + owners[params.frameId] };
+        return held ? new Promise((resolve) => { held = () => resolve(world); }) : world;
+      },
+      'DOM.getFrameOwner': ({ frameId }) => ({ backendNodeId: owners[frameId] }),
+      'DOM.resolveNode': ({ backendNodeId }) => ({ object: { objectId: `frame-${backendNodeId}` } }),
+      // Only the editor's and the scaled frame's documents are readable from the top: the others are another origin's.
+      'Runtime.callFunctionOn': ({ objectId }) => ({ result: { value: [`frame-${owners.editor}`, `frame-${owners.scaled}`].includes(objectId) ? [300, 150] : null } }),
+      'DOM.getBoxModel': ({ backendNodeId }) => ({ model: { content: boxes[backendNodeId] ?? [0, 0, 1, 0, 1, 1, 0, 1] } }),
+      'Runtime.evaluate': (params) => {
+        if (!/function typeInto/.test(params.expression)) return kept.evaluate(params);
+        if (params.contextId > 30) typedIn.push(params);
+        return { result: { value: params.contextId === 30 + owners.editor ? { typed: 'hello there', target: { x: 8, y: 8, width: 280, height: 100 }, point: { x: 20, y: 58 }, view: { width: 300, height: 150 } } : null } };
+      },
+    });
+    try {
+      const filled = await ops.evaluate({ helper: 'typeInto', args: ['editor', 'hello there', true] });
+      assert.deepEqual(filled.value, { typed: 'hello there', target: { x: 28, y: 308, width: 280, height: 100 }, point: { x: 40, y: 358 } });
+      assert.deepEqual(tried, ['editor'], 'never run in a frame the top document cannot read, nor one drawn scaled');
+      // Run as the frame would run it once it is on another origin: nothing of its document is touched.
+      let read = 0;
+      const moved = { parent: { get document() { throw new Error('Blocked a frame from accessing a cross-origin frame.'); } }, document: { get activeElement() { read += 1; return null; }, querySelectorAll: () => { read += 1; return []; } } };
+      assert.equal(vm.runInNewContext(typedIn.at(-1).expression, moved), null);
+      assert.equal(read, 0, 'the helper never runs in a frame on another origin');
+      // Paused while the editor's world is made: the helper never runs there.
+      tried.length = 0;
+      typedIn.length = 0;
+      held = true;
+      const filling = ops.evaluate({ helper: 'typeInto', args: ['editor', 'hello there', true] });
+      for (let turn = 0; turn < 50 && held === true; turn++) await settle(1);
+      assert.equal(typeof held, 'function', 'the editor\'s world is being made');
+      await command('pause');
+      held();
+      await settle(20);
+      assert.deepEqual(typedIn, [], 'nothing typed while paused');
+      await command('resume');
+      await Promise.race([filling.catch(() => undefined), settle(200)]);
+    } finally {
+      Object.assign(answers, { 'Page.getFrameTree': kept.tree, 'Page.createIsolatedWorld': kept.world, 'Runtime.evaluate': kept.evaluate, 'DOM.getBoxModel': kept.box, 'DOM.resolveNode': kept.resolve, 'Runtime.callFunctionOn': kept.call });
+      delete answers['DOM.getFrameOwner'];
     }
   });
 
@@ -3911,9 +4055,15 @@ describe('walk worker', () => {
       // A type Chrome doesn't know is a text field to it (el.type 'text'), and is named (Greptile on #1960).
       focused = { ...control('input', 'text', 'Coupon'), getAttribute: (name) => (name === 'aria-label' ? 'Coupon' : name === 'type' ? 'coupon' : null) };
       await ops.keyboard({ action: 'press', key: 'x' });
+      // A frame's body: the field where it is editable (a rich-text editor's), nothing where it is not.
+      const frameOf = (body) => ({ ...control('iframe', undefined, null), contentDocument: { activeElement: body, body } });
+      focused = frameOf({ ...control('body', undefined, 'Story'), isContentEditable: false });
+      await ops.keyboard({ action: 'press', key: 'x' });
+      focused = frameOf({ ...control('body', undefined, 'Editor'), isContentEditable: true });
+      await ops.keyboard({ action: 'press', key: 'x' });
       await command('stop');
       await settle(20);
-      assert.deepEqual([current().state, current().left], ['stopped', ['Note', 'Coupon']]);
+      assert.deepEqual([current().state, current().left], ['stopped', ['Note', 'Coupon', 'Editor']]);
     } finally {
       answers['Runtime.evaluate'] = was;
     }

@@ -240,3 +240,31 @@ fn no_footprint_noop_gate_holds_under_redirect() {
     assert!(!std::path::Path::new(&get_cache_path(&cwd)).exists());
     assert!(!project.0.join(".impeccable").exists());
 }
+
+#[test]
+fn hooks_status_recognizes_recent_cache_under_cache_root_redirect() {
+    let _l = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let root = Tmp::new();
+    let project = Tmp::new();
+    let home = Tmp::new();
+    let _g = EnvGuard::set(&[("IMPECCABLE_CACHE_ROOT", Some(&root.path()))]);
+    let cwd = project.path();
+    let mut r = rt(&cwd);
+    r.env = HashMap::from([
+        ("HOME".to_string(), home.path()),
+        ("USERPROFILE".to_string(), home.path()),
+    ]);
+    let css = project.write("src/a.css", GRADIENT_CSS);
+    let _ = hook::run_hook(&r, &edit_event(&cwd, &css, "s1"));
+    assert!(std::path::Path::new(&get_cache_path(&cwd)).exists());
+    assert!(!project.0.join(".impeccable").exists());
+
+    let (mut io, cap) = impeccable_common::Io::captured("", project.0.clone(), r.env.clone());
+    let code = impeccable_hook::admin::run(&r, &["status".to_string()], &mut io);
+    let out = String::from_utf8_lossy(&cap.stdout.borrow()).into_owned();
+    let err = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("wiring plugin: active (recent hook activity in hook.cache.json)"), "{out}");
+    assert!(!out.contains("not wired in any harness"), "{out}");
+    assert!(!out.contains("impeccable hooks on"), "{out}");
+}

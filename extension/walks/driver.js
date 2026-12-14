@@ -110,6 +110,8 @@ export function releaseMouse(tab = walk) {
 
 export function fence() {
   fences += 1;
+  // A press the person said Yes to never outlives walking: no confirm is accepted for it after this (`pressing`).
+  if (walk) walk.saidYes = walk.pressing = null;
   // Writes opened for a deed close with it: whatever stops the walk walking settles that deed.
   shutWrites();
   // A held drag never outlives walking: cancel the press right away before the person touches the tab.
@@ -492,6 +494,11 @@ function frameEvent(sessionId, method, params) {
       if (root && !heldAtSignIn && isSignInPage(params.frame?.url) && !signInButton(params.frame?.url)) spotted();
       break;
     }
+    case 'Page.windowOpen':
+      // A new tab the walk's own click in the frame opened on its site: the walked tab goes there, never the frame. The
+      // new tab is closed as before (`chrome.tabs.onCreated`).
+      if (follows(params)) void cmd('Page.navigate', { url: params.url }).catch(() => undefined);
+      break;
   }
 }
 
@@ -1601,6 +1608,7 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       void frameLoads(walk, params.url);
       const seen = popups.announce(params.url);
       if (seen !== null) closePopup(seen.id, params.url, addressOf(seen) !== undefined);
+      if (follows(params)) void cmd('Page.navigate', { url: params.url }).catch(() => undefined);
       break;
     }
     case 'Page.frameNavigated':
@@ -1698,11 +1706,18 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       if (walk.inflight.size === 0) walk.quietSince = Date.now();
       break;
     }
-    case 'Page.javascriptDialogOpening':
-      // A native dialog holds every later command on the tab until it is answered. Dismissed, never accepted.
-      chrome.debugger.sendCommand({ tabId: walk.tabId }, 'Page.handleJavaScriptDialog', { accept: false }).catch(() => undefined);
-      say({ event: 'dialog', type: params.type, message: String(params.message).slice(0, 200) });
+    case 'Page.javascriptDialogOpening': {
+      // A native dialog holds every later command on the tab until it is answered. An alert has only OK. A confirm is
+      // accepted only while the press or key the person just said Yes to is being sent (control.js `saidYes`, `pressing`),
+      // and only once: it is that deed's own "Are you sure?". Any other confirm, every prompt and every leave-page dialog
+      // is dismissed.
+      const yes = params.type === 'confirm' && walk.pressing != null && walk.saidYes === walk.pressing;
+      if (yes) walk.saidYes = null;
+      const accepted = params.type === 'alert' || yes;
+      chrome.debugger.sendCommand({ tabId: walk.tabId }, 'Page.handleJavaScriptDialog', { accept: accepted }).catch(() => undefined);
+      say({ event: 'dialog', type: params.type, message: String(params.message).slice(0, 200), accepted });
       break;
+    }
   }
 });
 
@@ -1892,6 +1907,16 @@ function closePopup(tabId, url, started) {
   say({ event: 'blocked', what: 'popup', url: String(url).slice(0, 500) });
 }
 
+/**
+ * A new tab the walk's own click or key opened on its own site (a link to a new tab, `window.open`): the walked tab
+ * goes there itself, and the new tab is closed as every popup is. The walk keeps its one tab, so its guard, its film
+ * and its end stay as they were. Never one opened while paused, taken over or going back, nor one to another site.
+ */
+function follows({ url, userGesture }) {
+  if (!walk || hush || driver.by !== null || walk.goingBack || userGesture !== true) return false;
+  return Date.now() - walk.lastInputAt <= ASK_AFTER_INPUT_MS && onSite(url, walk.allowed, walk.agent);
+}
+
 chrome.tabs.onCreated.addListener((tab) => {
   if (!walk || tab.id === walk.tabId) return;
   const url = popups.created(tab, walk.tabId);
@@ -2044,11 +2069,12 @@ async function focusedNode() {
  */
 function fieldName() {
   // Followed as focus is when a key is checked (`focusHidden`): through open shadow roots and same-origin frames.
+  // A frame's own body only where it is the field, as a rich-text editor's is.
   let el = document.activeElement;
   for (;;) {
     if (el && el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
     const tag = String(el?.localName ?? '').toLowerCase();
-    if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement && inner.activeElement !== inner.body) { el = inner.activeElement; continue; } }
+    if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement && (inner.activeElement !== inner.body || inner.body.isContentEditable === true)) { el = inner.activeElement; continue; } }
     break;
   }
   if (!el || el === document.body) return null;
@@ -2063,6 +2089,42 @@ function fieldName() {
   const byIds = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map((id) => el.ownerDocument?.getElementById(id)?.innerText ?? '').join(' ').trim();
   const label = el.getAttribute('aria-label') || byIds || el.labels?.[0]?.innerText || el.getAttribute('placeholder') || el.getAttribute('name') || '';
   return label.trim().replace(/\s+/g, ' ').slice(0, 40);
+}
+/**
+ * `typeInto` (its `source`, `noSecrets` already set) run in each frame the top document holds and can read, as a key's
+ * check reads focus (`look`), in a world of our own there, until one has the field: the keys that follow go where it
+ * left focus. Its boxes come back in the top viewport. A frame on another origin, sandboxed, or drawn turned or scaled
+ * (as `hitIn` refuses one) is never tried.
+ */
+async function typeInFrames(source, at) {
+  const { frameTree } = await cmd('Page.getFrameTree');
+  for (const { frame } of (frameTree.childFrames ?? []).slice(0, FRAMES_MAX)) {
+    // Paused or taken over meanwhile: nothing of the person's tab is read or focused.
+    if (fences !== at) return null;
+    if (sessionOfFrame(frame.id) || (await inLookout('0')) === null) continue;
+    const owner = await cmd('DOM.getFrameOwner', { frameId: frame.id }).catch(() => null);
+    const element = owner && (await cmd('DOM.resolveNode', { backendNodeId: owner.backendNodeId, executionContextId: walk.lookout.context }).catch(() => null))?.object;
+    if (!element?.objectId) continue;
+    const readable = await cmd('Runtime.callFunctionOn', { objectId: element.objectId, functionDeclaration: 'function () { try { const w = this.contentDocument && this.contentWindow; return w ? [w.innerWidth, w.innerHeight] : null; } catch { return null; } }', returnByValue: true }).catch(() => null);
+    await cmd('Runtime.releaseObject', { objectId: element.objectId }).catch(() => undefined);
+    const size = readable?.result?.value;
+    const drawn = Array.isArray(size) && (await cmd('DOM.getBoxModel', { backendNodeId: owner.backendNodeId }).catch(() => null))?.model?.content;
+    // Upright and its own size, so adding its corner maps its boxes; checked before the helper runs, which types.
+    if (!drawn || drawn[1] !== drawn[3] || drawn[5] !== drawn[7] || drawn[0] !== drawn[6] || drawn[2] !== drawn[4] || Math.abs(drawn[2] - drawn[0] - size[0]) > 1 || Math.abs(drawn[5] - drawn[1] - size[1]) > 1) continue;
+    const world = await cmd('Page.createIsolatedWorld', { frameId: frame.id, worldName: READER }).catch(() => null);
+    if (fences !== at) return null;
+    if (!world) continue;
+    // Its access checked again in the very script that types: the frame may have gone to another origin since.
+    const guarded = `(() => { try { if (!parent.document) return null; } catch { return null; } return ${source}; })()`;
+    const { result } = await cmd('Runtime.evaluate', { expression: guarded, contextId: world.executionContextId, returnByValue: true, awaitPromise: true, userGesture: true }).catch(() => ({}));
+    if (!result?.value) continue;
+    // Read again: the helper scrolls its field into view, which may scroll the top document too.
+    const q = (await cmd('DOM.getBoxModel', { backendNodeId: owner.backendNodeId }).catch(() => null))?.model?.content ?? drawn;
+    const [dx, dy] = [Math.round(q[0]), Math.round(q[1])];
+    const { typed, target, point } = result.value;
+    return { value: { typed, target: { ...target, x: target.x + dx, y: target.y + dy }, point: { x: point.x + dx, y: point.y + dy } } };
+  }
+  return null;
 }
 async function markTyped(at) {
   const tab = walk;
@@ -2203,6 +2265,17 @@ async function typable(key) {
   // Behind a closed shadow root, or in a frame on another site now, focus can't be seen: only keys that leave it
   // (cross-model floor read on #1948). Not for the person's own agent, trusted at the agent (REN-2053).
   if (!MOVES.has(key) && !walk.agent && (await focusHidden())) throw fail('NotAllowed', 'a journey types only where it can see the focus');
+}
+
+/**
+ * Sends the press or key of op `req` itself: only while it is sent, and only if `req` is the op the person said Yes to
+ * (control.js `saidYes`), may its confirm be accepted (`Page.javascriptDialogOpening`). Never while the pointer moves
+ * to it or anything is checked, and never for another op sent meanwhile.
+ */
+async function pressing(req, send) {
+  const tab = walk;
+  tab.pressing = req;
+  try { return await send(); } finally { tab.pressing = null; }
 }
 
 async function press(name) {
@@ -2456,10 +2529,13 @@ export const ops = {
       tab.reader = null;
       answer = await run();
     }
-    const { result, exceptionDetails } = answer;
+    let { result, exceptionDetails } = answer;
     if (exceptionDetails) throw fail('Error', String(exceptionDetails.exception?.description ?? exceptionDetails.text).slice(0, 500));
+    // No field in the top document: the same helper in its frames, where a rich-text editor keeps its own.
+    if (req.helper === 'typeInto' && result.value == null && fences === at) result = (await typeInFrames(source, at)) ?? result;
     // The page helper that fills a field leaves it focused: its name is kept for the end, as typing's is (Greptile on #1960).
-    if (req.helper === 'typeInto' && result.value) await markTyped(at);
+    // A field it refused (`{ blocked: 'secret' }`) was never filled.
+    if (req.helper === 'typeInto' && typeof result.value?.typed === 'string') await markTyped(at);
     return result.unserializableValue ? { unserializable: result.unserializableValue } : { value: result.value };
   },
 
@@ -2568,7 +2644,8 @@ export const ops = {
   },
 
   // Never while a film's picture is being taken (`pointer`).
-  async mouse({ action, x, y, dx, dy }) {
+  async mouse(req) {
+    const { action, x, y, dx, dy } = req;
     const at = fences;
     return pointer(async () => {
       const m = walk.mouse;
@@ -2609,7 +2686,7 @@ export const ops = {
         overtaken(at);
         m.down = true;
         walk.lastInputAt = Date.now();
-        await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: m.x, y: m.y, button: 'left', buttons: 1, clickCount: 1 });
+        await pressing(req, () => cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: m.x, y: m.y, button: 'left', buttons: 1, clickCount: 1 }));
       }
       if (action === 'up' || action === 'click') {
         if (action === 'up') {
@@ -2628,7 +2705,7 @@ export const ops = {
         }
         // A button pressed is let go of whatever came meanwhile: a pause never leaves it held down.
         m.down = false;
-        await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'left', buttons: 0, clickCount: 1 });
+        await pressing(req, () => cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'left', buttons: 0, clickCount: 1 }));
       }
       return {};
     });
@@ -2636,7 +2713,8 @@ export const ops = {
 
   // Every key is checked first: none reaches a password, card or one-time-code field, or a frame on another origin, but
   // Tab, Shift+Tab and Escape, which only leave it.
-  async keyboard({ action, key, text }) {
+  async keyboard(req) {
+    const { action, key, text } = req;
     const at = fences;
     walk.lastInputAt = Date.now();
     if (action === 'press') {
@@ -2647,7 +2725,7 @@ export const ops = {
       overtaken(at);
       // On a focused native list, its choice steps (`stepList`); on another site, where the walk only looks, it stays.
       const listed = await inLookout(`(${stepList})(${JSON.stringify(String(key))}, ${!lookOnly()})`);
-      if (listed?.value !== true) await press(key);
+      if (listed?.value !== true) await pressing(req, () => press(key));
     } else {
       let first;
       for (const [i, ch] of [...text].entries()) {
@@ -2655,7 +2733,7 @@ export const ops = {
         await typable();
         if (i === 0) first = await markTyped(at);
         overtaken(at);
-        if (ch === '\n' || ch === '\r') await press('Enter');
+        if (ch === '\n' || ch === '\r') await pressing(req, () => press('Enter'));
         // One code point a key where it has one; anything else is put in as text, as an input method would.
         else if (ch.length === 1 && ch >= ' ' && ch <= '~') await press(ch === ' ' ? 'Space' : ch);
         else await cmd('Input.insertText', { text: ch });

@@ -513,6 +513,14 @@ pub fn read_config(cwd: &str) -> HookConfig {
     config
 }
 
+/// Resolve the nearest `.impeccable/config.json` (or `config.local.json`) above
+/// `file_path`, falling back to `fallback_cwd` when no closer project config exists.
+pub fn resolve_file_config(rt: &Runtime, file_path: &str, fallback_cwd: &str) -> (String, HookConfig) {
+    let root = impeccable_detect::config::find_config_root(file_path, fallback_cwd, &rt.homedir());
+    let config = read_config(&root);
+    (root, config)
+}
+
 /// JS: numberOr(value, fallback)
 fn number_or(value: Option<&Value>, fallback: f64) -> f64 {
     match value {
@@ -847,8 +855,7 @@ fn resolve_hook_git_exclude_target(rt: &Runtime, cwd: &str) -> Option<GitExclude
     let mut dir = start.clone();
     loop {
         let dot_git = jsp::join(&[&dir, ".git"]);
-        if exists(&dot_git) {
-            let git_dir = resolve_git_dir(rt, &dot_git, &dir)?;
+        if let Some(git_dir) = resolve_git_dir(rt, &dot_git, &dir) {
             let rel_prefix = jsp::to_posix(&rt.relative(&dir, &start));
             return Some(GitExcludeTarget {
                 path: impeccable_common::git::info_exclude(&git_dir),
@@ -872,24 +879,48 @@ re!(
     r"^(?i:gitdir):[\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]*([^\n\r\x{2028}\x{2029}]+)$"
 );
 
+/// A directory is a real Git directory when it holds a `HEAD` file and either
+/// its own `objects/` directory (regular checkout, submodule, separate-git-dir)
+/// or a `commondir` file pointing to a repository directory with `HEAD` and
+/// `objects/` (linked worktree).
+fn is_valid_git_dir(git_dir: &str) -> bool {
+    let dir = std::path::Path::new(git_dir);
+    if !dir.is_dir() {
+        return false;
+    }
+    if !std::path::Path::new(&jsp::join(&[git_dir, "HEAD"])).is_file() {
+        return false;
+    }
+    if let Some(common) = impeccable_common::git::common_dir(git_dir) {
+        std::path::Path::new(&jsp::join(&[&common, "HEAD"])).is_file()
+            && std::path::Path::new(&jsp::join(&[&common, "objects"])).is_dir()
+    } else {
+        std::path::Path::new(&jsp::join(&[git_dir, "objects"])).is_dir()
+    }
+}
+
 /// JS: resolveGitDir(dotGit, worktreeDir)
 fn resolve_git_dir(rt: &Runtime, dot_git: &str, worktree_dir: &str) -> Option<String> {
     let meta = std::fs::metadata(dot_git).ok()?;
-    if meta.is_dir() {
-        return Some(dot_git.to_string());
-    }
-    if !meta.is_file() {
-        return None;
-    }
-    let body = safe_read(dot_git)?;
-    let body = js::trim(&body);
-    let m = GITDIR_RE.captures(body)?;
-    let target = m.get(1)?.as_str();
-    Some(if jsp::is_absolute(target) {
-        target.to_string()
+    let candidate = if meta.is_dir() {
+        dot_git.to_string()
+    } else if meta.is_file() {
+        let body = safe_read(dot_git)?;
+        let body = js::trim(&body);
+        let m = GITDIR_RE.captures(body)?;
+        let target = js::trim(m.get(1)?.as_str());
+        if target.is_empty() {
+            return None;
+        }
+        if jsp::is_absolute(target) {
+            target.to_string()
+        } else {
+            rt.resolve(&[worktree_dir, target])
+        }
     } else {
-        rt.resolve(&[worktree_dir, target])
-    })
+        return None;
+    };
+    is_valid_git_dir(&candidate).then_some(candidate)
 }
 
 /// JS: ensureSession(cache, sessionId)
@@ -944,7 +975,8 @@ pub fn touched_files(cache: &Cache, session_id: &str) -> Vec<String> {
 }
 
 /// Files THIS session actually edited (excluding companion stylesheets only
-/// co-scanned alongside another file's edit).
+/// co-scanned alongside another file's edit, and unedited cached entries with
+/// `editCount == 0`).
 pub fn edited_files(cache: &Cache, session_id: &str) -> Vec<String> {
     sessions(cache)
         .and_then(|s| s.get(session_id))
@@ -954,11 +986,18 @@ pub fn edited_files(cache: &Cache, session_id: &str) -> Vec<String> {
         .map(|f| {
             f.iter()
                 .filter(|(_, entry)| {
-                    !entry
-                        .as_object()
-                        .and_then(|o| o.get("coScanned"))
+                    let Some(o) = entry.as_object() else {
+                        return false;
+                    };
+                    let co_scanned = o
+                        .get("coScanned")
                         .and_then(Value::as_bool)
-                        .unwrap_or(false)
+                        .unwrap_or(false);
+                    let edit_count = o
+                        .get("editCount")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0);
+                    !co_scanned && edit_count > 0.0
                 })
                 .map(|(k, _)| k.clone())
                 .collect()
