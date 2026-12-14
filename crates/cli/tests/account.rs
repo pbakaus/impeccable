@@ -626,9 +626,11 @@ fn two_agents_follow_the_page_and_an_unreadable_file_sends_nothing() {
     assert!(!lines(&codex).contains(loop_line));
     let before = fake.hits("/cli/v1/agents/me");
     assert_eq!(before, 0);
+    let loop_plain = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":2,"team":null,"me":["taste","loop"]}"#);
     refresh();
-    assert!(lines(&codex).contains(loop_line));
+    assert!(lines(&codex).contains(loop_plain));
+    assert!(!lines(&codex).contains("In Claude Code or Antigravity"));
 
     // A file the worker can't read sends nothing and changes nothing.
     #[cfg(unix)]
@@ -638,7 +640,7 @@ fn two_agents_follow_the_page_and_an_unreadable_file_sends_nothing() {
         refresh();
         std::fs::set_permissions(&gemini, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(fake.hits("/cli/v1/agents/me"), before);
-        assert!(lines(&codex).contains(loop_line));
+        assert!(lines(&codex).contains(loop_plain));
     }
 }
 
@@ -1307,9 +1309,9 @@ fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
     let home = std::path::PathBuf::from(&env["HOME"]);
     std::fs::remove_dir_all(home.join(".claude")).unwrap();
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
     let project = home.join("project");
     std::fs::create_dir_all(project.join(".git")).unwrap();
-    std::fs::create_dir_all(project.join(".claude")).unwrap();
     // Agent CLIs that only note being called: login gives agents Impeccable's tools only for
     // the real service (never a rehearsal one like this fake), and none while sign-in is closed.
     let calls = home.join("agent-calls");
@@ -1325,16 +1327,34 @@ fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
         env.insert("PATH".into(), format!("{}:/usr/bin:/bin", tools.display()));
     }
     // A local bundle with a staged engine binary keeps the install off the network.
+    // Include Codex skill + hook manifest too so we verify `login` installs globally
+    // into `~/` and writes user-level `~/.codex/hooks.json` (never project `.codex/hooks.json`).
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
     let bundle = home.join("bundle/.claude/skills/impeccable");
     let bin = bundle.join(format!("scripts/bin/{}-{}", std::env::consts::OS, match std::env::consts::ARCH { "aarch64" => "arm64", "x86_64" => "x64", a => a }));
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(bundle.join("SKILL.md"), "---\nname: impeccable\nversion: 9.9.9\n---\n").unwrap();
     std::fs::write(bin.join("impeccable"), "#!/bin/sh\nexit 0\n").unwrap();
+    let codex_bundle = home.join("bundle/.agents/skills/impeccable");
+    let codex_bin = codex_bundle.join(format!("scripts/bin/{}-{}", std::env::consts::OS, match std::env::consts::ARCH { "aarch64" => "arm64", "x86_64" => "x64", a => a }));
+    std::fs::create_dir_all(&codex_bin).unwrap();
+    std::fs::write(codex_bundle.join("SKILL.md"), "---\nname: impeccable\nversion: 9.9.9\n---\n").unwrap();
+    std::fs::write(codex_bin.join("impeccable"), "#!/bin/sh\nexit 0\n").unwrap();
+    let codex_hook_src = home.join("bundle/.codex/hooks.json");
+    std::fs::create_dir_all(codex_hook_src.parent().unwrap()).unwrap();
+    std::fs::write(
+        &codex_hook_src,
+        r#"{"hooks":{"PostToolUse":[{"matcher":"Write|Edit","hooks":[{"type":"command","command":".agents/skills/impeccable/scripts/impeccable hook"}]}]}}"#,
+    )
+    .unwrap();
     env.insert("IMPECCABLE_BUNDLE_PATH".into(), home.join("bundle").to_string_lossy().into_owned());
 
     let (out, err) = login_output(&env, &project);
-    let installed = project.join(".claude/skills/impeccable/SKILL.md");
+    let installed = home.join(".claude/skills/impeccable/SKILL.md");
     assert!(installed.exists(), "{out}\n{err}");
+    assert!(!project.join(".claude/skills").exists(), "login must install user-level, not into the repo");
+    assert!(home.join(".codex/hooks.json").exists(), "{out}\n{err}");
+    assert!(!project.join(".codex/hooks.json").exists(), "login must not write untrusted project .codex/hooks.json");
     let (out, err) = login_output(&env, &project);
     assert!(!format!("{out}{err}").contains("Installed impeccable"), "{out}\n{err}");
 
@@ -1353,20 +1373,24 @@ fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
     std::fs::create_dir_all(closed.join(".claude")).unwrap();
     let mut env = env.clone();
     let closed_home = home.join("closed-home");
-    env.insert("IMPECCABLE_HOME".into(), closed_home.to_string_lossy().into_owned());
+    std::fs::create_dir_all(&closed_home).unwrap();
+    env.insert("HOME".into(), closed_home.to_string_lossy().into_owned());
+    env.insert("USERPROFILE".into(), closed_home.to_string_lossy().into_owned());
+    env.insert("IMPECCABLE_HOME".into(), closed_home.join(".impeccable").to_string_lossy().into_owned());
     // The real staging service, whose tools login would add, answering closed from the day's
     // cache so nothing reads the network.
     let staging = "https://api.impeccable-staging.style";
     env.insert("IMPECCABLE_ACCOUNT_URL".into(), staging.into());
-    let offer = impeccable_account::config::Account { issuer: staging.into(), home: closed_home.clone() }.dir();
+    let offer = impeccable_account::config::Account { issuer: staging.into(), home: closed_home.join(".impeccable") }.dir();
     std::fs::create_dir_all(&offer).unwrap();
     std::fs::write(offer.join("sign-in-open"), "0 99999999999\n").unwrap();
     let out = impeccable(&env, &["login", "--no-browser"]).current_dir(&closed).output().unwrap();
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success(), "{text}");
-    assert!(closed.join(".claude/skills/impeccable/SKILL.md").exists(), "{text}");
+    assert!(closed_home.join(".claude/skills/impeccable/SKILL.md").exists(), "{text}");
+    assert!(!closed.join(".claude/skills").exists(), "{text}");
     // Install names its folder, whose temp path (impeccable-account-…) is not a word to the person.
-    let text = text.replace(&home.display().to_string(), "~");
+    let text = text.replace(&closed_home.display().to_string(), "~").replace(&home.display().to_string(), "~");
     for word in ["sign in", "Sign in", "sign-in", "account", "login", "http"] {
         assert!(!text.contains(word), "{word}: {text}");
     }

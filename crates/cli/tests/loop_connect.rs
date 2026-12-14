@@ -11,6 +11,7 @@ use std::process::{Command, Output, Stdio};
 /// The account service every entry pins when nothing names another.
 const ACCOUNT: &str = "https://api.impeccable.style";
 const INSTRUCTION: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
+const INSTRUCTION_PLAIN: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
 
 struct Box {
     root: PathBuf,
@@ -283,7 +284,8 @@ fn connect_adds_the_mcp_server_and_hooks_and_disconnect_removes_exactly_them() {
     );
     // Codex gets the Loop line in its rule file; Claude Code is hook-only (never writes CLAUDE.md).
     let codex_rules = fs::read_to_string(b.home().join(".codex/AGENTS.md")).unwrap_or_default();
-    assert!(codex_rules.contains(INSTRUCTION), ".codex/AGENTS.md: {codex_rules}");
+    assert!(codex_rules.contains(INSTRUCTION_PLAIN), ".codex/AGENTS.md: {codex_rules}");
+    assert!(!codex_rules.contains("In Claude Code or Antigravity"), ".codex/AGENTS.md: {codex_rules}");
     assert!(
         !b.home().join(".claude/CLAUDE.md").exists(),
         "Claude Code must stay hook-only and never write CLAUDE.md"
@@ -1274,7 +1276,8 @@ fn status_tells_the_truth_after_things_change_by_hand() {
     fs::write(&settings_path, serde_json::to_string_pretty(&settings).unwrap()).unwrap();
     let plain = text(&b.run(&["loop", "status"]));
     assert!(
-        plain.contains("Claude Code: not connected") && plain.contains("instruction missing"),
+        plain.contains("Claude Code: not connected")
+            && plain.contains("instruction missing (SessionStart hook)"),
         "{plain}"
     );
     // The hooks removed by hand: the journal alone no longer counts.
@@ -1325,8 +1328,9 @@ fn codex_gets_the_loop_line_in_the_override_file_it_reads() {
     assert!(out.status.success(), "{}", text(&out));
     let t = read(&over);
     assert!(t.starts_with("Local rules.\n"), "{t}");
-    assert!(t.contains(&format!("{START}\n{INSTRUCTION}\n")), "{t}");
-    assert!(!read(&b.home().join(".codex/AGENTS.md")).contains(INSTRUCTION));
+    assert!(t.contains(&format!("{START}\n{INSTRUCTION_PLAIN}\n")), "{t}");
+    assert!(!t.contains("In Claude Code or Antigravity"), "{t}");
+    assert!(!read(&b.home().join(".codex/AGENTS.md")).contains(INSTRUCTION_PLAIN));
     let status = b.run(&["loop", "status"]);
     assert!(text(&status).contains("Codex: connected."), "{}", text(&status));
     assert!(b.run(&["loop", "disconnect"]).status.success());
@@ -1334,10 +1338,10 @@ fn codex_gets_the_loop_line_in_the_override_file_it_reads() {
     // An override that appears after the connect: the line in AGENTS.md still goes.
     fs::remove_file(&over).unwrap();
     assert!(b.run(&["loop", "connect"]).status.success());
-    assert!(read(&b.home().join(".codex/AGENTS.md")).contains(INSTRUCTION));
+    assert!(read(&b.home().join(".codex/AGENTS.md")).contains(INSTRUCTION_PLAIN));
     fs::write(&over, "Local rules.\n").unwrap();
     assert!(b.run(&["loop", "disconnect"]).status.success());
-    assert!(!read(&b.home().join(".codex/AGENTS.md")).contains(INSTRUCTION), "{}", read(&b.home().join(".codex/AGENTS.md")));
+    assert!(!read(&b.home().join(".codex/AGENTS.md")).contains(INSTRUCTION_PLAIN), "{}", read(&b.home().join(".codex/AGENTS.md")));
 }
 
 #[test]
@@ -1380,9 +1384,9 @@ fn a_loop_instruction_an_older_cli_wrote_moves_into_the_one_block() {
     let out = b.run(&["loop", "connect", "--agent", "codex"]);
     assert!(out.status.success(), "{}", text(&out));
     let t = read(&codex_md);
-    assert_eq!(t.matches(INSTRUCTION).count(), 1, "{t}");
+    assert_eq!(t.matches(INSTRUCTION_PLAIN).count(), 1, "{t}");
     assert!(!t.contains("impeccable:impeccable-loop"), "{t}");
-    assert_eq!(t, format!("# mine\n\n{START}\n{INSTRUCTION}\n{END}\n"));
+    assert_eq!(t, format!("# mine\n\n{START}\n{INSTRUCTION_PLAIN}\n{END}\n"));
     assert!(b.run(&["loop", "disconnect"]).status.success());
     assert_eq!(read(&codex_md), "# mine\n");
 
@@ -1453,7 +1457,7 @@ fn taste_is_added_once_keeps_the_file_and_goes_on_disconnect() {
     assert_eq!(read(&claude_md), "# mine\nkeep this\n", "Claude Code is hook-only");
     assert_eq!(taste_blocks(&codex_md), 1, "{}: {}", codex_md.display(), read(&codex_md));
     assert_eq!(read(&codex_md).matches(START).count(), 1, "one block: {}", read(&codex_md));
-    assert!(read(&codex_md).contains(&format!("{START}\n{TASTE_LINE}")) && read(&codex_md).contains(&format!("{INSTRUCTION}\n{END}")), "taste's line, then Loop's: {}", read(&codex_md));
+    assert!(read(&codex_md).contains(&format!("{START}\n{TASTE_LINE}")) && read(&codex_md).contains(&format!("{INSTRUCTION_PLAIN}\n{END}")), "taste's line, then Loop's: {}", read(&codex_md));
     assert!(!read(&codex_md).contains(TASTE_START), "{}", read(&codex_md));
     assert!(read(&codex_md).starts_with("# mine\nkeep this\n"));
     assert_eq!(
@@ -1491,7 +1495,7 @@ fn an_older_taste_block_is_replaced_where_it_stands() {
     assert_eq!(taste_blocks(&codex_md), 1, "{t}");
     assert!(!t.contains("old wording"), "{t}");
     assert!(!t.contains(TASTE_START), "{t}");
-    assert!(t.starts_with(&format!("top\n{START}\n{TASTE_LINE}")) && t.contains(&format!("{INSTRUCTION}\n{END}\nbottom")), "{t}");
+    assert!(t.starts_with(&format!("top\n{START}\n{TASTE_LINE}")) && t.contains(&format!("{INSTRUCTION_PLAIN}\n{END}\nbottom")), "{t}");
     assert!(t.contains(&format!("{END}\nbottom\n")), "{t}");
     // In Claude Code, an older taste block is stripped once the SessionStart hook is wired.
     let claude_md = b.home().join(".claude/CLAUDE.md");
@@ -2672,7 +2676,7 @@ fn opencode_connect_journals_the_plugin_and_preserves_config_and_rule_fallback()
         if existing_rule {
             assert!(contents.starts_with("My own rules.\n"));
         }
-        assert!(contents.contains(INSTRUCTION));
+        assert!(contents.contains(INSTRUCTION_PLAIN));
         assert!(!b.home().join(".claude/CLAUDE.md").exists(), "CLAUDE.md stays untouched");
         let status = b.run(&["loop", "status", "--json"]);
         assert!(status.status.success(), "{}", text(&status));
@@ -2817,7 +2821,8 @@ fn scoped_disconnect_remove_mcp_and_json_leave_other_harnesses_and_custom_server
     assert!(read(&claude_json).contains("impeccable"));
     assert!(read(&codex_toml).contains("[mcp_servers.impeccable]"));
     assert!(read(&cursor_mcp).contains("impeccable"));
-    assert!(read(&codex_agents).contains(INSTRUCTION));
+    assert!(read(&codex_agents).contains(INSTRUCTION_PLAIN));
+    assert!(!read(&codex_agents).contains("In Claude Code or Antigravity"));
     assert!(read(&cursor_rules).contains(INSTRUCTION));
 
     // 1. Unknown agent fails with structured JSON error and leaves everything connected.
@@ -2842,7 +2847,7 @@ fn scoped_disconnect_remove_mcp_and_json_leave_other_harnesses_and_custom_server
     assert_eq!(rows[0]["mcp"], "kept");
     assert_eq!(rows[0]["conflicts"], 0);
     assert!(read(&codex_toml).contains("[mcp_servers.impeccable]"), "MCP stays without --remove-mcp");
-    assert!(!codex_agents.exists() || !read(&codex_agents).contains(INSTRUCTION));
+    assert!(!codex_agents.exists() || !read(&codex_agents).contains(INSTRUCTION_PLAIN));
 
     // Verify Claude Code and Cursor are still 100% connected via `loop status --json`.
     let st = b.run(&["loop", "status", "--json"]);

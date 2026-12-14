@@ -1298,7 +1298,8 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
             crate::switch_sync::claude_user_hook_wired(io, &agent.root)
         } else {
             agent_block::present(&rule_file(harness, &agent.root), "loop")
-                || fs::read_to_string(rule_file(harness, &agent.root)).is_ok_and(|t| t.contains(agent_block::LOOP))
+                || fs::read_to_string(rule_file(harness, &agent.root))
+                    .is_ok_and(|t| t.contains(agent_block::LOOP) || t.contains(agent_block::LOOP_PLAIN))
         };
         // The wake record is shared per agent; it speaks for this folder only when it names it.
         let connected = record_enabled(&support, d, &agent.root);
@@ -1442,11 +1443,17 @@ pub(crate) fn status_text(v: &Value, env: &std::collections::HashMap<String, Str
         } else if agent_connected(a) {
             out.push_str(&format!("{label}: connected.\n"));
         } else {
+            let instr_state = if a["instruction"] == true { "present" } else { "missing" };
+            let instr_detail = if a["agent"] == "claude" {
+                format!("{instr_state} (SessionStart hook)")
+            } else {
+                instr_state.to_string()
+            };
             out.push_str(&format!(
                 "{label}: not connected (MCP server {}, hooks {}, instruction {}). Run {connect_cmd}.\n",
                 a["mcp"].as_str().unwrap_or("absent"),
                 if a["hooks"] == true { "present" } else { "missing" },
-                if a["instruction"] == true { "present" } else { "missing" },
+                instr_detail,
             ));
         }
         if let Some(step) = a["update"].as_str().filter(|_| a["detected"] == true) { out.push_str(&format!("  {step}\n")); }
