@@ -158,6 +158,14 @@ describe('release gates', () => {
     git(root, 'push', '-q', 'origin', `engine-v${V}`);
     const r = tagsGate(root, V);
     assert.equal(r.ok, false);
+    // Resuming allows existing tags only when every one resolves to HEAD.
+    assert.equal(tagsGate(root, V, { allowExistingTagsAtHead: true }).ok, true);
+    writeAll(root, { 'README.md': 'moved head\n' });
+    git(root, 'add', 'README.md');
+    git(root, 'commit', '-q', '-m', 'advance head');
+    const stale = tagsGate(root, V, { allowExistingTagsAtHead: true });
+    assert.equal(stale.ok, false);
+    assert.match(stale.detail, /engine-v4\.14\.0/);
     assert.match(r.detail, /engine-v4\.14\.0 \(origin\)/);
   });
 
@@ -304,5 +312,37 @@ describe('prelaunchCopyGate (release notes before launch)', () => {
       assert.equal(await signInOffered(base), false);
       assert.equal(await signInOffered('http://127.0.0.1:9'), false);
     });
+  });
+
+  it('CLI --root checks a separate release checkout without running code from it', () => {
+    const mainFiles = agreeing('4.13.9');
+    delete mainFiles['Cargo.toml'];
+    const branchFiles = {
+      ...agreeing(V),
+      'package.json': {
+        name: 'impeccable',
+        version: V,
+        publishConfig: { tag: 'beta' },
+        optionalDependencies: { '@impeccable/cli-linux-x64': V },
+      },
+    };
+    delete branchFiles['Cargo.toml'];
+    const checkout = repo('cli-root', {
+      mainFiles,
+      branch: `release/skill-${V}-beta`,
+      branchFiles,
+    });
+    const script = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../scripts/release-gates.mjs');
+    const out = execFileSync(process.execPath, [
+      script,
+      '--version', V,
+      '--channel', 'beta',
+      '--root', checkout,
+      '--changelog', path.join(checkout, 'site/pages/changelog.astro'),
+      '--json',
+    ], { encoding: 'utf8' });
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.ok, true, out);
+    assert.equal(parsed.gates.find((g) => g.id === 'branch')?.ok, true);
   });
 });

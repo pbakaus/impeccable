@@ -1,0 +1,7 @@
+{
+  "stdout": "{\"ok\":true,\"agents\":[{\"agent\":\"claude\",\"label\":\"Claude Code\",\"result\":\"not_connected\",\"mcp\":\"absent\",\"conflicts\":0}]}\n",
+  "stderr": "",
+  "exit": 0,
+  "signal": null,
+  "files": {}
+}

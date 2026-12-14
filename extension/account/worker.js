@@ -9,6 +9,7 @@ import { keptNewer, newerFrom } from './update.js';
 import { BUILD } from '../shared/build.js';
 import { HOST_ALARM, addSite, admit, removeSite } from '../walks/agent.js';
 import { adopt, agentJourneyToken, endAgentJourney, opensPanel, startAgentJourney } from '../walks/link.js';
+import { openTabPanel } from '../walks/toolbar.js';
 import { planned } from '../walks/control.js';
 import { current, ready } from '../walks/store.js';
 import { faceOf, isLive } from '../walks/view.js';
@@ -439,7 +440,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (!Object.hasOwn(ANSWERS, message.account)) { respond({ ok: false, why: 'unknown' }); return false; }
   // At once, while Chrome still counts the popup's click: whether the side panel opened is said in the answer.
   if (message.account === 'walk' && Number.isInteger(message.tabId)) {
-    const panel = chrome.sidePanel.open({ tabId: message.tabId }).then(() => true, () => false);
+    const panel = openTabPanel(message.tabId);
     void chosen.then(() => walk(message, panel)).then(respond, () => respond({ ok: false, why: 'failed' }));
     return true;
   }

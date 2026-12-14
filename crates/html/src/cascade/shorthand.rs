@@ -6,7 +6,8 @@
 
 use super::defaults::{is_static_inherited_prop, static_default_style};
 use super::values::{
-    css_call_end, css_prop_to_camel, extract_static_color, split_css_list, split_css_tokens,
+    css_call_end, css_prop_to_camel, css_string_end, extract_static_color, split_css_list,
+    split_css_tokens,
 };
 use impeccable_core::js;
 use once_cell::sync::Lazy;
@@ -70,48 +71,477 @@ pub fn parse_static_border(value: &str) -> StaticBorder {
     out
 }
 
-static FONT_SIZE_SLASH_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(&format!(
-        r"(?:^|{ws})([0-9.]+(?:px|rem|em|%))(?:/([^{wsc}]+))?",
-        ws = js::WS,
-        wsc = js::WS_CHARS
-    ))
-    .expect("FONT_SIZE_SLASH_RE")
-});
-static ITALIC_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)(?-u:\b)italic(?-u:\b)").expect("ITALIC_RE"));
-static FONT_WEIGHT_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)(?-u:\b)([1-9]00|bold|normal|lighter|bolder)(?-u:\b)").expect("FONT_WEIGHT_RE")
-});
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FontTokenKind {
+    Slash,
+    String,
+    Function,
+    Number,
+    Dimension,
+    Ident,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FontToken<'a> {
+    start: usize,
+    text: &'a str,
+    kind: FontTokenKind,
+}
+
+fn tokenize_font(value: &str) -> Vec<FontToken<'_>> {
+    let bytes = value.as_bytes();
+    let len = bytes.len();
+    let mut tokens: Vec<FontToken<'_>> = Vec::new();
+    let mut i = 0usize;
+    while i < len {
+        // Skip JS whitespace (ASCII + Unicode whitespace).
+        if let Some(ch) = value[i..].chars().next() {
+            if js::is_js_whitespace(ch) {
+                i += ch.len_utf8();
+                continue;
+            }
+        }
+        let start = i;
+        let b = bytes[i];
+        // Skip CSS comments (`/* ... */`), which arrive intact in inline `style=`
+        // attributes; otherwise their `/` would look like a line-height separator.
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i = match value[i + 2..].find("*/") {
+                Some(off) => i + 2 + off + 2,
+                None => len,
+            };
+            continue;
+        }
+        if b == b'/' {
+            i += 1;
+            tokens.push(FontToken {
+                start,
+                text: &value[start..i],
+                kind: FontTokenKind::Slash,
+            });
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            let end = css_string_end(value, i);
+            i = end;
+            tokens.push(FontToken {
+                start,
+                text: &value[start..end],
+                kind: FontTokenKind::String,
+            });
+            continue;
+        }
+        let is_num_start = b.is_ascii_digit()
+            || (b == b'.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
+            || ((b == b'+' || b == b'-')
+                && (bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
+                    || (bytes.get(i + 1) == Some(&b'.')
+                        && bytes.get(i + 2).is_some_and(u8::is_ascii_digit))));
+        if is_num_start {
+            let mut j = i;
+            if bytes[j] == b'+' || bytes[j] == b'-' {
+                j += 1;
+            }
+            while j < len && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j < len && bytes[j] == b'.' && bytes.get(j + 1).is_some_and(u8::is_ascii_digit) {
+                j += 1;
+                while j < len && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+            }
+            // Scientific notation (`1.5e1px`), only when followed by `[+-]?[0-9]`
+            // so `12em` and `12ex` keep their unit.
+            if j < len && (bytes[j] == b'e' || bytes[j] == b'E') {
+                let mut k = j + 1;
+                if k < len && (bytes[k] == b'+' || bytes[k] == b'-') {
+                    k += 1;
+                }
+                if k < len && bytes[k].is_ascii_digit() {
+                    j = k;
+                    while j < len && bytes[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                }
+            }
+            let kind = if j < len && bytes[j] == b'%' {
+                j += 1;
+                FontTokenKind::Dimension
+            } else if j < len && bytes[j].is_ascii_alphabetic() {
+                while j < len && bytes[j].is_ascii_alphabetic() {
+                    j += 1;
+                }
+                FontTokenKind::Dimension
+            } else {
+                FontTokenKind::Number
+            };
+            i = j;
+            tokens.push(FontToken {
+                start,
+                text: &value[start..j],
+                kind,
+            });
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' || b == b'-' || b >= 0x80 {
+            let mut j = i;
+            while j < len {
+                let Some(ch) = value[j..].chars().next() else {
+                    break;
+                };
+                if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || !ch.is_ascii() {
+                    j += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if j < len && bytes[j] == b'(' {
+                let end = css_call_end(value, j);
+                i = end;
+                tokens.push(FontToken {
+                    start,
+                    text: &value[start..end],
+                    kind: FontTokenKind::Function,
+                });
+            } else {
+                i = j;
+                tokens.push(FontToken {
+                    start,
+                    text: &value[start..j],
+                    kind: FontTokenKind::Ident,
+                });
+            }
+            continue;
+        }
+        let ch_len = value[i..].chars().next().map_or(1, char::len_utf8);
+        i += ch_len;
+        tokens.push(FontToken {
+            start,
+            text: &value[start..i],
+            kind: FontTokenKind::Other,
+        });
+    }
+    tokens
+}
+
+fn dimension_unit(text: &str) -> &str {
+    if text.ends_with('%') {
+        return "%";
+    }
+    let bytes = text.as_bytes();
+    let mut start = bytes.len();
+    while start > 0 && bytes[start - 1].is_ascii_alphabetic() {
+        start -= 1;
+    }
+    &text[start..]
+}
+
+fn is_css_length_or_pct_unit(unit: &str) -> bool {
+    let lower = unit.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "%" | "px"
+            | "rem"
+            | "em"
+            | "pt"
+            | "pc"
+            | "in"
+            | "cm"
+            | "mm"
+            | "q"
+            | "ch"
+            | "ex"
+            | "cap"
+            | "ic"
+            | "lh"
+            | "rlh"
+            | "vw"
+            | "vh"
+            | "vi"
+            | "vb"
+            | "vmin"
+            | "vmax"
+            | "svw"
+            | "svh"
+            | "svi"
+            | "svb"
+            | "svmin"
+            | "svmax"
+            | "lvw"
+            | "lvh"
+            | "lvi"
+            | "lvb"
+            | "lvmin"
+            | "lvmax"
+            | "dvw"
+            | "dvh"
+            | "dvi"
+            | "dvb"
+            | "dvmin"
+            | "dvmax"
+            | "cqw"
+            | "cqh"
+            | "cqi"
+            | "cqb"
+            | "cqmin"
+            | "cqmax"
+    )
+}
+
+fn is_css_angle_unit(unit: &str) -> bool {
+    matches!(
+        unit.to_ascii_lowercase().as_str(),
+        "deg" | "rad" | "grad" | "turn"
+    )
+}
+
+fn font_fn_name<'a>(tok: &FontToken<'a>) -> Option<&'a str> {
+    if tok.kind != FontTokenKind::Function {
+        return None;
+    }
+    tok.text.find('(').map(|pos| &tok.text[..pos])
+}
+
+fn is_font_math_fn(tok: &FontToken<'_>) -> bool {
+    let Some(name) = font_fn_name(tok) else {
+        return false;
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "clamp" | "min" | "max" | "calc" | "env" | "round" | "abs" | "sign" | "rem" | "mod"
+    )
+}
+
+fn is_var_fn(tok: &FontToken<'_>) -> bool {
+    font_fn_name(tok).is_some_and(|name| name.eq_ignore_ascii_case("var"))
+}
+
+fn is_font_size_length(tok: &FontToken<'_>) -> bool {
+    tok.kind == FontTokenKind::Dimension
+        && !tok.text.starts_with('-')
+        && is_css_length_or_pct_unit(dimension_unit(tok.text))
+}
+
+fn is_font_size_keyword(tok: &FontToken<'_>) -> bool {
+    tok.kind == FontTokenKind::Ident
+        && matches!(
+            tok.text.to_ascii_lowercase().as_str(),
+            "xx-small"
+                | "x-small"
+                | "small"
+                | "medium"
+                | "large"
+                | "x-large"
+                | "xx-large"
+                | "xxx-large"
+                | "smaller"
+                | "larger"
+        )
+}
+
+fn is_zero_number(tok: &FontToken<'_>) -> bool {
+    tok.kind == FontTokenKind::Number && tok.text.parse::<f64>().is_ok_and(|n| n == 0.0)
+}
+
+fn is_explicit_font_weight(tok: &FontToken<'_>) -> bool {
+    match tok.kind {
+        FontTokenKind::Ident => matches!(
+            tok.text.to_ascii_lowercase().as_str(),
+            "bold" | "lighter" | "bolder"
+        ),
+        FontTokenKind::Number => tok
+            .text
+            .parse::<f64>()
+            .is_ok_and(|n| n.is_finite() && (1.0..=1000.0).contains(&n)),
+        _ => false,
+    }
+}
+
+fn is_font_prefix_keyword(tok: &FontToken<'_>) -> bool {
+    tok.kind == FontTokenKind::Ident
+        && matches!(
+            tok.text.to_ascii_lowercase().as_str(),
+            "italic"
+                | "normal"
+                | "small-caps"
+                | "bold"
+                | "bolder"
+                | "lighter"
+                | "ultra-condensed"
+                | "extra-condensed"
+                | "condensed"
+                | "semi-condensed"
+                | "semi-expanded"
+                | "expanded"
+                | "extra-expanded"
+                | "ultra-expanded"
+        )
+}
+
+fn is_line_height_token(tok: &FontToken<'_>) -> bool {
+    (tok.kind == FontTokenKind::Number && !tok.text.starts_with('-'))
+        || is_font_size_length(tok)
+        || is_font_math_fn(tok)
+        || is_var_fn(tok)
+        || (tok.kind == FontTokenKind::Ident && tok.text.eq_ignore_ascii_case("normal"))
+}
+
+fn has_later_font_size(tokens: &[FontToken<'_>], start: usize) -> bool {
+    let mut j = start;
+    let mut saw_prefix_after = false;
+    while j < tokens.len() {
+        let t = &tokens[j];
+        if t.kind == FontTokenKind::Ident && t.text.eq_ignore_ascii_case("oblique") {
+            saw_prefix_after = true;
+            j += 1;
+            if tokens.get(j).is_some_and(|next| {
+                next.kind == FontTokenKind::Dimension
+                    && is_css_angle_unit(dimension_unit(next.text))
+            }) {
+                j += 1;
+            }
+            continue;
+        }
+        if is_font_prefix_keyword(t) || is_explicit_font_weight(t) {
+            saw_prefix_after = true;
+            j += 1;
+            continue;
+        }
+        if is_font_size_length(t) || is_font_size_keyword(t) || is_font_math_fn(t) {
+            return true;
+        }
+        if is_var_fn(t) {
+            if saw_prefix_after && j + 1 < tokens.len() {
+                return true;
+            }
+            j += 1;
+            continue;
+        }
+        return false;
+    }
+    false
+}
 
 /// JS: css-cascade.mjs#parseStaticFont(value)
 pub fn parse_static_font(value: &str) -> Vec<Expanded> {
-    let mut out: Vec<Expanded> = Vec::new();
-    let slash_parts = FONT_SIZE_SLASH_RE.captures(value);
-    if ITALIC_RE.is_match(value) {
-        out.push(("fontStyle".into(), "italic".into()));
+    let tokens = tokenize_font(value);
+    if tokens.is_empty() {
+        return Vec::new();
     }
-    if let Some(w) = FONT_WEIGHT_RE.captures(value) {
-        out.push(("fontWeight".into(), w[1].to_string()));
-    }
-    if let Some(m) = slash_parts {
-        out.push(("fontSize".into(), m[1].to_string()));
-        if let Some(lh) = m.get(2) {
-            if !lh.as_str().is_empty() {
-                out.push(("lineHeight".into(), lh.as_str().to_string()));
+
+    // 1. A top-level `/` in CSS `font` shorthand always separates `<font-size>`
+    //    and `<line-height>`, even when `<font-size>` is `clamp(...)`, `min(...)`,
+    //    `max(...)`, `calc(...)`, or `var(...)` and preceded by `var()` weight.
+    let mut size_idx: Option<usize> = None;
+    if let Some(slash_idx) = tokens.iter().position(|t| t.kind == FontTokenKind::Slash) {
+        if slash_idx >= 1 {
+            let cand = &tokens[slash_idx - 1];
+            if is_font_size_length(cand)
+                || is_font_math_fn(cand)
+                || is_var_fn(cand)
+                || is_font_size_keyword(cand)
+                || is_zero_number(cand)
+            {
+                size_idx = Some(slash_idx - 1);
             }
         }
-        let whole = m.get(0).unwrap().as_str();
-        // JS: value.indexOf(slashParts[0]) + slashParts[0].length
-        let family_start = match value.find(whole) {
-            Some(idx) => idx + whole.len(),
-            // indexOf returned -1 in JS: -1 + length; unreachable since the
-            // match text is a substring of value.
-            None => whole.len().saturating_sub(1),
-        };
-        let family = js::trim(&value[family_start.min(value.len())..]);
-        if !family.is_empty() {
-            out.push(("fontFamily".into(), family.to_string()));
+    }
+
+    // 2. Otherwise walk optional style/variant/weight/stretch prefix tokens to
+    //    locate `<font-size>`.
+    if size_idx.is_none() {
+        let mut idx = 0usize;
+        while idx < tokens.len() {
+            let tok = &tokens[idx];
+            if tok.kind == FontTokenKind::Ident && tok.text.eq_ignore_ascii_case("oblique") {
+                idx += 1;
+                if tokens.get(idx).is_some_and(|next| {
+                    next.kind == FontTokenKind::Dimension
+                        && is_css_angle_unit(dimension_unit(next.text))
+                }) {
+                    idx += 1;
+                }
+                continue;
+            }
+            if is_font_prefix_keyword(tok) || is_explicit_font_weight(tok) {
+                idx += 1;
+                continue;
+            }
+            if is_font_size_length(tok) || is_font_size_keyword(tok) {
+                size_idx = Some(idx);
+                break;
+            }
+            if is_font_math_fn(tok) {
+                // `font: calc(400 + 300) 32px serif`: a math function can sit in
+                // the weight/stretch prefix when an explicit size follows it.
+                if has_later_font_size(&tokens, idx + 1) {
+                    idx += 1;
+                    continue;
+                }
+                size_idx = Some(idx);
+                break;
+            }
+            if is_var_fn(tok) {
+                // `font: var(--weight) italic 32px serif` or `font: var(--w) clamp(...) serif`:
+                // skip prefix `var()` when a later size token appears after optional prefixes.
+                if has_later_font_size(&tokens, idx + 1) {
+                    idx += 1;
+                    continue;
+                }
+                // `font: 900 var(--x) system-ui` or `font: var(--size) var(--family)`:
+                // treat `var()` as `<font-size>` when followed by `<font-family>`,
+                // never when a lone `font: var(--whole-shorthand)` stands alone.
+                if idx + 1 < tokens.len() {
+                    size_idx = Some(idx);
+                }
+                break;
+            }
+            break;
+        }
+    }
+
+    let mut out: Vec<Expanded> = Vec::new();
+    let prefix = &tokens[..size_idx.unwrap_or(tokens.len())];
+    if prefix
+        .iter()
+        .any(|t| t.kind == FontTokenKind::Ident && t.text.eq_ignore_ascii_case("italic"))
+    {
+        out.push(("fontStyle".into(), "italic".into()));
+    }
+    let weight = prefix
+        .iter()
+        .find(|t| is_explicit_font_weight(t))
+        .or_else(|| {
+            prefix
+                .iter()
+                .find(|t| t.kind == FontTokenKind::Ident && t.text.eq_ignore_ascii_case("normal"))
+        });
+    if let Some(w) = weight {
+        out.push(("fontWeight".into(), w.text.to_string()));
+    }
+
+    if let Some(si) = size_idx {
+        out.push(("fontSize".into(), tokens[si].text.to_string()));
+        let mut next = si + 1;
+        if tokens
+            .get(next)
+            .is_some_and(|t| t.kind == FontTokenKind::Slash)
+        {
+            next += 1;
+            if let Some(lh) = tokens.get(next) {
+                if is_line_height_token(lh) {
+                    out.push(("lineHeight".into(), lh.text.to_string()));
+                    next += 1;
+                }
+            }
+        }
+        if let Some(fam_tok) = tokens.get(next) {
+            let family = js::trim(&value[fam_tok.start..]);
+            if !family.is_empty() {
+                out.push(("fontFamily".into(), family.to_string()));
+            }
         }
     }
     out
@@ -1362,5 +1792,180 @@ mod tests {
         for value in ["auto", "cover", "100% auto", "calc(100% / 3) auto", "var(--s)", "auto, 64px"] {
             assert_eq!(read("backgroundSize", value), one(value));
         }
+    }
+
+    #[test]
+    fn font_shorthand_parses_css_functions_spaces_and_glued_families() {
+        let p = |v: &str| parse_static_font(v);
+        let pairs = |xs: &[(&str, &str)]| -> Vec<Expanded> {
+            xs.iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect()
+        };
+
+        assert_eq!(
+            p("900 clamp(40px, 6vw, 72px)/1 system-ui, sans-serif"),
+            pairs(&[
+                ("fontWeight", "900"),
+                ("fontSize", "clamp(40px, 6vw, 72px)"),
+                ("lineHeight", "1"),
+                ("fontFamily", "system-ui, sans-serif"),
+            ])
+        );
+        assert_eq!(
+            p("850 clamp(30px, 3.6vw, 48px)/1.02 var(--face-title)"),
+            pairs(&[
+                ("fontWeight", "850"),
+                ("fontSize", "clamp(30px, 3.6vw, 48px)"),
+                ("lineHeight", "1.02"),
+                ("fontFamily", "var(--face-title)"),
+            ])
+        );
+        assert_eq!(
+            p("900 var(--x)/1 system-ui, sans-serif"),
+            pairs(&[
+                ("fontWeight", "900"),
+                ("fontSize", "var(--x)"),
+                ("lineHeight", "1"),
+                ("fontFamily", "system-ui, sans-serif"),
+            ])
+        );
+        assert_eq!(
+            p("900 min(6vw, 72px)/1 system-ui, sans-serif"),
+            pairs(&[
+                ("fontWeight", "900"),
+                ("fontSize", "min(6vw, 72px)"),
+                ("lineHeight", "1"),
+                ("fontFamily", "system-ui, sans-serif"),
+            ])
+        );
+        assert_eq!(
+            p("900 max(40px, 6vw) / 1.1 system-ui, sans-serif"),
+            pairs(&[
+                ("fontWeight", "900"),
+                ("fontSize", "max(40px, 6vw)"),
+                ("lineHeight", "1.1"),
+                ("fontFamily", "system-ui, sans-serif"),
+            ])
+        );
+        // Nested parens, spaces around `/`, and `var()` in line-height & family.
+        assert_eq!(
+            p("italic 700 clamp(1rem, calc(2vw + 1rem), 3rem) / var(--lh) var(--face-title), serif"),
+            pairs(&[
+                ("fontStyle", "italic"),
+                ("fontWeight", "700"),
+                ("fontSize", "clamp(1rem, calc(2vw + 1rem), 3rem)"),
+                ("lineHeight", "var(--lh)"),
+                ("fontFamily", "var(--face-title), serif"),
+            ])
+        );
+        // css-tree generator omits spaces between `)` / number / `%` and quoted
+        // string or ident tokens.
+        assert_eq!(
+            p("700 clamp(24px,3vw,32px)\"Plus Jakarta Sans\",sans-serif"),
+            pairs(&[
+                ("fontWeight", "700"),
+                ("fontSize", "clamp(24px,3vw,32px)"),
+                ("fontFamily", "\"Plus Jakarta Sans\",sans-serif"),
+            ])
+        );
+        assert_eq!(
+            p("700 16px/1.5\"Inter\",sans-serif"),
+            pairs(&[
+                ("fontWeight", "700"),
+                ("fontSize", "16px"),
+                ("lineHeight", "1.5"),
+                ("fontFamily", "\"Inter\",sans-serif"),
+            ])
+        );
+        assert_eq!(
+            p("700 120%system-ui"),
+            pairs(&[
+                ("fontWeight", "700"),
+                ("fontSize", "120%"),
+                ("fontFamily", "system-ui"),
+            ])
+        );
+        // `var()` font-size without `/line-height`, plus prefix `var()` weight.
+        assert_eq!(
+            p("900 var(--x) system-ui, sans-serif"),
+            pairs(&[
+                ("fontWeight", "900"),
+                ("fontSize", "var(--x)"),
+                ("fontFamily", "system-ui, sans-serif"),
+            ])
+        );
+        assert_eq!(
+            p("var(--w) var(--x)/1.2 system-ui"),
+            pairs(&[
+                ("fontSize", "var(--x)"),
+                ("lineHeight", "1.2"),
+                ("fontFamily", "system-ui"),
+            ])
+        );
+        // A lone `var()` may expand to a whole shorthand, not a bare size.
+        assert_eq!(p("var(--display-font)"), pairs(&[]));
+        // Prefix `normal` yields to explicit weight; family name words are not
+        // misread as style/weight.
+        assert_eq!(
+            p("normal 700 16px/1.5 \"Italic Bold\", sans-serif"),
+            pairs(&[
+                ("fontWeight", "700"),
+                ("fontSize", "16px"),
+                ("lineHeight", "1.5"),
+                ("fontFamily", "\"Italic Bold\", sans-serif"),
+            ])
+        );
+        // Math/var prefix values before an explicit size (no `/`), and CSS comments
+        // in inline style attributes.
+        assert_eq!(
+            p("calc(400 + 300) 32px serif"),
+            pairs(&[
+                ("fontSize", "32px"),
+                ("fontFamily", "serif"),
+            ])
+        );
+        assert_eq!(
+            p("var(--weight) italic 32px serif"),
+            pairs(&[
+                ("fontStyle", "italic"),
+                ("fontSize", "32px"),
+                ("fontFamily", "serif"),
+            ])
+        );
+        assert_eq!(
+            p("var(--weight) italic clamp(24px, 3vw, 48px) var(--face)"),
+            pairs(&[
+                ("fontStyle", "italic"),
+                ("fontSize", "clamp(24px, 3vw, 48px)"),
+                ("fontFamily", "var(--face)"),
+            ])
+        );
+        assert_eq!(
+            p("850 clamp(30px, 3.6vw, 48px) var(--face-title)"),
+            pairs(&[
+                ("fontWeight", "850"),
+                ("fontSize", "clamp(30px, 3.6vw, 48px)"),
+                ("fontFamily", "var(--face-title)"),
+            ])
+        );
+        assert_eq!(
+            p("italic /* note */ 700 32px serif"),
+            pairs(&[
+                ("fontStyle", "italic"),
+                ("fontWeight", "700"),
+                ("fontSize", "32px"),
+                ("fontFamily", "serif"),
+            ])
+        );
+        assert_eq!(
+            p("700 clamp(24px, 3vw, 40px) /* fluid */ / /* tight */ 1.2 serif"),
+            pairs(&[
+                ("fontWeight", "700"),
+                ("fontSize", "clamp(24px, 3vw, 40px)"),
+                ("lineHeight", "1.2"),
+                ("fontFamily", "serif"),
+            ])
+        );
     }
 }

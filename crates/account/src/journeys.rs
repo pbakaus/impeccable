@@ -208,7 +208,7 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "not-enabled" => "Journeys aren't on for this workspace yet.".into(),
         "no-access" => format!("You don't have access to {repo} in Impeccable. Ask someone who does to add you."),
         "bad-request" => "Impeccable couldn't read what this version sent. Update the Impeccable CLI and try again.".into(),
-        "no-repo" => format!("{repo} isn't connected to Impeccable. Set it up with `npx @impeccable/reviews` first."),
+        "no-repo" => format!("{repo} isn't connected to Impeccable. Set it up with `npx impeccable` first."),
         // The refusal names no apps, so the line says where the key is: the end of the app's address in Impeccable.
         "no-app" => format!(
             "{repo} has no app called {app}. Add --app <key>, the end of the app's address in Impeccable (…/apps/{}/<key>).",
@@ -436,7 +436,10 @@ fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
             None => Stop::Unknown,
         },
         SessionError::Api(ApiError::Network(_)) => Stop::Unreachable,
-        SessionError::Busy(e) | SessionError::CredentialStore(e) | SessionError::Local(e) => {
+        SessionError::Busy(e)
+        | SessionError::CredentialStore(e)
+        | SessionError::KeychainMigrationRefused(e)
+        | SessionError::Local(e) => {
             Stop::SignIn(unreadable(env, e))
         }
     }
@@ -2128,5 +2131,14 @@ mod tests {
             v[key] = bad;
             assert!(read(&v).is_none(), "{key}");
         }
+    }
+
+    #[test]
+    fn no_repo_refusal_names_npx_impeccable() {
+        let mut ctx = Ctx::default();
+        ctx.repo = "acme/web".into();
+        let line = refusal_line("no-repo", &ctx).expect("no-repo refusal line");
+        assert!(line.contains("`npx impeccable`"), "{line}");
+        assert!(!line.contains("@impeccable/reviews"), "{line}");
     }
 }

@@ -920,14 +920,62 @@ test('sh launcher fails closed when IMPECCABLE_BIN is set but not runnable (neve
   }
 });
 
-test('cmd launcher source fails closed when IMPECCABLE_BIN is set but missing or a directory', () => {
+test('sh launcher fails closed without looping when IMPECCABLE_BIN points to itself or the npm CLI shim', { skip: WINDOWS ? 'POSIX launcher check' : false }, t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-envbin-loop-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const scripts = path.join(root, 'scripts');
+  const home = path.join(root, 'home');
+  fs.mkdirSync(scripts, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(scripts, 'VERSION'), '0.0.0-test\n');
+  const launcher = path.join(scripts, 'impeccable');
+  fs.copyFileSync(path.join(ROOT, 'skill/scripts/impeccable'), launcher);
+  fs.chmodSync(launcher, 0o755);
+
+  const symlinkLauncher = path.join(root, 'launcher-link');
+  fs.symlinkSync(launcher, symlinkLauncher);
+
+  // Staged npm shim (the exact IMPECCABLE_BIN=$(command -v impeccable) case).
+  fs.mkdirSync(path.join(root, 'cli', 'bin'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(root, 'package.json'));
+  const shim = path.join(root, 'cli', 'bin', 'cli.js');
+  fs.copyFileSync(path.join(ROOT, 'cli/bin/cli.js'), shim);
+  fs.chmodSync(shim, 0o755);
+  const shimLink = path.join(root, 'impeccable-npm-bin');
+  fs.symlinkSync(shim, shimLink);
+
+  for (const [target, pattern] of [
+    [launcher, /IMPECCABLE_BIN.*recursed back into this skill launcher.*refusing to fall back/],
+    [symlinkLauncher, /IMPECCABLE_BIN.*recursed back into this skill launcher.*refusing to fall back/],
+    [shimLink, /IMPECCABLE_BIN.*npm CLI shim.*refusing to fall back/],
+  ]) {
+    const result = spawnSync('/bin/sh', [launcher, 'engine-probe'], {
+      encoding: 'utf8',
+      timeout: 5000,
+      env: {
+        PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
+        HOME: home,
+        IMPECCABLE_BIN: target,
+      },
+    });
+    assert.equal(result.signal, null, `${target}: must exit cleanly instead of timing out`);
+    assert.equal(result.status, 127, `${target}: ${JSON.stringify(result)}`);
+    assert.equal(result.stdout, '', `${target}: fallback must not run`);
+    assert.match(result.stderr, pattern, `${target}: ${result.stderr}`);
+  }
+});
+
+test('cmd launcher source fails closed when IMPECCABLE_BIN is set but missing, a directory, or recursive', () => {
   const cmd = fs.readFileSync(path.join(ROOT, 'skill/scripts/impeccable.cmd'), 'utf8');
   assert.match(cmd, /if not exist "%IMPECCABLE_BIN%" goto bad_env_bin/);
   assert.match(cmd, /if exist "%IMPECCABLE_BIN%\\" goto bad_env_bin/);
+  assert.match(cmd, /if \/I "%IMPECCABLE_BIN_LAUNCHER_GUARD%"=="%~f0" goto recursive_env_bin/);
+  assert.match(cmd, /set "IMPECCABLE_BIN_LAUNCHER_GUARD=%~f0"/);
   assert.match(cmd, /:bad_env_bin[\s\S]*refusing to fall back[\s\S]*exit \/b 127/);
+  assert.match(cmd, /:recursive_env_bin[\s\S]*recursed back into this skill launcher[\s\S]*exit \/b 127/);
 });
 
-test('cmd launcher fails closed on Windows when IMPECCABLE_BIN is missing or an empty directory', { skip: WINDOWS ? false : 'Windows-only cmd.exe check' }, async t => {
+test('cmd launcher fails closed on Windows when IMPECCABLE_BIN is missing, an empty directory, or points to itself', { skip: WINDOWS ? false : 'Windows-only cmd.exe check' }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-cmd-envbin-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const scripts = path.join(root, 'scripts');
@@ -944,7 +992,11 @@ test('cmd launcher fails closed on Windows when IMPECCABLE_BIN is missing or an 
   const emptyDir = path.join(root, 'empty-dir');
   fs.mkdirSync(emptyDir);
 
-  for (const bad of [missing, emptyDir]) {
+  for (const [bad, pattern] of [
+    [missing, /IMPECCABLE_BIN.*refusing to fall back/],
+    [emptyDir, /IMPECCABLE_BIN.*refusing to fall back/],
+    [launcher, /IMPECCABLE_BIN.*recursed back into this skill launcher.*refusing to fall back/],
+  ]) {
     const env = {
       PATH: `${process.env.SystemRoot}\\System32;${process.env.SystemRoot}`,
       HOME: home,
@@ -960,20 +1012,31 @@ test('cmd launcher fails closed on Windows when IMPECCABLE_BIN is missing or an 
     const result = await new Promise((resolve, reject) => {
       let stdout = '';
       let stderr = '';
+      let timedOut = false;
       const child = spawn(COMSPEC, ['/d', '/s', '/c', `""${launcher}" /c echo fallback-ran"`], {
         env,
         cwd: root,
         windowsVerbatimArguments: true,
-        timeout: 20000,
       });
+      const timer = setTimeout(() => {
+        timedOut = true;
+        if (child.pid) {
+          spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+        }
+        try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      }, 10000);
       child.stdout.on('data', chunk => { stdout += chunk; });
       child.stderr.on('data', chunk => { stderr += chunk; });
-      child.on('error', reject);
-      child.on('close', (status, signal) => resolve({ status, signal, stdout, stderr }));
+      child.on('error', err => { clearTimeout(timer); reject(err); });
+      child.on('close', (status, signal) => {
+        clearTimeout(timer);
+        resolve({ status, signal, timedOut, stdout, stderr });
+      });
     });
+    assert.equal(result.timedOut, false, `${bad}: timed out and killed child tree`);
     assert.equal(result.signal, null, `${bad}: ${JSON.stringify(result)}`);
     assert.equal(result.status, 127, `${bad}: ${JSON.stringify(result)}`);
     assert.equal(result.stdout.trim(), '', `${bad}: fallback must not run`);
-    assert.match(result.stderr, /IMPECCABLE_BIN.*refusing to fall back/, `${bad}: ${result.stderr}`);
+    assert.match(result.stderr, pattern, `${bad}: ${result.stderr}`);
   }
 });

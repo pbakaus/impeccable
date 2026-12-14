@@ -229,7 +229,7 @@ fn compact_nearby(items: Option<&Value>) -> Value {
     )
 }
 
-fn compact_op(op: &Value) -> Value {
+fn compact_op(op: &Value, cwd: &str, root: Option<&std::path::Path>) -> Value {
     let mut m = Map::new();
     let copy = |m: &mut Map<String, Value>, k: &str| {
         if let Some(v) = op.get(k) {
@@ -258,10 +258,7 @@ fn compact_op(op: &Value) -> Value {
     }
     m.insert(
         "sourceHint".into(),
-        match op.get("sourceHint") {
-            Some(v) if truthy(Some(v)) => v.clone(),
-            _ => Value::Null,
-        },
+        crate::manual_edits::evidence::sanitize_project_source_hint(op.get("sourceHint"), cwd, root),
     );
     m.insert("leaf".into(), compact_context(op.get("leaf")));
     m.insert(
@@ -278,7 +275,7 @@ fn compact_op(op: &Value) -> Value {
     Value::Object(m)
 }
 
-fn compact_entry(entry: &Value) -> Value {
+fn compact_entry(entry: &Value, cwd: &str, root: Option<&std::path::Path>) -> Value {
     let mut m = Map::new();
     if let Some(v) = entry.get("id") {
         m.insert("id".into(), v.clone());
@@ -296,7 +293,12 @@ fn compact_entry(entry: &Value) -> Value {
     m.insert("element".into(), compact_context(entry.get("element")));
     m.insert(
         "ops".into(),
-        Value::Array(arr(entry.get("ops")).iter().map(compact_op).collect()),
+        Value::Array(
+            arr(entry.get("ops"))
+                .iter()
+                .map(|op| compact_op(op, cwd, root))
+                .collect(),
+        ),
     );
     Value::Object(m)
 }
@@ -414,7 +416,11 @@ pub fn compact_manual_apply_candidates(candidates: Option<&Value>, cwd: &str) ->
 
 /// JS: compactManualApplyBatch(batch, cwd)
 pub fn compact_manual_apply_batch(batch: &Value, cwd: &str) -> Value {
-    let entries: Vec<Value> = entries_of(batch).iter().map(compact_entry).collect();
+    let root = std::fs::canonicalize(cwd).ok();
+    let entries: Vec<Value> = entries_of(batch)
+        .iter()
+        .map(|entry| compact_entry(entry, cwd, root.as_deref()))
+        .collect();
     let candidates = compact_manual_apply_candidates(batch.get("candidates"), cwd);
     let mut m = Map::new();
     if let Some(v) = batch.get("version") {

@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { layout, verifyAssets, reuse, publishPlatformPackages, sha256, sidecar } from '../scripts/release-publish-engine.mjs';
+import { layout, verifyAssets, reuse, publishPlatformPackages, recordAndVerifyChecksums, sha256, sidecar } from '../scripts/release-publish-engine.mjs';
 import { ENGINE_TARGETS, assetName, assetUrl, binaryName } from '../scripts/fetch-engine.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -96,5 +96,66 @@ describe('release publish-engine steps', () => {
     fs.writeFileSync(path.join(out, assetName('linux-x64')), 'tampered');
     await assert.rejects(publishPlatformPackages('9.9.9', out, { root: REPO, published: async () => false, publish: () => { calls++; } }), /does not match/);
     assert.equal(calls, 0);
+  });
+
+  it('recordAndVerifyChecksums polls while only npm packages are indexing and fails immediately on non-npm mismatches', async () => {
+    let clock = 0;
+    let recorded = 0;
+    let checks = 0;
+    const sleeps = [];
+    const res = await recordAndVerifyChecksums('9.9.9', {
+      root: REPO,
+      timeoutMs: 60_000,
+      intervalMs: 10_000,
+      now: () => clock,
+      sleep: async (ms) => { sleeps.push(ms); clock += ms; },
+      log: () => {},
+      record: async () => { recorded++; },
+      check: async () => {
+        checks++;
+        if (checks < 3) {
+          return { ok: false, missing: [{ kind: 'npm', target: 'linux-x64', what: '@impeccable/cli-linux-x64@9.9.9' }] };
+        }
+        return { ok: true, missing: [] };
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(recorded, 1);
+    assert.equal(checks, 3);
+    assert.deepEqual(sleeps, [10_000, 10_000]);
+
+    // A non-npm mismatch (binary/checksum/manifest) fails immediately without sleeping.
+    let nonNpmSleeps = 0;
+    await assert.rejects(
+      recordAndVerifyChecksums('9.9.9', {
+        root: REPO,
+        timeoutMs: 60_000,
+        intervalMs: 10_000,
+        now: () => 0,
+        sleep: async () => { nonNpmSleeps++; },
+        log: () => {},
+        record: async () => {},
+        check: async () => ({ ok: false, missing: [{ kind: 'binary', target: 'linux-x64', what: 'impeccable-linux-x64 binary' }] }),
+      }),
+      /engine 9\.9\.9 is incomplete after publishing: impeccable-linux-x64 binary/,
+    );
+    assert.equal(nonNpmSleeps, 0);
+
+    // Exhausting timeoutMs fails with the still-missing npm packages.
+    let t = 0;
+    await assert.rejects(
+      recordAndVerifyChecksums('9.9.9', {
+        root: REPO,
+        timeoutMs: 20_000,
+        intervalMs: 10_000,
+        now: () => t,
+        sleep: async (ms) => { t += ms; },
+        log: () => {},
+        record: async () => {},
+        check: async () => ({ ok: false, missing: [{ kind: 'npm', target: 'windows-x64', what: '@impeccable/cli-windows-x64@9.9.9' }] }),
+      }),
+      /@impeccable\/cli-windows-x64@9\.9\.9/,
+    );
+    assert.equal(t, 20_000);
   });
 });

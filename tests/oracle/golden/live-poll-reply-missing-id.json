@@ -1,6 +1,6 @@
 {
   "stdout": "",
-  "stderr": "Usage: <IMPECCABLE> live-poll --reply <id> <status> [--file path] [--data '<json>'] [message]\nMissing event id after --reply.\n",
+  "stderr": "Usage: <IMPECCABLE> live-poll --reply <id> <status> [--file path] [--data '<json>' | --data-file path] [message]\nMissing event id after --reply.\n",
   "exit": 1,
   "signal": null,
   "files": {
