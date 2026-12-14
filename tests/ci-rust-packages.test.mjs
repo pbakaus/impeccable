@@ -28,7 +28,7 @@ test('unions crates without duplicate arguments and sorts deterministically', ()
     ['-p', 'impeccable', '-p', 'impeccable-core', '-p', 'impeccable-mcp']);
 });
 
-for (const file of ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', '.github/workflows/ci.yml']) {
+for (const file of ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', '.config/nextest.toml', '.github/workflows/ci.yml']) {
   test(`${file} forces the workspace`, () => assert.deepEqual(select([file]), ['--workspace']));
 }
 for (const eventName of ['push', 'schedule', 'workflow_dispatch', '', 'unknown']) {

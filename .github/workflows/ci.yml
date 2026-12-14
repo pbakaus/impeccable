@@ -204,7 +204,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     env:
-      IMPECCABLE_MAX_CONCURRENT_BROWSERS: "2"
+      IMPECCABLE_MAX_CONCURRENT_BROWSERS: "4"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -255,6 +255,14 @@ jobs:
         run: |
           read -r -a packages <<< "$RUST_PACKAGES"
           cargo test --doc "${packages[@]}"
+      - name: Check all targets
+        if: matrix.shard == 1
+        env:
+          RUST_PACKAGES: ${{ steps.packages.outputs.rust_packages }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$RUST_PACKAGES"
+          cargo check --all-targets "${packages[@]}"
 
   rust:
     runs-on: namespace-profile-impeccable
@@ -270,16 +278,16 @@ jobs:
   # workspace has to build and pass its own tests there. Tests that need a
   # browser or the oracle skip when those are absent.
   rust-windows-shard:
-    name: rust-windows (${{ matrix.shard }}/6)
+    name: rust-windows (${{ matrix.shard }}/3)
     runs-on: namespace-profile-impeccable-windows
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3]
     env:
-      IMPECCABLE_MAX_CONCURRENT_BROWSERS: "2"
+      IMPECCABLE_MAX_CONCURRENT_BROWSERS: "3"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -340,7 +348,7 @@ jobs:
         shell: pwsh
         run: |
           $packages = $env:RUST_PACKAGES -split ' '
-          cargo nextest run --no-fail-fast --partition count:${{ matrix.shard }}/6 @packages
+          cargo nextest run --no-fail-fast --partition count:${{ matrix.shard }}/3 @packages
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test documentation
         if: matrix.shard == 1
@@ -350,6 +358,15 @@ jobs:
         run: |
           $packages = $env:RUST_PACKAGES -split ' '
           cargo test --doc @packages
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check all targets
+        if: matrix.shard == 1
+        env:
+          RUST_PACKAGES: ${{ steps.packages.outputs.rust_packages }}
+        shell: pwsh
+        run: |
+          $packages = $env:RUST_PACKAGES -split ' '
+          cargo check --all-targets @packages
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   rust-windows:

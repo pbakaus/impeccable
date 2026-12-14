@@ -20,6 +20,7 @@ const forceOptIn = eventName === 'workflow_dispatch';
 const RUST_PATTERNS = [
   /^crates\//,
   /^\.cargo\//,
+  /^\.config\/nextest\.toml$/,
   /^scripts\/(ci-rust-packages|lib\/rust-test-selection)\.mjs$/,
   /^tests\/ci-rust-packages\.test\.mjs$/,
   /^Cargo\.(toml|lock)$/,

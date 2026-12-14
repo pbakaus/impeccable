@@ -10,7 +10,8 @@ import { selectCrates } from './lib/rust-test-selection.mjs';
 
 export function packageArgs({ eventName, changed, packages, searchCrates }) {
   if (eventName !== 'pull_request' || changed === null ||
-      changed.includes('.github/workflows/ci.yml')) return ['--workspace'];
+      changed.includes('.github/workflows/ci.yml') ||
+      changed.includes('.config/nextest.toml')) return ['--workspace'];
   const { whole, selected } = selectCrates({ changed, packages, searchCrates });
   if (whole.length || !selected.size) return ['--workspace'];
   return [...selected.keys()].sort().flatMap((name) => {
