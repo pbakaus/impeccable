@@ -3895,6 +3895,72 @@ describe('walk worker', () => {
     }
   });
 
+  // A rich-text editor keeps its field in a frame (TinyMCE's srcdoc body, whose origin Chrome names `://`): with no field
+  // in the top document, the page helper runs in a frame the top document can read, never in one on another origin, a
+  // sandboxed one or one drawn scaled, and its boxes come back in the top viewport. The script that types checks its
+  // access itself (the frame may have moved to another origin since), and a pause while its world is made types nothing.
+  // Catches a type step that finds nothing in a frame, so its keys never go anywhere.
+  it('fills a field in a frame the page can read when the top document has none, never one on another origin', async () => {
+    const { ops, rearm, dispatch, command } = await walked();
+    await ops.close().catch(() => undefined);
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
+    page.seen = {};
+    const kept = { tree: answers['Page.getFrameTree'], world: answers['Page.createIsolatedWorld'], evaluate: answers['Runtime.evaluate'], box: answers['DOM.getBoxModel'], resolve: answers['DOM.resolveNode'], call: answers['Runtime.callFunctionOn'] };
+    const owners = { ads: 6, sandboxed: 7, editor: 8, scaled: 9 };
+    // The editor drawn as laid out (300 by 150); the scaled frame at half that size.
+    const boxes = { 8: [20, 300, 320, 300, 320, 450, 20, 450], 9: [20, 500, 170, 500, 170, 575, 20, 575] };
+    const tried = [];
+    const typedIn = [];
+    let held = null;
+    Object.assign(answers, {
+      'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/', securityOrigin: 'http://localhost:3000' }, childFrames: [{ frame: { id: 'ads', url: 'https://ads.example/' } }, { frame: { id: 'sandboxed', url: 'about:srcdoc', securityOrigin: '://' } }, { frame: { id: 'scaled', url: 'about:srcdoc', securityOrigin: '://' } }, { frame: { id: 'editor', url: 'about:srcdoc', securityOrigin: '://' } }] } }),
+      'Page.createIsolatedWorld': (params) => {
+        if (!owners[params.frameId]) return kept.world(params);
+        tried.push(params.frameId);
+        const world = { executionContextId: 30 + owners[params.frameId] };
+        return held ? new Promise((resolve) => { held = () => resolve(world); }) : world;
+      },
+      'DOM.getFrameOwner': ({ frameId }) => ({ backendNodeId: owners[frameId] }),
+      'DOM.resolveNode': ({ backendNodeId }) => ({ object: { objectId: `frame-${backendNodeId}` } }),
+      // Only the editor's and the scaled frame's documents are readable from the top: the others are another origin's.
+      'Runtime.callFunctionOn': ({ objectId }) => ({ result: { value: [`frame-${owners.editor}`, `frame-${owners.scaled}`].includes(objectId) ? [300, 150] : null } }),
+      'DOM.getBoxModel': ({ backendNodeId }) => ({ model: { content: boxes[backendNodeId] ?? [0, 0, 1, 0, 1, 1, 0, 1] } }),
+      'Runtime.evaluate': (params) => {
+        if (!/function typeInto/.test(params.expression)) return kept.evaluate(params);
+        if (params.contextId > 30) typedIn.push(params);
+        return { result: { value: params.contextId === 30 + owners.editor ? { typed: 'hello there', target: { x: 8, y: 8, width: 280, height: 100 }, point: { x: 20, y: 58 }, view: { width: 300, height: 150 } } : null } };
+      },
+    });
+    try {
+      const filled = await ops.evaluate({ helper: 'typeInto', args: ['editor', 'hello there', true] });
+      assert.deepEqual(filled.value, { typed: 'hello there', target: { x: 28, y: 308, width: 280, height: 100 }, point: { x: 40, y: 358 } });
+      assert.deepEqual(tried, ['editor'], 'never run in a frame the top document cannot read, nor one drawn scaled');
+      // Run as the frame would run it once it is on another origin: nothing of its document is touched.
+      let read = 0;
+      const moved = { parent: { get document() { throw new Error('Blocked a frame from accessing a cross-origin frame.'); } }, document: { get activeElement() { read += 1; return null; }, querySelectorAll: () => { read += 1; return []; } } };
+      assert.equal(vm.runInNewContext(typedIn.at(-1).expression, moved), null);
+      assert.equal(read, 0, 'the helper never runs in a frame on another origin');
+      // Paused while the editor's world is made: the helper never runs there.
+      tried.length = 0;
+      typedIn.length = 0;
+      held = true;
+      const filling = ops.evaluate({ helper: 'typeInto', args: ['editor', 'hello there', true] });
+      for (let turn = 0; turn < 50 && held === true; turn++) await settle(1);
+      assert.equal(typeof held, 'function', 'the editor\'s world is being made');
+      await command('pause');
+      held();
+      await settle(20);
+      assert.deepEqual(typedIn, [], 'nothing typed while paused');
+      await command('resume');
+      await Promise.race([filling.catch(() => undefined), settle(200)]);
+    } finally {
+      Object.assign(answers, { 'Page.getFrameTree': kept.tree, 'Page.createIsolatedWorld': kept.world, 'Runtime.evaluate': kept.evaluate, 'DOM.getBoxModel': kept.box, 'DOM.resolveNode': kept.resolve, 'Runtime.callFunctionOn': kept.call });
+      delete answers['DOM.getFrameOwner'];
+    }
+  });
+
   // Space or Enter on a button or a checkbox puts no text in a field: the end never says it typed in one (Greptile on
   // #1960; a false claim is worse than a miss). fieldName runs here as the page would run it.
   it('says nothing typed for Space or Enter on a button or a checkbox', async () => {
@@ -3918,9 +3984,15 @@ describe('walk worker', () => {
       // A type Chrome doesn't know is a text field to it (el.type 'text'), and is named (Greptile on #1960).
       focused = { ...control('input', 'text', 'Coupon'), getAttribute: (name) => (name === 'aria-label' ? 'Coupon' : name === 'type' ? 'coupon' : null) };
       await ops.keyboard({ action: 'press', key: 'x' });
+      // A frame's body: the field where it is editable (a rich-text editor's), nothing where it is not.
+      const frameOf = (body) => ({ ...control('iframe', undefined, null), contentDocument: { activeElement: body, body } });
+      focused = frameOf({ ...control('body', undefined, 'Story'), isContentEditable: false });
+      await ops.keyboard({ action: 'press', key: 'x' });
+      focused = frameOf({ ...control('body', undefined, 'Editor'), isContentEditable: true });
+      await ops.keyboard({ action: 'press', key: 'x' });
       await command('stop');
       await settle(20);
-      assert.deepEqual([current().state, current().left], ['stopped', ['Note', 'Coupon']]);
+      assert.deepEqual([current().state, current().left], ['stopped', ['Note', 'Coupon', 'Editor']]);
     } finally {
       answers['Runtime.evaluate'] = was;
     }

@@ -2069,11 +2069,12 @@ async function focusedNode() {
  */
 function fieldName() {
   // Followed as focus is when a key is checked (`focusHidden`): through open shadow roots and same-origin frames.
+  // A frame's own body only where it is the field, as a rich-text editor's is.
   let el = document.activeElement;
   for (;;) {
     if (el && el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
     const tag = String(el?.localName ?? '').toLowerCase();
-    if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement && inner.activeElement !== inner.body) { el = inner.activeElement; continue; } }
+    if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement && (inner.activeElement !== inner.body || inner.body.isContentEditable === true)) { el = inner.activeElement; continue; } }
     break;
   }
   if (!el || el === document.body) return null;
@@ -2088,6 +2089,42 @@ function fieldName() {
   const byIds = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map((id) => el.ownerDocument?.getElementById(id)?.innerText ?? '').join(' ').trim();
   const label = el.getAttribute('aria-label') || byIds || el.labels?.[0]?.innerText || el.getAttribute('placeholder') || el.getAttribute('name') || '';
   return label.trim().replace(/\s+/g, ' ').slice(0, 40);
+}
+/**
+ * `typeInto` (its `source`, `noSecrets` already set) run in each frame the top document holds and can read, as a key's
+ * check reads focus (`look`), in a world of our own there, until one has the field: the keys that follow go where it
+ * left focus. Its boxes come back in the top viewport. A frame on another origin, sandboxed, or drawn turned or scaled
+ * (as `hitIn` refuses one) is never tried.
+ */
+async function typeInFrames(source, at) {
+  const { frameTree } = await cmd('Page.getFrameTree');
+  for (const { frame } of (frameTree.childFrames ?? []).slice(0, FRAMES_MAX)) {
+    // Paused or taken over meanwhile: nothing of the person's tab is read or focused.
+    if (fences !== at) return null;
+    if (sessionOfFrame(frame.id) || (await inLookout('0')) === null) continue;
+    const owner = await cmd('DOM.getFrameOwner', { frameId: frame.id }).catch(() => null);
+    const element = owner && (await cmd('DOM.resolveNode', { backendNodeId: owner.backendNodeId, executionContextId: walk.lookout.context }).catch(() => null))?.object;
+    if (!element?.objectId) continue;
+    const readable = await cmd('Runtime.callFunctionOn', { objectId: element.objectId, functionDeclaration: 'function () { try { const w = this.contentDocument && this.contentWindow; return w ? [w.innerWidth, w.innerHeight] : null; } catch { return null; } }', returnByValue: true }).catch(() => null);
+    await cmd('Runtime.releaseObject', { objectId: element.objectId }).catch(() => undefined);
+    const size = readable?.result?.value;
+    const drawn = Array.isArray(size) && (await cmd('DOM.getBoxModel', { backendNodeId: owner.backendNodeId }).catch(() => null))?.model?.content;
+    // Upright and its own size, so adding its corner maps its boxes; checked before the helper runs, which types.
+    if (!drawn || drawn[1] !== drawn[3] || drawn[5] !== drawn[7] || drawn[0] !== drawn[6] || drawn[2] !== drawn[4] || Math.abs(drawn[2] - drawn[0] - size[0]) > 1 || Math.abs(drawn[5] - drawn[1] - size[1]) > 1) continue;
+    const world = await cmd('Page.createIsolatedWorld', { frameId: frame.id, worldName: READER }).catch(() => null);
+    if (fences !== at) return null;
+    if (!world) continue;
+    // Its access checked again in the very script that types: the frame may have gone to another origin since.
+    const guarded = `(() => { try { if (!parent.document) return null; } catch { return null; } return ${source}; })()`;
+    const { result } = await cmd('Runtime.evaluate', { expression: guarded, contextId: world.executionContextId, returnByValue: true, awaitPromise: true, userGesture: true }).catch(() => ({}));
+    if (!result?.value) continue;
+    // Read again: the helper scrolls its field into view, which may scroll the top document too.
+    const q = (await cmd('DOM.getBoxModel', { backendNodeId: owner.backendNodeId }).catch(() => null))?.model?.content ?? drawn;
+    const [dx, dy] = [Math.round(q[0]), Math.round(q[1])];
+    const { typed, target, point } = result.value;
+    return { value: { typed, target: { ...target, x: target.x + dx, y: target.y + dy }, point: { x: point.x + dx, y: point.y + dy } } };
+  }
+  return null;
 }
 async function markTyped(at) {
   const tab = walk;
@@ -2492,8 +2529,10 @@ export const ops = {
       tab.reader = null;
       answer = await run();
     }
-    const { result, exceptionDetails } = answer;
+    let { result, exceptionDetails } = answer;
     if (exceptionDetails) throw fail('Error', String(exceptionDetails.exception?.description ?? exceptionDetails.text).slice(0, 500));
+    // No field in the top document: the same helper in its frames, where a rich-text editor keeps its own.
+    if (req.helper === 'typeInto' && result.value == null && fences === at) result = (await typeInFrames(source, at)) ?? result;
     // The page helper that fills a field leaves it focused: its name is kept for the end, as typing's is (Greptile on #1960).
     if (req.helper === 'typeInto' && result.value) await markTyped(at);
     return result.unserializableValue ? { unserializable: result.unserializableValue } : { value: result.value };
