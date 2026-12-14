@@ -16,6 +16,9 @@ import { isLoopback } from '../guard.js';
 
 const params = new URLSearchParams(location.search);
 const sitePrompt = params.get('prompt') === 'site';
+/** Brief settle window on a focused site-approval popup so a stray keystroke while typing elsewhere can't approve. */
+const SITE_PROMPT_SETTLE_MS = 700;
+const sitePromptReadyAt = sitePrompt ? Date.now() + SITE_PROMPT_SETTLE_MS : 0;
 const app = document.getElementById('app');
 
 let view = emptyView(false);
@@ -2285,6 +2288,7 @@ async function start() {
       void chrome.windows?.getCurrent?.().then((mine) => { if (mine?.id === message.windowId) globalThis.close?.(); }).catch(() => undefined);
     });
     act = async (action) => {
+      if (sitePrompt && (action === 'once' || action === 'always') && Date.now() < sitePromptReadyAt) return;
       pre.refused = null;
       const answer = await chrome.runtime.sendMessage({ control: action }).catch(() => null);
       // Continue or hand-back refused (the sign-in still shows): the pause as it stands, drawn again with why, focus kept.
