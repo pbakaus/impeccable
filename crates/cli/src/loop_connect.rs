@@ -1066,9 +1066,10 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
                 continue;
             }
             if check_only {
+                let current = existing_loop_hooks_for_helper(d, &root, &helper);
                 let added: Vec<String> = desired_loop_hooks(d, installed_loop.as_ref())
                     .into_iter()
-                    .filter(|h| !had.contains(h))
+                    .filter(|h| !current.contains(h))
                     .collect();
                 folders.push(json!({
                     "agent": d.harness,
@@ -1282,7 +1283,9 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
         // removed by hand. A folder with no installation is answered without touching the
         // engine's folder at all.
         let resources_ok = loop_installed
-            && installed.iter().any(|s| s.harness == harness && s.root == agent.root)
+            && installed
+                .iter()
+                .any(|s| s.harness == harness && s.root == agent.root && spec_uses_helper(s, &helper))
             && run_spec("status", &spec(io, &agent, &helper)).is_ok_and(|s| {
                 s["installed"] == true
                     && s["resources"]
@@ -3167,12 +3170,44 @@ fn is_loop_helper(path: &str, helper: &str) -> bool {
     path == helper || path.ends_with("/Impeccable Loop.app/Contents/MacOS/loop-hook")
 }
 
-fn loop_hook_kind(command: &str, helper: &str, harness: &str) -> Option<String> {
+fn command_uses_helper(command: &str, helper_s: &str) -> bool {
+    let tail = command.rsplit_once("|| exec ").map_or(command, |(_, t)| t);
+    match shell_words(tail).as_slice() {
+        [cmd, ..] if cmd.ends_with("/Impeccable Loop.app/Contents/MacOS/loop-hook") => {
+            cmd == helper_s
+        }
+        _ => true,
+    }
+}
+
+/// Whether every Loop hook (and wake plugin) saved in `s` points at the currently selected `helper`
+/// rather than a moved copy of `Impeccable Loop.app`.
+fn spec_uses_helper(s: &Spec, helper: &Path) -> bool {
+    let helper_s = helper.to_string_lossy();
+    let hooks_ok = s.hooks.iter().all(|h| command_uses_helper(&h.command, helper_s.as_ref()));
+    let plugin_ok = s.wake_plugin.as_deref().is_none_or(|p| {
+        match p
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("const COMMAND = ")?.strip_suffix(';'))
+            .and_then(|lit| serde_json::from_str::<String>(lit).ok())
+        {
+            Some(cmd) => command_uses_helper(&cmd, helper_s.as_ref()),
+            None => !p.contains("/Impeccable Loop.app/Contents/MacOS/loop-hook") || p.contains(helper_s.as_ref()),
+        }
+    });
+    hooks_ok && plugin_ok
+}
+
+fn loop_hook_kind(command: &str, helper: &str, harness: &str, exact_helper: bool) -> Option<String> {
     let tail = command.rsplit_once("|| exec ").map_or(command, |(_, t)| t);
     let words = shell_words(tail);
     match words.as_slice() {
-        [h, a, k] if a == harness && is_loop_helper(h, helper) => Some(k.clone()),
-        [_, script, a, _, k] if a == harness && script.ends_with("/needs-you-hook.mjs") => Some(k.clone()),
+        [h, a, k] if a == harness && (if exact_helper { h == helper } else { is_loop_helper(h, helper) }) => {
+            Some(k.clone())
+        }
+        [_, script, a, _, k] if !exact_helper && a == harness && script.ends_with("/needs-you-hook.mjs") => {
+            Some(k.clone())
+        }
         _ => None,
     }
 }
@@ -3180,6 +3215,16 @@ fn loop_hook_kind(command: &str, helper: &str, harness: &str) -> Option<String> 
 /// Loop hooks currently present in `root`'s hook file for `d`, named `"<Event>:<kind>"`
 /// in `d.hooks` canonical order (followed by any extra/legacy event:kind sorted).
 fn existing_loop_hooks(d: &AgentDescription, root: &Path, helper: &Path) -> Vec<String> {
+    existing_loop_hooks_inner(d, root, helper, false)
+}
+
+/// Like `existing_loop_hooks`, but counts only hooks whose command invokes `helper` verbatim
+/// (so hooks still pointing at a moved Loop bundle are flagged as needing upgrade by `--check`).
+fn existing_loop_hooks_for_helper(d: &AgentDescription, root: &Path, helper: &Path) -> Vec<String> {
+    existing_loop_hooks_inner(d, root, helper, true)
+}
+
+fn existing_loop_hooks_inner(d: &AgentDescription, root: &Path, helper: &Path, exact_helper: bool) -> Vec<String> {
     let Some(file) = hook_file(d.harness, root) else {
         return Vec::new();
     };
@@ -3197,13 +3242,13 @@ fn existing_loop_hooks(d: &AgentDescription, root: &Path, helper: &Path) -> Vec<
     for (event, entries) in hooks {
         for entry in entries.as_array().into_iter().flatten() {
             if let Some(c) = entry.get("command").and_then(Value::as_str) {
-                if let Some(kind) = loop_hook_kind(c, &helper_s, d.harness) {
+                if let Some(kind) = loop_hook_kind(c, &helper_s, d.harness, exact_helper) {
                     found.insert(format!("{event}:{kind}"));
                 }
             }
             for h in entry.get("hooks").and_then(Value::as_array).into_iter().flatten() {
                 if let Some(c) = h.get("command").and_then(Value::as_str) {
-                    if let Some(kind) = loop_hook_kind(c, &helper_s, d.harness) {
+                    if let Some(kind) = loop_hook_kind(c, &helper_s, d.harness, exact_helper) {
                         found.insert(format!("{event}:{kind}"));
                     }
                 }

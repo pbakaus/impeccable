@@ -989,9 +989,25 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
         }
     }
     platform(io, os)?;
+    let home_apps = io.home().ok_or("HOME is not set.")?.join("Applications");
+    fs::create_dir_all(&home_apps).map_err(|e| e.to_string())?;
+    // One per-user lock serializes install and update across both ~/Applications and /Applications
+    // so a concurrent install never duplicates a Loop mid-swap in /Applications.
+    let _lock = install_lock(&home_apps)?;
+    // Under the lock, recover any interrupted swap in either Applications folder before discovery.
+    for dir in candidate_apps_dirs(io) {
+        let candidate = dir.join(APP);
+        let backup = dir.join(".impeccable-loop-previous.app");
+        if backup.exists() {
+            if !candidate.exists() {
+                let _ = fs::rename(&backup, &candidate);
+            } else {
+                let _ = fs::remove_dir_all(&backup);
+            }
+        }
+    }
     if !update {
         if let Some(app) = installed_app(io) {
-            let _lock = install_lock(app.parent().unwrap_or(&app))?;
             return already_installed(&app, no_open, &io.env);
         }
     }
@@ -1005,7 +1021,6 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     let digest = pins.get(version).ok_or_else(|| {
         format!("No checksum pinned for Loop {version}; refusing the unverified download.")
     })?;
-    let home_apps = io.home().ok_or("HOME is not set.")?.join("Applications");
     let apps = if update {
         installed_app(io)
             .and_then(|app| app.parent().map(Path::to_path_buf))
@@ -1018,10 +1033,9 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     } else {
         home_apps.clone()
     };
-    if apps == home_apps || !apps.exists() {
+    if apps != home_apps && !apps.exists() {
         fs::create_dir_all(&apps).map_err(|e| e.to_string())?;
     }
-    let _lock = install_lock(&apps)?;
     // Under the lock no other run is staging, so any stage folder left here is from a run that crashed.
     for entry in fs::read_dir(&apps).map_err(|e| e.to_string())?.flatten() {
         if entry

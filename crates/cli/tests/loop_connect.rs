@@ -5206,6 +5206,30 @@ fn loop_connect_status_and_upgrade_work_when_loop_lives_in_system_applications()
     .unwrap();
     moved.env.insert("IMPECCABLE_TEST_SYSTEM_APPS".into(), moved_sys_apps.display().to_string());
     moved.env.insert("IMPECCABLE_NO_CODEX_TRUST".into(), "1".into());
+    // Before upgrade: `loop status` flags stale hooks (`hooks: false`) and `loop connect --check` flags needed rewrites.
+    let stale_status_out = moved.run(&["loop", "status", "--json"]);
+    assert!(stale_status_out.status.success(), "{}", text(&stale_status_out));
+    let stale_status: serde_json::Value = serde_json::from_slice(&stale_status_out.stdout).unwrap();
+    let stale_claude = stale_status["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent"] == "claude")
+        .unwrap();
+    assert_eq!(stale_claude["hooks"], false, "moved Loop must not report stale ~/Applications hooks as active");
+    let check_out = moved.run(&["loop", "connect", "--check", "--json"]);
+    assert!(check_out.status.success(), "{}", text(&check_out));
+    let check_json: serde_json::Value = serde_json::from_slice(&check_out.stdout).unwrap();
+    let check_claude = check_json["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["agent"] == "claude" && f["skipped"] == false)
+        .unwrap();
+    assert!(
+        !check_claude["added"].as_array().unwrap().is_empty(),
+        "--check must flag hooks still pointing at ~/Applications after Loop moved: {check_json}"
+    );
     let upgrade_out = moved.run(&["loop", "connect", "--upgrade", "--json"]);
     assert!(upgrade_out.status.success(), "{}", text(&upgrade_out));
     let upgraded_claude = read(&moved.home().join(".claude/settings.json"));
@@ -5220,5 +5244,29 @@ fn loop_connect_status_and_upgrade_work_when_loop_lives_in_system_applications()
         upgraded_codex.contains(&moved_helper.display().to_string())
             && !upgraded_codex.contains(&moved.home().join("Applications/Impeccable Loop.app").display().to_string()),
         "upgrade should migrate Codex hooks from ~/Applications to /Applications:\n{upgraded_codex}"
+    );
+    // After upgrade: both `loop status` and `loop connect --check` report clean hooks.
+    let fresh_status_out = moved.run(&["loop", "status", "--json"]);
+    assert!(fresh_status_out.status.success(), "{}", text(&fresh_status_out));
+    let fresh_status: serde_json::Value = serde_json::from_slice(&fresh_status_out.stdout).unwrap();
+    let fresh_claude = fresh_status["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent"] == "claude")
+        .unwrap();
+    assert_eq!(fresh_claude["hooks"], true, "after upgrade, /Applications hooks read active");
+    let post_check_out = moved.run(&["loop", "connect", "--check", "--json"]);
+    assert!(post_check_out.status.success(), "{}", text(&post_check_out));
+    let post_check: serde_json::Value = serde_json::from_slice(&post_check_out.stdout).unwrap();
+    let post_claude = post_check["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["agent"] == "claude" && f["skipped"] == false)
+        .unwrap();
+    assert!(
+        post_claude["added"].as_array().unwrap().is_empty(),
+        "after upgrade, --check should report no pending hook rewrites: {post_check}"
     );
 }

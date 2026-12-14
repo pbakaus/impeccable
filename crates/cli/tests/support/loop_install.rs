@@ -656,6 +656,15 @@ fn installed_app_accepts_system_applications_and_prefers_newer_bundle() {
     make_app(&home.join("Applications"), "0.3.1", true);
     assert_eq!(installed_app(&io), Some(user_app));
 
+    // Crashed swap in /Applications (only .impeccable-loop-previous.app present):
+    // `loop install` recovers the backup under the shared lock instead of duplicating into ~/Applications.
+    fs::remove_dir_all(home.join("Applications").join(APP)).unwrap();
+    fs::rename(&sys_app, sys_apps.join(".impeccable-loop-previous.app")).unwrap();
+    let recovered = run_inner(&["install".into(), "--no-open".into()], &io, "", "macos").unwrap();
+    assert!(recovered.contains("Loop is already installed"), "{recovered}");
+    assert!(sys_app.exists(), "should recover /Applications backup");
+    assert!(!home.join("Applications").join(APP).exists(), "must not duplicate into ~/Applications after backup recovery");
+
     let _ = fs::remove_dir_all(&root);
 }
 
