@@ -71,14 +71,15 @@ fn account_for(io: &Io) -> Result<&'static str> {
             "IMPECCABLE_ACCOUNT_URL isn't the Impeccable account or its staging service, so no MCP server was added. Unset it to connect to Impeccable.".into()
         });
     }
-    Ok(io.home().and_then(|home| loop_account(&home)).unwrap_or(ACCOUNTS[0]))
+    Ok(io.home().and_then(|home| loop_account(io, &home)).unwrap_or(ACCOUNTS[0]))
 }
 
 /// The account service the installed Loop uses, by Loop's own rule: the person's Settings pick
 /// applies to a Loop built for staging or production; otherwise the server it was built for. A
 /// Loop built for anything else (a local rehearsal), or none, names none.
-fn loop_account(home: &Path) -> Option<&'static str> {
-    let built = plist_string(&home.join(APP).join("Contents/Info.plist"), LOOP_BUNDLE_SERVER)?;
+fn loop_account(io: &Io, home: &Path) -> Option<&'static str> {
+    let app = crate::loop_install::installed_app(io)?;
+    let built = plist_string(&app.join("Contents/Info.plist"), LOOP_BUNDLE_SERVER)?;
     let built = impeccable_account::config::normalize_origin(&built)?;
     let built = ACCOUNTS.iter().copied().find(|a| *a == built)?;
     Some(match plist_string(&home.join(LOOP_PREFERENCES), LOOP_PICK).as_deref() {
@@ -323,7 +324,7 @@ const ANTIGRAVITY_NUDGE: semver::Version = semver::Version::new(0, 2, 9);
 /// A Loop bundle's version as three numbers. Station builds are `26.MMDD.HHMM`, whose `HHMM`
 /// can start with a zero (`26.1126.0905`), which semver refuses: read leniently, so those
 /// builds keep every gate their version earns.
-fn loop_version(text: &str) -> Option<semver::Version> {
+pub(crate) fn loop_version(text: &str) -> Option<semver::Version> {
     let mut parts = text.trim().split('.').map(|p| p.parse::<u64>().ok());
     let (major, minor, patch) = (parts.next()??, parts.next()??, parts.next()??);
     parts.next().is_none().then(|| semver::Version::new(major, minor, patch))
@@ -823,7 +824,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
     }
     init_target(io)?;
     let home = home(io)?;
-    let helper = home.join(APP).join(HELPER);
+    let helper = loop_helper(io, &home);
     if !helper.is_file() {
         return Err(missing_loop(&helper, &io.env));
     }
@@ -1001,7 +1002,7 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
         Ok(h) => h,
         Err(e) => return err(e),
     };
-    let helper = home.join(APP).join(HELPER);
+    let helper = loop_helper(io, &home);
     if !helper.is_file() {
         return err(missing_loop(&helper, &io.env));
     }
@@ -1251,7 +1252,7 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
     let sign_in_state = sign_in_status(io);
     let is_signed_in = sign_in_state == impeccable_account::session::QuietSignInStatus::SignedIn;
     let sign_in = sign_in_for(io, is_signed_in);
-    let helper = home.join(APP).join(HELPER);
+    let helper = loop_helper(io, &home);
     let loop_installed = helper.is_file();
     let version = bundle_version(&helper);
     let loop_version = version.as_deref().and_then(loop_version);
@@ -2538,6 +2539,14 @@ fn mcp_stays(support: &Path, spec: &Spec) -> String {
     }
 }
 
+/// Path to Loop's `loop-hook` helper inside whichever Applications folder holds Loop
+/// (`~/Applications` or `/Applications`), falling back to `~/Applications` for error messages.
+fn loop_helper(io: &Io, home: &Path) -> PathBuf {
+    crate::loop_install::installed_app(io)
+        .unwrap_or_else(|| home.join(APP))
+        .join(HELPER)
+}
+
 /// Why connect can't go on without Loop's helper. When agents are already connected,
 /// their hooks call that path and stop waking without an error, so say so.
 fn missing_loop(helper: &Path, env: &std::collections::HashMap<String, String>) -> String {
@@ -2546,12 +2555,12 @@ fn missing_loop(helper: &Path, env: &std::collections::HashMap<String, String>) 
     let connected = installed_specs(OWNER).is_ok_and(|found| !found.committed.is_empty());
     if connected {
         format!(
-            "Loop's hooks point at a Loop that isn't there: {} is missing, so your agents' sessions won't wake. Loop has to stay in ~/Applications (if you moved it to /Applications, move it back, or run {install_cmd}), then run {connect_cmd} again.",
+            "Loop's hooks point at a Loop that isn't there: {} is missing, so your agents' sessions won't wake. Put Impeccable Loop.app in /Applications or ~/Applications (or run {install_cmd}), then run {connect_cmd} again.",
             helper.display()
         )
     } else {
         format!(
-            "Impeccable Loop isn't installed in ~/Applications, or is too old to connect agents. Run {install_cmd} first."
+            "Impeccable Loop isn't installed in /Applications or ~/Applications, or is too old to connect agents. Run {install_cmd} first."
         )
     }
 }
@@ -4643,6 +4652,19 @@ mod account_tests {
         // A Loop built for a local rehearsal never moves a real agent's server.
         plist(&info, LOOP_BUNDLE_SERVER, "http://127.0.0.1:8764");
         assert_eq!(account_for(&io_for(&home, None)), Ok(ACCOUNTS[0]));
+        // Loop installed only in /Applications: account_for reads its Info.plist too.
+        let _ = fs::remove_dir_all(home.join(APP));
+        let _ = fs::remove_file(&picks);
+        let sys_apps = home.join("system-applications");
+        let sys_info = sys_apps.join("Impeccable Loop.app/Contents/Info.plist");
+        plist(&sys_info, LOOP_BUNDLE_SERVER, "https://api.impeccable-staging.style");
+        let mut env = std::collections::HashMap::from([
+            ("HOME".to_string(), home.display().to_string()),
+            ("IMPECCABLE_TEST_SYSTEM_APPS".to_string(), sys_apps.display().to_string()),
+        ]);
+        let (sys_io, _) = Io::captured("", home.clone(), env.clone());
+        assert_eq!(account_for(&sys_io), Ok(ACCOUNTS[1]), "reads Info.plist from /Applications");
+        env.remove("IMPECCABLE_TEST_SYSTEM_APPS");
         let _ = fs::remove_dir_all(&home);
     }
 

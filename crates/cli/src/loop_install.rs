@@ -182,7 +182,16 @@ impl Stage {
             ".impeccable-loop-{}-{stamp}-{n}",
             std::process::id()
         ));
-        fs::create_dir(&path).map_err(|e| e.to_string())?;
+        fs::create_dir(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                format!(
+                    "Couldn't write to {} (permission denied). Move Impeccable Loop.app to ~/Applications or update it from an administrator account.",
+                    parent.display()
+                )
+            } else {
+                e.to_string()
+            }
+        })?;
         Ok(Self(path))
     }
 }
@@ -834,9 +843,59 @@ fn with_taste(
     (value, ok)
 }
 
-/// Loop's app in ~/Applications, when it is installed.
+/// System-wide macOS Applications folder. Disabled under unit tests and fake-HOME integration tests
+/// (where `IMPECCABLE_TEST_REAL_HOME` is set) unless overridden for a test via `IMPECCABLE_TEST_SYSTEM_APPS`.
+pub(crate) fn system_apps_dir(io: &Io) -> Option<PathBuf> {
+    if cfg!(test) || io.env("IMPECCABLE_TEST_REAL_HOME").is_some() {
+        return io
+            .env("IMPECCABLE_TEST_SYSTEM_APPS")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+    }
+    Some(PathBuf::from("/Applications"))
+}
+
+/// Candidate Applications folders where Loop may live: `~/Applications` first, then `/Applications`.
+fn candidate_apps_dirs(io: &Io) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = io.home() {
+        dirs.push(home.join("Applications"));
+    }
+    if let Some(sys) = system_apps_dir(io) {
+        if !dirs.iter().any(|d| d == &sys) {
+            dirs.push(sys);
+        }
+    }
+    dirs
+}
+
+/// Loop's app in `~/Applications` or `/Applications`, when it is installed.
+/// When both folders hold a copy, prefers one with `Contents/MacOS/loop-hook` and then the newer
+/// bundle version (tie-breaking to `~/Applications`).
 pub(crate) fn installed_app(io: &Io) -> Option<std::path::PathBuf> {
-    io.home().map(|home| home.join("Applications").join(APP)).filter(|app| app.exists())
+    let existing: Vec<PathBuf> = candidate_apps_dirs(io)
+        .into_iter()
+        .map(|dir| dir.join(APP))
+        .filter(|app| app.exists())
+        .collect();
+    if existing.len() <= 1 {
+        return existing.into_iter().next();
+    }
+    existing
+        .into_iter()
+        .enumerate()
+        .max_by(|(ia, a), (ib, b)| {
+            let ha = a.join("Contents/MacOS/loop-hook").is_file();
+            let hb = b.join("Contents/MacOS/loop-hook").is_file();
+            let va = plist(a, "CFBundleShortVersionString")
+                .ok()
+                .and_then(|s| crate::loop_connect::loop_version(&s));
+            let vb = plist(b, "CFBundleShortVersionString")
+                .ok()
+                .and_then(|s| crate::loop_connect::loop_version(&s));
+            (ha, va, std::cmp::Reverse(*ia)).cmp(&(hb, vb, std::cmp::Reverse(*ib)))
+        })
+        .map(|(_, app)| app)
 }
 
 /// `loop install` with Loop already there: nothing to do, so it succeeds, and opens the
@@ -946,8 +1005,22 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     let digest = pins.get(version).ok_or_else(|| {
         format!("No checksum pinned for Loop {version}; refusing the unverified download.")
     })?;
-    let apps = io.home().ok_or("HOME is not set.")?.join("Applications");
-    fs::create_dir_all(&apps).map_err(|e| e.to_string())?;
+    let home_apps = io.home().ok_or("HOME is not set.")?.join("Applications");
+    let apps = if update {
+        installed_app(io)
+            .and_then(|app| app.parent().map(Path::to_path_buf))
+            .or_else(|| {
+                candidate_apps_dirs(io)
+                    .into_iter()
+                    .find(|dir| dir.join(".impeccable-loop-previous.app").exists())
+            })
+            .unwrap_or_else(|| home_apps.clone())
+    } else {
+        home_apps.clone()
+    };
+    if apps == home_apps || !apps.exists() {
+        fs::create_dir_all(&apps).map_err(|e| e.to_string())?;
+    }
     let _lock = install_lock(&apps)?;
     // Under the lock no other run is staging, so any stage folder left here is from a run that crashed.
     for entry in fs::read_dir(&apps).map_err(|e| e.to_string())?.flatten() {
@@ -1046,7 +1119,10 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
             .status()
             .map_err(|e| format!("Loop installed, but could not open: {e}"))?;
         if !status.success() {
-            return Err("Loop installed, but could not open. Open it from ~/Applications.".into());
+            return Err(format!(
+                "Loop installed, but could not open. Open it from {}.",
+                apps.display()
+            ));
         }
     }
     Ok(format!(

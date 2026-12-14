@@ -5152,3 +5152,73 @@ fn loop_connect_isolated_home_never_touches_sibling_claude_accounts() {
     assert!(isolated_claude.join(".claude.json").is_file());
     assert_eq!(read(&sibling.join(".claude.json")), untouched);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn loop_connect_status_and_upgrade_work_when_loop_lives_in_system_applications() {
+    let mut b = Box::new("loop-in-system-applications");
+    let sys_apps = b.root.join("system-applications");
+    let macos = sys_apps.join("Impeccable Loop.app/Contents/MacOS");
+    fs::create_dir_all(&macos).unwrap();
+    let sys_helper = macos.join("loop-hook");
+    script(&sys_helper, "#!/bin/sh\nexit 0\n");
+    fs::write(
+        sys_apps.join("Impeccable Loop.app/Contents/Info.plist"),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.3.0</string></dict></plist>\n",
+    )
+    .unwrap();
+    b.env.insert("IMPECCABLE_TEST_SYSTEM_APPS".into(), sys_apps.display().to_string());
+
+    // `loop status --json` sees Loop in /Applications without ~/Applications existing.
+    assert!(!b.home().join("Applications/Impeccable Loop.app").exists());
+    let status_out = b.run(&["loop", "status", "--json"]);
+    assert!(status_out.status.success(), "{}", text(&status_out));
+    let status_json: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
+    assert_eq!(status_json["loop"]["installed"], true);
+    assert_eq!(status_json["loop"]["version"], "0.3.0");
+
+    // `loop connect --json` connects Claude Code and Codex using the /Applications helper.
+    let connect_out = b.run(&["loop", "connect", "--json", "--no-taste"]);
+    assert!(connect_out.status.success(), "{}", text(&connect_out));
+    let connect_json: serde_json::Value = serde_json::from_slice(&connect_out.stdout).unwrap();
+    assert_eq!(connect_json["ok"], true);
+    let claude_settings = read(&b.home().join(".claude/settings.json"));
+    assert!(
+        claude_settings.contains(&sys_helper.display().to_string()),
+        "Claude hooks should point to /Applications helper:\n{claude_settings}"
+    );
+    let codex_hooks = read(&b.home().join(".codex/hooks.json"));
+    assert!(
+        codex_hooks.contains(&sys_helper.display().to_string()),
+        "Codex hooks should point to /Applications helper:\n{codex_hooks}"
+    );
+
+    // Moving Loop from ~/Applications into /Applications: `loop connect --upgrade --json` rewrites hooks to /Applications.
+    let mut moved = Box::new("loop-moved-to-system-applications");
+    moved.install_loop_version("0.3.0");
+    assert!(moved.run(&["loop", "connect", "--json", "--no-taste"]).status.success());
+    let moved_sys_apps = moved.root.join("system-applications");
+    fs::create_dir_all(&moved_sys_apps).unwrap();
+    fs::rename(
+        moved.home().join("Applications/Impeccable Loop.app"),
+        moved_sys_apps.join("Impeccable Loop.app"),
+    )
+    .unwrap();
+    moved.env.insert("IMPECCABLE_TEST_SYSTEM_APPS".into(), moved_sys_apps.display().to_string());
+    moved.env.insert("IMPECCABLE_NO_CODEX_TRUST".into(), "1".into());
+    let upgrade_out = moved.run(&["loop", "connect", "--upgrade", "--json"]);
+    assert!(upgrade_out.status.success(), "{}", text(&upgrade_out));
+    let upgraded_claude = read(&moved.home().join(".claude/settings.json"));
+    let upgraded_codex = read(&moved.home().join(".codex/hooks.json"));
+    let moved_helper = moved_sys_apps.join("Impeccable Loop.app/Contents/MacOS/loop-hook");
+    assert!(
+        upgraded_claude.contains(&moved_helper.display().to_string())
+            && !upgraded_claude.contains(&moved.home().join("Applications/Impeccable Loop.app").display().to_string()),
+        "upgrade should migrate Claude hooks from ~/Applications to /Applications:\n{upgraded_claude}"
+    );
+    assert!(
+        upgraded_codex.contains(&moved_helper.display().to_string())
+            && !upgraded_codex.contains(&moved.home().join("Applications/Impeccable Loop.app").display().to_string()),
+        "upgrade should migrate Codex hooks from ~/Applications to /Applications:\n{upgraded_codex}"
+    );
+}
