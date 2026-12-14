@@ -56,6 +56,12 @@ pub fn read(cwd: &Path, path: &str) -> Result<Local, String> {
     read_path(&cwd.join(path), path)
 }
 
+/// Return the MIME content type for a supported Studio artifact asset extension, if any.
+pub(crate) fn content_type_for(file: &Path) -> Option<&'static str> {
+    let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase)?;
+    TYPES.iter().find(|(e, _)| *e == ext).map(|(_, ct)| *ct)
+}
+
 /// Read an already-resolved path as an artifact asset, using `named` in any error message.
 pub(crate) fn read_path(file: &Path, named: &str) -> Result<Local, String> {
     let meta = std::fs::symlink_metadata(file).map_err(|_| format!("There's no file at {named}."))?;
@@ -65,8 +71,7 @@ pub(crate) fn read_path(file: &Path, named: &str) -> Result<Local, String> {
     if meta.len() == 0 || meta.len() > MAX_BYTES {
         return Err(format!("{named} is {} bytes; an asset is 1 byte to 50 MB.", meta.len()));
     }
-    let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-    let Some((_, content_type)) = TYPES.iter().find(|(e, _)| *e == ext) else {
+    let Some(content_type) = content_type_for(file) else {
         let known: Vec<&str> = TYPES.iter().map(|(e, _)| *e).collect();
         return Err(format!("{named} isn't a type an artifact can use. Use one of: {}.", known.join(", ")));
     };

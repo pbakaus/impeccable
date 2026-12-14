@@ -875,7 +875,7 @@ fn rounded(
         return said(&id, request, "Pass round: the path of the round's payload file.");
     };
     let here = cwd.map(std::path::Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-    let looks = match round::read(&here, &path, late_pictures) {
+    let looks = match round::read_with_sketches(&here, &path, late_pictures, artifact_create) {
         Ok(r) => r,
         Err(line) => return said(&id, request, &line),
     };
@@ -894,7 +894,7 @@ fn rounded(
     // create an interactive multi-variant Studio artifact and link it from the Loop card's notes.
     // Fails open: any Studio error still posts the Loop looks card untouched.
     let studio_artifact = if artifact_create && !looks.drawing() && looks.has_all_sketches() {
-        publish_studio_artifact(request, key, tx, upstream, &looks, workspace.as_ref(), from.as_ref(), artifact_asset)
+        publish_studio_artifact(request, upstream, &looks, workspace.as_ref(), from.as_ref(), artifact_asset)
     } else {
         None
     };
@@ -978,10 +978,10 @@ fn rounded(
 }
 
 /// Reserve and upload one asset bytes slice through upstream `artifact.asset`; returns its content key on success.
+/// Uses `upstream.call` directly (never `held`) so an auth failure aborts Studio publication instead of triggering
+/// an interactive re-sign-in that could retry under a different account.
 fn upload_artifact_bytes(
     request: &Value,
-    key: &str,
-    tx: &std::sync::mpsc::Sender<Msg>,
     upstream: &dyn Upstream,
     started_as: Option<u64>,
     sha256: &str,
@@ -1006,7 +1006,7 @@ fn upload_artifact_bytes(
     if let Some(meta) = request.pointer("/params/_meta") {
         ask["params"]["_meta"] = meta.clone();
     }
-    let reply = held(&ask, key, tx, upstream);
+    let reply = upstream.call(&ask).ok()?;
     let result = reply.get("result")?;
     match asset::reservation(result) {
         Ok((asset_key, None)) => Some(asset_key),
@@ -1021,14 +1021,12 @@ fn upload_artifact_bytes(
 }
 
 /// Best-effort Studio artifact publication for a ready HTML-sketch round. Validates total HTML size before uploading,
-/// pins the active sign-in across every reservation/upload/create call, uploads deduplicated local assets (and variant
-/// preview images when `artifact.asset` is available), calls `artifact.create`, and validates the returned URL against
-/// the configured Studio origins over HTTPS with no credentials. Returns `None` on any failure so the Loop card still
-/// posts untouched.
+/// pins the active sign-in across every reservation/upload/create call (using direct non-re-authenticating calls so
+/// auth failures never sign into another account), uploads deduplicated local assets (and variant preview images when
+/// `artifact.asset` is available), calls `artifact.create`, and validates the returned URL against the configured
+/// Studio origins over HTTPS with no credentials. Returns `None` on any failure so the Loop card still posts untouched.
 fn publish_studio_artifact(
     request: &Value,
-    key: &str,
-    tx: &std::sync::mpsc::Sender<Msg>,
     upstream: &dyn Upstream,
     looks: &round::Round,
     workspace: Option<&Value>,
@@ -1048,7 +1046,7 @@ fn publish_studio_artifact(
         if uploaded_keys.contains(&a.sha256) {
             continue;
         }
-        let got = upload_artifact_bytes(request, key, tx, upstream, started_as, &a.sha256, a.content_type, &a.bytes, workspace)?;
+        let got = upload_artifact_bytes(request, upstream, started_as, &a.sha256, a.content_type, &a.bytes, workspace)?;
         if got != a.sha256 {
             return None;
         }
@@ -1065,7 +1063,7 @@ fn publish_studio_artifact(
                     let sha = asset::hash_bytes(&pic.bytes);
                     if uploaded_keys.contains(&sha) {
                         Some(sha)
-                    } else if let Some(got) = upload_artifact_bytes(request, key, tx, upstream, started_as, &sha, pic.content_type, &pic.bytes, workspace) {
+                    } else if let Some(got) = upload_artifact_bytes(request, upstream, started_as, &sha, pic.content_type, &pic.bytes, workspace) {
                         uploaded_keys.insert(got.clone());
                         Some(got)
                     } else {
@@ -1093,7 +1091,7 @@ fn publish_studio_artifact(
     if let Some(meta) = request.pointer("/params/_meta") {
         ask["params"]["_meta"] = meta.clone();
     }
-    let reply = held(&ask, key, tx, upstream);
+    let reply = upstream.call(&ask).ok()?;
     if upstream.signed_in_as() != started_as {
         return None;
     }

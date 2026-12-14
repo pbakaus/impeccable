@@ -714,9 +714,11 @@ struct StudioService {
     artifact_create_listed: bool,
     artifact_asset_listed: bool,
     fail_artifact_create: bool,
+    auth_fail_on: Option<&'static str>,
     artifact_url: String,
     sign_out_on_reserve: bool,
     login: Mutex<Option<u64>>,
+    sign_in_count: Mutex<usize>,
     calls: Mutex<Vec<Value>>,
     uploads: Mutex<Vec<(String, String, Vec<u8>)>>,
 }
@@ -726,9 +728,11 @@ impl StudioService {
             artifact_create_listed,
             artifact_asset_listed: artifact_create_listed,
             fail_artifact_create,
+            auth_fail_on: None,
             artifact_url: "https://app.impeccable.style/app/-/artifacts/art-42".into(),
             sign_out_on_reserve: false,
             login: Mutex::new(Some(1)),
+            sign_in_count: Mutex::new(0),
             calls: Mutex::new(Vec::new()),
             uploads: Mutex::new(Vec::new()),
         })
@@ -736,6 +740,12 @@ impl StudioService {
 }
 impl Upstream for StudioService {
     fn call(&self, r: &Value) -> Result<Value, Failure> {
+        if r["method"].as_str() == Some("tools/call")
+            && self.auth_fail_on.is_some_and(|n| r["params"]["name"].as_str() == Some(n))
+        {
+            self.calls.lock().unwrap().push(r["params"].clone());
+            return Err(Failure::Auth);
+        }
         let result = match r["method"].as_str() {
             Some("tools/list") => {
                 let mut tools = vec![
@@ -788,6 +798,8 @@ impl Upstream for StudioService {
         Ok(json!({ "jsonrpc": "2.0", "id": r["id"], "result": result }))
     }
     fn sign_in(&self) -> Result<(), String> {
+        *self.sign_in_count.lock().unwrap() += 1;
+        *self.login.lock().unwrap() = Some(99);
         Ok(())
     }
     fn signed_in_as(&self) -> Option<u64> {
@@ -1030,9 +1042,11 @@ fn sign_out_mid_publication_and_foreign_origin_abort_studio_link_cleanly() {
         artifact_create_listed: true,
         artifact_asset_listed: true,
         fail_artifact_create: false,
+        auth_fail_on: None,
         artifact_url: "https://app.impeccable.style/app/-/artifacts/art-42".into(),
         sign_out_on_reserve: true,
         login: Mutex::new(Some(7)),
+        sign_in_count: Mutex::new(0),
         calls: Mutex::new(Vec::new()),
         uploads: Mutex::new(Vec::new()),
     });
@@ -1050,9 +1064,11 @@ fn sign_out_mid_publication_and_foreign_origin_abort_studio_link_cleanly() {
         artifact_create_listed: true,
         artifact_asset_listed: true,
         fail_artifact_create: false,
+        auth_fail_on: None,
         artifact_url: "https://evil.example/app/-/artifacts/art-42".into(),
         sign_out_on_reserve: false,
         login: Mutex::new(Some(7)),
+        sign_in_count: Mutex::new(0),
         calls: Mutex::new(Vec::new()),
         uploads: Mutex::new(Vec::new()),
     });
@@ -1065,6 +1081,47 @@ fn sign_out_mid_publication_and_foreign_origin_abort_studio_link_cleanly() {
     let lp2 = foreign.calls.lock().unwrap().iter().find(|c| c["name"] == "loop.post").cloned().unwrap();
     assert!(!lp2["arguments"]["notes"].as_str().unwrap_or("").contains("Studio"));
     session2.close();
+
+    // 3. Auth failure on artifact.create or artifact.asset never calls sign_in() or retries under another account.
+    for tool_name in ["artifact.asset", "artifact.create"] {
+        let auth_fail = Arc::new(StudioService {
+            artifact_create_listed: true,
+            artifact_asset_listed: true,
+            fail_artifact_create: false,
+            auth_fail_on: Some(tool_name),
+            artifact_url: "https://app.impeccable.style/app/-/artifacts/art-42".into(),
+            sign_out_on_reserve: false,
+            login: Mutex::new(Some(7)),
+            sign_in_count: Mutex::new(0),
+            calls: Mutex::new(Vec::new()),
+            uploads: Mutex::new(Vec::new()),
+        });
+        let s = Interactive::start(auth_fail.clone(), &dir, Limits::default());
+        s.send(tools_list(1));
+        let r = s.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json" })));
+        assert_ne!(r["result"]["isError"], true, "{tool_name}: {r}");
+        assert_eq!(*auth_fail.sign_in_count.lock().unwrap(), 0, "{tool_name}: Studio publish must never trigger sign_in");
+        let calls = auth_fail.calls.lock().unwrap().clone();
+        assert_eq!(calls.iter().filter(|c| c["name"] == tool_name).count(), 1, "{tool_name}: must not retry");
+        assert!(calls.iter().any(|c| c["name"] == "loop.post"), "{tool_name}: loop.post must still run");
+        s.close();
+    }
+
+    // 4. Studio-only sketch limits (>512 KB sketch or local .ico favicon) skip Studio publish without blocking Loop,
+    // both when artifact.create is advertised and when it is absent.
+    std::fs::write(decision.join("assets/favicon.ico"), b"ico").unwrap();
+    std::fs::write(decision.join("a.html"), "<!doctype html><head><link rel=\"icon\" href=\"assets/favicon.ico\"></head><body>A</body>").unwrap();
+    for listed in [true, false] {
+        let svc = StudioService::new(listed, false);
+        let s = Interactive::start(svc.clone(), &dir, Limits::default());
+        s.send(tools_list(1));
+        let r = s.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json" })));
+        assert_ne!(r["result"]["isError"], true, "listed={listed}: {r}");
+        let calls = svc.calls.lock().unwrap().clone();
+        assert!(!calls.iter().any(|c| c["name"] == "artifact.create"), "listed={listed}: must skip Studio publish");
+        assert!(calls.iter().any(|c| c["name"] == "loop.post"), "listed={listed}: Loop card must still post");
+        s.close();
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }
