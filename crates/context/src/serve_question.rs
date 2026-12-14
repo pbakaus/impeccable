@@ -1192,6 +1192,15 @@ fn comps_missing_sidecar(cwd: &str, comps: &[String], hand: Option<&Map<String, 
         .collect()
 }
 
+/// The note for declared HTML sketches that already sit on disk from before
+/// this round began; the page ignores them until rewritten after serving.
+fn stale_sketches_line(stale: &[String]) -> String {
+    format!(
+        "SKETCH STALE: these sketch files predate this round, so the page is still waiting on them: {}. Rewrite each now; the page shows a sketch only once it is written after the round was served.\n",
+        stale.join(", ")
+    )
+}
+
 /// The `--wait` note for files an earlier round left at this hand's slots.
 fn stale_comps_line(env: &Env, cwd: &str, stale: &[String]) -> String {
     format!(
@@ -1410,7 +1419,7 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
                 io.out(&stale_comps_line(&env, &cwd, &stale));
             }
             if !stale_sketch.is_empty() {
-                io.out(&format!("SKETCH STALE: these sketch files predate this round, so the page is still waiting on them: {}. Rewrite each now; the page shows a sketch only once it is written after the round was served.\n", stale_sketch.join(", ")));
+                io.out(&stale_sketches_line(&stale_sketch));
             }
             if landed && render_check_due(&qdir, &key, hand.as_ref()) {
                 io.out(&render_check_line(&env, &cwd));
@@ -1509,6 +1518,10 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
         io.out("next round delivered; the page reloads itself\n");
         if comps_expected(&next_round, &cwd, Some(&hand)) {
             io.out(&visualize_next_line(&env, &cwd, Some(&hand)));
+        }
+        let stale_sketch = stale_sketches(&cwd, Some(&hand));
+        if !stale_sketch.is_empty() {
+            io.out(&stale_sketches_line(&stale_sketch));
         }
         return 0;
     }
@@ -1616,6 +1629,10 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
         io.out("Open the URL for the user now: in-app browser when the harness has one, otherwise the system opener (macOS `open`, Linux `xdg-open`), otherwise show the URL.\n");
         if comps_expected(&start_payload, &cwd, Some(&hand)) {
             io.out(&visualize_next_line(&env, &cwd, Some(&hand)));
+        }
+        let stale_sketch = stale_sketches(&cwd, Some(&hand));
+        if !stale_sketch.is_empty() {
+            io.out(&stale_sketches_line(&stale_sketch));
         }
         io.out(&format!("Then collect the answer with: {} --wait --key {}\n", crate::provider::detect(&env, &cwd).verb_cmd("serve-question"), key));
         return 0;
@@ -3906,6 +3923,35 @@ mod tests {
         std::fs::write(dir.join("round.json"), json!({ "options": [{ "id": "a", "comp": ".impeccable/mocks/comp-a.png" }] }).to_string()).unwrap();
         let (_, out) = run_captured(&dir, &["--update", "--key", "k1", "--payload", "round.json"]);
         assert_eq!(out, "next round delivered; the page reloads itself\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_warns_immediately_when_declared_html_sketches_already_exist() {
+        let dir = temp_project("update-stale-sketch");
+        let state = json!({ "pid": std::process::id(), "port": 1, "url": "http://127.0.0.1:1/" });
+        std::fs::write(dir.join(".impeccable/questions/k1.state.json"), state.to_string()).unwrap();
+        let slot = ".impeccable/mocks/decision/assigned.html";
+        let fresh = ".impeccable/mocks/decision/pending.html";
+        let payload = json!({
+            "options": [
+                { "id": "assigned", "html": slot },
+                { "id": "pending", "html": fresh }
+            ]
+        });
+        std::fs::write(dir.join("sketches.json"), payload.to_string()).unwrap();
+
+        // When no declared sketch file exists yet, --update stays quiet.
+        let (code, out) = run_captured(&dir, &["--update", "--key", "k1", "--payload", "sketches.json"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(!out.contains("SKETCH STALE"), "{out}");
+
+        // When a declared sketch file already sits on disk, --update warns immediately.
+        write_file(&dir.join(slot), b"<p>written before serving</p>");
+        let (code, out) = run_captured(&dir, &["--update", "--key", "k1", "--payload", "sketches.json"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains(&stale_sketches_line(&[slot.to_string()])), "{out}");
+        assert!(!out.contains(fresh), "{out}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

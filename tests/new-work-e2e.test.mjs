@@ -100,7 +100,7 @@ async function startDaemon(cwd, payload, key) {
   assert.equal(started.code, 0, `--start failed: ${started.out} ${started.err}`);
   const url = started.out.match(/QUESTION URL: (\S+)/)?.[1];
   assert.ok(url, `no URL from --start: ${started.out}`);
-  return { url, payloadPath };
+  return { url, payloadPath, out: started.out };
 }
 
 // Poll --wait until it settles on a terminal exit code (0 answered, 2 gone,
@@ -778,7 +778,9 @@ describe('new-work-e2e: serve-question decision page', () => {
         { id: 'phone', label: 'Pocket ledger', html: '.impeccable/mocks/decision/phone.html', htmlFrame: '390x844' },
       ],
     };
-    const { url } = await startDaemon(cwd, payload, key);
+    const { url, out: startOut } = await startDaemon(cwd, payload, key);
+    assert.match(startOut, /SKETCH STALE: [^\n]*assigned\.html/, '--start warns immediately about a pre-existing stale sketch');
+    assert.doesNotMatch(startOut, /phone\.html/, '--start does not warn about a sketch not yet on disk');
     const context = await browser.newContext({ viewport: WIDE });
     try {
       const page = await context.newPage();
