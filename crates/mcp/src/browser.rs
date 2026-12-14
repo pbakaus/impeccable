@@ -153,6 +153,9 @@ impl Link {
     pub fn call(&mut self, _: &str, _: &Value) -> Result<Value, String> {
         Err(UNSUPPORTED_OS.to_string())
     }
+    pub fn call_with_events(&mut self, _: &str, _: &Value, _: impl FnMut(&Value)) -> Result<Value, String> {
+        Err(UNSUPPORTED_OS.to_string())
+    }
 }
 #[cfg(not(unix))]
 pub fn probe(_: &Path) -> Probe {
@@ -213,8 +216,16 @@ mod unix {
         }
 
         // The extension: an answer goes back to the agent that asked, under its own id, while it still drives.
+        // Advisory id-less event frames (e.g. `ask-site` while Chrome waits for the person to allow a site) are
+        // forwarded to the current driver without completing its pending call.
         while let Ok(Some(mut frame)) = read_frame(&mut ext_in, FROM_EXTENSION_MAX) {
             let mut r = relay.lock().unwrap();
+            if frame.get("id").is_none() && frame.get("event").is_some() {
+                if let Some((_, s)) = r.driver.as_mut() {
+                    let _ = write_frame(s, &frame, FROM_EXTENSION_MAX);
+                }
+                continue;
+            }
             let to = frame["id"].as_u64().and_then(|rid| r.pending.remove(&rid));
             let Some((conn, theirs)) = to else { continue };
             if let Some((d, s)) = r.driver.as_mut() {
@@ -311,6 +322,17 @@ mod unix {
 
         /// One tool call, answered with the extension's MCP result (content, isError) or the line the agent reads.
         pub fn call(&mut self, tool: &str, arguments: &Value) -> Result<Value, String> {
+            self.call_with_events(tool, arguments, |_| {})
+        }
+
+        /// As [`call`], also invoking `on_event` for each id-less advisory event frame the extension sends while
+        /// the call is in flight (such as `ask-site` / `ask-site-done`).
+        pub fn call_with_events(
+            &mut self,
+            tool: &str,
+            arguments: &Value,
+            mut on_event: impl FnMut(&Value),
+        ) -> Result<Value, String> {
             let id = self.next;
             self.next += 1;
             let frame = json!({ "id": id, "agent": self.agent, "tool": tool, "arguments": arguments });
@@ -324,7 +346,11 @@ mod unix {
                             None => Err(f["error"].as_str().unwrap_or(GONE).to_string()),
                         };
                     }
-                    Ok(Some(_)) => continue,
+                    Ok(Some(f)) => {
+                        if f.get("id").is_none() && f.get("event").is_some() {
+                            on_event(&f);
+                        }
+                    }
                     _ => return Err(GONE.to_string()),
                 }
             }

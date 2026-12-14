@@ -3742,8 +3742,12 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   browser tools. The relay ends,
   removing its socket, when the extension closes stdin. Frames to the
   extension: `{"id","agent","tool","arguments"}`; answers:
-  `{"id","result"}` or `{"id","error"}`. Sites, Pro and every end of a
-  session are the extension's to decide.
+  `{"id","result"}` or `{"id","error"}`; advisory id-less events from the
+  extension (`{"event":"ask-site","host","agent"}` and
+  `{"event":"ask-site-done","host"}`) are forwarded to the current driver so
+  `impeccable mcp` can post a best-effort Loop nudge card while Chrome waits
+  for approval and withdraw it once answered or ended. Sites, Pro and every
+  end of a session remain the extension's to decide.
 - **Registering the host with Chrome** (macOS and Linux). After a successful
   `install` (or `skills install`), and not for `-h`/`--help` or when `CI` is
   set, and once `<home>/bin` holds an engine the launcher would run (a bundled

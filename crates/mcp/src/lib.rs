@@ -382,7 +382,7 @@ pub fn serve_limited(
                         flying.insert(key.clone(), InFlight { request: request.clone(), until, allowance: limits.browser });
                         let calls = browser_calls.get_or_insert_with(|| {
                             let (calls, queue) = std::sync::mpsc::channel::<(String, Value, String, Instant)>();
-                            let (tx, socket, driving, env) = (tx.clone(), socket.to_path_buf(), driving.clone(), browser_env.clone());
+                            let (tx, socket, driving, env, upstream) = (tx.clone(), socket.to_path_buf(), driving.clone(), browser_env.clone(), upstream.clone());
                             std::thread::spawn(move || {
                                 let mut link: Option<browser::Link> = None;
                                 for (key, request, agent, until) in queue {
@@ -392,7 +392,7 @@ pub fn serve_limited(
                                         let _ = tx.send(Msg::Done(key, said(&request["id"], &request, TIMED_OUT)));
                                         continue;
                                     }
-                                    let reply = browsed(&request, &socket, env.as_ref(), &agent, &mut link).unwrap_or(Value::Null);
+                                    let reply = browsed(&request, &socket, env.as_ref(), &agent, &upstream, &mut link).unwrap_or(Value::Null);
                                     driving.store(link.is_some(), std::sync::atomic::Ordering::SeqCst);
                                     let _ = tx.send(Msg::Done(key, reply));
                                 }
@@ -1099,12 +1099,123 @@ fn land_one(
     }
 }
 
+/// Best-effort Loop nudge card while Chrome waits for the person to allow a site: posted on
+/// `ask-site` and withdrawn automatically on `ask-site-done` or when the browser call finishes
+/// (whichever comes first). Strictly advisory: no Loop answer can ever grant Chrome site access.
+struct SiteNudge {
+    upstream: Arc<dyn Upstream>,
+    from: String,
+    state: Arc<Mutex<(Option<String>, bool)>>,
+}
+
+impl SiteNudge {
+    fn new(upstream: &Arc<dyn Upstream>, agent: &str) -> Self {
+        let from = agent_label(agent);
+        let from = if from.is_empty() { "Your agent".into() } else { from };
+        Self { upstream: Arc::clone(upstream), from, state: Arc::new(Mutex::new((None, false))) }
+    }
+
+    fn post(&self, raw_host: &str, raw_agent: Option<&str>) {
+        let host: String = raw_host
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+            .take(120)
+            .collect();
+        if host.is_empty() {
+            return;
+        }
+        let who = raw_agent.map(agent_label).filter(|s| !s.is_empty()).unwrap_or_else(|| self.from.clone());
+        let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let qk = format!("browser-site-{host}-{nonce}");
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": format!("nudge-{nonce}"),
+            "method": "tools/call",
+            "params": {
+                "name": "loop.post",
+                "arguments": {
+                    "title": format!("Allow {who} on {host} in Chrome"),
+                    "priority": "high",
+                    "blocking": true,
+                    "from": self.from,
+                    "question_key": qk,
+                    "request_id": qk,
+                    "target": { "type": "none" },
+                    "person_because": "approval",
+                    "notes": format!("{who} is waiting to open {host} in Chrome. Click Allow once, Always allow, or Not now in Chrome's Impeccable window."),
+                    "interaction": {
+                        "kind": "task",
+                        "steps": [{
+                            "id": "allow",
+                            "text": format!("Approve or decline {host} in Chrome's Impeccable window.")
+                        }]
+                    }
+                }
+            }
+        });
+        let (upstream, state, from) = (Arc::clone(&self.upstream), Arc::clone(&self.state), self.from.clone());
+        std::thread::spawn(move || {
+            let Ok(reply) = upstream.call(&req) else { return };
+            let card_id = reply
+                .pointer("/result/content/0/text")
+                .and_then(Value::as_str)
+                .and_then(|t| serde_json::from_str::<Value>(t).ok())
+                .and_then(|v| v["id"].as_str().map(str::to_string));
+            let Some(card_id) = card_id else { return };
+            let withdraw_now = {
+                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.1 {
+                    true
+                } else {
+                    guard.0 = Some(card_id.clone());
+                    false
+                }
+            };
+            if withdraw_now {
+                withdraw_nudge(upstream, card_id, from);
+            }
+        });
+    }
+
+    fn close(&self) {
+        let card_id = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.1 = true;
+            guard.0.take()
+        };
+        if let Some(card_id) = card_id {
+            let (upstream, from) = (Arc::clone(&self.upstream), self.from.clone());
+            std::thread::spawn(move || withdraw_nudge(upstream, card_id, from));
+        }
+    }
+}
+
+impl Drop for SiteNudge {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn withdraw_nudge(upstream: Arc<dyn Upstream>, card_id: String, from: String) {
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": format!("nudge-withdraw-{card_id}"),
+        "method": "tools/call",
+        "params": {
+            "name": "loop.withdraw",
+            "arguments": { "id": card_id, "from": from }
+        }
+    });
+    let _ = upstream.call(&req);
+}
+
 /// A browser tool's call, answered over the relay; None for anything else.
 fn browsed(
     request: &Value,
     socket: &std::path::Path,
     browser_env: Option<&BrowserEnv>,
     agent: &str,
+    upstream: &Arc<dyn Upstream>,
     link: &mut Option<browser::Link>,
 ) -> Option<Value> {
     if request.get("method").and_then(Value::as_str) != Some("tools/call") {
@@ -1116,10 +1227,20 @@ fn browsed(
     if link.is_none() {
         *link = browser::Link::connect(socket, agent);
     }
+    let nudge = SiteNudge::new(upstream, agent);
     let answer = match link.as_mut() {
         None => Err(browser_unreachable(Some(socket), browser_env)),
-        Some(l) => l.call(name, &args),
+        Some(l) => l.call_with_events(name, &args, |event| match event["event"].as_str() {
+            Some("ask-site") => {
+                if let Some(host) = event["host"].as_str() {
+                    nudge.post(host, event["agent"].as_str());
+                }
+            }
+            Some("ask-site-done") => nudge.close(),
+            _ => {}
+        }),
     };
+    nudge.close();
     Some(match answer {
         Ok(result) => {
             // The relay hands the browser back when this connection closes, and this process outlives the
