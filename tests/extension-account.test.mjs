@@ -477,7 +477,7 @@ describe('account worker', () => {
     debugger: { onEvent: none, onDetach: none },
     webNavigation: { onCommitted: none },
     action: { async setBadgeText() {}, async setBadgeBackgroundColor() {}, async setTitle() {}, async setPopup({ popup }) { toolbar.push({ popup }); } },
-    sidePanel: { async open(where) { panels.push(where); }, async setPanelBehavior({ openPanelOnActionClick }) { toolbar.push({ openPanelOnActionClick }); }, async setOptions({ enabled }) { offered.push(enabled); } },
+    sidePanel: { async open(where) { panels.push(where); }, async setPanelBehavior({ openPanelOnActionClick }) { toolbar.push({ openPanelOnActionClick }); }, async setOptions(options) { offered.push(options); } },
     identity: { getRedirectURL: (path) => `https://ext.chromiumapp.org/${path}`, async launchWebAuthFlow() { return ''; } },
   };
   // The worker's start asks the server whether sign-in is on offer: told no here, before any test, so its start never
@@ -631,7 +631,10 @@ describe('account worker', () => {
     await ask({ account: 'status' }, fromPopup);
     await ask({ account: 'sign-out' }, fromPopup);
     assert.deepEqual(toolbar.filter((step) => 'popup' in step), []);
-    assert.deepEqual([toolbar.filter((step) => 'openPanelOnActionClick' in step).map((step) => step.openPanelOnActionClick), offered.filter((on) => on === false)], [[true], []]);
+    assert.deepEqual(
+      [toolbar.filter((step) => 'openPanelOnActionClick' in step).map((step) => step.openPanelOnActionClick), offered.filter((option) => !('tabId' in option))],
+      [[false], [{ enabled: false }]],
+    );
     records.set(ISSUER, kept(ISSUER, 'refresh-walk'));
   });
 
@@ -660,6 +663,7 @@ describe('account worker', () => {
       await settle();
       assert.deepEqual(cancelled.slice(before), cancels ? [['/extension/v1/walks/o9/cancel', 'POST']] : []);
       assert.deepEqual(posted.at(-1), { body: { persona: { preset: 'ines' }, task: 'Read the top story.', url: 'https://news.example.com/' }, auth: 'Bearer access-walk', method: 'POST' });
+      assert.deepEqual(offered.at(-1), { tabId: 7, path: 'walks/panel/panel.html', enabled: true });
       assert.deepEqual(panels.at(-1), { tabId: 7 });
       assert.deepEqual(session.handoff ? [session.handoff.outing, session.handoff.adopt] : null, answer.ok ? ['o9', 7] : null);
       assert.equal(JSON.stringify(session.handoff ?? {}).includes('access-walk') || JSON.stringify(session.handoff ?? {}).includes('refresh-walk'), false, 'no token ever reaches the walk');
@@ -941,7 +945,8 @@ describe('account worker', () => {
     for (const sender of [{ ...page, url: 'https://impeccable.reviews/pricing' }, { ...page, url: 'https://evil.example/pro/welcome' }, { ...page, id: 'other' }, page]) {
       for (const listener of listeners) listener({ panel: 'open' }, sender, () => undefined);
     }
-    assert.deepEqual(panels.slice(before), [{ windowId: 3 }]);
+    assert.deepEqual(offered.at(-1), { tabId: 12, path: 'walks/panel/panel.html', enabled: true });
+    assert.deepEqual(panels.slice(before), [{ tabId: 12 }]);
   });
 
   it('opens the Pro welcome page once when an account signed in without Pro gets it', async () => {

@@ -35,7 +35,7 @@ import { releaseToken } from './lib/app-token.mjs';
 export const PRISTINE = 'renaissance-geek-inc/pristine';
 export const BUMP_BRANCH = 'engine-bump';
 // What engine:bump writes (pristine's engine-bump.yml, "Apply the patch").
-export const BUMP_FILES = /^(rules\/(pro-cli\/)?Cargo\.(toml|lock)|src\/engine\/pkg\/[^/]+|src\/engine\/BUILD-INFO\.json|src\/assets\/(detect-bundle\.js\.txt|antipatterns\.json)|test\/engine-workerd\.spec\.ts)$/;
+export const BUMP_FILES = /^(rules\/(pro-cli\/)?Cargo\.(toml|lock)|src\/engine\/pkg\/[^/]+|src\/engine\/BUILD-INFO\.json|src\/assets\/(detect-bundle\.js\.txt|antipatterns\.json)|src\/agents\/harnesses\.(json|rev)|test\/engine-workerd\.spec\.ts)$/;
 const PIN_FILES = ['rules/Cargo.toml', 'rules/pro-cli/Cargo.toml'];
 
 export class NeedsPerson extends Error {}

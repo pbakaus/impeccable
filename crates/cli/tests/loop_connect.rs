@@ -2802,6 +2802,166 @@ fn loop_hooks_in(b: &Box, harness: &str) -> Vec<String> {
 }
 
 #[test]
+fn scoped_disconnect_remove_mcp_and_json_leave_other_harnesses_and_custom_servers_intact() {
+    let b = every_agent("scoped-disconnect", "0.2.9");
+
+    // Connect Claude Code, Codex, and Cursor with taste enabled.
+    let conn = b.run(&["loop", "connect", "--taste"]);
+    assert!(conn.status.success(), "{}", text(&conn));
+
+    let claude_json = b.home().join(".claude.json");
+    let codex_toml = b.home().join(".codex/config.toml");
+    let cursor_mcp = b.home().join(".cursor/mcp.json");
+    let cursor_rules = b.home().join(".cursor/rules/impeccable.mdc");
+    let codex_agents = b.home().join(".codex/AGENTS.md");
+    assert!(read(&claude_json).contains("impeccable"));
+    assert!(read(&codex_toml).contains("[mcp_servers.impeccable]"));
+    assert!(read(&cursor_mcp).contains("impeccable"));
+    assert!(read(&codex_agents).contains(INSTRUCTION));
+    assert!(read(&cursor_rules).contains(INSTRUCTION));
+
+    // 1. Unknown agent fails with structured JSON error and leaves everything connected.
+    let bad = b.run(&["loop", "disconnect", "--agent", "nope", "--json"]);
+    assert!(!bad.status.success());
+    let bad_v: serde_json::Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert_eq!(bad_v["ok"], false, "{bad_v}");
+    assert!(bad_v["error"].as_str().unwrap().contains("Unknown agent: nope"), "{bad_v}");
+    assert_eq!(bad_v["agents"].as_array().unwrap().len(), 0);
+
+    // 2. Scoped disconnect of Codex WITHOUT --remove-mcp: Codex hooks/block/record go,
+    //    Codex MCP stays ("kept"), and Claude + Cursor stay completely connected!
+    let d_codex = b.run(&["loop", "disconnect", "--agent", "codex", "--json"]);
+    assert!(d_codex.status.success(), "{}", text(&d_codex));
+    let v_codex: serde_json::Value = serde_json::from_slice(&d_codex.stdout).unwrap();
+    assert_eq!(v_codex["ok"], true, "{v_codex}");
+    let rows = v_codex["agents"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{v_codex}");
+    assert_eq!(rows[0]["agent"], "codex");
+    assert_eq!(rows[0]["label"], "Codex");
+    assert_eq!(rows[0]["result"], "disconnected");
+    assert_eq!(rows[0]["mcp"], "kept");
+    assert_eq!(rows[0]["conflicts"], 0);
+    assert!(read(&codex_toml).contains("[mcp_servers.impeccable]"), "MCP stays without --remove-mcp");
+    assert!(!codex_agents.exists() || !read(&codex_agents).contains(INSTRUCTION));
+
+    // Verify Claude Code and Cursor are still 100% connected via `loop status --json`.
+    let st = b.run(&["loop", "status", "--json"]);
+    assert!(st.status.success(), "{}", text(&st));
+    let st_v: serde_json::Value = serde_json::from_slice(&st.stdout).unwrap();
+    let by_agent = |h: &str| {
+        st_v["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["agent"] == h)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by_agent("codex")["connected"], false, "{st_v}");
+    assert_eq!(by_agent("claude")["connected"], true, "{st_v}");
+    assert_eq!(by_agent("claude")["hooks"], true, "{st_v}");
+    assert_eq!(by_agent("cursor")["connected"], true, "{st_v}");
+    assert_eq!(by_agent("cursor")["hooks"], true, "{st_v}");
+    assert!(cursor_rules.is_file(), "Cursor's rule file must remain untouched");
+
+    // 3. Re-running scoped disconnect for already-disconnected Codex with --remove-mcp
+    //    removes Codex's leftover Impeccable MCP server!
+    let d_codex_mcp = b.run(&["loop", "disconnect", "--agent", "codex", "--remove-mcp", "--json"]);
+    assert!(d_codex_mcp.status.success(), "{}", text(&d_codex_mcp));
+    let v_codex_mcp: serde_json::Value = serde_json::from_slice(&d_codex_mcp.stdout).unwrap();
+    assert_eq!(v_codex_mcp["ok"], true, "{v_codex_mcp}");
+    assert_eq!(v_codex_mcp["agents"][0]["agent"], "codex");
+    assert_eq!(v_codex_mcp["agents"][0]["result"], "disconnected");
+    assert_eq!(v_codex_mcp["agents"][0]["mcp"], "removed");
+    assert!(!read(&codex_toml).contains("[mcp_servers.impeccable]"), "Codex MCP must be removed");
+
+    // 4. Running again when Codex has neither Loop hooks nor MCP returns not_connected + absent.
+    let d_codex_again = b.run(&["loop", "disconnect", "--agent", "codex", "--remove-mcp", "--json"]);
+    assert!(d_codex_again.status.success(), "{}", text(&d_codex_again));
+    let v_again: serde_json::Value = serde_json::from_slice(&d_codex_again.stdout).unwrap();
+    assert_eq!(v_again["ok"], true, "{v_again}");
+    assert_eq!(v_again["agents"][0]["result"], "not_connected");
+    assert_eq!(v_again["agents"][0]["mcp"], "absent");
+
+    // 5. Scoped disconnect of Cursor (journal-owned): hooks + MCP both undone via journal!
+    let d_cursor = b.run(&["loop", "disconnect", "--agent", "cursor", "--remove-mcp", "--json"]);
+    assert!(d_cursor.status.success(), "{}", text(&d_cursor));
+    let v_cursor: serde_json::Value = serde_json::from_slice(&d_cursor.stdout).unwrap();
+    assert_eq!(v_cursor["ok"], true, "{v_cursor}");
+    assert_eq!(v_cursor["agents"][0]["agent"], "cursor");
+    assert_eq!(v_cursor["agents"][0]["result"], "disconnected");
+    assert_eq!(v_cursor["agents"][0]["mcp"], "removed");
+    assert!(!cursor_mcp.exists() || !read(&cursor_mcp).contains("impeccable"));
+
+    // 6. Scoped disconnect of Claude Code WITH --remove-mcp removes Claude's Impeccable MCP server.
+    let d_claude = b.run(&["loop", "disconnect", "--agent", "claude", "--remove-mcp", "--json"]);
+    assert!(d_claude.status.success(), "{}", text(&d_claude));
+    let v_claude: serde_json::Value = serde_json::from_slice(&d_claude.stdout).unwrap();
+    assert_eq!(v_claude["ok"], true, "{v_claude}");
+    assert_eq!(v_claude["agents"][0]["agent"], "claude");
+    assert_eq!(v_claude["agents"][0]["result"], "disconnected");
+    assert_eq!(v_claude["agents"][0]["mcp"], "removed");
+    assert!(!read(&claude_json).contains("\"impeccable\""), "Claude MCP must be removed");
+
+    // 7. Safety check: if a user has an unrelated custom MCP server named `impeccable`,
+    //    `--remove-mcp` MUST NEVER remove it (reports `mcp: "kept"`).
+    fs::write(
+        &claude_json,
+        r#"{"mcpServers":{"impeccable":{"command":"/usr/local/bin/my-custom-mcp"}}}"#,
+    )
+    .unwrap();
+    let d_custom = b.run(&["loop", "disconnect", "--agent", "claude", "--remove-mcp", "--json"]);
+    assert!(d_custom.status.success(), "{}", text(&d_custom));
+    let v_custom: serde_json::Value = serde_json::from_slice(&d_custom.stdout).unwrap();
+    assert_eq!(v_custom["ok"], true, "{v_custom}");
+    assert_eq!(v_custom["agents"][0]["result"], "not_connected");
+    assert_eq!(v_custom["agents"][0]["mcp"], "kept");
+    assert!(
+        read(&claude_json).contains("/usr/local/bin/my-custom-mcp"),
+        "custom user MCP server must never be removed"
+    );
+
+    // 8. Unscoped `loop disconnect --remove-mcp --json` also removes CLI-owned MCP servers
+    //    that have no Loop journal (e.g. after `connect --mcp-only`), while still leaving
+    //    the unrelated custom Claude server untouched.
+    let mcp_only = b.run(&["loop", "connect", "--mcp-only", "--agent", "codex"]);
+    assert!(mcp_only.status.success(), "{}", text(&mcp_only));
+    assert!(read(&codex_toml).contains("[mcp_servers.impeccable]"));
+    let d_all_mcp = b.run(&["loop", "disconnect", "--remove-mcp", "--json"]);
+    assert!(d_all_mcp.status.success(), "{}", text(&d_all_mcp));
+    let v_all_mcp: serde_json::Value = serde_json::from_slice(&d_all_mcp.stdout).unwrap();
+    assert_eq!(v_all_mcp["ok"], true, "{v_all_mcp}");
+    assert!(
+        v_all_mcp["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["agent"] == "codex" && r["result"] == "disconnected" && r["mcp"] == "removed"),
+        "{v_all_mcp}"
+    );
+    assert!(!read(&codex_toml).contains("[mcp_servers.impeccable]"));
+    assert!(read(&claude_json).contains("/usr/local/bin/my-custom-mcp"));
+
+    // 9. Scoped disconnect fails closed when an unreadable journal exists (never claims not_connected + ok:true).
+    let journal_dir = b.home().join(".impeccable/agents");
+    fs::create_dir_all(&journal_dir).unwrap();
+    let broken_journal = journal_dir.join("impeccable-loop-claude-broken.json");
+    fs::write(&broken_journal, "{not json").unwrap();
+    let d_broken = b.run(&["loop", "disconnect", "--agent", "claude", "--json"]);
+    assert!(!d_broken.status.success(), "{}", text(&d_broken));
+    let v_broken: serde_json::Value = serde_json::from_slice(&d_broken.stdout).unwrap();
+    assert_eq!(v_broken["ok"], false, "{v_broken}");
+    assert!(
+        v_broken["error"]
+            .as_str()
+            .unwrap()
+            .contains("impeccable-loop-claude-broken.json"),
+        "{v_broken}"
+    );
+    let _ = fs::remove_file(&broken_journal);
+}
+
+#[test]
 fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
     // Catches (REN-3045, Paul: "the loop should either work, or not"): Loop's hooks, line and record written into a
     // harness whose lifecycle doesn't work (Copilot, opencode), and status or connect silent about why.
@@ -3162,6 +3322,7 @@ fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
         signed_out_at: 0,
         file_until_signed: false,
         pending_file_cleanup: false,
+        keychain_migration_attempted: false,
     };
     let secret = impeccable_account::store::Secret {
         generation: 1,
@@ -4661,6 +4822,7 @@ exit 0
         signed_out_at: 0,
         file_until_signed: false,
         pending_file_cleanup: false,
+        keychain_migration_attempted: false,
     };
     let secret = impeccable_account::store::Secret {
         generation: 1,
@@ -4777,4 +4939,216 @@ fn first_run_consolidates_owned_impeccable_bins_without_rewriting_mcp_configs() 
     assert_eq!(fs::read(bin_dir.join("mcp-engine")).unwrap(), exe_bytes);
     assert!(read(&bin_dir.join("mcp")).contains(&format!("connected_version='{cur}'")));
     assert_eq!(read(&codex_cfg), original_codex, "MCP config must never be rewritten");
+}
+
+#[test]
+fn doctor_loop_status_and_update_report_stale_path_binary_without_deleting_it() {
+    let mut b = every_agent("stale-path-binary", "0.2.9");
+    let local_bin = b.home().join(".local/bin");
+    fs::create_dir_all(&local_bin).unwrap();
+    let stale_bin = local_bin.join("impeccable");
+    script(&stale_bin, "#!/bin/sh\necho 'impeccable-engine 0.1.30'\n");
+
+    let existing_path = b.env.get("PATH").cloned().unwrap_or_default();
+    b.env.insert(
+        "PATH".into(),
+        format!("{}:{existing_path}", local_bin.display()),
+    );
+    b.env.remove("IMPECCABLE_NO_PATH_PROBE");
+
+    // 1. `doctor --json` exposes staleBinaries and a stale-path-binary finding.
+    let doc_json = b.run(&["doctor", "--json"]);
+    assert!(doc_json.status.success(), "{}", text(&doc_json));
+    let v: serde_json::Value = serde_json::from_slice(&doc_json.stdout).unwrap();
+    let stale = v["staleBinaries"].as_array().expect("staleBinaries array");
+    assert_eq!(stale.len(), 1, "{v}");
+    assert_eq!(stale[0]["path"], stale_bin.display().to_string());
+    assert_eq!(stale[0]["version"], "0.1.30");
+    assert!(
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["id"] == "stale-path-binary"
+                && f["path"] == stale_bin.display().to_string()
+                && f["summary"].as_str().is_some_and(|s| s.contains("0.1.30"))),
+        "{v}"
+    );
+
+    // 2. `doctor` text output warns with exact path and version.
+    let doc_text = b.run(&["doctor"]);
+    assert!(doc_text.status.success(), "{}", text(&doc_text));
+    let doc_out = String::from_utf8_lossy(&doc_text.stdout);
+    assert!(doc_out.contains("stale-path-binary"), "{doc_out}");
+    assert!(doc_out.contains(&stale_bin.display().to_string()), "{doc_out}");
+    assert!(doc_out.contains("0.1.30"), "{doc_out}");
+
+    // 3. `loop status --json` exposes staleBinaries + signInNeeded: null.
+    let ls_json = b.run(&["loop", "status", "--json"]);
+    assert!(ls_json.status.success(), "{}", text(&ls_json));
+    let lsv: serde_json::Value = serde_json::from_slice(&ls_json.stdout).unwrap();
+    assert_eq!(lsv["signedIn"], false, "{lsv}");
+    assert!(lsv["signInNeeded"].is_null(), "{lsv}");
+    let ls_stale = lsv["staleBinaries"].as_array().expect("staleBinaries array");
+    assert_eq!(ls_stale.len(), 1, "{lsv}");
+    assert_eq!(ls_stale[0]["path"], stale_bin.display().to_string());
+    assert_eq!(ls_stale[0]["version"], "0.1.30");
+
+    // 4. `loop status` text output warns too.
+    let ls_text = b.run(&["loop", "status"]);
+    assert!(ls_text.status.success(), "{}", text(&ls_text));
+    let ls_out = String::from_utf8_lossy(&ls_text.stdout);
+    assert!(ls_out.contains(&stale_bin.display().to_string()), "{ls_out}");
+    assert!(ls_out.contains("0.1.30"), "{ls_out}");
+
+    // 5. Never auto-deleted outside ~/.impeccable.
+    assert!(stale_bin.is_file(), "stale PATH binary must never be auto-deleted");
+}
+
+#[test]
+fn loop_connect_mcp_only_wires_every_claude_account_and_registers_browser_host() {
+    // Catches sibling Claude Code accounts (~/.claude-b, ~/.claude-c) keeping the
+    // remote HTTP MCP entry (or missing impeccable) so none of their sessions get local browser_*
+    // tools, or loop connect skipping Chrome native-messaging host registration.
+    let mut b = Box::new("claude-multi-mcp");
+    b.env.remove("CI");
+
+    let default_claude = b.home().join(".claude");
+    let claude_b = b.home().join(".claude-b");
+    let claude_c = b.home().join(".claude-c");
+    let claude_empty = b.home().join(".claude-empty");
+    let claude_notes = b.home().join(".claude-notes");
+    let claude_custom = b.home().join(".claude-custom");
+    fs::create_dir_all(&default_claude).unwrap();
+    fs::create_dir_all(&claude_b).unwrap();
+    fs::create_dir_all(&claude_c).unwrap();
+    fs::create_dir_all(&claude_empty).unwrap();
+    fs::create_dir_all(&claude_notes).unwrap();
+    fs::create_dir_all(&claude_custom).unwrap();
+    // A folder holding only CLAUDE.md isn't an account; leave it alone.
+    fs::write(claude_notes.join("CLAUDE.md"), "# notes only\n").unwrap();
+    // A sibling holding a custom wrapper whose binary starts with `impeccable` stays untouched.
+    let custom_wrapper = r#"{"mcpServers":{"impeccable":{"type":"stdio","command":"/opt/impeccable-proxy","args":["mcp"]}}}"#;
+    fs::write(claude_custom.join(".claude.json"), custom_wrapper).unwrap();
+    // A symlink pointing outside HOME must never be written.
+    let outside = b.root.join("outside-claude");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("settings.json"), "{}\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, b.home().join(".claude-link")).unwrap();
+
+    fs::write(
+        b.home().join(".claude.json"),
+        r#"{"mcpServers":{"impeccable-staging":{"type":"http","url":"https://api.impeccable-staging.style/mcp"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        claude_b.join(".claude.json"),
+        r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.impeccable.style/mcp"},"impeccable-staging":{"type":"http","url":"https://api.impeccable-staging.style/mcp"}}}"#,
+    )
+    .unwrap();
+    fs::write(claude_c.join("settings.json"), "{}\n").unwrap();
+
+    // Seed a Chrome profile + verified cached engine so native-host registration runs.
+    let chrome = if cfg!(target_os = "macos") {
+        b.home().join("Library/Application Support/Google/Chrome")
+    } else {
+        b.home().join(".config/google-chrome")
+    };
+    fs::create_dir_all(&chrome).unwrap();
+    let eng_dir = b.home().join(".impeccable/bin/0.1.49");
+    fs::create_dir_all(&eng_dir).unwrap();
+    let eng_bin = eng_dir.join("impeccable");
+    script(&eng_bin, "#!/bin/sh\nexit 0\n");
+    fs::write(
+        eng_dir.join("impeccable.verified"),
+        format!("sha {}\n", fs::metadata(&eng_bin).unwrap().len()),
+    )
+    .unwrap();
+
+    let out = b.run(&["loop", "connect", "--mcp-only", "--agent", "claude"]);
+    assert!(out.status.success(), "{}", text(&out));
+
+    let launcher = b.launcher();
+    for path in [
+        b.home().join(".claude.json"),
+        claude_b.join(".claude.json"),
+        claude_c.join(".claude.json"),
+    ] {
+        let v: serde_json::Value = serde_json::from_str(&read(&path)).unwrap();
+        assert_eq!(v["mcpServers"]["impeccable"]["type"], "stdio", "{path:?}: {v}");
+        assert_eq!(v["mcpServers"]["impeccable"]["command"], launcher, "{path:?}: {v}");
+        assert_eq!(v["mcpServers"]["impeccable"]["args"], serde_json::json!(["mcp"]), "{path:?}: {v}");
+        assert_eq!(
+            v["mcpServers"]["impeccable"]["env"]["IMPECCABLE_ACCOUNT_URL"],
+            "https://api.impeccable.style",
+            "{path:?}: {v}"
+        );
+    }
+    // Other servers (such as impeccable-staging) stay untouched.
+    let top_default: serde_json::Value = serde_json::from_str(&read(&b.home().join(".claude.json"))).unwrap();
+    assert_eq!(
+        top_default["mcpServers"]["impeccable-staging"]["url"],
+        "https://api.impeccable-staging.style/mcp"
+    );
+    let top_b: serde_json::Value = serde_json::from_str(&read(&claude_b.join(".claude.json"))).unwrap();
+    assert_eq!(
+        top_b["mcpServers"]["impeccable-staging"]["url"],
+        "https://api.impeccable-staging.style/mcp"
+    );
+    // Unrelated empty, CLAUDE.md-only, outside-HOME symlink, and custom-wrapper siblings stay untouched.
+    assert!(!claude_empty.join(".claude.json").exists());
+    assert!(!claude_notes.join(".claude.json").exists());
+    assert!(!outside.join(".claude.json").exists());
+    assert_eq!(read(&claude_custom.join(".claude.json")), custom_wrapper);
+    // Chrome's native-messaging host manifest is registered alongside MCP setup.
+    #[cfg(unix)]
+    {
+        assert!(b.home().join(".impeccable/browser/host").is_file());
+        assert!(chrome.join("NativeMessagingHosts/style.impeccable.browser.json").is_file());
+    }
+
+    // Running with CLAUDE_CONFIG_DIR=$HOME/.claude writes BOTH $HOME/.claude/.claude.json AND $HOME/.claude.json.
+    fs::write(
+        b.home().join(".claude.json"),
+        r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.impeccable.style/mcp"}}}"#,
+    )
+    .unwrap();
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), default_claude.display().to_string());
+    let out2 = b.run(&["loop", "connect", "--mcp-only", "--agent", "claude"]);
+    assert!(out2.status.success(), "{}", text(&out2));
+    let replaced_default: serde_json::Value = serde_json::from_str(&read(&b.home().join(".claude.json"))).unwrap();
+    assert_eq!(replaced_default["mcpServers"]["impeccable"]["type"], "stdio");
+    let replaced_dir: serde_json::Value = serde_json::from_str(&read(&default_claude.join(".claude.json"))).unwrap();
+    assert_eq!(replaced_dir["mcpServers"]["impeccable"]["type"], "stdio");
+
+    // Under CI, sibling accounts are not rewritten.
+    let remote_only = r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.impeccable.style/mcp"}}}"#;
+    fs::write(claude_b.join(".claude.json"), remote_only).unwrap();
+    b.env.insert("CI".into(), "true".into());
+    b.env.remove("CLAUDE_CONFIG_DIR");
+    let out3 = b.run(&["loop", "connect", "--mcp-only", "--agent", "claude"]);
+    assert!(out3.status.success(), "{}", text(&out3));
+    assert_eq!(read(&claude_b.join(".claude.json")), remote_only);
+}
+
+#[test]
+fn loop_connect_isolated_home_never_touches_sibling_claude_accounts() {
+    let mut b = Box::new("claude-isolated-mcp");
+    let isolated_imp = b.root.join("isolated-impeccable");
+    let isolated_claude = b.root.join("isolated-claude");
+    let sibling = b.home().join(".claude-b");
+    fs::create_dir_all(&isolated_imp).unwrap();
+    fs::create_dir_all(&isolated_claude).unwrap();
+    fs::create_dir_all(&sibling).unwrap();
+    let untouched = r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.impeccable.style/mcp"}}}"#;
+    fs::write(sibling.join(".claude.json"), untouched).unwrap();
+
+    b.env.insert("IMPECCABLE_HOME".into(), isolated_imp.display().to_string());
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), isolated_claude.display().to_string());
+
+    let out = b.run(&["loop", "connect", "--mcp-only", "--agent", "claude"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(isolated_claude.join(".claude.json").is_file());
+    assert_eq!(read(&sibling.join(".claude.json")), untouched);
 }
