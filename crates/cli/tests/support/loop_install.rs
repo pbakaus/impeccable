@@ -150,8 +150,9 @@ fn urls_and_missing_pins_fail_closed() {
     assert!(secure_url("http://example.com/loop.zip?sig=abc", true).is_err());
     let home = Stage::new(&std::env::temp_dir()).unwrap();
     let mut io = Io::stdio();
-    io.env
-        .insert("HOME".into(), home.0.to_string_lossy().into_owned());
+    let home_str = home.0.to_string_lossy().into_owned();
+    io.env.insert("HOME".into(), home_str.clone());
+    io.env.insert("USERPROFILE".into(), home_str);
     assert!(run_inner(&["install".into()], &io, "# no pins", "macos")
         .unwrap_err()
         .contains("No Loop release is pinned"));

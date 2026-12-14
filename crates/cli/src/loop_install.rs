@@ -930,25 +930,28 @@ fn already_installed(app: &Path, no_open: bool, env: &std::collections::HashMap<
     Ok(out)
 }
 
-/// One Loop install or update at a time, on ~/Applications itself. flock is released
-/// automatically on process exit, including a crash.
+/// One Loop install or update at a time, on ~/Applications (and /Applications) itself. flock is
+/// released automatically on process exit, including a crash.
+#[cfg(unix)]
 fn install_lock(apps: &Path) -> Result<fs::File> {
     let lock = fs::File::open(apps).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        // A short wait: a lock released a moment ago can still be held by a process
-        // that is starting up and hasn't yet dropped the descriptors it inherited.
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        // SAFETY: flock on a descriptor this function owns; released when the file drops.
-        while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            if std::time::Instant::now() >= deadline {
-                return Err("Another Loop install or update is in progress.".into());
-            }
-            std::thread::sleep(Duration::from_millis(50));
+    use std::os::fd::AsRawFd;
+    // A short wait: a lock released a moment ago can still be held by a process
+    // that is starting up and hasn't yet dropped the descriptors it inherited.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    // SAFETY: flock on a descriptor this function owns; released when the file drops.
+    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if std::time::Instant::now() >= deadline {
+            return Err("Another Loop install or update is in progress.".into());
         }
+        std::thread::sleep(Duration::from_millis(50));
     }
     Ok(lock)
+}
+
+#[cfg(not(unix))]
+fn install_lock(_apps: &Path) -> Result<()> {
+    Ok(())
 }
 
 fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<String> {
