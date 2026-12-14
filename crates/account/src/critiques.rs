@@ -424,13 +424,23 @@ pub(crate) fn send(
     let token = session.existing_access_token().ok_or(Stop::Expired)?;
     let url = format!("{}{path}", account.issuer);
     for attempt in 0..2 {
+        // Re-check the server-controlled critique-uploads gate before every attempt (including
+        // retries) before taking the admission lock so a flag flip off stops any retry cleanly
+        // without holding `critiques.lock` across a metadata fetch.
+        if kind == crate::uploads::Kind::Critiques && !uploads_offered_for(account) {
+            return Err(Stop::Silent);
+        }
         let Ok(_admission) =
             crate::store::Store::critique_lock_for(&account.home, Duration::ZERO)
         else {
             return Err(Stop::Busy);
         };
         // Under the lock turning critiques off waits for, so a save never starts after it returns.
-        if !enabled(io) || !crate::uploads::allowed(io, kind, None) {
+        if !enabled(io)
+            || !crate::uploads::allowed(io, kind, None)
+            || (kind == crate::uploads::Kind::Critiques
+                && cached_uploads_offered(account) == Some(false))
+        {
             return Err(Stop::Silent);
         }
         if !has_scope(&session.state) {
@@ -479,7 +489,19 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
     };
     let signed_in = match ready(io, root) {
         Ok(signed_in) => signed_in,
-        Err(Stop::OptOut) if !quiet => return opt_out_nudge(io, root.unwrap_or(&io.cwd)),
+        Err(Stop::OptOut) if !quiet => {
+            // Only mention enabling saving when uploads are already known to be offered for this
+            // issuer; opted-out runs never hit the network.
+            let offered = Account::from_env(&io.env)
+                .ok()
+                .and_then(|a| cached_uploads_offered(&a))
+                == Some(true);
+            return if offered {
+                opt_out_nudge(io, root.unwrap_or(&io.cwd))
+            } else {
+                None
+            };
+        }
         Err(stop) => return stopped(stop),
     };
     // Server-controlled kill switch: when `impeccable_critique_uploads` is off, missing, or
@@ -883,6 +905,7 @@ mod preference_tests {
             .unwrap();
         drop(lock);
         crate::uploads::seed(&account, &[crate::uploads::Kind::Critiques]);
+        keep_uploads_offered(&account, true, true);
 
         let (mut io, _) = Io::captured("", home.clone(), env);
         let body = json!({ "version": 1, "critiqueId": "11111111-2222-4333-8444-555555555555" });
@@ -902,6 +925,100 @@ mod preference_tests {
         assert_eq!(ids.len(), 2);
         assert_eq!(ids[0], ids[1]);
         assert_eq!(ids[0], "11111111-2222-4333-8444-555555555555");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn transient_500_retry_stops_when_critique_uploads_flag_turns_off() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let home = std::env::temp_dir().join(format!(
+            "critique-retry-flag-off-{}",
+            crate::oauth::random_b64(12)
+        ));
+        let issuer = format!("http://127.0.0.1:{port}");
+        let account = Account {
+            issuer: issuer.clone(),
+            home: home.clone(),
+        };
+        let server_account = account.clone();
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(false).unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            // Flip the cached server flag off while attempt 0 is in flight.
+            keep_uploads_offered(&server_account, false, true);
+            let resp_body = r#"{"error":"server_error"}"#;
+            write!(
+                stream,
+                "HTTP/1.1 500 Internal Server Error\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{resp_body}",
+                resp_body.len()
+            )
+            .unwrap();
+            drop(stream);
+            listener.set_nonblocking(true).unwrap();
+            std::thread::sleep(Duration::from_millis(450));
+            // Must NOT receive a second request after the flag turned off.
+            matches!(listener.accept(), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock)
+        });
+
+        let state = crate::store::State {
+            taste: false,
+            schema: 1,
+            scopes: vec![crate::oauth::CRITIQUES_SCOPE.to_string()],
+            issuer: issuer.clone(),
+            generation: 1,
+            signed_in: true,
+            backend: crate::store::Backend::File,
+            token_endpoint: format!("{issuer}/oauth/token"),
+            revocation_endpoint: None,
+            login: 42,
+            signed_out_at: 0,
+            file_until_signed: false,
+            pending_file_cleanup: false,
+            keychain_migration_attempted: false,
+        };
+        let store = crate::store::Store::new(&account);
+        let lock = store.lock_for(Duration::from_secs(2)).unwrap();
+        let env: std::collections::HashMap<String, String> = [
+            ("IMPECCABLE_HOME".into(), home.to_string_lossy().into_owned()),
+            ("IMPECCABLE_ACCOUNT_URL".into(), issuer),
+            ("IMPECCABLE_CREDENTIAL_STORE".into(), "file".into()),
+        ]
+        .into();
+        store
+            .save(
+                &lock,
+                &state,
+                &crate::store::Secret {
+                    generation: 1,
+                    access_token: "tok_test_12345".into(),
+                    refresh_token: "ref_test_12345".into(),
+                    access_expires_at: crate::session::now() + 900,
+                },
+            )
+            .unwrap();
+        drop(lock);
+        crate::uploads::seed(&account, &[crate::uploads::Kind::Critiques]);
+        keep_uploads_offered(&account, true, true);
+
+        let (mut io, _) = Io::captured("", home.clone(), env);
+        let body = json!({ "version": 1, "critiqueId": "11111111-2222-4333-8444-555555555555" });
+        let res = send(
+            &mut io,
+            Instant::now(),
+            &(account, state),
+            "/cli/v1/critiques",
+            crate::uploads::Kind::Critiques,
+            body,
+            false,
+        );
+        assert!(matches!(res, Err(Stop::Silent)), "{res:?}");
+        assert!(server.join().unwrap(), "retry must not fire after flag flips off");
         let _ = std::fs::remove_dir_all(home);
     }
 }
@@ -939,7 +1056,10 @@ pub fn frame_request<R>(
     let account = session.account();
     let _admission = crate::store::Store::critique_lock_for(&account.home, Duration::ZERO).ok()?;
     // Under the lock `uploads off screenshots` also takes: a switch turned off while this job waited stops it here.
-    if !enabled(io) || !crate::uploads::allowed(io, crate::uploads::Kind::Screenshots, None) {
+    if !enabled(io)
+        || !crate::uploads::allowed(io, crate::uploads::Kind::Screenshots, None)
+        || cached_uploads_offered(account) == Some(false)
+    {
         return None;
     }
     Some(send(&Client::with_deadline(account, wait), session.existing_access_token()?))

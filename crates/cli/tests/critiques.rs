@@ -1265,6 +1265,16 @@ fn critique_uploads_flag_gates_writes_and_frames_silently_while_forget_still_wor
     assert_eq!(fake.hits("/cli/v1/critiques"), 0);
     assert_eq!(fake.hits("/cli/v1/sharing"), sharing_before);
 
+    // Even under DO_NOT_TRACK=1, do not advertise uploads while the flag is off (and make 0 requests).
+    let meta_before = fake.hits("/.well-known/oauth-authorization-server");
+    let mut dnt_env = env.clone();
+    dnt_env.insert("DO_NOT_TRACK".into(), "1".into());
+    let dnt_out = write(&dnt_env, root);
+    assert!(dnt_out.status.success());
+    assert!(dnt_out.stderr.is_empty());
+    assert_eq!(said(&dnt_out), "", "{}", String::from_utf8_lossy(&dnt_out.stdout));
+    assert_eq!(fake.hits("/.well-known/oauth-authorization-server"), meta_before);
+
     let state = impeccable_account::store::Store::new(&account).state().unwrap();
     let frames = impeccable(
         &env,
