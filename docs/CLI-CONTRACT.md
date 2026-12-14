@@ -3921,8 +3921,12 @@ Impeccable.
 
 - `journeys personas` lists the app's personas by slug, name and role.
 - `journeys saved` lists the app's saved journeys.
-- `journeys list [--repo <owner/name>]` lists the person's own journeys,
-  newest first: id, when it started, who took it, how it ended and the task.
+- `journeys list [--repo <owner/name>] [--limit <n>] [--before <time>]`
+  lists the person's own journeys, newest first: id, when it started, who
+  took it, how it ended and the task. `--limit` is 1 to 50. A page shorter
+  than asked that carries `older` is read on from `older` (at most five
+  reads); when `older` is left, the last line names `journeys list --before
+  <older>`.
 - `journeys status <id | link> [--wait <seconds>] [--steps]` reads how a
   journey went or where it stands, following it for at most that long first.
   A link to the journey's page (`…/outings/<id>`) is read by the id in it;
@@ -3931,6 +3935,50 @@ Impeccable.
   once more if it goes unanswered; with `--wait`, no read starts after that
   time and none runs past it (the first gets at least 2 seconds).
 - `journeys stop <id>` calls one off.
+- `journeys allow <id> [--always | --no]` lets Chrome open the journey's site
+  for this journey (or from now on), or calls the journey off (`--no`).
+- `journeys answer <id> yes|no` answers the Yes or No a journey stands on.
+  Both take the id or a link to the journey's page, and exit 0 once the
+  answer is taken. Refusals: `nothing-needed` (it isn't waiting on the
+  person: started, ended, or answered already), `no-outing`, `own-site`
+  (one of the service's own hosts, its pull request previews included; its
+  line says to run the journey with `--cloud`), `bad-request`, each with its
+  own line, exit 2.
+
+Waiting on the person. While a journey is followed (a start, or `status
+--wait`), an answer carrying `needs` says what it waits for (plain `status`
+prints it and exits 3, as for any journey still going): `site` (Chrome may not
+open `origin` yet) or `answer` (Chrome stands on the Yes or No `question`
+before a risky step). A terminal start has no plan to confirm: each risky
+step is its own `answer` need. When someone is at the terminal (stdin and
+stdout are terminals, not `CI`, not `--json`) the command asks right there
+and sends the reply, still following the journey while the question is
+open: answered in Chrome, or started by Chrome, the question closes. A
+reply that is no answer leaves it for later; an answer the service refuses
+is said and the journey followed on. Otherwise it never
+asks: a `needs` of kind `answer`, or `site` with `asked: true` or standing
+45 seconds (by `since`, else by how long the command has seen it; before
+that Chrome may start it by itself on a site the person always allows),
+ends the command with exit 3, the journey left waiting, never called off.
+Text prints what it waits for and the commands that answer it; `--json`
+puts `needs` in the object and that line on stderr. `--allow-site` (or
+`--allow-site=always`) on a start allows the site up front; it is refused
+with `--cloud` before anything is sent. `--yes` is deliberately missing:
+each risky step (send, delete, pay) gets its own answer.
+
+Chrome. A Chrome start and `status` on a journey not yet walking print one
+line from `chrome` (`connected`, `seenAt`, `grants`; on a start, the older
+`extension` when `chrome` is absent): connected and when last seen, not
+connected (open Chrome and sign in to the extension), or connected but on an
+extension version that needs Start pressed. A journey that failed
+`no-browser` with `why` (`no-extension`, `extension-offline`,
+`site-not-allowed`, `not-picked-up`) prints why Chrome never took it in
+place of the general line.
+
+`--pr`: a start refused `no-preview` is asked again (after 2 s, then
+doubling to every 15 s) for up to 3 minutes, with progress on stderr;
+`--no-wait-preview` refuses at once. `--as default:<slug>` is passed on as
+it is.
 
 The repository is `--repo <owner/name>`, else the checkout's GitHub `origin`;
 the app is `--app <key>`, else `main`. `status` and `stop` need neither.
@@ -3938,7 +3986,8 @@ the app is `--app <key>`, else `main`. `status` and `stop` need neither.
 Exit codes: 0 the journey reached its goal; 1 it ended without getting there,
 failed or was cancelled; 2 it couldn't start (a refusal, bad usage) or the
 command stopped watching (20 minutes, Ctrl-C, no Chrome within 2 minutes);
-3 (`status` only) still going; 4 no sign-in the service takes. With several
+3 waiting on the person (above), or for `status`, still going; 4 no sign-in
+the service takes. With several
 `--device` values the journeys run one after another: 2 if any couldn't
 start, else 1 if any didn't get there, else 0. `--detach` exits 0 once the
 journey has started.
@@ -3951,14 +4000,17 @@ sent; then `id`, `state`, `device`, `error` for a failed journey, `page`, and
 refused?, ...}]`); then every other field of the status answer under its own
 name, such as `persona`, `task`, `findings`, `debrief`, so a field a newer
 service adds reaches a script without a new CLI); `{id, state, device, page}`
-for `--detach`; `{id, state, steps, issues, transcript, device, page}` for a
-journey still going; `{journeys: [...]}` for several devices; the service's
-answer as sent for `journeys list`; `{shared}` for a share link;
+for `--detach` (with `needs` and `chrome` when sent); `{id, state, steps,
+issues, transcript, device, page, needs?, chrome?}` for a journey still
+going or waiting on the person; the service's answer as sent for `journeys
+allow` and `answer`; `{journeys: [...]}` for several devices; the service's
+answer as sent for `journeys list` (several pages read on: `{journeys,
+older?}`); `{shared}` for a share link;
 `{error, device?, id?}` for anything that stopped the command, where `error`
 is the service's refusal code or one of `bad-usage`, `not-signed-in`,
 `timeout`, `stopped`, `unreachable`, `outdated`, `unknown`, `not-run`,
-`not-built` (the service has no list or link lookup yet), `no-share` (no
-journey at that link).
+`not-built` (the service has no list, link lookup or answer route yet),
+`no-share` (no journey at that link), `nothing-needed`, `own-site`.
 
 Sign-in is `impeccable login`. It requests `journeys:start` only when the
 service lists it in `scopes_supported`. The command never starts a sign-in:
@@ -3969,7 +4021,8 @@ signed out, expired, or holding a grant without the scope (403
 Requests, all on the account service with the CLI grant:
 
 - `POST /cli/v1/journeys` with `{repo, app, errand | (goal, doneWhen), url |
-  pr, persona, browser, visitMode, device?}`. `persona` is a slug or `auto`;
+  pr, persona, browser, visitMode, device?, allow?}`. `persona` is a slug or `auto`;
+  `allow` (from `--allow-site`) is `once` or `always`;
   `browser` is `chrome` or `cloud`; `visitMode` is `new` or `returning`;
   `device` is `desktop`, `mobile` or `tablet`. The answer is `{id, state,
   device, page, persona}`, where `persona` is `{slug, name, role}` (`role`
@@ -3984,10 +4037,19 @@ Requests, all on the account service with the CLI grant:
   Each step is `{n, did, said, issue?, refused?}`. Read when present, never
   needed: `task`, `findings: [{severity, title, by, step, detail?, fix?,
   still}]`, `debrief: {recap, liked, friction}`, `reviewing`,
-  `outcome.stop: {step, page, what}`.
-- `GET /cli/v1/journeys?repo=<owner/name>` (`repo` optional) answers
-  `{journeys: [{id, persona, task, url, device, state, verdict, error?,
-  createdAt, startedAt, finishedAt, page}], more}`.
+  `outcome.stop: {step, page, what}`, `needs: {kind: site | answer, origin?,
+  asked?, question?, step?, since}`, `chrome: {connected, seenAt, grants}`,
+  `why`. The start answer may carry `needs` and `chrome` too.
+- `GET /cli/v1/journeys?repo=<owner/name>&limit=<n>&before=<time>` (each
+  optional) answers `{journeys: [{id, persona, task, url, device, state,
+  verdict, error?, createdAt, startedAt, finishedAt, page}], older?}`
+  (`more`, a count, from older services is still read).
+- `POST /cli/v1/journeys/<id>/answer` with `{allow: once | always | no}` or
+  `{answer: yes | no}` answers `{id, state, answered: {kind, value},
+  chrome}`; refusals 400 `bad-request`, 404 `no-outing`, 409
+  `nothing-needed`, 422 `own-site`. A bare 404 where the journey itself
+  reads is `not-built` (a service without the route), never "update the
+  CLI".
 - `GET /cli/v1/journeys/lookup?link=<link>` answers `{id}` for the person's
   own journey or `{shared}` (the shared read) for a share link; refusals
   `no-outing` (not theirs, gone) and `no-share` (404). On a service without

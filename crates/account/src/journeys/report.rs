@@ -227,7 +227,9 @@ pub(super) fn print(
         say.out(io, &format!("Task: {task}"));
     }
     if let Some(failure) = failure {
-        match stopped_line(failure) {
+        // Chrome never taking it says why, when the service knows.
+        let why = (failure == "no-browser").then(|| super::approve::why_line(&raw["why"])).flatten();
+        match stopped_line(failure).or(why) {
             Some(line) => say.out(io, line),
             None => say.out(io, &super::failure_line(failure, ctx)),
         }

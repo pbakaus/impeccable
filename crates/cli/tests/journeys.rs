@@ -494,3 +494,152 @@ exit 0
     assert_eq!(piped, run(true));
     assert!(piped.contains(&format!("{}/app/acme/journeys/j1", fake.url)), "{piped}");
 }
+
+/// A journey in Chrome that hasn't started, waiting on the person for `needs`, with Chrome's state.
+fn waiting(needs: Value) -> Value {
+    json!({
+        "id": "j1", "state": "waiting_for_browser", "device": "desktop", "error": null, "outcome": null, "steps": [],
+        "needs": needs, "chrome": { "connected": true, "seenAt": "2026-12-14T11:31:32.000Z", "grants": true },
+    })
+}
+
+#[test]
+fn what_a_journey_waits_on_is_answered_from_the_terminal() {
+    // Catches: an allow or answer sending the wrong body, a refusal read as a CLI to update, a service without the
+    // answer route read as journeys being off, and a start that can't say "allow it" up front.
+    let (fake, env) = signed_in("journeys-answer");
+    let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
+    const ANSWER: &str = "/cli/v1/journeys/j1/answer";
+    answer(&fake, "POST", ANSWER, 200, json!({ "id": "j1", "state": "waiting_for_browser", "answered": { "kind": "site", "value": "once" } }));
+    for (args, body) in [
+        (&["allow", "j1"][..], json!({ "allow": "once" })),
+        (&["allow", "j1", "--always"], json!({ "allow": "always" })),
+        (&["allow", "j1", "--no"], json!({ "allow": "no" })),
+        (&["answer", "j1", "yes"], json!({ "answer": "yes" })),
+        (&["answer", "j1", "no"], json!({ "answer": "no" })),
+    ] {
+        let out = run(&[&["journeys"][..], args, &["--json"]].concat());
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert_eq!(fake.record.lock().unwrap().bodies.last().cloned(), Some((ANSWER.to_string(), body)), "{args:?}");
+    }
+    for (status, code) in [(409, "nothing-needed"), (404, "no-outing"), (422, "own-site"), (400, "bad-request")] {
+        answer(&fake, "POST", ANSWER, status, json!({ "error": code }));
+        let out = run(&["journeys", "answer", "j1", "yes", "--json"]);
+        assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!(code)));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("Update"), "{code}");
+    }
+    // A service without the route: the journey reads, so it is "not yet", never "journeys aren't on".
+    fake.route("POST", ANSWER, 404, vec![], "");
+    answer(&fake, "GET", ONE, 200, waiting(json!({ "kind": "site", "origin": "https://shop.example", "since": "2026-12-14T11:31:00.000Z" })));
+    let out = run(&["journeys", "allow", "j1", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("not-built")));
+
+    let before = fake.record.lock().unwrap().bodies.len();
+    for args in [&["answer", "j1", "maybe"][..], &["allow", "j1", "--always", "--no"], &["add a todo", "--url", "https://shop.example", "--cloud", "--allow-site"]] {
+        let out = run(&[&["journeys"][..], args, &["--repo", "acme/storefront", "--json"]].concat());
+        assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-usage")), "{args:?}");
+    }
+    assert_eq!(fake.record.lock().unwrap().bodies.len(), before);
+    started(&fake);
+    let out = run(&["journeys", "add a todo", "--url", "https://shop.example", "--repo", "acme/storefront", "--as", "default:dana", "--allow-site=always", "--detach", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let sent = fake.record.lock().unwrap().bodies.last().cloned().unwrap().1;
+    assert_eq!((&sent["allow"], &sent["persona"]), (&json!("always"), &json!("default:dana")));
+}
+
+#[test]
+fn a_script_is_never_asked_and_stops_only_once_the_journey_is_held_on_it() {
+    // Catches: a script hanging on a question it can't answer, a journey called off because nobody answered, a
+    // fresh site need read as blocking though Chrome may start it by itself, and no command named to answer it.
+    let (fake, env) = signed_in("journeys-needs");
+    let start = |fake: &Fake| {
+        started(fake);
+        impeccable(&env, &["journeys", "add a todo", "--url", "https://shop.example", "--repo", "acme/storefront", "--json"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let long_ago = "2020-01-01T00:00:00.000Z";
+    for needs in [
+        json!({ "kind": "answer", "step": 4, "ask": "send", "question": "Submit \"Continue\"", "since": long_ago }),
+        json!({ "kind": "site", "origin": "https://shop.example", "asked": true, "since": "2999-01-01T00:00:00.000Z" }),
+        json!({ "kind": "site", "origin": "https://shop.example", "since": long_ago }),
+    ] {
+        answer(&fake, "GET", ONE, 200, waiting(needs.clone()));
+        let out = start(&fake).wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(3), "{needs}");
+        let v = stdout_json(&out);
+        assert_eq!((&v["needs"], &v["chrome"]["connected"]), (&needs, &json!(true)));
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        let what = if needs["kind"] == "site" { "journeys allow j1" } else { "journeys answer j1 yes" };
+        assert!(said.contains(what), "{said}");
+    }
+    assert_eq!(fake.hits("/cli/v1/journeys/j1/cancel"), 0);
+    // A site need Chrome hasn't asked about yet, and fresh: the journey is followed on, to its end.
+    answer(&fake, "GET", ONE, 200, waiting(json!({ "kind": "site", "origin": "https://shop.example", "since": "2999-01-01T00:00:00.000Z" })));
+    let read = fake.hits(ONE);
+    let child = start(&fake);
+    fake.wait_for_hits(ONE, read + 2);
+    answer(&fake, "GET", ONE, 200, status("done", json!({ "finished": true, "steps": 1, "ms": 1000, "replayUrl": null, "doneWhen": [], "issues": [] })));
+    assert_eq!(child.wait_with_output().unwrap().status.code(), Some(0));
+}
+
+#[test]
+fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
+    // Catches: `chrome` not reaching a script, and a journey Chrome never took read like Chrome dropping it partway.
+    let (fake, env) = signed_in("journeys-chrome");
+    let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
+    let mut v = waiting(Value::Null);
+    v.as_object_mut().unwrap().remove("needs");
+    answer(&fake, "GET", ONE, 200, v);
+    let out = run(&["journeys", "status", "j1", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["chrome"]["connected"]), (Some(3), &json!(true)));
+    let failed = |why: Option<&str>| {
+        let mut v = status("failed", Value::Null);
+        v["error"] = json!("no-browser");
+        if let Some(why) = why {
+            v["why"] = json!(why);
+        }
+        answer(&fake, "GET", ONE, 200, v);
+        String::from_utf8_lossy(&run(&["journeys", "status", "j1"]).stdout).to_string()
+    };
+    let lost = failed(None);
+    let whys = ["no-extension", "extension-offline", "site-not-allowed", "not-picked-up"].map(|w| failed(Some(w)));
+    for (i, said) in whys.iter().enumerate() {
+        assert_ne!(said, &lost, "{i}");
+        assert!(whys.iter().filter(|w| *w == said).count() == 1, "{i}");
+    }
+}
+
+#[test]
+fn a_list_reads_on_past_a_short_page_and_a_pr_waits_for_its_preview() {
+    // Catches: a short or empty page that says there are older journeys ending the list, --limit not sent, and a
+    // start on a pull request whose preview is a minute away failing at once.
+    let (fake, env) = signed_in("journeys-paging");
+    let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
+    let row = |id: &str| json!({ "id": id, "persona": "Mira", "task": "Buy the blue mug", "state": "done", "createdAt": "2026-12-14T10:02:11.000Z" });
+    let older = "2026-12-14T08:00:00.000Z";
+    answer(&fake, "GET", "/cli/v1/journeys?limit=2", 200, json!({ "journeys": [], "older": older }));
+    answer(&fake, "GET", &format!("/cli/v1/journeys?limit=2&before={}", older.replace(':', "%3A")), 200, json!({ "journeys": [row("j7"), row("j8")] }));
+    let v = stdout_json(&run(&["journeys", "list", "--limit", "2", "--json"]));
+    assert_eq!(v["journeys"].as_array().map(|l| l.iter().map(|j| j["id"].clone()).collect::<Vec<_>>()), Some(vec![json!("j7"), json!("j8")]));
+    assert_eq!(v.get("older"), None);
+
+    // The list's reads share the start's path.
+    let base = fake.hits(START);
+    answer(&fake, "POST", START, 422, json!({ "error": "no-preview" }));
+    let out = run(&["journeys", "add-a-todo", "--pr", "12", "--repo", "acme/storefront", "--no-wait-preview", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("no-preview")));
+    assert_eq!(fake.hits(START), base + 1);
+    let child = impeccable(&env, &["journeys", "add-a-todo", "--pr", "12", "--repo", "acme/storefront", "--detach", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Asked twice with no preview, it is still waiting: then the preview is there.
+    fake.wait_for_hits(START, base + 3);
+    started(&fake);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!((out.status.code(), &stdout_json(&out)["id"]), (Some(0), &json!("j1")));
+}

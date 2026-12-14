@@ -19,41 +19,87 @@ fn read(door: &mut Door, path: &str) -> Result<Value, Result<Option<String>, Sto
     })
 }
 
+/// Which journeys `journeys list` asks for.
+pub(super) struct Page<'a> {
+    pub repo: Option<&'a str>,
+    /// How many (the service's default when `None`).
+    pub limit: Option<u32>,
+    /// Only those asked for before this time.
+    pub before: Option<&'a str>,
+}
+
+/// Pages read for one `journeys list` at most: a short page that says
+/// there are older ones is read on from there.
+const PAGES: usize = 5;
+
 /// `journeys list`: the person's own journeys, newest first.
-pub(super) fn list(door: &mut Door, repo: Option<&str>, say: &Say, io: &mut Io) -> Result<i32, Stop> {
-    let path = match repo {
-        Some(repo) => format!(
-            "{JOURNEYS}?{}",
-            url::form_urlencoded::Serializer::new(String::new()).append_pair("repo", repo).finish()
-        ),
-        None => JOURNEYS.to_string(),
-    };
-    let answer = match read(door, &path) {
-        Ok(v) => v,
-        Err(Ok(None)) => {
-            let status_cmd = crate::next_step::command(&io.env, "journeys status <id>");
-            return Err(Stop::Said(
-                "not-built",
-                format!("Impeccable can't list journeys yet. Read one by the id it printed with `{status_cmd}`."),
-            ));
+pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Result<i32, Stop> {
+    let want = page.limit.unwrap_or(20) as usize;
+    let mut before = page.before.map(str::to_string);
+    let mut rows: Vec<Value> = Vec::new();
+    let mut first: Option<Value> = None;
+    let mut older: Option<String> = None;
+    let mut pages = 0;
+    for _ in 0..PAGES {
+        pages += 1;
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        if let Some(repo) = page.repo {
+            query.append_pair("repo", repo);
         }
-        Err(Ok(Some(code))) => return Err(super::stop_of(not_found(code), &door.env)),
-        Err(Err(stop)) => return Err(stop),
-    };
-    let list = answer["journeys"]
-        .as_array()
-        .filter(|list| list.iter().all(|j| j["id"].as_str().is_some_and(id_shape)))
-        .ok_or(Stop::Outdated)?;
+        if let Some(limit) = page.limit {
+            query.append_pair("limit", &limit.to_string());
+        }
+        if let Some(before) = &before {
+            query.append_pair("before", before);
+        }
+        let query = query.finish();
+        let path = if query.is_empty() { JOURNEYS.to_string() } else { format!("{JOURNEYS}?{query}") };
+        let answer = match read(door, &path) {
+            Ok(v) => v,
+            Err(Ok(None)) => {
+                let status_cmd = crate::next_step::command(&io.env, "journeys status <id>");
+                return Err(Stop::Said(
+                    "not-built",
+                    format!("Impeccable can't list journeys yet. Read one by the id it printed with `{status_cmd}`."),
+                ));
+            }
+            Err(Ok(Some(code))) => return Err(super::stop_of(not_found(code), &door.env)),
+            Err(Err(stop)) => return Err(stop),
+        };
+        let list = answer["journeys"]
+            .as_array()
+            .filter(|list| list.iter().all(|j| j["id"].as_str().is_some_and(id_shape)))
+            .ok_or(Stop::Outdated)?;
+        rows.extend(list.iter().cloned());
+        // Where the next page starts; a page may be short, even empty, and still have one.
+        older = answer["older"].as_str().map(str::to_string);
+        first.get_or_insert(answer);
+        if rows.len() >= want || older.is_none() {
+            break;
+        }
+        before = older.clone();
+    }
+    let first = first.unwrap_or_default();
     if say.json {
-        say.out(io, &answer.to_string());
+        // One page as the service sent it; several as one list and where the next starts.
+        let json = if pages == 1 {
+            first
+        } else {
+            let mut json = serde_json::json!({ "journeys": rows });
+            if let Some(older) = &older {
+                json["older"] = older.clone().into();
+            }
+            json
+        };
+        say.out(io, &json.to_string());
         return Ok(0);
     }
-    if list.is_empty() {
+    if rows.is_empty() && older.is_none() {
         let start_cmd = crate::next_step::command(&io.env, "journeys \"what to try\" --url <address>");
         say.out(io, &format!("No journeys yet. Start one with `{start_cmd}`."));
         return Ok(0);
     }
-    for j in list {
+    for j in &rows {
         let at = j["startedAt"].as_str().or_else(|| j["createdAt"].as_str());
         let when = at.map_or(String::new(), when);
         let who = match &j["persona"] {
@@ -75,7 +121,11 @@ pub(super) fn list(door: &mut Door, repo: Option<&str>, say: &Say, io: &mut Io) 
             say.out(io, &format!("      {task}"));
         }
     }
-    if let Some(more) = answer["more"].as_u64().filter(|n| *n > 0) {
+    // The older ones (`more`: a count, from services before `older`).
+    if let Some(older) = older.as_deref().filter(|o| super::time_shape(o)) {
+        let older_cmd = crate::next_step::command(&io.env, &format!("journeys list --before {older}"));
+        say.out(io, &say.dim(&format!("Older ones: `{older_cmd}`.")));
+    } else if let Some(more) = first["more"].as_u64().filter(|n| *n > 0) {
         say.out(io, &say.dim(&format!("{more} older not shown. Narrow it with --repo owner/name.")));
     }
     let status_cmd = crate::next_step::command(&io.env, "journeys status <id>");

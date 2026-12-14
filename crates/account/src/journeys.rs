@@ -20,6 +20,7 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod approve;
 mod find;
 mod report;
 
@@ -55,6 +56,8 @@ const JOURNEY_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const BROWSER_WAIT: Duration = Duration::from_secs(2 * 60);
 /// Polls in a row that may go unanswered before the command gives up.
 const MISSES: u32 = 5;
+/// How long `--pr` waits for a preview that isn't there yet.
+const PREVIEW_WAIT: Duration = Duration::from_secs(3 * 60);
 
 const USAGE: &str = "Usage:
   impeccable journeys <saved journey | \"a goal in plain words\"> (--url <address> | --pr <n>) [options]
@@ -65,13 +68,18 @@ const USAGE: &str = "Usage:
       list the app's saved journeys
   impeccable journeys personas [--repo <owner/name>] [--app <key>] [--json]
       list the app's personas: who can take a journey, by name and role
-  impeccable journeys list [--repo <owner/name>] [--json]
+  impeccable journeys list [--repo <owner/name>] [--limit <n>] [--before <time>] [--json]
       your journeys, newest first, with the id to read each one by
   impeccable journeys status <id | link> [--wait <seconds>] [--steps] [--json]
       how a journey went, or where it stands: the result and the things to
       fix; with --wait, follow it for at most that long first
   impeccable journeys stop <id> [--json]
       call a journey off
+  impeccable journeys allow <id> [--always | --no] [--json]
+      let Chrome open the journey's site, for this journey or from now on
+      (--always), or call the journey off (--no)
+  impeccable journeys answer <id> yes|no [--json]
+      answer the Yes or No question a journey is waiting on
 
 Options:
   --url <address>      where the journey starts, such as http://localhost:5173/todos
@@ -82,6 +90,11 @@ Options:
                        device); several, such as phone,tablet, run one after
                        another
   --cloud              run it in Impeccable's browser instead of your Chrome
+  --allow-site[=always]
+                       let Chrome open the journey's site without asking, for
+                       this journey (or from now on); not with --cloud
+  --no-wait-preview    with --pr, stop at once if the preview isn't ready
+                       (default: wait up to 3 minutes for it)
   --save <name>        save the goal as a journey called <name>, then run it
   --detach             exit once the journey has started, printing its id and
                        page; it goes on, and `journeys status <id>` says how it went
@@ -89,6 +102,9 @@ Options:
                        (default: read it once)
   --steps              also print every step with what the persona said, and
                        their recap
+  --limit <n>          journeys list: how many (default 20, at most 50)
+  --before <time>      journeys list: only ones asked for before this time,
+                       such as the one it printed for older journeys
   --repo <owner/name>  the repository (default: this checkout's origin)
   --app <key>          the app (default main)
   --json               print only the result, as one JSON object with
@@ -101,16 +117,24 @@ The journey's page opens in your browser only when someone is at this
 terminal: not under CI, with --json, or when output goes to a pipe or a
 file. IMPECCABLE_NO_BROWSER=1 never opens it. The link is printed either way.
 
+When a journey it follows waits on you (a site for Chrome to open, a Yes
+or No it stands on), the command asks right here if someone is at this
+terminal.
+Otherwise it never asks: it prints what the journey waits for and the
+command that answers it, and exits 3.
+
 Exit codes:
   0  the journey reached its goal
   1  it ended without getting there, or stopped partway
   2  it couldn't start (a refusal, bad usage), or the command stopped
      watching before the end (timeout, Ctrl-C)
-  3  journeys status only: it is still going
+  3  it is waiting on you (see above); for journeys status, also that it
+     is still going
   4  not signed in: run `impeccable login`, then try again
   With several devices: 2 if any couldn't start, else 1 if any didn't get
-  there, else 0. --detach exits 0 once the journey has started, and
-  journeys stop 0 once it is called off (or had already ended).";
+  there, else 0. --detach exits 0 once the journey has started, journeys
+  stop 0 once it is called off (or had already ended), and journeys allow
+  and answer 0 once the answer is taken.";
 
 /// What the command was run on, for the lines that name it.
 #[derive(Default, Clone)]
@@ -172,6 +196,8 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "bad-url" => format!("Impeccable can't open {} for a journey. Check the address and try again.", or(&c.url)),
         "no-preview" => format!("Pull request #{} has no preview yet. Wait for it, or give --url.", c.pr.unwrap_or(0)),
         "no-outing" => "Impeccable can't find this journey anymore. Start it again.".into(),
+        // Impeccable's own hosts, its pull request previews included: never in the person's Chrome this way.
+        "own-site" => "That site can't be opened in your Chrome this way. Run the journey with --cloud, in Impeccable's browser.".into(),
         "too-many" => "That's a lot of journeys for now. Try again in a few minutes.".into(),
         "not-built" => "Impeccable can't do that yet. Try again after an update.".into(),
         "bad-device" => "Journeys run on a phone, a tablet or a desktop. Pick one or more of those with --device.".into(),
@@ -298,6 +324,9 @@ struct Say {
     color: bool,
     /// `--steps`: every step with what the persona said, and their recap.
     steps: bool,
+    /// Someone is at this terminal to ask (stdin and stdout are terminals,
+    /// not CI, not `--json`).
+    ask: bool,
 }
 
 impl Say {
@@ -435,6 +464,12 @@ fn id_shape(v: &str) -> bool {
     (1..=64).contains(&v.len())
         && v.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// A time `journeys list --before` takes, as the service writes one
+/// (`2026-12-14`, `2026-12-14T09:30:00.000Z`).
+fn time_shape(t: &str) -> bool {
+    (1..=40).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit() || b"-:.TZ".contains(&b))
 }
 
 /// The journey a link to its page names (`…/outings/<id>`), by the id in it.
@@ -712,6 +747,13 @@ fn open(io: &Io, json: bool, url: &str) -> bool {
     someone && !io.env_truthy("IMPECCABLE_NO_BROWSER") && crate::open_browser(url)
 }
 
+/// Someone is at this terminal to answer a question: stdin and stdout are
+/// terminals, and it isn't CI.
+fn someone_here(io: &Io) -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && !io.env_truthy("CI")
+}
+
 /* ------------------------------- commands ------------------------------- */
 
 #[derive(Default)]
@@ -724,7 +766,14 @@ struct Args {
     repo: Option<String>,
     app: Option<String>,
     devices: Vec<String>,
+    /// `--allow-site`: `once`, or `always`.
+    allow_site: Option<String>,
+    limit: Option<String>,
+    before: Option<String>,
     new: bool,
+    always: bool,
+    no: bool,
+    no_wait_preview: bool,
     cloud: bool,
     detach: bool,
     json: bool,
@@ -748,9 +797,20 @@ fn parse_args(args: &[String]) -> Option<Args> {
             "--detach" => Some(&mut a.detach),
             "--json" => Some(&mut a.json),
             "--steps" => Some(&mut a.steps),
+            "--always" => Some(&mut a.always),
+            "--no" => Some(&mut a.no),
+            "--no-wait-preview" => Some(&mut a.no_wait_preview),
             "--help" | "-h" => Some(&mut a.help),
             _ => None,
         };
+        if name == "--allow-site" {
+            a.allow_site = match inline.as_deref() {
+                None | Some("once") => Some("once".into()),
+                Some("always") => Some("always".into()),
+                _ => return None,
+            };
+            continue;
+        }
         if let Some(flag) = flag {
             if inline.is_some() {
                 return None;
@@ -772,6 +832,8 @@ fn parse_args(args: &[String]) -> Option<Args> {
             "--repo" => a.repo = Some(value),
             "--app" => a.app = Some(value),
             "--device" => a.devices.push(value),
+            "--limit" => a.limit = Some(value),
+            "--before" => a.before = Some(value),
             _ => return None,
         }
     }
@@ -866,7 +928,10 @@ fn journey(
     if let Some(device) = device {
         body["device"] = device.into();
     }
-    let started = door.post(JOURNEYS, body)?;
+    if let Some(allow) = &a.allow_site {
+        body["allow"] = allow.clone().into();
+    }
+    let started = start(door, &body, ctx.pr.filter(|_| !a.no_wait_preview), io)?;
     let id = started["id"]
         .as_str()
         .filter(|id| id_shape(id))
@@ -935,6 +1000,9 @@ fn journey(
         "It's waiting in Chrome: open this page there, with the Impeccable extension, to start it."
     };
     say.link(io, words, &page);
+    if let Some(line) = approve::chrome_line(&started).filter(|_| chrome) {
+        say.info(io, &line);
+    }
     if a.detach {
         let status_cmd = crate::next_step::command(&io.env, &format!("journeys status {id}"));
         let stop_cmd = crate::next_step::command(&io.env, &format!("journeys stop {id}"));
@@ -942,6 +1010,11 @@ fn journey(
         let mut json = json!({ "id": id, "state": state, "page": page });
         if let Some(device) = &ctx.device {
             json["device"] = device.clone().into();
+        }
+        for key in ["needs", "chrome"] {
+            if let Some(v) = started.get(key) {
+                json[key] = v.clone();
+            }
         }
         return Ok(Done {
             code: 0,
@@ -974,6 +1047,42 @@ fn journey(
                     .is_ok();
             }
             Err(stop)
+        }
+    }
+}
+
+/// Starts the journey. With `--pr` (`pr`), a preview that isn't there yet
+/// is waited for, up to [`PREVIEW_WAIT`], asking again less and less often.
+fn start(door: &mut Door, body: &Value, pr: Option<u64>, io: &mut Io) -> Result<Value, Stop> {
+    let since = Instant::now();
+    let mut pause = Duration::from_secs(2);
+    // When progress was last said, on stderr.
+    let mut told: Option<Duration> = None;
+    loop {
+        match (door.post(JOURNEYS, body.clone()), pr) {
+            (Err(Stop::Refusal(code)), Some(n)) if code == "no-preview" && since.elapsed() + pause < PREVIEW_WAIT => {
+                let waited = since.elapsed();
+                let line = match told {
+                    None => Some(format!("Pull request #{n} has no preview yet. Waiting up to 3 minutes for it (--no-wait-preview not to).")),
+                    Some(t) if waited >= t + Duration::from_secs(60) => {
+                        Some(format!("Still waiting for the preview of #{n} ({}).", duration(waited.as_millis() as u64)))
+                    }
+                    Some(_) => None,
+                };
+                if let Some(line) = line {
+                    io.err(&format!("{line}\n"));
+                    told = Some(waited);
+                }
+                let wake = Instant::now() + pause;
+                while Instant::now() < wake {
+                    if ctrl_c() {
+                        return Err(Stop::Stopped);
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                pause = (pause * 2).min(Duration::from_secs(15));
+            }
+            (answer, _) => return answer,
         }
     }
 }
@@ -1030,7 +1139,11 @@ fn journeys(
             );
         }
         match journey(&goal, Some(device), a, door, &mut each, say, io) {
-            Ok(done) => results.push(done),
+            Ok(done) => {
+                // One waiting on the person holds the Chrome the rest would use.
+                ended = done.code == 3;
+                results.push(done);
+            }
             Err(stop) => {
                 say.info(io, &stop.line(&each));
                 let at = each.device.clone().unwrap_or_else(|| device.clone());
@@ -1058,6 +1171,8 @@ fn journeys(
         for r in &results {
             let how = if r.code == 0 {
                 say.green("made it")
+            } else if r.code == 3 {
+                say.yellow("waiting on you")
             } else if r.json["error"] == "not-run" {
                 say.dim("not run")
             } else if r.code >= 2 {
@@ -1108,6 +1223,11 @@ fn watch(
     let mut printed = false;
     // The deadline the client was last built with.
     let mut bound: Option<Duration> = None;
+    // The need last asked about here, so it is asked once, and the question open now.
+    let mut asked: Option<String> = None;
+    let mut asking: Option<(approve::Need, String)> = None;
+    // Since when this command has seen the journey wait on the person.
+    let mut need_seen: Option<Instant> = None;
     loop {
         if ctrl_c() {
             return Err(Stop::Stopped);
@@ -1144,6 +1264,13 @@ fn watch(
                     ctx.page = Some(page.clone());
                 }
                 status.steps.sort_by_key(|s| s.n);
+                let need = approve::need_of(&status.raw);
+                // The open question went (answered in Chrome, Chrome took the journey) or became another.
+                if asking.as_ref().is_some_and(|(_, k)| need.as_ref().is_none_or(|(_, n)| n != k)) {
+                    asking = None;
+                    say.out(io, "");
+                    say.out(io, "Not needed anymore.");
+                }
                 let from = shown;
                 // A journey `status` finds already ended leads with its result: its steps only with --steps.
                 let after = limit.is_some() && last.is_none() && from == 0 && ENDED.contains(&status.state.as_str());
@@ -1153,6 +1280,33 @@ fn watch(
                         printed = true;
                     }
                     shown = step.n;
+                }
+                if need.is_none() {
+                    need_seen = None;
+                }
+                if let Some((need, key)) = need {
+                    let seen = need_seen.get_or_insert_with(Instant::now).elapsed();
+                    if say.ask && !one_look {
+                        // Someone is here while it is followed: asked once, the journey followed meanwhile.
+                        if asked.as_ref() != Some(&key) {
+                            approve::open(&need, io);
+                            asked = Some(key.clone());
+                            asking = Some((need, key));
+                        }
+                        if let Some(raw) = status.raw.as_object_mut() {
+                            raw.remove("needs");
+                        }
+                    } else if !one_look && approve::holds(&status.raw, seen) {
+                        // Nobody to ask: what it waits for and how to answer, exit 3.
+                        return Ok(going(&status, ctx, say, io));
+                    }
+                }
+                if let Some(line) = asking.as_ref().and_then(|_| approve::typed()) {
+                    if let Some((need, _)) = asking.take() {
+                        approve::settle(&need, &line, id, door, ctx, say, io)?;
+                    }
+                    bound = None;
+                    waiting_since = None;
                 }
                 if ENDED.contains(&status.state.as_str()) {
                     let done = result(&status, ctx, printed, say, io);
@@ -1273,12 +1427,22 @@ fn going(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
     if let Some(page) = &ctx.page {
         json["page"] = page.clone().into();
     }
+    for key in ["needs", "chrome"] {
+        if let Some(v) = status.raw.get(key) {
+            json[key] = v.clone();
+        }
+    }
+    let need = approve::need_of(&status.raw).map(|(need, _)| approve::waiting_lines(&need, &status.id, io));
     let done = Done {
         code: 3,
         json,
         device,
     };
     if say.json {
+        // The one line that says how to answer, beside the object.
+        if let Some(lines) = &need {
+            say.info(io, &lines.join(" "));
+        }
         return done;
     }
     say.out(io, "");
@@ -1294,6 +1458,12 @@ fn going(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
         _ => "Not started yet.".into(),
     };
     say.out(io, &say.bold(&headline));
+    if let Some(line) = approve::chrome_line(&status.raw).filter(|_| status.state != "walking") {
+        say.out(io, &line);
+    }
+    for line in need.iter().flatten() {
+        say.out(io, line);
+    }
     let status_cmd = crate::next_step::command(&io.env, &format!("journeys status {} --wait 60", status.id));
     let again = format!("Check again with `{status_cmd}`");
     match &ctx.page {
@@ -1418,7 +1588,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     // A workflow may be called `status` too: with somewhere to start, it is
     // that workflow.
     let sub = match a.words.first().map(String::as_str) {
-        Some(s @ ("status" | "stop" | "saved" | "personas" | "list"))
+        Some(s @ ("status" | "stop" | "saved" | "personas" | "list" | "allow" | "answer"))
             if a.url.is_none() && a.pr.is_none() =>
         {
             Some(s)
@@ -1429,6 +1599,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         json: a.json,
         color: !a.json && color(io),
         steps: a.steps && !a.json,
+        ask: !a.json && someone_here(io),
     };
     let mut ctx = Ctx {
         repo: a.repo.clone().unwrap_or_default(),
@@ -1465,9 +1636,40 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
         || !a.devices.is_empty()
         || a.persona.is_some()
         || a.new
-        || a.cloud;
+        || a.cloud
+        || a.allow_site.is_some()
+        || a.no_wait_preview;
+    if (a.always || a.no) && sub != Some("allow") {
+        return Err(usage("--always and --no go with `journeys allow <id>`.".into()));
+    }
+    if a.always && a.no {
+        return Err(usage("Give one of --always or --no.".into()));
+    }
+    if (a.limit.is_some() || a.before.is_some()) && sub != Some("list") {
+        return Err(usage("--limit and --before go with `journeys list`.".into()));
+    }
     let mut devices = Vec::new();
     match sub {
+        Some(sub @ ("allow" | "answer")) => {
+            let word = a.words.get(1);
+            let id = word.and_then(|w| if id_shape(w) { Some(w.clone()) } else { id_in_link(w) });
+            let body = match (sub, a.words.get(2).map(String::as_str), a.words.len()) {
+                ("allow", None, 2) => Some(json!({ "allow": if a.no { "no" } else if a.always { "always" } else { "once" } })),
+                ("answer", Some(v @ ("yes" | "no")), 3) => Some(json!({ "answer": v })),
+                _ => None,
+            };
+            let (Some(id), Some(body)) = (id, body) else {
+                let example = if sub == "allow" { "allow <id> [--always | --no]" } else { "answer <id> yes" };
+                let example_cmd = crate::next_step::command(&io.env, &format!("journeys {example}"));
+                return Err(usage(format!("Name the journey by the id it printed, such as `{example_cmd}`.")));
+            };
+            if starts || a.wait.is_some() {
+                return Err(usage(format!("journeys {sub} takes only the journey's id, the answer and --json.")));
+            }
+            let mut door = Door::open(io)?;
+            ctx.id = Some(id.clone());
+            return approve::command(&id, body, &mut door, say, io);
+        }
         Some(sub @ ("status" | "stop")) => {
             let word = a.words.get(1).filter(|_| a.words.len() == 2);
             // The id, or a link to the journey's page, which carries it; `status` asks Impeccable about any other link.
@@ -1516,13 +1718,26 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
         }
         Some("list") => {
             if a.words.len() != 1 || starts || a.wait.is_some() || a.app.is_some() {
-                return Err(usage("journeys list takes only --repo and --json.".into()));
+                return Err(usage("journeys list takes only --repo, --limit, --before and --json.".into()));
             }
             if a.repo.as_deref().is_some_and(|r| !repo_shape(r)) {
                 return Err(Stop::Usage("--repo needs a repository as owner/name, such as acme/storefront.".into()));
             }
+            let limit = match &a.limit {
+                None => None,
+                Some(n) => Some(
+                    n.parse::<u32>()
+                        .ok()
+                        .filter(|n| (1..=50).contains(n))
+                        .ok_or_else(|| usage("--limit needs a number from 1 to 50.".into()))?,
+                ),
+            };
+            if a.before.as_deref().is_some_and(|t| !time_shape(t)) {
+                return Err(usage("--before needs a time, such as 2026-12-14 or 2026-12-14T09:30:00Z.".into()));
+            }
             let mut door = Door::open(io)?;
-            return find::list(&mut door, a.repo.as_deref(), say, io);
+            let page = find::Page { repo: a.repo.as_deref(), limit, before: a.before.as_deref() };
+            return find::list(&mut door, page, say, io);
         }
         Some(_) => {
             if a.words.len() != 1 || starts || a.wait.is_some() {
@@ -1553,7 +1768,9 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
                 Some("--save goes with a goal in plain words, not a saved journey.".into())
             } else if a.save.as_deref().is_some_and(|s| !is_slug(s)) {
                 Some(format!("--save needs a name of at most {MAX_SLUG} characters, in lowercase words joined by -, such as add-a-todo."))
-            } else if a.persona.as_deref().is_some_and(|p| !is_slug(p)) {
+            } else if a.allow_site.is_some() && a.cloud {
+                Some("--allow-site is for journeys in your Chrome. Impeccable's browser (--cloud) needs no allowing.".into())
+            } else if a.persona.as_deref().is_some_and(|p| !is_slug(p.strip_prefix("default:").unwrap_or(p))) {
                 Some("--as needs a persona's slug, such as dana.".into())
             } else if a.wait.is_some() {
                 Some("--wait goes with `journeys status <id>`.".into())
