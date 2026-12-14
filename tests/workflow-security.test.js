@@ -66,6 +66,19 @@ describe('workflow execution boundaries', () => {
       }
     }
     expect(release.jobs['publish-plan'].if).toContain('inputs.dry_run == false');
+    // The tools that hold signing, app and npm credentials come from main at
+    // the dispatched commit; the release branch is a separate, pinned,
+    // read-only checkout (matching promote.yml).
+    expect(publish.if).toContain("github.ref == 'refs/heads/main'");
+    expect(JSON.stringify(publish.steps[0])).toContain('refs/heads/main');
+    const publishCheckouts = publish.steps.filter((st) => String(st.uses ?? '').startsWith('actions/checkout@'));
+    expect(publishCheckouts[0].with.ref).toBe('${{ github.sha }}');
+    expect(publishCheckouts[0].with.path).toBeUndefined();
+    expect(publishCheckouts[1].with).toMatchObject({ ref: '${{ needs.gates.outputs.sha }}', path: 'release-src' });
+    const releaseGatesStep = release.jobs.gates.steps.find((st) => String(st.run ?? '').includes('release-gates.mjs'));
+    expect(releaseGatesStep?.run).toContain('--root release-src');
+    const checksumStep = publish.steps.find((st) => String(st.run ?? '').includes('release-publish-engine.mjs checksums'));
+    expect(checksumStep?.run).toContain('--root release-src');
   });
 
   // REN-2843: promotion moves stable only through the release environment,

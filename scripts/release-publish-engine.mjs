@@ -161,8 +161,9 @@ async function main(argv) {
     }
   } else if (command === 'checksums') {
     const version = need('--engine');
-    await recordEngineChecksums({ version, root: ROOT });
-    const result = await checkEngineRelease({ version, root: ROOT });
+    const root = value('--root') ? path.resolve(value('--root')) : ROOT;
+    await recordEngineChecksums({ version, root });
+    const result = await checkEngineRelease({ version, root });
     if (!result.ok) throw new Error(`engine ${version} is incomplete after publishing: ${result.missing.map((m) => m.what).join('; ')}`);
     console.log(`✓ engine ${version}: release, npm packages and engine-checksums.txt agree`);
   } else {
