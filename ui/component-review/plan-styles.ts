@@ -170,8 +170,6 @@ button.region:hover{opacity:1;background-color:oklch(99.5% 0 0 / .14);z-index:4}
 
 
 
-.view-summary 
-
 /* Summary. */
 .summary{width:100%;max-width:1240px;margin:0 auto;padding:36px 48px 0;display:flex;flex-direction:column;gap:36px}
 .summary-head{display:flex;flex-direction:column;gap:10px}
@@ -224,7 +222,7 @@ button.region:hover{opacity:1;background-color:oklch(99.5% 0 0 / .14);z-index:4}
  .bar-title{grid-column:1}
  .bar-locator{display:block;grid-column:2;grid-row:1}
  .lights{grid-column:1/-1;flex-wrap:wrap}
- .screen{overflow:visible}
+ .screen,.view-summary .screen{overflow:visible;overflow-x:clip}
  .intro{padding:24px 16px}
  .stage{padding:18px 16px 8px}
  .figures{flex:none}
