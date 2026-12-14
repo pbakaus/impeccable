@@ -197,6 +197,45 @@ fn pro_not_ready_refuses_silent_open_fallback_on_scans_and_skips_hooks() {
     assert!(out.is_empty(), "hook-before-edit must not run open rules: out={out}");
     assert!(err.is_empty(), "hook-before-edit must stay quiet on stderr: err={err}");
 
+    // Antigravity edit and nameless Stop requests (recognized by conversationId without
+    // IMPECCABLE_HOOK_HARNESS) still return `{}` and exit 0 without running open rules.
+    let ag_edit = serde_json::json!({
+        "conversationId": "ag-conv-1",
+        "tool_info": { "file_path": target_str },
+    })
+    .to_string();
+    let (code, out, err) = run_with_stdin(&env, &[], &["hook"], Some(ag_edit.as_bytes()));
+    assert_eq!(code, 0, "antigravity edit: out={out} err={err}");
+    assert_eq!(out, "{}", "antigravity edit must reply with empty JSON object");
+    assert!(err.is_empty(), "antigravity edit stderr: {err}");
+
+    let ag_stop = serde_json::json!({
+        "conversationId": "ag-conv-1",
+        "cwd": account.home.to_string_lossy(),
+    })
+    .to_string();
+    let (code, out, err) = run_with_stdin(&env, &[], &["hook"], Some(ag_stop.as_bytes()));
+    assert_eq!(code, 0, "antigravity stop: out={out} err={err}");
+    assert_eq!(out, "{}", "antigravity nameless stop must reply with empty JSON object");
+    assert!(err.is_empty(), "antigravity stop stderr: {err}");
+
+    // Gemini BeforeTool runs no rules and must pass through so build-phase commands keep
+    // their IMPECCABLE_SESSION_ID owner.
+    let gemini_before = serde_json::json!({
+        "hook_event_name": "BeforeTool",
+        "session_id": "gem-session-1",
+        "tool_name": "run_shell_command",
+        "tool_input": { "command": "impeccable build-phase init" },
+    })
+    .to_string();
+    let (code, out, err) = run_with_stdin(&env, &[], &["hook"], Some(gemini_before.as_bytes()));
+    assert_eq!(code, 0, "gemini BeforeTool: out={out} err={err}");
+    assert!(
+        out.contains("IMPECCABLE_SESSION_ID="),
+        "gemini BeforeTool must pass through to inject session id: out={out}"
+    );
+    assert!(err.is_empty(), "gemini BeforeTool stderr: {err}");
+
     // Explicit IMPECCABLE_PRO=off opts into the open rules cleanly (exit 2 = findings on the slop page).
     let (code, out, err) = run_with_stdin(
         &env,

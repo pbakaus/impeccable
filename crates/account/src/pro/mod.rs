@@ -1033,30 +1033,62 @@ fn due(paths: &Paths, at: u64, every: u64) -> bool {
     at.saturating_sub(last) >= every
 }
 
+fn non_empty_str<'a>(
+    map: &'a serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<&'a str> {
+    match map.get(key) {
+        Some(serde_json::Value::String(s)) if !s.is_empty() => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+/// Match `impeccable_hook::hook_lib::resolve_harness` for Gemini and Antigravity
+/// without depending on `impeccable-hook`.
+fn hook_harness(
+    io: &Io,
+    event: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> &'static str {
+    match io.env("IMPECCABLE_HOOK_HARNESS") {
+        Some("cursor") => return "cursor",
+        Some("github") => return "github",
+        Some("claude") => return "claude",
+        Some("codex") => return "codex",
+        Some("gemini") => return "gemini",
+        Some("hermes") => return "hermes",
+        Some("antigravity") => return "antigravity",
+        _ => {}
+    }
+    if let Some(ev) = event {
+        if matches!(
+            non_empty_str(ev, "hook_event_name"),
+            Some("BeforeTool" | "AfterAgent")
+        ) {
+            return "gemini";
+        }
+        if non_empty_str(ev, "conversationId").is_some() && !ev.contains_key("conversation_id") {
+            return "antigravity";
+        }
+    }
+    "other"
+}
+
 /// Inspect stdin on a `hook` invocation when Pro isn't ready yet: `SessionStart`
-/// runs no rules (it delivers How we build / Loop / Taste session lines) and
-/// must still reach the hook handler, whereas edit/stop scan events must skip
-/// without running open rules. `io.stdin()` caches the bounded read for reuse.
-fn is_session_start_hook(io: &mut Io) -> bool {
+/// and Gemini `BeforeTool` run no rules (they deliver session guidance lines and
+/// build-phase session ownership) and must still reach the hook handler, whereas
+/// edit/stop scan events must skip without running open rules (answering `{}`
+/// for Antigravity). `io.stdin()` caches the bounded read for reuse.
+fn is_non_scan_hook(io: &mut Io) -> bool {
     let parsed = serde_json::from_str::<serde_json::Value>(io.stdin()).ok();
-    let is_session_start = parsed
-        .as_ref()
-        .and_then(|v| {
-            v.as_object()?
-                .get("hook_event_name")?
-                .as_str()
-                .map(|s| s == "SessionStart")
-        })
-        .unwrap_or(false);
-    if is_session_start {
+    let obj = parsed.as_ref().and_then(|v| v.as_object());
+    let event_name = obj.and_then(|o| non_empty_str(o, "hook_event_name"));
+    let harness = hook_harness(io, obj);
+    if event_name == Some("SessionStart")
+        || (event_name == Some("BeforeTool") && harness == "gemini")
+    {
         return true;
     }
-    let is_antigravity = io.env("IMPECCABLE_HOOK_HARNESS") == Some("antigravity")
-        || parsed
-            .as_ref()
-            .and_then(|v| v.as_object())
-            .is_some_and(|o| o.contains_key("agent_action_name"));
-    if is_antigravity {
+    if harness == "antigravity" {
         io.out("{}");
     }
     false
@@ -1095,7 +1127,7 @@ pub fn dispatch(args: &[String], io: &mut Io) -> Option<i32> {
         Decision::NotReady { .. } => {
             match args.first().map(String::as_str) {
                 Some("hook") => {
-                    if is_session_start_hook(io) {
+                    if is_non_scan_hook(io) {
                         return None;
                     }
                     // Skip open rules without blocking edits while the Pro build catches up.
