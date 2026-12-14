@@ -756,6 +756,155 @@ fn rebase_urls(node: &Node, base: &UrlBase) -> Option<Node> {
 }
 
 const MAX_NESTING_DEPTH: usize = 64;
+const MAX_NESTED_SELECTOR_BYTES: usize = 4096;
+const MAX_NESTED_SELECTORS: usize = 64;
+
+#[derive(Clone)]
+struct ResolvedSelector {
+    selector: String,
+    /// Overrides `static_specificity(&self.selector)` for nested rules so
+    /// generated `:is(...)` wrappers and partitioned hover/resting parent lists
+    /// keep CSS Nesting Level 1 specificity (highest-specificity parent branch).
+    specificity: Option<[u32; 3]>,
+}
+
+fn add_specificity(a: [u32; 3], b: [u32; 3]) -> [u32; 3] {
+    [
+        a[0].saturating_add(b[0]),
+        a[1].saturating_add(b[1]),
+        a[2].saturating_add(b[2]),
+    ]
+}
+
+fn find_matching_paren(s: &str, open_idx: usize) -> Option<usize> {
+    let mut depth: usize = 0;
+    let mut in_quote: Option<char> = None;
+    let mut bracket_depth: usize = 0;
+    let mut prev_escape = false;
+    for (rel, ch) in s[open_idx..].char_indices() {
+        if prev_escape {
+            prev_escape = false;
+            continue;
+        }
+        if ch == '\\' {
+            prev_escape = true;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => in_quote = Some(ch),
+            '[' => bracket_depth += 1,
+            ']' => bracket_depth = bracket_depth.saturating_sub(1),
+            '(' if bracket_depth == 0 => depth += 1,
+            ')' if bracket_depth == 0 => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(open_idx + rel);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn nested_child_specificity(selector: &str, parent_spec: [u32; 3], depth: usize) -> [u32; 3] {
+    if depth >= MAX_NESTING_DEPTH {
+        return static_specificity(selector);
+    }
+    let mut remainder = String::with_capacity(selector.len());
+    let mut extra = [0u32; 3];
+    let mut i = 0;
+    let mut in_quote: Option<char> = None;
+    let mut bracket_depth: usize = 0;
+    let mut prev_escape = false;
+    while i < selector.len() {
+        let ch = selector[i..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        if prev_escape {
+            remainder.push(ch);
+            prev_escape = false;
+            i += ch_len;
+            continue;
+        }
+        if ch == '\\' {
+            remainder.push(ch);
+            prev_escape = true;
+            i += ch_len;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            remainder.push(ch);
+            if ch == q {
+                in_quote = None;
+            }
+            i += ch_len;
+            continue;
+        }
+        if matches!(ch, '\'' | '"') {
+            in_quote = Some(ch);
+            remainder.push(ch);
+            i += ch_len;
+            continue;
+        }
+        if ch == '[' {
+            bracket_depth += 1;
+            remainder.push(ch);
+            i += ch_len;
+            continue;
+        }
+        if ch == ']' {
+            bracket_depth = bracket_depth.saturating_sub(1);
+            remainder.push(ch);
+            i += ch_len;
+            continue;
+        }
+        if bracket_depth == 0 && ch == '&' {
+            extra = add_specificity(extra, parent_spec);
+            remainder.push(' ');
+            i += ch_len;
+            continue;
+        }
+        if bracket_depth == 0 && ch == ':' && (i == 0 || selector.as_bytes()[i - 1] != b':') {
+            let rest = &selector[i + 1..];
+            let matched = if rest.len() >= 6 && rest[..6].eq_ignore_ascii_case("where(") {
+                Some((6usize, true))
+            } else if rest.len() >= 3 && rest[..3].eq_ignore_ascii_case("is(") {
+                Some((3usize, false))
+            } else if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("not(") {
+                Some((4usize, false))
+            } else {
+                None
+            };
+            if let Some((prefix_len, is_where)) = matched {
+                let open_idx = i + 1 + prefix_len - 1;
+                if let Some(close_idx) = find_matching_paren(selector, open_idx) {
+                    if !is_where {
+                        let inner = &selector[open_idx + 1..close_idx];
+                        let arg_max = super::values::split_css_list(inner)
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .map(|arg| nested_child_specificity(&arg, parent_spec, depth + 1))
+                            .max()
+                            .unwrap_or([0, 0, 0]);
+                        extra = add_specificity(extra, arg_max);
+                    }
+                    remainder.push(' ');
+                    i = close_idx + 1;
+                    continue;
+                }
+            }
+        }
+        remainder.push(ch);
+        i += ch_len;
+    }
+    add_specificity(extra, static_specificity(&remainder))
+}
 
 fn is_simple_compound_selector(selector: &str) -> bool {
     let mut in_quote: Option<char> = None;
@@ -794,83 +943,241 @@ fn is_simple_compound_selector(selector: &str) -> bool {
     true
 }
 
-fn replace_nesting_ampersand(selector: &str, parent_ref: &str) -> Option<String> {
-    let mut out = String::with_capacity(selector.len() + parent_ref.len());
+enum AmpersandReplace {
+    Replaced(String),
+    NotFound,
+    Overflow,
+}
+
+fn replace_nesting_ampersand(selector: &str, parent_ref: &str) -> AmpersandReplace {
+    let cap = selector
+        .len()
+        .saturating_add(parent_ref.len())
+        .min(MAX_NESTED_SELECTOR_BYTES);
+    let mut out = String::with_capacity(cap);
     let mut replaced = false;
     let mut in_quote: Option<char> = None;
     let mut bracket_depth: usize = 0;
     let mut prev_escape = false;
+    let mut prev_char: Option<char> = None;
+    // A bare type or universal selector (e.g. `p`, `div.card`, `*`) cannot be
+    // concatenated immediately after another compound token (`p&`, `.a&`,
+    // `[data-x]&`, `&&`) without merging identifiers or forming invalid CSS.
+    let parent_starts_with_type_or_star = !parent_ref.starts_with(['.', '#', '[', ':']);
     for ch in selector.chars() {
         if prev_escape {
+            if out.len().saturating_add(ch.len_utf8()) > MAX_NESTED_SELECTOR_BYTES {
+                return AmpersandReplace::Overflow;
+            }
             out.push(ch);
             prev_escape = false;
+            prev_char = Some(ch);
             continue;
         }
         if ch == '\\' {
+            if out.len().saturating_add(1) > MAX_NESTED_SELECTOR_BYTES {
+                return AmpersandReplace::Overflow;
+            }
             out.push(ch);
             prev_escape = true;
+            prev_char = Some(ch);
             continue;
         }
         if let Some(q) = in_quote {
+            if out.len().saturating_add(ch.len_utf8()) > MAX_NESTED_SELECTOR_BYTES {
+                return AmpersandReplace::Overflow;
+            }
             out.push(ch);
             if ch == q {
                 in_quote = None;
             }
+            prev_char = Some(ch);
             continue;
         }
         match ch {
             '\'' | '"' => {
+                if out.len().saturating_add(1) > MAX_NESTED_SELECTOR_BYTES {
+                    return AmpersandReplace::Overflow;
+                }
                 in_quote = Some(ch);
                 out.push(ch);
             }
             '[' => {
+                if out.len().saturating_add(1) > MAX_NESTED_SELECTOR_BYTES {
+                    return AmpersandReplace::Overflow;
+                }
                 bracket_depth += 1;
                 out.push(ch);
             }
             ']' => {
+                if out.len().saturating_add(1) > MAX_NESTED_SELECTOR_BYTES {
+                    return AmpersandReplace::Overflow;
+                }
                 bracket_depth = bracket_depth.saturating_sub(1);
                 out.push(ch);
             }
             '&' if bracket_depth == 0 => {
-                out.push_str(parent_ref);
+                let joins_preceding = prev_char.is_some_and(|c| {
+                    !c.is_ascii_whitespace() && !matches!(c, '>' | '+' | '~' | ',' | '(')
+                });
+                if joins_preceding && parent_starts_with_type_or_star {
+                    // `:is(` (4) + parent_ref + `)` (1)
+                    if out.len().saturating_add(parent_ref.len()).saturating_add(5)
+                        > MAX_NESTED_SELECTOR_BYTES
+                    {
+                        return AmpersandReplace::Overflow;
+                    }
+                    out.push_str(":is(");
+                    out.push_str(parent_ref);
+                    out.push(')');
+                } else {
+                    if out.len().saturating_add(parent_ref.len()) > MAX_NESTED_SELECTOR_BYTES {
+                        return AmpersandReplace::Overflow;
+                    }
+                    out.push_str(parent_ref);
+                }
                 replaced = true;
             }
-            _ => out.push(ch),
+            _ => {
+                if out.len().saturating_add(ch.len_utf8()) > MAX_NESTED_SELECTOR_BYTES {
+                    return AmpersandReplace::Overflow;
+                }
+                out.push(ch);
+            }
         }
+        prev_char = Some(ch);
     }
-    replaced.then_some(out)
+    if replaced {
+        AmpersandReplace::Replaced(out)
+    } else {
+        AmpersandReplace::NotFound
+    }
 }
 
-fn resolve_nested_selectors(parent_selectors: &[String], raw_selector_text: &str) -> Vec<String> {
+fn format_parent_ref(group: &[&str]) -> Option<String> {
+    if group.is_empty() {
+        return None;
+    }
+    if group.len() == 1 && is_simple_compound_selector(group[0]) {
+        if group[0].len() > MAX_NESTED_SELECTOR_BYTES {
+            return None;
+        }
+        return Some(group[0].to_string());
+    }
+    // `:is(` (4) + joined selectors + `)` (1)
+    let mut total: usize = 5;
+    for (idx, sel) in group.iter().enumerate() {
+        if idx > 0 {
+            total = total.saturating_add(2);
+        }
+        total = total.saturating_add(sel.len());
+        if total > MAX_NESTED_SELECTOR_BYTES {
+            return None;
+        }
+    }
+    let mut out = String::with_capacity(total);
+    out.push_str(":is(");
+    for (idx, sel) in group.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(sel);
+    }
+    out.push(')');
+    Some(out)
+}
+
+fn resolve_nested_selectors(
+    parent_selectors: &[ResolvedSelector],
+    raw_selector_text: &str,
+) -> Vec<ResolvedSelector> {
     let children: Vec<String> = super::values::split_css_list(raw_selector_text)
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect();
     if parent_selectors.is_empty() {
-        return children;
+        return children
+            .into_iter()
+            .map(|selector| ResolvedSelector {
+                selector,
+                specificity: None,
+            })
+            .collect();
     }
-    let parent_ref =
-        if parent_selectors.len() == 1 && is_simple_compound_selector(&parent_selectors[0]) {
-            parent_selectors[0].clone()
-        } else {
-            format!(":is({})", parent_selectors.join(", "))
-        };
-    children
-        .into_iter()
-        .map(|child| match replace_nesting_ampersand(&child, &parent_ref) {
-            Some(expanded) => expanded,
-            None => format!("{parent_ref} {child}"),
+    let parent_max_spec = parent_selectors
+        .iter()
+        .map(|p| {
+            p.specificity
+                .unwrap_or_else(|| nested_child_specificity(&p.selector, [0, 0, 0], 0))
         })
-        .collect()
+        .max()
+        .unwrap_or([0, 0, 0]);
+
+    // Partition resting vs. `:hover` parents so mixed lists like
+    // `.card:hover, .panel { p { ... } }` do not mark `.panel p` hover-only.
+    let mut resting: Vec<&str> = Vec::new();
+    let mut hovered: Vec<&str> = Vec::new();
+    for p in parent_selectors {
+        if HOVER_RE.is_match(&p.selector) {
+            hovered.push(&p.selector);
+        } else {
+            resting.push(&p.selector);
+        }
+    }
+    let mut parent_refs: Vec<String> = Vec::new();
+    if !resting.is_empty() {
+        if let Some(r) = format_parent_ref(&resting) {
+            parent_refs.push(r);
+        }
+    }
+    if !hovered.is_empty() {
+        if let Some(h) = format_parent_ref(&hovered) {
+            parent_refs.push(h);
+        }
+    }
+
+    let mut resolved: Vec<ResolvedSelector> = Vec::new();
+    for child in &children {
+        for parent_ref in &parent_refs {
+            if resolved.len() >= MAX_NESTED_SELECTORS {
+                return resolved;
+            }
+            match replace_nesting_ampersand(child, parent_ref) {
+                AmpersandReplace::Replaced(expanded) => {
+                    let spec = nested_child_specificity(child, parent_max_spec, 0);
+                    resolved.push(ResolvedSelector {
+                        selector: expanded,
+                        specificity: Some(spec),
+                    });
+                }
+                AmpersandReplace::NotFound => {
+                    let needed = parent_ref.len().saturating_add(1).saturating_add(child.len());
+                    if needed <= MAX_NESTED_SELECTOR_BYTES {
+                        let spec = add_specificity(
+                            parent_max_spec,
+                            nested_child_specificity(child, [0, 0, 0], 0),
+                        );
+                        resolved.push(ResolvedSelector {
+                            selector: format!("{parent_ref} {child}"),
+                            specificity: Some(spec),
+                        });
+                    }
+                }
+                AmpersandReplace::Overflow => {}
+            }
+        }
+    }
+    resolved
 }
 
 fn emit_rules_for_selectors(
-    selectors: &[String],
+    selectors: &[ResolvedSelector],
     declarations: Vec<RuleDecl>,
     rules: &mut Vec<CssRule>,
     order: &mut i64,
 ) {
-    for selector in selectors {
+    for entry in selectors {
+        let selector = &entry.selector;
         if selector.is_empty() {
             continue;
         }
@@ -891,7 +1198,9 @@ fn emit_rules_for_selectors(
                 match_selector = Some(star_empty_compounds(&stripped));
             }
         }
-        let specificity = static_specificity(selector);
+        let specificity = entry
+            .specificity
+            .unwrap_or_else(|| static_specificity(selector));
         rules.push(CssRule {
             selector: selector.clone(),
             declarations: declarations.clone(),
@@ -933,7 +1242,7 @@ fn walk_list(
 fn walk_style_children(
     children: &[Node],
     at_rule_stack: &[String],
-    selectors: &[String],
+    selectors: &[ResolvedSelector],
     emit_if_empty: bool,
     rules: &mut Vec<CssRule>,
     order: &mut i64,
@@ -978,7 +1287,7 @@ fn walk_style_children(
 fn walk_list_nested(
     list: &[Node],
     at_rule_stack: &[String],
-    parent_selectors: &[String],
+    parent_selectors: &[ResolvedSelector],
     rules: &mut Vec<CssRule>,
     order: &mut i64,
     url_base: Option<&UrlBase>,

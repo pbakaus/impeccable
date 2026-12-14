@@ -131,3 +131,100 @@ fn ampersand_inside_quoted_attribute_selector_is_not_treated_as_nesting_ref() {
     );
     assert!(ids.iter().any(|id| id == "tiny-text"), "{ids:?}");
 }
+
+#[test]
+fn selector_list_parent_uses_strongest_argument_specificity() {
+    let rules = impeccable_html::cascade::collect_static_css_rules(
+        "#hero, .card { p { font-size: 11px; } } #hero p { font-size: 16px; }",
+    );
+    let nested = rules
+        .iter()
+        .find(|r| r.selector.contains(":is("))
+        .expect("nested rule");
+    assert_eq!(nested.specificity, [1, 0, 1], "got {:?}", nested.specificity);
+
+    // Later flat `#hero p` ties [1,0,1] and wins by source order -> no tiny-text.
+    let ids = detect_ids(
+        "#hero, .card { p { font-size: 11px; } } #hero p { font-size: 16px; }",
+        &format!(r#"<section id="hero"><p>{LONG_COPY}</p></section>"#),
+    );
+    assert!(
+        ids.iter().all(|id| id != "tiny-text"),
+        "later flat rule with equal specificity must win: {ids:?}"
+    );
+}
+
+#[test]
+fn mixed_hover_and_resting_parent_list_preserves_resting_branch() {
+    let rules = impeccable_html::cascade::collect_static_css_rules(
+        ".card:hover, .panel { p { font-size: 11px; } }",
+    );
+    assert!(
+        rules.iter().any(|r| r.selector == ".panel p" && !r.is_hover),
+        "expected resting `.panel p` rule, got {rules:?}"
+    );
+    assert!(
+        rules.iter().any(|r| r.selector == ".card:hover p" && r.is_hover),
+        "expected hovered `.card:hover p` rule, got {rules:?}"
+    );
+
+    let ids = detect_ids(
+        ".card:hover, .panel { p { font-size: 11px; } }",
+        &format!(r#"<div class="panel"><p>{LONG_COPY}</p></div>"#),
+    );
+    assert!(
+        ids.iter().any(|id| id == "tiny-text"),
+        "resting `.panel p` must keep its font-size: {ids:?}"
+    );
+}
+
+#[test]
+fn bare_type_parent_wraps_with_is_when_preceded_by_compound_token() {
+    let rules = impeccable_html::cascade::collect_static_css_rules(
+        "p { p& { font-size: 11px; } .lead& { font-size: 11px; } }",
+    );
+    let type_rule = rules
+        .iter()
+        .find(|r| r.selector == "p:is(p)")
+        .expect("p:is(p) rule");
+    assert_eq!(type_rule.specificity, [0, 0, 2]);
+
+    let class_rule = rules
+        .iter()
+        .find(|r| r.selector == ".lead:is(p)")
+        .expect(".lead:is(p) rule");
+    assert_eq!(class_rule.specificity, [0, 1, 1]);
+
+    let ids = detect_ids(
+        "p { p& { font-size: 11px; } }",
+        &format!("<p>{LONG_COPY}</p>"),
+    );
+    assert!(
+        ids.iter().any(|id| id == "tiny-text"),
+        "`p {{ p& {{ ... }} }}` must match `<p>`: {ids:?}"
+    );
+}
+
+#[test]
+fn exponential_ampersand_nesting_is_bounded_without_oom() {
+    // 35 nested `& &` levels would exceed 2^35 bytes without an output size cap.
+    let mut css = String::from(".a { ");
+    for _ in 0..35 {
+        css.push_str("& & { ");
+    }
+    css.push_str("font-size: 11px;");
+    for _ in 0..36 {
+        css.push_str(" }");
+    }
+    css.push_str(" main { p { font-size: 11px; } }");
+
+    let rules = impeccable_html::cascade::collect_static_css_rules(&css);
+    assert!(
+        rules.iter().all(|r| r.selector.len() <= 4096),
+        "all emitted selectors must stay within byte budget"
+    );
+    assert!(
+        rules.iter().any(|r| r.selector == "main p"),
+        "following valid nested rule must still be collected"
+    );
+}
