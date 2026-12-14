@@ -9,6 +9,10 @@
 // allows (`agentSites`, the list they keep in Options) starts walking with no notice and no press, in a tab of its own,
 // its pill on the page and Stop always there. On a site not allowed yet the notice offers "Always allow <site> and
 // start": that press allows it, and the next journey there starts on its own. The server hears either way.
+//
+// The side panel asks it too, with its own site question (Allow once, Always allow, Not now), for a person whose notices
+// are hidden or off: one journey at a time, asked again at the next check-in while it still waits. Always allow is the
+// notice's own press; Allow once is its Start, which opens the journey's page; Not now is its Not now.
 import { isOutingPage } from '../walks/handoff.js';
 import { isOwnPage } from '../walks/guard.js';
 import { COPY } from '../walks/panel/copy.js';
@@ -30,8 +34,9 @@ const originOf = (url) => {
 };
 
 /**
- * `issuer()` names the server in use; the shown list is that server's alone. `auto`: `{ sites, allow, start }` in a build
- * that starts a journey on its own (else null): the sites the person always allows, adding one, and starting one.
+ * `issuer()` names the server in use; the shown list is that server's alone. `auto`: `{ sites, allow, start, ask, withdraw }`
+ * in a build that starts a journey on its own (else null): the sites the person always allows, adding one, starting one,
+ * asking about one's site in the side panel (walks/control.js `askJourney`), and letting that question go.
  */
 export function checkIns({ session, chrome, issuer, auto = null }) {
   let queue = Promise.resolve();
@@ -70,6 +75,39 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     if (issuer() !== at) return;
     const { ok } = await session.decline(id, at).catch(() => ({ ok: false }));
     if (ok) await edit((journeys) => { if (journeys[id]) journeys[id].decline = false; });
+  };
+  /**
+   * Starts journey `id` (`{ page, url }`) the person said yes to, while `still()`: with `allowing` (Always allow), its
+   * site joins their list and it starts with no page; otherwise, or when it can't, its page opens. Never our own app's
+   * site: it never joins the person's always-allowed sites (cross-model read).
+   */
+  const begin = async (id, journey, still, allowing) => {
+    const origin = auto && allowing && !isOwnPage(journey.url) ? originOf(journey.url) : null;
+    if (origin) {
+      await auto.allow(origin);
+      if (!still()) return;
+      const started = await auto.start({ ...journey, id }, still).catch(() => ({ ok: false, why: 'failed' }));
+      if (started.why === 'refused') { if (still()) await decline(id); return; }
+      if (started.ok || started.why === 'gone' || !still()) return;
+    }
+    if (isOutingPage(journey.page)) await chrome.tabs.create({ url: journey.page, active: true });
+  };
+  /** The journey whose site the side panel is asking about, by id: one at a time. */
+  let asking = null;
+  /** Asks about `journey`'s site in the side panel, without waiting: the check-ins go on meanwhile. */
+  const offer = (journey, still) => {
+    const { id } = journey;
+    asking = id;
+    void auto.ask(originOf(journey.url)).then(async (said) => {
+      if (asking === id) asking = null;
+      if (!still() || !['once', 'always', 'no'].includes(said)) return;
+      // Answered: never asked again, and its notice goes.
+      await edit((journeys) => { if (journeys[id]) journeys[id].answered = true; }, still);
+      await chrome.notifications.clear(`${NOTICE}${id}`).catch(() => undefined);
+      if (!still()) return;
+      if (said === 'no') await decline(id);
+      else await begin(id, journey, still, said === 'always');
+    }).catch(() => { if (asking === id) asking = null; });
   };
 
   async function once() {
@@ -113,6 +151,17 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
       if (!live()) { if (made) await chrome.notifications.clear(notice).catch(() => undefined); return; }
       if (!made) await decline(journey.id);
     }
+    // The side panel asks about one at a time: the first the server still lists, shown and not answered, on a site not
+    // always allowed yet. Asked again at a later check-in when nobody answered, or a worker started again lost it.
+    if (!auto?.ask || asking !== null || !live()) return;
+    const kept = await shown();
+    const always = await auto.sites();
+    const next = journeys.find((journey) => {
+      const one = kept[journey.id];
+      const origin = originOf(journey.url);
+      return one && !one.decline && !one.answered && origin && !isOwnPage(journey.url) && !always.includes(origin) && isOutingPage(journey.page);
+    });
+    if (next && asking === null && live()) offer(next, live);
   }
 
   return {
@@ -138,6 +187,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     /** Signed out, or another server: its notices go, and its list with them. */
     async forget(until) {
       generation += 1;
+      auto?.withdraw();
       // Its list goes first, and no press or check-in does anything until the sign-out or switch `until` names has
       // finished (cross-model read): one that starts meanwhile starts nothing under the sign-in that's going.
       forgetting += 1;
@@ -164,21 +214,15 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
       const at = generation;
       const server = issuer();
       const still = () => at === generation && server === issuer() && forgetting === 0;
+      // The side panel's question gives way to a press that may start a journey, and to any press on its own.
+      if (button !== 1 || asking === id) auto?.withdraw();
       await chrome.notifications.clear(notice).catch(() => undefined);
       const journey = (await shown())[id];
       if (!journey || !still()) return;
+      await edit((journeys) => { if (journeys[id]) journeys[id].answered = true; }, still);
       if (button === 1) { await decline(id); return; }
       // Always allow and start, pressed as such: the site joins the person's list, and the journey starts with no page.
-      // Never our own app's: it never joins the person's always-allowed sites (cross-model read).
-      const origin = auto && button === 0 && !isOwnPage(journey.url) ? originOf(journey.url) : null;
-      if (origin) {
-        await auto.allow(origin);
-        if (!still()) return;
-        const started = await auto.start({ id, ...journey }, still).catch(() => ({ ok: false, why: 'failed' }));
-        if (started.why === 'refused') { if (still()) await decline(id); return; }
-        if (started.ok || started.why === 'gone' || !still()) return;
-      }
-      if (isOutingPage(journey.page)) await chrome.tabs.create({ url: journey.page, active: true });
+      await begin(id, journey, still, button === 0);
     },
   };
 }

@@ -18,7 +18,7 @@
 // anyway, nothing of its own wakes it: the outing page's content script holds a port to it, sees the port drop, and
 // opens another, which starts the worker; it finds its ticket spent and asks the page for a fresh one.
 import { BUILD } from '../shared/build.js';
-import { command, rearm } from './control.js';
+import { command, rearm, withdrawJourney } from './control.js';
 import { DEVICES, adoptIn, grant, openIn, watchedFromTerminal } from './driver.js';
 import { SIGHTS } from './sight.js';
 import { openTabPanel } from './toolbar.js';
@@ -154,6 +154,7 @@ async function take(text, sender, sees) {
   if (read.handoff.persona.sees === undefined && CARD_SIGHTS.includes(sees)) read.handoff.persona = { ...read.handoff.persona, sees };
   const before = await kept();
   const from = { windowId: sender.tab.windowId, tabId: sender.tab.id, terminal: new URL(sender.url).searchParams.get('from') === 'terminal' };
+  withdrawJourney();
   if (isLive(current())) {
     if (before?.outing !== read.handoff.outing) return { ok: false, why: 'busy' };
     // A journey the person's agent started is never handed over again by a page: its limits stay as they were taken.
@@ -251,7 +252,10 @@ async function taken(read, tab, device, sees) {
  */
 let claiming = false;
 async function claim(still, kept, handoff, allowed = async () => true) {
-  if (claiming || isLive(current()) || !still()) return { ok: false, why: 'busy' };
+  if (claiming || !still()) return { ok: false, why: 'busy' };
+  // A waiting journey's question in the side panel only offers one: it gives way to a walk taken on (`take` too).
+  withdrawJourney();
+  if (isLive(current())) return { ok: false, why: 'busy' };
   claiming = true;
   // Anything else that took the browser meanwhile (the person's own agent opening a page) is seen after the waits.
   const was = current().state;

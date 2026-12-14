@@ -5,7 +5,7 @@
 import { unseen, whenPressed, withoutBadge } from './badge.js';
 import { resultLink } from './handoff.js';
 import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
-import { current, dispatch, onView } from './store.js';
+import { current, dispatch, onView, ready } from './store.js';
 import { ON_TAB, detachAction, isLive } from './view.js';
 
 /** Ops the hub may always ask: opening and letting go, a look at the tab, and what it tells the panel. */
@@ -153,6 +153,33 @@ onAsk((ask) => consent(ask).then((said) => (said === 'timeout' ? 'no' : said)));
  * when the walk ended first. Only the panel's buttons answer it, never the page.
  */
 export const askSite = (host) => consent({ kind: 'site', what: host });
+
+/** Whether the site question standing is a waiting journey's (`askJourney`), which gives way to any walk. */
+let journeyAsking = false;
+/**
+ * Asks the person, with the same site question, whether a journey their agent (`name`) asked for may start on `origin`
+ * (account/waiting.js): `once`, `always`, `no` (Not now, or Stop), `timeout`, `void` when it gave way (`withdrawJourney`),
+ * or null when the browser is busy with something else. The question is gone again before it answers, so the journey
+ * can be taken on at once. Only the panel's buttons answer it, as `askSite`.
+ */
+export async function askJourney(origin, name) {
+  await ready;
+  if (journeyAsking || !dispatch({ type: 'agent', name, site: origin })) return null;
+  journeyAsking = true;
+  let said;
+  try {
+    said = await askSite(new URL(origin).host);
+    if (said === 'void' && current().state === 'stopped') said = 'no';
+  } finally {
+    journeyAsking = false;
+    dispatch({ type: 'agent-over' });
+  }
+  return said;
+}
+/** A walk taken on, a notice pressed, or a sign-out: a waiting journey's question gives way, unanswered. */
+export function withdrawJourney() {
+  if (journeyAsking) dispatch({ type: 'unwait' });
+}
 
 /** A click or key the server marked (`ask`: delete, pay or send) is done only once the person says yes to it. */
 const askOf = (name, req) => (ACTS.has(name) && req?.ask && typeof req.ask === 'object' && req.action !== 'up' && req.action !== 'move' ? { kind: req.ask.kind, what: req.ask.what } : null);
