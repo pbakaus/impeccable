@@ -24,7 +24,15 @@ type Result<T> = std::result::Result<T, String>;
 /// The way on is always named (captain-4, REN-2886): the public CLI keeps sign-in closed until launch, and a
 /// person off macOS still needs the command. Closed, the line names only the command, with no account or Loop page.
 fn platform(io: &Io, os: &str) -> Result<()> {
-    check_platform(os).map_err(|e| {
+    let available = check_platform(os).and_then(|()| {
+        if os != "macos" && !crate::loop_connect::helper_path(io, os).is_file()
+            && !all_pins(PINS)?.keys().any(|name| artifact_version(name)
+                .is_some_and(|v| *name == artifact(&v, os, platform_arch(os))))
+        {
+            Err(format!("Impeccable Loop for {} isn't released yet.", if os == "linux" { "Linux" } else { "Windows" }))
+        } else { Ok(()) }
+    });
+    available.map_err(|e| {
         if impeccable_account::sign_in_offered_at_boot(io) {
             format!("{e}\n{}", mcp_only(io))
         } else {
@@ -48,43 +56,104 @@ fn mcp_only(io: &Io) -> String {
     format!("Your agents can still ask you questions here, and you answer them on {page}: `{cmd}`.")
 }
 
+pub(crate) fn current_os() -> String {
+    TEST_OS
+        .with(|s| s.borrow().clone())
+        .unwrap_or_else(|| std::env::consts::OS.into())
+}
+thread_local! { static TEST_OS: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) }; }
+
+fn platform_arch(os: &str) -> &str {
+    if cfg!(test) && os == "windows" {
+        "x86_64"
+    } else {
+        std::env::consts::ARCH
+    }
+}
 fn check_platform(os: &str) -> Result<()> {
-    if os == "macos" {
+    if matches!(
+        (os, platform_arch(os)),
+        ("macos" | "linux", "x86_64" | "aarch64") | ("windows", "x86_64")
+    ) {
         Ok(())
     } else {
-        Err("Impeccable Loop is only available on macOS.".into())
+        Err("Impeccable Loop is unavailable on this platform. Use npx impeccable loop connect --mcp-only.".into())
     }
 }
 
-fn parse_pins(text: &str) -> Result<BTreeMap<Version, String>> {
+pub(crate) fn data_home(io: &Io, os: &str) -> PathBuf {
+    if os == "windows" {
+        io.env("LOCALAPPDATA")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| io.home().unwrap_or_default().join("AppData/Local"))
+    } else {
+        io.env("XDG_DATA_HOME")
+            .filter(|s| Path::new(s).is_absolute())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| io.home().unwrap_or_default().join(".local/share"))
+    }
+}
+
+pub(crate) fn app_path(io: &Io, os: &str) -> PathBuf {
+    match os {
+        "linux" => data_home(io, os).join("impeccable-loop"),
+        "windows" => data_home(io, os).join("Programs/Impeccable Loop"),
+        _ => io.home().unwrap_or_default().join("Applications").join(APP),
+    }
+}
+
+fn artifact(version: &Version, os: &str, arch: &str) -> String {
+    match os {
+        "linux" => format!("impeccable-loop-{version}-linux-{arch}.tar.gz"),
+        "windows" => format!("impeccable-loop-{version}-windows-x86_64.zip"),
+        _ => format!("impeccable-loop-{version}.zip"),
+    }
+}
+
+fn artifact_version(name: &str) -> Option<Version> {
+    let raw = name.strip_prefix("impeccable-loop-")?;
+    let raw = [
+        "-linux-x86_64.tar.gz",
+        "-linux-aarch64.tar.gz",
+        "-windows-x86_64.zip",
+        ".zip",
+    ]
+    .iter()
+    .find_map(|suffix| raw.strip_suffix(suffix))?;
+    Version::parse(raw).ok().filter(|v| v.to_string() == raw)
+}
+
+fn all_pins(text: &str) -> Result<BTreeMap<String, String>> {
     let mut pins = BTreeMap::new();
     for line in text
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
     {
-        let fields: Vec<_> = line.split_whitespace().collect();
-        let invalid = || "Invalid Loop checksum manifest.".to_string();
-        if fields.len() != 2
-            || fields[0].len() != 64
-            || !fields[0].bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return Err(invalid());
-        }
-        let raw = fields[1]
-            .strip_prefix("impeccable-loop-")
-            .and_then(|s| s.strip_suffix(".zip"))
-            .ok_or_else(invalid)?;
-        let version = Version::parse(raw).map_err(|_| invalid())?;
-        if version.to_string() != raw
+        let f: Vec<_> = line.split_whitespace().collect();
+        if f.len() != 2
+            || f[0].len() != 64
+            || !f[0].bytes().all(|b| b.is_ascii_hexdigit())
+            || artifact_version(f[1]).is_none()
             || pins
-                .insert(version, fields[0].to_ascii_lowercase())
+                .insert(f[1].into(), f[0].to_ascii_lowercase())
                 .is_some()
         {
-            return Err(invalid());
+            return Err("Invalid Loop checksum manifest.".into());
         }
     }
     Ok(pins)
+}
+
+fn parse_pins(text: &str) -> Result<BTreeMap<Version, String>> {
+    Ok(all_pins(text)?
+        .into_iter()
+        .filter_map(|(name, digest)| {
+            let version = artifact_version(&name)?;
+            (name == artifact(&version, "macos", "")).then_some((version, digest))
+        })
+        .collect())
 }
 
 /// The configured base never carries a query; a redirect may (GitHub's release assets 302 to a signed
@@ -277,6 +346,119 @@ fn quit_running_with(app: &Path, wait: Duration, signal: i32) -> Result<()> {
     }
 }
 
+/// Only the installed executable is stopped; helpers and other builds stay running.
+fn quit_portable(app: &Path, os: &str, wait: Duration) -> Result<()> {
+    let name = if os == "windows" {
+        "impeccable-loop.exe"
+    } else {
+        "impeccable-loop"
+    };
+    #[cfg(target_os = "linux")]
+    {
+        let exe = fs::canonicalize(app.join(name)).map_err(|e| e.to_string())?;
+        let pids = portable_pids(&exe)?;
+        for &pid in &pids {
+            // Recheck the executable immediately before signalling: a PID may have exited.
+            if fs::canonicalize(format!("/proc/{pid}/exe")).ok().as_ref() == Some(&exe) {
+                // SAFETY: SIGTERM to a process whose executable we just matched by full path.
+                if unsafe { libc::kill(pid, libc::SIGTERM) } != 0
+                    && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+                {
+                    return Err(RUNNING.into());
+                }
+            }
+        }
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            // exit_mm releases /proc/<pid>/exe before exit_notify makes the process
+            // waitable. Keep following the PIDs we signalled through that interval,
+            // rather than mistaking a disappearing image link for a completed exit.
+            let mut exiting = false;
+            for &pid in &pids {
+                exiting |= portable_process_running(pid)?;
+            }
+            if !exiting && portable_pids(&exe)?.is_empty() {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(RUNNING.into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // Request a normal window close and wait; a tray app that declines keeps its
+        // install intact and asks the person to quit it. Never force-kill an app's work.
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+$target = $env:IMPECCABLE_LOOP_EXE
+Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $target } | ForEach-Object {
+    $process = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
+    if ($null -ne $process -and $process.MainModule.FileName -eq $target) {
+        if (-not $process.CloseMainWindow()) { exit 1 }
+        if (-not $process.WaitForExit([int]$env:IMPECCABLE_LOOP_QUIT_MS)) { exit 1 }
+    }
+}
+"#;
+        let exe = fs::canonicalize(app.join(name)).map_err(|e| e.to_string())?;
+        let path = exe.display().to_string();
+        let path = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else {
+            path.strip_prefix(r"\\?\").unwrap_or(&path).to_string()
+        };
+        let status = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("IMPECCABLE_LOOP_EXE", path)
+            .env(
+                "IMPECCABLE_LOOP_QUIT_MS",
+                wait.as_millis().min(i32::MAX as u128).to_string(),
+            )
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|e| format!("Cannot ask Loop to quit: {e}"))?;
+        if !status.success() {
+            return Err(RUNNING.into());
+        }
+    }
+    // Other hosts only reach portable installs through the foreign-platform fixture seam.
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let _ = (app, name, wait);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn portable_pids(exe: &Path) -> Result<Vec<i32>> {
+    let entries =
+        fs::read_dir("/proc").map_err(|e| format!("Cannot check whether Loop is running: {e}"))?;
+    Ok(entries
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse::<i32>().ok()?;
+            (fs::canonicalize(entry.path().join("exe")).ok().as_deref() == Some(exe)).then_some(pid)
+        })
+        .collect())
+}
+
+#[cfg(target_os = "linux")]
+fn portable_process_running(pid: i32) -> Result<bool> {
+    let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("Cannot check whether Loop has quit: {e}")),
+    };
+    // comm is parenthesized and may itself contain spaces or parentheses.
+    let state = stat
+        .rsplit_once(") ")
+        .and_then(|(_, fields)| fields.split_whitespace().next())
+        .ok_or("Cannot read Loop's process state; quit Loop and retry.")?;
+    // Zombies have completed execution but can remain until their parent reaps them.
+    Ok(!matches!(state, "Z" | "X"))
+}
+
 fn swap(staged: &Path, app: &Path, backup: &Path, update: bool) -> Result<()> {
     if update {
         fs::rename(app, backup).map_err(|e| format!("Cannot move old Loop aside: {e}"))?;
@@ -309,6 +491,12 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
 
 /// `run` on a given OS, so the commands people type are testable off macOS.
 fn run_on(args: &[String], io: &mut Io, os: &str) -> i32 {
+    let previous = TEST_OS.with(|s| s.replace(Some(os.into())));
+    let result = run_on_inner(args, io, os, PINS);
+    TEST_OS.with(|s| s.replace(previous));
+    result
+}
+fn run_on_inner(args: &[String], io: &mut Io, os: &str, manifest: &str) -> i32 {
     use crate::loop_connect::Taste;
     if args.first().map(String::as_str) == Some("listen") {
         return crate::loop_listen::run(&args[1..], io);
@@ -379,7 +567,7 @@ fn run_on(args: &[String], io: &mut Io, os: &str) -> i32 {
         return connect_then_taste(io, result, &connected, taste, "");
     }
     let update = args.first().is_some_and(|a| a == "update");
-    match run_inner(&inner, io, PINS, os) {
+    match run_inner(&inner, io, manifest, os) {
         Ok(message) => {
             io.out(&message);
             if install && !no_connect {
@@ -820,7 +1008,7 @@ fn with_taste(
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|a| a["result"] == "connected")
+        .filter(|a| a["result"] == "connected" && a["mode"] != "mcp_only")
         .filter_map(|a| a["agent"].as_str().map(str::to_owned))
         .collect();
     let rows = if connected.is_empty() {
@@ -836,7 +1024,7 @@ fn with_taste(
 
 /// Loop's app in ~/Applications, when it is installed.
 pub(crate) fn installed_app(io: &Io) -> Option<std::path::PathBuf> {
-    io.home().map(|home| home.join("Applications").join(APP)).filter(|app| app.exists())
+    Some(app_path(io, &current_os())).filter(|app| app.exists())
 }
 
 /// `loop install` with Loop already there: nothing to do, so it succeeds, and opens the
@@ -929,7 +1117,10 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
             _ => return Err(format!("Unknown Loop argument: {arg}\n{USAGE}")),
         }
     }
-    platform(io, os)?;
+    if os == "macos" { platform(io, os)?; } else { check_platform(os)?; }
+    if os != "macos" {
+        return install_portable(io, manifest, os, requested.as_ref(), update, no_open);
+    }
     if !update {
         if let Some(app) = installed_app(io) {
             let _lock = install_lock(app.parent().unwrap_or(&app))?;
@@ -1058,6 +1249,184 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
         } else {
             "Installed"
         },
+        app.display()
+    ))
+}
+
+fn install_portable(
+    io: &Io,
+    manifest: &str,
+    os: &str,
+    requested: Option<&Version>,
+    update: bool,
+    no_open: bool,
+) -> Result<String> {
+    let pins = all_pins(manifest)?;
+    let candidates: BTreeMap<_, _> = pins
+        .iter()
+        .filter_map(|(name, digest)| {
+            let v = artifact_version(name)?;
+            (*name == artifact(&v, os, platform_arch(os))).then_some((v, (name, digest)))
+        })
+        .collect();
+    if candidates.is_empty() {
+        let why = format!(
+            "Impeccable Loop for {} isn't released yet.",
+            if os == "linux" { "Linux" } else { "Windows" }
+        );
+        return Err(format!(
+            "{why}\n{}",
+            if impeccable_account::sign_in_offered_at_boot(io) {
+                mcp_only(io)
+            } else {
+                mcp_only_closed(io)
+            }
+        ));
+    }
+    let version = requested
+        .or_else(|| candidates.last_key_value().map(|(v, _)| v))
+        .unwrap();
+    let (name, digest) = candidates.get(version).ok_or_else(|| {
+        format!("No checksum pinned for Loop {version}; refusing the unverified download.")
+    })?;
+    let app = app_path(io, os);
+    let parent = app.parent().ok_or("Invalid Loop install path.")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(parent.join(".impeccable-loop.lock"))
+        .map_err(|e| e.to_string())?;
+    lock.try_lock()
+        .map_err(|_| "Another Loop install or update is in progress.")?;
+    let backup = parent.join(".impeccable-loop-previous");
+    if backup.exists() {
+        if app.exists() {
+            fs::remove_dir_all(&backup)
+        } else {
+            fs::rename(&backup, &app)
+        }
+        .map_err(|e| e.to_string())?;
+    }
+    let launch = || -> Result<()> {
+        if !no_open {
+            Command::new(app.join(if os == "windows" {
+                "impeccable-loop.exe"
+            } else {
+                "impeccable-loop"
+            }))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Loop installed, but could not open: {e}"))?;
+        }
+        Ok(())
+    };
+    if app.exists() && !update {
+        launch()?;
+        return Ok(format!(
+            "Loop is already installed. To get the newest: {}.\n",
+            impeccable_account::cli_command(&io.env, "loop update")
+        ));
+    }
+    if update && !app.exists() {
+        return Err(format!(
+            "Loop is not installed. Use {}.",
+            impeccable_account::cli_command(&io.env, "loop install")
+        ));
+    }
+    if let Ok(installed) = fs::read_to_string(app.join(".version")) {
+        if Version::parse(installed.trim()).is_ok_and(|v| v >= *version) {
+            return Ok(format!(
+                "Loop {} is already current or newer than the newest pinned release ({version}).\n",
+                installed.trim()
+            ));
+        }
+    }
+    let stage = Stage::new(parent)?;
+    let archive = stage.0.join(if os == "windows" {
+        "loop.zip"
+    } else {
+        "loop.tar.gz"
+    });
+    let base = io
+        .env("IMPECCABLE_DOWNLOAD_BASE")
+        .filter(|s| !s.is_empty())
+        .unwrap_or(BASE);
+    download(
+        &format!("{}/loop-v{version}/{name}", base.trim_end_matches('/')),
+        &archive,
+        digest,
+    )?;
+    let unpacked = stage.0.join("unpacked");
+    fs::create_dir(&unpacked).map_err(|e| e.to_string())?;
+    // Windows ships bsdtar, which reads zip as well as tar. Unix zip fixtures use unzip.
+    let status = if os == "windows" && !cfg!(target_os = "windows") {
+        Command::new("unzip")
+            .arg("-q")
+            .arg(&archive)
+            .arg("-d")
+            .arg(&unpacked)
+            .status()
+    } else {
+        Command::new("tar")
+            .arg("-xf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&unpacked)
+            .status()
+    }
+    .map_err(|e| format!("Cannot extract Loop release: {e}"))?;
+    if !status.success() {
+        return Err("Cannot extract Loop release.".into());
+    }
+    for binary in if os == "windows" {
+        ["impeccable-loop.exe", "loop-hook.exe"]
+    } else {
+        ["impeccable-loop", "loop-hook"]
+    } {
+        let path = unpacked.join(binary);
+        if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink()) {
+            return Err(format!("Loop release is missing a plain {binary} binary."));
+        }
+        #[cfg(unix)]
+        if os == "linux" {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    fs::write(unpacked.join(".version"), version.to_string()).map_err(|e| e.to_string())?;
+    if update {
+        quit_portable(&app, os, QUIT_WAIT).map_err(|e| if e == RUNNING {
+            format!("Impeccable Loop didn't quit. Quit it yourself, then run {} again.", impeccable_account::cli_command(&io.env, "loop update"))
+        } else { e })?;
+    }
+    swap(&unpacked, &app, &backup, update)?;
+    if os == "linux" {
+        let applications = io
+            .home()
+            .ok_or("HOME is not set.")?
+            .join(".local/share/applications");
+        fs::create_dir_all(&applications).map_err(|e| e.to_string())?;
+        let exec = app
+            .join("impeccable-loop")
+            .display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('`', "\\`")
+            .replace('$', "\\$")
+            .replace('%', "%%");
+        fs::write(applications.join("impeccable-loop.desktop"), format!("[Desktop Entry]\nType=Application\nName=Impeccable Loop\nExec=\"{exec}\"\nTerminal=false\n")).map_err(|e| e.to_string())?;
+    }
+    launch()?;
+    Ok(format!(
+        "{} Loop {version} in {}.\n",
+        if update { "Updated" } else { "Installed" },
         app.display()
     ))
 }

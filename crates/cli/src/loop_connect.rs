@@ -773,7 +773,7 @@ pub(crate) fn connect_text(io: &mut Io, only: Option<&str>) -> (Result<String>, 
             }
             let agents = rows
                 .iter()
-                .filter(|r| r["result"] == "connected")
+                .filter(|r| r["result"] == "connected" && r["mode"] != "mcp_only")
                 .filter_map(|r| r["agent"].as_str().map(str::to_owned))
                 .collect();
             (connect_report(out, only, connected, failed), agents)
@@ -817,13 +817,13 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
         if description(h).is_none() {
             return Err(format!("Unknown agent: {h}. Use {}.", offered_harnesses()));
         }
-        if !offered(h) {
+        if !offered(h) && crate::loop_install::current_os() != "windows" {
             return Err(not_offered(h));
         }
     }
     init_target(io)?;
     let home = home(io)?;
-    let helper = home.join(APP).join(HELPER);
+    let helper = helper_path(io, &crate::loop_install::current_os());
     if !helper.is_file() {
         return Err(missing_loop(&helper, &io.env));
     }
@@ -843,7 +843,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
         if only.is_some_and(|h| h != harness) {
             continue;
         }
-        if !offered(harness) {
+        if !offered(harness) && crate::loop_install::current_os() != "windows" {
             if agent(io, &home, harness).is_some() {
                 out.push_str(&format!("{label}: {}\n", not_offered(harness)));
                 rows.push(json!({ "agent": harness, "label": label, "result": "unsupported" }));
@@ -855,6 +855,29 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
             rows.push(json!({ "agent": harness, "label": label, "result": "not_found" }));
             continue;
         };
+        if crate::loop_install::current_os() == "windows" && harness != "claude" {
+            match ensure_mcp(&agent, true, &io.env) {
+                Ok(added) => {
+                    connected += 1;
+                    let manual = manual_mcp(&agent);
+                    let what = if manual.is_some() { "MCP setup needs a manual step" }
+                        else if added { "MCP server added" } else { "MCP server already there" };
+                    let (line, mut row) = format_mcp_connect_row(harness, label, what, true, added, &sign_in, manual);
+                    out.push_str(&line);
+                    out.push_str("  MCP-only; Windows hook runner is not supported.\n");
+                    row["mode"] = json!("mcp_only");
+                    row["reason"] = json!("windows_hooks_unsupported");
+                    row["loop"] = json!("unsupported");
+                    rows.push(row);
+                }
+                Err(e) => {
+                    failed += 1;
+                    out.push_str(&format!("{label}: not connected: {e}\n"));
+                    rows.push(json!({"agent": harness, "label": label, "result": "failed", "mode": "mcp_only", "reason": "windows_hooks_unsupported", "error": e}));
+                }
+            }
+            continue;
+        }
         // A Loop too old to wake this agent connects nothing there: its agent would post cards whose answers never
         // reach it (Paul, 4 Dec, "Pull Loop from them until they can be woken"; impeccable-lead on #1952).
         if let Some(step) = update_step(d, installed_loop.as_ref(), &io.env) {
@@ -1001,7 +1024,7 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
         Ok(h) => h,
         Err(e) => return err(e),
     };
-    let helper = home.join(APP).join(HELPER);
+    let helper = helper_path(io, &crate::loop_install::current_os());
     if !helper.is_file() {
         return err(missing_loop(&helper, &io.env));
     }
@@ -1251,7 +1274,7 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
     let sign_in_state = sign_in_status(io);
     let is_signed_in = sign_in_state == impeccable_account::session::QuietSignInStatus::SignedIn;
     let sign_in = sign_in_for(io, is_signed_in);
-    let helper = home.join(APP).join(HELPER);
+    let helper = helper_path(io, &crate::loop_install::current_os());
     let loop_installed = helper.is_file();
     let version = bundle_version(&helper);
     let loop_version = version.as_deref().and_then(loop_version);
@@ -2569,7 +2592,7 @@ fn home(io: &Io) -> Result<PathBuf> {
 /// test process's own HOME in a unit test, and `IMPECCABLE_TEST_REAL_HOME` for the binary
 /// under an integration test; neither exists in a person's run, where this does nothing.
 fn test_guard(io: &Io, paths: &[&Path]) {
-    let real = if cfg!(test) { std::env::var("HOME").ok() } else { io.env(TEST_REAL_HOME).map(str::to_string) };
+    let real = io.env(TEST_REAL_HOME).map(str::to_string).or_else(|| if cfg!(test) { std::env::var("HOME").ok() } else { None });
     let Some(real) = real.filter(|r| !r.is_empty()).map(PathBuf::from) else { return };
     // The agent's CLI inherits this process's HOME, whatever the Io says.
     let inherited = std::env::var_os("HOME").map(PathBuf::from);
@@ -2993,7 +3016,15 @@ fn quote(path: &Path) -> String {
 
 /// The CFBundleShortVersionString of the Loop that owns `helper`
 /// (…/Contents/MacOS/loop-hook). None when it can't be read.
+pub(crate) fn helper_path(io: &Io, os: &str) -> PathBuf {
+    let app = crate::loop_install::app_path(io, os);
+    app.join(match os { "windows" => "loop-hook.exe", "linux" => "loop-hook", _ => HELPER })
+}
+
 fn bundle_version(helper: &Path) -> Option<String> {
+    if helper.file_name()?.to_str()? == "loop-hook.exe" || helper.parent()?.file_name()?.to_str()? == "impeccable-loop" {
+        return fs::read_to_string(helper.parent()?.join(".version")).ok();
+    }
     let plist = helper.parent()?.parent()?.join("Info.plist");
     Command::new("/usr/bin/plutil")
         .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
@@ -3019,7 +3050,7 @@ const UNAPPROVED: &str = "^[0-9a-fA-F]{2}[0-389abAB][0-9a-fA-F];";
 /// approved. Loop is signed but not notarized, so it runs only without one. Read with
 /// getxattr, no process; the same test as the guarded hook command's.
 pub(crate) fn blocked(helper: &Path) -> bool {
-    quarantine(helper).is_some_and(|q| {
+    crate::loop_install::current_os() == "macos" && quarantine(helper).is_some_and(|q| {
         let flags = q.split(';').next().unwrap_or_default();
         flags.len() == 4 && u16::from_str_radix(flags, 16).is_ok_and(|f| f & 0x40 == 0)
     })
@@ -3685,9 +3716,10 @@ fn shell_words(line: &str) -> Vec<String> {
 /// Loop's hooks and approvals, with journal-owned MCP entries in the same apply.
 fn spec(io: &Io, agent: &Agent, helper: &Path) -> Spec {
     let mut spec = mcp_spec(agent);
+    if crate::loop_install::current_os() == "windows" && agent.harness != "claude" { return spec; }
     let version = bundle_version(helper).as_deref().and_then(loop_version);
-    let guarded = version.as_ref().is_some_and(|v| *v >= GUARDED_SINCE);
-    let helper_q = quote(helper);
+    let guarded = crate::loop_install::current_os() == "macos" && version.as_ref().is_some_and(|v| *v >= GUARDED_SINCE);
+    let helper_q = if crate::loop_install::current_os() == "windows" { quote(Path::new(&helper.display().to_string().replace('\\', "/"))) } else { quote(helper) };
     let harness = agent.harness;
     let command = if guarded {
         format!("/usr/bin/xattr -p com.apple.quarantine {helper_q} 2>/dev/null | /usr/bin/grep -Eq '{UNAPPROVED}' || exec {helper_q} {harness}")
@@ -3718,7 +3750,7 @@ fn spec(io: &Io, agent: &Agent, helper: &Path) -> Spec {
         spec.hooks.push(Hook {
             event: "PostToolUse".into(),
             matcher: Some("Bash".into()),
-            command: format!("{} designer-hook", quote(Path::new(&target().command))),
+            command: format!("{} designer-hook", quote(Path::new(&if crate::loop_install::current_os() == "windows" { target().command.replace('\\', "/") } else { target().command }))),
             timeout: Some(5),
             run_async: None,
             async_rewake: None,
@@ -3733,27 +3765,35 @@ fn spec(io: &Io, agent: &Agent, helper: &Path) -> Spec {
 /// Loop's support folder path without creating it: under `<IMPECCABLE_HOME>/loop-support` when
 /// `IMPECCABLE_HOME` is isolated (`own_home`), so isolated runs never read or mutate
 /// real Loop.app records or trip on real Codex config-dir conflicts.
-fn support_path(io: &Io, home: &Path) -> PathBuf {
+fn support_location(io: &Io, home: &Path, os: &str) -> (PathBuf, &'static [&'static str]) {
     if crate::install_sign_in::own_home(&io.env) {
         if let Some(own) = io.env("IMPECCABLE_HOME").filter(|v| !v.is_empty()) {
-            return io.cwd.join(own).join("loop-support");
+            return (io.cwd.join(own), &["loop-support"]);
         }
     }
-    SUPPORT.iter().fold(home.join(SUPPORT_PARENT), |d, part| d.join(part))
+    let legacy_parent = home.join(SUPPORT_PARENT);
+    if os != "macos" {
+        let parent = crate::loop_install::data_home(io, os);
+        // Preserve records from an existing home until this platform has its own state.
+        // Readers, locks and writers must all make this same choice: otherwise a refresh
+        // can strip a saved preference after reading a different directory from connect.
+        let legacy = SUPPORT.iter().fold(legacy_parent.clone(), |d, part| d.join(part));
+        if parent.join("Impeccable/Loop").exists() || !legacy.is_dir() {
+            return (parent, &["Impeccable", "Loop"]);
+        }
+    }
+    (legacy_parent, &SUPPORT)
+}
+
+fn support_path(io: &Io, home: &Path) -> PathBuf {
+    let (parent, parts) = support_location(io, home, &crate::loop_install::current_os());
+    parts.iter().fold(parent, |dir, part| dir.join(part))
 }
 
 /// Loop's support folder, made safe before anything else is written: each folder is the
 /// person's own and never a symlink, and the folders are 0700.
 fn support_dir(io: &Io, home: &Path) -> Result<PathBuf> {
-    let (parent, parts): (PathBuf, &[&str]) = if crate::install_sign_in::own_home(&io.env) {
-        if let Some(own) = io.env("IMPECCABLE_HOME").filter(|v| !v.is_empty()) {
-            (io.cwd.join(own), &["loop-support"])
-        } else {
-            (home.join(SUPPORT_PARENT), &SUPPORT)
-        }
-    } else {
-        (home.join(SUPPORT_PARENT), &SUPPORT)
-    };
+    let (parent, parts) = support_location(io, home, &crate::loop_install::current_os());
     fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
     let mut dir = parent;
     for part in parts {
@@ -5076,5 +5116,37 @@ mod account_tests {
         let text = status_text(&v, &std::collections::HashMap::new());
         assert!(text.contains("/Users/test/.local/bin/impeccable"), "{text}");
         assert!(text.contains("0.1.30"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod support_location_tests {
+    use super::*;
+
+    #[test]
+    fn platform_state_preserves_legacy_records_until_a_platform_root_exists() {
+        for os in ["linux", "windows"] {
+            let home = std::env::temp_dir().join(format!("loop-state-root-{}-{os}", std::process::id()));
+            let env = std::collections::HashMap::from([
+                ("HOME".into(), home.display().to_string()),
+                ("USERPROFILE".into(), home.display().to_string()),
+                ("LOCALAPPDATA".into(), home.join("Local App Data").display().to_string()),
+                ("XDG_DATA_HOME".into(), home.join("xdg data").display().to_string()),
+            ]);
+            let (io, _) = Io::captured("", home.clone(), env);
+            let path = || {
+                let (parent, parts) = support_location(&io, &home, os);
+                parts.iter().fold(parent, |dir, part| dir.join(part))
+            };
+            let canonical = crate::loop_install::data_home(&io, os).join("Impeccable/Loop");
+            assert_eq!(path(), canonical);
+            let legacy = home.join("Library/Application Support/Impeccable Reviews/Loop");
+            fs::create_dir_all(&legacy).unwrap();
+            fs::write(legacy.join("connect.json"), r#"{"taste":{}}"#).unwrap();
+            assert_eq!(path(), legacy);
+            fs::create_dir_all(&canonical).unwrap();
+            assert_eq!(path(), canonical);
+            fs::remove_dir_all(home).unwrap();
+        }
     }
 }

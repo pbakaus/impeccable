@@ -11,8 +11,8 @@ fn connect_answer_requires_input_but_defaults_enter_to_yes() {
 #[test]
 fn platform_refuses_non_macos() {
     assert_eq!(
-        check_platform("linux").unwrap_err(),
-        "Impeccable Loop is only available on macOS."
+        check_platform("freebsd").unwrap_err(),
+        "Impeccable Loop is unavailable on this platform. Use npx impeccable loop connect --mcp-only."
     );
     assert!(check_platform("macos").is_ok());
     // Arguments are read before the platform check: usage is the same everywhere, and only real work is macOS-only.
@@ -29,7 +29,7 @@ fn platform_refuses_non_macos() {
     let closed = run_inner(&["install".into()], &io, "", "linux").unwrap_err();
     assert_eq!(
         closed,
-        "Impeccable Loop is only available on macOS.\nYour agents can still use Impeccable's tools here: `npx impeccable loop connect --mcp-only`."
+        "Impeccable Loop for Linux isn't released yet.\nYour agents can still use Impeccable's tools here: `npx impeccable loop connect --mcp-only`."
     );
     for word in ["Loop page", "sign", "account", "app.impeccable"] {
         assert!(!closed.to_lowercase().contains(&word.to_lowercase()), "{word}: {closed}");
@@ -57,7 +57,7 @@ fn off_macos_points_at_the_mcp_server_only_while_sign_in_is_offered() {
     // Production's account: the Loop page's address comes from its app.
     assert_eq!(
         run_inner(&["install".into()], &io, "", "windows").unwrap_err(),
-        "Impeccable Loop is only available on macOS.\nYour agents can still ask you questions here, and you answer them on your Loop page (https://app.impeccable.style/app/-/loop): `npx impeccable loop connect --mcp-only`."
+        "Impeccable Loop for Windows isn't released yet.\nYour agents can still ask you questions here, and you answer them on your Loop page (https://app.impeccable.style/app/-/loop): `npx impeccable loop connect --mcp-only`."
     );
     // Catches (REN-2886, #1832 review) `loop connect` and `loop status` off macOS stopping at "only available on
     // macOS" with no way on, through the same entry point people run (`run` handles connect before `run_inner`).
@@ -107,7 +107,7 @@ fn off_macos_points_at_the_mcp_server_only_while_sign_in_is_offered() {
     let (closed, closed_home) = offer_io("closed-json", false);
     assert_eq!(
         json_error(&closed, &closed_home, &["connect", "--json"]),
-        "Impeccable Loop is only available on macOS.\nYour agents can still use Impeccable's tools here: `npx impeccable loop connect --mcp-only`."
+        "Impeccable Loop for Linux isn't released yet.\nYour agents can still use Impeccable's tools here: `npx impeccable loop connect --mcp-only`."
     );
     let _ = fs::remove_dir_all(&closed_home);
 }
@@ -601,4 +601,394 @@ fn after_login_skips_loop_offer_in_own_impeccable_home() {
     assert_eq!(String::from_utf8_lossy(&cap.stderr.borrow()), "");
     assert!(!home.join(".claude.json").exists());
     let _ = fs::remove_dir_all(&home);
+}
+
+#[cfg(unix)]
+#[test]
+fn portable_fixture_install_update_and_digest_refusal() {
+    // Keep process-global proxy/environment tests from changing fixture downloads mid-run.
+    if std::env::var("IMPECCABLE_LOOP_ARCHIVE_CHILD").as_deref() != Ok("1") {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "loop_install::tests::portable_fixture_install_update_and_digest_refusal", "--nocapture"])
+            .env_clear().env("PATH", "/usr/bin:/bin")
+            .env("IMPECCABLE_LOOP_ARCHIVE_CHILD", "1")
+            .output().unwrap();
+        assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    use std::net::TcpListener;
+    use std::thread;
+    for os in ["linux", "windows"] {
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let source = Stage::new(&std::env::temp_dir()).unwrap();
+        let bins = if os == "windows" {
+            ["impeccable-loop.exe", "loop-hook.exe"]
+        } else {
+            ["impeccable-loop", "loop-hook"]
+        };
+        for bin in bins {
+            fs::write(source.0.join(bin), "fixture").unwrap();
+        }
+        let zip = source.0.join("fixture.zip");
+        let tar = source.0.join("fixture.tar.gz");
+        let bytes = if os == "windows" {
+            assert!(Command::new("zip")
+                .current_dir(&source.0)
+                .arg(&zip)
+                .args(bins)
+                .status()
+                .unwrap()
+                .success());
+            fs::read(zip).unwrap()
+        } else {
+            assert!(Command::new("tar")
+                .arg("-czf")
+                .arg(&tar)
+                .arg("-C")
+                .arg(&source.0)
+                .args(bins)
+                .status()
+                .unwrap()
+                .success());
+            fs::read(tar).unwrap()
+        };
+        let env = std::collections::HashMap::from([
+            ("HOME".into(), home.0.display().to_string()),
+            ("USERPROFILE".into(), home.0.display().to_string()),
+            (
+                "LOCALAPPDATA".into(),
+                home.0.join("Local App Data").display().to_string(),
+            ),
+            (
+                "XDG_DATA_HOME".into(),
+                home.0.join("xdg data").display().to_string(),
+            ),
+        ]);
+        let (mut io, cap) = Io::captured("", home.0.clone(), env);
+        for (verb, version, bad) in [
+            ("install", "1.0.0", false),
+            ("update", "1.1.0", true),
+            ("update", "1.1.0", false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            io.env.insert(
+                "IMPECCABLE_DOWNLOAD_BASE".into(),
+                format!("http://{}", listener.local_addr().unwrap()),
+            );
+            let payload = bytes.clone();
+            let name = artifact(&Version::parse(version).unwrap(), os, platform_arch(os));
+            let requested_name = name.clone();
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                assert!(String::from_utf8_lossy(&buf[..n])
+                    .starts_with(&format!("GET /loop-v{version}/{requested_name} ")));
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                )
+                .unwrap();
+                stream.write_all(&payload).unwrap();
+            });
+            let digest = if bad {
+                "0".repeat(64)
+            } else {
+                format!("{:x}", Sha256::digest(&bytes))
+            };
+            let pins = format!("{digest}  {name}\n");
+            TEST_OS.with(|s| s.replace(Some(os.into())));
+            let code = if verb == "install" {
+                run_on_inner(
+                    &[verb.into(), "--no-open".into(), "--no-connect".into()],
+                    &mut io,
+                    os,
+                    &pins,
+                )
+            } else {
+                match run_inner(&[verb.into(), "--no-open".into()], &io, &pins, os) {
+                    Ok(_) => 0,
+                    Err(e) => {
+                        io.err(&e);
+                        1
+                    }
+                }
+            };
+            TEST_OS.with(|s| s.replace(None));
+            assert_eq!(
+                code,
+                i32::from(bad),
+                "{}",
+                String::from_utf8_lossy(&cap.stderr.borrow())
+            );
+            server.join().unwrap();
+            for bin in bins {
+                assert_eq!(fs::read(app_path(&io, os).join(bin)).unwrap(), b"fixture");
+            }
+            assert_eq!(
+                fs::read_to_string(app_path(&io, os).join(".version")).unwrap(),
+                if bad { "1.0.0" } else { version }
+            );
+        }
+        assert!(
+            String::from_utf8_lossy(&cap.stderr.borrow()).contains("checksum mismatch; refusing")
+        );
+        if os == "linux" {
+            assert!(home
+                .0
+                .join(".local/share/applications/impeccable-loop.desktop")
+                .is_file());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn portable_connect_writes_hooks_and_disconnect_removes_them() {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var("IMPECCABLE_LOOP_CHILD").as_deref() != Ok("1") {
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "loop_install::tests::portable_connect_writes_hooks_and_disconnect_removes_them",
+                "--nocapture",
+            ])
+            .env("HOME", &home.0)
+            .env("IMPECCABLE_LOOP_CHILD", "1")
+            .env("IMPECCABLE_TEST_REAL_HOME", std::env::var("HOME").unwrap())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    for os in ["linux", "windows"] {
+        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::write(
+            bin.join("claude"),
+            r#"#!/bin/sh
+f="$HOME/.claude.json"
+[ -f "$f" ] || echo '{}' > "$f"
+if [ "$2" = add-json ]; then
+jq --arg n "$5" --argjson c "$6" '.mcpServers[$n]=$c' "$f" > "$f.t" && mv "$f.t" "$f"
+fi
+exit 0
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        let env = std::collections::HashMap::from([
+            (
+                "IMPECCABLE_TEST_REAL_HOME".into(),
+                std::env::var("IMPECCABLE_TEST_REAL_HOME").unwrap(),
+            ),
+            ("HOME".into(), home.display().to_string()),
+            (
+                "LOCALAPPDATA".into(),
+                home.join("Local App Data").display().to_string(),
+            ),
+            (
+                "PATH".into(),
+                format!("{}:/usr/bin:/bin:/opt/homebrew/bin", bin.display()),
+            ),
+            (
+                "IMPECCABLE_ANTIGRAVITY_BIN".into(),
+                home.join("missing").display().to_string(),
+            ),
+            (
+                "IMPECCABLE_CURSOR_BIN".into(),
+                home.join("missing").display().to_string(),
+            ),
+        ]);
+        // No account service is needed to exercise local hook/MCP configuration.
+        let account = impeccable_account::config::Account::from_env(&env).unwrap();
+        fs::create_dir_all(account.dir()).unwrap();
+        fs::write(account.dir().join("sign-in-open"), "0 9999999999\n").unwrap();
+        let (mut io, cap) = Io::captured("", home.clone(), env);
+        let helper = crate::loop_connect::helper_path(&io, os);
+        fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        fs::write(&helper, "fixture").unwrap();
+        fs::write(helper.parent().unwrap().join(".version"), "1.0.0").unwrap();
+        let code = run_on(
+            &[
+                "connect".into(),
+                "--agent".into(),
+                "claude".into(),
+                "--no-taste".into(),
+                "--json".into(),
+            ],
+            &mut io,
+            os,
+        );
+        assert_eq!(
+            code,
+            0,
+            "{} {}",
+            String::from_utf8_lossy(&cap.stdout.borrow()),
+            String::from_utf8_lossy(&cap.stderr.borrow())
+        );
+        let settings = home.join(".claude/settings.json");
+        let connected = fs::read_to_string(&settings).unwrap();
+        assert!(
+            connected.contains(&helper.display().to_string()),
+            "{connected}"
+        );
+        assert!(!connected.contains("xattr"), "{connected}");
+        let record = data_home(&io, os).join("Impeccable/Loop/claude-install.json");
+        assert!(record.is_file(), "{}", record.display());
+        assert_eq!(
+            run_on(
+                &["disconnect".into(), "--agent".into(), "claude".into()],
+                &mut io,
+                os
+            ),
+            0
+        );
+        assert!(!fs::read_to_string(settings)
+            .unwrap_or_default()
+            .contains("loop-hook"));
+        if os == "windows" {
+            fs::write(bin.join("opencode"), "#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(bin.join("opencode"), fs::Permissions::from_mode(0o755)).unwrap();
+            let config = home.join(".config/opencode/opencode.jsonc");
+            fs::create_dir_all(config.parent().unwrap()).unwrap();
+            fs::write(&config, "{}\n").unwrap();
+            cap.stdout.borrow_mut().clear();
+            assert_eq!(run_on(&["connect".into(), "--agent".into(), "opencode".into(), "--json".into()], &mut io, os), 0);
+            let report: serde_json::Value = serde_json::from_slice(&cap.stdout.borrow()).unwrap();
+            let row = &report["agents"][0];
+            assert_eq!(row["mode"], "mcp_only");
+            assert!(row["manualMcp"].as_str().unwrap().contains("opencode.jsonc"), "{report}");
+            assert!(!config.with_extension("json").exists());
+        }
+
+    }
+}
+
+#[test]
+fn unreleased_platform_install_and_update_name_mcp_only() {
+    for os in ["linux", "windows"] {
+        let (source, home) = offer_io(&format!("unreleased-{os}"), false);
+        for verb in ["install", "update"] {
+            let (mut io, cap) = Io::captured("", home.clone(), source.env.clone());
+            assert_eq!(run_on_inner(&[verb.into()], &mut io, os, ""), 1);
+            let err = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
+            assert!(err.starts_with(&format!("Impeccable Loop for {} isn't released yet.\n", if os == "linux" { "Linux" } else { "Windows" })), "{err}");
+            assert!(err.contains("npx impeccable loop connect --mcp-only"), "{err}");
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+fn portable_quit_fixture_child() {
+    if std::env::var("IMPECCABLE_LOOP_QUIT_CHILD").as_deref() == Ok("1") {
+        let ready = std::env::var_os("IMPECCABLE_LOOP_QUIT_READY").unwrap();
+        fs::write(ready, std::process::id().to_string()).unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+fn portable_update_quits_only_its_installed_executable_or_refuses_safely() {
+    let home = Stage::new(&std::env::temp_dir()).unwrap();
+    let app = home.0.join("installed");
+    let other = home.0.join("other-build");
+    let name = if cfg!(windows) {
+        "impeccable-loop.exe"
+    } else {
+        "impeccable-loop"
+    };
+    for dir in [&app, &other] {
+        fs::create_dir(dir).unwrap();
+        fs::copy(std::env::current_exe().unwrap(), dir.join(name)).unwrap();
+    }
+    let launch = |dir: &Path| {
+        Command::new(dir.join(name))
+            .args([
+                "--exact",
+                "loop_install::tests::portable_quit_fixture_child",
+            ])
+            .env("IMPECCABLE_LOOP_QUIT_CHILD", "1")
+            .env("IMPECCABLE_LOOP_QUIT_READY", dir.join("ready"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut installed = launch(&app);
+    let mut sibling = launch(&other);
+    let await_ready = |child: &mut std::process::Child, dir: &Path| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while fs::read_to_string(dir.join("ready")).ok().as_deref()
+            != Some(child.id().to_string().as_str())
+        {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "fixture exited before reporting readiness"
+            );
+            assert!(
+                std::time::Instant::now() < deadline,
+                "fixture never reported readiness"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    await_ready(&mut installed, &app);
+    await_ready(&mut sibling, &other);
+    #[cfg(target_os = "linux")]
+    {
+        let matched = portable_pids(&fs::canonicalize(app.join(name)).unwrap()).unwrap();
+        assert!(
+            matched.contains(&(installed.id() as i32)),
+            "installed executable wasn't matched: {matched:?}"
+        );
+        assert!(
+            !matched.contains(&(sibling.id() as i32)),
+            "matched the sibling build"
+        );
+    }
+    let result = quit_portable(&app, std::env::consts::OS, Duration::from_millis(500));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    // Observing a dead /proc image is not the same operation as reaping this child.
+    // Wait for the child status instead of taking one timing-dependent sample.
+    let still_running = loop {
+        if installed.try_wait().unwrap().is_some() {
+            break false;
+        }
+        if !cfg!(target_os = "linux") || std::time::Instant::now() >= deadline {
+            break true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let sibling_running = sibling.try_wait().unwrap().is_none();
+    if still_running {
+        installed.kill().unwrap();
+    }
+    let status = installed.wait().unwrap();
+    if sibling_running {
+        sibling.kill().unwrap();
+    }
+    sibling.wait().unwrap();
+    assert!(sibling_running, "another installed build must stay running");
+    if cfg!(target_os = "linux") {
+        assert!(result.is_ok(), "{result:?}");
+        assert!(!still_running && !status.success());
+    } else {
+        // A console fixture cannot receive a graceful window-close request: don't
+        // force-kill it or allow an updater to swap files while it is still running.
+        assert_eq!(result.unwrap_err(), RUNNING);
+        assert!(still_running);
+    }
 }

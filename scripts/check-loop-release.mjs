@@ -17,9 +17,10 @@ export function parsePins(text) {
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
-    const match = /^([\da-fA-F]{64})\s+impeccable-loop-(.+)\.zip$/.exec(line);
-    if (!match || !VERSION.test(match[2]) || pins.has(match[2])) throw new Error('Invalid Loop checksum manifest');
-    pins.set(match[2], match[1].toLowerCase());
+    const match = /^([\da-fA-F]{64})\s+(impeccable-loop-(.+?)(-linux-(?:x86_64|aarch64)\.tar\.gz|-windows-x86_64\.zip|\.zip))$/.exec(line);
+    const key = match && (match[4] === '.zip' ? match[3] : match[2]);
+    if (!match || !VERSION.test(match[3]) || pins.has(key)) throw new Error('Invalid Loop checksum manifest');
+    pins.set(key, match[1].toLowerCase());
   }
   return pins;
 }
@@ -34,8 +35,16 @@ function secureUrl(raw, allowQuery = false) {
   return url;
 }
 
-async function digest(version, base) {
-  let url = secureUrl(`${base.replace(/\/$/, '')}/loop-v${version}/impeccable-loop-${version}.zip`);
+function releaseArtifact(key) {
+  if (VERSION.test(key)) return { version: key, name: `impeccable-loop-${key}.zip` };
+  const match = /^impeccable-loop-(.+?)-(?:linux-(?:x86_64|aarch64)\.tar\.gz|windows-x86_64\.zip)$/.exec(key);
+  if (!match || !VERSION.test(match[1])) throw new Error('Invalid Loop artifact');
+  return { version: match[1], name: key };
+}
+
+async function digest(key, base) {
+  const { version, name } = releaseArtifact(key);
+  let url = secureUrl(`${base.replace(/\/$/, '')}/loop-v${version}/${name}`);
   const localHttp = url.protocol === 'http:';
   for (let redirects = 0; redirects < 10; redirects++) {
     const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(300_000) });
@@ -62,19 +71,23 @@ export async function checkLoopRelease({ root = ROOT, base = process.env.IMPECCA
   return pins.size;
 }
 
-export async function recordLoopChecksum(version, { root = ROOT, base = process.env.IMPECCABLE_DOWNLOAD_BASE || DEFAULT_BASE } = {}) {
+export async function recordLoopChecksum(version, { root = ROOT, base = process.env.IMPECCABLE_DOWNLOAD_BASE || DEFAULT_BASE, platform = "macos" } = {}) {
   if (!VERSION.test(version)) throw new Error('Expected --record <semver>');
+  const suffix = { macos: '.zip', 'linux-x86_64': '-linux-x86_64.tar.gz', 'linux-aarch64': '-linux-aarch64.tar.gz', 'windows-x86_64': '-windows-x86_64.zip' }[platform];
+  if (!suffix) throw new Error('Unknown Loop platform');
+  const name = `impeccable-loop-${version}${suffix}`;
+  const key = platform === 'macos' ? version : name;
   const file = manifestPath(root);
   const text = fs.readFileSync(file, 'utf8');
   const pins = parsePins(text);
-  const actual = await digest(version, base);
-  if (pins.has(version)) {
-    if (pins.get(version) !== actual) throw new Error(`Loop ${version}: release differs from existing pin; refusing to overwrite`);
+  const actual = await digest(key, base);
+  if (pins.has(key)) {
+    if (pins.get(key) !== actual) throw new Error(`Loop ${version}: release differs from existing pin; refusing to overwrite`);
     return;
   }
   const temporary = `${file}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(temporary, `${text.trimEnd()}\n${actual}  impeccable-loop-${version}.zip\n`, { flag: 'wx' });
+    fs.writeFileSync(temporary, `${text.trimEnd()}\n${actual}  ${name}\n`, { flag: 'wx' });
     fs.renameSync(temporary, file);
   } finally {
     fs.rmSync(temporary, { force: true });
@@ -82,8 +95,8 @@ export async function recordLoopChecksum(version, { root = ROOT, base = process.
 }
 
 async function main(args) {
-  if (args.length === 2 && args[0] === '--record') await recordLoopChecksum(args[1]);
-  else if (args.length) throw new Error('Usage: check-loop-release.mjs [--record <version>]');
+  if ([2, 3].includes(args.length) && args[0] === '--record') await recordLoopChecksum(args[1], { platform: args[2] || 'macos' });
+  else if (args.length) throw new Error('Usage: check-loop-release.mjs [--record <version> [macos|linux-x86_64|linux-aarch64|windows-x86_64]]');
   const count = await checkLoopRelease();
   console.log(`Loop release check: ${count} pinned release(s) verified.`);
 }

@@ -1,3 +1,7 @@
+# Pins are keyed by artifact name; legacy macOS names remain valid.
+# Other artifacts: impeccable-loop-<version>-linux-{x86_64,aarch64}.tar.gz
+#                 impeccable-loop-<version>-windows-x86_64.zip
+# Record: node scripts/check-loop-release.mjs --record <version> <platform>
 # Loop release SHA-256 pins: <sha256>  impeccable-loop-<version>.zip
 # Recorded with node scripts/check-loop-release.mjs --record <version>.
 # Embedded in the engine binary; new pins require an engine release.
