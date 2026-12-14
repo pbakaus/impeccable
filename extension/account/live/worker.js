@@ -8,6 +8,8 @@ import { isLocalApp } from '../../walks/guard.js';
 
 const FILES = ['sanitize', 'edits', 'capture', 'render', 'outbound', 'pill'].map((f) => `account/live/${f}.js`);
 const SCOPE = 'live:generate';
+/** Persistent marker in `chrome.storage.local` so the one-time Loop install notice never repeats across tabs or launches. */
+export const ABSENT_SEEN = 'liveLoopAbsentSeen';
 /** How a stream may end, as the server says it; anything else (or no end at all) is a failed draw. */
 const WHYS = ['not-started', 'too-many', 'budget', 'timeout'];
 
@@ -152,12 +154,20 @@ export function serveLive({ session, chosen, signIn }) {
   const offKey = (url, key) => (originOf(url) ? `${originOf(url)} ${key}` : null);
   const offList = async () => (await chrome.storage.session.get(OFF).catch(() => ({})))[OFF] ?? [];
   const keyOf = (why) => (why?.designer ?? (why?.found ? 'found' : why?.loop));
+  let absentTold = false;
+  let absentPending = false;
+  const absentSeen = async () => absentTold || Boolean((await chrome.storage.local?.get(ABSENT_SEEN).catch(() => ({})))?.[ABSENT_SEEN]);
+  const markAbsentSeen = async () => {
+    absentTold = true;
+    await chrome.storage.local?.set({ [ABSENT_SEEN]: true }).catch(() => undefined);
+  };
 
   /** A press on the notice: its Copy is the pill's own; these need the worker. */
   async function noticePress(press, sender) {
     if (press.notice === 'settings') await chrome.tabs.create({ url: chrome.runtime.getURL('popup/settings.html') }).catch(() => undefined);
     else if (press.notice === 'sign-in') await signIn?.();
     else if (press.notice === 'closed' && ['absent', 'found', 'closed', 'account', 'update', 'scope', 'none'].includes(press.key)) {
+      if (press.key === 'absent') await markAbsentSeen();
       const key = offKey(sender.url, press.key);
       const off = await offList();
       if (key && !off.includes(key)) await chrome.storage.session.set({ [OFF]: [...off, key] }).catch(() => undefined);
@@ -250,22 +260,33 @@ export function serveLive({ session, chosen, signIn }) {
    */
   const latest = new Map();
   async function notice({ tabId, docId }, why) {
+    const isAbsent = Boolean(why) && keyOf(why) === 'absent';
+    if (isAbsent) {
+      if (absentPending || absentTold) return;
+      absentPending = true;
+    }
     const turn = (latest.get(docId) ?? 0) + 1;
     latest.set(docId, turn);
     const tell = async () => {
-      if (latest.get(docId) !== turn) return;
-      await chrome.tabs.sendMessage(tabId, { liveLoop: { notice: why } }, { documentId: docId }).catch(() => undefined);
+      if (latest.get(docId) !== turn) return null;
+      return chrome.tabs.sendMessage(tabId, { liveLoop: { notice: why } }, { documentId: docId }).catch(() => null);
     };
-    if (!why) { await tell(); return; }
-    if (!(await state())) return;
-    const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
-    if (frame?.documentId !== docId || (await offList()).includes(offKey(frame.url, keyOf(why)))) return;
-    // Loop's word on the designer is for one origin: another app's page isn't told it.
-    if (why.designer && originOf(frame.url) !== why.origin) return;
-    const id = await injectOnce(tabId, docId, true);
-    if (id !== docId) return;
-    await docs.set(tabId, id);
-    await tell();
+    try {
+      if (!why) { await tell(); return; }
+      if (isAbsent && await absentSeen()) return;
+      if (!(await state())) return;
+      const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
+      if (frame?.documentId !== docId || (await offList()).includes(offKey(frame.url, keyOf(why)))) return;
+      // Loop's word on the designer is for one origin: another app's page isn't told it.
+      if (why.designer && originOf(frame.url) !== why.origin) return;
+      const id = await injectOnce(tabId, docId, true);
+      if (id !== docId || latest.get(docId) !== turn) return;
+      await docs.set(tabId, id);
+      const ack = await tell();
+      if (isAbsent && ack?.ok === true) await markAbsentSeen();
+    } finally {
+      if (isAbsent) absentPending = false;
+    }
   }
 
   chrome.runtime.onConnect.addListener((port) => {

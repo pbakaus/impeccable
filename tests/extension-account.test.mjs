@@ -132,6 +132,7 @@ function harness({ grant = null, me = 401, offered = true, stalls = false, launc
       [`${at}/extension/v1/me`]: (init) => (init.headers?.authorization ? json(200, { email: 'mira@example.com', name: 'Mira', pro: true }) : json(401, {})),
       // The availability probe, marked so the server's logs tell its 401 from a real one.
       [`${at}/extension/v1/me?probe=1`]: () => json(me, {}),
+      [`${at}/extension/v1/setup`]: () => json(200, { places: [{ kind: 'loop', state: 'on' }] }),
       [`${at}/extension/v1/personas?can=hears`]: () => json(200, { personas: [] }),
       [`${at}/extension/v1/live/variants`]: () => json(liveAsked++ === 0 ? 401 : 200, {}),
     });
@@ -411,6 +412,70 @@ describe('account session', () => {
     assert.deepEqual(await session.signIn(), { ok: false, why: 'state' });
     assert.equal(sent.some((r) => r.url === META.token_endpoint), false);
     assert.equal(disk.size, 0);
+  });
+
+  it('reads whether Loop is installed from /setup, caches per issuer, and clears on sign-out or sign-in', async () => {
+    const OTHER = 'https://api.impeccable-staging.style';
+    const setupReply = { [ISSUER]: () => json(200, { places: [{ kind: 'loop', state: 'on' }] }), [OTHER]: () => json(200, { places: [{ kind: 'loop', state: 'off' }] }) };
+    const sent = [];
+    const disk = new Map([[ISSUER, kept(ISSUER)], [OTHER, kept(OTHER, 'refresh-other')]]);
+    const state = { use: ISSUER, now: 1000 };
+    const store = { get: async (k) => disk.get(k) ?? null, set: async (k, v) => { disk.set(k, v); }, clear: async (k) => { disk.delete(k); } };
+    const session = createSession({
+      store, issuer: () => state.use, redirectUri: REDIRECT, now: () => state.now,
+      launch: async (url) => `${REDIRECT}?code=code-0123456789&state=${new URL(url).searchParams.get('state')}&iss=${encodeURIComponent(state.use)}`,
+      fetch: async (url) => {
+        sent.push(url);
+        for (const at of [ISSUER, OTHER]) {
+          if (url === `${at}/.well-known/oauth-authorization-server`) return json(200, metaOf(at));
+          if (url === `${at}/oauth/token`) return json(200, { token_type: 'Bearer', access_token: `acc-${at}`, refresh_token: `ref-${at}`, expires_in: 900 });
+          if (url === `${at}/oauth/revoke`) return json(200, {});
+          if (url === `${at}/extension/v1/setup`) return setupReply[at]();
+        }
+        throw new TypeError(`unexpected ${url}`);
+      },
+    });
+
+    assert.equal(await session.loopInstalled(), true, 'state on -> true');
+    assert.equal(await session.loopInstalled(), true, 'cached within TTL');
+    assert.equal(sent.filter((u) => u.endsWith('/setup')).length, 1);
+
+    // Quiet also means Loop is installed (signed in, unused recently).
+    state.now += 11 * 60_000;
+    setupReply[ISSUER] = () => json(200, { places: [{ kind: 'loop', state: 'quiet' }] });
+    assert.equal(await session.loopInstalled(), true, 'state quiet -> true');
+
+    // Switching issuer reads the other server's /setup independently.
+    state.use = OTHER;
+    assert.equal(await session.loopInstalled(), false, 'state off -> false');
+
+    // Unavailable / error returns null and retries after short backoff.
+    state.now += 11 * 60_000;
+    setupReply[OTHER] = () => json(200, { places: [{ kind: 'loop', state: 'unavailable' }] });
+    assert.equal(await session.loopInstalled(), null);
+    state.now += 31_000;
+    setupReply[OTHER] = () => json(500, {});
+    assert.equal(await session.loopInstalled(), null);
+
+    // Sign-out clears cache so a fresh sign-in re-reads /setup immediately.
+    state.use = ISSUER;
+    setupReply[ISSUER] = () => json(200, { places: [{ kind: 'loop', state: 'off' }] });
+    await session.signOut();
+    assert.deepEqual(await session.signIn(), { ok: true });
+    assert.equal(await session.loopInstalled(), false, 'sign-out + sign-in clears cached setup state');
+
+    // An in-flight /setup read from account A is dropped if the person signs out and into account B on the same issuer.
+    let finishAccountA;
+    setupReply[ISSUER] = () => new Promise((resolve) => { finishAccountA = () => resolve(json(200, { places: [{ kind: 'loop', state: 'off' }] })); });
+    state.now += 11 * 60_000;
+    const staleRead = session.loopInstalled();
+    await settle();
+    await session.signOut();
+    setupReply[ISSUER] = () => json(200, { places: [{ kind: 'loop', state: 'on' }] });
+    assert.deepEqual(await session.signIn(), { ok: true });
+    finishAccountA();
+    assert.equal(await staleRead, null, 'stale /setup response from previous account is dropped');
+    assert.equal(await session.loopInstalled(), true, 'new account reads its own /setup state cleanly');
   });
 });
 
