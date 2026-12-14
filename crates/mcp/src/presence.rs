@@ -498,8 +498,8 @@ pub(crate) fn agents_with_loop(
         }
         if is_antigravity_app_process(&parent_proc.args) {
             antigravity_app_mcp_alive = true;
-            antigravity_tools = Some(r.clone());
             if r["from"].as_str().and_then(clean_name).is_none() {
+                antigravity_tools = Some(r.clone());
                 antigravity_app_unnamed_mcp_keys.insert(key.clone());
             }
         }
@@ -958,7 +958,8 @@ mod tests {
                 "v": 1, "pid": 702, "start": mcp_lstart,
                 "parent": { "pid": 701, "start": server_lstart },
                 "harness": "antigravity-client", "session": null, "from": null,
-                "cwd": "/", "repo": null, "since": mcp_sec
+                "cwd": "/", "repo": null, "since": mcp_sec,
+                "tools": "signed_in", "tools_at": 42
             })
             .to_string(),
         )
@@ -969,7 +970,8 @@ mod tests {
                 "v": 1, "pid": 703, "start": mcp_lstart,
                 "parent": { "pid": 701, "start": server_lstart },
                 "harness": "antigravity-client", "session": null, "from": "ia-simplify",
-                "cwd": repo_a.display().to_string(), "repo": null, "since": mcp_sec
+                "cwd": repo_a.display().to_string(), "repo": null, "since": mcp_sec,
+                "tools": "signed_out", "tools_at": 43
             })
             .to_string(),
         )
@@ -985,6 +987,13 @@ mod tests {
         );
         assert!(loop_dir.join("antigravity-sess-closed.json").exists());
         assert!(loop_dir.join("antigravity-sess-stale.json").exists());
+
+        let joined = online.iter().find(|a| a["key"] == "antigravity:sess-1").unwrap();
+        assert_eq!(joined["tools"], "signed_in", "chat uses the unnamed shared MCP");
+        assert_eq!(joined["tools_at"], 42);
+        let named = online.iter().find(|a| a["pid"] == 703).unwrap();
+        assert_eq!(named["tools"], "signed_out", "named session keeps its own tools state");
+        assert_eq!(named["tools_at"], 43);
 
         // Without open `antigravity-app` Loop records, the unnamed app MCP (702) stays listed as fallback.
         let empty_loop = root.join("loop-empty");

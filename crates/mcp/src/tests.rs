@@ -646,9 +646,11 @@ fn presence_records_ok_and_auth_answers_at_stdio() {
         if kept {
             std::fs::write(account.dir().join("mcp-tools-list.json"), json!({ "login": 41, "result": schemas }).to_string()).unwrap();
         }
+        let (late_started, started) = mpsc::channel();
+        let (release_late, released) = mpsc::channel();
         let server = std::thread::spawn(move || {
             // Refresh, then (only for the client initially given no tools) a call and a re-list.
-            for _ in 0..if kept { 1 } else { 3 } {
+            for _ in 0..if kept { 2 } else { 4 } {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 let mut bytes = Vec::new();
@@ -665,6 +667,10 @@ fn presence_records_ok_and_auth_answers_at_stdio() {
                         }
                     }
                 };
+                if request["id"] == 6 {
+                    late_started.send(()).unwrap();
+                    released.recv_timeout(Duration::from_secs(10)).unwrap();
+                }
                 let result = if request["method"] == "tools/list" { schemas.clone() } else { json!({ "content": [] }) };
                 let body = json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }).to_string();
                 write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
@@ -674,6 +680,8 @@ fn presence_records_ok_and_auth_answers_at_stdio() {
         let (output, replies) = mpsc::channel();
         let record = root.join(format!("running/{}.json", std::process::id()));
         std::thread::scope(|scope| {
+            // Close stdin on assertion failure too, so the scoped server cannot wait forever.
+            let requests = requests;
             let env_ref = &env;
             let root_ref = &root;
             scope.spawn(move || {
@@ -723,14 +731,24 @@ fn presence_records_ok_and_auth_answers_at_stdio() {
                 assert_eq!(receive()["result"]["tools"][0]["name"], TOOL);
                 status("signed_in");
             }
+            // A successful old-login call is held until the watcher has recorded logout's Auth.
+            send(tool_call(6, TOOL));
+            started.recv_timeout(Duration::from_secs(10)).unwrap();
             std::fs::remove_file(account.dir().join("state.json")).unwrap();
             send(tool_call(5, TOOL));
-            loop {
+            let (mut auth_reply, mut logout_notice) = (false, false);
+            while !auth_reply || !logout_notice {
                 let reply = receive();
-                if reply["method"] == "notifications/tools/list_changed" { continue; }
-                assert_eq!(reply["id"], 5);
-                break;
+                if reply["method"] == "notifications/tools/list_changed" {
+                    logout_notice = true;
+                } else {
+                    assert_eq!(reply["id"], 5);
+                    auth_reply = true;
+                }
             }
+            status("signed_out");
+            release_late.send(()).unwrap();
+            assert_eq!(receive()["id"], 6);
             status("signed_out");
             drop(requests);
         });

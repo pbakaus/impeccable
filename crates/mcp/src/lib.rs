@@ -1657,6 +1657,7 @@ impl Upstream for Service {
     }
 
     fn call(&self, request: &Value) -> Result<Value, Failure> {
+        let by = self.signed_in_as();
         let result = self.call_inner(request);
         let status = match &result {
             Ok(_) => Some(true),
@@ -1670,7 +1671,11 @@ impl Upstream for Service {
                 .unwrap_or_else(|e| e.into_inner())
                 .upgrade()
             {
-                p.lock().unwrap_or_else(|e| e.into_inner()).tools(status);
+                let mut p = p.lock().unwrap_or_else(|e| e.into_inner());
+                // An old request must not undo the current login's authentication result.
+                if self.signed_in_as() == by {
+                    p.tools(status);
+                }
             }
         }
         result
