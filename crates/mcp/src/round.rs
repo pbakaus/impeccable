@@ -13,8 +13,32 @@ pub const FIELD: &str = "round";
 pub const MAX_PICTURE: u64 = 1_500_000;
 /// A payload is a few cards of text: one far past that is not a payload.
 const MAX_PAYLOAD: u64 = 512 * 1024;
+/// A first-viewport HTML sketch is under 200 lines: cap one sketch at 512 KB.
+const MAX_SKETCH: u64 = 512 * 1024;
+/// Stay safely under Studio's 2 MB per-version files budget across all variants.
+const MAX_ARTIFACT_HTML_BYTES: usize = 1_800_000;
+/// Upper bound on distinct local relative assets collected across one entire round.
+const MAX_ROUND_ASSETS: usize = 32;
+/// Upper bound on aggregate local relative asset bytes held in memory across one entire round.
+const MAX_ROUND_ASSET_BYTES: u64 = 50 * 1024 * 1024;
 /// What the card's variants are lettered with, and so the most looks one card holds.
 const LETTERS: [&str; 4] = ["A", "B", "C", "D"];
+
+/// A local relative asset referenced by a round's HTML sketches, validated and confined to the payload's folder.
+#[derive(Debug)]
+pub struct SketchAsset {
+    pub sha256: String,
+    pub content_type: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+/// One look's local HTML sketch, with any local relative assets already read and rewritten to `@assets/<sha256>`.
+#[derive(Debug)]
+pub struct Sketch {
+    pub html: String,
+    /// SHA-256 keys of local relative assets referenced by this sketch (bytes live once on `Round::sketch_assets`).
+    pub asset_keys: Vec<String>,
+}
 
 /// One look as the card shows it.
 #[derive(Debug)]
@@ -24,6 +48,7 @@ pub struct Look {
     pub name: String,
     pub sentence: String,
     pub picture: Shot,
+    pub sketch: Option<Sketch>,
 }
 
 /// A look's picture: read already, or still being shot when the card posts (REN-3105: the card arrives first and
@@ -48,6 +73,8 @@ pub struct Picture {
 pub struct Round {
     pub title: Option<String>,
     pub looks: Vec<Look>,
+    /// Deduplicated local relative assets referenced across this round's HTML sketches, within round budgets.
+    pub sketch_assets: Vec<SketchAsset>,
 }
 
 impl Round {
@@ -61,6 +88,81 @@ impl Round {
             Shot::Later { named, .. } => Some(named.clone()),
             Shot::Ready(_) => None,
         }).collect()
+    }
+    /// Whether every drawn look carries a complete local HTML sketch within the Studio HTML size budget.
+    pub fn has_all_sketches(&self) -> bool {
+        if self.looks.is_empty() || !self.looks.iter().all(|l| l.sketch.is_some()) {
+            return false;
+        }
+        let total: usize = self.looks.iter().enumerate().map(|(at, l)| {
+            let entry_len = if at == 0 { "index.html".len() } else { "x.html".len() };
+            entry_len + l.sketch.as_ref().map_or(0, |s| s.html.len())
+        }).sum();
+        total <= MAX_ARTIFACT_HTML_BYTES
+    }
+    /// Whether any look's HTML sketch references local relative assets that require `artifact.asset`.
+    pub fn has_sketch_assets(&self) -> bool {
+        !self.sketch_assets.is_empty()
+    }
+    /// Build `artifact.create` arguments for a ready HTML-sketch round: one variant per direction
+    /// (`index.html`, `b.html`, `c.html`, `d.html`), pick votes, and all uploaded asset keys.
+    pub fn artifact_request(
+        &self,
+        previews: &[Option<String>],
+        workspace: Option<&Value>,
+        from: Option<&Value>,
+    ) -> Option<Value> {
+        if !self.has_all_sketches() {
+            return None;
+        }
+        let mut files = Vec::with_capacity(self.looks.len());
+        let mut assets: Vec<String> = Vec::new();
+        let mut variants = Vec::with_capacity(self.looks.len());
+        let mut vote_items = Vec::with_capacity(self.looks.len());
+        let mut push_asset = |key: &str| {
+            if !assets.iter().any(|k| k == key) {
+                assets.push(key.to_string());
+            }
+        };
+        for (at, look) in self.looks.iter().enumerate() {
+            let sketch = look.sketch.as_ref()?;
+            let entry = if at == 0 {
+                "index.html".to_string()
+            } else {
+                format!("{}.html", LETTERS[at].to_ascii_lowercase())
+            };
+            files.push(json!({ "path": entry, "text": sketch.html }));
+            for key in &sketch.asset_keys {
+                push_asset(key);
+            }
+            let mut variant = json!({
+                "id": LETTERS[at],
+                "name": look.name,
+                "note": look.sentence,
+                "entry": entry,
+            });
+            if let Some(Some(preview)) = previews.get(at) {
+                push_asset(preview);
+                variant["preview"] = json!(preview);
+            }
+            variants.push(variant);
+            vote_items.push(json!({ "id": LETTERS[at], "label": look.name }));
+        }
+        let mut args = Map::new();
+        args.insert("title".into(), json!(self.title.as_deref().unwrap_or("Design directions")));
+        args.insert("files".into(), Value::Array(files));
+        if !assets.is_empty() {
+            args.insert("assets".into(), json!(assets));
+        }
+        args.insert("variants".into(), Value::Array(variants));
+        args.insert("votes".into(), json!({ "kind": "pick", "items": vote_items }));
+        if let Some(w) = workspace {
+            args.insert("workspace".into(), w.clone());
+        }
+        if let Some(f) = from {
+            args.insert("from".into(), f.clone());
+        }
+        Some(Value::Object(args))
     }
     /// Where this round goes when Loop can't take it. `--ready` (the files on disk are this round's) only once every
     /// look is shot: with looks still to come, a file there now is an earlier round's.
@@ -108,11 +210,18 @@ pub fn property(late: bool) -> Value {
     json!({ "type": "string", "description": if late { WHEN_LATE } else { WHEN } })
 }
 
-/// Read the round the agent named: its payload, and every look's picture. Everything is read before anything is sent,
-/// so a refusal leaves no half-posted card. Err is the line the agent reads. When `late` is true, a picture file older
-/// than the payload counts as a previous round's shot and is watched for a fresh write; when `late` is false (the
-/// shoot-first flow), an existing file on disk is read as ready even if the payload was written after the shot.
+/// Read the round the agent named: its payload, and every look's picture (plus optional local HTML sketches when
+/// `sketches` is true). Everything is read before anything is sent, so a refusal leaves no half-posted card. Err is
+/// the line the agent reads. When `late` is true, a picture file older than the payload counts as a previous round's
+/// shot and is watched for a fresh write; when `late` is false (the shoot-first flow), an existing file on disk is
+/// read as ready even if the payload was written after the shot.
 pub fn read(cwd: &Path, path: &str, late: bool) -> Result<Round, String> {
+    read_with_sketches(cwd, path, late, true)
+}
+
+/// Like [`read`], skipping optional HTML sketch reads entirely when `sketches` is false (e.g. when the session does
+/// not advertise `artifact.create`).
+pub fn read_with_sketches(cwd: &Path, path: &str, late: bool, sketches: bool) -> Result<Round, String> {
     let file = cwd.join(path);
     // A round belongs to the project the agent works in: a payload elsewhere (`~/round.json`) would make every
     // picture beside it uploadable.
@@ -144,6 +253,7 @@ pub fn read(cwd: &Path, path: &str, late: bool) -> Result<Round, String> {
         return Err(format!("{path} has {} looks to show; a round is 2 to {}.", cards.len(), LETTERS.len()));
     }
     let mut looks = Vec::new();
+    let mut asset_budget = RoundAssetBudget::default();
     for (id, card) in cards {
         let name = cut(card["label"].as_str().unwrap_or(""), 80);
         if name.is_empty() {
@@ -154,10 +264,26 @@ pub fn read(cwd: &Path, path: &str, late: bool) -> Result<Round, String> {
             return Err(format!("{path}: look {id} needs a picture, a png or webp in the payload's folder."));
         };
         let picture = picture(cwd, &folder, named, path, since, late)?;
-        looks.push(Look { id, sentence: if sentence.is_empty() { name.clone() } else { sentence }, name, picture });
+        let sketch = if sketches {
+            match card["html"].as_str().map(str::trim).filter(|p| !p.is_empty()) {
+                Some(html_path) => read_sketch(cwd, &folder, html_path, path, since, late, &mut asset_budget)?,
+                None => None,
+            }
+        } else {
+            None
+        };
+        looks.push(Look { id, sentence: if sentence.is_empty() { name.clone() } else { sentence }, name, picture, sketch });
     }
     let title = payload["title"].as_str().map(|t| cut(t, 120)).filter(|t| !t.is_empty());
-    Ok(Round { title, looks })
+    // Retain only assets referenced by complete sketches so a skipped sketch or budget overflow never uploads unused bytes.
+    let mut sketch_assets = asset_budget.assets;
+    if asset_budget.overflowed || !looks.iter().all(|l| l.sketch.is_some()) {
+        for look in &mut looks {
+            look.sketch = None;
+        }
+        sketch_assets.clear();
+    }
+    Ok(Round { title, looks, sketch_assets })
 }
 
 /// One look's picture: a plain png or webp that sits inside the payload's folder, within the service's cap.
@@ -237,6 +363,548 @@ fn picture(cwd: &Path, folder: &Path, named: &str, path: &str, since: std::time:
     // past the card's 2560 x 1600: either is sent smaller, whole, never cut.
     let bytes = fitted(&bytes).ok_or_else(|| format!("{named} can't be made small enough for a card (2560 x 1600, 1.5 MB), so {}.", page(path)))?;
     Ok(Shot::Ready(Picture { bytes, format: "webp", content_type: "image/webp" }))
+}
+
+/// Clean relative path (no leading root, no `..`, no prefix); None when it escapes or is empty.
+fn clean_relative(p: &Path) -> Option<std::path::PathBuf> {
+    if p.is_absolute() {
+        return None;
+    }
+    let mut out = std::path::PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::Normal(part) => out.push(part),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
+}
+
+/// Whether `file` resolves canonically inside `folder` (catches symlinked files and symlinked parent folders).
+fn inside_folder(folder: &Path, file: &Path) -> bool {
+    file.canonicalize().is_ok_and(|real| real.parent().is_some_and(|p| p.starts_with(folder)))
+}
+
+/// Round-wide deduplication and byte/count budget for local assets referenced by HTML sketches.
+/// Deduplicates by canonical path BEFORE reading so repeated references in a sketch never re-read or re-hash a file.
+#[derive(Default)]
+struct RoundAssetBudget {
+    seen_paths: std::collections::HashMap<std::path::PathBuf, String>,
+    assets: Vec<SketchAsset>,
+    total_bytes: u64,
+    overflowed: bool,
+}
+
+/// One look's optional local HTML sketch: confined to the payload's folder with the same plain-file, no-symlink, and
+/// TOCTOU guards as pictures. Fails closed on any path traversal, symlink, escape, or non-HTML path; returns
+/// `Ok(None)` (skipping Studio publication without refusing the Loop card) when a valid in-folder sketch has not been
+/// written yet, predates the payload in late mode, exceeds Studio's size/UTF-8 limits, or references an unresolved,
+/// unsupported, or over-budget local asset (whole-or-nothing Studio publishing).
+fn read_sketch(
+    cwd: &Path,
+    folder: &Path,
+    named: &str,
+    path: &str,
+    since: std::time::SystemTime,
+    late: bool,
+    budget: &mut RoundAssetBudget,
+) -> Result<Option<Sketch>, String> {
+    let outside = || format!("{named} is outside the payload's folder. A round's sketches sit beside its payload.");
+    if has_url_scheme(named) || named.starts_with('/') || named.starts_with('\\') {
+        return Err(outside());
+    }
+    let Some(clean_named) = clean_relative(Path::new(named)) else {
+        return Err(outside());
+    };
+    let ext = clean_named.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    if !matches!(ext.as_str(), "html" | "htm") {
+        return Err(format!("{named} isn't an HTML file."));
+    }
+    let file = Some(cwd.join(&clean_named))
+        .filter(|f| std::fs::symlink_metadata(f).is_ok())
+        .unwrap_or_else(|| {
+            let payload_dir = Path::new(path).parent().and_then(clean_relative).unwrap_or_default();
+            let rel = clean_named
+                .strip_prefix(&payload_dir)
+                .ok()
+                .filter(|r| !r.as_os_str().is_empty())
+                .unwrap_or(clean_named.as_path());
+            folder.join(rel)
+        });
+    let lmeta = match std::fs::symlink_metadata(&file) {
+        Err(_) => return Ok(None),
+        Ok(m) => m,
+    };
+    if !inside_folder(folder, &file) {
+        return Err(outside());
+    }
+    if !lmeta.file_type().is_file() {
+        return Err(format!("{named} isn't a plain file (a symlink or folder can't be sent)."));
+    }
+    // In post-first mode, an HTML sketch older than the payload belongs to an earlier round: skip Studio publish
+    // rather than publishing stale markup (security checks above still ran first).
+    if late && lmeta.modified().is_ok_and(|at| at < since) {
+        return Ok(None);
+    }
+    // Studio-only size limits skip optional Studio publication instead of blocking the Loop card.
+    if lmeta.len() == 0 || lmeta.len() > MAX_SKETCH {
+        return Ok(None);
+    }
+    let bytes = match plain_file(&file, named, MAX_SKETCH, "a sketch is at most 512 KB") {
+        Ok(b) => b,
+        Err(msg) if msg.contains("a sketch is at most 512 KB") => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !inside_folder(folder, &file) {
+        return Err(outside());
+    }
+    let Ok(html) = String::from_utf8(bytes) else {
+        return Ok(None);
+    };
+    let sketch_dir = file.parent().and_then(|p| p.canonicalize().ok()).ok_or_else(outside)?;
+    if !sketch_dir.starts_with(folder) {
+        return Err(outside());
+    }
+    scan_and_rewrite_html(&html, &sketch_dir, folder, budget)
+}
+
+fn has_url_scheme(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let Some(colon) = bytes.iter().position(|&b| b == b':') else { return false };
+    colon > 0
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1..colon].iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+fn is_external_or_virtual_ref(raw: &str) -> bool {
+    let t = raw.trim();
+    if t.is_empty() || t.starts_with('#') || t.starts_with('?') || t.starts_with("//") || t.starts_with("@assets/") {
+        return true;
+    }
+    let lower = t.to_ascii_lowercase();
+    ["http://", "https://", "data:", "blob:", "mailto:", "tel:", "javascript:"]
+        .iter()
+        .any(|p| lower.starts_with(p))
+}
+
+/// Find local resource references (`<link href>`, `<img/source src/srcset>`, `<video src/poster>`,
+/// `<audio/script/iframe/embed/track src>`, `<object data>`, SVG `<image/use href/xlink:href>`, and CSS
+/// `url(...)` / `@import` inside `<style>` blocks and inline `style` attributes), validate every local path stays
+/// strictly inside `folder` (failing closed on escapes), deduplicate by canonical path before reading under
+/// round-wide count/byte budgets, and rewrite each resolved asset to `@assets/<sha256>`. Returns `Ok(None)` when any
+/// in-folder local asset is missing, unsupported by Studio, or exceeds Studio budgets (whole-or-nothing, without
+/// blocking the Loop card).
+fn scan_and_rewrite_html(
+    html: &str,
+    sketch_dir: &Path,
+    folder: &Path,
+    budget: &mut RoundAssetBudget,
+) -> Result<Option<Sketch>, String> {
+    let mut spans = collect_html_and_css_refs(html);
+    spans.sort_by_key(|(start, end, _)| (*start, *end));
+    let mut asset_keys: Vec<String> = Vec::new();
+    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+    let mut unresolved = false;
+    let mut last_end = 0usize;
+    for (start, end, raw) in spans {
+        if start < last_end {
+            continue;
+        }
+        last_end = end;
+        let trimmed = raw.trim();
+        if is_external_or_virtual_ref(trimmed) {
+            continue;
+        }
+        let (before_hash, fragment) = match trimmed.find('#') {
+            Some(i) => (&trimmed[..i], &trimmed[i..]),
+            None => (trimmed, ""),
+        };
+        let raw_path = before_hash.split('?').next().unwrap_or("");
+        if raw_path.is_empty() {
+            continue;
+        }
+        let outside = || format!("{raw_path} is outside the payload's folder. A sketch's local assets sit inside the payload's folder.");
+        if has_url_scheme(raw_path) || raw_path.starts_with('/') || raw_path.starts_with('\\') {
+            return Err(outside());
+        }
+        let Some(clean) = clean_relative(Path::new(raw_path)) else {
+            return Err(outside());
+        };
+        let candidate = sketch_dir.join(&clean);
+        let lmeta = match std::fs::symlink_metadata(&candidate) {
+            Err(_) => {
+                // Keep scanning remaining refs so any later traversal/escape still fails closed,
+                // then skip Studio publish instead of publishing a partial preview.
+                unresolved = true;
+                continue;
+            }
+            Ok(m) => m,
+        };
+        let canonical = candidate.canonicalize().map_err(|_| outside())?;
+        if !canonical.parent().is_some_and(|p| p.starts_with(folder)) {
+            return Err(outside());
+        }
+        if !lmeta.file_type().is_file() {
+            return Err(format!("{raw_path} isn't a plain file (a symlink or folder can't be sent)."));
+        }
+        // Studio-only content-type and size/count limits skip optional Studio publication rather than blocking Loop,
+        // while continuing to scan remaining refs so any later traversal/symlink still fails closed.
+        if crate::asset::content_type_for(&candidate).is_none()
+            || lmeta.len() == 0
+            || lmeta.len() > crate::asset::MAX_BYTES
+        {
+            unresolved = true;
+            continue;
+        }
+        // Deduplicate by canonical path BEFORE opening/reading/hashing the file.
+        let sha256 = if let Some(cached) = budget.seen_paths.get(&canonical) {
+            cached.clone()
+        } else {
+            if budget.overflowed
+                || budget.assets.len() >= MAX_ROUND_ASSETS
+                || budget.total_bytes.saturating_add(lmeta.len()) > MAX_ROUND_ASSET_BYTES
+            {
+                budget.overflowed = true;
+                unresolved = true;
+                continue;
+            }
+            let local = crate::asset::read_path(&candidate, raw_path)?;
+            if !inside_folder(folder, &candidate) {
+                return Err(outside());
+            }
+            let sha = local.sha256.clone();
+            if !budget.assets.iter().any(|a| a.sha256 == sha) {
+                let next_total = budget.total_bytes.saturating_add(local.bytes.len() as u64);
+                if next_total > MAX_ROUND_ASSET_BYTES {
+                    budget.overflowed = true;
+                    unresolved = true;
+                    continue;
+                }
+                budget.total_bytes = next_total;
+                budget.assets.push(SketchAsset {
+                    sha256: sha.clone(),
+                    content_type: local.content_type,
+                    bytes: local.bytes,
+                });
+            }
+            budget.seen_paths.insert(canonical, sha.clone());
+            sha
+        };
+        if !asset_keys.iter().any(|k| k == &sha256) {
+            asset_keys.push(sha256.clone());
+        }
+        replacements.push((start, end, format!("@assets/{sha256}{fragment}")));
+    }
+    if unresolved || budget.overflowed {
+        return Ok(None);
+    }
+    if replacements.is_empty() {
+        return Ok(Some(Sketch { html: html.to_string(), asset_keys }));
+    }
+    let mut out = String::with_capacity(html.len() + replacements.len() * 64);
+    let mut cursor = 0usize;
+    for (start, end, rep) in replacements {
+        out.push_str(&html[cursor..start]);
+        out.push_str(&rep);
+        cursor = end;
+    }
+    out.push_str(&html[cursor..]);
+    Ok(Some(Sketch { html: out, asset_keys }))
+}
+
+/// Find the byte index of ASCII `needle` in `bytes[start..]` (case-insensitive), without slicing UTF-8 strings.
+fn find_ascii_case_insensitive(bytes: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || start + needle.len() > bytes.len() {
+        return None;
+    }
+    (start..=bytes.len() - needle.len()).find(|&k| bytes[k..k + needle.len()].eq_ignore_ascii_case(needle))
+}
+
+fn is_css_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+/// Skip ASCII whitespace and CSS `/* ... */` comments starting at `j` within `end`.
+fn skip_css_ws_and_comments(bytes: &[u8], mut j: usize, end: usize) -> usize {
+    while j < end {
+        if bytes[j].is_ascii_whitespace() {
+            j += 1;
+        } else if j + 1 < end && bytes[j] == b'/' && bytes[j + 1] == b'*' {
+            j = find_ascii_case_insensitive(&bytes[..end], j + 2, b"*/").map(|p| p + 2).unwrap_or(end);
+        } else {
+            break;
+        }
+    }
+    j
+}
+
+/// Extract URL spans from an HTML `srcset` attribute value (comma-separated `<url> [descriptor]`).
+fn push_srcset_refs<'a>(html: &'a str, val_start: usize, val_end: usize, out: &mut Vec<(usize, usize, &'a str)>) {
+    let bytes = html.as_bytes();
+    let mut i = val_start;
+    while i < val_end {
+        while i < val_end && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+            i += 1;
+        }
+        if i >= val_end {
+            break;
+        }
+        let url_start = i;
+        // A data: URI may contain a comma; skip past the whitespace/end of that entry cleanly.
+        let is_data = url_start + 5 <= val_end && bytes[url_start..url_start + 5].eq_ignore_ascii_case(b"data:");
+        while i < val_end && !bytes[i].is_ascii_whitespace() && (is_data || bytes[i] != b',') {
+            i += 1;
+        }
+        let url_end = i;
+        if url_end > url_start {
+            out.push((url_start, url_end, &html[url_start..url_end]));
+        }
+        while i < val_end && bytes[i] != b',' {
+            i += 1;
+        }
+    }
+}
+
+/// Extract CSS `url(...)` and `@import "..."` / `@import '...'` spans strictly inside `html[start..end]`, skipping
+/// CSS `/* ... */` comments and unrelated string literals (such as `content: "url(...)"`). Uses byte comparisons
+/// exclusively so multi-byte UTF-8 text can never panic on non-char-boundary slices.
+fn scan_css_refs<'a>(html: &'a str, start: usize, end: usize, out: &mut Vec<(usize, usize, &'a str)>) {
+    let bytes = html.as_bytes();
+    let mut i = start;
+    while i < end {
+        if i + 1 < end && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i = find_ascii_case_insensitive(&bytes[..end], i + 2, b"*/").map(|p| p + 2).unwrap_or(end);
+            continue;
+        }
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let q = bytes[i];
+            i += 1;
+            while i < end && bytes[i] != q && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                if bytes[i] == b'\\' && i + 1 < end {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if i < end && bytes[i] == q {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'@'
+            && i + 7 <= end
+            && bytes[i..i + 7].eq_ignore_ascii_case(b"@import")
+            && (i == start || !is_css_ident_byte(bytes[i - 1]))
+            && (i + 7 == end || !is_css_ident_byte(bytes[i + 7]))
+        {
+            let mut j = skip_css_ws_and_comments(bytes, i + 7, end);
+            if j < end && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                let q = bytes[j];
+                j += 1;
+                let val_start = j;
+                while j < end && bytes[j] != q && bytes[j] != b'\n' && bytes[j] != b'\r' {
+                    j += 1;
+                }
+                if j < end && bytes[j] == q {
+                    out.push((val_start, j, &html[val_start..j]));
+                    i = j + 1;
+                    continue;
+                }
+            }
+            i += 7;
+            continue;
+        }
+        if i + 4 <= end
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"url(")
+            && (i == start || !is_css_ident_byte(bytes[i - 1]))
+        {
+            let mut j = skip_css_ws_and_comments(bytes, i + 4, end);
+            if j >= end {
+                break;
+            }
+            if bytes[j] == b'"' || bytes[j] == b'\'' {
+                let q = bytes[j];
+                j += 1;
+                let val_start = j;
+                while j < end && bytes[j] != q && bytes[j] != b'\n' && bytes[j] != b'\r' {
+                    j += 1;
+                }
+                if j < end && bytes[j] == q {
+                    out.push((val_start, j, &html[val_start..j]));
+                    i = j + 1;
+                    continue;
+                }
+            } else {
+                let val_start = j;
+                while j < end && bytes[j] != b')' && !bytes[j].is_ascii_whitespace() && bytes[j] != b'\n' && bytes[j] != b'\r' {
+                    j += 1;
+                }
+                let val_end = j;
+                j = skip_css_ws_and_comments(bytes, j, end);
+                if j < end && bytes[j] == b')' && val_end > val_start {
+                    out.push((val_start, val_end, &html[val_start..val_end]));
+                    i = j + 1;
+                    continue;
+                }
+            }
+            i += 4;
+            continue;
+        }
+        i += 1;
+    }
+}
+
+/// Extract resource value spans `(start, end, slice)` for resource-loading HTML/SVG tags (never `<a href>` navigation
+/// links) plus CSS `url(...)` / `@import` strictly inside `<style>` blocks and inline `style` attributes. HTML
+/// comments (`<!-- ... -->`), `<script>` bodies, and plain page text are ignored.
+fn collect_html_and_css_refs(html: &str) -> Vec<(usize, usize, &str)> {
+    let bytes = html.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if bytes[i..].starts_with(b"<!--") {
+            i = find_ascii_case_insensitive(bytes, i + 4, b"-->").map(|p| p + 3).unwrap_or(bytes.len());
+            continue;
+        }
+        let tag_start = i + 1;
+        if tag_start >= bytes.len() || !bytes[tag_start].is_ascii_alphabetic() {
+            i += 1;
+            continue;
+        }
+        let mut j = tag_start;
+        while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-') {
+            j += 1;
+        }
+        let tag = html[tag_start..j].to_ascii_lowercase();
+        let wanted_attrs: &[&str] = match tag.as_str() {
+            "link" => &["href"],
+            "img" | "source" => &["src", "srcset"],
+            "video" => &["src", "poster"],
+            "object" => &["data"],
+            "image" | "use" => &["href", "xlink:href"],
+            "audio" | "script" | "iframe" | "embed" | "track" => &["src"],
+            _ => &[],
+        };
+        // Parse attributes up to closing `>`, respecting quoted values.
+        while j < bytes.len() && bytes[j] != b'>' {
+            while j < bytes.len() && (bytes[j].is_ascii_whitespace() || bytes[j] == b'/') {
+                j += 1;
+            }
+            if j >= bytes.len() || bytes[j] == b'>' {
+                break;
+            }
+            let attr_start = j;
+            while j < bytes.len() && !bytes[j].is_ascii_whitespace() && bytes[j] != b'=' && bytes[j] != b'>' {
+                j += 1;
+            }
+            let attr = html[attr_start..j].to_ascii_lowercase();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'=' {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let (val_start, val_end) = if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                    let q = bytes[j];
+                    j += 1;
+                    let start = j;
+                    while j < bytes.len() && bytes[j] != q {
+                        j += 1;
+                    }
+                    let end = j;
+                    if j < bytes.len() {
+                        j += 1;
+                    }
+                    (start, end)
+                } else {
+                    let start = j;
+                    while j < bytes.len() && !bytes[j].is_ascii_whitespace() && bytes[j] != b'>' {
+                        j += 1;
+                    }
+                    (start, j)
+                };
+                if attr == "style" {
+                    scan_css_refs(html, val_start, val_end, &mut out);
+                } else if wanted_attrs.contains(&attr.as_str()) {
+                    if attr == "srcset" {
+                        push_srcset_refs(html, val_start, val_end, &mut out);
+                    } else {
+                        out.push((val_start, val_end, &html[val_start..val_end]));
+                    }
+                }
+            }
+        }
+        i = if j < bytes.len() { j + 1 } else { bytes.len() };
+        // Scan `<style>` body as CSS, and skip raw `<script>` body so JS strings aren't misread as tags or CSS.
+        if tag == "style" {
+            let end = find_ascii_case_insensitive(bytes, i, b"</style").unwrap_or(bytes.len());
+            scan_css_refs(html, i, end, &mut out);
+            i = end;
+        } else if tag == "script" {
+            i = find_ascii_case_insensitive(bytes, i, b"</script").unwrap_or(bytes.len());
+        }
+    }
+    out
+}
+
+/// Extract `(id, url)` from an `artifact.create` tool reply, parsing `url` and requiring it to match one of the
+/// configured Studio origins over HTTPS (or an explicitly configured loopback origin) with no userinfo/credentials.
+pub fn artifact_result(reply: &Value, allowed_origins: &[String]) -> Option<(String, String)> {
+    let result = reply.get("result")?;
+    if result.get("isError") == Some(&Value::Bool(true)) {
+        return None;
+    }
+    let text = result.pointer("/content/0/text").and_then(Value::as_str)?;
+    let parsed_json: Value = serde_json::from_str(text).ok()?;
+    let id = parsed_json.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?.to_string();
+    let url = parsed_json.get("url").and_then(Value::as_str).map(str::trim).filter(|u| safe_studio_url(u, allowed_origins))?.to_string();
+    Some((id, url))
+}
+
+fn is_loopback_origin(parsed: &url::Url) -> bool {
+    parsed.scheme() == "http" && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
+}
+
+fn safe_studio_url(raw: &str, allowed_origins: &[String]) -> bool {
+    if raw.len() > 2048
+        || !raw.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'[' | b']' | b'(' | b')' | b'<' | b'>' | b'"' | b'\'' | b'`' | b'\\'))
+    {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(raw) else { return false };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    if !(parsed.scheme() == "https" || is_loopback_origin(&parsed)) {
+        return false;
+    }
+    if !parsed.path().starts_with('/') {
+        return false;
+    }
+    let origin = parsed.origin().ascii_serialization();
+    allowed_origins.iter().any(|allowed| {
+        url::Url::parse(allowed)
+            .ok()
+            .filter(|a| a.username().is_empty() && a.password().is_none() && (a.scheme() == "https" || is_loopback_origin(a)))
+            .is_some_and(|a| a.origin().ascii_serialization() == origin)
+    })
+}
+
+/// Append the Studio interactive preview link to `loop.post`'s `notes`.
+pub fn with_studio_link(args: &mut Map<String, Value>, url: &str) {
+    let link = format!("[Open interactive preview in Studio]({url})");
+    let next = match args.get("notes").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        Some(existing) => format!("{existing}\n\n{link}"),
+        None => link,
+    };
+    args.insert("notes".into(), json!(next));
 }
 
 /// A later look's shot, once it has landed: still a plain file inside the payload's folder, read whole and sent as a
@@ -650,7 +1318,12 @@ pub fn refused(mut reply: Value, round: &Round, path: &str) -> Value {
 
 /// What the agent reads once the card is up: the service's own answer without the upload addresses, and which letter
 /// is which look, so a pick of `B` names a card id.
-pub fn done(mut sent: Value, round: &Round, path: &str) -> Value {
+pub fn done(sent: Value, round: &Round, path: &str) -> Value {
+    done_with_artifact(sent, round, path, None)
+}
+
+/// As [`done`], also carrying the published Studio artifact `{id, url}` when one was created for this round.
+pub fn done_with_artifact(mut sent: Value, round: &Round, path: &str, artifact: Option<(&str, &str)>) -> Value {
     let shut = closed(&sent);
     if let Some(o) = sent.as_object_mut() {
         for key in ["attachmentUploads", "thumbnailUpload", "upload"] {
@@ -662,6 +1335,9 @@ pub fn done(mut sent: Value, round: &Round, path: &str) -> Value {
         }
         let looks: Map<String, Value> = round.looks.iter().enumerate().map(|(at, l)| (LETTERS[at].to_string(), json!(l.id))).collect();
         o.insert("looks".into(), Value::Object(looks));
+        if let Some((id, url)) = artifact {
+            o.insert("artifact".into(), json!({ "id": id, "url": url }));
+        }
     }
     json!({ "content": [{ "type": "text", "text": sent.to_string() }] })
 }
@@ -946,7 +1622,7 @@ mod tests {
 
     #[test]
     fn the_agents_own_card_fields_are_refused_and_the_rest_kept() {
-        let round = Round { title: Some("Pick a look".into()), looks: vec![] };
+        let round = Round { title: Some("Pick a look".into()), looks: vec![], sketch_assets: vec![] };
         let args = |v: Value| v.as_object().unwrap().clone();
         assert!(arguments(args(json!({ "round": "p.json", "interaction": {} })), &round).is_err());
         let kept = arguments(args(json!({ "round": "p.json", "from": "me", "question_key": "k", "wait_seconds": 20 })), &round).unwrap();
@@ -959,8 +1635,8 @@ mod tests {
 
     #[test]
     fn the_answer_keeps_no_upload_address_and_names_each_letter() {
-        let look = |id: &str| Look { id: id.into(), name: "n".into(), sentence: "s".into(), picture: Shot::Ready(Picture { bytes: vec![1], format: "png", content_type: "image/png" }) };
-        let round = Round { title: None, looks: vec![look("assigned"), look("canon")] };
+        let look = |id: &str| Look { id: id.into(), name: "n".into(), sentence: "s".into(), picture: Shot::Ready(Picture { bytes: vec![1], format: "png", content_type: "image/png" }), sketch: None };
+        let round = Round { title: None, looks: vec![look("assigned"), look("canon")], sketch_assets: vec![] };
         let sent = json!({ "id": "c1", "state": "open", "attachmentUploads": [{ "id": "look-a", "url": "https://x/a?token=t" }, { "id": "look-b", "url": "https://x/b?token=t" }] });
         assert_eq!(addresses(&sent, &round).unwrap(), [(0, "https://x/a?token=t".to_string()), (1, "https://x/b?token=t".to_string())]);
         assert!(addresses(&json!({ "attachmentUploads": [{ "id": "look-a", "url": "u" }] }), &round).is_err());
@@ -972,7 +1648,7 @@ mod tests {
     #[test]
     fn a_round_loop_cannot_show_is_sent_to_the_decision_page() {
         // Catches (walked): a closed Loop or a refused post leaving the person a list of words, or nothing, to choose from.
-        let round = Round { title: None, looks: vec![] };
+        let round = Round { title: None, looks: vec![], sketch_assets: vec![] };
         let shut = json!({ "id": "c1", "loop": { "connected": false, "next": "ask the question itself in your reply now" } });
         assert!(closed(&shut) && !closed(&json!({ "loop": { "connected": true } })) && !closed(&json!({})));
         let text = done(shut, &round, "r/payload.json")["content"][0]["text"].as_str().unwrap().to_string();
@@ -1009,7 +1685,9 @@ mod tests {
                     root: std::path::PathBuf::from("r"),
                     since: std::time::UNIX_EPOCH,
                 },
+                sketch: None,
             }],
+            sketch_assets: vec![],
         };
         let drawing_refusal = refused(refusal(personal, json!({ "kind": "plan" })), &drawing_round, "r/payload.json");
         let line = drawing_refusal["result"]["content"][1]["text"].as_str().unwrap();
@@ -1093,6 +1771,134 @@ mod tests {
                 && !missing.contains("--ready"),
             "missing sketch must omit --ready: {missing}"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sketch_reader_rejects_non_html_extensions_and_symlinked_asset_dirs_and_unsafe_urls() {
+        let dir = folder("sketch-sec");
+        std::fs::write(dir.join("round/a.png"), b"p").unwrap();
+        std::fs::write(dir.join("round/b.png"), b"p").unwrap();
+        std::fs::write(dir.join("round/b.html"), "<!doctype html><body>B</body>").unwrap();
+        std::fs::write(dir.join("round/secret.json"), b"{}").unwrap();
+
+        // Non-HTML extension refused.
+        payload(&dir, json!({ "options": [
+            { "id": "a", "label": "A", "picture": "a.png", "html": "secret.json" },
+            { "id": "b", "label": "B", "picture": "b.png", "html": "b.html" }
+        ] }));
+        assert!(read(&dir, "round/payload.json", false).unwrap_err().contains("isn't an HTML file"));
+
+        // Symlinked parent directory escaping payload folder refused for local assets.
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(dir.join("outside")).unwrap();
+            std::fs::write(dir.join("outside/pic.png"), b"secret").unwrap();
+            std::os::unix::fs::symlink(dir.join("outside"), dir.join("round/ext")).unwrap();
+            std::fs::write(dir.join("round/a.html"), "<!doctype html><body><img src=\"ext/pic.png\"></body>").unwrap();
+            payload(&dir, json!({ "options": [
+                { "id": "a", "label": "A", "picture": "a.png", "html": "a.html" },
+                { "id": "b", "label": "B", "picture": "b.png", "html": "b.html" }
+            ] }));
+            assert!(read(&dir, "round/payload.json", false).unwrap_err().contains("outside the payload's folder"));
+        }
+
+        // Unsafe Studio URLs (non-HTTPS, foreign origin, userinfo, markdown injection) are rejected cleanly.
+        let origins = vec!["https://app.impeccable.style".into(), "https://impeccable.style".into()];
+        let reply = |url: &str| json!({ "result": { "content": [{ "type": "text", "text": json!({ "id": "a1", "url": url }).to_string() }] } });
+        assert!(artifact_result(&reply("https://app.impeccable.style/app/-/artifacts/a1"), &origins).is_some());
+        assert!(artifact_result(&reply("https://impeccable.style/app/-/artifacts/a1"), &origins).is_some());
+        assert!(artifact_result(&reply("http://impeccable.style/app/-/artifacts/a1"), &origins).is_none());
+        assert!(artifact_result(&reply("https://evil.example/app/-/artifacts/a1"), &origins).is_none());
+        assert!(artifact_result(&reply("https://user@impeccable.style/app/-/artifacts/a1"), &origins).is_none());
+        assert!(artifact_result(&reply("https://user:pass@app.impeccable.style/a1"), &origins).is_none());
+        assert!(artifact_result(&reply("javascript:alert(1)"), &origins).is_none());
+        assert!(artifact_result(&reply("https://impeccable.style/a)[x](https://evil.test)"), &origins).is_none());
+        assert!(artifact_result(&reply("https://impeccable.style/a\nline2"), &origins).is_none());
+
+        // Repeated references deduplicate before reading; round-wide count cap is enforced across looks.
+        std::fs::create_dir_all(dir.join("round/assets")).unwrap();
+        std::fs::write(dir.join("round/assets/logo.png"), b"logo-bytes").unwrap();
+        let repeated = format!(
+            "<!doctype html><body>{}</body>",
+            "<img src=\"assets/logo.png\">".repeat(64)
+        );
+        std::fs::write(dir.join("round/a.html"), &repeated).unwrap();
+        std::fs::write(dir.join("round/b.html"), "<!doctype html><body><img srcset=\"assets/logo.png 1x, assets/logo.png 2x\"></body>").unwrap();
+        payload(&dir, json!({ "options": [
+            { "id": "a", "label": "A", "picture": "a.png", "html": "a.html" },
+            { "id": "b", "label": "B", "picture": "b.png", "html": "b.html" }
+        ] }));
+        let deduped = read(&dir, "round/payload.json", false).unwrap();
+        assert!(deduped.has_all_sketches());
+        assert_eq!(deduped.sketch_assets.len(), 1);
+        assert!(deduped.looks[1].sketch.as_ref().unwrap().html.contains("@assets/"));
+
+        // Unresolved local asset skips Studio publish (whole-or-nothing), while still refusing escapes later in the file.
+        std::fs::write(dir.join("round/a.html"), "<!doctype html><style>@import \"assets/missing.css\";</style><body>A</body>").unwrap();
+        let partial = read(&dir, "round/payload.json", false).unwrap();
+        assert!(!partial.has_all_sketches());
+        assert!(partial.sketch_assets.is_empty());
+
+        std::fs::write(dir.join("round/a.html"), "<!doctype html><body><img src=\"assets/missing.png\"><object data=\"../outside.svg\"></object></body>").unwrap();
+        assert!(read(&dir, "round/payload.json", false).unwrap_err().contains("outside the payload's folder"));
+
+        // Over 32 distinct assets across the round skips Studio publish without refusing the Loop card,
+        // while still failing closed if a later reference escapes the payload folder.
+        let mut many_a = String::from("<!doctype html><body>");
+        let mut many_b = String::from("<!doctype html><body>");
+        for i in 0..33 {
+            let name = format!("assets/f{i}.png");
+            std::fs::write(dir.join("round").join(&name), format!("bytes-{i}")).unwrap();
+            let tag = format!("<img src=\"{name}\">");
+            if i < 17 { many_a.push_str(&tag); } else { many_b.push_str(&tag); }
+        }
+        many_a.push_str("</body>");
+        let many_b_ok = format!("{many_b}</body>");
+        std::fs::write(dir.join("round/a.html"), &many_a).unwrap();
+        std::fs::write(dir.join("round/b.html"), &many_b_ok).unwrap();
+        let over_cap = read(&dir, "round/payload.json", false).unwrap();
+        assert!(!over_cap.has_all_sketches());
+        assert!(over_cap.sketch_assets.is_empty());
+
+        std::fs::write(dir.join("round/b.html"), format!("{many_b}<img src=\"../outside.png\"></body>")).unwrap();
+        assert!(read(&dir, "round/payload.json", false).unwrap_err().contains("outside the payload's folder"));
+
+        // UTF-8 multi-byte characters after `@` never panic; HTML/CSS comments, JS strings, and CSS content strings
+        // are ignored; descriptor-less srcset candidates (`a.png,b.png`) are all extracted and rewritten.
+        std::fs::write(dir.join("round/assets/second.png"), b"second-bytes").unwrap();
+        std::fs::write(
+            dir.join("round/a.html"),
+            "<!doctype html><!-- url(../old.png) @import \"missing.css\" --><style>/* url(../comment.png) @aaaaaé */ .x{content:\"url(missing.png)\";background:url('assets/logo.png')}</style><script>const s = 'url(../js.png) @aaaaaé';</script><body><p>@aaaaaé url(missing.png)</p><img srcset=\"assets/logo.png,assets/second.png\"></body>",
+        ).unwrap();
+        std::fs::write(
+            dir.join("round/b.html"),
+            "<!doctype html><body><div style=\"background:url(assets/logo.png)\"></div><img srcset=\"assets/logo.png , assets/second.png\"></body>",
+        ).unwrap();
+        let utf8_and_comments = read(&dir, "round/payload.json", false).unwrap();
+        assert!(utf8_and_comments.has_all_sketches());
+        assert_eq!(utf8_and_comments.sketch_assets.len(), 2);
+        let a_out = &utf8_and_comments.looks[0].sketch.as_ref().unwrap().html;
+        assert!(!a_out.contains("assets/logo.png") && !a_out.contains("assets/second.png"), "{a_out}");
+        assert!(a_out.contains("@aaaaaé") && a_out.contains("<!-- url(../old.png)"), "{a_out}");
+        let b_out = &utf8_and_comments.looks[1].sketch.as_ref().unwrap().html;
+        assert!(!b_out.contains("assets/logo.png") && !b_out.contains("assets/second.png"), "{b_out}");
+
+        // Studio-only sketch limits (>512 KB sketch, unsupported local .ico favicon) skip Studio publish cleanly.
+        std::fs::write(dir.join("round/assets/favicon.ico"), b"ico-bytes").unwrap();
+        std::fs::write(dir.join("round/a.html"), "<!doctype html><head><link rel=\"icon\" href=\"assets/favicon.ico\"></head><body>A</body>").unwrap();
+        let with_ico = read(&dir, "round/payload.json", false).unwrap();
+        assert!(!with_ico.has_all_sketches());
+        assert!(with_ico.sketch_assets.is_empty());
+
+        std::fs::write(dir.join("round/a.html"), vec![b'a'; (MAX_SKETCH as usize) + 10]).unwrap();
+        let oversized = read(&dir, "round/payload.json", false).unwrap();
+        assert!(!oversized.has_all_sketches());
+        assert!(oversized.sketch_assets.is_empty());
+        // With sketches disabled (`artifact.create` unavailable), oversized sketches are never even read.
+        let skipped = read_with_sketches(&dir, "round/payload.json", false, false).unwrap();
+        assert!(!skipped.has_all_sketches());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

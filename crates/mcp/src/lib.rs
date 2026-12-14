@@ -75,6 +75,10 @@ pub trait Upstream: Send + Sync {
     fn signed_in_as(&self) -> Option<u64> {
         None
     }
+    /// Allowed Studio web origins for interactive artifact links returned by `artifact.create`.
+    fn studio_origins(&self) -> Vec<String> {
+        vec!["https://app.impeccable.style".into(), "https://impeccable.style".into()]
+    }
     /// The last result the service gave the current sign-in for `kind` (`initialize` or `tools/list`), for a start
     /// it doesn't answer in time.
     fn kept(&self, _kind: &str) -> Option<Value> {
@@ -241,8 +245,10 @@ pub fn serve_limited(
     let mut inbox: Option<Arc<claims::Claims>> = None;
     let mut inbox_asked = false;
     let browser_env = here.and_then(|(env, _)| BrowserEnv::from_env(env));
-    // Set from `loop.post`'s `_meta.latePictures: true` on `tools/list`; fail closed until the service advertises it.
+    // Set from upstream `tools/list`; fail closed until the service advertises each capability.
     let mut late_pictures = false;
+    let mut artifact_create = false;
+    let mut artifact_asset = false;
     let watching = Arc::new(round::Watching::default());
     std::thread::scope(|scope| {
         let reader = tx.clone();
@@ -290,6 +296,12 @@ pub fn serve_limited(
                             if let Some(flag) = has_late_pictures(&reply) {
                                 late_pictures = flag;
                             }
+                            if let Some(flag) = has_tool(&reply, "artifact.create") {
+                                artifact_create = flag;
+                            }
+                            if let Some(flag) = has_tool(&reply, asset::NAME) {
+                                artifact_asset = flag;
+                            }
                             frame(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
                         }
                     }
@@ -308,6 +320,12 @@ pub fn serve_limited(
                                 let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
                                 if let Some(flag) = has_late_pictures(&reply) {
                                     late_pictures = flag;
+                                }
+                                if let Some(flag) = has_tool(&reply, "artifact.create") {
+                                    artifact_create = flag;
+                                }
+                                if let Some(flag) = has_tool(&reply, asset::NAME) {
+                                    artifact_asset = flag;
                                 }
                                 frame(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
                             }
@@ -414,6 +432,12 @@ pub fn serve_limited(
                             if let Some(flag) = has_late_pictures(&reply) {
                                 late_pictures = flag;
                             }
+                            if let Some(flag) = has_tool(&reply, "artifact.create") {
+                                artifact_create = flag;
+                            }
+                            if let Some(flag) = has_tool(&reply, asset::NAME) {
+                                artifact_asset = flag;
+                            }
                             frame(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
                         }
                         _ => {
@@ -438,7 +462,7 @@ pub fn serve_limited(
                                 let reply = if upload {
                                     uploaded(&request, &key, &tx, upstream.as_ref(), cwd.as_deref())
                                 } else if a_round {
-                                    rounded(&request, &key, &tx, &upstream, cwd.as_deref(), late_pictures, late_budget, &watching)
+                                    rounded(&request, &key, &tx, &upstream, cwd.as_deref(), late_pictures, artifact_create, artifact_asset, late_budget, &watching)
                                 } else if a_loop_answer {
                                     answered(&request, &key, &tx, upstream.as_ref(), &watching)
                                 } else {
@@ -579,6 +603,12 @@ fn has_late_pictures(reply: &Value) -> Option<bool> {
             .filter(|t| t["name"].as_str().is_some_and(|n| loop_name(n) == "loop.post"))
             .any(|t| t.pointer("/_meta/latePictures") == Some(&Value::Bool(true))),
     )
+}
+
+/// Whether the service's `tools/list` reply advertises `name` (None when the reply carries no tool list).
+fn has_tool(reply: &Value, name: &str) -> Option<bool> {
+    let list = reply.pointer("/result/tools").and_then(Value::as_array)?;
+    Some(list.iter().any(|t| t["name"].as_str() == Some(name)))
 }
 
 /// A tool list as the agent sees it. The service's own `artifact.asset` takes a digest; the agent gets this one, which
@@ -915,6 +945,8 @@ fn rounded(
     shared: &Arc<dyn Upstream>,
     cwd: Option<&std::path::Path>,
     late_pictures: bool,
+    artifact_create: bool,
+    artifact_asset: bool,
     late_budget: Duration,
     watching: &Arc<round::Watching>,
 ) -> Value {
@@ -925,7 +957,7 @@ fn rounded(
         return said(&id, request, "Pass round: the path of the round's payload file.");
     };
     let here = cwd.map(std::path::Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-    let looks = match round::read(&here, &path, late_pictures) {
+    let looks = match round::read_with_sketches(&here, &path, late_pictures, artifact_create) {
         Ok(r) => r,
         Err(line) => return said(&id, request, &line),
     };
@@ -936,10 +968,21 @@ fn rounded(
     let wait = args.get("wait_seconds").cloned();
     let (from, workspace) = (args.get("from").cloned(), args.get("workspace").cloned());
     let question_key = args.get("question_key").and_then(Value::as_str).map(str::to_string);
-    let post = match round::arguments(args, &looks) {
+    let mut post = match round::arguments(args, &looks) {
         Ok(a) => a,
         Err(line) => return said(&id, request, &line),
     };
+    // When the session can publish Studio artifacts and every drawn look has a ready local HTML sketch,
+    // create an interactive multi-variant Studio artifact and link it from the Loop card's notes.
+    // Fails open: any Studio error still posts the Loop looks card untouched.
+    let studio_artifact = if artifact_create && !looks.drawing() && looks.has_all_sketches() {
+        publish_studio_artifact(request, upstream, &looks, workspace.as_ref(), from.as_ref(), artifact_asset)
+    } else {
+        None
+    };
+    if let Some((_, url)) = &studio_artifact {
+        round::with_studio_link(&mut post, url);
+    }
     let mut ask = request.clone();
     ask["params"]["arguments"] = Value::Object(post);
     let reply = held(&ask, key, tx, upstream);
@@ -985,7 +1028,8 @@ fn rounded(
         watching.clear(card_id.as_deref(), question_key.as_deref());
     }
     let wait = wait.filter(|_| drawing == 0);
-    let mut done = round::done(sent, &looks, &path);
+    let artifact_ref = studio_artifact.as_ref().map(|(aid, aurl)| (aid.as_str(), aurl.as_str()));
+    let mut done = round::done_with_artifact(sent, &looks, &path, artifact_ref);
     if drawing > 0 && open {
         if let Some(content) = done["content"].as_array_mut() {
             content.push(json!({ "type": "text", "text": round::drawing(&looks.later_names()) }));
@@ -1013,6 +1057,127 @@ fn rounded(
         }
     }
     json!({ "jsonrpc": "2.0", "id": id, "result": done })
+}
+
+/// Reserve and upload one asset bytes slice through upstream `artifact.asset`; returns its content key on success.
+/// Uses `upstream.call` directly (never `held`) so an auth failure aborts Studio publication instead of triggering
+/// an interactive re-sign-in that could retry under a different account.
+fn upload_artifact_bytes(
+    request: &Value,
+    upstream: &dyn Upstream,
+    started_as: Option<u64>,
+    sha256: &str,
+    content_type: &str,
+    bytes: &[u8],
+    workspace: Option<&Value>,
+) -> Option<String> {
+    if upstream.signed_in_as() != started_as {
+        return None;
+    }
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let mut reserve = json!({ "sha256": sha256, "bytes": bytes.len(), "contentType": content_type });
+    if let Some(w) = workspace {
+        reserve["workspace"] = w.clone();
+    }
+    let mut ask = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": { "name": asset::NAME, "arguments": reserve }
+    });
+    if let Some(meta) = request.pointer("/params/_meta") {
+        ask["params"]["_meta"] = meta.clone();
+    }
+    let reply = upstream.call(&ask).ok()?;
+    let result = reply.get("result")?;
+    match asset::reservation(result) {
+        Ok((asset_key, None)) => Some(asset_key),
+        Ok((asset_key, Some(url))) => {
+            if upstream.signed_in_as() != started_as {
+                return None;
+            }
+            upstream.upload(&url, content_type, bytes).ok().map(|()| asset_key)
+        }
+        Err(_) => None,
+    }
+}
+
+/// Best-effort Studio artifact publication for a ready HTML-sketch round. Validates total HTML size before uploading,
+/// pins the active sign-in across every reservation/upload/create call (using direct non-re-authenticating calls so
+/// auth failures never sign into another account), uploads deduplicated local assets (and variant preview images when
+/// `artifact.asset` is available), calls `artifact.create`, and validates the returned URL against the configured
+/// Studio origins over HTTPS with no credentials. Returns `None` on any failure so the Loop card still posts untouched.
+fn publish_studio_artifact(
+    request: &Value,
+    upstream: &dyn Upstream,
+    looks: &round::Round,
+    workspace: Option<&Value>,
+    from: Option<&Value>,
+    artifact_asset: bool,
+) -> Option<(String, String)> {
+    // Validate HTML size budget and asset capability BEFORE uploading a single byte.
+    if !looks.has_all_sketches() || (!artifact_asset && looks.has_sketch_assets()) {
+        return None;
+    }
+    let started_as = upstream.signed_in_as();
+    let mut uploaded_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for a in &looks.sketch_assets {
+        if upstream.signed_in_as() != started_as {
+            return None;
+        }
+        if uploaded_keys.contains(&a.sha256) {
+            continue;
+        }
+        let got = upload_artifact_bytes(request, upstream, started_as, &a.sha256, a.content_type, &a.bytes, workspace)?;
+        if got != a.sha256 {
+            return None;
+        }
+        uploaded_keys.insert(got);
+    }
+    let mut previews: Vec<Option<String>> = Vec::with_capacity(looks.looks.len());
+    for look in &looks.looks {
+        if upstream.signed_in_as() != started_as {
+            return None;
+        }
+        let preview = if artifact_asset {
+            match &look.picture {
+                round::Shot::Ready(pic) => {
+                    let sha = asset::hash_bytes(&pic.bytes);
+                    if uploaded_keys.contains(&sha) {
+                        Some(sha)
+                    } else if let Some(got) = upload_artifact_bytes(request, upstream, started_as, &sha, pic.content_type, &pic.bytes, workspace) {
+                        uploaded_keys.insert(got.clone());
+                        Some(got)
+                    } else {
+                        None
+                    }
+                }
+                round::Shot::Later { .. } => None,
+            }
+        } else {
+            None
+        };
+        previews.push(preview);
+    }
+    if upstream.signed_in_as() != started_as {
+        return None;
+    }
+    let create_args = looks.artifact_request(&previews, workspace, from)?;
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let mut ask = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": { "name": "artifact.create", "arguments": create_args }
+    });
+    if let Some(meta) = request.pointer("/params/_meta") {
+        ask["params"]["_meta"] = meta.clone();
+    }
+    let reply = upstream.call(&ask).ok()?;
+    if upstream.signed_in_as() != started_as {
+        return None;
+    }
+    round::artifact_result(&reply, &upstream.studio_origins())
 }
 
 /// Sends one later look's picture the moment its shot lands, on its own thread so a slow or stalled upload on one look
@@ -1497,6 +1662,19 @@ impl Upstream for Service {
     fn signed_in_as(&self) -> Option<u64> {
         let account = Account::from_env(&self.env).ok()?;
         impeccable_account::store::Store::new(&account).state().filter(|s| s.signed_in).map(|s| s.login)
+    }
+
+    fn studio_origins(&self) -> Vec<String> {
+        let Ok(account) = Account::from_env(&self.env) else { return Vec::new() };
+        match account.issuer.as_str() {
+            impeccable_account::config::DEFAULT_ACCOUNT_URL => {
+                vec!["https://app.impeccable.style".into(), "https://impeccable.style".into()]
+            }
+            "https://api.impeccable-staging.style" => {
+                vec!["https://app.impeccable-staging.style".into(), "https://impeccable-staging.style".into()]
+            }
+            other => vec![other.to_string()],
+        }
     }
 
     fn kept(&self, kind: &str) -> Option<Value> {
