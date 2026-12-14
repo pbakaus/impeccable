@@ -540,17 +540,17 @@ pub(crate) fn loop_harnesses() -> Vec<LoopHarness> {
         .collect()
 }
 
-/// The harnesses Loop works in end to end, post, wait and wake (Paul's full or nothing, REN-3045). Loop is offered
+/// The harnesses Loop works in end to end with non-blocking wake (post, wait and wake). Loop is offered
 /// nowhere else: connect writes none of its hooks, line or record there and says why, refresh takes out what an
 /// earlier connect wrote (`drop_unoffered`), status names it unsupported, login's offer leaves it out, and the
-/// MCP proxy hides Loop's tools from it. Their descriptions stay, for when one passes its lifecycle walk:
-/// - GitHub Copilot CLI and opencode: no lifecycle walk has passed.
+/// MCP proxy hides Loop's tools from it unless `IMPECCABLE_LOOP_WAKE=1` is set. Their descriptions stay, for when
+/// one passes its lifecycle walk:
+/// - GitHub Copilot CLI: no non-blocking lifecycle walk has passed.
 ///
-/// Antigravity is back (REN-3139, Loop answer 01a24f0a): its Stop no longer holds the TUI, because Loop's helper
-/// waits in the background and wakes agy through its own permission prompt (the `permit` hook).
-/// Cursor is back (REN-2916, so Live works in Cursor): its `stop` hook holds while Loop waits and wakes the open
-/// conversation with Cursor's `followup_message`.
-const FULL_LIFECYCLE: &[&str] = &["claude", "codex", "antigravity", "cursor"];
+/// Antigravity wakes non-blocking through a background wait and its own `permit` hook.
+/// Grok Build (Cursor) wakes via its `stop` hook and background shell completion.
+/// opencode wakes non-blocking via `plugin/impeccable-loop.ts` (`client.session.promptAsync` on `session.idle`).
+const FULL_LIFECYCLE: &[&str] = &["claude", "codex", "antigravity", "cursor", "opencode"];
 
 /// Whether Loop is offered for `harness` (see `FULL_LIFECYCLE`).
 pub(crate) fn offered(harness: &str) -> bool {
