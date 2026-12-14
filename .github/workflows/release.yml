@@ -291,6 +291,19 @@ jobs:
       SHA: ${{ needs.gates.outputs.sha }}
       RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: skill-unsigned
+          path: skill-dist
+      - name: Verify publish tarball paths (dry run)
+        run: |
+          set -euo pipefail
+          [ -f ./skill-dist/universal.zip ] || { echo "::error::missing ./skill-dist/universal.zip"; exit 1; }
+          [ -f "./skill-dist/impeccable-${VERSION}.tgz" ] || { echo "::error::missing ./skill-dist/impeccable-${VERSION}.tgz"; exit 1; }
+          npm publish "./skill-dist/impeccable-${VERSION}.tgz" --dry-run --access public --tag beta
       - name: What the approval would release, and each publish step's plan
         run: |
           set -euo pipefail
