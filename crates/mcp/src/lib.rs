@@ -84,6 +84,12 @@ pub trait Upstream: Send + Sync {
     fn kept(&self, _kind: &str) -> Option<Value> {
         None
     }
+    /// Generic service schemas from any earlier login, used only for signed-out lists.
+    fn kept_tools_any_login(&self) -> Option<Value> {
+        None
+    }
+    /// Attach the session record without extending its lifetime beyond the session.
+    fn presence(&self, _record: std::sync::Weak<Mutex<presence::Presence>>) {}
     /// Keep a result the service gave for `kind` to the sign-in `by`; dropped when that sign-in is no longer current.
     fn keep(&self, _kind: &str, _result: &Value, _by: Option<u64>) {}
     /// This session's claim on its Loop inbox (REN-2503), started at `initialize` from where the agent runs. Every
