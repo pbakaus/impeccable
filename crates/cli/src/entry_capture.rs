@@ -190,13 +190,26 @@ impl CdpEntryRenderer {
                 json!({"boxes": scaled})
             };
             snapshot.take_requested()?;
-            let captured = snapshot.capture_regions_at_viewport(
-                &mut CdpAssetRenderer::from_process_env().pinned_at(clock.epoch_ms).measuring_raster_coverage(exclude),
-                &request.spec,
-                selected,
-                true,
-                viewport,
-            );
+            let mut renderer = CdpAssetRenderer::from_process_env()
+                .pinned_at(clock.epoch_ms)
+                .measuring_raster_coverage(exclude);
+            let captured = if is_reflow {
+                snapshot.capture_reflow_regions_at_viewport(
+                    &mut renderer,
+                    &request.spec,
+                    selected,
+                    true,
+                    viewport,
+                )
+            } else {
+                snapshot.capture_regions_at_viewport(
+                    &mut renderer,
+                    &request.spec,
+                    selected,
+                    true,
+                    viewport,
+                )
+            };
             // Judge what the page asked for before anything else, so a capture
             // that failed because the comp was withheld says why.
             check_requests(name, &snapshot, request, &forbidden)?;
