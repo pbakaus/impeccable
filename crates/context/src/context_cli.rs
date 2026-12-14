@@ -1198,6 +1198,25 @@ fn write_update_cache(path: &str, cache: &Map<String, Value>) {
 
 // ─── native refs ───────────────────────────────────────────────────────────
 
+/// The session's platform when it isn't plain web: why a native project is
+/// treated as web for a web target, or why an undeclared one is native, then
+/// the native platform references.
+fn append_platform(parts: &mut Parts, ctx: &Ctx, options: &TargetOptions, provider: &Provider) {
+    let inferred = ctx.inferred_platform.as_ref();
+    if ctx.platform.as_deref() == Some("web") && is_native(ctx.declared_platform.as_deref().or(inferred.map(|(p, _)| p.as_str()))) {
+        let source = match &ctx.declared_platform {
+            Some(p) => format!("PRODUCT.md's `## Platform` is `{}`", p),
+            None => format!("the project is `{}`", inferred.map(|(p, _)| p.as_str()).unwrap_or("")),
+        };
+        parts.push(format!("PLATFORM_TARGET_WEB: {}, but the target `{}` is web code, so this session treats it as `web`: the native platform reference is not loaded and commands take their web path, the detector included.", source, options.target_path.as_deref().unwrap_or("")));
+    } else if let Some((p, reasons)) = inferred {
+        parts.push(format!("PLATFORM_INFERRED: No valid `## Platform` is set in PRODUCT.md, and the project carries {}, so this session treats it as `{}`: the native platform reference is loaded and commands take their native path. If that's wrong, write `## Platform` in PRODUCT.md.", reasons.join(" and "), p));
+    }
+    for (name, path, content) in load_native_platform_references(ctx.platform.as_deref(), &provider) {
+        parts.doc(format!("# NATIVE PLATFORM REFERENCE: {} (reference/{}.md)", name.to_uppercase(), name), &path, &content);
+    }
+}
+
 fn load_native_platform_references(platform: Option<&str>, provider: &Provider) -> Vec<(String, String, String)> {
     let names: Vec<&str> = match platform {
         Some("adaptive") => vec!["ios", "android"],
@@ -1321,6 +1340,7 @@ pub fn run_with_hook_repair(
         if should_warn_missing_target(&ctx, target_provided, target_exists) {
             parts.push(build_missing_target_directive(&provider));
         }
+        append_platform(&mut parts, &ctx, &options, &provider);
         append_staleness_directive(&mut parts, &ctx, &options, &cwd, &env, &provider);
         if let Some(u) = update_directive {
             parts.push(u);
@@ -1350,17 +1370,13 @@ pub fn run_with_hook_repair(
             "WORLD_DISCOVERY_REQUIRED: PRODUCT.md exists, but no DESIGN.md or incumbent visual implementation was found. For a new build or redesign, load reference/new-work.md and establish the visual world with the user before developing the task concept. Scoped fixes to existing code do not need this flow.".to_string()
         });
     }
-    if ctx.platform != ctx.declared_platform {
-        parts.push(format!("PLATFORM_TARGET_WEB: PRODUCT.md's `## Platform` is `{}`, but the target `{}` is web code, so this session treats it as `web`: the native platform reference is not loaded and commands take their web path, the detector included.", ctx.declared_platform.as_deref().unwrap_or(""), options.target_path.as_deref().unwrap_or("")));
-    }
-    for (name, path, content) in load_native_platform_references(ctx.platform.as_deref(), &provider) {
-        parts.doc(format!("# NATIVE PLATFORM REFERENCE: {} (reference/{}.md)", name.to_uppercase(), name), &path, &content);
-    }
+    append_platform(&mut parts, &ctx, &options, &provider);
     append_staleness_directive(&mut parts, &ctx, &options, &cwd, &env, &provider);
-    if ctx.platform.is_none() {
+    if ctx.declared_platform.is_none() {
         if let Some(raw) = extract_section_value(ctx.product.as_deref(), "Platform") {
             if !raw.is_empty() {
-                parts.push(format!("WARNING: PRODUCT.md's `## Platform` value `{}` is not recognized; treating the project as `web`. Valid values are `web`, `ios`, `android`, or `adaptive` (cross-platform, ships both). If this project is native, fix the field (name the design language the app renders, not the toolchain) and surface it to the user.", raw));
+                let resolved = ctx.inferred_platform.as_ref().map(|(p, _)| format!("`{}` from its project markers", p)).unwrap_or_else(|| "`web`".to_string());
+                parts.push(format!("WARNING: PRODUCT.md's `## Platform` value `{}` is not recognized; treating the project as {}. Valid values are `web`, `ios`, `android`, or `adaptive` (cross-platform, ships both). If this project is native, fix the field (name the design language the app renders, not the toolchain) and surface it to the user.", raw, resolved));
             }
         }
     }
@@ -2182,6 +2198,7 @@ mod user_scope_hook_tests {
             has_visual_implementation: false,
             platform: None,
             declared_platform: None,
+            inferred_platform: None,
             project_root: project.clone(),
             repo_root: project.clone(),
             is_monorepo: false,

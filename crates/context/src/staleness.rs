@@ -3,7 +3,7 @@
 use crate::artifact_schema::*;
 use crate::context::{BriefSummary, Ctx, TargetCandidate};
 use crate::jsp;
-use crate::util::{exists, js_trim, mtime_ms, read_json};
+use crate::util::{exists, js_trim, mtime_ms, read_dir_entries, read_json, safe_read};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -134,6 +134,37 @@ pub fn check_product(product: Option<&str>, product_path: &str) -> Vec<Finding> 
     out
 }
 
+/// Android app modules: a manifest that declares an activity is an app with
+/// screens (a library module's manifest usually declares none).
+const ANDROID_MANIFESTS: [&str; 3] =
+    ["app/src/main/AndroidManifest.xml", "src/main/AndroidManifest.xml", "androidApp/src/main/AndroidManifest.xml"];
+/// Folders whose `*.xcodeproj` is the app's: the project root itself, and the
+/// iOS half of a Kotlin Multiplatform project.
+const XCODE_PROJECT_DIRS: [&str; 2] = ["", "iosApp"];
+
+/// An Xcode project in `dir` (or its `iosApp/`) that builds for iPhone or iPad.
+/// A macOS-only project is not iOS, so the project file has to say so.
+fn has_ios_xcode_project(dir: &str) -> bool {
+    XCODE_PROJECT_DIRS.iter().any(|rel| {
+        let base = if rel.is_empty() { dir.to_string() } else { jsp::join(&[dir, rel]) };
+        read_dir_entries(&base).is_some_and(|entries| {
+            entries.iter().any(|e| {
+                e.is_dir
+                    && e.name.ends_with(".xcodeproj")
+                    && safe_read(&jsp::join(&[&base, &e.name, "project.pbxproj"])).is_some_and(|pbx| {
+                        pbx.contains("SDKROOT = iphoneos") || pbx.contains("iphoneos iphonesimulator")
+                    })
+            })
+        })
+    })
+}
+
+fn has_android_app_manifest(dir: &str) -> bool {
+    ANDROID_MANIFESTS
+        .iter()
+        .any(|rel| safe_read(&jsp::join(&[dir, rel])).is_some_and(|m| m.contains("<activity")))
+}
+
 /// Native project markers in `dir`: the files and package.json dependencies
 /// that say a codebase is native.
 fn native_evidence_at(dir: &str) -> Vec<NativeEvidence> {
@@ -142,6 +173,12 @@ fn native_evidence_at(dir: &str) -> Vec<NativeEvidence> {
         if exists(&jsp::join(&[dir, rel])) {
             evidence.push(NativeEvidence { platform, reason });
         }
+    }
+    if !evidence.iter().any(|e| e.platform == "ios") && has_ios_xcode_project(dir) {
+        evidence.push(NativeEvidence { platform: "ios", reason: "an Xcode project that builds for iOS" });
+    }
+    if !evidence.iter().any(|e| e.platform == "android") && has_android_app_manifest(dir) {
+        evidence.push(NativeEvidence { platform: "android", reason: "an Android app manifest" });
     }
     if let Some(pkg) = read_json(&jsp::join(&[dir, "package.json"])) {
         // JS: { ...pkg.dependencies, ...pkg.devDependencies } then deps[name] truthy
@@ -182,49 +219,54 @@ pub(crate) fn has_native_evidence(dir: &str) -> bool {
         })
 }
 
-/// JS: checkNativePlatformEvidence
+/// The native platform `dir`'s project markers point to, and the markers
+/// themselves (for the line that says why). `None` when there are none.
+pub fn infer_native_platform(dir: &str) -> Option<(&'static str, Vec<&'static str>)> {
+    if dir.is_empty() {
+        return None;
+    }
+    let evidence = native_evidence_at(dir);
+    let first = evidence.first()?.platform;
+    let mixed = evidence.iter().any(|e| e.platform != first);
+    let platform = if mixed || first == "adaptive" { "adaptive" } else { first };
+    Some((platform, evidence.iter().map(|e| e.reason).collect()))
+}
+
+/// JS: checkNativePlatformEvidence. With no `## Platform` the platform is
+/// inferred from the markers, so only a declared `web`, or a value this
+/// version doesn't recognize, can disagree with them.
 pub fn check_native_platform_evidence(
     project_root: &str,
     platform: Option<&str>,
     product: Option<&str>,
     product_path: Option<&str>,
 ) -> Vec<Finding> {
-    if project_root.is_empty() {
+    let unrecognized = match platform {
+        Some(_) => None,
+        None => crate::context::extract_section_value(product, "Platform").filter(|raw| !raw.trim().is_empty()),
+    };
+    if platform != Some("web") && unrecognized.is_none() {
         return vec![];
     }
-    if let Some(p) = platform {
-        if !p.is_empty() && p != "web" {
-            return vec![];
-        }
-    }
-    let evidence = native_evidence_at(project_root);
-    if evidence.is_empty() {
-        return vec![];
-    }
-    let mut platforms: Vec<&str> = Vec::new();
-    for e in &evidence {
-        if !platforms.contains(&e.platform) {
-            platforms.push(e.platform);
-        }
-    }
-    let suggested = if platforms.len() > 1 || platforms.contains(&"adaptive") { "adaptive" } else { platforms[0] };
-    let declared = if platform == Some("web") {
-        "PRODUCT.md declares `## Platform: web`"
-    } else if product.map(|p| !p.is_empty()).unwrap_or(false) {
-        "PRODUCT.md has no `## Platform` section, so the project resolves to web"
-    } else {
-        "no PRODUCT.md declares a platform, so the project resolves to web"
+    let Some((suggested, reasons)) = infer_native_platform(project_root) else { return vec![] };
+    let summary = match &unrecognized {
+        Some(raw) => format!(
+            "PRODUCT.md's `## Platform` is `{}`, which isn't a platform value, so the project is treated as `{}` from its markers ({}).",
+            raw.trim(),
+            suggested,
+            reasons.join(" and ")
+        ),
+        None => format!(
+            "PRODUCT.md declares `## Platform: web`, but the project carries {}. Web guidance is being applied to a native codebase, and the iOS and Android references never load.",
+            reasons.join(" and ")
+        ),
     };
     vec![finding(
         "platform-native-evidence",
         "PRODUCT.md",
         product_path.map(|s| s.to_string()),
         "mention",
-        format!(
-            "{}, but the project carries {}. Web guidance is being applied to a native codebase, and the iOS and Android references never load.",
-            declared,
-            evidence.iter().map(|e| e.reason).collect::<Vec<_>>().join(" and ")
-        ),
+        summary,
         format!(
             "Ask the user whether `## Platform` should be `{}`. If it should, write the value and load the matching native reference before designing.",
             suggested
