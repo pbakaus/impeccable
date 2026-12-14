@@ -7,10 +7,10 @@
 // as the server's block and the tab's id alone. The welcome page (welcome.js) may ask one thing: to open the side panel.
 import { keptNewer, newerFrom } from './update.js';
 import { BUILD } from '../shared/build.js';
-import { HOST_ALARM, addSite, admit, removeSite } from '../walks/agent.js';
+import { HOST_ALARM, addSite, admit, agentName, removeSite } from '../walks/agent.js';
 import { adopt, agentJourneyToken, endAgentJourney, opensPanel, startAgentJourney } from '../walks/link.js';
 import { openTabPanel } from '../walks/toolbar.js';
-import { planned } from '../walks/control.js';
+import { askJourney, planned, withdrawJourney } from '../walks/control.js';
 import { current, ready } from '../walks/store.js';
 import { faceOf, isLive } from '../walks/view.js';
 import { PRODUCTION, issuerAllowed, randomText } from './flow.js';
@@ -81,6 +81,12 @@ const auto = BUILD.agent ? {
     const taken = await startAgentJourney(JSON.stringify(started.handoff), started.sees, live).catch(() => null);
     return taken?.ok ? { ok: true } : { ok: false, why: 'refused' };
   },
+  /**
+   * The side panel's site question, for a journey waiting on a site not always allowed yet (waiting.js): asked for the
+   * person's agent, whose list Always allow writes to, as the notice says.
+   */
+  ask: (origin) => askJourney(origin, agentName()),
+  withdraw: withdrawJourney,
 } : null;
 const agent = checkIns({ session, chrome, issuer: () => issuer, auto });
 const live = serveLive({ session, chosen, signIn: () => ANSWERS['sign-in']() });

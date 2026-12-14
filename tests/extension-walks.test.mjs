@@ -616,12 +616,15 @@ describe('walk worker', () => {
       async updateSessionRules({ removeRuleIds = [], addRules = [] }) { this.rules = [...this.rules.filter((rule) => !removeRuleIds.includes(rule.id)), ...addRules]; },
     },
   };
+  // The last worker was asking about a site for the person's agent, before any tab: nobody is left to hear the answer.
+  void chrome.storage.session.set({ view: { v: 1, state: 'waiting', linked: false, agent: true, ask: { kind: 'site', what: 'linear.app' } } });
   const loaded = import('../extension/walks/worker.js');
 
-  it('clears the network rules a walk left when the worker starts', async () => {
+  it('clears the network rules a walk left, and a question nobody is left to hear, when the worker starts', async () => {
     await loaded;
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(chrome.declarativeNetRequest.rules, []);
+    const { current } = await import('../extension/walks/store.js');
+    assert.deepEqual([chrome.declarativeNetRequest.rules, current().state, current().ask], [[], 'signed-out', null]);
   });
 
   const handOver = (sender) => new Promise((resolve) => {
@@ -754,6 +757,33 @@ describe('walk worker', () => {
     } finally {
       Object.assign(globalThis, { createImageBitmap: kept.bitmap, OffscreenCanvas: kept.canvas });
     }
+  });
+
+  // A journey an agent asked for, on a site not always allowed yet, is asked about with the side panel's own site question
+  // (account/waiting.js): the browser is free again once it is answered, so the journey can start at once, and our page's
+  // hand-off takes the browser from a question nobody answered.
+  it('asks about a waiting journey’s site with the panel’s site question, out of the way once answered or a walk is taken on', async () => {
+    await loaded;
+    const { command, askJourney } = await import('../extension/walks/control.js');
+    const { current } = await import('../extension/walks/store.js');
+    const { isLive } = await import('../extension/walks/view.js');
+    const ask = async () => {
+      const asked = askJourney('https://linear.app');
+      for (let turn = 0; turn < 50 && current().ask?.kind !== 'site'; turn++) await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual([current().state, current().agent, current().ask?.what], ['waiting', true, 'linear.app']);
+      return { asked };
+    };
+    for (const answer of ['once', 'always', 'no']) {
+      const { asked } = await ask();
+      assert.equal(await command(answer), true);
+      assert.deepEqual([await asked, isLive(current())], [answer, false]);
+    }
+    const { asked } = await ask();
+    const before = sockets.length;
+    assert.deepEqual(await handOver(fromPage), { ok: true });
+    assert.equal(await asked, 'void');
+    for (let turn = 0; turn < 50 && sockets.length === before; turn++) await new Promise((resolve) => setImmediate(resolve));
+    sockets.at(-1).onclose({ reason: 'cancelled' });
   });
 
   // A reload mid-hand-off loses the walk: added, the extension reloads only the start pages that cannot have handed one over.
