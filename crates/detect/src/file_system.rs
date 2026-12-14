@@ -13,7 +13,7 @@ use crate::jsp;
 use crate::util::{re, read_text, ANY, D, WS};
 
 /// JS `SKIP_DIRS`.
-pub const SKIP_DIRS: &[&str] = &["node_modules", "dist", "build", "__pycache__"];
+pub const SKIP_DIRS: &[&str] = &["node_modules", "dist", "build", "__pycache__", "Pods", "Carthage", "SourcePackages", "DerivedData", ".build", ".gradle"];
 /// JS `HIDDEN_SOURCE_DIRS`.
 pub const HIDDEN_SOURCE_DIRS: &[&str] = &[".vitepress", ".vuepress", ".storybook"];
 /// JS `SCANNABLE_EXTENSIONS` (insertion order matters for `resolveImport`).
@@ -34,6 +34,8 @@ pub const SCANNABLE_EXTENSIONS: &[&str] = &[
     ".svelte",
     ".astro",
     ".blade.php",
+    ".swift",
+    ".kt",
 ];
 /// JS `HTML_EXTENSIONS`.
 pub const HTML_EXTENSIONS: &[&str] = &[".html", ".htm"];
@@ -77,6 +79,9 @@ pub fn is_html_path(file_path: &str) -> bool {
 /// Engine routing shared by `detect` and the hook: a configured
 /// `detector.extensions` entry picks its engine, else `.html`/`.htm` (#795).
 pub fn uses_html_engine(file_path: &str, extensions: &[ExtensionEntry]) -> bool {
+    if matches!(jsp::extname(file_path).to_ascii_lowercase().as_str(), ".swift" | ".kt") {
+        return false;
+    }
     match match_configured_extension(file_path, extensions) {
         Some(c) => c.engine == "html",
         None => is_html_path(file_path),

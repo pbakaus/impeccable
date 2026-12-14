@@ -4000,3 +4000,103 @@ control characters.
 Ctrl-C, the 20-minute limit and a Chrome that never turns up each post the
 cancel (three-second deadline, best effort) before the command exits. On
 Windows Ctrl-C ends the command without the cancel.
+
+### Native source detection
+
+The source walker, explicit file targets, `--changed`, and edit hooks accept
+`.swift` and `.kt`. Swift files must import SwiftUI and Kotlin files must
+import androidx.compose; other native sources yield no findings. Native checks
+use balanced calls and receiver modifier chains, with comments and literals
+excluded from matching. Line numbers are one-based. The existing inline
+disable directives are recognized in line comments only.
+
+Native metadata is owned by `crates/detect/src/native/catalog.rs`, independently
+of the web registry. The default `--list-rules` output is unchanged;
+`--list-rules --scope ios` and `--list-rules --scope android` expose the native
+catalogs. Scans include native findings by default; `--scope ios|android`
+narrows them by platform. `ignoreRules` and `--no-advisory` apply normally.
+The browser bundle, extension catalog, and web registry do not include native
+rules. Findings point to the offending modifier or argument rather than the
+enclosing view or composable.
+
+The iOS catalog contains four rules:
+
+- `ios-fixed-font-size`
+- `ios-tiny-text`
+- `ios-tap-gesture-not-button`
+- `ios-reduce-motion-ignored` (advisory)
+
+The Android catalog contains six rules:
+
+- `android-tiny-text`
+- `android-small-touch-target`
+- `android-icon-button-no-description`
+- `android-font-scale-cancelled`
+- `android-clickable-text-not-button`
+- `android-back-handler-trap`
+
+Fixed-font and tiny-text size sources on iOS are restricted to Font.system(size:),
+Font.custom(_:fixedSize:), and the fixed-size UIFont factories. Font.custom(_:size:)
+scales with Dynamic Type, with or without relativeTo:, and is exempt from both
+rules. Arbitrary app font helpers are not inferred to be unscaled. Metrics reads
+that do not render text are exempt. Fixed fonts on unresolved view receivers
+are treated as text; visible icons and Label(...).labelStyle(.iconOnly) are
+exempt. Scaling exemptions follow the same scoped binding or font expression
+through UIFontMetrics or ScaledMetric. Tiny Swift Font/UIFont definitions and
+Compose TextStyle/SpanStyle definitions report on their size definition,
+including entries in Typography.
+
+Numeric evaluation follows scoped immutable constants, qualified static
+constants, and literal branches in ternaries or if/else. It does not fold
+mutable values, parameter shadows, ambiguous helpers, or arbitrary computed
+expressions. Same-file view builders, composable helpers, view structs, and
+modifier/button/label styles are instantiated with known arguments, with
+bounded recursion. Invariant helper findings point to their definition;
+argument-dependent findings point to the use. Cross-file inference remains
+outside this source engine.
+
+SwiftUI tap checks require rendered content without an accessible button
+action. Focus dismissal, intrinsic controls, and multi-tap gestures are exempt.
+Repeating animations are advisory findings when the file never reads Reduce
+Motion. Compose clickable-text findings require standalone action evidence;
+ordinary list/grid/drawer entries and Row/Box containers are exempt. A clickable
+Text with its own background can be a primary action even when weighted or
+full-width; list exemptions require actual item/container context.
+
+Compose icon controls can be named by enclosing click labels or semantics.
+Text in a merging clickable Row, Box or Column can name its icon content,
+including text from same-file composable helpers; independent clickable
+controls still need their own spoken names. Empty or whitespace-only icon
+names do not supply a label. Material icon dimensions do not set a button's
+hit area, but an explicit compact size on the button itself is checked.
+Sufficient padding or minimum interactive component sizing exempts a small
+Android target. Disabling Material's minimum size is also reported.
+
+Native path exclusions use paths relative to the nearest project marker:
+.git, Package.swift, an .xcodeproj/.xcworkspace bundle, settings.gradle(.kts),
+or build.gradle(.kts). Without a marker, directory scans use their requested
+scan root and edit hooks use their project directory. Parent folder names do
+not affect scope; findings retain their original file paths.
+
+Native analysis excludes test, snapshot, preview, and debug paths, including
+Tests/UITests, *Tests.swift, *Test.kt, src/test, src/androidTest, *Snapshot*,
+*Preview*, and Debug/debug. Swift #Preview and PreviewProvider bodies and
+Kotlin @Preview functions are removed before rule and helper evaluation.
+Apple watchOS, tvOS, visionOS and Mac paths, including Watch App, WatchKit,
+TV and Mac directories, are excluded; known non-phone compiler branches
+(including targetEnvironment(macCatalyst) and DEBUG) honor their else branches.
+Android wear, tv, androidTv and automotive modules and files importing
+androidx.wear.compose or androidx.tv are excluded.
+
+Swift font checks exclude expressions rendered by ImageRenderer,
+UIGraphicsImageRenderer or drawHierarchy, following exclusive local view uses;
+views also used live remain checked. Inline exclusions retain source lines.
+Directory walks skip Pods, Carthage, SourcePackages, DerivedData, .build,
+build and .gradle alongside the existing dependency/output folders.
+Native edit hooks always route .swift/.kt to the native engine, including
+projects declared ios, android or adaptive; native suffixes retain their engine
+even if listed in detector.extensions, and web routing there is unchanged.
+
+Native catalog display names have no platform prefix. Native --list-rules JSON
+rows carry a platform field, and both --scope ios and --scope android (including
+the =value form) list their platform's rules without scanning.

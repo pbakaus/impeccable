@@ -20,7 +20,7 @@ pub use impeccable_detect::config::{
     match_configured_extension, merge_extensions, normalize_extension_entries, ExtensionEntry,
 };
 use impeccable_detect::design_system::{load_design_system_for_cwd, resolve_design_md_path, resolve_design_sidecar_path, DesignSystem};
-use impeccable_detect::detect_text::{detect_text, TextOptions};
+use impeccable_detect::detect_text::{detect_text_with_native_root, TextOptions};
 use impeccable_detect::engines::{HtmlEngine, ScanOptions};
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -35,7 +35,7 @@ pub const ENVELOPE_PREFIX: &str = "[impeccable@1]";
 
 pub const ALLOWED_EXTS: &[&str] = &[
     ".tsx", ".jsx", ".html", ".htm", ".vue", ".svelte", ".astro", ".css", ".scss", ".sass",
-    ".less", ".ts", ".js",
+    ".less", ".ts", ".js", ".swift", ".kt",
 ];
 
 /// Plain scripts: mostly not UI (a server, a CLI, a config file), so the hook
@@ -409,10 +409,12 @@ impl ProjectPlatform {
         is_native_platform(self.platform.as_deref())
     }
 
-    /// Whether the hook leaves `file` alone: native source in a native
-    /// project. Web code there is still scanned, as context treats a web
-    /// target (#1644).
+    /// Native source always reaches its engine; web targets retain their
+    /// existing project-platform routing.
     pub fn skips(&self, file: &str) -> bool {
+        if matches!(jsp::extname(file).to_ascii_lowercase().as_str(), ".swift" | ".kt") {
+            return false;
+        }
         self.is_native() && !impeccable_context::context::is_web_target(file, &self.repo_root)
     }
 }
@@ -1041,7 +1043,8 @@ pub fn split_findings_by_tier(findings: Vec<Finding>) -> (Vec<Finding>, Vec<Find
     let mut immediate = Vec::new();
     let mut deferred = Vec::new();
     for f in findings {
-        if IMMEDIATE_TIER_RULES.contains(&normalize_ignore_rule(&f.antipattern).as_str()) {
+        if IMMEDIATE_TIER_RULES.contains(&normalize_ignore_rule(&f.antipattern).as_str())
+            || impeccable_detect::native::catalog::get(&f.antipattern).is_some() {
             immediate.push(f);
         } else {
             deferred.push(f);
@@ -1864,6 +1867,8 @@ pub fn should_emit_ack_for_file(file_path: &str, config: &HookConfig) -> bool {
 /// The detector option object the hook builds (`{ designSystem? }`).
 #[derive(Default, Clone)]
 pub struct HookScanOptions {
+    /// Editor project fallback when native source has no project marker.
+    pub native_scan_root: Option<String>,
     pub rule_pack: Option<&'static dyn impeccable_core::rule_pack::RulePack>,
     pub design_system: Option<Rc<DesignSystem>>,
     /// `ScanOptions::ignored_linked_stylesheet`, from the hook's
@@ -2103,7 +2108,7 @@ pub fn design_system_options_for_file_content(
         Some(Rc::new(move |path: &str| is_ignored_file(&proc_cwd, path, &cwd, &globs)))
     };
     if !config.design_system_enabled {
-        return HookScanOptions { rule_pack: rt.rule_pack, ignored_linked_stylesheet, ..HookScanOptions::default() };
+        return HookScanOptions { native_scan_root: Some(project_cwd.into()), rule_pack: rt.rule_pack, ignored_linked_stylesheet, ..HookScanOptions::default() };
     }
     let project = impeccable_context::context::resolve_project(
         project_cwd,
@@ -2113,7 +2118,7 @@ pub fn design_system_options_for_file_content(
         &rt.env,
     );
     if !is_ui_file_for_design_system(rt, project_cwd, &project.repo_root, file_path, content) {
-        return HookScanOptions { rule_pack: rt.rule_pack, ignored_linked_stylesheet, ..HookScanOptions::default() };
+        return HookScanOptions { native_scan_root: Some(project_cwd.into()), rule_pack: rt.rule_pack, ignored_linked_stylesheet, ..HookScanOptions::default() };
     }
     // A local DESIGN.md owns the scope even if it has no usable frontmatter.
     // Fall back only when the app has no document, never to a sibling app.
@@ -2122,7 +2127,7 @@ pub fn design_system_options_for_file_content(
     } else {
         &project.repo_root
     };
-    HookScanOptions { rule_pack: rt.rule_pack, ignored_linked_stylesheet, ..design_system_options(config, root) }
+    HookScanOptions { native_scan_root: Some(project_cwd.into()), rule_pack: rt.rule_pack, ignored_linked_stylesheet, ..design_system_options(config, root) }
 }
 
 /// The detector the hook drives: the regex engine from `impeccable-detect`
@@ -2139,7 +2144,7 @@ pub fn detector_detect_text(
         rule_pack: scan.rule_pack,
         tokens: None,
     };
-    detect_text(content, file_path, &opts)
+    detect_text_with_native_root(content, file_path, &opts, scan.native_scan_root.as_deref())
 }
 
 pub fn detector_detect_html(

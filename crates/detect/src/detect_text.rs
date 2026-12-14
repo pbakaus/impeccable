@@ -2159,8 +2159,27 @@ fn side_bar_findings(text: &str, file_path: &str, line_offset: usize) -> Vec<Fin
         .collect()
 }
 
+/// Native scans need the requested scan directory when no project marker exists.
+/// Web engine options and behavior are identical to `detect_text`.
+pub fn detect_text_with_native_root(
+    content: &str,
+    file_path: &str,
+    options: &TextOptions,
+    scan_root: Option<&str>,
+) -> Vec<Finding> {
+    if [".swift", ".kt"].contains(&ext_from_file_path(file_path).as_str()) {
+        return crate::native::detect_with_root(
+            content, file_path, options.inline_ignores, scan_root,
+        );
+    }
+    detect_text(content, file_path, options)
+}
+
 /// JS: detect-text.mjs#detectText
 pub fn detect_text(content: &str, file_path: &str, options: &TextOptions) -> Vec<Finding> {
+    if [".swift", ".kt"].contains(&ext_from_file_path(file_path).as_str()) {
+        return crate::native::detect(content, file_path, options.inline_ignores);
+    }
     let profile = options.profile;
     let mut findings: Vec<Finding> = Vec::new();
     let ext = ext_from_file_path(file_path);
