@@ -5171,11 +5171,13 @@ fn non_ui_repo_hooks_are_silent_with_zero_disk_side_effects() {
     assert_eq!(hook::run(&r, &stop_ev, &mut io), 0);
     assert!(cap.stdout.borrow().is_empty());
 
-    // Zero disk side effects in the repo or user hook state directories.
+    // Zero disk side effects in the repo or anywhere under the temporary home directory.
     assert!(!t.exists(".impeccable"), "must not create .impeccable/ in non-UI repo");
     assert_eq!(t.read(".git/info/exclude"), "# original exclude\n*.log\n");
     assert!(!claim_dir.exists(), "must not write hook claims for non-UI files");
     assert!(!session_dir.exists(), "must not write hook session state for non-UI repos");
+    let home_entries: Vec<_> = std::fs::read_dir(&home).unwrap().collect();
+    assert!(home_entries.is_empty(), "must not write anything under HOME for non-UI repos: {home_entries:?}");
 
     // 4. Contrast: a UI file edit still runs the detector normally.
     let ui_file = t.write("src/Card.tsx", TS_SLOP);

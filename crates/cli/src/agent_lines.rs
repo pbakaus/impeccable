@@ -74,11 +74,21 @@ fn run_from_the_project(io: &Io) -> bool {
 }
 
 fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool, with_taste: bool) {
-    // One budget for the whole read, the repository lookup included (an agent's session waits on it).
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-    let cwd = io.cwd.to_string_lossy().into_owned();
-    let key = impeccable_account::repo::repo_key(&cwd, &io.env).map(|(k, _)| k);
-    let remote = impeccable_account::switches::cached_read(io, key.as_deref(), deadline);
+    // Skip repo lookup and account lock/read when no account folder exists on disk: neither a
+    // sign-in nor a cached switch set can be present, and SessionStart must stay write-free.
+    let has_account_dir = impeccable_account::config::Account::from_env(&io.env)
+        .ok()
+        .is_some_and(|a| a.dir().is_dir());
+    let (key, remote) = if has_account_dir {
+        // One budget for the whole read, the repository lookup included (an agent's session waits on it).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        let cwd = io.cwd.to_string_lossy().into_owned();
+        let key = impeccable_account::repo::repo_key(&cwd, &io.env).map(|(k, _)| k);
+        let remote = impeccable_account::switches::cached_read(io, key.as_deref(), deadline);
+        (key, remote)
+    } else {
+        (None, None)
+    };
     let Some(remote) = remote else {
         if json {
             io.out(&format!("{}\n", json!({ "lines": [], "from": null })));
@@ -395,6 +405,98 @@ mod tests {
         let _ = session(&io);
         refresh(&io);
         assert_eq!(source(&io, "codex", &codex), Source::Block);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn non_ui_repo_cli_hook_session_start_has_no_unexpected_writes() {
+        let root = std::env::temp_dir().join(format!(
+            "impeccable-cli-non-ui-hook-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let home = root.join("home");
+        let project = root.join("docs-repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(project.join(".git/info")).unwrap();
+        std::fs::write(project.join(".git/info/exclude"), "# exclude\n").unwrap();
+        let readme = project.join("README.md");
+        std::fs::write(&readme, "# Docs\n").unwrap();
+
+        let run_cli_hook = |stdin: &str, extra_env: &[(&str, &str)]| -> String {
+            let mut env_map = std::collections::HashMap::from([
+                ("HOME".to_string(), home.display().to_string()),
+                ("USERPROFILE".to_string(), home.display().to_string()),
+            ]);
+            for (k, v) in extra_env {
+                env_map.insert((*k).to_string(), (*v).to_string());
+            }
+            let (mut io, cap) = Io::captured(stdin, project.clone(), env_map);
+            let args = vec!["hook".to_string()];
+            assert_eq!(crate::run(&args, &mut io, crate::InstalledPack::NONE), 0);
+            drop(io);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            out
+        };
+
+        // Claude Code: SessionStart + PostToolUse (README.md) + Stop via the real CLI router
+        // (including agent_lines::for_session) emit nothing and leave both repo and HOME untouched.
+        let cwd_str = project.display().to_string();
+        assert_eq!(
+            run_cli_hook(
+                &serde_json::json!({"hook_event_name": "SessionStart", "session_id": "cli-non-ui", "cwd": cwd_str}).to_string(),
+                &[],
+            ),
+            ""
+        );
+        assert_eq!(
+            run_cli_hook(
+                &serde_json::json!({
+                    "hook_event_name": "PostToolUse",
+                    "session_id": "cli-non-ui",
+                    "tool_use_id": "toolu_doc",
+                    "cwd": cwd_str,
+                    "tool_name": "Edit",
+                    "tool_input": { "file_path": readme.display().to_string() }
+                })
+                .to_string(),
+                &[],
+            ),
+            ""
+        );
+        assert_eq!(
+            run_cli_hook(
+                &serde_json::json!({"hook_event_name": "Stop", "session_id": "cli-non-ui", "cwd": cwd_str}).to_string(),
+                &[],
+            ),
+            ""
+        );
+        assert!(!project.join(".impeccable").exists());
+        assert_eq!(std::fs::read_to_string(project.join(".git/info/exclude")).unwrap(), "# exclude\n");
+        let home_entries: Vec<_> = std::fs::read_dir(&home).unwrap().collect();
+        assert!(home_entries.is_empty(), "Claude SessionStart/PostToolUse/Stop wrote to HOME: {home_entries:?}");
+
+        // Codex SessionStart intentionally stamps only its own codex-session-<hash>.stamp marker
+        // under ~/.impeccable (used to drop the AGENTS.md block once the hook runs), never account
+        // locks, design-hook claims/sessions, or repo .impeccable/ state.
+        assert_eq!(
+            run_cli_hook(
+                &serde_json::json!({"hook_event_name": "SessionStart", "session_id": "cx-non-ui", "cwd": cwd_str}).to_string(),
+                &[("IMPECCABLE_HOOK_HARNESS", "codex")],
+            ),
+            ""
+        );
+        assert!(!project.join(".impeccable").exists());
+        let codex_entries: Vec<String> = std::fs::read_dir(home.join(".impeccable"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(codex_entries.len(), 1, "unexpected files under ~/.impeccable: {codex_entries:?}");
+        assert!(
+            codex_entries[0].starts_with("codex-session-") && codex_entries[0].ends_with(".stamp"),
+            "expected only codex-session-*.stamp, got: {codex_entries:?}"
+        );
+
         let _ = std::fs::remove_dir_all(&root);
     }
 
