@@ -192,6 +192,63 @@ pub fn register(user_home: &Path, impeccable_home: &Path, config_home: Option<&P
     lines
 }
 
+/// Whether any supported Chromium-based browser profile exists for this user.
+#[cfg(unix)]
+pub fn has_browser(user_home: &Path, config_home: Option<&Path>) -> bool {
+    browsers(user_home, config_home).into_iter().any(|(_, root)| root.is_dir())
+}
+
+#[cfg(not(unix))]
+pub fn has_browser(_: &Path, _: Option<&Path>) -> bool {
+    false
+}
+
+/// Whether a sandboxed Linux Chromium build (Snap/Flatpak) is present.
+#[cfg(unix)]
+pub fn has_sandboxed_browser(user_home: &Path) -> bool {
+    !sandboxed(user_home).is_empty()
+}
+
+#[cfg(not(unix))]
+pub fn has_sandboxed_browser(_: &Path) -> bool {
+    false
+}
+
+/// Whether the browser relay launcher and at least one present Chromium browser's
+/// native-messaging host manifest are in place for `impeccable_home`.
+#[cfg(unix)]
+pub fn registered(user_home: &Path, impeccable_home: &Path, config_home: Option<&Path>) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let launcher = impeccable_home.join("browser").join("host");
+    let launcher_ok = std::fs::metadata(&launcher)
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if !launcher_ok {
+        return false;
+    }
+    let expected_path = launcher.to_string_lossy();
+    browsers(user_home, config_home).into_iter().any(|(_, root)| {
+        if !root.is_dir() {
+            return false;
+        }
+        let path = root.join("NativeMessagingHosts").join(format!("{HOST_NAME}.json"));
+        let Ok(raw) = std::fs::read_to_string(&path) else { return false };
+        let Ok(v) = serde_json::from_str::<Value>(&raw) else { return false };
+        v["path"].as_str() == Some(expected_path.as_ref())
+            && v["allowed_origins"]
+                .as_array()
+                .is_some_and(|origins| {
+                    EXTENSION_IDS
+                        .iter()
+                        .any(|id| origins.iter().any(|o| o.as_str() == Some(&format!("chrome-extension://{id}/"))))
+                })
+    })
+}
+
+#[cfg(not(unix))]
+pub fn registered(_: &Path, _: &Path, _: Option<&Path>) -> bool {
+    false
+}
+
 #[cfg(not(unix))]
 pub fn register(_: &Path, _: &Path, _: Option<&Path>) -> Vec<String> {
     Vec::new()

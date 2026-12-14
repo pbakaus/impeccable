@@ -240,6 +240,7 @@ pub fn serve_limited(
     let cwd = here.map(|(_, cwd)| cwd.to_path_buf());
     let mut inbox: Option<Arc<claims::Claims>> = None;
     let mut inbox_asked = false;
+    let browser_env = here.and_then(|(env, _)| BrowserEnv::from_env(env));
     // Set from `loop.post`'s `_meta.latePictures: true` on `tools/list`; fail closed until the service advertises it.
     let mut late_pictures = false;
     let watching = Arc::new(round::Watching::default());
@@ -289,7 +290,7 @@ pub fn serve_limited(
                             if let Some(flag) = has_late_pictures(&reply) {
                                 late_pictures = flag;
                             }
-                            frame(out, &named_for(without_loop(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
+                            frame(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
                         }
                     }
                 }
@@ -308,7 +309,7 @@ pub fn serve_limited(
                                 if let Some(flag) = has_late_pictures(&reply) {
                                     late_pictures = flag;
                                 }
-                                frame(out, &named_for(without_loop(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
+                                frame(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
                             }
                         }
                     }
@@ -369,14 +370,18 @@ pub fn serve_limited(
                     }
                     let browser_tool = request.get("method").and_then(Value::as_str) == Some("tools/call")
                         && request.pointer("/params/name").and_then(Value::as_str).is_some_and(browser::is_browser_tool);
-                    if let (Some(socket), true, Some(id)) = (socket, browser_tool, request.get("id").cloned()) {
+                    if let (true, Some(id)) = (browser_tool, request.get("id").cloned()) {
+                        let Some(socket) = socket else {
+                            frame(out, &said(&id, &request, browser_unreachable(None, browser_env.as_ref())));
+                            continue;
+                        };
                         let key = id.to_string();
                         browsing.insert(key.clone());
                         let until = Instant::now() + limits.browser;
                         flying.insert(key.clone(), InFlight { request: request.clone(), until, allowance: limits.browser });
                         let calls = browser_calls.get_or_insert_with(|| {
                             let (calls, queue) = std::sync::mpsc::channel::<(String, Value, String, Instant)>();
-                            let (tx, socket, driving) = (tx.clone(), socket.to_path_buf(), driving.clone());
+                            let (tx, socket, driving, env) = (tx.clone(), socket.to_path_buf(), driving.clone(), browser_env.clone());
                             std::thread::spawn(move || {
                                 let mut link: Option<browser::Link> = None;
                                 for (key, request, agent, until) in queue {
@@ -386,7 +391,7 @@ pub fn serve_limited(
                                         let _ = tx.send(Msg::Done(key, said(&request["id"], &request, TIMED_OUT)));
                                         continue;
                                     }
-                                    let reply = browsed(&request, &socket, &agent, &mut link).unwrap_or(Value::Null);
+                                    let reply = browsed(&request, &socket, env.as_ref(), &agent, &mut link).unwrap_or(Value::Null);
                                     driving.store(link.is_some(), std::sync::atomic::Ordering::SeqCst);
                                     let _ = tx.send(Msg::Done(key, reply));
                                 }
@@ -408,7 +413,7 @@ pub fn serve_limited(
                             if let Some(flag) = has_late_pictures(&reply) {
                                 late_pictures = flag;
                             }
-                            frame(out, &named_for(without_loop(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
+                            frame(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
                         }
                         _ => {
                             let key = id.to_string();
@@ -576,9 +581,10 @@ fn has_late_pictures(reply: &Value) -> Option<bool> {
 }
 
 /// A tool list as the agent sees it. The service's own `artifact.asset` takes a digest; the agent gets this one, which
-/// takes a file. The agent driving keeps its browser tools; any other lists them while the relay is up and free.
+/// takes a file. Browser tools are listed while this agent drives, while the relay is up (free or busy), or on a
+/// desktop with a supported Chromium browser installed so an unreachable bridge returns its one-line cause and fix.
 /// Local tools don't wait on the account service: when its list fails, they're the list.
-fn listed(mut reply: Value, request: &Value, socket: Option<&std::path::Path>, driving: bool) -> Value {
+fn listed(mut reply: Value, request: &Value, socket: Option<&std::path::Path>, browser_env: Option<&BrowserEnv>, driving: bool) -> Value {
     if let Some(list) = reply.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
         if let Some(at) = list.iter().position(|t| t["name"] == asset::NAME) {
             list[at] = asset::tool();
@@ -592,13 +598,82 @@ fn listed(mut reply: Value, request: &Value, socket: Option<&std::path::Path>, d
             }
         }
     }
-    if driving || socket.is_some_and(browser::ready) {
+    let show_browser = driving
+        || socket.is_some_and(|s| browser::probe(s).is_up())
+        || browser_env.is_some_and(BrowserEnv::should_list);
+    if show_browser {
         match reply.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
             Some(list) => list.extend(browser::tools()),
             None => reply = json!({ "jsonrpc": "2.0", "id": request["id"], "result": { "tools": browser::tools() } }),
         }
     }
     reply
+}
+
+/// Paths used to decide whether local browser tools belong on `tools/list` and why an unreachable
+/// bridge isn't answering (missing Chrome host registration vs Chrome/extension disconnected).
+#[derive(Clone)]
+struct BrowserEnv {
+    user_home: PathBuf,
+    impeccable_home: PathBuf,
+    config_home: Option<PathBuf>,
+    can_open_browser: bool,
+}
+
+impl BrowserEnv {
+    fn from_env(env: &HashMap<String, String>) -> Option<Self> {
+        let impeccable_home = impeccable_account::config::impeccable_home(env)?;
+        let user_home = env
+            .get("HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| impeccable_home.parent().map(std::path::Path::to_path_buf))?;
+        let config_home = env
+            .get("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        Some(Self {
+            user_home,
+            impeccable_home,
+            config_home,
+            can_open_browser: can_open_browser(env),
+        })
+    }
+
+    fn should_list(&self) -> bool {
+        cfg!(unix)
+            && self.can_open_browser
+            && (host_setup::registered(&self.user_home, &self.impeccable_home, self.config_home.as_deref())
+                || host_setup::has_browser(&self.user_home, self.config_home.as_deref())
+                || host_setup::has_sandboxed_browser(&self.user_home))
+    }
+}
+
+/// One plain line naming why the local browser bridge isn't reachable, with the one fix.
+fn browser_unreachable(socket: Option<&std::path::Path>, browser_env: Option<&BrowserEnv>) -> &'static str {
+    if !cfg!(unix) {
+        return browser::UNSUPPORTED_OS;
+    }
+    let Some(socket) = socket else {
+        return browser::PATH_TOO_LONG;
+    };
+    if let Some(env) = browser_env {
+        if host_setup::registered(&env.user_home, &env.impeccable_home, env.config_home.as_deref()) {
+            return browser::NOT_CONNECTED;
+        }
+        if host_setup::has_browser(&env.user_home, env.config_home.as_deref()) {
+            return browser::NOT_REGISTERED;
+        }
+        if host_setup::has_sandboxed_browser(&env.user_home) {
+            return browser::SANDBOXED_CHROME;
+        }
+        return browser::NO_CHROME;
+    }
+    if socket.parent().is_some_and(|dir| dir.join("host").is_file()) {
+        browser::NOT_CONNECTED
+    } else {
+        browser::NOT_REGISTERED
+    }
 }
 
 /// An agent's name in a form the service always accepts as a session label: plain ASCII letters, digits and
@@ -1018,7 +1093,13 @@ fn land_one(
 }
 
 /// A browser tool's call, answered over the relay; None for anything else.
-fn browsed(request: &Value, socket: &std::path::Path, agent: &str, link: &mut Option<browser::Link>) -> Option<Value> {
+fn browsed(
+    request: &Value,
+    socket: &std::path::Path,
+    browser_env: Option<&BrowserEnv>,
+    agent: &str,
+    link: &mut Option<browser::Link>,
+) -> Option<Value> {
     if request.get("method").and_then(Value::as_str) != Some("tools/call") {
         return None;
     }
@@ -1029,7 +1110,7 @@ fn browsed(request: &Value, socket: &std::path::Path, agent: &str, link: &mut Op
         *link = browser::Link::connect(socket, agent);
     }
     let answer = match link.as_mut() {
-        None => Err(browser::GONE.to_string()),
+        None => Err(browser_unreachable(Some(socket), browser_env).to_string()),
         Some(l) => l.call(name, &args),
     };
     Some(match answer {
