@@ -156,7 +156,9 @@ fn spawn_refresh(account: &Account) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     impeccable_common::proc::detach(&mut cmd);
-    let _ = cmd.spawn();
+    // The protected spawn: on Windows a plain spawn inherits the caller's output pipes, so a
+    // script capturing `--help` would wait for this read.
+    let _ = impeccable_common::proc::spawn_worker(&mut cmd);
 }
 
 /// Boots that find a kept answer stale within this long of a started refresh start no other.

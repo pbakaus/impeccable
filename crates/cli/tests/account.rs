@@ -1098,18 +1098,24 @@ fn context_names_a_paid_plan_from_files_alone_and_only_while_sign_in_is_offered(
     }
     assert_eq!(plan_lines(), "PLAN: pro");
 
-    // A machine signed in days ago: help shows the commands from the last copy without asking the
-    // service (which now says Free), and starts the read that drops them from the next run on.
     let help_lists = || String::from_utf8_lossy(&impeccable(&env, &["--help"]).output().unwrap().stdout).contains("\n  journeys ");
-    fake.route("GET", "/cli/v1/entitlement", 200, vec![("content-type", "application/json".to_string())], serde_json::json!({ "pro": false, "reason": "not_entitled", "plan": "free" }).to_string());
-    std::fs::write(dir.join("plan"), "team 1\n").unwrap();
-    offer("1 1\n");
     // The read the lapsed copy above started claimed this minute; let help claim its own.
     for e in std::fs::read_dir(&dir).unwrap().flatten() {
         if e.file_name().to_string_lossy().starts_with("plan.started-") {
             std::fs::remove_file(e.path()).unwrap();
         }
     }
+    // A lapsed Free copy shows nothing and starts no read.
+    std::fs::write(dir.join("plan"), "free 1\n").unwrap();
+    offer("1 1\n");
+    let reads = fake.hits("/cli/v1/entitlement");
+    assert!(!help_lists());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(fake.hits("/cli/v1/entitlement"), reads);
+    // A machine signed in days ago: help shows the commands from the last copy without asking the
+    // service (which now says Free), and starts the read that drops them from the next run on.
+    fake.route("GET", "/cli/v1/entitlement", 200, vec![("content-type", "application/json".to_string())], serde_json::json!({ "pro": false, "reason": "not_entitled", "plan": "free" }).to_string());
+    std::fs::write(dir.join("plan"), "team 1\n").unwrap();
     assert!(help_lists());
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !std::fs::read_to_string(dir.join("plan")).is_ok_and(|s| s.starts_with("free ")) {

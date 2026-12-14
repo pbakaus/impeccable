@@ -1152,11 +1152,12 @@ fn help_for(open: bool, paid: bool) -> String {
 }
 
 /// Whether this sign-in's last-known plan has the commands `impeccable pro` lists, from files
-/// alone even past the copy's day. A signed-in machine with a lapsed copy starts the background
-/// `plan-refresh` `context` starts, so the next run follows the service; signed out starts nothing.
+/// alone even past the copy's day. Only then does a lapsed copy start the background
+/// `plan-refresh` `context` starts, so the next run follows the service; signed out, Free and
+/// sign-in closed start nothing.
 fn plan_commands_here(io: &Io) -> bool {
     let paid = impeccable_account::plan_hint::last_known(io).is_some();
-    if impeccable_account::plan_hint::claim_refresh(io) {
+    if paid && impeccable_account::plan_hint::claim_refresh(io) {
         crate::setup_report::spawn_refresh(io, "plan-refresh");
     }
     paid
