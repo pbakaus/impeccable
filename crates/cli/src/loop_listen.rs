@@ -881,6 +881,97 @@ fn post_wake(url: &Url, body: &str, deadline: Option<Instant>) -> Result<(), Str
     Ok(())
 }
 
+#[cfg(unix)]
+mod exec_reaper {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::Once;
+
+    const MAX_PGIDS: usize = 16;
+    const SIGNALS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
+
+    static ARM: Once = Once::new();
+    static ACTIVE_PGIDS: [AtomicI32; MAX_PGIDS] = [const { AtomicI32::new(0) }; MAX_PGIDS];
+
+    pub(super) struct Guard {
+        slot: Option<usize>,
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            if let Some(idx) = self.slot {
+                ACTIVE_PGIDS[idx].store(0, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn is_default(sig: libc::c_int) -> bool {
+        // SAFETY: query-only sigaction call with a zeroed out-parameter.
+        unsafe {
+            let mut old: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_DFL
+        }
+    }
+
+    pub(super) fn kill_group(pgid: i32) {
+        if pgid > 0 {
+            // SAFETY: kill(2) is async-signal-safe; negative pgid signals the whole group.
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_registered(pid: u32) -> bool {
+        let pgid = pid as i32;
+        ACTIVE_PGIDS
+            .iter()
+            .any(|slot| slot.load(Ordering::SeqCst) == pgid)
+    }
+
+    extern "C" fn on_signal(sig: libc::c_int) {
+        // SAFETY: only async-signal-safe calls (atomic loads, kill(2), signal(2), raise(2)).
+        for slot in &ACTIVE_PGIDS {
+            kill_group(slot.load(Ordering::SeqCst));
+        }
+        unsafe {
+            libc::signal(sig, libc::SIG_DFL);
+            libc::raise(sig);
+        }
+    }
+
+    pub(super) fn arm() {
+        ARM.call_once(|| {
+            // Only claim signals still at SIG_DFL so inherited SIG_IGN (e.g. background job
+            // SIGINT or nohup SIGHUP) and caller-installed handlers stay untouched.
+            for sig in SIGNALS {
+                if is_default(sig) {
+                    unsafe {
+                        libc::signal(sig, on_signal as *const () as libc::sighandler_t);
+                    }
+                }
+            }
+        });
+    }
+
+    pub(super) fn register(pid: u32) -> Guard {
+        arm();
+        let pgid = pid as i32;
+        if pgid <= 0 {
+            return Guard { slot: None };
+        }
+        for (idx, slot) in ACTIVE_PGIDS.iter().enumerate() {
+            if slot
+                .compare_exchange(0, pgid, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                return Guard { slot: Some(idx) };
+            }
+        }
+        Guard { slot: None }
+    }
+}
+
 fn kill_exec_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     unsafe {
@@ -946,6 +1037,8 @@ fn run_exec(
         .env("IMPECCABLE_SESSION", notice.session.as_deref().unwrap_or(""))
         .spawn()
         .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    let _reap_guard = exec_reaper::register(child.id());
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(json_line.as_bytes());
         let _ = stdin.write_all(b"\n");
@@ -3417,19 +3510,48 @@ mod tests {
 
         #[cfg(unix)]
         {
+            fn is_process_running(pid: i32) -> bool {
+                if unsafe { libc::kill(pid, 0) } != 0 {
+                    return false;
+                }
+                #[cfg(target_os = "linux")]
+                if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                    if let Some((_, tail)) = stat.rsplit_once(')') {
+                        if matches!(tail.split_whitespace().next(), Some("Z" | "X")) {
+                            return false;
+                        }
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                if let Ok(out) = Command::new("ps")
+                    .args(["-o", "state=", "-p", &pid.to_string()])
+                    .output()
+                {
+                    let state = String::from_utf8_lossy(&out.stdout);
+                    let trimmed = state.trim();
+                    if trimmed.is_empty() || trimmed.starts_with('Z') {
+                        return false;
+                    }
+                }
+                true
+            }
+
             let pid_str = std::fs::read_to_string(&pid_file).unwrap();
             let grandchild_pid: i32 = pid_str.trim().parse().unwrap();
-            // Give the kernel a brief moment to reap the SIGKILLed grandchild from the process table.
-            let mut alive = true;
+            // Poll briefly until the SIGKILLed grandchild is no longer running (tolerates
+            // unreaped zombies in containers whose PID 1 does not reap orphans).
+            let mut running = true;
             for _ in 0..20 {
-                let rc = unsafe { libc::kill(grandchild_pid, 0) };
-                if rc != 0 {
-                    alive = false;
+                if !is_process_running(grandchild_pid) {
+                    running = false;
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            assert!(!alive, "grandchild process {grandchild_pid} survived --timeout");
+            assert!(
+                !running,
+                "grandchild process {grandchild_pid} survived --timeout"
+            );
         }
         let _ = std::fs::remove_dir_all(&tmp);
 
@@ -3437,6 +3559,80 @@ mod tests {
         assert!(
             elapsed < Duration::from_millis(1600),
             "slow --exec outlasted --timeout: {elapsed:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_reaper_kills_registered_process_group_on_interrupt() {
+        let tmp = std::env::temp_dir().join(format!("loop-listen-reaper-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let pid_file = tmp.join("grandchild.pid");
+        let cmd_str = format!("sleep 10 & echo $! > '{}'; wait", pid_file.display());
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &cmd_str]).stdin(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn().unwrap();
+        let guard = exec_reaper::register(child.id());
+
+        // Wait until the grandchild writes its PID.
+        let mut grandchild_pid = None;
+        for _ in 0..40 {
+            if let Ok(s) = std::fs::read_to_string(&pid_file) {
+                if let Ok(pid) = s.trim().parse::<i32>() {
+                    grandchild_pid = Some(pid);
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let grandchild_pid = grandchild_pid.expect("grandchild pid not written");
+
+        let child_pid = child.id();
+        assert!(exec_reaper::is_registered(child_pid));
+
+        exec_reaper::kill_group(child_pid as i32);
+        let _ = child.wait();
+        drop(guard);
+        assert!(!exec_reaper::is_registered(child_pid));
+
+        let mut running = true;
+        for _ in 0..20 {
+            let alive = if unsafe { libc::kill(grandchild_pid, 0) } != 0 {
+                false
+            } else {
+                #[cfg(target_os = "linux")]
+                {
+                    std::fs::read_to_string(format!("/proc/{grandchild_pid}/stat"))
+                        .ok()
+                        .and_then(|s| s.rsplit_once(')').map(|(_, t)| t.to_string()))
+                        .and_then(|t| t.split_whitespace().next().map(str::to_string))
+                        .is_none_or(|st| !matches!(st.as_str(), "Z" | "X"))
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    Command::new("ps")
+                        .args(["-o", "state=", "-p", &grandchild_pid.to_string()])
+                        .output()
+                        .ok()
+                        .map(|o| {
+                            let s = String::from_utf8_lossy(&o.stdout);
+                            let t = s.trim();
+                            !t.is_empty() && !t.starts_with('Z')
+                        })
+                        .unwrap_or(false)
+                }
+            };
+            if !alive {
+                running = false;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(
+            !running,
+            "grandchild process {grandchild_pid} survived interrupt reaper"
         );
     }
 }
