@@ -55,6 +55,17 @@ const JOURNEY_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 /// How long a journey may wait for the person's Chrome.
 const BROWSER_WAIT: Duration = Duration::from_secs(2 * 60);
 
+/// How long an allowed journey waits for a busy Chrome before the command
+/// says so, once.
+const BUSY_NOTE: Duration = Duration::from_secs(30);
+
+/// [`BUSY_NOTE`], unless a test shortens it with `IMPECCABLE_TEST_BUSY_NOTE_MS`.
+fn busy_note(io: &Io) -> Duration {
+    io.env("IMPECCABLE_TEST_BUSY_NOTE_MS")
+        .and_then(|v| v.parse().ok())
+        .map_or(BUSY_NOTE, Duration::from_millis)
+}
+
 /// [`BROWSER_WAIT`], unless a test shortens it with
 /// `IMPECCABLE_TEST_BROWSER_WAIT_MS`.
 fn browser_wait(io: &Io) -> Duration {
@@ -1067,11 +1078,12 @@ fn journey(
     } else {
         page.clone()
     };
-    // Allowed up front, to a Chrome that acts on it: Chrome starts it with no
-    // page, so none is opened here to put a second Start in front of the person.
+    // Allowed, by the service's word, to a Chrome that acts on it: Chrome starts
+    // it with no page, so none is opened here to put a second Start in front of
+    // the person.
     let words = if !chrome {
         "Watch it here:"
-    } else if a.allow_site.is_some() && approve::starts_by_itself(&started) {
+    } else if approve::starts_by_itself(&started) {
         "Chrome starts it by itself once it's free, no click needed. Follow along here:"
     } else if open(io, a.json, &hand_off) {
         "It's in your Chrome now:"
@@ -1293,6 +1305,9 @@ fn watch(
     let mut shown = 0;
     let mut misses = 0;
     let mut waiting_since: Option<Instant> = None;
+    // Since when the journey has waited, allowed, for a busy Chrome, and whether that was said.
+    let mut busy_since: Option<Instant> = None;
+    let mut busy_said = false;
     let mut first = true;
     // `journeys status` with no --wait: one look, tried once more if it goes unanswered.
     let one_look = limit == Some(Duration::ZERO);
@@ -1399,16 +1414,33 @@ fn watch(
                     }
                     return Ok(done);
                 }
+                // A journey allowed to a Chrome that acts on it waits there
+                // while Chrome walks another one: said once, in text, if it
+                // goes on a while.
+                let busy = status.state == "waiting_for_browser"
+                    && chrome
+                    && asking.is_none()
+                    && approve::starts_by_itself(&status.raw);
+                if !busy {
+                    busy_since = None;
+                } else if !busy_said
+                    && !say.json
+                    && limit.is_none()
+                    && busy_since.get_or_insert_with(Instant::now).elapsed() >= busy_note(io)
+                {
+                    busy_said = true;
+                    say.out(io, "Chrome is still busy with another journey. This one starts when it's free.");
+                }
                 // Only the person's Chrome can fail to turn up; the cloud
                 // browser's wait counts towards the overall timeout. A question
-                // open here is the person's time, not Chrome's. A journey allowed
-                // to a Chrome that acts on it waits there while Chrome walks
-                // another one: the service's own wait ends it, with why.
+                // open here is the person's time, not Chrome's. An allowed
+                // journey waiting for a busy Chrome is ended by the service's own
+                // wait, with why.
                 if status.state == "waiting_for_browser"
                     && chrome
                     && limit.is_none()
                     && asking.is_none()
-                    && !approve::starts_by_itself(&status.raw)
+                    && !busy
                 {
                     let since = *waiting_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= browser_wait(io) {

@@ -3,9 +3,10 @@
 //! before a risky step (`journeys answer`), and whether Chrome is there at
 //! all. A terminal start has no plan to confirm: each risky step is asked.
 //!
-//! The service sends `needs` while a journey waits on the person and
-//! `chrome` for a Chrome journey; both are optional, so an older service
-//! simply never asks. Answers go to `POST /cli/v1/journeys/<id>/answer`.
+//! The service sends `needs` while a journey waits on the person, `chrome`
+//! for a Chrome journey, and `allowed` while Chrome starts it by itself once
+//! free; all are optional, so an older service simply never asks. Answers go
+//! to `POST /cli/v1/journeys/<id>/answer`.
 use super::{plain, Ctx, Door, Say, Stop, JOURNEYS};
 use crate::http::ApiError;
 use crate::session::SessionError;
@@ -281,11 +282,16 @@ pub(super) fn gave_up_line(v: &Value) -> Option<&'static str> {
     why_line(if v["needs"]["kind"] == "site" { "site-not-allowed" } else { "not-picked-up" })
 }
 
-/// Whether Chrome starts this journey by itself: it is connected, acts on
-/// grants, and the journey waits on nobody (its site was allowed). Chrome
-/// starts it once it isn't walking another journey.
+/// Whether Chrome starts this journey by itself once it isn't walking
+/// another one: the service says the journey carries the person's allow
+/// (`allowed: true`), to a Chrome that is connected and acts on grants, and
+/// it waits on nobody. Without `allowed` (an older service, or a journey
+/// Chrome won't start by itself) it is `false`: the two can't be told apart.
 pub(super) fn starts_by_itself(v: &Value) -> bool {
-    v["chrome"]["connected"] == true && v["chrome"]["grants"] == true && v.get("needs").is_none()
+    v["allowed"] == true
+        && v["chrome"]["connected"] == true
+        && v["chrome"]["grants"] == true
+        && v.get("needs").is_none()
 }
 
 /// "20s ago", "3m ago", "2h ago", "4d ago" from an ISO time in UTC.

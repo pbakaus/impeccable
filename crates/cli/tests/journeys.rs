@@ -562,18 +562,25 @@ fn what_a_journey_waits_on_is_answered_from_the_terminal() {
     // Allowed up front, to a Chrome that acts on it: it starts by itself, so the person isn't sent to the page to press
     // a second Start. An extension that takes it only in Chrome still needs that page.
     let page = format!("{}/app/acme/journeys/j1", fake.url);
-    let sent_to = |allow: bool, grants: bool| {
+    let sent_to = |allow: bool, grants: bool, allowed: bool| {
         let chrome = json!({ "connected": true, "seenAt": null, "grants": grants });
-        answer(&fake, "POST", START, 200, json!({ "id": "j1", "state": "queued", "device": "mobile", "page": page, "chrome": chrome }));
+        let mut v = json!({ "id": "j1", "state": "queued", "device": "mobile", "page": page, "chrome": chrome });
+        if allowed {
+            v["allowed"] = json!(true);
+        }
+        answer(&fake, "POST", START, 200, v);
         let allow = if allow { &["--allow-site"][..] } else { &[] };
         let out = run(&[&["journeys", "add a todo", "--url", "https://shop.example", "--repo", "acme/storefront", "--detach", "--json"][..], allow].concat());
         assert_eq!(out.status.code(), Some(0));
         // The line above the page's link.
         String::from_utf8_lossy(&out.stderr).lines().nth(1).unwrap_or_default().to_string()
     };
-    let by_itself = sent_to(true, true);
-    assert_ne!(by_itself, sent_to(false, true));
-    assert_eq!(sent_to(true, false), sent_to(false, true));
+    let by_itself = sent_to(true, true, true);
+    let to_page = sent_to(false, true, false);
+    assert_ne!(by_itself, to_page);
+    assert_eq!(sent_to(true, false, false), to_page);
+    // Only the service's word says Chrome will start it: without `allowed`, --allow-site still opens the page.
+    assert_eq!(sent_to(true, true, false), to_page);
     // Chrome may be walking another journey: the start is promised for when it is free, never at once.
     assert!(by_itself.contains("once it's free"), "{by_itself}");
     // One of Impeccable's own pages: Impeccable's browser is offered only where it can reach the page, never for an
@@ -689,29 +696,44 @@ fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
     assert_eq!(gave_up(Value::Null, Value::Null), away);
     let chrome_only = gave_up(json!({ "connected": true, "seenAt": null, "grants": false }), Value::Null);
     let not_allowed = gave_up(acts.clone(), json!({ "kind": "site", "origin": "https://shop.example", "since": "2999-01-01T00:00:00.000Z" }));
-    assert!(away != chrome_only && away != not_allowed && chrome_only != not_allowed, "{away}\n{chrome_only}\n{not_allowed}");
+    // Chrome there and acting on grants, nothing needed, but the service doesn't say the journey is allowed: it may be
+    // one Chrome never starts, so the command's own wait still ends it.
+    let had_it = gave_up(acts.clone(), Value::Null);
+    let lines = [&away, &chrome_only, &not_allowed, &had_it];
+    for (i, line) in lines.iter().enumerate() {
+        assert!(lines.iter().filter(|l| l == &line).count() == 1, "{i}: {lines:?}");
+    }
 
-    // Allowed, to a Chrome that acts on it: it waits there while Chrome walks another journey, so the command keeps
-    // following it, past its own wait and never calling it off, until the service's own wait ends it.
-    started(&fake);
-    let mut v = waiting(Value::Null);
-    v.as_object_mut().unwrap().remove("needs");
-    v["chrome"] = acts;
-    answer(&fake, "GET", ONE, 200, v);
-    let (cancels, read) = (fake.hits("/cli/v1/journeys/j1/cancel"), fake.hits(ONE));
-    let child = impeccable(&env, &["journeys", "add a todo", "--url", "https://shop.example", "--repo", "acme/storefront", "--json"])
-        .env("IMPECCABLE_TEST_BROWSER_WAIT_MS", "0")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    fake.wait_for_hits(ONE, read + 2);
-    let mut v = status("failed", Value::Null);
-    (v["error"], v["why"], v["steps"]) = (json!("no-browser"), json!("not-picked-up"), json!([]));
-    answer(&fake, "GET", ONE, 200, v);
-    let out = child.wait_with_output().unwrap();
-    assert_eq!((out.status.code(), &stdout_json(&out)["state"]), (Some(1), &json!("failed")));
-    assert_eq!(fake.hits("/cli/v1/journeys/j1/cancel"), cancels);
+    // Allowed, by the service's word, to a Chrome that acts on it: it waits there while Chrome walks another journey,
+    // so the command keeps following it, past its own wait and never calling it off, until the service's own wait ends
+    // it. A long wait is said once, in text only: stdout stays one JSON object with --json.
+    let follow = |json: bool, note_ms: Option<&str>| {
+        started(&fake);
+        let mut v = waiting(Value::Null);
+        v.as_object_mut().unwrap().remove("needs");
+        (v["chrome"], v["allowed"]) = (acts.clone(), json!(true));
+        answer(&fake, "GET", ONE, 200, v);
+        let (cancels, read) = (fake.hits("/cli/v1/journeys/j1/cancel"), fake.hits(ONE));
+        let json = if json { &["--json"][..] } else { &[] };
+        let mut cmd = impeccable(&env, &[&["journeys", "add a todo", "--url", "https://shop.example", "--repo", "acme/storefront"][..], json].concat());
+        cmd.env("IMPECCABLE_TEST_BROWSER_WAIT_MS", "0");
+        if let Some(ms) = note_ms {
+            cmd.env("IMPECCABLE_TEST_BUSY_NOTE_MS", ms);
+        }
+        let child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        fake.wait_for_hits(ONE, read + 2);
+        let mut v = status("failed", Value::Null);
+        (v["error"], v["why"], v["steps"]) = (json!("no-browser"), json!("not-picked-up"), json!([]));
+        answer(&fake, "GET", ONE, 200, v);
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(fake.hits("/cli/v1/journeys/j1/cancel"), cancels);
+        out
+    };
+    let out = follow(true, Some("0"));
+    assert_eq!(stdout_json(&out)["state"], json!("failed"));
+    let text = |note_ms| String::from_utf8_lossy(&follow(false, note_ms).stdout).lines().count();
+    assert_eq!(text(Some("0")), text(None) + 1);
 }
 
 #[test]

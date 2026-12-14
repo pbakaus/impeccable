@@ -3997,10 +3997,15 @@ the last read: Chrome not connected, or no `chrome` sent, keeps the general
 line; connected with `grants` false says nobody pressed Start; connected
 otherwise says nobody allowed the site (a `site` need standing) or that
 Chrome had it but didn't start it, in the words of `why`. That wait doesn't
-run while the last read says Chrome is connected and acts on grants with no
-`needs` (the journey is allowed and waits for Chrome to finish another
-one): the command follows it on, within the 20-minute limit, until it starts
-or the service's own wait ends it (`failed`, `no-browser`, with `why`).
+run while the last read carries `allowed: true` (the service's word that the
+journey carries the person's allow and Chrome starts it by itself once free)
+and says Chrome is connected and acts on grants, with no `needs`: the
+journey waits for Chrome to finish another one, and the command follows it
+on, within the 20-minute limit, until it starts or the service's own wait
+ends it (`failed`, `no-browser`, with `why`). After 30 seconds of that, text
+mode prints once that Chrome is still busy and the journey starts when it is
+free (nothing with `--json`). Without `allowed` the 2-minute wait runs as
+above, whatever `chrome` says.
 
 `--pr`: a start refused `no-preview` is asked again (after 2 s, then
 doubling to every 15 s) for up to 3 minutes, with progress on stderr;
@@ -4105,10 +4110,12 @@ For a journey in Chrome that the command is following, it opens the page with
 `from=terminal` added to the query, and the replay at the end, only when
 someone is at the terminal: never under `CI`, with `--json`, or when stdout
 is not a terminal. `IMPECCABLE_NO_BROWSER=1` opens nothing either (`--help`
-says both). A start with `--allow-site` whose answer says Chrome is
-connected and acts on grants (`chrome.connected` and `chrome.grants` true,
-no `needs`) opens nothing: Chrome starts it with no page once it isn't
-walking another journey, and the line above the link says so. The link is printed either way, with a line saying the journey
+says both). A start whose answer carries `allowed: true`, with Chrome
+connected and acting on grants (`chrome.connected` and `chrome.grants` true,
+no `needs`), opens nothing: Chrome starts it with no page once it isn't
+walking another journey, and the line above the link says so. Without
+`allowed` the page opens, `--allow-site` or not: a service that doesn't send
+it can't be told from one saying Chrome won't start the journey by itself. The link is printed either way, with a line saying the journey
 waits in Chrome for that page to be opened when it was not. Followed with
 `--json`, stderr carries the start line, the link and one line at the end
 saying how it ended. Text from the service is printed without its
