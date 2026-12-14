@@ -280,28 +280,42 @@ function notice(host) {
   void Promise.resolve(chrome.action.setBadgeBackgroundColor?.({ color: ASK_BADGE_BG })).catch(() => undefined);
   void Promise.resolve(chrome.action.setBadgeTextColor?.({ color: ASK_BADGE_FG })).catch(() => undefined);
   void Promise.resolve(chrome.action.setBadgeText({ text: '?' })).catch(() => undefined);
-  // Chrome refuses sidePanel.open() without a user gesture, so open a focused extension popup window carrying the
-  // trusted panel UI whenever no side panel is already showing for this run; if a side panel is open, bring its window forward.
-  const panelVisible = Boolean(panelBefore?.open || panelBefore?.openedTabs?.size);
-  if (panelVisible && Number.isInteger(panelBefore?.windowId)) {
-    void Promise.resolve(chrome.windows?.update?.(panelBefore.windowId, { focused: true })).catch(() => undefined);
-  } else if (!panelVisible && typeof chrome.windows?.create === 'function') {
-    void Promise.resolve(chrome.windows.create({
+  // Chrome refuses sidePanel.open() without a user gesture, and panels are tab-scoped (ops.open activates a new tab),
+  // so check live SIDE_PANEL contexts on the active tab now rather than trusting session-start state.
+  void (async () => {
+    const [contexts, [front] = []] = await Promise.all([
+      Promise.resolve(chrome.runtime.getContexts?.({ contextTypes: ['SIDE_PANEL'] })).catch(() => null),
+      Promise.resolve(chrome.tabs?.query?.({ active: true, lastFocusedWindow: true })).catch(() => []),
+    ]);
+    if (done) return;
+    const activeWindowId = front?.windowId ?? panelBefore?.windowId ?? null;
+    const activeTabId = (walk?.agent && Number.isInteger(walk.tabId)) ? walk.tabId : (front?.id ?? null);
+    const livePanel = (activeTabId !== null && Boolean(panelBefore?.openedTabs?.has(activeTabId)))
+      || (Array.isArray(contexts) && contexts.some((ctx) =>
+        (activeWindowId === null || ctx.windowId === activeWindowId)
+        && (ctx.tabId == null || ctx.tabId === -1 || (activeTabId !== null && ctx.tabId === activeTabId))));
+    if (livePanel) {
+      if (Number.isInteger(activeWindowId)) {
+        void Promise.resolve(chrome.windows?.update?.(activeWindowId, { focused: true })).catch(() => undefined);
+      }
+      return;
+    }
+    if (typeof chrome.windows?.create !== 'function') return;
+    const win = await Promise.resolve(chrome.windows.create({
       url: chrome.runtime.getURL('walks/panel/panel.html?prompt=site'),
       type: 'popup',
       focused: true,
       width: 380,
       height: 440,
-    })).then((win) => {
-      if (!Number.isInteger(win?.id)) return;
-      if (done) {
-        void Promise.resolve(chrome.windows.remove?.(win.id)).catch(() => undefined);
-        return;
-      }
-      ownPromptId = win.id;
-      promptWindowId = win.id;
-    }).catch(() => undefined);
-  }
+    })).catch(() => null);
+    if (!Number.isInteger(win?.id)) return;
+    if (done) {
+      void Promise.resolve(chrome.windows.remove?.(win.id)).catch(() => undefined);
+      return;
+    }
+    ownPromptId = win.id;
+    promptWindowId = win.id;
+  })();
   return () => {
     done = true;
     post(port, { event: 'ask-site-done', host });
@@ -315,23 +329,22 @@ function notice(host) {
     void Promise.resolve(chrome.action.setBadgeText({ text: '' })).catch(() => undefined);
   };
 }
-// The person's click on the notice is their press: focus the approval popup if open, else open the side panel.
+// The person's click on the notice is their press: focus the approval popup if open and open the side panel on the agent's tab.
 chrome.notifications?.onClicked.addListener((id) => {
   if (id !== NOTICE) return;
   if (promptWindowId !== null) {
     void Promise.resolve(chrome.windows?.update?.(promptWindowId, { focused: true })).catch(() => undefined);
+  }
+  const targetTabId = (walk?.agent && Number.isInteger(walk.tabId)) ? walk.tabId : Number.isInteger(panelBefore?.tabId) ? panelBefore.tabId : null;
+  if (targetTabId !== null) {
+    if (panelBefore && !(panelBefore.open && targetTabId === panelBefore.tabId)) panelBefore.openedTabs.add(targetTabId);
+    void openTabPanel(targetTabId);
   } else {
-    const targetTabId = (walk?.agent && Number.isInteger(walk.tabId)) ? walk.tabId : Number.isInteger(panelBefore?.tabId) ? panelBefore.tabId : null;
-    if (targetTabId !== null) {
-      if (panelBefore && !(panelBefore.open && targetTabId === panelBefore.tabId)) panelBefore.openedTabs.add(targetTabId);
-      void openTabPanel(targetTabId);
-    } else {
-      void chrome.tabs?.query?.({ active: true, lastFocusedWindow: true }).then(([front]) => {
-        if (!Number.isInteger(front?.id)) return;
-        if (panelBefore && !(panelBefore.open && front.id === panelBefore.tabId)) panelBefore.openedTabs.add(front.id);
-        return openTabPanel(front.id);
-      }).catch(() => undefined);
-    }
+    void chrome.tabs?.query?.({ active: true, lastFocusedWindow: true }).then(([front]) => {
+      if (!Number.isInteger(front?.id)) return;
+      if (panelBefore && !(panelBefore.open && front.id === panelBefore.tabId)) panelBefore.openedTabs.add(front.id);
+      return openTabPanel(front.id);
+    }).catch(() => undefined);
   }
   void Promise.resolve(chrome.notifications.clear(NOTICE)).catch(() => undefined);
 });

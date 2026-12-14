@@ -226,8 +226,12 @@ describe('agent session', () => {
         core.asked.push(msg);
         return core.answer(msg);
       },
-      // Whether the side panel is open: as each test says.
-      async getContexts({ contextTypes }) { return contextTypes.includes('SIDE_PANEL') ? panel.windows.map((windowId) => ({ contextType: 'SIDE_PANEL', windowId })) : []; },
+      // Whether the side panel is open: as each test says (number = window-wide, or { windowId, tabId }).
+      async getContexts({ contextTypes }) {
+        return contextTypes.includes('SIDE_PANEL')
+          ? panel.windows.map((entry) => (typeof entry === 'number' ? { contextType: 'SIDE_PANEL', windowId: entry } : { contextType: 'SIDE_PANEL', ...entry }))
+          : [];
+      },
       connectNative(name) {
         assert.equal(name, 'style.impeccable.browser');
         const port = {
@@ -906,6 +910,19 @@ describe('agent session', () => {
         'must emit id-less ask-site-done event frame after Allow',
       );
       assert.equal(shown.badge, '');
+
+      // Even if a side panel was open on the original tab (tab 3), moving to a new site on the agent's own tab
+      // (tab 11, where no tab-scoped side panel is open) must still open a focused approval popup.
+      panel.windows = [{ windowId: 1, tabId: 3 }];
+      const popupsBeforeSecond = shown.popups.length;
+      const secondAsk = call('browser_act', { op: 'goto', url: 'https://second.example/' });
+      await until(() => current().ask?.kind === 'site' && shown.popups.length > popupsBeforeSecond, 'approval popup on second site');
+      assert.deepEqual(await press('no'), { ok: true });
+      const secondRes = await secondAsk;
+      assert.equal(secondRes.isError, true);
+      assert.match(said(secondRes), /didn’t allow second\.example/);
+      panel.windows = [];
+
       await call('browser_end');
       toExtension({ type: 'agent-gone' });
 
