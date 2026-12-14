@@ -23,16 +23,21 @@ use ureq::rustls;
 use url::Url;
 
 const USAGE: &str = "\
-Usage: impeccable loop listen [--wake <url>] [--exec <cmd>] [--workspace <slug>] [--replay] [--once]
+Usage: impeccable loop listen [--wake <url>] [--exec <cmd>] [--workspace <slug>] [--item <id>] [--session <name>] [--wait-one] [--timeout <sec>] [--replay] [--once]
 
 Listens for newly answered Loop cards and wakes your local or remote agent harness.
-Starts from now by default (never replays older deliveries unless --replay is passed).
+Starts from now by default (never replays older deliveries unless --replay is passed;
+passing --item <id> also delivers an already-pending notice for that specific card).
 Without --wake or --exec, writes one JSON notice per line to stdout.
 
 Options:
   --wake <url>       POST each zero-content delivery notice as JSON to <url> (http or https)
   --exec <cmd>       Run <cmd> for each delivery (JSON on stdin, IMPECCABLE_* env vars)
   --workspace <slug> Watch only one workspace ('-' for personal, or an org slug)
+  --item <id>        Watch only one Loop card id (also catches fast answers before connect)
+  --session <name>   Watch only deliveries for one session name (`from`)
+  --wait-one         Exit 0 after dispatching the first matching delivery (for background tasks)
+  --timeout <sec>    Stop waiting and exit 124 after <sec> seconds (1..=86400)
   --replay           Also deliver pending notices that existed before listen started
   --once             Drain pending deliveries once and exit
 ";
@@ -40,20 +45,32 @@ Options:
 const PING_INTERVAL: Duration = Duration::from_secs(10);
 const PONG_TIMEOUT: Duration = Duration::from_secs(30);
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
+const MAX_TIMEOUT_SECS: u64 = 86_400;
+const EXIT_TIMEOUT: i32 = 124;
 const MAX_FRAME_BYTES: usize = 65_536;
 const MAX_DRAIN_PAGES: usize = 1_000;
 const SEEN_CAP: usize = 4_096;
 const WORKER_COUNT: usize = 4;
 const DISPATCH_QUEUE_CAP: usize = 128;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Options {
     wake: Option<Url>,
     exec: Option<String>,
     workspace: Option<String>,
+    item: Option<String>,
+    session: Option<String>,
+    wait_one: bool,
+    timeout: Option<Duration>,
     replay: bool,
     once: bool,
     help: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListenOutcome {
+    Done,
+    TimedOut,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,14 +318,7 @@ impl Drop for DispatchPool {
 }
 
 fn parse_args(args: &[String]) -> Result<Options, String> {
-    let mut opts = Options {
-        wake: None,
-        exec: None,
-        workspace: None,
-        replay: false,
-        once: false,
-        help: false,
-    };
+    let mut opts = Options::default();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -318,6 +328,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             }
             "--replay" => opts.replay = true,
             "--once" => opts.once = true,
+            "--wait-one" => opts.wait_one = true,
             "--wake" => {
                 if opts.wake.is_some() {
                     return Err("--wake may be given only once.".into());
@@ -349,10 +360,60 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
                 }
                 opts.workspace = Some(ws.to_ascii_lowercase());
             }
+            "--item" => {
+                if opts.item.is_some() {
+                    return Err("--item may be given only once.".into());
+                }
+                let id = iter.next().ok_or("--item requires a card id.")?.trim();
+                if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_graphic()) {
+                    return Err(format!("Invalid --item id: {id}"));
+                }
+                opts.item = Some(id.to_string());
+            }
+            "--session" => {
+                if opts.session.is_some() {
+                    return Err("--session may be given only once.".into());
+                }
+                let name = iter.next().ok_or("--session requires a session name.")?.trim();
+                if name.is_empty() || name.chars().count() > 80 {
+                    return Err("Invalid --session name.".into());
+                }
+                opts.session = Some(name.to_string());
+            }
+            "--timeout" => {
+                if opts.timeout.is_some() {
+                    return Err("--timeout may be given only once.".into());
+                }
+                let raw = iter.next().ok_or("--timeout requires seconds.")?.trim();
+                let secs: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("Invalid --timeout seconds: {raw}"))?;
+                if secs == 0 || secs > MAX_TIMEOUT_SECS {
+                    return Err(format!("--timeout must be between 1 and {MAX_TIMEOUT_SECS} seconds."));
+                }
+                opts.timeout = Some(Duration::from_secs(secs));
+            }
             other => return Err(format!("Unknown loop listen argument: {other}\n{USAGE}")),
         }
     }
+    if opts.once && opts.wait_one {
+        return Err("--once and --wait-one cannot be used together.".into());
+    }
     Ok(opts)
+}
+
+fn matches_filter(notice: &Notice, opts: &Options) -> bool {
+    if let Some(ref item_id) = opts.item {
+        if notice.item_id != *item_id {
+            return false;
+        }
+    }
+    if let Some(ref session) = opts.session {
+        if notice.session.as_deref() != Some(session.as_str()) {
+            return false;
+        }
+    }
+    true
 }
 
 fn valid_workspace(s: &str) -> bool {
@@ -405,7 +466,11 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
         };
     }
     match listen_loop(&account, &opts, io, None, RETRY_INTERVAL) {
-        Ok(()) => 0,
+        Ok(ListenOutcome::Done) => 0,
+        Ok(ListenOutcome::TimedOut) => {
+            io.err("Timed out waiting for a Loop delivery.\n");
+            EXIT_TIMEOUT
+        }
         Err(e) => {
             io.err(&format!("{e}\n"));
             1
@@ -478,17 +543,21 @@ fn events_url(issuer: &str, listener: &str, workspace: Option<&str>) -> String {
     url
 }
 
-/// Advances `tracker` past all deliveries that already exist when `loop listen` boots,
-/// without dispatching any of them, so fresh container/VM boots never replay historical cards.
+/// Advances `tracker` past historical deliveries that already existed when `loop listen` booted,
+/// without dispatching them, so fresh container/VM boots never replay old cards.
+/// When `--item <id>` is given, a pending notice for that specific card is NOT skipped (and is
+/// returned in `matched_pending`), preventing the race where a person answers in the milliseconds
+/// between `loop.post` and `loop listen --wait-one --item <id>`.
 fn seed_cursor(
     account: &Account,
     opts: &Options,
     tracker: &mut DeliveryTracker,
     max_pages: usize,
-) -> Result<usize, String> {
+) -> Result<(usize, Option<Notice>), String> {
     let mut session = Session::load_quietly(account).map_err(|e| format_session_error(e).0)?;
     session.client = impeccable_account::http::Client::with_deadline(account, Duration::from_secs(15));
     let mut skipped = 0usize;
+    let mut matched_pending: Option<Notice> = None;
     let mut page_after = tracker.cursor.clone();
     let mut pages = 0usize;
 
@@ -507,6 +576,10 @@ fn seed_cursor(
             let Some(notice) = Notice::from_json(raw) else {
                 continue;
             };
+            if opts.item.is_some() && matches_filter(&notice, opts) && matched_pending.is_none() {
+                matched_pending = Some(notice);
+                continue;
+            }
             if !tracker.is_seen(&notice.id) {
                 tracker.record_done(&notice.id);
                 skipped += 1;
@@ -516,7 +589,9 @@ fn seed_cursor(
         }
         match body.get("next").and_then(Value::as_str) {
             Some(next) if !next.is_empty() && page_after.as_deref() != Some(next) => {
-                tracker.advance_cursor_if_unblocked(next);
+                if matched_pending.is_none() {
+                    tracker.advance_cursor_if_unblocked(next);
+                }
                 page_after = Some(next.to_string());
                 if pages >= max_pages {
                     return Err(format!(
@@ -527,7 +602,7 @@ fn seed_cursor(
             _ => break,
         }
     }
-    Ok(skipped)
+    Ok((skipped, matched_pending))
 }
 
 fn drain_deliveries(
@@ -568,6 +643,10 @@ fn drain_deliveries(
             if tracker.is_in_flight(&notice.id) {
                 continue;
             }
+            if !matches_filter(&notice, opts) {
+                tracker.record_done(&notice.id);
+                continue;
+            }
             let targets = tracker.targets_for(&notice.id, TargetMask::from_opts(opts));
             if let Some(p) = pool {
                 match p.try_submit(notice.clone(), targets) {
@@ -590,6 +669,9 @@ fn drain_deliveries(
                     dispatched += 1;
                 }
                 tracker.record_outcome(&notice.id, remaining);
+            }
+            if opts.wait_one && dispatched > 0 {
+                return Ok(dispatched);
             }
         }
         match body.get("next").and_then(Value::as_str) {
@@ -769,15 +851,17 @@ fn listen_loop(
     io: &mut Io,
     max_sessions: Option<usize>,
     retry_interval: Duration,
-) -> Result<(), String> {
+) -> Result<ListenOutcome, String> {
     let listener = random_uuid_v4();
     let ws_url = events_url(&account.issuer, &listener, opts.workspace.as_deref());
     let mut tracker = DeliveryTracker::default();
-    let pool = if opts.wake.is_some() || opts.exec.is_some() {
+    // `--wait-one` dispatches synchronously so it exits immediately once the single matching wake succeeds.
+    let pool = if !opts.wait_one && (opts.wake.is_some() || opts.exec.is_some()) {
         Some(DispatchPool::new(opts.wake.clone(), opts.exec.clone()))
     } else {
         None
     };
+    let deadline = opts.timeout.map(|d| Instant::now() + d);
     let mut backoff = Duration::from_secs(1);
     let mut sessions = 0usize;
     let mut seeded = opts.replay;
@@ -786,12 +870,18 @@ fn listen_loop(
         if let Some(ref p) = pool {
             p.poll_results(&mut tracker, io);
         }
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            if let Some(ref p) = pool {
+                p.drain_in_flight(&mut tracker, io, Duration::from_secs(15));
+            }
+            return Ok(ListenOutcome::TimedOut);
+        }
         if let Some(limit) = max_sessions {
             if sessions >= limit {
                 if let Some(ref p) = pool {
                     p.drain_in_flight(&mut tracker, io, Duration::from_secs(15));
                 }
-                return Ok(());
+                return Ok(ListenOutcome::Done);
             }
         }
         sessions += 1;
@@ -803,7 +893,13 @@ fn listen_loop(
                     return Err(msg);
                 }
                 io.err(&format!("{msg}\n"));
-                std::thread::sleep(backoff);
+                let wait = deadline
+                    .map(|d| d.saturating_duration_since(Instant::now()).min(backoff))
+                    .unwrap_or(backoff);
+                if wait.is_zero() {
+                    return Ok(ListenOutcome::TimedOut);
+                }
+                std::thread::sleep(wait);
                 backoff = (backoff * 2).min(Duration::from_secs(30));
                 continue;
             }
@@ -814,7 +910,31 @@ fn listen_loop(
             Ok(mut ws) => {
                 if !seeded {
                     match seed_cursor(account, opts, &mut tracker, MAX_DRAIN_PAGES) {
-                        Ok(_) => seeded = true,
+                        Ok((_, matched_pending)) => {
+                            seeded = true;
+                            if let Some(notice) = matched_pending {
+                                let targets = tracker.targets_for(&notice.id, TargetMask::from_opts(opts));
+                                if let Some(ref p) = pool {
+                                    match p.try_submit(notice.clone(), targets) {
+                                        Ok(()) => tracker.mark_in_flight(&notice.id),
+                                        Err(e) => {
+                                            io.err(&format!("loop listen: {e}\n"));
+                                            tracker.record_failed(&notice.id, targets);
+                                        }
+                                    }
+                                } else {
+                                    let (remaining, err) = dispatch_notice_sync(&notice, targets, opts, io);
+                                    if let Some(e) = err {
+                                        io.err(&format!("loop listen: {e}\n"));
+                                    }
+                                    let done = remaining.is_empty();
+                                    tracker.record_outcome(&notice.id, remaining);
+                                    if opts.wait_one && done {
+                                        return Ok(ListenOutcome::Done);
+                                    }
+                                }
+                            }
+                        }
                         Err(e) => {
                             io.err(&format!("loop listen: {e}\n"));
                             // Retry seeding on reconnect instead of falling through and replaying history.
@@ -823,20 +943,30 @@ fn listen_loop(
                                     return Err(e);
                                 }
                             }
-                            std::thread::sleep(backoff);
+                            let wait = deadline
+                                .map(|d| d.saturating_duration_since(Instant::now()).min(backoff))
+                                .unwrap_or(backoff);
+                            if wait.is_zero() {
+                                return Ok(ListenOutcome::TimedOut);
+                            }
+                            std::thread::sleep(wait);
                             backoff = (backoff * 2).min(Duration::from_secs(30));
                             continue;
                         }
                     }
-                } else if let Err(e) = drain_deliveries(
-                    account,
-                    opts,
-                    &mut tracker,
-                    pool.as_ref(),
-                    MAX_DRAIN_PAGES,
-                    io,
-                ) {
-                    io.err(&format!("loop listen: {e}\n"));
+                } else {
+                    match drain_deliveries(
+                        account,
+                        opts,
+                        &mut tracker,
+                        pool.as_ref(),
+                        MAX_DRAIN_PAGES,
+                        io,
+                    ) {
+                        Ok(n) if opts.wait_one && n > 0 => return Ok(ListenOutcome::Done),
+                        Ok(_) => {}
+                        Err(e) => io.err(&format!("loop listen: {e}\n")),
+                    }
                 }
                 let mut last_ping = Instant::now();
                 let mut last_pong = Instant::now();
@@ -846,11 +976,20 @@ fn listen_loop(
                     if let Some(ref p) = pool {
                         p.poll_results(&mut tracker, io);
                     }
-                    let poll_wait = if tracker.has_in_flight() || tracker.needs_retry() {
+                    let mut poll_wait = if tracker.has_in_flight() || tracker.needs_retry() {
                         Duration::from_millis(50)
                     } else {
                         Duration::from_millis(500)
                     };
+                    if let Some(d) = deadline {
+                        let Some(rem) = d.checked_duration_since(Instant::now()) else {
+                            if let Some(ref p) = pool {
+                                p.drain_in_flight(&mut tracker, io, Duration::from_secs(15));
+                            }
+                            return Ok(ListenOutcome::TimedOut);
+                        };
+                        poll_wait = poll_wait.min(rem);
+                    }
                     match ws.read_frame(poll_wait) {
                         Ok(Some(WsFrame::Text(text))) => {
                             if text == "pong" {
@@ -860,7 +999,7 @@ fn listen_loop(
                                     if let Some(ref p) = pool {
                                         p.poll_results(&mut tracker, io);
                                     }
-                                    if let Err(e) = drain_deliveries(
+                                    match drain_deliveries(
                                         account,
                                         opts,
                                         &mut tracker,
@@ -868,7 +1007,11 @@ fn listen_loop(
                                         MAX_DRAIN_PAGES,
                                         io,
                                     ) {
-                                        io.err(&format!("loop listen: {e}\n"));
+                                        Ok(n) if opts.wait_one && n > 0 => {
+                                            return Ok(ListenOutcome::Done);
+                                        }
+                                        Ok(_) => {}
+                                        Err(e) => io.err(&format!("loop listen: {e}\n")),
                                     }
                                     last_retry = Instant::now();
                                 }
@@ -885,7 +1028,7 @@ fn listen_loop(
                                 if let Some(ref p) = pool {
                                     p.drain_in_flight(&mut tracker, io, Duration::from_secs(15));
                                 }
-                                return Ok(());
+                                return Ok(ListenOutcome::Done);
                             }
                             break;
                         }
@@ -896,7 +1039,7 @@ fn listen_loop(
                         p.poll_results(&mut tracker, io);
                     }
                     if tracker.needs_retry() && last_retry.elapsed() >= retry_interval {
-                        if let Err(e) = drain_deliveries(
+                        match drain_deliveries(
                             account,
                             opts,
                             &mut tracker,
@@ -904,7 +1047,9 @@ fn listen_loop(
                             MAX_DRAIN_PAGES,
                             io,
                         ) {
-                            io.err(&format!("loop listen: {e}\n"));
+                            Ok(n) if opts.wait_one && n > 0 => return Ok(ListenOutcome::Done),
+                            Ok(_) => {}
+                            Err(e) => io.err(&format!("loop listen: {e}\n")),
                         }
                         last_retry = Instant::now();
                     }
@@ -948,10 +1093,16 @@ fn listen_loop(
                 if let Some(ref p) = pool {
                     p.drain_in_flight(&mut tracker, io, Duration::from_secs(15));
                 }
-                return Ok(());
+                return Ok(ListenOutcome::Done);
             }
         }
-        std::thread::sleep(backoff);
+        let wait = deadline
+            .map(|d| d.saturating_duration_since(Instant::now()).min(backoff))
+            .unwrap_or(backoff);
+        if wait.is_zero() {
+            return Ok(ListenOutcome::TimedOut);
+        }
+        std::thread::sleep(wait);
         backoff = (backoff * 2).min(Duration::from_secs(30));
     }
 }
@@ -1838,11 +1989,7 @@ mod tests {
         let account = seed_signed_in_account(&tmp, &issuer);
         let opts = Options {
             wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
-            exec: None,
-            workspace: None,
-            replay: false,
-            once: false,
-            help: false,
+            ..Options::default()
         };
         let (mut io, _captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
         listen_loop(&account, &opts, &mut io, Some(1), RETRY_INTERVAL).unwrap();
@@ -1932,11 +2079,8 @@ mod tests {
         let account = seed_signed_in_account(&tmp, &issuer);
         let opts = Options {
             wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
-            exec: None,
-            workspace: None,
-            replay: false,
             once: true,
-            help: false,
+            ..Options::default()
         };
         let mut tracker = DeliveryTracker::default();
         let (mut io, _captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
@@ -2012,12 +2156,8 @@ mod tests {
         let issuer = format!("http://{api_addr}");
         let account = seed_signed_in_account(&tmp, &issuer);
         let opts = Options {
-            wake: None,
-            exec: None,
-            workspace: None,
-            replay: false,
             once: true,
-            help: false,
+            ..Options::default()
         };
         let mut tracker = DeliveryTracker::default();
         let (mut io, captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
@@ -2149,13 +2289,10 @@ mod tests {
         let issuer = format!("http://{api_addr}");
         let account = seed_signed_in_account(&tmp, &issuer);
         let opts = Options {
-            wake: None,
             // 600ms command; WS Pong must return well before the command exits.
             exec: Some("sleep 0.6".into()),
-            workspace: None,
             replay: true,
-            once: false,
-            help: false,
+            ..Options::default()
         };
         let (mut io, _captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
         listen_loop(&account, &opts, &mut io, Some(1), RETRY_INTERVAL).unwrap();
@@ -2368,10 +2505,8 @@ mod tests {
         let opts = Options {
             wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
             exec: Some(format!("echo ran >> {}", exec_log.display())),
-            workspace: None,
-            replay: false,
             once: true,
-            help: false,
+            ..Options::default()
         };
         let mut tracker = DeliveryTracker::default();
         let (mut io, _) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
@@ -2492,11 +2627,7 @@ mod tests {
         let account = seed_signed_in_account(&tmp, &issuer);
         let opts = Options {
             wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
-            exec: None,
-            workspace: None,
-            replay: false,
-            once: false,
-            help: false,
+            ..Options::default()
         };
         let (mut io, _captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
         listen_loop(&account, &opts, &mut io, Some(2), RETRY_INTERVAL).unwrap();
@@ -2507,5 +2638,262 @@ mod tests {
         let received = wake_bodies.lock().unwrap();
         assert_eq!(received.len(), 1);
         assert_eq!(received[0]["itemId"], "card-missed-while-disconnected");
+    }
+
+    #[test]
+    fn parse_args_supports_wait_one_item_session_and_timeout() {
+        let args: Vec<String> = [
+            "--wait-one",
+            "--item",
+            "01a26600-0000-7000-8000-000000000001",
+            "--session",
+            "build-agent",
+            "--timeout",
+            "120",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let opts = parse_args(&args).unwrap();
+        assert!(opts.wait_one);
+        assert_eq!(
+            opts.item.as_deref(),
+            Some("01a26600-0000-7000-8000-000000000001")
+        );
+        assert_eq!(opts.session.as_deref(), Some("build-agent"));
+        assert_eq!(opts.timeout, Some(Duration::from_secs(120)));
+
+        let bad_combo: Vec<String> = ["--once", "--wait-one"].iter().map(|s| s.to_string()).collect();
+        assert!(parse_args(&bad_combo).is_err());
+
+        let zero_timeout: Vec<String> = ["--timeout", "0"].iter().map(|s| s.to_string()).collect();
+        assert!(parse_args(&zero_timeout).is_err());
+
+        let huge_timeout: Vec<String> = ["--timeout", "86401"].iter().map(|s| s.to_string()).collect();
+        assert!(parse_args(&huge_timeout).is_err());
+    }
+
+    #[test]
+    fn wait_one_filters_by_item_and_exits_on_first_match() {
+        let api_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            let mut ws_handle = None;
+            while delivery_calls < 2 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                    ws_handle = Some(std::thread::spawn(move || {
+                        let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+                        let _ = read_client_frame(&mut s);
+                        write_server_frame(&mut s, 0x1, br#"{"refresh":"deliveries"}"#);
+                        std::thread::sleep(Duration::from_millis(200));
+                    }));
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    let body = if delivery_calls == 1 {
+                        // Seed: unrelated historical card only.
+                        json!({
+                            "items": [{
+                                "id": "01a26600-0000-7000-8000-000000000701",
+                                "itemId": "card-other",
+                                "workspace": "-",
+                                "state": "answered",
+                                "questionKey": null,
+                                "session": "other"
+                            }],
+                            "next": null
+                        })
+                    } else {
+                        // Live drain: one unrelated card + the watched target card.
+                        json!({
+                            "items": [
+                                {
+                                    "id": "01a26600-0000-7000-8000-000000000702",
+                                    "itemId": "card-ignore",
+                                    "workspace": "-",
+                                    "state": "answered",
+                                    "questionKey": null,
+                                    "session": "agent-a"
+                                },
+                                {
+                                    "id": "01a26600-0000-7000-8000-000000000703",
+                                    "itemId": "card-target",
+                                    "workspace": "-",
+                                    "state": "answered",
+                                    "questionKey": "k-target",
+                                    "session": "agent-a"
+                                }
+                            ],
+                            "next": null
+                        })
+                    }
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    s.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+            if let Some(h) = ws_handle {
+                h.join().unwrap();
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-wait-one-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let opts = Options {
+            item: Some("card-target".into()),
+            session: Some("agent-a".into()),
+            wait_one: true,
+            timeout: Some(Duration::from_secs(5)),
+            ..Options::default()
+        };
+        let (mut io, captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        let outcome = listen_loop(&account, &opts, &mut io, None, RETRY_INTERVAL).unwrap();
+        api_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::Done);
+        let out = String::from_utf8(captured.stdout.borrow().clone()).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 1);
+        let v: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(v["itemId"], "card-target");
+    }
+
+    #[test]
+    fn wait_one_with_item_catches_already_answered_card_without_replaying_old_ones() {
+        let api_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            while delivery_calls < 1 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    let body = json!({
+                        "items": [
+                            {
+                                "id": "01a26600-0000-7000-8000-000000000801",
+                                "itemId": "card-stale",
+                                "workspace": "-",
+                                "state": "answered",
+                                "questionKey": null,
+                                "session": null
+                            },
+                            {
+                                "id": "01a26600-0000-7000-8000-000000000802",
+                                "itemId": "card-fast",
+                                "workspace": "-",
+                                "state": "answered",
+                                "questionKey": null,
+                                "session": null
+                            }
+                        ],
+                        "next": null
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    s.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-fast-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let opts = Options {
+            item: Some("card-fast".into()),
+            wait_one: true,
+            timeout: Some(Duration::from_secs(5)),
+            ..Options::default()
+        };
+        let (mut io, captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        let outcome = listen_loop(&account, &opts, &mut io, None, RETRY_INTERVAL).unwrap();
+        api_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::Done);
+        let out = String::from_utf8(captured.stdout.borrow().clone()).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 1);
+        let v: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(v["itemId"], "card-fast");
+    }
+
+    #[test]
+    fn wait_one_times_out_cleanly_when_no_matching_delivery_arrives() {
+        let api_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            let mut ws_handle = None;
+            while delivery_calls < 1 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                    ws_handle = Some(std::thread::spawn(move || {
+                        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = read_client_frame(&mut s);
+                        std::thread::sleep(Duration::from_millis(1200));
+                    }));
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    let body = json!({ "items": [], "next": null }).to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    s.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+            if let Some(h) = ws_handle {
+                h.join().unwrap();
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-timeout-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let opts = Options {
+            item: Some("card-never".into()),
+            wait_one: true,
+            timeout: Some(Duration::from_secs(1)),
+            ..Options::default()
+        };
+        let (mut io, captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        let outcome = listen_loop(&account, &opts, &mut io, None, RETRY_INTERVAL).unwrap();
+        api_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::TimedOut);
+        assert!(captured.stdout.borrow().is_empty());
     }
 }
