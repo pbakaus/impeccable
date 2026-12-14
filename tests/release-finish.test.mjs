@@ -156,6 +156,53 @@ describe('release finish steps', () => {
     });
   }
 
+  it('movePointer: waits for Cloudflare Pages check to appear and succeed on the retried head before merging', async () => {
+    const logs = [];
+    let retryPolls = 0;
+    const { api, repo } = fakeGit({ files: { 'published-skill.json': '{"skills":"4.13.1","sha256":"x"}' }, checks: (route) => {
+      const head = route.match(/\/commits\/([^/]+)\/check-runs/)[1];
+      if (head === 'head-sha') {
+        return [
+          { name: 'Audit', status: 'completed', conclusion: 'success' },
+          { name: 'Cloudflare Pages', status: 'completed', conclusion: 'failure' },
+        ];
+      }
+      retryPolls += 1;
+      if (retryPolls === 1) {
+        return [{ name: 'Audit', status: 'completed', conclusion: 'success' }];
+      }
+      return [
+        { name: 'Audit', status: 'completed', conclusion: 'success' },
+        { name: 'Cloudflare Pages', status: 'completed', conclusion: 'success' },
+      ];
+    } });
+    await movePointer(api, {
+      channel: 'beta', version: '4.14.0', sha256: SUM,
+      served: async () => ({ beta: repo.prs[0]?.merged ? '4.14.0' : undefined }),
+      ...quick, log: (line) => logs.push(line),
+    });
+    assert.equal(retryPolls, 2);
+    assert.equal(repo.prs[0].merged, true);
+    const merge = repo.requests.find((r) => r.method === 'PUT' && r.route.endsWith('/merge'));
+    assert.deepEqual(merge.body, { merge_method: 'merge', sha: 'retry-head-sha' });
+  });
+
+  it('movePointer: refuses to merge if retried Cloudflare Pages check finishes non-success (e.g. skipped)', async () => {
+    const { api, repo } = fakeGit({ files: { 'published-skill.json': '{"skills":"4.13.1","sha256":"x"}' }, checks: (route) => {
+      const head = route.match(/\/commits\/([^/]+)\/check-runs/)[1];
+      return [
+        { name: 'Audit', status: 'completed', conclusion: 'success' },
+        { name: 'Cloudflare Pages', status: 'completed', conclusion: head === 'head-sha' ? 'failure' : 'skipped' },
+      ];
+    } });
+    await assert.rejects(
+      movePointer(api, { channel: 'beta', version: '4.14.0', sha256: SUM, served: async () => ({ beta: undefined }), ...quick }),
+      (e) => e instanceof NeedsPerson && /Cloudflare Pages \(skipped\)/.test(e.message),
+    );
+    assert.equal(repo.prs[0].merged, undefined);
+    assert.equal(repo.requests.filter((r) => r.route.endsWith('/merge')).length, 0);
+  });
+
   it('beta pointer: already on main means no PR, only the live check', async () => {
     const { api, repo } = fakeGit({ files: { 'published-skill.json': '{"skills":"4.13.1","sha256":"x"}', [POINTER]: pointerJson('4.14.0', SUM) } });
     await moveBetaPointer(api, { version: '4.14.0', sha256: SUM, served: async () => '4.14.0', ...quick });

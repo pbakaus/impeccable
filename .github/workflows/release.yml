@@ -184,12 +184,6 @@ jobs:
       - name: Install the pinned toolchain
         shell: bash
         run: rustup show && rustup target add ${{ matrix.target }}
-      # Branch-isolated GitHub Actions cache only (main-dispatched runs never restore PR/fork caches);
-      # never mount shared runner cache volumes on signed release builds.
-      - if: runner.os != 'Linux'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: release-engine-${{ matrix.target }}
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - if: matrix.cross

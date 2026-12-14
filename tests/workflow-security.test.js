@@ -18,18 +18,15 @@ describe('workflow execution boundaries', () => {
     }
   });
 
-  test('release engine builds use branch-isolated Rust cache only on non-Linux without shared volumes or credentials', () => {
+  test('release engine builds never restore or seed Rust build caches before approval', () => {
     const job = workflows['release.yml'].jobs['build-engine'];
     expect(JSON.stringify(job)).not.toMatch(/secrets\.|"environment"|"permissions"/);
-    const sharedVolumeCache = job.steps.find((step) => step.uses?.startsWith('namespacelabs/nscloud-cache-action@'));
-    expect(sharedVolumeCache).toBeUndefined();
-    const otherCache = job.steps.find((step) => step.uses?.startsWith('Swatinem/rust-cache@'));
-    expect(otherCache?.uses).toBe('Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0');
-    expect(otherCache?.if).toBe("runner.os != 'Linux'");
-    expect(otherCache?.with).toEqual({ 'shared-key': 'release-engine-${{ matrix.target }}' });
-    expect(otherCache.uses).toMatch(/@[a-f0-9]{40}$/);
-    const toolchainIndex = job.steps.findIndex((step) => step.name === 'Install the pinned toolchain');
-    expect(job.steps[toolchainIndex + 1]).toEqual(otherCache);
+    const cacheSteps = job.steps.filter((step) => (
+      step.uses?.startsWith('namespacelabs/nscloud-cache-action@')
+      || step.uses?.startsWith('Swatinem/rust-cache@')
+      || step.uses?.startsWith('actions/cache@')
+    ));
+    expect(cacheSteps).toEqual([]);
     const cross = job.steps.find((step) => step.if === 'matrix.cross');
     expect(cross?.run).toBe('cargo install cross --locked');
   });

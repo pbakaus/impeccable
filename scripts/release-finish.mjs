@@ -129,7 +129,12 @@ export async function movePointer(api, { channel, version, sha256, quiet = false
     const state = await until(`impeccable-site#${pr.number}'s checks`, async () => {
       const { check_runs: runs } = await api('GET', `/repos/${SITE}/commits/${head}/check-runs?per_page=100`);
       if (!runs.length || runs.some((r) => r.status !== 'completed')) return null;
-      const bad = runs.filter((r) => !['success', 'skipped', 'neutral'].includes(r.conclusion));
+      if (retriedPages && !runs.some((r) => r.name === 'Cloudflare Pages')) return null;
+      const bad = runs.filter((r) => (
+        retriedPages && r.name === 'Cloudflare Pages'
+          ? r.conclusion !== 'success'
+          : !['success', 'skipped', 'neutral'].includes(r.conclusion)
+      ));
       if (bad.length > 0 && bad.every((r) => r.name === 'Cloudflare Pages') && !retriedPages) {
         retriedPages = true;
         const commit = await api('GET', `/repos/${SITE}/git/commits/${head}`);
