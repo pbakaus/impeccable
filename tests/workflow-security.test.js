@@ -99,6 +99,14 @@ describe('workflow execution boundaries', () => {
     const verifyPublishedStep = publish.steps.find((st) => st.name === 'Verify the published skill bundle');
     expect(verifyPublishedStep?.if).toContain("steps.skill.outputs.state == 'published'");
     expect(verifyPublishedStep?.run).toContain('release-publish-skill.mjs verify');
+    // Beta release finishes pointer + checksums before dispatching the Pro engine bump asynchronously.
+    const pointerIdx = publish.steps.findIndex((st) => st.name === 'Move the beta pointer');
+    const checksumsIdx = publish.steps.findIndex((st) => st.name === 'Record the engine checksums on the release branch');
+    const proIdx = publish.steps.findIndex((st) => st.name === 'Dispatch the Pro engine bump');
+    expect(pointerIdx).toBeGreaterThan(-1);
+    expect(checksumsIdx).toBeGreaterThan(pointerIdx);
+    expect(proIdx).toBeGreaterThan(checksumsIdx);
+    expect(publish.steps[proIdx]?.run).toContain('release-pro.mjs --dispatch-only');
   });
 
   // REN-2843: promotion moves stable only through the release environment,

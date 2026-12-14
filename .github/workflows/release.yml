@@ -317,9 +317,9 @@ jobs:
             echo "### Publish plan"
             echo "1. publish-engine: sign the Windows binary; tag engine-v${ENGINE} at ${SHA}; publish the GitHub release with the five binaries and .sha256; publish @impeccable/cli-<os>-<arch>@${ENGINE} (npm trusted publishing); record engine-checksums.txt"
             echo "2. publish-skill: build:release with the recorded checksums; sign universal.zip; tag skill-v${VERSION} and cli-v${VERSION} as prereleases (--latest=false); npm publish the shim to the beta dist-tag"
-            echo "3. pro: dispatch pristine engine-bump.yml rev=<engine-v${ENGINE} sha>; auto-merge only if the diff is exactly the pinned revision; wait for pristine main to pin it; cli-pro-release.yml engine=${ENGINE} staging, then production; require /cli/v1/manifest for all five targets"
-            echo "4. beta-pointer: require npm view impeccable@beta version == ${VERSION}; site PR from skill:publish-pointer ${VERSION} --channel beta, auto-merged only if published-skill-beta.json is the whole diff; wait for /api/version beta == ${VERSION}"
-            echo "5. checksums: commit ${ENGINE}'s recorded engine-checksums.txt to ${BRANCH} (the promote PR brings it to main)"
+            echo "3. beta-pointer: require npm view impeccable@beta version == ${VERSION}; site PR from skill:publish-pointer ${VERSION} --channel beta, auto-merged only if published-skill-beta.json is the whole diff; wait for /api/version beta == ${VERSION}"
+            echo "4. checksums: commit ${ENGINE}'s recorded engine-checksums.txt to ${BRANCH} (the promote PR brings it to main)"
+            echo "5. pro-dispatch: dispatch the Pro repo engine bump rev=<engine-v${ENGINE} sha> asynchronously (Pro build follows independently; stable promotion gates on it)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The real path, and the one approval: Paul approves this job's deployment
@@ -627,29 +627,9 @@ jobs:
           latest="$(npm view impeccable@latest version)"
           [ "$latest" != "$VERSION" ] || { echo "::error::npm latest moved to ${VERSION}; a beta release must not move it"; exit 1; }
 
-      # pro (REN-2844): pristine pins the engine commit, then its Pro build is
-      # published to staging, then production, before the beta pointer moves.
-      # The cross-repository steps mint their own impeccable-release app tokens,
-      # one repository each, and renew them: an installation token lives an
-      # hour and these steps can wait longer (scripts/lib/app-token.mjs).
-      - name: Pin the engine in pristine and publish its Pro build
-        env:
-          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
-          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-        run: |
-          set +e
-          node scripts/release-pro.mjs --engine "$ENGINE" --sha "$SHA" --ticket "$TICKET"
-          code=$?
-          if [ "$code" = 4 ]; then
-            {
-              echo "## Pro needs a person"
-              echo
-              echo "pristine's engine bump PR can't be merged by the run (see the error above): read it, merge it (or fix it), then rerun this job."
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-          exit "$code"
-
-      # beta-pointer: only after Pro, so nobody is offered a version whose Pro build 404s.
+      # beta-pointer and checksums finish first so a beta release completes in
+      # minutes without blocking on the Pro repo's merge queue. The Pro build
+      # follows asynchronously and stable promotion verifies it is live.
       - name: Move the beta pointer
         env:
           RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
@@ -663,20 +643,29 @@ jobs:
           sum="$(node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$zip")"
           node scripts/release-finish.mjs beta-pointer --version "$VERSION" --sha256 "$sum" --ticket "$TICKET"
 
-      # checksums: onto the release branch, which merges only at promotion
-      # (REN-2843); main keeps the checksums for the engine it pins.
+      # checksums: onto the release branch, which merges only at promotion;
+      # main keeps the checksums for the engine it pins.
       - name: Record the engine checksums on the release branch
         env:
           RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
           RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
         run: node scripts/release-finish.mjs checksums --branch "$BRANCH" --file release-src/skill/scripts/engine-checksums.txt
+
+      # Dispatch the Pro engine bump asynchronously so this run does not wait
+      # on the Pro repo's merge queue. Stable promotion checks Pro readiness.
+      - name: Dispatch the Pro engine bump
+        env:
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: node scripts/release-pro.mjs --dispatch-only --engine "$ENGINE" --sha "$SHA" --ticket "$TICKET"
+
       - name: Released to beta
         run: |
           {
             echo "## ${VERSION} is on beta"
             echo
-            echo "- Engine ${ENGINE}: engine-v${ENGINE}, the platform packages, and its Pro build (staging and production)"
+            echo "- Engine ${ENGINE}: engine-v${ENGINE} and the five platform packages (Pro build dispatched asynchronously)"
             echo "- skill-v${VERSION} and cli-v${VERSION} prereleases; impeccable@beta is ${VERSION}"
             echo "- The beta pointer serves ${VERSION}; ${BRANCH} carries the recorded checksums"
-            echo "- Stable moves only by promotion (REN-2843)"
+            echo "- Stable moves only by promotion (which verifies the production Pro build)"
           } >> "$GITHUB_STEP_SUMMARY"
