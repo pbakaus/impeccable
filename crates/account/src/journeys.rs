@@ -113,7 +113,7 @@ Options:
   --cloud              run it in Impeccable's browser instead of your Chrome
   --allow-site[=always]
                        let Chrome open the journey's site without asking, for
-                       this journey (or from now on); not with --cloud
+                       this journey (or from now on)
   --no-wait-preview    with --pr, stop at once if the preview isn't ready
                        (default: wait up to 3 minutes for it)
   --save <name>        save the goal as a journey called <name>, then run it
@@ -227,7 +227,7 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "bad-url" => format!("Impeccable can't open {} for a journey. Check the address and try again.", or(&c.url)),
         "no-preview" => format!("Pull request #{} has no preview yet. Wait for it, or give --url.", c.pr.unwrap_or(0)),
         "no-outing" => "Impeccable can't find this journey anymore. Start it again.".into(),
-        "own-site" => own_site_line(c).into(),
+        "own-site" => "That site is one of Impeccable's own, so a journey can't open it in your Chrome. Start the journey at another address of your app.".into(),
         "too-many" => "That's a lot of journeys for now. Try again in a few minutes.".into(),
         "not-built" => "Impeccable can't do that yet. Try again after an update.".into(),
         "bad-device" => "Journeys run on a phone, a tablet or a desktop. Pick one or more of those with --device.".into(),
@@ -252,64 +252,6 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "seats-full" => "All of your team's seats are in use this month. Ask an owner to add a seat.".into(),
         _ => return None,
     })
-}
-
-/// Impeccable's own pages are never opened in the person's Chrome this way.
-/// Its hosted pages and pull request previews walk in Impeccable's browser
-/// (`--cloud`); an address on this machine (`*.localhost`, loopback) or its
-/// sign-in consent page can't be reached from there either.
-fn own_site_line(c: &Ctx) -> &'static str {
-    let cloud = "That site can't be opened in your Chrome this way. Run the journey with --cloud, in Impeccable's browser.";
-    let Some(url) = &c.url else {
-        return match c.pr {
-            Some(_) => cloud,
-            // `journeys allow`: the address isn't known here.
-            None => "That journey's site is one of Impeccable's own, so it can't be opened in your Chrome this way. A pull request preview runs with --cloud, in Impeccable's browser.",
-        };
-    };
-    let Ok(u) = url::Url::parse(url) else { return cloud };
-    let local = match u.host() {
-        Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".localhost"),
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    };
-    if local || consent_path(u.path()) {
-        "That address reads as one of Impeccable's own pages, so it can't be opened in your Chrome. Start the journey at another address of your app."
-    } else {
-        cloud
-    }
-}
-
-/// Whether a path is the sign-in consent page as the service reads it:
-/// decoded once, lower case, repeated slashes as one, no trailing slash. A
-/// path that won't decode counts too: the service refuses it the same way.
-fn consent_path(path: &str) -> bool {
-    const CONSENT: &str = "/app/oauth/authorize";
-    let (bytes, mut out, mut i) = (path.as_bytes(), Vec::new(), 0);
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = path
-                .get(i + 1..i + 3)
-                .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
-                .and_then(|h| u8::from_str_radix(h, 16).ok());
-            let Some(b) = hex else { return true };
-            out.push(b);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    let Ok(decoded) = String::from_utf8(out) else { return true };
-    let mut path = String::new();
-    for c in decoded.to_lowercase().chars() {
-        if !(c == '/' && path.ends_with('/')) {
-            path.push(c);
-        }
-    }
-    let path = path.trim_end_matches('/');
-    path == CONSENT || path.strip_prefix(CONSENT).is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Why a journey that started ended `failed`, by the journey's own code.
@@ -1060,7 +1002,7 @@ fn journey(
     if let Some(device) = device {
         body["device"] = device.into();
     }
-    if let Some(allow) = &a.allow_site {
+    if let Some(allow) = a.allow_site.as_ref().filter(|_| chrome) {
         body["allow"] = allow.clone().into();
     }
     let started = start(door, &body, ctx.pr.filter(|_| !a.no_wait_preview), io)?;
@@ -1818,9 +1760,9 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
         || !a.devices.is_empty()
         || a.persona.is_some()
         || a.new
-        || a.cloud
         || a.allow_site.is_some()
-        || a.no_wait_preview;
+        || a.no_wait_preview
+        || a.cloud;
     if (a.always || a.no) && sub != Some("allow") {
         return Err(usage("--always and --no go with `journeys allow <id>`.".into()));
     }
@@ -1960,8 +1902,6 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
                 Some("--save goes with a goal in plain words, not a saved journey.".into())
             } else if a.save.as_deref().is_some_and(|s| !is_slug(s)) {
                 Some(format!("--save needs a name of at most {MAX_SLUG} characters, in lowercase words joined by -, such as add-a-todo."))
-            } else if a.allow_site.is_some() && a.cloud {
-                Some("--allow-site is for journeys in your Chrome. Impeccable's browser (--cloud) needs no allowing.".into())
             } else if a.persona.as_deref().is_some_and(|p| !is_slug(p.strip_prefix("default:").unwrap_or(p))) {
                 Some("--as needs a persona's slug, such as dana.".into())
             } else if a.wait.is_some() {

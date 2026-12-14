@@ -587,7 +587,7 @@ fn what_a_journey_waits_on_is_answered_from_the_terminal() {
     assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("not-built")));
 
     let before = fake.record.lock().unwrap().bodies.len();
-    for args in [&["answer", "j1", "maybe"][..], &["allow", "j1", "--always", "--no"], &["add a todo", "--url", "https://shop.example", "--cloud", "--allow-site"]] {
+    for args in [&["answer", "j1", "maybe"][..], &["allow", "j1", "--always", "--no"]] {
         let out = run(&[&["journeys"][..], args, &["--repo", "acme/storefront", "--json"]].concat());
         assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-usage")), "{args:?}");
     }
@@ -621,26 +621,6 @@ fn what_a_journey_waits_on_is_answered_from_the_terminal() {
     assert_eq!(sent_to(true, true, false), to_page);
     // Chrome may be walking another journey: the start is promised for when it is free, never at once.
     assert!(by_itself.contains("once it's free"), "{by_itself}");
-    // One of Impeccable's own pages: Impeccable's browser is offered only where it can reach the page, never for an
-    // address on this machine or the sign-in consent page.
-    answer(&fake, "POST", START, 422, json!({ "error": "own-site" }));
-    for (at, cloud) in [
-        (&["--url", "http://app.localhost:3000/"][..], false),
-        (&["--url", "http://127.0.0.1:5173/app/OAuth/authorize"], false),
-        (&["--url", "https://shop.example/app/oauth/authorize?x=1"], false),
-        // The consent page as the service reads the path: decoded once, any case, repeated or trailing slashes.
-        (&["--url", "https://shop.example/App//OAuth/authorize/"], false),
-        (&["--url", "https://shop.example/app%2Foauth/authorize"], false),
-        // A path that won't decode is refused the same way.
-        (&["--url", "https://shop.example/%E0%A4%A"], false),
-        (&["--url", "https://shop.example/%C3%28"], false),
-        (&["--url", "https://p-12.impeccable.reviews/"], true),
-        (&["--pr", "12"], true),
-    ] {
-        let out = run(&[&["journeys", "add a todo", "--repo", "acme/storefront", "--allow-site", "--json"][..], at].concat());
-        assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("own-site")), "{at:?}");
-        assert_eq!(String::from_utf8_lossy(&out.stderr).contains("--cloud"), cloud, "{at:?}");
-    }
 }
 
 #[test]

@@ -304,7 +304,7 @@ pub(super) fn gave_up_line(v: &Value) -> Option<&'static str> {
         return None;
     }
     if chrome["grants"] == false {
-        return Some("Chrome never took the journey: this version of the extension needs Start pressed on the journey's page, and nobody pressed it. Run it again and press Start there, or add --cloud.");
+        return Some("Chrome never took the journey: this version of the extension needs Start pressed on the journey's page, and nobody pressed it. Run it again and press Start there.");
     }
     why_line(if v["needs"]["kind"] == "site" { "site-not-allowed" } else { "not-picked-up" })
 }

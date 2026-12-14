@@ -3981,13 +3981,8 @@ Impeccable.
   answer is taken. Refusals: `nothing-needed` (it isn't waiting on the
   person: started, ended, or answered already), `no-outing`, `own-site`
   (one of the service's own pages, its pull request previews included; its
-  line says to run the journey with `--cloud`, except for an address on this
-  machine (`localhost`, `*.localhost`, loopback) or a path of
-  `/app/oauth/authorize` (read as the service reads it: decoded once, any
-  case, repeated slashes as one, no trailing slash; a path that won't decode
-  counts too), whose line says to start at another address, and
-  `journeys allow`, which doesn't know the address and names `--cloud` for a
-  pull request preview only), `bad-request`, and 503
+  line says Chrome can't open it and to start at another address),
+  `bad-request`, and 503
   `not-started` (the answer couldn't be kept just now; its line says to try
   again in a minute), each with its own line, exit 2. When the answer's
   `chrome.grants` is false (an extension that takes answers only in Chrome),
@@ -4014,8 +4009,8 @@ puts `needs` in the object and that line on stderr. When the last read's
 command is offered and the line says to press Start on the journey's page
 (`site`) or answer in Chrome (`answer`), and a person at the terminal is not
 asked a Yes or No, only told once to answer it in Chrome. `--allow-site` (or
-`--allow-site=always`) on a start allows the site up front; it is refused
-with `--cloud` before anything is sent. `--yes` is deliberately missing:
+`--allow-site=always`) on a Chrome start allows the site up front. `--yes`
+is deliberately missing:
 each risky step (send, delete, pay) gets its own answer.
 
 Chrome. A Chrome start and `status` on a journey not yet walking print one
