@@ -755,6 +755,171 @@ fn rebase_urls(node: &Node, base: &UrlBase) -> Option<Node> {
     }
 }
 
+const MAX_NESTING_DEPTH: usize = 64;
+
+fn is_simple_compound_selector(selector: &str) -> bool {
+    let mut in_quote: Option<char> = None;
+    let mut bracket_depth: usize = 0;
+    let mut paren_depth: usize = 0;
+    let mut prev_escape = false;
+    for ch in selector.chars() {
+        if prev_escape {
+            prev_escape = false;
+            continue;
+        }
+        if ch == '\\' {
+            prev_escape = true;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => in_quote = Some(ch),
+            '[' => bracket_depth += 1,
+            ']' => bracket_depth = bracket_depth.saturating_sub(1),
+            '(' => paren_depth += 1,
+            ')' => paren_depth = paren_depth.saturating_sub(1),
+            c if bracket_depth == 0 && paren_depth == 0 => {
+                if c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~' | ',') {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+fn replace_nesting_ampersand(selector: &str, parent_ref: &str) -> Option<String> {
+    let mut out = String::with_capacity(selector.len() + parent_ref.len());
+    let mut replaced = false;
+    let mut in_quote: Option<char> = None;
+    let mut bracket_depth: usize = 0;
+    let mut prev_escape = false;
+    for ch in selector.chars() {
+        if prev_escape {
+            out.push(ch);
+            prev_escape = false;
+            continue;
+        }
+        if ch == '\\' {
+            out.push(ch);
+            prev_escape = true;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            out.push(ch);
+            if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => {
+                in_quote = Some(ch);
+                out.push(ch);
+            }
+            '[' => {
+                bracket_depth += 1;
+                out.push(ch);
+            }
+            ']' => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                out.push(ch);
+            }
+            '&' if bracket_depth == 0 => {
+                out.push_str(parent_ref);
+                replaced = true;
+            }
+            _ => out.push(ch),
+        }
+    }
+    replaced.then_some(out)
+}
+
+fn resolve_nested_selectors(parent_selectors: &[String], raw_selector_text: &str) -> Vec<String> {
+    let children: Vec<String> = super::values::split_css_list(raw_selector_text)
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parent_selectors.is_empty() {
+        return children;
+    }
+    let parent_ref =
+        if parent_selectors.len() == 1 && is_simple_compound_selector(&parent_selectors[0]) {
+            parent_selectors[0].clone()
+        } else {
+            format!(":is({})", parent_selectors.join(", "))
+        };
+    children
+        .into_iter()
+        .map(|child| match replace_nesting_ampersand(&child, &parent_ref) {
+            Some(expanded) => expanded,
+            None => format!("{parent_ref} {child}"),
+        })
+        .collect()
+}
+
+fn emit_rules_for_selectors(
+    selectors: &[String],
+    declarations: Vec<RuleDecl>,
+    rules: &mut Vec<CssRule>,
+    order: &mut i64,
+) {
+    for selector in selectors {
+        if selector.is_empty() {
+            continue;
+        }
+        // :hover rules can't be matched statically as-is (no
+        // interaction state), but they carry real cascade weight
+        // while hovered. Tag them and record a state-stripped
+        // selector so the hover pass can find their targets;
+        // specificity stays computed from the ORIGINAL selector
+        // (per CSS, :hover counts as a class).
+        let is_hover = HOVER_RE.is_match(selector);
+        let mut match_selector: Option<String> = None;
+        if is_hover {
+            let stripped = HOVER_RE.replace_all(selector, "");
+            let stripped = js::trim(&stripped).to_string();
+            if stripped.is_empty() || TRAILING_COMBINATOR_RE.is_match(&stripped) {
+                match_selector = None;
+            } else {
+                match_selector = Some(star_empty_compounds(&stripped));
+            }
+        }
+        let specificity = static_specificity(selector);
+        rules.push(CssRule {
+            selector: selector.clone(),
+            declarations: declarations.clone(),
+            specificity,
+            order: *order,
+            is_hover,
+            match_selector,
+        });
+        *order += 1;
+    }
+}
+
+fn push_declaration(
+    declarations: &mut Vec<RuleDecl>,
+    important: &Important,
+    property: &str,
+    value: &Node,
+    url_base: Option<&UrlBase>,
+) {
+    let rebased = url_base.and_then(|base| rebase_urls(value, base));
+    let generated = csstree::generate_declaration_value(rebased.as_ref().unwrap_or(value));
+    declarations.push(RuleDecl {
+        prop: property.to_string(),
+        value: js::trim(&generated).to_string(),
+        important: matches!(important, Important::Yes | Important::Other(_)),
+    });
+}
+
 fn walk_list(
     list: &[Node],
     at_rule_stack: &[String],
@@ -762,6 +927,66 @@ fn walk_list(
     order: &mut i64,
     url_base: Option<&UrlBase>,
 ) {
+    walk_list_nested(list, at_rule_stack, &[], rules, order, url_base, 0);
+}
+
+fn walk_style_children(
+    children: &[Node],
+    at_rule_stack: &[String],
+    selectors: &[String],
+    emit_if_empty: bool,
+    rules: &mut Vec<CssRule>,
+    order: &mut i64,
+    url_base: Option<&UrlBase>,
+    depth: usize,
+) {
+    if depth >= MAX_NESTING_DEPTH {
+        return;
+    }
+    let mut pending: Vec<RuleDecl> = Vec::new();
+    let mut saw_nested = false;
+    for child in children {
+        match child {
+            Node::Declaration {
+                important,
+                property,
+                value,
+            } => push_declaration(&mut pending, important, property, value, url_base),
+            Node::Rule { .. } | Node::Atrule { .. } => {
+                if !pending.is_empty() {
+                    emit_rules_for_selectors(selectors, std::mem::take(&mut pending), rules, order);
+                }
+                saw_nested = true;
+                walk_list_nested(
+                    std::slice::from_ref(child),
+                    at_rule_stack,
+                    selectors,
+                    rules,
+                    order,
+                    url_base,
+                    depth + 1,
+                );
+            }
+            _ => {}
+        }
+    }
+    if !pending.is_empty() || (emit_if_empty && !saw_nested) {
+        emit_rules_for_selectors(selectors, pending, rules, order);
+    }
+}
+
+fn walk_list_nested(
+    list: &[Node],
+    at_rule_stack: &[String],
+    parent_selectors: &[String],
+    rules: &mut Vec<CssRule>,
+    order: &mut i64,
+    url_base: Option<&UrlBase>,
+    depth: usize,
+) {
+    if depth >= MAX_NESTING_DEPTH {
+        return;
+    }
     for node in list {
         match node {
             Node::Rule { prelude, block } => {
@@ -773,60 +998,23 @@ fn walk_list(
                 }
                 let selector_text = csstree::generate(prelude);
                 let selector_text = js::trim(&selector_text);
-                let mut declarations: Vec<RuleDecl> = Vec::new();
-                if let Node::Block { children } = &**block {
-                    for child in children {
-                        if let Node::Declaration {
-                            important,
-                            property,
-                            value,
-                        } = child
-                        {
-                            let rebased = url_base.and_then(|base| rebase_urls(value, base));
-                            let generated =
-                                csstree::generate_declaration_value(rebased.as_ref().unwrap_or(value));
-                            declarations.push(RuleDecl {
-                                prop: property.clone(),
-                                value: js::trim(&generated).to_string(),
-                                important: matches!(
-                                    important,
-                                    Important::Yes | Important::Other(_)
-                                ),
-                            });
-                        }
-                    }
+                let own_selectors = resolve_nested_selectors(parent_selectors, selector_text);
+                if own_selectors.is_empty() {
+                    continue;
                 }
-                for selector in super::values::split_css_list(selector_text) {
-                    if selector.is_empty() {
-                        continue;
-                    }
-                    // :hover rules can't be matched statically as-is (no
-                    // interaction state), but they carry real cascade weight
-                    // while hovered. Tag them and record a state-stripped
-                    // selector so the hover pass can find their targets;
-                    // specificity stays computed from the ORIGINAL selector
-                    // (per CSS, :hover counts as a class).
-                    let is_hover = HOVER_RE.is_match(&selector);
-                    let mut match_selector: Option<String> = None;
-                    if is_hover {
-                        let stripped = HOVER_RE.replace_all(&selector, "");
-                        let stripped = js::trim(&stripped).to_string();
-                        if stripped.is_empty() || TRAILING_COMBINATOR_RE.is_match(&stripped) {
-                            match_selector = None;
-                        } else {
-                            match_selector = Some(star_empty_compounds(&stripped));
-                        }
-                    }
-                    let specificity = static_specificity(&selector);
-                    rules.push(CssRule {
-                        selector,
-                        declarations: declarations.clone(),
-                        specificity,
-                        order: *order,
-                        is_hover,
-                        match_selector,
-                    });
-                    *order += 1;
+                if let Node::Block { children } = &**block {
+                    walk_style_children(
+                        children,
+                        at_rule_stack,
+                        &own_selectors,
+                        parent_selectors.is_empty(),
+                        rules,
+                        order,
+                        url_base,
+                        depth,
+                    );
+                } else if parent_selectors.is_empty() {
+                    emit_rules_for_selectors(&own_selectors, Vec::new(), rules, order);
                 }
             }
             Node::Atrule {
@@ -839,7 +1027,28 @@ fn walk_list(
                     if let Node::Block { children } = &**block {
                         let mut stack: Vec<String> = at_rule_stack.to_vec();
                         stack.push(lower);
-                        walk_list(children, &stack, rules, order, url_base);
+                        if parent_selectors.is_empty() {
+                            walk_list_nested(
+                                children,
+                                &stack,
+                                &[],
+                                rules,
+                                order,
+                                url_base,
+                                depth + 1,
+                            );
+                        } else {
+                            walk_style_children(
+                                children,
+                                &stack,
+                                parent_selectors,
+                                false,
+                                rules,
+                                order,
+                                url_base,
+                                depth + 1,
+                            );
+                        }
                     }
                 }
             }
