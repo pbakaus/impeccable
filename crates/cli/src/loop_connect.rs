@@ -1283,7 +1283,7 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
         }
         _ => Value::Null,
     };
-    let stale_binaries: Vec<Value> = crate::engine_cleanup::find_stale_path_binaries(io)
+    let stale_binaries: Vec<Value> = crate::engine_cleanup::find_stale_path_binaries_cached(io)
         .into_iter()
         .map(|b| json!({ "path": b.path.display().to_string(), "version": b.version }))
         .collect();

@@ -424,7 +424,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             let stale: Vec<(String, String)> = if rest.iter().any(|a| a == "--help" || a == "-h") {
                 Vec::new()
             } else {
-                crate::engine_cleanup::find_stale_path_binaries(io)
+                crate::engine_cleanup::find_stale_path_binaries_cached(io)
                     .into_iter()
                     .map(|b| (b.path.display().to_string(), b.version))
                     .collect()
