@@ -57,10 +57,10 @@ export async function answerElsewhere({ session, id, ask, open, wait }) {
 }
 
 /**
- * `issuer()` names the server in use; the shown list is that server's alone. `auto`: `{ sites, allow, start, ask, withdraw }`
- * in a build that starts a journey on its own (else null): the sites the person always allows, adding one, starting one
- * (`start(journey, still, once)`, `once` a site allowed for that start alone), asking about one's site in the side
- * panel (walks/control.js `askJourney`), and letting that question go.
+ * `issuer()` names the server in use; the shown list is that server's alone. `auto`: `{ busy, sites, allow, start, ask, withdraw }`
+ * in a build that starts a journey on its own (else null): whether Chrome walks a journey now, the sites the person
+ * always allows, adding one, starting one (`start(journey, still, once)`, `once` a site allowed for that start alone),
+ * asking about one's site in the side panel (walks/control.js `askJourney`), and letting that question go.
  */
 export function checkIns({ session, chrome, issuer, auto = null }) {
   let queue = Promise.resolve();
@@ -136,8 +136,9 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
   };
   /**
    * Starts `journey` on its grant, once answered (`answer`): Always allow first adds its site to the person's list, as
-   * the notice's press does; once starts this journey alone and keeps nothing. Never its page: one this browser can't
-   * take (a walk under way) is called off, so the agent hears now and not at the end of its wait; one the server didn't
+   * the notice's press does; once starts this journey alone and keeps nothing. Never its page. Asked for only while
+   * Chrome is free (`busy`); one this browser still can't take (a walk taken on meanwhile) is called off, so the agent
+   * hears now and not at the end of its wait; one the server didn't
    * answer is tried again at once, then at the next check-in while it is still listed.
    */
   const granted = async (journey, grant, still) => {
@@ -154,6 +155,11 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     if (started.why === 'failed') await edit((journeys) => { if (journeys[journey.id]) journeys[journey.id].answered = false; }, still);
     else await decline(journey.id);
   };
+  /**
+   * Whether Chrome walks another journey now: one allowed where it was started then waits, still listed with its grant,
+   * and starts at a later check-in once Chrome is free, never called off for it.
+   */
+  const busy = async () => Boolean(await auto?.busy?.().catch(() => false));
   /** The journey whose site the side panel is asking about, by id: one at a time. */
   let asking = null;
   /** Asks about `journey`'s site in the side panel, without waiting: the check-ins go on meanwhile. */
@@ -192,7 +198,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
       if (!live()) return;
       // Already allowed where it was started: no notice and no press.
       const grant = grantOf(journey);
-      if (grant) { if (!begun && await answer(journey.id, live)) { begun = true; await granted(journey, grant, live); } continue; }
+      if (grant) { if (!begun && !(await busy()) && await answer(journey.id, live)) { begun = true; await granted(journey, grant, live); } continue; }
       const origin = auto ? originOf(journey.url) : null;
       const always = origin ? await auto.sites() : [];
       if (!live()) return;
@@ -229,7 +235,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     }
     // Allowed where it was started since it was shown: the first such starts now, its notice and question gone.
     const given = journeys.find((journey) => { const one = kept[journey.id]; return one && !one.declined && !one.answered && !fresh.includes(journey) && grantOf(journey); });
-    if (given && !begun && await answer(given.id, live)) { await granted(given, grantOf(given), live); return; }
+    if (given && !begun && !(await busy()) && await answer(given.id, live)) { await granted(given, grantOf(given), live); return; }
     let always = await auto.sites();
     // Shown at an earlier check-in, still waiting and unanswered, on a site always allowed since (an Always allow the
     // person gave their agent, or another journey's): the first such starts now, as the notice's press starts it. Tried

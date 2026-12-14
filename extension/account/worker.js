@@ -10,7 +10,7 @@ import { BUILD } from '../shared/build.js';
 import { HOST_ALARM, addSite, admit, agentName, removeSite } from '../walks/agent.js';
 import { adopt, agentJourneyToken, endAgentJourney, opensPanel, startAgentJourney } from '../walks/link.js';
 import { openTabPanel } from '../walks/toolbar.js';
-import { answersFrom, askJourney, planned, withdrawJourney } from '../walks/control.js';
+import { answersFrom, askJourney, askingJourney, planned, withdrawJourney } from '../walks/control.js';
 import { current, ready } from '../walks/store.js';
 import { faceOf, isLive } from '../walks/view.js';
 import { PRODUCTION, issuerAllowed, randomText } from './flow.js';
@@ -60,6 +60,9 @@ const alwaysSites = async () => {
   return Array.isArray(kept) ? kept.filter((origin) => typeof origin === 'string') : [];
 };
 const auto = BUILD.agent ? {
+  // A walk under way would refuse a journey's hand-off (link.js `claim`); a waiting journey's own question in the side
+  // panel gives way to one, so it is no walk.
+  busy: async () => { await ready; return isLive(current()) && !askingJourney(); },
   sites: alwaysSites,
   allow: (origin) => addSite(origin),
   /**

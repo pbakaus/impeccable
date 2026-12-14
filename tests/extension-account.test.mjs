@@ -720,6 +720,39 @@ describe('account worker', () => {
     dispatch({ type: 'stop' });
   });
 
+  // Catches a second journey allowed where it was started being called off while Chrome walks the first: its start is
+  // asked for only once no walk is under way, and a waiting journey's own question in the side panel is no walk.
+  it('asks the server to start a journey allowed where it was started only while no walk is under way', async () => {
+    await loaded;
+    const { dispatch } = await import('../extension/walks/store.js');
+    const { askJourney, withdrawJourney } = await import('../extension/walks/control.js');
+    const row = { id: 'o5', page: 'https://app.impeccable.style/app/acme/outings/o5', persona: 'Dana', site: 'localhost:3000', task: 'Buy a mug.', url: 'http://localhost:3000/', grant: { allow: 'once', origin: 'http://localhost:3000' } };
+    const posts = [];
+    globalThis.fetch = async (url, init = {}) => {
+      if (url === `${ISSUER}/.well-known/oauth-authorization-server`) return json(200, META);
+      if (url === META.token_endpoint) return json(200, { token_type: 'Bearer', access_token: 'access-in', refresh_token: 'refresh-walk', expires_in: 900 });
+      if (url.startsWith(`${ISSUER}/extension/v1/me`)) return json(init.headers?.authorization ? 200 : 401, { email: 'mira@example.com', pro: true });
+      if (url.startsWith(`${ISSUER}/extension/v1/waiting/`)) { posts.push(url.slice(ISSUER.length)); return json(409, { error: 'not-waiting' }); }
+      if (url.startsWith(`${ISSUER}/extension/v1/waiting`)) return json(200, { journeys: [row] });
+      return json(404, {});
+    };
+    await ask({ account: 'status' }, fromPopup);
+    const tick = () => Promise.all(heard.alarm.map((listener) => listener({ name: 'check-in' }))).then(settle);
+    dispatch({ type: 'stop' });
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:4000' } });
+    await tick();
+    await tick();
+    assert.deepEqual(posts, [], 'neither started nor called off while another walks');
+    dispatch({ type: 'stop' });
+    dispatch({ type: 'agent-over' });
+    const question = askJourney('http://localhost:3000', 'Your agent');
+    await settle();
+    await tick();
+    withdrawJourney();
+    await question;
+    assert.deepEqual(posts, ['/extension/v1/waiting/o5/start']);
+  });
+
   for (const [label, persona] of [['one of the person’s own personas as `mine`, never `own`', { mine: 'night-nurse' }], ['a default persona, which has no app', { own: 'default:robert' }]]) {
     it(`starts a walk with ${label}`, async () => {
       await loaded;
