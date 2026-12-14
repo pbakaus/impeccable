@@ -36,7 +36,7 @@ pub const WAITING: &str = "Waiting for you to approve in the browser";
 pub const NOT_APPROVED: &str = "Waiting for you to approve in the browser. Approve it there, then ask again.";
 /// The answer where no browser can open (SSH, no display).
 pub const NO_BROWSER: &str = "Sign in again: run `npx impeccable login`";
-/// The one tool a signed-out list carries: the way to Impeccable's own tools. Calling it signs in (the held path), and
+/// The sign-in tool a signed-out list always carries: the way to Impeccable's own tools. Calling it signs in (the held path), and
 /// the agent is then told its tools changed.
 pub const SIGN_IN_TOOL: &str = "impeccable_sign_in";
 fn sign_in_tool() -> Value {
@@ -222,7 +222,9 @@ pub fn serve_limited(
     // `renamed` maps each name it was given back to the service's.
     let mut underscores = false;
     let mut renamed: HashMap<String, String> = HashMap::new();
-    let mut presence: Option<presence::Presence> = None;
+    let mut presence: Option<Arc<Mutex<presence::Presence>>> = None;
+    let mut listed_login: Option<Option<u64>> = None;
+    let mut check_login_at = Instant::now() + Duration::from_secs(3);
     // Whether this agent holds the browser (its relay connection is open): its browser calls run in order on their own
     // thread, which owns the connection, so a site approval's wait holds up nothing else.
     let driving = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -264,7 +266,18 @@ pub fn serve_limited(
                 break;
             }
             let now = Instant::now();
-            let wait = flying.values().map(|f| f.until.saturating_duration_since(now)).min().unwrap_or(Duration::from_secs(3600));
+            if now >= check_login_at {
+                if listed_login.is_some_and(|by| by != upstream.signed_in_as()) {
+                    frame(
+                        out,
+                        &json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }),
+                    );
+                    listed_login = None;
+                }
+                check_login_at = now + Duration::from_secs(3);
+            }
+            let wait = flying.values().map(|f| f.until.saturating_duration_since(now)).min().unwrap_or(Duration::from_secs(3))
+                .min(check_login_at.saturating_duration_since(now));
             match rx.recv_timeout(wait) {
                 Ok(Msg::Eof) => ended = true,
                 Ok(Msg::Frame(v)) => frame(out, &v),
@@ -289,6 +302,7 @@ pub fn serve_limited(
                     if browsing.remove(&key) && browsing.is_empty() {
                         for request in std::mem::take(&mut deferred) {
                             listed_with = Some(relay_there());
+                            listed_login = Some(upstream.signed_in_as());
                             let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
                             if let Some(flag) = has_late_pictures(&reply) {
                                 late_pictures = flag;
@@ -314,6 +328,7 @@ pub fn serve_limited(
                         if browsing.remove(&key) && browsing.is_empty() {
                             for request in std::mem::take(&mut deferred) {
                                 listed_with = Some(relay_there());
+                                listed_login = Some(upstream.signed_in_as());
                                 let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
                                 if let Some(flag) = has_late_pictures(&reply) {
                                     late_pictures = flag;
@@ -347,7 +362,11 @@ pub fn serve_limited(
                         agent = request.pointer("/params/clientInfo/name").and_then(Value::as_str).map(agent_label);
                         underscores = request.pointer("/params/clientInfo/name").and_then(Value::as_str).is_some_and(wants_underscores);
                         if let (Some((env, cwd)), None) = (here, &presence) {
-                            presence = presence::Presence::start(env, agent.as_deref().unwrap_or("agent"), cwd);
+                            presence = presence::Presence::start(env, agent.as_deref().unwrap_or("agent"), cwd)
+                                .map(|p| Arc::new(Mutex::new(p)));
+                            if let Some(p) = &presence {
+                                upstream.presence(Arc::downgrade(p));
+                            }
                         }
                         if !std::mem::replace(&mut inbox_asked, true) {
                             inbox = upstream.claims(here);
@@ -356,7 +375,7 @@ pub fn serve_limited(
                     // The name the session gives itself, before a missing one is filled with the harness's.
                     if let Some(from) = named_by(&request) {
                         if let Some(p) = presence.as_mut() {
-                            p.named(&from);
+                            p.lock().unwrap_or_else(|e| e.into_inner()).named(&from);
                         }
                         if let Some(c) = &inbox {
                             c.named(&from);
@@ -414,6 +433,7 @@ pub fn serve_limited(
                         "tools/list" if !browsing.is_empty() => deferred.push(request),
                         "tools/list" => {
                             listed_with = Some(relay_there());
+                            listed_login = Some(upstream.signed_in_as());
                             let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
                             if let Some(flag) = has_late_pictures(&reply) {
                                 late_pictures = flag;
@@ -525,7 +545,7 @@ fn started(request: &Value, upstream: &Arc<dyn Upstream>, wait: Duration) -> Val
 }
 
 /// The reply to `tools/list`. Part of every agent's start, so it never opens a browser and never waits past `wait`:
-/// signed out, the sign-in tool is the list; slow, the list kept from last time, and the agent hears its tools changed
+/// signed out, the sign-in tool accompanies any kept service schemas; slow, the list kept from last time, and the agent hears its tools changed
 /// once the service answers.
 fn tools_listed(request: &Value, upstream: &Arc<dyn Upstream>, wait: Duration, tx: &std::sync::mpsc::Sender<Msg>, err: &mut dyn Write) -> Value {
     let id = &request["id"];
@@ -534,14 +554,31 @@ fn tools_listed(request: &Value, upstream: &Arc<dyn Upstream>, wait: Duration, t
         Some(Ok(reply)) => reply,
         Some(Err(Failure::Auth)) => {
             let _ = writeln!(err, "impeccable mcp: not signed in; Impeccable's tools appear once you sign in");
-            ok(json!({ "tools": [sign_in_tool()] }))
+            ok(signed_out_tools(upstream.as_ref()))
         }
         Some(Err(f)) => upstream.kept("tools/list").map(ok).unwrap_or_else(|| failed(id, f)),
         None => {
             let _ = writeln!(err, "impeccable mcp: Impeccable is slow to answer; listing the tools it gave last time");
-            ok(upstream.kept("tools/list").unwrap_or_else(|| json!({ "tools": [] })))
+            ok(upstream.kept("tools/list").unwrap_or_else(|| {
+                if upstream.signed_in_as().is_none() {
+                    signed_out_tools(upstream.as_ref())
+                } else {
+                    json!({ "tools": [] })
+                }
+            }))
         }
     }
+}
+
+/// Always retain the way to sign in, even when schemas came from an older login (REN-3956, REN-2878).
+fn signed_out_tools(upstream: &dyn Upstream) -> Value {
+    let mut tools = vec![sign_in_tool()];
+    if let Some(kept) = upstream.kept_tools_any_login() {
+        if let Some(old) = kept["tools"].as_array() {
+            tools.extend(old.iter().filter(|t| t["name"] != SIGN_IN_TOOL).cloned());
+        }
+    }
+    json!({ "tools": tools })
 }
 
 /// `request` to the service, answered within `wait` or None. The call runs on; when it answers it keeps the result as
@@ -556,7 +593,7 @@ fn within(upstream: &Arc<dyn Upstream>, request: &Value, wait: Duration, kind: &
         // What a late answer leaves the agent with: the service's result, or, signed out, the sign-in tool.
         let kept = match &got {
             Ok(reply) => reply.get("result").cloned(),
-            Err(Failure::Auth) if kind == "tools/list" => Some(json!({ "tools": [sign_in_tool()] })),
+            Err(Failure::Auth) if kind == "tools/list" => Some(signed_out_tools(upstream.as_ref())),
             Err(_) => None,
         };
         if let Some(result) = kept {
@@ -1507,12 +1544,14 @@ pub fn service_in(
         unopened: Mutex::new(None),
         inbox: std::sync::OnceLock::new(),
         project: std::sync::OnceLock::new(),
+        presence: Mutex::new(std::sync::Weak::new()),
     }
 }
 
 /// Shared by every call in flight. Its locks are held only to read or swap a field, never across a wait, so a sign-in
 /// waiting on the person holds up no other call.
 struct Service {
+    presence: Mutex<std::sync::Weak<Mutex<presence::Presence>>>,
     env: HashMap<String, String>,
     cwd: Option<PathBuf>,
     browser: bool,
@@ -1527,6 +1566,40 @@ struct Service {
 }
 
 impl Service {
+    fn call_inner(&self, request: &Value) -> Result<Value, Failure> {
+        let account = Account::from_env(&self.env).map_err(Failure::Other)?;
+        let url = format!("{}/mcp", account.issuer);
+        // Never a Keychain dialog from a process an agent started: a secret that needs one reads as signed out.
+        let mut session = match Session::load_quietly(&account) {
+            Ok(s) => s,
+            Err(SessionError::NotSignedIn | SessionError::Expired) => return Err(Failure::Auth),
+            Err(e) => return Err(Failure::Other(e.to_string())),
+        };
+        let instance = self.inbox.get().and_then(|c| c.instance());
+        let project = self.project_key();
+        let mut headers: Vec<(&str, &str)> = Vec::with_capacity(2);
+        if let Some(i) = instance.as_deref() {
+            headers.push(("Impeccable-Instance", i));
+        }
+        if let Some(p) = project {
+            headers.push((impeccable_account::setup_status::PROJECT_HEADER, p));
+        }
+        match session.call(|client, token| client.post_json_with(&url, token, request.clone(), &headers)) {
+            Ok(reply) => Ok(reply),
+            Err(SessionError::NotSignedIn | SessionError::Expired) => Err(Failure::Auth),
+            // 401: the sign-in is gone. 403 only for a missing scope (the service says `insufficient_scope`): a plan
+            // or workspace refusal is the agent's to read, never a reason to open the browser again.
+            Err(SessionError::Api(ApiError::Status { status: 401, .. })) => Err(Failure::Auth),
+            Err(SessionError::Api(ApiError::Status { status: 403, code })) if code.as_deref() == Some("insufficient_scope") => Err(Failure::Auth),
+            Err(SessionError::Api(ApiError::Status { status: 403, code })) => Err(Failure::Other(match code {
+                Some(code) => format!("Impeccable refused that ({code}). Check your plan and workspace access."),
+                None => "Impeccable refused that. Check your plan and workspace access.".into(),
+            })),
+            Err(SessionError::Api(ApiError::Network(_))) => Err(Failure::Other("Impeccable can’t be reached right now. Try again in a minute.".into())),
+            Err(e) => Err(Failure::Other(e.to_string())),
+        }
+    }
+
     /// Where the service's last `kind` result is kept: per account, beside its sign-in.
     fn kept_path(&self, kind: &str) -> Option<PathBuf> {
         let dir = Account::from_env(&self.env).ok()?.dir();
@@ -1559,37 +1632,33 @@ impl Upstream for Service {
     }
 
     fn call(&self, request: &Value) -> Result<Value, Failure> {
-        let account = Account::from_env(&self.env).map_err(Failure::Other)?;
-        let url = format!("{}/mcp", account.issuer);
-        // Never a Keychain dialog from a process an agent started: a secret that needs one reads as signed out.
-        let mut session = match Session::load_quietly(&account) {
-            Ok(s) => s,
-            Err(SessionError::NotSignedIn | SessionError::Expired) => return Err(Failure::Auth),
-            Err(e) => return Err(Failure::Other(e.to_string())),
+        let result = self.call_inner(request);
+        let status = match &result {
+            Ok(_) => Some("signed_in"),
+            Err(Failure::Auth) => Some("signed_out"),
+            _ => None,
         };
-        let instance = self.inbox.get().and_then(|c| c.instance());
-        let project = self.project_key();
-        let mut headers: Vec<(&str, &str)> = Vec::with_capacity(2);
-        if let Some(i) = instance.as_deref() {
-            headers.push(("Impeccable-Instance", i));
+        if let Some(status) = status {
+            if let Some(p) = self
+                .presence
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .upgrade()
+            {
+                p.lock().unwrap_or_else(|e| e.into_inner()).tools(status);
+            }
         }
-        if let Some(p) = project {
-            headers.push((impeccable_account::setup_status::PROJECT_HEADER, p));
-        }
-        match session.call(|client, token| client.post_json_with(&url, token, request.clone(), &headers)) {
-            Ok(reply) => Ok(reply),
-            Err(SessionError::NotSignedIn | SessionError::Expired) => Err(Failure::Auth),
-            // 401: the sign-in is gone. 403 only for a missing scope (the service says `insufficient_scope`): a plan
-            // or workspace refusal is the agent's to read, never a reason to open the browser again.
-            Err(SessionError::Api(ApiError::Status { status: 401, .. })) => Err(Failure::Auth),
-            Err(SessionError::Api(ApiError::Status { status: 403, code })) if code.as_deref() == Some("insufficient_scope") => Err(Failure::Auth),
-            Err(SessionError::Api(ApiError::Status { status: 403, code })) => Err(Failure::Other(match code {
-                Some(code) => format!("Impeccable refused that ({code}). Check your plan and workspace access."),
-                None => "Impeccable refused that. Check your plan and workspace access.".into(),
-            })),
-            Err(SessionError::Api(ApiError::Network(_))) => Err(Failure::Other("Impeccable can’t be reached right now. Try again in a minute.".into())),
-            Err(e) => Err(Failure::Other(e.to_string())),
-        }
+        result
+    }
+
+    fn presence(&self, record: std::sync::Weak<Mutex<presence::Presence>>) {
+        *self.presence.lock().unwrap_or_else(|e| e.into_inner()) = record;
+    }
+
+    fn kept_tools_any_login(&self) -> Option<Value> {
+        let kept: Value =
+            serde_json::from_slice(&std::fs::read(self.kept_path("tools/list")?).ok()?).ok()?;
+        Some(kept.get("result")?.clone())
     }
 
     fn browser(&self) -> bool {

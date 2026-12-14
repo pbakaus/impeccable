@@ -294,6 +294,15 @@ impl Presence {
         }
     }
 
+    /// Last answer from the service, with no sign-in or account details.
+    pub fn tools(&mut self, status: &str) {
+        self.record["tools"] = json!(status);
+        self.record["tools_at"] = json!(now());
+        if let Some(dir) = self.file.parent() {
+            self.save(dir);
+        }
+    }
+
     fn save(&self, dir: &Path) -> bool {
         #[cfg(unix)]
         {
@@ -445,6 +454,8 @@ pub(crate) fn agents_with_loop(
     }
     let mut parents = Vec::new();
     let mut cursor_app_mcp_alive = false;
+    let mut cursor_tools = None;
+    let mut antigravity_tools = None;
     let mut antigravity_app_mcp_alive = false;
     let mut antigravity_app_unnamed_mcp_keys = std::collections::HashSet::new();
     for (path, r) in records {
@@ -455,7 +466,9 @@ pub(crate) fn agents_with_loop(
             .and_then(|p| u32::try_from(p).ok())
             .filter(|&p| p > 0)
             .and_then(|pp| procs.get(&pp))
-            .filter(|p| r["parent"]["start"].as_str().is_some_and(|s| !s.is_empty() && s == p.start));
+            .filter(|p| {
+                r["parent"]["start"].as_str().is_some_and(|s| !s.is_empty() && s == p.start)
+            });
         let Some(self_proc) = self_proc else {
             let _ = std::fs::remove_file(&path);
             continue;
@@ -468,15 +481,17 @@ pub(crate) fn agents_with_loop(
         let key = format!("{pid}@{}", r["start"].as_str().unwrap_or(""));
         if r["harness"].as_str() == Some("cursor-vscode") {
             cursor_app_mcp_alive = true;
+            cursor_tools = Some(r.clone());
         }
         if is_antigravity_app_process(&parent_proc.args) {
             antigravity_app_mcp_alive = true;
+            antigravity_tools = Some(r.clone());
             if r["from"].as_str().and_then(clean_name).is_none() {
                 antigravity_app_unnamed_mcp_keys.insert(key.clone());
             }
         }
         parents.push(parent_proc.pid);
-        out.push(json!({
+        let mut row = json!({
             "key": key,
             "name": display_name(&r),
             "harness": r["harness"],
@@ -486,13 +501,20 @@ pub(crate) fn agents_with_loop(
             "parent": r["parent"],
             "since": r["since"],
             "connected": true,
-        }));
+        });
+        for field in ["tools", "tools_at"] {
+            if let Some(value) = r.get(field) {
+                row[field] = value.clone();
+            }
+        }
+        out.push(row);
     }
     let mut repos_by_cwd: HashMap<String, Option<(String, Option<String>)>> = HashMap::new();
     let mut emit_app_records = |app_records: Vec<Value>,
                                 harness: &str,
                                 is_host: fn(&[String]) -> bool,
-                                connected: bool|
+                                connected: bool,
+                                tools: Option<&Value>|
      -> bool {
         let mut emitted = false;
         let mut seen_sessions = std::collections::HashSet::new();
@@ -525,7 +547,7 @@ pub(crate) fn agents_with_loop(
                     .or_insert_with(|| impeccable_account::repo::repo_key(c, env))
                     .clone()
             });
-            out.push(json!({
+            let mut row = json!({
                 "key": format!("{harness}:{session}"),
                 "name": harness,
                 "harness": harness,
@@ -535,17 +557,28 @@ pub(crate) fn agents_with_loop(
                 "parent": { "pid": proc.pid, "start": proc.start },
                 "since": null,
                 "connected": connected,
-            }));
+            });
+            if let Some(tools) = tools {
+                for field in ["tools", "tools_at"] {
+                    if let Some(value) = tools.get(field) {
+                        row[field] = value.clone();
+                    }
+                }
+            }
+            out.push(row);
             emitted = true;
         }
         emitted
     };
-    let cursor_app_emitted = emit_app_records(cursor_app_records, "cursor", is_cursor_app_process, cursor_app_mcp_alive);
+    let cursor_app_emitted = emit_app_records(cursor_app_records, "cursor", is_cursor_app_process, cursor_app_mcp_alive,
+        cursor_tools.as_ref(),
+    );
     let antigravity_app_emitted = emit_app_records(
         antigravity_app_records,
         "antigravity",
         is_antigravity_app_process,
         antigravity_app_mcp_alive,
+        antigravity_tools.as_ref(),
     );
     // Cursor.app runs one shared `impeccable mcp` (`cursor-vscode`) for every chat. Once open
     // `cursor-app` chat records are joined onto it, drop the raw shared MCP row so Loop and
