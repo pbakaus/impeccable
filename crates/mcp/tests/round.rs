@@ -160,7 +160,7 @@ struct Interactive {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Interactive {
-    fn start(service: Arc<Service>, dir: &Path, limits: Limits) -> Self {
+    fn start(service: Arc<dyn Upstream>, dir: &Path, limits: Limits) -> Self {
         let (in_tx, in_rx) = mpsc::channel();
         let (out_tx, out_rx) = mpsc::channel();
         let dir = dir.to_path_buf();
@@ -704,6 +704,294 @@ fn a_slow_upload_on_one_look_never_blocks_another_look_from_landing() {
     assert_eq!(service.uploads.lock().unwrap().len(), 2);
     assert_eq!(service.calls.lock().unwrap()[1]["arguments"]["wait_seconds"], 30);
     assert_eq!(ans["result"]["content"].as_array().unwrap().len(), 1);
+
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Account service that also advertises `artifact.create` and `artifact.asset`, for Studio-artifact round tests.
+struct StudioService {
+    artifact_create_listed: bool,
+    artifact_asset_listed: bool,
+    fail_artifact_create: bool,
+    artifact_url: String,
+    calls: Mutex<Vec<Value>>,
+    uploads: Mutex<Vec<(String, String, Vec<u8>)>>,
+}
+impl StudioService {
+    fn new(artifact_create_listed: bool, fail_artifact_create: bool) -> Arc<Self> {
+        Arc::new(Self {
+            artifact_create_listed,
+            artifact_asset_listed: artifact_create_listed,
+            fail_artifact_create,
+            artifact_url: "https://impeccable.style/app/-/studio/art-42".into(),
+            calls: Mutex::new(Vec::new()),
+            uploads: Mutex::new(Vec::new()),
+        })
+    }
+}
+impl Upstream for StudioService {
+    fn call(&self, r: &Value) -> Result<Value, Failure> {
+        let result = match r["method"].as_str() {
+            Some("tools/list") => {
+                let mut tools = vec![
+                    json!({ "name": "loop.post", "inputSchema": { "type": "object", "properties": { "title": {} } } }),
+                ];
+                if self.artifact_create_listed {
+                    tools.push(json!({ "name": "artifact.create" }));
+                }
+                if self.artifact_asset_listed {
+                    tools.push(json!({ "name": "artifact.asset", "inputSchema": { "required": ["sha256", "bytes", "contentType"] } }));
+                }
+                json!({ "tools": tools })
+            }
+            Some("tools/call") => {
+                self.calls.lock().unwrap().push(r["params"].clone());
+                let args = &r["params"]["arguments"];
+                match r["params"]["name"].as_str() {
+                    Some("artifact.asset") => {
+                        let sha = args["sha256"].as_str().unwrap();
+                        let answer = json!({
+                            "key": sha,
+                            "upload": { "url": format!("https://api.example/api/artifacts/asset?token={sha}"), "expiresAt": "t" }
+                        });
+                        json!({ "content": [{ "type": "text", "text": answer.to_string() }] })
+                    }
+                    Some("artifact.create") if self.fail_artifact_create => {
+                        json!({ "content": [{ "type": "text", "text": "storage full" }], "isError": true })
+                    }
+                    Some("artifact.create") => {
+                        let answer = json!({ "id": "art-42", "version": 1, "url": self.artifact_url });
+                        json!({ "content": [{ "type": "text", "text": answer.to_string() }] })
+                    }
+                    _ => {
+                        let places: Vec<Value> = args["attachments"].as_array().map(Vec::as_slice).unwrap_or_default().iter()
+                            .map(|a| json!({ "id": a["id"], "url": format!("https://api.example/api/needs-you/image?token={}", a["id"].as_str().unwrap()), "expiresAt": "t" }))
+                            .collect();
+                        let mut sent = json!({ "id": "card-1", "state": "open" });
+                        if !places.is_empty() {
+                            sent["attachmentUploads"] = json!(places);
+                        }
+                        json!({ "content": [{ "type": "text", "text": sent.to_string() }] })
+                    }
+                }
+            }
+            _ => json!({}),
+        };
+        Ok(json!({ "jsonrpc": "2.0", "id": r["id"], "result": result }))
+    }
+    fn sign_in(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn upload(&self, url: &str, content_type: &str, bytes: &[u8]) -> Result<(), String> {
+        self.uploads.lock().unwrap().push((url.to_string(), content_type.to_string(), bytes.to_vec()));
+        Ok(())
+    }
+}
+
+#[test]
+fn ready_html_round_publishes_studio_artifact_and_links_it_from_loop_card() {
+    let dir = project("studio-ready");
+    let decision = dir.join(".impeccable/mocks/decision");
+    std::fs::create_dir_all(decision.join("assets")).unwrap();
+    std::fs::write(decision.join("a.png"), b"png-a").unwrap();
+    std::fs::write(decision.join("b.png"), b"png-b").unwrap();
+    std::fs::write(decision.join("assets/logo.png"), b"logo-bytes").unwrap();
+    std::fs::write(decision.join("assets/grain.webp"), b"grain-bytes").unwrap();
+    std::fs::write(
+        decision.join("a.html"),
+        "<!doctype html><head><link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Inter\"><style>body{background:url('assets/grain.webp')}</style></head><body><a href=\"/pricing\">Pricing</a><img src=\"assets/logo.png#mark\"></body>",
+    ).unwrap();
+    std::fs::write(decision.join("b.html"), "<!doctype html><body><h1>Direction B</h1></body>").unwrap();
+    write_payload_older(&decision, json!({
+        "title": "Pick a direction",
+        "options": [
+            { "id": "editorial", "label": "Editorial", "thesis": "Broadsheet calm.", "picture": "a.png", "html": "a.html" },
+            { "id": "atelier", "label": "Atelier", "thesis": "Tactile studio.", "picture": "b.png", "html": "b.html" }
+        ]
+    }));
+
+    let service = StudioService::new(true, false);
+    let session = Interactive::start(service.clone(), &dir, Limits::default());
+    session.send(tools_list(1));
+    let reply = session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json", "workspace": "acme", "from": "claude" })));
+    assert_ne!(reply["result"]["isError"], true, "{reply}");
+    let body: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["looks"], json!({ "A": "editorial", "B": "atelier" }));
+    assert_eq!(body["artifact"], json!({ "id": "art-42", "url": "https://impeccable.style/app/-/studio/art-42" }));
+
+    let calls = service.calls.lock().unwrap().clone();
+    let create = calls.iter().find(|c| c["name"] == "artifact.create").expect("artifact.create should be called");
+    let cargs = &create["arguments"];
+    assert_eq!(cargs["title"], "Pick a direction");
+    assert_eq!(cargs["workspace"], "acme");
+    assert_eq!(cargs["from"], "claude");
+    assert_eq!(cargs["votes"], json!({ "kind": "pick", "items": [{ "id": "A", "label": "Editorial" }, { "id": "B", "label": "Atelier" }] }));
+    let variants = cargs["variants"].as_array().unwrap();
+    assert_eq!(variants.len(), 2);
+    assert_eq!(variants[0]["id"], "A");
+    assert_eq!(variants[0]["entry"], "index.html");
+    assert_eq!(variants[1]["id"], "B");
+    assert_eq!(variants[1]["entry"], "b.html");
+    assert!(variants[0]["preview"].is_string() && variants[1]["preview"].is_string());
+
+    // Local relative assets rewritten to @assets/<sha256> and listed in assets; external font and <a href> untouched.
+    let files = cargs["files"].as_array().unwrap();
+    let index_html = files.iter().find(|f| f["path"] == "index.html").unwrap()["text"].as_str().unwrap();
+    assert!(index_html.contains("https://fonts.googleapis.com/css2?family=Inter"), "{index_html}");
+    assert!(index_html.contains("<a href=\"/pricing\">"), "{index_html}");
+    assert!(!index_html.contains("assets/logo.png") && !index_html.contains("assets/grain.webp"), "{index_html}");
+    assert!(index_html.contains("@assets/") && index_html.contains("#mark"), "{index_html}");
+    let assets = cargs["assets"].as_array().unwrap();
+    // 2 local sketch assets + 2 variant preview images = 4 distinct asset keys.
+    assert_eq!(assets.len(), 4, "{assets:?}");
+
+    // Loop card notes carry the Studio link while keeping the looks interaction and previews intact.
+    let loop_post = calls.iter().find(|c| c["name"] == "loop.post").expect("loop.post should be called");
+    let notes = loop_post["arguments"]["notes"].as_str().unwrap();
+    assert!(notes.contains("[Open interactive preview in Studio](https://impeccable.style/app/-/studio/art-42)"), "{notes}");
+    assert_eq!(loop_post["arguments"]["interaction"]["kind"], "looks");
+
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn studio_artifact_failure_fails_open_and_still_posts_loop_card() {
+    let dir = project("studio-fail-open");
+    let decision = dir.join(".impeccable/mocks/decision");
+    std::fs::write(decision.join("a.png"), b"png-a").unwrap();
+    std::fs::write(decision.join("b.png"), b"png-b").unwrap();
+    std::fs::write(decision.join("a.html"), "<!doctype html><body>A</body>").unwrap();
+    std::fs::write(decision.join("b.html"), "<!doctype html><body>B</body>").unwrap();
+    write_payload_older(&decision, json!({
+        "title": "Pick a direction",
+        "options": [
+            { "id": "a", "label": "Alpha", "picture": "a.png", "html": "a.html" },
+            { "id": "b", "label": "Beta", "picture": "b.png", "html": "b.html" }
+        ]
+    }));
+
+    let service = StudioService::new(true, true);
+    let session = Interactive::start(service.clone(), &dir, Limits::default());
+    session.send(tools_list(1));
+    let reply = session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json" })));
+    assert_ne!(reply["result"]["isError"], true, "{reply}");
+    let body: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["id"], "card-1");
+    assert!(body.get("artifact").is_none(), "{body}");
+
+    let calls = service.calls.lock().unwrap().clone();
+    assert!(calls.iter().any(|c| c["name"] == "artifact.create"));
+    let loop_post = calls.iter().find(|c| c["name"] == "loop.post").expect("loop.post must still run");
+    assert!(!loop_post["arguments"]["notes"].as_str().unwrap_or("").contains("Studio"));
+
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn html_sketch_and_relative_asset_escapes_are_refused_before_any_upstream_call() {
+    let dir = project("studio-escape");
+    let decision = dir.join(".impeccable/mocks/decision");
+    std::fs::write(dir.join("secret.html"), "<!doctype html><body>secret</body>").unwrap();
+    std::fs::write(dir.join("secret.png"), b"secret-img").unwrap();
+    std::fs::write(decision.join("a.png"), b"png-a").unwrap();
+    std::fs::write(decision.join("b.png"), b"png-b").unwrap();
+    std::fs::write(decision.join("b.html"), "<!doctype html><body>B</body>").unwrap();
+
+    let service = StudioService::new(true, false);
+    let session = Interactive::start(service.clone(), &dir, Limits::default());
+    session.send(tools_list(1));
+
+    // 1. Path traversal in card.html.
+    write_payload_older(&decision, json!({
+        "options": [
+            { "id": "a", "label": "A", "picture": "a.png", "html": "../../../secret.html" },
+            { "id": "b", "label": "B", "picture": "b.png", "html": "b.html" }
+        ]
+    }));
+    let r1 = session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json" })));
+    assert_eq!(r1["result"]["isError"], true, "{r1}");
+    assert!(r1["result"]["content"][0]["text"].as_str().unwrap().contains("outside the payload's folder"), "{r1}");
+
+    // 2. Relative asset traversal in <img src> and CSS url().
+    std::fs::write(decision.join("a.html"), "<!doctype html><body><img src=\"../../../secret.png\"></body>").unwrap();
+    write_payload_older(&decision, json!({
+        "options": [
+            { "id": "a", "label": "A", "picture": "a.png", "html": "a.html" },
+            { "id": "b", "label": "B", "picture": "b.png", "html": "b.html" }
+        ]
+    }));
+    let r2 = session.send(post(3, json!({ "round": ".impeccable/mocks/decision/payload.json" })));
+    assert_eq!(r2["result"]["isError"], true, "{r2}");
+    assert!(r2["result"]["content"][0]["text"].as_str().unwrap().contains("outside the payload's folder"), "{r2}");
+
+    std::fs::write(decision.join("a.html"), "<!doctype html><style>body{background:url(/etc/passwd)}</style>").unwrap();
+    let r3 = session.send(post(4, json!({ "round": ".impeccable/mocks/decision/payload.json" })));
+    assert_eq!(r3["result"]["isError"], true, "{r3}");
+
+    // 3. Symlinked HTML sketch and symlinked asset escaping the payload folder.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("secret.html"), decision.join("link.html")).unwrap();
+        write_payload_older(&decision, json!({
+            "options": [
+                { "id": "a", "label": "A", "picture": "a.png", "html": "link.html" },
+                { "id": "b", "label": "B", "picture": "b.png", "html": "b.html" }
+            ]
+        }));
+        let r4 = session.send(post(5, json!({ "round": ".impeccable/mocks/decision/payload.json" })));
+        assert_eq!(r4["result"]["isError"], true, "{r4}");
+
+        std::os::unix::fs::symlink(dir.join("secret.png"), decision.join("link.png")).unwrap();
+        std::fs::write(decision.join("a.html"), "<!doctype html><body><img src=\"link.png\"></body>").unwrap();
+        write_payload_older(&decision, json!({
+            "options": [
+                { "id": "a", "label": "A", "picture": "a.png", "html": "a.html" },
+                { "id": "b", "label": "B", "picture": "b.png", "html": "b.html" }
+            ]
+        }));
+        let r5 = session.send(post(6, json!({ "round": ".impeccable/mocks/decision/payload.json" })));
+        assert_eq!(r5["result"]["isError"], true, "{r5}");
+    }
+
+    assert!(service.calls.lock().unwrap().is_empty(), "refused rounds must never call upstream");
+    assert!(service.uploads.lock().unwrap().is_empty(), "refused rounds must never upload bytes");
+
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_without_artifact_create_leaves_html_round_untouched() {
+    let dir = project("studio-unlisted");
+    let decision = dir.join(".impeccable/mocks/decision");
+    std::fs::write(decision.join("a.png"), b"png-a").unwrap();
+    std::fs::write(decision.join("b.png"), b"png-b").unwrap();
+    std::fs::write(decision.join("a.html"), "<!doctype html><body>A</body>").unwrap();
+    std::fs::write(decision.join("b.html"), "<!doctype html><body>B</body>").unwrap();
+    write_payload_older(&decision, json!({
+        "title": "Pick a direction",
+        "options": [
+            { "id": "a", "label": "Alpha", "picture": "a.png", "html": "a.html" },
+            { "id": "b", "label": "Beta", "picture": "b.png", "html": "b.html" }
+        ]
+    }));
+
+    let service = StudioService::new(false, false);
+    let session = Interactive::start(service.clone(), &dir, Limits::default());
+    session.send(tools_list(1));
+    let reply = session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json" })));
+    assert_ne!(reply["result"]["isError"], true, "{reply}");
+    let body: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["id"], "card-1");
+    assert!(body.get("artifact").is_none(), "{body}");
+
+    let calls = service.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["name"], "loop.post");
+    assert!(!calls[0]["arguments"]["notes"].as_str().unwrap_or("").contains("Studio"));
 
     session.close();
     let _ = std::fs::remove_dir_all(&dir);
