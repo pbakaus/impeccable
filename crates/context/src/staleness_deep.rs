@@ -539,7 +539,9 @@ pub fn check_workspaces(repo_root: &str, candidates: &[TargetCandidate]) -> (Vec
             design_status: c.design_status,
             design_path: c.design_path.clone(),
             platform: platform.clone().or_else(|| {
-                if product.as_deref().map(|p| !p.is_empty()).unwrap_or(false) {
+                if let Some((inferred, _)) = crate::staleness::infer_native_platform(&workspace_root) {
+                    Some(format!("{inferred} (inferred)"))
+                } else if product.as_deref().map(|p| !p.is_empty()).unwrap_or(false) {
                     Some("web (default)".to_string())
                 } else {
                     None
@@ -555,7 +557,7 @@ pub fn check_workspaces(repo_root: &str, candidates: &[TargetCandidate]) -> (Vec
                 Some(c.product_path.clone().unwrap_or_else(|| format!("{}/PRODUCT.md", c.path))),
                 "mention",
                 format!(
-                    "Workspace `{}` {} that resolves to web, but the workspace itself carries native build files. {}",
+                    "Workspace `{}` {}, and the workspace itself carries native build files. {}",
                     c.path,
                     if inherited { "inherits the repo-root PRODUCT.md" } else { "has a PRODUCT.md" },
                     entry.summary
