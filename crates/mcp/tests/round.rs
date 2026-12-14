@@ -715,6 +715,8 @@ struct StudioService {
     artifact_asset_listed: bool,
     fail_artifact_create: bool,
     artifact_url: String,
+    sign_out_on_reserve: bool,
+    login: Mutex<Option<u64>>,
     calls: Mutex<Vec<Value>>,
     uploads: Mutex<Vec<(String, String, Vec<u8>)>>,
 }
@@ -724,7 +726,9 @@ impl StudioService {
             artifact_create_listed,
             artifact_asset_listed: artifact_create_listed,
             fail_artifact_create,
-            artifact_url: "https://impeccable.style/app/-/studio/art-42".into(),
+            artifact_url: "https://app.impeccable.style/app/-/artifacts/art-42".into(),
+            sign_out_on_reserve: false,
+            login: Mutex::new(Some(1)),
             calls: Mutex::new(Vec::new()),
             uploads: Mutex::new(Vec::new()),
         })
@@ -750,6 +754,9 @@ impl Upstream for StudioService {
                 let args = &r["params"]["arguments"];
                 match r["params"]["name"].as_str() {
                     Some("artifact.asset") => {
+                        if self.sign_out_on_reserve {
+                            *self.login.lock().unwrap() = None;
+                        }
                         let sha = args["sha256"].as_str().unwrap();
                         let answer = json!({
                             "key": sha,
@@ -782,6 +789,9 @@ impl Upstream for StudioService {
     }
     fn sign_in(&self) -> Result<(), String> {
         Ok(())
+    }
+    fn signed_in_as(&self) -> Option<u64> {
+        *self.login.lock().unwrap()
     }
     fn upload(&self, url: &str, content_type: &str, bytes: &[u8]) -> Result<(), String> {
         self.uploads.lock().unwrap().push((url.to_string(), content_type.to_string(), bytes.to_vec()));
@@ -818,7 +828,7 @@ fn ready_html_round_publishes_studio_artifact_and_links_it_from_loop_card() {
     assert_ne!(reply["result"]["isError"], true, "{reply}");
     let body: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(body["looks"], json!({ "A": "editorial", "B": "atelier" }));
-    assert_eq!(body["artifact"], json!({ "id": "art-42", "url": "https://impeccable.style/app/-/studio/art-42" }));
+    assert_eq!(body["artifact"], json!({ "id": "art-42", "url": "https://app.impeccable.style/app/-/artifacts/art-42" }));
 
     let calls = service.calls.lock().unwrap().clone();
     let create = calls.iter().find(|c| c["name"] == "artifact.create").expect("artifact.create should be called");
@@ -849,7 +859,7 @@ fn ready_html_round_publishes_studio_artifact_and_links_it_from_loop_card() {
     // Loop card notes carry the Studio link while keeping the looks interaction and previews intact.
     let loop_post = calls.iter().find(|c| c["name"] == "loop.post").expect("loop.post should be called");
     let notes = loop_post["arguments"]["notes"].as_str().unwrap();
-    assert!(notes.contains("[Open interactive preview in Studio](https://impeccable.style/app/-/studio/art-42)"), "{notes}");
+    assert!(notes.contains("[Open interactive preview in Studio](https://app.impeccable.style/app/-/artifacts/art-42)"), "{notes}");
     assert_eq!(loop_post["arguments"]["interaction"]["kind"], "looks");
 
     session.close();
@@ -994,5 +1004,67 @@ fn session_without_artifact_create_leaves_html_round_untouched() {
     assert!(!calls[0]["arguments"]["notes"].as_str().unwrap_or("").contains("Studio"));
 
     session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sign_out_mid_publication_and_foreign_origin_abort_studio_link_cleanly() {
+    let dir = project("studio-pin-origin");
+    let decision = dir.join(".impeccable/mocks/decision");
+    std::fs::create_dir_all(decision.join("assets")).unwrap();
+    std::fs::write(decision.join("a.png"), b"png-a").unwrap();
+    std::fs::write(decision.join("b.png"), b"png-b").unwrap();
+    std::fs::write(decision.join("assets/logo.png"), b"logo").unwrap();
+    std::fs::write(decision.join("a.html"), "<!doctype html><body><img src=\"assets/logo.png\"></body>").unwrap();
+    std::fs::write(decision.join("b.html"), "<!doctype html><body>B</body>").unwrap();
+    write_payload_older(&decision, json!({
+        "title": "Pick a direction",
+        "options": [
+            { "id": "a", "label": "Alpha", "picture": "a.png", "html": "a.html" },
+            { "id": "b", "label": "Beta", "picture": "b.png", "html": "b.html" }
+        ]
+    }));
+
+    // 1. Sign-out between artifact.asset reservation and PUT stops artifact uploads and artifact.create.
+    let signed_out = Arc::new(StudioService {
+        artifact_create_listed: true,
+        artifact_asset_listed: true,
+        fail_artifact_create: false,
+        artifact_url: "https://app.impeccable.style/app/-/artifacts/art-42".into(),
+        sign_out_on_reserve: true,
+        login: Mutex::new(Some(7)),
+        calls: Mutex::new(Vec::new()),
+        uploads: Mutex::new(Vec::new()),
+    });
+    let session = Interactive::start(signed_out.clone(), &dir, Limits::default());
+    session.send(tools_list(1));
+    let r1 = session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json" })));
+    assert_ne!(r1["result"]["isError"], true, "{r1}");
+    let calls1 = signed_out.calls.lock().unwrap().clone();
+    assert!(!calls1.iter().any(|c| c["name"] == "artifact.create"), "must not create after sign-out");
+    assert!(!signed_out.uploads.lock().unwrap().iter().any(|u| u.0.contains("/artifacts/asset")), "must not PUT artifact asset after sign-out");
+    session.close();
+
+    // 2. Foreign Studio origin returned by artifact.create is rejected (no link appended).
+    let foreign = Arc::new(StudioService {
+        artifact_create_listed: true,
+        artifact_asset_listed: true,
+        fail_artifact_create: false,
+        artifact_url: "https://evil.example/app/-/artifacts/art-42".into(),
+        sign_out_on_reserve: false,
+        login: Mutex::new(Some(7)),
+        calls: Mutex::new(Vec::new()),
+        uploads: Mutex::new(Vec::new()),
+    });
+    let session2 = Interactive::start(foreign.clone(), &dir, Limits::default());
+    session2.send(tools_list(1));
+    let r2 = session2.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json" })));
+    assert_ne!(r2["result"]["isError"], true, "{r2}");
+    let body2: Value = serde_json::from_str(r2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(body2.get("artifact").is_none(), "{body2}");
+    let lp2 = foreign.calls.lock().unwrap().iter().find(|c| c["name"] == "loop.post").cloned().unwrap();
+    assert!(!lp2["arguments"]["notes"].as_str().unwrap_or("").contains("Studio"));
+    session2.close();
+
     let _ = std::fs::remove_dir_all(&dir);
 }

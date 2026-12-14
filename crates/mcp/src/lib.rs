@@ -75,6 +75,10 @@ pub trait Upstream: Send + Sync {
     fn signed_in_as(&self) -> Option<u64> {
         None
     }
+    /// Allowed Studio web origins for interactive artifact links returned by `artifact.create`.
+    fn studio_origins(&self) -> Vec<String> {
+        vec!["https://app.impeccable.style".into(), "https://impeccable.style".into()]
+    }
     /// The last result the service gave the current sign-in for `kind` (`initialize` or `tools/list`), for a start
     /// it doesn't answer in time.
     fn kept(&self, _kind: &str) -> Option<Value> {
@@ -979,11 +983,15 @@ fn upload_artifact_bytes(
     key: &str,
     tx: &std::sync::mpsc::Sender<Msg>,
     upstream: &dyn Upstream,
+    started_as: Option<u64>,
     sha256: &str,
     content_type: &str,
     bytes: &[u8],
     workspace: Option<&Value>,
 ) -> Option<String> {
+    if upstream.signed_in_as() != started_as {
+        return None;
+    }
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let mut reserve = json!({ "sha256": sha256, "bytes": bytes.len(), "contentType": content_type });
     if let Some(w) = workspace {
@@ -1002,14 +1010,21 @@ fn upload_artifact_bytes(
     let result = reply.get("result")?;
     match asset::reservation(result) {
         Ok((asset_key, None)) => Some(asset_key),
-        Ok((asset_key, Some(url))) => upstream.upload(&url, content_type, bytes).ok().map(|()| asset_key),
+        Ok((asset_key, Some(url))) => {
+            if upstream.signed_in_as() != started_as {
+                return None;
+            }
+            upstream.upload(&url, content_type, bytes).ok().map(|()| asset_key)
+        }
         Err(_) => None,
     }
 }
 
-/// Best-effort Studio artifact publication for a ready HTML-sketch round. Uploads referenced local assets (and variant
-/// preview images when `artifact.asset` is available), calls `artifact.create`, and returns `(id, url)`. Returns `None`
-/// on any failure so the Loop card still posts untouched.
+/// Best-effort Studio artifact publication for a ready HTML-sketch round. Validates total HTML size before uploading,
+/// pins the active sign-in across every reservation/upload/create call, uploads deduplicated local assets (and variant
+/// preview images when `artifact.asset` is available), calls `artifact.create`, and validates the returned URL against
+/// the configured Studio origins over HTTPS with no credentials. Returns `None` on any failure so the Loop card still
+/// posts untouched.
 fn publish_studio_artifact(
     request: &Value,
     key: &str,
@@ -1020,32 +1035,37 @@ fn publish_studio_artifact(
     from: Option<&Value>,
     artifact_asset: bool,
 ) -> Option<(String, String)> {
-    if !artifact_asset && looks.has_sketch_assets() {
+    // Validate HTML size budget and asset capability BEFORE uploading a single byte.
+    if !looks.has_all_sketches() || (!artifact_asset && looks.has_sketch_assets()) {
         return None;
     }
+    let started_as = upstream.signed_in_as();
     let mut uploaded_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for look in &looks.looks {
-        let Some(sketch) = &look.sketch else { return None };
-        for a in &sketch.assets {
-            if uploaded_keys.contains(&a.sha256) {
-                continue;
-            }
-            let got = upload_artifact_bytes(request, key, tx, upstream, &a.sha256, a.content_type, &a.bytes, workspace)?;
-            if got != a.sha256 {
-                return None;
-            }
-            uploaded_keys.insert(got);
+    for a in &looks.sketch_assets {
+        if upstream.signed_in_as() != started_as {
+            return None;
         }
+        if uploaded_keys.contains(&a.sha256) {
+            continue;
+        }
+        let got = upload_artifact_bytes(request, key, tx, upstream, started_as, &a.sha256, a.content_type, &a.bytes, workspace)?;
+        if got != a.sha256 {
+            return None;
+        }
+        uploaded_keys.insert(got);
     }
     let mut previews: Vec<Option<String>> = Vec::with_capacity(looks.looks.len());
     for look in &looks.looks {
+        if upstream.signed_in_as() != started_as {
+            return None;
+        }
         let preview = if artifact_asset {
             match &look.picture {
                 round::Shot::Ready(pic) => {
                     let sha = asset::hash_bytes(&pic.bytes);
                     if uploaded_keys.contains(&sha) {
                         Some(sha)
-                    } else if let Some(got) = upload_artifact_bytes(request, key, tx, upstream, &sha, pic.content_type, &pic.bytes, workspace) {
+                    } else if let Some(got) = upload_artifact_bytes(request, key, tx, upstream, started_as, &sha, pic.content_type, &pic.bytes, workspace) {
                         uploaded_keys.insert(got.clone());
                         Some(got)
                     } else {
@@ -1059,6 +1079,9 @@ fn publish_studio_artifact(
         };
         previews.push(preview);
     }
+    if upstream.signed_in_as() != started_as {
+        return None;
+    }
     let create_args = looks.artifact_request(&previews, workspace, from)?;
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let mut ask = json!({
@@ -1071,7 +1094,10 @@ fn publish_studio_artifact(
         ask["params"]["_meta"] = meta.clone();
     }
     let reply = held(&ask, key, tx, upstream);
-    round::artifact_result(&reply)
+    if upstream.signed_in_as() != started_as {
+        return None;
+    }
+    round::artifact_result(&reply, &upstream.studio_origins())
 }
 
 /// Sends one later look's picture the moment its shot lands, on its own thread so a slow or stalled upload on one look
@@ -1390,6 +1416,19 @@ impl Upstream for Service {
     fn signed_in_as(&self) -> Option<u64> {
         let account = Account::from_env(&self.env).ok()?;
         impeccable_account::store::Store::new(&account).state().filter(|s| s.signed_in).map(|s| s.login)
+    }
+
+    fn studio_origins(&self) -> Vec<String> {
+        let Ok(account) = Account::from_env(&self.env) else { return Vec::new() };
+        match account.issuer.as_str() {
+            impeccable_account::config::DEFAULT_ACCOUNT_URL => {
+                vec!["https://app.impeccable.style".into(), "https://impeccable.style".into()]
+            }
+            "https://api.impeccable-staging.style" => {
+                vec!["https://app.impeccable-staging.style".into(), "https://impeccable-staging.style".into()]
+            }
+            other => vec![other.to_string()],
+        }
     }
 
     fn kept(&self, kind: &str) -> Option<Value> {
