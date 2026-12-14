@@ -1099,7 +1099,7 @@ describe('agent journeys that start on their own', async () => {
   const { checkIns } = await import('../extension/account/waiting.js');
   const ID = '01a25300-0000-7000-8000-000000000001';
   const journey = (url) => ({ id: ID, page: `https://app.impeccable.style/app/acme/outings/${ID}`, persona: 'Maya', site: new URL(url).host, task: 'Book a table', url });
-  function harness({ url = 'http://localhost:3000/book', sites = [], auto = true, start = { ok: true }, issuer = () => 'https://api.impeccable.style', allowing = async () => {}, clearing = async () => {}, listing = async () => {} } = {}) {
+  function harness({ url = 'http://localhost:3000/book', sites = [], auto = true, notify = true, start = { ok: true }, issuer = () => 'https://api.impeccable.style', allowing = async () => {}, clearing = async () => {}, listing = async () => {} } = {}) {
     const notices = [];
     const cleared = [];
     const tabs = [];
@@ -1113,7 +1113,7 @@ describe('agent journeys that start on their own', async () => {
     const allowed = [...sites];
     const listed = [journey(url)];
     const chrome = {
-      notifications: { create: async (id, opts) => { notices.push({ id, ...opts }); return id; }, clear: async (id) => { cleared.push(id); await clearing(); return true; }, getAll: async () => { await listing(); return {}; } },
+      notifications: { create: async (id, opts) => { if (!notify) throw new Error('notices off'); notices.push({ id, ...opts }); return id; }, clear: async (id) => { cleared.push(id); await clearing(); return true; }, getAll: async () => { await listing(); return {}; } },
       storage: { session: { get: async (key) => ({ [key]: kept[key] }), set: async (values) => { Object.assign(kept, values); }, remove: async (key) => { delete kept[key]; } } },
       runtime: { getURL: (file) => file },
       tabs: { create: async (opts) => { tabs.push(opts); } },
@@ -1180,6 +1180,14 @@ describe('agent journeys that start on their own', async () => {
     declined.allowed.push('http://localhost:3000');
     await declined.agent.checkIn();
     assert.deepEqual(declined.starts, []);
+  });
+
+  // A notice Chrome refused calls the journey off: the side panel never offers one the server has already let go.
+  it('never asks in the side panel about a journey it called off because its notice failed', async () => {
+    const h = harness({ notify: false });
+    await h.agent.checkIn();
+    await h.agent.checkIn();
+    assert.deepEqual([h.declines, h.panel.length], [[ID], 0]);
   });
 
   for (const [answer, outcome] of [

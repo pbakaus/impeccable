@@ -71,7 +71,8 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
   const decline = async (id) => {
     // The server it is for, fixed now: a switch while the marker is written never sends it to another.
     const at = issuer();
-    await edit((journeys) => { journeys[id] = { ...(journeys[id] ?? {}), decline: true }; });
+    // `declined` stays: one called off is never asked about or started again, whoever called it off.
+    await edit((journeys) => { journeys[id] = { ...(journeys[id] ?? {}), decline: true, declined: true }; });
     if (issuer() !== at) return;
     const { ok } = await session.decline(id, at).catch(() => ({ ok: false }));
     if (ok) await edit((journeys) => { if (journeys[id]) journeys[id].decline = false; });
@@ -168,7 +169,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     // once; never one the person said Not now to.
     const now = journeys.find((journey) => {
       const one = kept[journey.id];
-      return one && !one.decline && !one.answered && !one.tried && !fresh.includes(journey) && !isOwnPage(journey.url) && always.includes(originOf(journey.url));
+      return one && !one.declined && !one.answered && !one.tried && !fresh.includes(journey) && !isOwnPage(journey.url) && always.includes(originOf(journey.url));
     });
     if (now && await edit((journeys) => { if (!journeys[now.id]) return false; journeys[now.id].tried = true; return true; }, live)) {
       const started = await auto.start(now, live).catch(() => ({ ok: false, why: 'failed' }));
@@ -182,7 +183,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     const next = journeys.find((journey) => {
       const one = kept[journey.id];
       const origin = originOf(journey.url);
-      return one && !one.decline && !one.answered && origin && !isOwnPage(journey.url) && !always.includes(origin) && isOutingPage(journey.page);
+      return one && !one.declined && !one.answered && origin && !isOwnPage(journey.url) && !always.includes(origin) && isOutingPage(journey.page);
     });
     if (next && asking === null && live()) offer(next, live);
   }
