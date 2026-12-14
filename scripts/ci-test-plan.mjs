@@ -19,6 +19,9 @@ const forceOptIn = eventName === 'workflow_dispatch';
 // the oracle job replays them against a source build.
 const RUST_PATTERNS = [
   /^crates\//,
+  /^\.cargo\//,
+  /^scripts\/(ci-rust-packages|lib\/rust-test-selection)\.mjs$/,
+  /^tests\/ci-rust-packages\.test\.mjs$/,
   /^Cargo\.(toml|lock)$/,
   /^rust-toolchain\.toml$/,
   /^browser-bundle\//,

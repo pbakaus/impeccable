@@ -49,6 +49,12 @@ describe('ci-test-plan', () => {
     });
   }
 
+  for (const file of ['.cargo/config.toml', 'scripts/ci-rust-packages.mjs', 'scripts/lib/rust-test-selection.mjs', 'tests/ci-rust-packages.test.mjs']) {
+    it(`runs the Rust gates when ${file} changes`, () => {
+      assert.equal(runPlan({ GITHUB_EVENT_NAME: 'pull_request', CI_CHANGED_FILES: file }).rust, 'true');
+    });
+  }
+
   it('routes extension changes to detector tests only', () => {
     const outputs = runPlan({
       GITHUB_EVENT_NAME: 'pull_request',
