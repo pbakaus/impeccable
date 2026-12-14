@@ -15,6 +15,7 @@ import { BARS, listen, meter, speechCtor } from './voice.js';
 import { isLoopback } from '../guard.js';
 
 const params = new URLSearchParams(location.search);
+const sitePrompt = params.get('prompt') === 'site';
 const app = document.getElementById('app');
 
 let view = emptyView(false);
@@ -2300,6 +2301,8 @@ async function start() {
       if (changes.connected?.newValue === true) { connect(); void knowAccount().then(render); }
       if (!changes.view) return;
       view = changes.view.newValue ?? emptyView(false);
+      // A standalone site-approval popup closes as soon as its question is answered or gone.
+      if (sitePrompt && !view.ask) { globalThis.close?.(); return; }
       // A refusal is said only for the pause it was refused at: gone once the walk goes on or ends.
       if (view.state !== 'paused' && view.state !== 'takeover') pre.refused = null;
       if (isLive(view)) ended = false;
@@ -2342,7 +2345,8 @@ async function start() {
     });
     const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
     // Register this tab-scoped panel with the toolbar so clicking the icon again toggles it closed and closing disables it.
-    if (Number.isInteger(here) && typeof chrome.runtime?.connect === 'function') {
+    // Skip for standalone site-approval popup windows so closing them never touches tab sidePanel options.
+    if (!sitePrompt && Number.isInteger(here) && typeof chrome.runtime?.connect === 'function') {
       const panelTab = here;
       let panelClosing = false;
       addEventListener('pagehide', () => { panelClosing = true; });
@@ -2366,6 +2370,7 @@ async function start() {
       registerPanel();
     }
     if (kept?.v === 1) view = kept;
+    if (sitePrompt && !view.ask) { globalThis.close?.(); return; }
     if (just === true) connect();
     if (!(await chrome.storage.local.get('firstRunSeen').catch(() => ({}))).firstRunSeen) pre.screen = 'before';
     // Asked again whenever the panel is looked at: a sign-in in the popup shows here.
