@@ -45,7 +45,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { github, until, NeedsPerson, mergeOrEnqueue } from './release-pro.mjs';
+import { github, until, NeedsPerson, mergeOrEnqueue, verifyProReady, PRISTINE, PRISTINE_READ_PERMISSIONS } from './release-pro.mjs';
 import { movePointer, cmp, IMPECCABLE, SITE } from './release-finish.mjs';
 import { verifyEnvelope } from './release-publish-skill.mjs';
 import { releaseToken } from './lib/app-token.mjs';
@@ -320,7 +320,8 @@ export async function fullReleases(api, { version, engine, log = console.log }) 
   }
 }
 
-export async function runPromotion({ version, branch, notify, ticket, sha256, engine, tagSha, pinnedSha, generated, impeccable, site, npm, log = console.log, ...time }) {
+export async function runPromotion({ version, branch, notify, ticket, sha256, engine, engineSha, tagSha, pinnedSha, generated, impeccable, site, proRepo, npm, log = console.log, ...time }) {
+  if (proRepo) await verifyProReady(proRepo, { engine, sha: engineSha ?? tagSha, log });
   await promotePr(impeccable, { version, branch, tagSha, pinnedSha, generated, ticket, log, ...time });
   npmTags(version, { ...(npm ?? {}), log });
   await fullReleases(impeccable, { version, engine, log });
@@ -365,6 +366,8 @@ async function main(argv) {
   if (!['true', 'false'].includes(notify ?? '')) throw new Error('--notify true|false');
   const ticket = value('--ticket');
   if (!/^REN-\d+$/.test(ticket ?? '')) throw new Error('--ticket REN-N');
+  let engineSha = result.tagSha;
+  try { engineSha = deps.git('rev-parse', `engine-v${result.engine}^{commit}`); } catch {}
   await runPromotion({
     version,
     branch,
@@ -372,11 +375,13 @@ async function main(argv) {
     ticket,
     sha256: result.sha256,
     engine: result.engine,
+    engineSha,
     tagSha: result.tagSha,
     pinnedSha: pinned,
     generated: generatedPaths(trusted),
     impeccable: github(releaseToken(IMPECCABLE, { contents: 'write', pull_requests: 'write', checks: 'read' })),
     site: github(releaseToken(SITE, { contents: 'write', pull_requests: 'write', checks: 'read' })),
+    proRepo: github(releaseToken(PRISTINE, PRISTINE_READ_PERMISSIONS)),
   });
   return 0;
 }

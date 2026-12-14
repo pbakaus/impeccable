@@ -404,6 +404,38 @@ pub fn is_cjk_text(text: &str) -> bool {
     cjk > 0 && cjk * 2 >= scripted
 }
 
+/// An Arabic-script letter (obligatorily cursive across Arabic, Persian, Urdu
+/// and related orthographies). Digits and punctuation are excluded via
+/// `is_alphabetic()` so numeric badges do not classify as Arabic prose.
+fn is_arabic_char(c: char) -> bool {
+    c.is_alphabetic()
+        && matches!(
+            c as u32,
+            0x0600..=0x06FF
+                | 0x0750..=0x077F
+                | 0x0870..=0x08FF
+                | 0xFB50..=0xFDFF
+                | 0xFE70..=0xFEFF
+        )
+}
+
+/// True when at least half of the alphabetic characters in `text`'s leading
+/// sample are Arabic script. Arabic is unicameral and cursive, so any positive
+/// `letter-spacing` breaks letter joins regardless of length or case transform.
+pub fn is_arabic_text(text: &str) -> bool {
+    let mut arabic = 0usize;
+    let mut scripted = 0usize;
+    for c in text.chars().take(SCRIPT_SAMPLE_CHARS) {
+        if is_arabic_char(c) {
+            arabic += 1;
+            scripted += 1;
+        } else if c.is_alphabetic() {
+            scripted += 1;
+        }
+    }
+    arabic > 0 && arabic * 2 >= scripted
+}
+
 /// A glyph set a full em wide: Han, kana and Hangul, the CJK symbols and
 /// punctuation block, and the fullwidth forms. Halfwidth katakana is half.
 fn is_full_width_char(c: char) -> bool {
@@ -753,6 +785,17 @@ mod tests {
         assert!(!is_cjk_text("משרד ההגנה של דרום קוריאה מסר"));
         // A lone ideograph in a Latin line is not CJK typesetting.
         assert!(!is_cjk_text("Download the 中 glyph sample sheet today"));
+    }
+
+    #[test]
+    fn is_arabic_text_cases() {
+        assert!(is_arabic_text("تسجيل الدخول"));
+        assert!(is_arabic_text("مرحبا بكم في المنصة الجديدة لتجربة المستخدم"));
+        assert!(is_arabic_text("API تسجيل الدخول"));
+        assert!(!is_arabic_text("Sign in to your account"));
+        assert!(!is_arabic_text(""));
+        assert!(!is_arabic_text("٠١٢٣٤٥٦٧٨٩"));
+        assert!(!is_arabic_text("Download the مرحبا sample sheet today"));
     }
 
     #[test]

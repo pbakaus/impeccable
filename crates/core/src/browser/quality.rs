@@ -22,7 +22,8 @@ use super::text_geometry::{
     clamp_to_own_clip, rides_a_running_track, scrolling_ancestor_cuts, text_line_count,
 };
 use crate::checks::text_rules::{
-    average_glyph_advance_em_at, font_weight_number, is_bold_title_leading, is_cjk_text,
+    average_glyph_advance_em_at, font_weight_number, is_arabic_text, is_bold_title_leading,
+    is_cjk_text,
     is_line_clamp, is_under_ui_text_floor, justifies_without_word_spaces_text,
     tracking_is_crushed, ALL_CAPS_LONG_RUN, LEADING_BOLD_TITLE_WEIGHT, SMALLPRINT_TEXT_FLOOR_PX,
     UI_TEXT_FLOOR_PX,
@@ -3081,53 +3082,54 @@ pub fn check_quality(dom: &dyn Dom, q: &QualityInput) -> Vec<RuleHit> {
         }
     }
 
-    // --- Wide letter spacing on body text ---
-    if has_direct_text && text_len > 20 {
-        if let Some(ls) = q.letter_spacing_px {
-            if ls > 0.0 && font_size > 0.0 {
-                let tracking_em = ls / font_size;
-                if tracking_em > 0.05 {
-                    // Wide tracking is the standard treatment for an
-                    // uppercase eyebrow, label or button. `text-transform`
-                    // says so outright; capitals typed into the markup say
-                    // it as plainly and take the same exemption, at any
-                    // length and over any number of lines (mialight.app's
-                    // caption that wraps on a phone). Every letter has to be
-                    // a capital for that: a line with one Latin acronym in
-                    // it is not a capitals label.
-                    // A link or button label is read at a glance too
-                    // (lpga.or.jp's bold CJK "Instagram" link), held to the
-                    // same size on one line.
-                    let control_label = closest_or_none(dom, el, TRACKED_CONTROL_LABEL).is_some()
-                        && short_one_line_label(dom, el, q.line_height_px);
-                    // `text-transform: lowercase` renders no
-                    // capitals, whatever the markup typed.
-                    let lowered = st("textTransform") == "lowercase";
-                    let caps_label = st("textTransform") == "uppercase"
-                        || (!lowered
-                            && (typed_caps_text(dom, el) || typed_caps_label(dom, el, q.line_height_px, false)));
-                    // Han, kana and Hangul sit in square cells and are set
-                    // with open tracking by convention, as the crushed
-                    // tracking check below already reads them
-                    // (weathernews.jp's FAQ titles at 0.10em). The script
-                    // is read from the element's own text, not a child's
-                    // (an English line with a hidden Japanese translation
-                    // keeps its finding); only text with no letters of its
-                    // own is read from the whole run.
-                    let cjk = {
-                        let own = collapse_ws(js::trim(&direct_text(dom, el)));
-                        if own.chars().any(char::is_alphabetic) {
-                            is_cjk_text(&own)
-                        } else {
-                            is_cjk_text(&collapse_ws(js::trim(&dom.text_content(el))))
-                        }
-                    };
-                    if !caps_label && !control_label && !cjk {
-                        findings.push(RuleHit::new(
-                            "wide-tracking",
-                            format!("letter-spacing: {}em on body text", to_fixed(tracking_em, 2)),
-                        ));
-                    }
+    // --- Wide letter spacing on body text (and any positive tracking on Arabic) ---
+    if let Some(ls) = q.letter_spacing_px {
+        if ls > 0.0 && font_size > 0.0 {
+            let tracking_em = ls / font_size;
+            let direct = collapse_ws(js::trim(&direct_text(dom, el)));
+            let has_direct_alpha = direct.chars().any(char::is_alphabetic);
+            if has_direct_alpha && is_arabic_text(&direct) {
+                findings.push(RuleHit::new(
+                    "wide-tracking",
+                    format!(
+                        "letter-spacing: {}em breaks cursive letter joins on Arabic text; set letter-spacing: 0",
+                        to_fixed(tracking_em, 2)
+                    ),
+                ));
+            } else if has_direct_text && text_len > 20 && tracking_em > 0.05 {
+                // Wide tracking is the standard treatment for an
+                // uppercase eyebrow, label or button. `text-transform`
+                // says so outright; capitals typed into the markup say
+                // it as plainly and take the same exemption, at any
+                // length and over any number of lines (mialight.app's
+                // caption that wraps on a phone). Every letter has to be
+                // a capital for that: a line with one Latin acronym in
+                // it is not a capitals label.
+                // A link or button label is read at a glance too
+                // (lpga.or.jp's bold CJK "Instagram" link), held to the
+                // same size on one line.
+                let control_label = closest_or_none(dom, el, TRACKED_CONTROL_LABEL).is_some()
+                    && short_one_line_label(dom, el, q.line_height_px);
+                // `text-transform: lowercase` renders no
+                // capitals, whatever the markup typed.
+                let lowered = st("textTransform") == "lowercase";
+                let caps_label = st("textTransform") == "uppercase"
+                    || (!lowered
+                        && (typed_caps_text(dom, el) || typed_caps_label(dom, el, q.line_height_px, false)));
+                // Han, kana and Hangul sit in square cells and are set
+                // with open tracking by convention, as the crushed
+                // tracking check below already reads them
+                // (weathernews.jp's FAQ titles at 0.10em).
+                let cjk = if has_direct_alpha {
+                    is_cjk_text(&direct)
+                } else {
+                    is_cjk_text(&collapse_ws(js::trim(&dom.text_content(el))))
+                };
+                if !caps_label && !control_label && !cjk {
+                    findings.push(RuleHit::new(
+                        "wide-tracking",
+                        format!("letter-spacing: {}em on body text", to_fixed(tracking_em, 2)),
+                    ));
                 }
             }
         }
@@ -7117,6 +7119,63 @@ mod tests {
         let ids: Vec<String> =
             check_element_quality_dom(&d, latin, &BrowserConfig::default()).into_iter().map(|h| h.id).collect();
         assert_eq!(ids, vec!["wide-tracking"]);
+    }
+
+    #[test]
+    fn wide_tracking_flags_any_positive_tracking_on_arabic_script() {
+        let mut d = FakeDom::new();
+        let (_h, body) = d.with_page();
+
+        // Ultra-short Arabic label (<= 10 chars, where has_direct_text is false).
+        let short_btn = text_el(&mut d, body, "button", "دخول", "14px");
+        d.set_rect(short_btn, 40.0, 10.0, 60.0, 24.0);
+        d.set_styles(short_btn, &[("lineHeight", "20px"), ("letterSpacing", "0.56px")]);
+        d.els[short_btn as usize].direct_text_rect = Some(Rect::from_xywh(40.0, 10.0, 60.0, 24.0));
+        let hits = check_element_quality_dom(&d, short_btn, &BrowserConfig::default());
+        assert!(hits.iter().any(|h| h.id == "wide-tracking"), "{hits:?}");
+
+        // Short uppercase Arabic badge (<= 20 chars + text-transform: uppercase) with positive tracking.
+        let badge = text_el(&mut d, body, "span", "تسجيل الدخول", "12px");
+        d.set_rect(badge, 40.0, 40.0, 120.0, 18.0);
+        d.set_styles(
+            badge,
+            &[
+                ("lineHeight", "18px"),
+                ("letterSpacing", "0.96px"),
+                ("textTransform", "uppercase"),
+            ],
+        );
+        d.els[badge as usize].direct_text_rect = Some(Rect::from_xywh(40.0, 40.0, 120.0, 18.0));
+        let hits = check_element_quality_dom(&d, badge, &BrowserConfig::default());
+        assert!(hits.iter().any(|h| h.id == "wide-tracking"), "{hits:?}");
+
+        // Subtle tracking (0.03em <= 0.05em) on Arabic prose still breaks cursive joins.
+        let prose = text_el(
+            &mut d,
+            body,
+            "p",
+            "مرحبا بكم في المنصة الجديدة لتجربة المستخدم",
+            "16px",
+        );
+        d.set_rect(prose, 40.0, 100.0, 420.0, 26.0);
+        d.set_styles(prose, &[("lineHeight", "26px"), ("letterSpacing", "0.48px")]);
+        d.els[prose as usize].direct_text_rect = Some(Rect::from_xywh(40.0, 100.0, 420.0, 26.0));
+        let hits = check_element_quality_dom(&d, prose, &BrowserConfig::default());
+        assert!(hits.iter().any(|h| h.id == "wide-tracking"), "{hits:?}");
+
+        // Zero letter-spacing on Arabic passes.
+        let zero = text_el(
+            &mut d,
+            body,
+            "p",
+            "مرحبا بكم في المنصة الجديدة لتجربة المستخدم",
+            "16px",
+        );
+        d.set_rect(zero, 40.0, 160.0, 420.0, 26.0);
+        d.set_styles(zero, &[("lineHeight", "26px"), ("letterSpacing", "0px")]);
+        d.els[zero as usize].direct_text_rect = Some(Rect::from_xywh(40.0, 160.0, 420.0, 26.0));
+        let hits = check_element_quality_dom(&d, zero, &BrowserConfig::default());
+        assert!(hits.iter().all(|h| h.id != "wide-tracking"), "{hits:?}");
     }
 
     /// Uppercase costs reading only when the run is long enough to be read as

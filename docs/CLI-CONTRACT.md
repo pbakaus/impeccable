@@ -2080,6 +2080,77 @@ Revision dirs: on every `done` reply for a component session the server copies a
 
 Sweeps: shutdown/exit removes whole `node_modules/.impeccable-live` and legacy `.impeccable/live/previews`; startup removes session dirs (not `__*`) not in active snapshot list, and the root when nothing kept.
 
+#### Opt-in Vue component preview and acceptance
+
+`IMPECCABLE_LIVE_VUE_COMPONENT=1` (or `true`) enables `vue-component` previews
+for `.vue` selections. Without it the ordinary Vue source-preview path stays
+unchanged. The app must supply Vue 3 and its own `@vue/compiler-sfc`; the engine
+uses that compiler, not a bundled replacement. Insert mode is not enabled.
+
+A successful `live-wrap` leaves source unchanged, writes `v1.vue` through
+`v<count>.vue` and `manifest.json` under `node_modules/.impeccable-live/<id>`,
+and returns `previewMode` and `styleMode` = `vue-component`, `sourceFile`,
+`componentDir`, `propContract`, and `componentStubMarkup`. Counts are 1–8.
+Variants keep the generated script unchanged. Live binding snapshots and the
+original app context supply initial values; simple identifier `v-model` targets
+use local refs initialized from those values. Member-expression model targets
+use the ordinary preview instead. Event-only functions are inert in component
+previews; render helpers remain callable. A function used for both rendering and
+events cannot be safely snapshotted and reports a mount failure. Options API
+data and computed values are included. Component event snapshots support direct
+function references/calls; inline writes, member access/calls and unbound global
+calls use ordinary preview. Legacy manifests with event-writable object bindings
+are refused before mounting so they cannot change original reactive state.
+
+Unsupported scaffolds (including a missing compiler, malformed/external/custom
+SFC blocks, CSS modules, preprocessors such as Sass/SCSS/Less/Stylus, multiple
+scoped blocks, nested CSS rules, complex event expressions, or unsafe CSS) fall back through the ordinary source-wrapper
+path, with exit 0 and
+`previewFallback:{from:'vue-component',error:'unsupported_vue_component_preview',reason}`.
+Selected subtrees containing slot outlets or child components also use this
+fallback: isolated previews do not carry the original instance's slots or local
+component registrations. Slots and components outside the selection do not
+disable an otherwise supported component preview.
+This diagnostic is CLI metadata. The fallback does not return a component
+manifest or pretend a component was mounted. With `--defer-source-write`, it
+returns `sourceWritten:false`, `wrapperBlock`, `replaceStartLine` and
+`replaceEndLine` without editing source; otherwise the normal wrapper is written.
+The existing source-search/argument failures still exit 1. A fallback does not
+make a malformed original component valid.
+
+`live-accept --variant N` and accept-event `variantId` require a string of 1–3
+ASCII digits with numeric value 1–999 (leading zeros are accepted by validation;
+all-zero strings are rejected). Invalid CLI values produce stderr
+`Invalid --variant` and exit 1; invalid events fail event validation. Vue
+acceptance additionally requires the numeric value to be within 1–session count,
+otherwise `{handled:false,mode:'error',error:'Vue variant must be between 1 and the session count',…}`.
+
+Vue acceptance runs under the shared source lock and operation-receipt path.
+It validates source/session paths, rejects directory links and aliases before
+cleanup, and refuses incompatible session reuse. Compiler validation, stale
+selection checks, and a final source recheck precede the atomic source write.
+Original scripts and global style blocks stay byte-for-byte unchanged. Only the
+selected template range and scoped CSS change; global-only sources receive a
+new scoped block. Directives, expressions, their owning elements, component/slot
+contracts, native static attributes other than `class`/`style`, and template refs
+must remain intact. Variants require inline scoped
+CSS; global/deep/slotted selectors (including legacy aliases) and global at-rules
+are rejected before writing. CSS nesting is unsupported; top-level conditional
+at-rules still work. Padded numeric variants use the canonical number for CSS and
+Tune declarations (`01` reads `v1.vue` and `params.json["1"]`).
+Vue operation receipts also treat padded and canonical numbers as the same
+variant, so repeating `01` as `1` does not rewrite source. Vue discard applies
+the same directory-link/reparse-point checks as acceptance before cleanup.
+Failed acceptance leaves source and preview files
+intact. Successful acceptance removes only that session directory and returns
+`{handled:true,previewMode:'vue-component',carbonize:false,css:{replaced,appended},verify:{clean,findings},cleanupError,…}`.
+
+`params.json` beside the variants declares Tune knobs. Accept bakes chosen range,
+steps and toggle values; numeric values are unitless (for pixels use
+`calc(var(--p-space, 8) * 1px)`). The shared browser lifecycle also preserves Tune
+values on a same-variant remount, resets values when switching variants, and
+persists `generationPhase` for reload. These shared changes affect Svelte too.
+
 #### 9. Accept pipeline (`live-accept.mjs`, `live/accept-css.mjs`, `live/accept-verify.mjs`)
 
 Before any source range replacement or removal, accept and discard require
@@ -2202,7 +2273,7 @@ Conventions: every script's "run directly" guard is `process.argv[1]` ending wit
 
 #### `live-accept.mjs` -> `impeccable accept`
 - Invoked by `live-poll.mjs` automatically; live.md says re-run same command on `source_locked`.
-- Args: `--id ID` (missing → stderr `Missing --id` exit 1; bad chars → `Invalid --id` exit 1), `--discard` | `--variant N` (`Need --discard or --variant N`; N must be 1-3 digits: `Invalid --variant`), `--param-values '<json>'` (malformed → ignored), `--page-url URL`, `--defer-source-write` (deprecated no-op), `--help`.
+- Args: `--id ID` (missing → stderr `Missing --id` exit 1; bad chars → `Invalid --id` exit 1), `--discard` | `--variant N` (`Need --discard or --variant N`; N must be 1–3 ASCII digits with numeric value 1–999, including leading-zero forms but excluding all-zero forms; otherwise stderr `Invalid --variant`, exit 1), `--param-values '<json>'` (malformed → ignored for ordinary/Svelte acceptance; Vue component acceptance returns `{handled:false,mode:'error',error:'Invalid Vue parameter values: expected a JSON object',…}`, exit 0 without writing), `--page-url URL`, `--defer-source-write` (deprecated no-op), `--help`.
 - Output/side effects: section 9. All results exit 0 (even `handled:false`).
 - Tests: e2e `params` scenario.
 
@@ -2376,9 +2447,9 @@ Native entry capture covers first viewports with no raster region. When the boun
 
 Every native capture pins the page's clock. Before navigation the browser installs a script on every new document that starts `new Date()`, `Date()`, `Date.now()` and an argument-less `Intl.DateTimeFormat` `format` / `formatToParts` at a pinned instant and lets them advance in real time (`Date.prototype.constructor` is the shim, so `new Date().constructor === Date` holds), so code that measures elapsed time still sees time pass. A component-review round pins one instant for all its views and records it in each view's proof as `clock: {pinnedEpochMs, policy}`. An entry capture pins every frame to one instant, recorded in `inputs.json` as `clock: {pinnedEpochMs, source, policy}`: when the verified approved review carries a pinned instant, the capture uses it (`source: "approved-review"`, and the approval proof carries `pinnedClockMs`), so a page that prints the time or the day renders the state the user accepted; otherwise the capture's start (`source: "capture-start"`). Approvals recorded before pinning carry no instant and are compared as before.
 
-Specs with at least one raster region take the raster capture, which measures each declared plate's rendered presence by intervening on it. Its page gets the same guarantee: the spec and comp are frozen and hashed with the other inputs (and re-verified, so editing the comp invalidates the capture) but are never served, so the input manifest marks them `"served": false` and `inputs.json` lists what the page may load as `servedToPage`. The page gets the static inventory minus those two files. Before the browser opens, a raster region whose `plate` is the comp's path, or whose plate file is a byte copy of the comp or of the approved review screenshot, is refused (`raster region <id> names the approved comp (<path>) as its plate` or `raster region <id>'s plate <path> is a copy of the approved reference`). After each frame the capture reads every path the page asked the snapshot server for, served or not. A request for the comp or the spec refuses the frame with `<frame> raster capture refused: the page loads the approved comp (<path>). Show the declared plates and draw the rest of the first viewport in code.`, and a loaded file that is a byte copy of the comp or of the approved screenshot, or an HTML, CSS, JS or SVG file that inlines either as a base64 data URI (whitespace ignored), refuses it with `the page loads <path>, which is a copy of the approved reference` (or `embeds the approved reference as a data URI`). As on the text-only path, a copy the page never loads does not block it. Byte checks cannot see a re-encoded copy, so each frame also measures the area images paint with the text-only measurement, leaving out what the spec declares: in `hero` and `desktop`, the grid cells inside every raster region's box (comp pixels scaled to the frame width); in `mobile`, which reflows away from the comp's positions, every image drawn only from a declared plate, wherever it lands and whatever surface paints it (an `img`, a background or a `::before`/`::after`), matched by path with any query string or fragment ignored, as the snapshot server ignores them. The mobile frame is not compared with the comp, so this exclusion cannot help a page pass a comparison. When images paint 15% or more of the frame outside those exclusions, the capture is refused with `<frame> raster capture refused: images outside the declared raster regions cover <n>% of the viewport (limit 15%)`, the largest images, and an instruction to declare the image as a raster region (`comp-spec --regions`) or draw that area in code. The measurement is taken after the raster observations, on the restored page, and is kept only when the viewport shows exactly the graded frame's pixels before and after it (otherwise the frame is refused as unmeasured). It is recorded per frame as `frameProofs.<frame>.rasterCoverage` (with the exclusions under `excluded`), not in the region receipts. The report's `nativeCapture.integrityScope` reads `rendered presence and minimum frame placement; the comp and approved screenshots are never served to the page; existing visual scores unchanged`, and the capture's own `inputs.integrityScope` states both guarantees.
+Specs with at least one raster region take the raster capture, which measures each declared plate's rendered presence by intervening on it. Its page gets the same guarantee: the spec and comp are frozen and hashed with the other inputs (and re-verified, so editing the comp invalidates the capture) but are never served, so the input manifest marks them `"served": false` and `inputs.json` lists what the page may load as `servedToPage`. The page gets the static inventory minus those two files. Before the browser opens, a raster region whose `plate` is the comp's path, or whose plate file is a byte copy of the comp or of the approved review screenshot, is refused (`raster region <id> names the approved comp (<path>) as its plate` or `raster region <id>'s plate <path> is a copy of the approved reference`). After each frame the capture reads every path the page asked the snapshot server for, served or not. A request for the comp or the spec refuses the frame with `<frame> raster capture refused: the page loads the approved comp (<path>). Show the declared plates and draw the rest of the first viewport in code.`, and a loaded file that is a byte copy of the comp or of the approved screenshot, or an HTML, CSS, JS or SVG file that inlines either as a base64 data URI (whitespace ignored), refuses it with `the page loads <path>, which is a copy of the approved reference` (or `embeds the approved reference as a data URI`). As on the text-only path, a copy the page never loads does not block it. Byte checks cannot see a re-encoded copy, so each frame also measures the area images paint with the text-only measurement, leaving out what the spec declares: in `hero` and the comp-matching responsive frame (`desktop` for a landscape comp, `mobile` for a portrait comp), the grid cells inside every raster region's box (comp pixels scaled to the frame width); in the reflow frame (`mobile` for a landscape comp, `desktop` for a portrait comp), which reflows away from the comp's positions, every image drawn only from a declared plate, wherever it lands and whatever surface paints it (an `img`, a background or a `::before`/`::after`), matched by path with any query string or fragment ignored, as the snapshot server ignores them. The reflow frame is not compared with the comp, so this exclusion cannot help a page pass a comparison. When images paint 15% or more of the frame outside those exclusions, the capture is refused with `<frame> raster capture refused: images outside the declared raster regions cover <n>% of the viewport (limit 15%)`, the largest images, and an instruction to declare the image as a raster region (`comp-spec --regions`) or draw that area in code. The measurement is taken after the raster observations, on the restored page, and is kept only when the viewport shows exactly the graded frame's pixels before and after it (otherwise the frame is refused as unmeasured). It is recorded per frame as `frameProofs.<frame>.rasterCoverage` (with the exclusions under `excluded`), not in the region receipts. The report's `nativeCapture.integrityScope` reads `rendered presence and minimum frame placement; the comp and approved screenshots are never served to the page; existing visual scores unchanged`, and the capture's own `inputs.integrityScope` states both guarantees.
 
-Through the host capture service (`IMPECCABLE_CAPTURE_PORT` and `IMPECCABLE_CAPTURE_CAPABILITY`), the same capture crosses unchanged: the service returns each frame's receipts as `regions`, and the report with every field above plus `captureService`. The client reads the bound spec from the project, checks its SHA-256 against the spec entry in the capture's input manifest (a spec edited since the capture is refused), and lets the spec decide the kind. A spec with no `raster` region requires `"captureMethod": "assembled-page-viewport"`, an empty `regions` list in every frame, a `frameProofs` entry per frame whose `rasterCoverage.share` is under the 15% limit, a `dependencyPolicy` of `hero-review-manifest` or `static-inventory`, and a `servedToPage` list that names neither the spec nor the comp. Either kind needs a `servedToPage` list that names neither the spec nor the comp, an input manifest that does not mark either as served, and a `frameProofs` entry per frame whose `rasterCoverage.share` is under the 15% limit. A spec with raster regions requires any other capture method and, in each frame, exactly one receipt per raster region the in-process capture measures there (every raster region in `hero` and `desktop`, the first one in `mobile`), at most 32. 32 is the native batch bound: the in-process capture refuses a frame with more raster regions, so the service can never return more. Anything else, including a raster capture with an empty `regions` list or a text-only method claimed for a raster spec, fails with `native entry capture unavailable: invalid native capture regions` (or names the mismatched method) and the capture is released. The service's `/audit` endpoint compares the saved `<frame>-observations.json` (`[]` for a text-only frame), frame PNGs, `inputs.json` and `human-approved.png` against its own capture as for raster captures.
+Through the host capture service (`IMPECCABLE_CAPTURE_PORT` and `IMPECCABLE_CAPTURE_CAPABILITY`), the same capture crosses unchanged: the service returns each frame's receipts as `regions`, and the report with every field above plus `captureService`. The client reads the bound spec from the project, checks its SHA-256 against the spec entry in the capture's input manifest (a spec edited since the capture is refused), and lets the spec decide the kind. A spec with no `raster` region requires `"captureMethod": "assembled-page-viewport"`, an empty `regions` list in every frame, a `frameProofs` entry per frame whose `rasterCoverage.share` is under the 15% limit, a `dependencyPolicy` of `hero-review-manifest` or `static-inventory`, and a `servedToPage` list that names neither the spec nor the comp. Either kind needs a `servedToPage` list that names neither the spec nor the comp, an input manifest that does not mark either as served, and a `frameProofs` entry per frame whose `rasterCoverage.share` is under the 15% limit. A spec with raster regions requires any other capture method and, in each frame, exactly one receipt per raster region the in-process capture measures there (every raster region in `hero` and the comp-matching responsive frame — `desktop` for a landscape comp, `mobile` for a portrait comp — and the first one in the reflow frame), at most 32. 32 is the native batch bound: the in-process capture refuses a frame with more raster regions, so the service can never return more. Anything else, including a raster capture with an empty `regions` list or a text-only method claimed for a raster spec, fails with `native entry capture unavailable: invalid native capture regions` (or names the mismatched method) and the capture is released. The service's `/audit` endpoint compares the saved `<frame>-observations.json` (`[]` for a text-only frame), frame PNGs, `inputs.json` and `human-approved.png` against its own capture as for raster captures.
 
 For native comp-led runs, a verified assembled-page review can resolve a text-style contradiction against the original comp. The renderer reads the private native review session, binds the approved screenshot (verified receipt, capture digest and blob hash) and the comp bytes, and compares the disputed text region against that human-approved rendering at the current desktop breakpoint. The original comp scores remain in the report; accepted region IDs and the review revision are recorded separately under `humanTextReview`.
 
@@ -2391,7 +2462,7 @@ The responsive gate compares the desktop first viewport with the comp: the nativ
 
 A failed responsive gate sets the same repair crops as the hero: the regions with blocking reasons, lowest score first, at most three, so `advance` prints the `LOOK FIRST` list (`.impeccable/review/diff/desktop/regions/<id>.png` with verdict and scores) and the remedy paragraph, plus one line for a `displaced` crop. Each `advance` from the responsive phase appends `{at, score, worstIds, blockingReasons}` to `phases.responsive.history` (last six kept). After three failed attempts in a row the refusal leads with `The responsive gate has failed 3 attempts in a row.` and the route: with no first viewport accepted, present the first-viewport review (stage hero) with the current page; with one accepted (locally or in a session the host names), show the user the desktop side-by-side with the blocking regions and ask them to choose between restoring them and keeping the desktop first viewport; keeping it downgrades the comp at desktop width and is recorded only by quoting their words saying so in `advance --force --reason` (the refusal gives an example `force` accepts). Both say the phase stays open and that a finish recorded over it is an unfinished build, not a fix round.
 
-The responsive `NEXT` line names what the gate diffs: under native capture, the gate's own desktop first viewport at 1440 wide (the frame size computed from the breakpoint) and a 390-wide mobile frame; otherwise the first viewport of `desktop.png` at that size.
+The responsive `NEXT` line names what the gate diffs: for a landscape comp, under native capture, the gate's own desktop first viewport at 1440 wide (the frame size computed from the breakpoint) and a 390-wide mobile frame (otherwise the first viewport of `desktop.png` at that size); for a portrait comp (`orientation: "portrait"` in `spec.json`, or `compSize.height > compSize.width`), the gate scores the mobile first viewport (390 wide at the comp's aspect, e.g. 390x845 for an 876x1898 comp; diffs under `.impeccable/review/diff/mobile/`) against the portrait comp with the same region, displacement, human-review carry, and native raster-integrity rules, while still capturing desktop (1440x900 natively, or `desktop.png`) and verifying capture/render integrity (valid decodable non-blank frame, plus snapshot, forbidden-content, and `<15%` undeclared raster-coverage checks under native capture) recorded under `desktopCheck` without requiring pixel agreement with the phone comp.
 
 ### Visual approval carry-forward
 
