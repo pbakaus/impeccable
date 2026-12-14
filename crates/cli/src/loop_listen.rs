@@ -881,6 +881,38 @@ fn post_wake(url: &Url, body: &str, deadline: Option<Instant>) -> Result<(), Str
     Ok(())
 }
 
+fn kill_exec_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    unsafe {
+        // The shell leads its own process group (`process_group(0)`), so killing `-pid`
+        // stops pipelines and grandchild processes along with the shell and closes any
+        // inherited stdout/stderr handles.
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        let exe = std::env::var_os("SystemRoot")
+            .map(|r| std::path::PathBuf::from(r).join("System32/taskkill.exe"))
+            .unwrap_or_else(|| std::path::PathBuf::from("taskkill.exe"));
+        let mut cmd = Command::new(exe);
+        cmd.args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        impeccable_common::proc::hide_window(&mut cmd);
+        if let Ok(mut killer) = cmd.spawn() {
+            let end = Instant::now() + Duration::from_secs(2);
+            while matches!(killer.try_wait(), Ok(None)) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = killer.kill();
+            let _ = killer.wait();
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn run_exec(
     cmd: &str,
     notice: &Notice,
@@ -891,20 +923,20 @@ fn run_exec(
         return Err("timed out".into());
     }
     #[cfg(windows)]
-    let mut child = Command::new("cmd")
-        .args(["/C", cmd])
-        .stdin(Stdio::piped())
-        .env("IMPECCABLE_DELIVERY_ID", &notice.id)
-        .env("IMPECCABLE_CARD_ID", &notice.item_id)
-        .env("IMPECCABLE_WORKSPACE", &notice.workspace)
-        .env("IMPECCABLE_STATE", &notice.state)
-        .env("IMPECCABLE_QUESTION_KEY", notice.question_key.as_deref().unwrap_or(""))
-        .env("IMPECCABLE_SESSION", notice.session.as_deref().unwrap_or(""))
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let mut command = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", cmd]);
+        c
+    };
     #[cfg(not(windows))]
-    let mut child = Command::new("/bin/sh")
-        .args(["-c", cmd])
+    let mut command = {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", cmd]);
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        c
+    };
+    let mut child = command
         .stdin(Stdio::piped())
         .env("IMPECCABLE_DELIVERY_ID", &notice.id)
         .env("IMPECCABLE_CARD_ID", &notice.item_id)
@@ -924,8 +956,7 @@ fn run_exec(
                 Some(s) => break s,
                 None => {
                     let Some(rem) = d.checked_duration_since(Instant::now()) else {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        kill_exec_tree(&mut child);
                         return Err("timed out".into());
                     };
                     std::thread::sleep(rem.min(Duration::from_millis(25)));
@@ -3365,9 +3396,10 @@ mod tests {
 
         let tmp = std::env::temp_dir().join(format!("loop-listen-slow-exec-{}", random_uuid_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
+        let pid_file = tmp.join("grandchild.pid");
         let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
         #[cfg(not(windows))]
-        let slow_cmd = "sleep 10".to_string();
+        let slow_cmd = format!("sleep 10 & echo $! > '{}'; wait", pid_file.display());
         #[cfg(windows)]
         let slow_cmd = "ping -n 11 127.0.0.1 >nul".to_string();
         let opts = Options {
@@ -3382,6 +3414,23 @@ mod tests {
         let outcome = listen_loop(&account, &opts, &mut io, None, RETRY_INTERVAL).unwrap();
         let elapsed = start.elapsed();
         api_thread.join().unwrap();
+
+        #[cfg(unix)]
+        {
+            let pid_str = std::fs::read_to_string(&pid_file).unwrap();
+            let grandchild_pid: i32 = pid_str.trim().parse().unwrap();
+            // Give the kernel a brief moment to reap the SIGKILLed grandchild from the process table.
+            let mut alive = true;
+            for _ in 0..20 {
+                let rc = unsafe { libc::kill(grandchild_pid, 0) };
+                if rc != 0 {
+                    alive = false;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!alive, "grandchild process {grandchild_pid} survived --timeout");
+        }
         let _ = std::fs::remove_dir_all(&tmp);
 
         assert_eq!(outcome, ListenOutcome::TimedOut);
