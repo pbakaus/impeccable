@@ -29,6 +29,7 @@ mod codex_trust;
 mod codex_session;
 mod hook_trust;
 mod loop_install;
+mod loop_listen;
 mod designer;
 mod designer_hook;
 mod agent_block;

@@ -153,14 +153,30 @@ export function changelogGate(root, version, { file = changelogPath(root) } = {}
     : pass(`skill and CLI entries for ${version}`);
 }
 
-export function tagsGate(root, version, { engineVersion } = {}) {
+function parseRemoteTags(output) {
+  const byTag = new Map();
+  for (const line of output.split('\n')) {
+    if (!line.trim()) continue;
+    const [sha, ref] = line.trim().split(/\s+/);
+    if (!ref?.startsWith('refs/tags/')) continue;
+    const peeled = ref.endsWith('^{}');
+    const name = peeled ? ref.slice('refs/tags/'.length, -3) : ref.slice('refs/tags/'.length);
+    if (peeled || !byTag.has(name)) byTag.set(name, sha);
+  }
+  return byTag;
+}
+
+export function tagsGate(root, version, { engineVersion, allowExistingTagsAtHead = false } = {}) {
   // Two-version mode tags the engine with its own number.
   const tags = [`engine-v${engineVersion ?? version}`, `skill-v${version}`, `cli-v${version}`];
+  const head = allowExistingTagsAtHead ? git(root, ['rev-parse', 'HEAD']) : null;
   const taken = [];
+  const resumed = [];
   for (const tag of tags) {
     try {
-      git(root, ['rev-parse', '-q', '--verify', `refs/tags/${tag}`]);
-      taken.push(`${tag} (local)`);
+      const target = git(root, ['rev-parse', '-q', '--verify', `refs/tags/${tag}^{commit}`]);
+      if (allowExistingTagsAtHead && target === head) resumed.push(`${tag} (local)`);
+      else taken.push(`${tag} (local${allowExistingTagsAtHead ? ` -> ${target.slice(0, 9)}` : ''})`);
     } catch {}
   }
   let remote = '';
@@ -169,8 +185,16 @@ export function tagsGate(root, version, { engineVersion } = {}) {
   } catch {
     return refuse('could not list origin\'s tags');
   }
-  for (const tag of tags) if (remote.split('\n').some((l) => l.endsWith(`refs/tags/${tag}`))) taken.push(`${tag} (origin)`);
-  return taken.length ? refuse(`already tagged: ${taken.join(', ')}`) : pass(`${tags.join(', ')} are free`);
+  const remoteTags = parseRemoteTags(remote);
+  for (const tag of tags) {
+    if (!remoteTags.has(tag)) continue;
+    const target = remoteTags.get(tag);
+    if (allowExistingTagsAtHead && target === head) resumed.push(`${tag} (origin)`);
+    else taken.push(`${tag} (origin${allowExistingTagsAtHead ? ` -> ${target.slice(0, 9)}` : ''})`);
+  }
+  if (taken.length) return refuse(`already tagged: ${taken.join(', ')}`);
+  if (resumed.length) return pass(`resuming at HEAD ${head.slice(0, 9)}; existing tags match HEAD: ${resumed.join(', ')}`);
+  return pass(`${tags.join(', ')} are free`);
 }
 
 /** Beta releases run from an unmerged release/… branch (REN-2897). */
@@ -331,13 +355,13 @@ export function prelaunchCopyGate(text, { offered, allow = false } = {}) {
 }
 
 /** Runs every gate; returns [{ id, ok, detail }]. */
-export function runGates(root, { version, engineVersion, channel = 'stable', cargo, changelog } = {}) {
+export function runGates(root, { version, engineVersion, channel = 'stable', cargo, changelog, allowExistingTagsAtHead = false } = {}) {
   const gates = [
     ['versions', () => versionsGate(root, version, { engineVersion })],
     ['lock', () => lockGate(root, { cargo })],
     ['pro-keyring', () => proKeyringGate(root)],
     ['changelog', () => changelogGate(root, version, changelog ? { file: changelog } : {})],
-    ['tags', () => tagsGate(root, version, { engineVersion })],
+    ['tags', () => tagsGate(root, version, { engineVersion, allowExistingTagsAtHead })],
     ...(channel === 'beta' ? [['branch', () => branchGate(root, version)]] : []),
     ['signed-out', () => signedOutGate(root)],
   ];
@@ -364,7 +388,7 @@ function main(argv) {
     return 2;
   }
   if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
-    console.error('usage: release-gates.mjs --version X.Y.Z [--engine-version X.Y.Z] [--channel beta] [--changelog <file>] [--json]');
+    console.error('usage: release-gates.mjs --version X.Y.Z [--engine-version X.Y.Z] [--channel beta] [--root <dir>] [--changelog <file>] [--json]');
     return 2;
   }
   if (!['stable', 'beta'].includes(channel)) {
@@ -374,8 +398,10 @@ function main(argv) {
   if (engineVersion) {
     console.error(`!! TWO-VERSION MODE: engine ${engineVersion}, skill and CLI ${version}. The versions gate checks each half against its own number; from 4.14.0 every field must name one version and --engine-version goes away.`);
   }
+  const root = value('--root') ? path.resolve(value('--root')) : ROOT;
   const changelog = value('--changelog');
-  const results = runGates(ROOT, { version, engineVersion, channel, changelog: changelog && path.resolve(changelog) });
+  const allowExistingTagsAtHead = argv.includes('--allow-existing-tags-at-head');
+  const results = runGates(root, { version, engineVersion, channel, changelog: changelog && path.resolve(changelog), allowExistingTagsAtHead });
   if (argv.includes('--json')) {
     console.log(JSON.stringify({ version, channel, ok: results.every((r) => r.ok), gates: results }, null, 2));
   } else {
