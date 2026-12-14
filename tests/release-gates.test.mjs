@@ -158,6 +158,14 @@ describe('release gates', () => {
     git(root, 'push', '-q', 'origin', `engine-v${V}`);
     const r = tagsGate(root, V);
     assert.equal(r.ok, false);
+    // Resuming allows existing tags only when every one resolves to HEAD.
+    assert.equal(tagsGate(root, V, { allowExistingTagsAtHead: true }).ok, true);
+    writeAll(root, { 'README.md': 'moved head\n' });
+    git(root, 'add', 'README.md');
+    git(root, 'commit', '-q', '-m', 'advance head');
+    const stale = tagsGate(root, V, { allowExistingTagsAtHead: true });
+    assert.equal(stale.ok, false);
+    assert.match(stale.detail, /engine-v4\.14\.0/);
     assert.match(r.detail, /engine-v4\.14\.0 \(origin\)/);
   });
 
