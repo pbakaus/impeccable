@@ -132,3 +132,120 @@ fn captures_code_and_png_with_real_pixels_and_rejects_missing_inputs_without_rep
     assert!(!script.status.success());
     assert!(String::from_utf8_lossy(&script.stderr).contains("static HTML/CSS/SVG"));
 }
+
+#[test]
+fn local_only_font_face_fallbacks_pass_while_url_font_failures_still_fail() {
+    let f = Fixture::new();
+    let font_bytes = include_bytes!("../../../ui/component-review/fonts/albertsans.ttf");
+    fs::write(f.project.join("albertsans.ttf"), font_bytes).unwrap();
+    fs::write(f.project.join("broken.woff2"), b"not a valid font").unwrap();
+
+    // Helper manifest targeting component.html with specified dependencies.
+    let manifest_with = |deps: Vec<&str>| {
+        json!({
+            "schemaVersion": 1,
+            "id": "components",
+            "title": "Font fallback fixture",
+            "comp": { "path": "comp.png", "width": 100, "height": 100 },
+            "components": [{
+                "id": "code",
+                "name": "Code",
+                "medium": "HTML/CSS/SVG",
+                "note": "Font test",
+                "box": { "x": 0, "y": 0, "w": 1, "h": 1 },
+                "preview": { "kind": "page", "path": "component.html" },
+                "dependencies": deps,
+            }]
+        })
+    };
+
+    // 1. local()-only Astro-style metric fallback (also via @import) passes even when
+    // Chromium marks the fallback face status === 'error' (unicode-range forces fallback on U+03A9).
+    fs::write(
+        f.project.join("fallback.css"),
+        r#"@font-face {
+  font-family: "Alegreya fallback: Missing Host Font";
+  src: local("ImpeccableNonexistentHostFont 99999"), local("ImpeccableNonexistentHostFont2");
+  font-display: swap;
+  font-weight: 400 500;
+  font-style: normal;
+  size-adjust: 100.9231%;
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        f.project.join("component.html"),
+        r#"<!doctype html>
+<style>
+@import url("fallback.css");
+@font-face {
+  font-family: "PrimaryWebFont";
+  src: url("albertsans.ttf");
+  unicode-range: U+0020-007E;
+}
+body { margin: 0; font-family: "PrimaryWebFont", "Alegreya fallback: Missing Host Font", sans-serif; }
+</style>
+<body><p>A&#x03A9;</p></body>"#,
+    )
+    .unwrap();
+    let ok = f.capture(&manifest_with(vec!["fallback.css", "albertsans.ttf"]));
+    assert!(
+        ok.status.success(),
+        "local()-only fallback face should pass: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    // 2. local() combined with a broken url() must still fail.
+    fs::write(
+        f.project.join("component.html"),
+        r#"<!doctype html>
+<style>
+@font-face {
+  font-family: "PrimaryWebFont";
+  src: url("albertsans.ttf");
+  unicode-range: U+0020-007E;
+}
+@font-face {
+  font-family: "MixedFallback";
+  src: local("ImpeccableNonexistentHostFont 99999"), url("broken.woff2") format("woff2");
+}
+body { margin: 0; font-family: "PrimaryWebFont", "MixedFallback", sans-serif; }
+</style>
+<body><p>A&#x03A9;</p></body>"#,
+    )
+    .unwrap();
+    let mixed = f.capture(&manifest_with(vec!["albertsans.ttf", "broken.woff2"]));
+    assert!(!mixed.status.success(), "local() + broken url() must fail");
+    assert!(
+        String::from_utf8_lossy(&mixed.stderr).contains("A component font failed to load."),
+        "{}",
+        String::from_utf8_lossy(&mixed.stderr)
+    );
+
+    // 3. Broken url()-only face must still fail.
+    fs::write(
+        f.project.join("component.html"),
+        r#"<!doctype html>
+<style>
+@font-face {
+  font-family: "PrimaryWebFont";
+  src: url("albertsans.ttf");
+  unicode-range: U+0020-007E;
+}
+@font-face {
+  font-family: "BrokenUrlFont";
+  src: url("broken.woff2") format("woff2");
+}
+body { margin: 0; font-family: "PrimaryWebFont", "BrokenUrlFont", sans-serif; }
+</style>
+<body><p>A&#x03A9;</p></body>"#,
+    )
+    .unwrap();
+    let broken = f.capture(&manifest_with(vec!["albertsans.ttf", "broken.woff2"]));
+    assert!(!broken.status.success(), "broken url() face must fail");
+    assert!(
+        String::from_utf8_lossy(&broken.stderr).contains("A component font failed to load."),
+        "{}",
+        String::from_utf8_lossy(&broken.stderr)
+    );
+}
