@@ -4107,6 +4107,11 @@ fn status_and_on_recognize_enabled_claude_plugin_and_recent_hook_cache() {
 
     let e = env(&[("HOME", &home), ("USERPROFILE", &home)]);
     let r = rt_with(&cwd, e.clone());
+    // Without the plugin launcher script on disk, the plugin must NOT count as active.
+    let (missing_launcher_status, _, _) = admin_run(&r, &["status"]);
+    assert!(missing_launcher_status.contains("not wired in any harness"), "{missing_launcher_status}");
+
+    t.write("home/.claude/plugins/cache/impeccable/impeccable/4.13.8/skills/impeccable/scripts/impeccable", "#!/bin/sh\n");
     let (status, _, code) = admin_run(&r, &["status"]);
     assert_eq!(code, 0);
     assert!(status.contains("wiring .claude: wired (enabled plugin)"), "{status}");

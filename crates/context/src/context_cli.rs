@@ -140,7 +140,20 @@ fn is_impeccable_plugin_key(key: &str) -> bool {
     key == "impeccable" || key.starts_with("impeccable@")
 }
 
+fn plugin_launcher_exists(plugin_root: &str) -> bool {
+    let posix = jsp::join(&[plugin_root, "skills", "impeccable", "scripts", "impeccable"]);
+    if cfg!(windows) {
+        let cmd = jsp::join(&[plugin_root, "skills", "impeccable", "scripts", "impeccable.cmd"]);
+        exists(&cmd) || exists(&posix)
+    } else {
+        exists(&posix)
+    }
+}
+
 fn plugin_root_has_design_hook(plugin_root: &str) -> bool {
+    if !plugin_launcher_exists(plugin_root) {
+        return false;
+    }
     let manifest = jsp::join(&[plugin_root, "hooks", "hooks.json"]);
     read_json(&manifest)
         .and_then(|raw| crate::hook_markers::active_manifest_hook_subtree(&raw))
@@ -194,7 +207,7 @@ fn plugin_cache_has_design_hook(claude_dir: &str, key: &str) -> bool {
         return true;
     }
     let Ok(entries) = std::fs::read_dir(&base) else { return false };
-    for entry in entries.flatten() {
+    for entry in entries.flatten().take(16) {
         let path = entry.path();
         if path.is_dir() && plugin_root_has_design_hook(&path.to_string_lossy()) {
             return true;
@@ -205,11 +218,23 @@ fn plugin_cache_has_design_hook(claude_dir: &str, key: &str) -> bool {
 
 /// Whether an Impeccable Claude Code plugin (e.g. `impeccable@impeccable`) is
 /// enabled in project or user `enabledPlugins` settings and backed by a plugin
-/// `hooks/hooks.json` carrying a live Impeccable launcher design hook (#2137).
+/// `hooks/hooks.json` carrying a live Impeccable launcher design hook whose
+/// launcher exists on disk (#2137).
+///
 /// Higher-precedence settings (`settings.local.json` over `settings.json`,
 /// project over user) override lower-precedence ones, and `disableAllHooks: true`
-/// disables plugin hooks too.
-pub fn claude_plugin_hook_active(roots: &[String], cwd: &str, env: &Env, skill_dir: Option<&str>) -> bool {
+/// disables plugin hooks too. When `scan_cache` is false (boot/`context`), only
+/// bounded direct file reads run (`skill_dir` and `installed_plugins.json`),
+/// with zero directory walks; `doctor` and `hooks status`/`on` pass `true` to
+/// also probe `plugins/cache/<marketplace>/<plugin>` when `installed_plugins.json`
+/// is absent.
+pub fn claude_plugin_hook_active(
+    roots: &[String],
+    cwd: &str,
+    env: &Env,
+    skill_dir: Option<&str>,
+    scan_cache: bool,
+) -> bool {
     let claude_dir = optional_claude_config_dir(cwd, env);
     let mut settings_files: Vec<String> = Vec::new();
     if let Some(dir) = &claude_dir {
@@ -270,7 +295,7 @@ pub fn claude_plugin_hook_active(roots: &[String], cwd: &str, env: &Env, skill_d
             }
         }
     }
-    enabled_keys.iter().any(|key| plugin_cache_has_design_hook(&dir, key))
+    scan_cache && enabled_keys.iter().any(|key| plugin_cache_has_design_hook(&dir, key))
 }
 
 /// JS: automaticHookMode(ctx)
@@ -294,7 +319,7 @@ pub fn automatic_hook_mode(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider)
     }
     let roots = hook_manifest_search_roots(ctx, cwd, env);
     if matches!(provider.id.as_str(), "claude-code" | "source")
-        && claude_plugin_hook_active(&roots, cwd, env, provider.skill_dir.as_deref())
+        && claude_plugin_hook_active(&roots, cwd, env, provider.skill_dir.as_deref(), false)
     {
         return "stop";
     }
@@ -549,14 +574,14 @@ fn current_hook_wiring(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider) -> 
         // and keep recent cache evidence as fallback (#1392).
         "source" => {
             return active_enabled
-                && (claude_plugin_hook_active(&roots, cwd, env, provider.skill_dir.as_deref())
+                && (claude_plugin_hook_active(&roots, cwd, env, provider.skill_dir.as_deref(), false)
                     || hook_ran_recently(&roots, env));
         }
         _ => return automatic_hook_mode(ctx, cwd, env, provider) != "none",
     };
     if provider.id == "claude-code"
         && active_enabled
-        && claude_plugin_hook_active(&roots, cwd, env, provider.skill_dir.as_deref())
+        && claude_plugin_hook_active(&roots, cwd, env, provider.skill_dir.as_deref(), false)
     {
         return true;
     }
@@ -828,7 +853,7 @@ pub fn check_hook_not_installed(ctx: &Ctx, cwd: &str, env: &Env, provider: &Prov
             .unwrap_or(false)
     });
     let plugin_active = provider.id == "claude-code"
-        && claude_plugin_hook_active(&roots, cwd, env, provider.skill_dir.as_deref());
+        && claude_plugin_hook_active(&roots, cwd, env, provider.skill_dir.as_deref(), false);
     if installed || plugin_active || hook_ran_recently(&roots, env) {
         return vec![];
     }
@@ -2670,10 +2695,20 @@ mod hook_not_installed_tests {
         fixture.env.insert("IMPECCABLE_SKILL_DIR".into(), plugin_skill.to_string_lossy().into_owned());
         fixture.env.remove("IMPECCABLE_PROVIDER_ID");
 
-        // Plugin files on disk without enabledPlugins still require the manual detector.
+        // Enabled plugin with hooks/hooks.json but missing launcher must still require the manual detector.
+        fixture.put("project/.claude/settings.json", r#"{"enabledPlugins":{"impeccable@impeccable":true}}"#);
         assert!(manual_detector_required(&fixture, &fixture.project));
 
-        // Enabling in project .claude/settings.json recognizes the plugin immediately (no hook.cache.json yet).
+        // Adding the launcher makes the enabled plugin active immediately (no hook.cache.json yet).
+        std::fs::create_dir_all(plugin_skill.join("scripts")).unwrap();
+        std::fs::write(plugin_skill.join("scripts/impeccable"), "#!/bin/sh\n").unwrap();
+        assert!(!manual_detector_required(&fixture, &fixture.project));
+
+        // Plugin files + launcher on disk without enabledPlugins still require the manual detector.
+        std::fs::remove_file(fixture.root.join("project/.claude/settings.json")).unwrap();
+        assert!(manual_detector_required(&fixture, &fixture.project));
+
+        // Re-enabling in project .claude/settings.json recognizes the plugin immediately (no hook.cache.json yet).
         fixture.put("project/.claude/settings.json", r#"{"enabledPlugins":{"impeccable@impeccable":true}}"#);
         assert!(!manual_detector_required(&fixture, &fixture.project));
 

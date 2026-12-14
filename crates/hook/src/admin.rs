@@ -376,7 +376,7 @@ fn hermes_hook_is_wired(rt: &Runtime) -> bool {
 fn claude_plugin_hook_is_wired(rt: &Runtime, cwd: &str) -> bool {
     let roots = impeccable_context::context_cli::hook_search_roots_for_dir(cwd, &rt.env);
     let skill_dir = impeccable_context::provider::detect(&rt.env, &rt.proc_cwd).skill_dir;
-    impeccable_context::context_cli::claude_plugin_hook_active(&roots, &rt.proc_cwd, &rt.env, skill_dir.as_deref())
+    impeccable_context::context_cli::claude_plugin_hook_active(&roots, &rt.proc_cwd, &rt.env, skill_dir.as_deref(), true)
 }
 
 fn recent_hook_cache_active(rt: &Runtime, cwd: &str) -> bool {
