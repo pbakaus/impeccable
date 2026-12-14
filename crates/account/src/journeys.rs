@@ -1414,6 +1414,7 @@ fn watch(
                 // The open question went (answered in Chrome, Chrome took the journey) or became another.
                 if asking.as_ref().is_some_and(|(_, k)| need.as_ref().is_none_or(|(_, n)| n != k)) {
                     asking = None;
+                    approve::forget();
                     say.out(io, "");
                     say.out(io, "Not needed anymore.");
                 }
@@ -1453,7 +1454,7 @@ fn watch(
                 }
                 if let Some(line) = asking.as_ref().and_then(|_| approve::typed()) {
                     if let Some((need, _)) = asking.take() {
-                        approve::settle(&need, &line, id, door, ctx, say, io)?;
+                        approve::settle(&need, &line, total.saturating_sub(started.elapsed()), id, door, ctx, say, io)?;
                     }
                     bound = None;
                     waiting_since = None;

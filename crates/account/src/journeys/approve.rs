@@ -14,7 +14,7 @@ use impeccable_common::Io;
 use serde_json::{json, Value};
 use std::io::BufRead;
 use std::sync::{mpsc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// What a journey waits for, from the answer's `needs`.
 pub(super) enum Need {
@@ -130,11 +130,22 @@ pub(super) fn typed() -> Option<String> {
     lines().lock().ok()?.try_recv().ok()
 }
 
+/// Drops whatever was typed for a question that is no longer open, a reply
+/// typed in part included, so it can't answer the next one.
+pub(super) fn forget() {
+    #[cfg(unix)]
+    // SAFETY: tcflush on stdin only discards unread terminal input.
+    unsafe {
+        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+    while typed().is_some() {}
+}
+
 /// Puts the question to the person at this terminal; their reply is read
 /// with [`typed`] while the journey is still followed. Anything typed
 /// before the question is dropped.
 pub(super) fn open(need: &Need, io: &mut Io) {
-    while typed().is_some() {}
+    forget();
     let question = match need {
         Need::Site { origin } => format!("Let Chrome open {origin} for this journey? [y] once / [a] always / [n] no: "),
         Need::Answer { question } => format!("Chrome asks “{question}”. Yes? [y/n]: "),
@@ -143,17 +154,28 @@ pub(super) fn open(need: &Need, io: &mut Io) {
     let _ = std::io::Write::flush(&mut io.stdout);
 }
 
-/// Sends what the person typed. Nothing (or anything else) leaves it for
-/// later: Chrome can still be answered. An answer the service won't take is
-/// said and the journey followed on; only a sign-in it won't take ends it.
-pub(super) fn settle(need: &Need, typed: &str, id: &str, door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<(), Stop> {
+/// Sends what the person typed, within `left` of the watch. Nothing (or
+/// anything else) leaves it for later: Chrome can still be answered. An
+/// answer the service won't take is said and the journey followed on; only a
+/// sign-in it won't take ends it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn settle(
+    need: &Need,
+    typed: &str,
+    left: Duration,
+    id: &str,
+    door: &mut Door,
+    ctx: &Ctx,
+    say: &Say,
+    io: &mut Io,
+) -> Result<(), Stop> {
     let Some(body) = reply(need, typed) else {
         let what = if matches!(need, Need::Site { .. }) { "allow" } else { "answer" };
         let cmd = crate::next_step::command(&io.env, &format!("journeys {what} {id}"));
         say.out(io, &format!("Left for now. Answer later with `{cmd}`, or in Chrome."));
         return Ok(());
     };
-    match send(door, id, &body) {
+    match send(door, id, &body, left) {
         Ok(answer) => say.out(io, &taken(&answer, &body)),
         Err(Stop::Said("nothing-needed", _)) => say.out(io, "Already answered."),
         Err(stop @ Stop::SignIn(_)) => return Err(stop),
@@ -164,7 +186,7 @@ pub(super) fn settle(need: &Need, typed: &str, id: &str, door: &mut Door, ctx: &
 
 /// `journeys allow` and `journeys answer`: sends the answer, says it was taken.
 pub(super) fn command(id: &str, body: Value, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> {
-    let answer = send(door, id, &body)?;
+    let answer = send(door, id, &body, SEND)?;
     if say.json {
         say.out(io, &answer.to_string());
     }
@@ -195,11 +217,15 @@ fn taken(answer: &Value, sent: &Value) -> String {
     }
 }
 
-/// `POST /cli/v1/journeys/<id>/answer`, each refusal with its own line. A
-/// bare 404 is journeys being off, or a service without this route: the
-/// journey's own read tells which.
-fn send(door: &mut Door, id: &str, body: &Value) -> Result<Value, Stop> {
-    door.within(Duration::from_secs(10));
+/// The most an answer, and the read after a bare 404, may take together.
+const SEND: Duration = Duration::from_secs(10);
+
+/// `POST /cli/v1/journeys/<id>/answer`, each refusal with its own line, all
+/// within `left` (at most [`SEND`]). A bare 404 is journeys being off, or a
+/// service without this route: the journey's own read tells which.
+fn send(door: &mut Door, id: &str, body: &Value, left: Duration) -> Result<Value, Stop> {
+    let by = Instant::now() + left.min(SEND);
+    door.within(by.saturating_duration_since(Instant::now()));
     let url = format!("{}{JOURNEYS}/{id}/answer", door.account.issuer);
     let sent = door.session.call(|client, token| client.post_json(&url, token, body.clone()));
     let code = match sent {
@@ -210,6 +236,7 @@ fn send(door: &mut Door, id: &str, body: &Value) -> Result<Value, Stop> {
             return Err(Stop::Said("not-started", "That didn't go through. Try again in a minute.".into()));
         }
         Err(SessionError::Api(ApiError::Status { status: 404, code: None })) => {
+            door.within(by.saturating_duration_since(Instant::now()));
             return match door.session.get(&format!("{JOURNEYS}/{id}")) {
                 Ok(_) => Err(Stop::Said(
                     "not-built",
