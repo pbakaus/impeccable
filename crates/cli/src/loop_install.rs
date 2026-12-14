@@ -357,7 +357,7 @@ fn quit_portable(app: &Path, os: &str, wait: Duration) -> Result<()> {
     {
         let exe = fs::canonicalize(app.join(name)).map_err(|e| e.to_string())?;
         let pids = portable_pids(&exe)?;
-        for pid in pids {
+        for &pid in &pids {
             // Recheck the executable immediately before signalling: a PID may have exited.
             if fs::canonicalize(format!("/proc/{pid}/exe")).ok().as_ref() == Some(&exe) {
                 // SAFETY: SIGTERM to a process whose executable we just matched by full path.
@@ -369,7 +369,17 @@ fn quit_portable(app: &Path, os: &str, wait: Duration) -> Result<()> {
             }
         }
         let deadline = std::time::Instant::now() + wait;
-        while !portable_pids(&exe)?.is_empty() {
+        loop {
+            // exit_mm releases /proc/<pid>/exe before exit_notify makes the process
+            // waitable. Keep following the PIDs we signalled through that interval,
+            // rather than mistaking a disappearing image link for a completed exit.
+            let mut exiting = false;
+            for &pid in &pids {
+                exiting |= portable_process_running(pid)?;
+            }
+            if !exiting && portable_pids(&exe)?.is_empty() {
+                break;
+            }
             if std::time::Instant::now() >= deadline {
                 return Err(RUNNING.into());
             }
@@ -431,6 +441,22 @@ fn portable_pids(exe: &Path) -> Result<Vec<i32>> {
             (fs::canonicalize(entry.path().join("exe")).ok().as_deref() == Some(exe)).then_some(pid)
         })
         .collect())
+}
+
+#[cfg(target_os = "linux")]
+fn portable_process_running(pid: i32) -> Result<bool> {
+    let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("Cannot check whether Loop has quit: {e}")),
+    };
+    // comm is parenthesized and may itself contain spaces or parentheses.
+    let state = stat
+        .rsplit_once(") ")
+        .and_then(|(_, fields)| fields.split_whitespace().next())
+        .ok_or("Cannot read Loop's process state; quit Loop and retry.")?;
+    // Zombies have completed execution but can remain until their parent reaps them.
+    Ok(!matches!(state, "Z" | "X"))
 }
 
 fn swap(staged: &Path, app: &Path, backup: &Path, update: bool) -> Result<()> {

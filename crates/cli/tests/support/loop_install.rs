@@ -889,6 +889,8 @@ fn unreleased_platform_install_and_update_name_mcp_only() {
 #[test]
 fn portable_quit_fixture_child() {
     if std::env::var("IMPECCABLE_LOOP_QUIT_CHILD").as_deref() == Ok("1") {
+        let ready = std::env::var_os("IMPECCABLE_LOOP_QUIT_READY").unwrap();
+        fs::write(ready, std::process::id().to_string()).unwrap();
         std::thread::sleep(Duration::from_secs(60));
     }
 }
@@ -915,6 +917,7 @@ fn portable_update_quits_only_its_installed_executable_or_refuses_safely() {
                 "loop_install::tests::portable_quit_fixture_child",
             ])
             .env("IMPECCABLE_LOOP_QUIT_CHILD", "1")
+            .env("IMPECCABLE_LOOP_QUIT_READY", dir.join("ready"))
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -922,9 +925,49 @@ fn portable_update_quits_only_its_installed_executable_or_refuses_safely() {
     };
     let mut installed = launch(&app);
     let mut sibling = launch(&other);
-    std::thread::sleep(Duration::from_millis(150));
+    let await_ready = |child: &mut std::process::Child, dir: &Path| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while fs::read_to_string(dir.join("ready")).ok().as_deref()
+            != Some(child.id().to_string().as_str())
+        {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "fixture exited before reporting readiness"
+            );
+            assert!(
+                std::time::Instant::now() < deadline,
+                "fixture never reported readiness"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    await_ready(&mut installed, &app);
+    await_ready(&mut sibling, &other);
+    #[cfg(target_os = "linux")]
+    {
+        let matched = portable_pids(&fs::canonicalize(app.join(name)).unwrap()).unwrap();
+        assert!(
+            matched.contains(&(installed.id() as i32)),
+            "installed executable wasn't matched: {matched:?}"
+        );
+        assert!(
+            !matched.contains(&(sibling.id() as i32)),
+            "matched the sibling build"
+        );
+    }
     let result = quit_portable(&app, std::env::consts::OS, Duration::from_millis(500));
-    let still_running = installed.try_wait().unwrap().is_none();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    // Observing a dead /proc image is not the same operation as reaping this child.
+    // Wait for the child status instead of taking one timing-dependent sample.
+    let still_running = loop {
+        if installed.try_wait().unwrap().is_some() {
+            break false;
+        }
+        if !cfg!(target_os = "linux") || std::time::Instant::now() >= deadline {
+            break true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
     let sibling_running = sibling.try_wait().unwrap().is_none();
     if still_running {
         installed.kill().unwrap();
