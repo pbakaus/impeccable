@@ -252,8 +252,9 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
 
   /**
    * A request to `at`'s extension door with its access token (a GET, `body` posted as JSON, or `method`): once more
-   * after a refresh if the server says it is stale. Resolves to the server's Response, or null when nothing could be
-   * sent. `signal` cancels it, body and all; `extra` adds headers, the same on the retry.
+   * after a refresh if the server says it is stale. Resolves to the server's Response (its 401 when even the fresh token
+   * was refused), or null when nothing could be sent. `signal` cancels it, body and all; `extra` adds headers, the same
+   * on the retry.
    */
   async function send(at, path, body, method = body ? 'POST' : undefined, signal = undefined, extra = {}) {
     for (let tries = 0; tries < 2; tries++) {
@@ -262,10 +263,10 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       if (!bearer || issuer() !== at) return null;
       const headers = { ...extra, authorization: `Bearer ${bearer}`, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) };
       const answer = await fetch(`${resourceFor(at)}${path}`, { headers, ...(method ? { method } : {}), ...(body ? { body: JSON.stringify(body) } : {}), ...(signal ? { signal } : {}), ...sealed });
-      if (answer.status === 401) { if (access?.token === bearer) access = null; continue; }
+      if (answer.status === 401 && tries === 0) { if (access?.token === bearer) access = null; continue; }
+      if (answer.status === 401 && access?.token === bearer) access = null;
       return answer;
     }
-    return null;
   }
   /** `send`, read whole: `{ status, json }`, or null when nothing could be sent. */
   async function call(at, path, body, method) {
@@ -410,7 +411,8 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
      */
     async live(path, body, signal) {
       if (!/^\/live\/[a-z]+(?:-[a-z]+)*$/.test(path)) return null;
-      return send(issuer(), path, body, 'POST', signal, { 'idempotency-key': crypto.randomUUID() });
+      const answer = await send(issuer(), path, body, 'POST', signal, { 'idempotency-key': crypto.randomUUID() });
+      return answer?.status === 401 ? null : answer;
     },
 
     /**
@@ -514,7 +516,8 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       if (typeof id !== 'string' || !WAITING_ID.test(id)) return { ok: false, gone: true };
       const at = issuer();
       const answer = await call(at, `/journeys/${id}/answer`).catch(() => undefined);
-      if (answer?.status === 404) return { ok: false, gone: true };
+      // No such journey, or a fresh token refused too: asked no more.
+      if (answer?.status === 404 || answer?.status === 401) return { ok: false, gone: true };
       // Nothing sent: signed out (the grant ended) or another server now is asked no more. A sign-in still kept, whose
       // token server failed for a moment, is asked again.
       if (answer === null && (issuer() !== at || !(await grantOf(at).catch(() => null)))) return { ok: false, gone: true };

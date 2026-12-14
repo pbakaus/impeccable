@@ -259,6 +259,9 @@ describe('account session', () => {
       json(200, { answer: { step: 4, ask: 'send', question: 'Submit "Continue"', value: 'yes', from: 'chat', at: '2026-12-14T11:01:00Z' } }),
       json(200, { answer: null }),
       json(503, { error: 'unread' }),
+      // Refused again after a fresh token: asked no more, as for a journey that isn't there.
+      json(401, {}),
+      json(401, {}),
       json(404, { error: 'not-found' }),
       // A stale token while the token server fails for a moment: asked again. Then a sign-in it ended: asked no more.
       json(401, {}),
@@ -268,7 +271,7 @@ describe('account session', () => {
     const listed = await ask(() => session.waiting({ auto: true }));
     assert.deepEqual(listed.map((j) => [j.id, j.grant ?? null]), [['o7', { allow: 'once', origin: 'https://shop.example.com' }], ['o8', null], ['o9', null], ['o11', { allow: 'always', origin: 'https://shop.example.com' }]]);
     const asked = [];
-    for (let n = 0; n < 4; n++) asked.push(await ask(() => session.answer('o7')));
+    for (let n = 0; n < 5; n++) asked.push(await ask(() => session.answer('o7')));
     const token = `${ISSUER}/oauth/token`;
     const issues = server[token];
     server[token] = () => json(503, {});
@@ -281,9 +284,11 @@ describe('account session', () => {
       { ok: true, answer: null },
       { ok: false },
       { ok: false, gone: true },
+      { ok: false, gone: true },
       { ok: false },
       { ok: false, gone: true },
     ]);
+    assert.equal(answers.length, 0);
   });
 
   it('refreshes once for callers that ask at the same time', async () => {
