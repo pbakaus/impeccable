@@ -126,6 +126,7 @@ struct Stored {
     local_rev: u64,
     server_rev: Option<u64>,
     server_updated_at: Option<String>,
+    pending_push: Vec<Kind>,
 }
 
 fn read_raw(account: &Account) -> Option<Stored> {
@@ -156,6 +157,7 @@ fn read_raw(account: &Account) -> Option<Stored> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let pending_push = read_kinds("pendingPush");
     Some(Stored {
         on,
         declined,
@@ -164,6 +166,7 @@ fn read_raw(account: &Account) -> Option<Stored> {
         local_rev,
         server_rev,
         server_updated_at,
+        pending_push,
     })
 }
 
@@ -264,6 +267,7 @@ struct StoredMeta {
     local_rev: u64,
     server_rev: Option<u64>,
     server_updated_at: Option<String>,
+    pending_push: Vec<Kind>,
 }
 
 fn save_with_meta(
@@ -283,6 +287,11 @@ fn save_with_meta(
         .filter(|k| declined.contains(k) && !kinds.contains(k))
         .map(Kind::id)
         .collect();
+    let pending_ids: Vec<&str> = Kind::ALL
+        .into_iter()
+        .filter(|k| meta.pending_push.contains(k))
+        .map(Kind::id)
+        .collect();
     let mut doc = json!({ "on": ids, "healthMigrated": true });
     if !declined_ids.is_empty() {
         doc["declined"] = json!(declined_ids);
@@ -295,6 +304,9 @@ fn save_with_meta(
     }
     if let Some(at) = &meta.server_updated_at {
         doc["serverUpdatedAt"] = json!(at);
+    }
+    if !pending_ids.is_empty() {
+        doc["pendingPush"] = json!(pending_ids);
     }
     crate::store::write_private(&path(account), doc.to_string().as_bytes())
 }
@@ -405,7 +417,11 @@ fn change_within(
         .iter()
         .any(|k| matches!(k, Kind::Critiques | Kind::Screenshots))
     {
-        Some(Store::critique_lock_for(&account.home, lock_wait()?)?)
+        let critique_wait = match deadline {
+            Some(end) => remaining(end).ok_or_else(|| "timed out waiting for uploads lock".to_string())?,
+            None => crate::critiques::ADMISSION_OFF_WAIT,
+        };
+        Some(Store::critique_lock_for(&account.home, critique_wait)?)
     } else {
         None
     };
@@ -417,6 +433,7 @@ fn change_within(
                 local_rev: stored.local_rev,
                 server_rev: stored.server_rev,
                 server_updated_at: stored.server_updated_at.clone(),
+                pending_push: stored.pending_push.clone(),
             };
             (effective_on(account, stored), declined, meta)
         }
@@ -432,7 +449,7 @@ fn change_within(
 /// Record an explicit local choice (`on` or `declined`) for `kind` under the uploads lock and
 /// feature admission lock (when turning off).
 pub fn set_choice(account: &Account, kind: Kind, enabled: bool) -> Result<(), String> {
-    set_choice_inner(account, None, kind, enabled)
+    set_choice_inner(account, None, kind, enabled).map(|_| ())
 }
 
 /// Apply an explicit CLI command choice (e.g. `impeccable critiques on|off`) when signed in.
@@ -451,24 +468,25 @@ pub fn set_explicit_for_signed_in(io: &Io, kind: Kind, enabled: bool) -> Result<
     } else {
         !on(&account).contains(&kind) && is_declined(&account, kind)
     };
+    let mut pushed_rev = read_raw(&account).map_or(0, |s| s.local_rev);
     if !already_matches {
-        set_choice_for_login(&account, login, kind, enabled)?;
+        pushed_rev = set_choice_for_login(&account, login, kind, enabled)?;
     }
     if !io.env.get("CI").is_some_and(|v| !v.is_empty()) {
-        push_choice_best_effort(&account, login, kind, enabled);
+        push_choice_best_effort(&account, login, kind, enabled, pushed_rev);
     }
     Ok(())
 }
 
 /// Same as [`set_choice`], additionally verifying under the uploads lock that the active sign-in
 /// is still `expected_login` (so a mid-prompt account switch or logout never writes to the new
-/// account).
+/// account). Returns the new `local_rev`.
 fn set_choice_for_login(
     account: &Account,
     expected_login: u64,
     kind: Kind,
     enabled: bool,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     set_choice_inner(account, Some(expected_login), kind, enabled)
 }
 
@@ -477,8 +495,9 @@ fn set_choice_inner(
     expected_login: Option<u64>,
     kind: Kind,
     enabled: bool,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let turning_off = if enabled { &[][..] } else { &[kind][..] };
+    let mut saved_rev = 0u64;
     change_within(
         account,
         None,
@@ -500,10 +519,15 @@ fn set_choice_inner(
                 }
             }
             meta.local_rev = meta.local_rev.saturating_add(1);
+            if expected_login.is_some() && !meta.pending_push.contains(&kind) {
+                meta.pending_push.push(kind);
+            }
+            saved_rev = meta.local_rev;
             Ok(Some((now, declined, meta)))
         },
         turning_off,
-    )
+    )?;
+    Ok(saved_rev)
 }
 
 /// Whether this is a person at their own terminal: stdin and stderr are terminals, and not CI.
@@ -617,10 +641,13 @@ fn ask_in_place_with_budget(
     let Some(yes) = ask(io, kind.prompt()) else {
         return false;
     };
-    if let Err(e) = set_choice_for_login(&account, login, kind, yes) {
-        io.err(&format!("Couldn't save your choice ({e}); nothing was sent.\n"));
-        return false;
-    }
+    let pushed_rev = match set_choice_for_login(&account, login, kind, yes) {
+        Ok(rev) => rev,
+        Err(e) => {
+            io.err(&format!("Couldn't save your choice ({e}); nothing was sent.\n"));
+            return false;
+        }
+    };
     if yes {
         io.err(&format!(
             "Saved: {} is on. Change this any time in {where_to_change}.\n",
@@ -632,7 +659,7 @@ fn ask_in_place_with_budget(
             kind.label()
         ));
     }
-    push_choice_best_effort(&account, login, kind, yes);
+    push_choice_best_effort(&account, login, kind, yes, pushed_rev);
     yes
 }
 
@@ -663,8 +690,15 @@ fn emit_settings_hint_once(io: &mut Io, account: &Account, login: u64, kind: Kin
 /// Best-effort sync of a single in-place terminal choice to `POST /cli/v1/sharing` so the app's
 /// Settings page reflects what the person answered. Bound to `expected_login` and one shared
 /// end-to-end deadline, using an existing unexpired access token only: never prompts Keychain,
-/// never rotates a refresh token, and ignores 404/network failures cleanly.
-fn push_choice_best_effort(account: &Account, expected_login: u64, kind: Kind, enabled: bool) {
+/// never rotates a refresh token, and ignores 404/network failures cleanly. On confirmation, clears
+/// `kind` from `pendingPush` so subsequent `GET /cli/v1/sharing` syncs can accept newer server edits.
+fn push_choice_best_effort(
+    account: &Account,
+    expected_login: u64,
+    kind: Kind,
+    enabled: bool,
+    pushed_local_rev: u64,
+) {
     let deadline = Instant::now() + SHARING_DEADLINE;
     let Some(wait) = remaining(deadline) else {
         return;
@@ -678,6 +712,18 @@ fn push_choice_best_effort(account: &Account, expected_login: u64, kind: Kind, e
     let Some(token) = session.existing_access_token() else {
         return;
     };
+    push_kind_with_token(account, expected_login, &token, kind, enabled, pushed_local_rev, deadline);
+}
+
+fn push_kind_with_token(
+    account: &Account,
+    expected_login: u64,
+    token: &str,
+    kind: Kind,
+    enabled: bool,
+    pushed_local_rev: u64,
+    deadline: Instant,
+) {
     let Some(wait) = remaining(deadline) else {
         return;
     };
@@ -686,7 +732,53 @@ fn push_choice_best_effort(account: &Account, expected_login: u64, kind: Kind, e
         "version": 1,
         "sharing": { kind.id(): enabled },
     });
-    let _ = Client::with_deadline(account, wait).post_json(&url, &token, body);
+    if let Ok(reply) = Client::with_deadline(account, wait).post_json(&url, token, body) {
+        let _ = mark_pushed(account, expected_login, kind, pushed_local_rev, Some(deadline), &reply);
+    }
+}
+
+fn mark_pushed(
+    account: &Account,
+    expected_login: u64,
+    kind: Kind,
+    pushed_local_rev: u64,
+    deadline: Option<Instant>,
+    reply: &Value,
+) -> Result<(), String> {
+    let reply_rev = reply.get("rev").and_then(Value::as_u64);
+    let reply_updated_at = reply
+        .get("updatedAt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    change_within(
+        account,
+        deadline,
+        |now, declined, mut meta| {
+            if current_login(account) != Some(expected_login) || meta.local_rev != pushed_local_rev {
+                return Ok(None);
+            }
+            if !meta.pending_push.contains(&kind) {
+                return Ok(None);
+            }
+            meta.pending_push.retain(|k| *k != kind);
+            if meta.pending_push.is_empty() {
+                if let Some(rev) = reply_rev {
+                    if meta.server_rev.is_none_or(|prev| rev > prev) {
+                        meta.server_rev = Some(rev);
+                    }
+                }
+                if let Some(ref at) = reply_updated_at {
+                    if meta.server_updated_at.as_deref().is_none_or(|prev| at.as_str() > prev) {
+                        meta.server_updated_at = Some(at.clone());
+                    }
+                }
+            }
+            Ok(Some((now, declined, meta)))
+        },
+        &[],
+    )
 }
 
 /// Best-effort pull of the person's Settings toggles from `GET /cli/v1/sharing` (called after
@@ -731,7 +823,6 @@ pub fn sync_from_server_for_upload(
         return;
     }
     let deadline = Instant::now() + max_wait.min(SHARING_DEADLINE);
-    let start_local_rev = read_raw(account).map_or(0, |s| s.local_rev);
     let Some(wait) = remaining(deadline) else {
         return;
     };
@@ -742,6 +833,35 @@ pub fn sync_from_server_for_upload(
         return;
     };
     let expected_login = session.state.login;
+    // Flush any local choices that were saved while offline before pulling server settings so
+    // an older server snapshot cannot overwrite an unconfirmed local opt-in or opt-out.
+    if let Some(stored) = read_raw(account) {
+        if !stored.pending_push.is_empty() {
+            let local_rev = stored.local_rev;
+            let on_now = effective_on(account, Stored {
+                on: stored.on,
+                declined: stored.declined,
+                health_migrated: stored.health_migrated,
+                screenshots_migrated: stored.screenshots_migrated,
+                local_rev,
+                server_rev: stored.server_rev,
+                server_updated_at: stored.server_updated_at,
+                pending_push: Vec::new(),
+            });
+            for kind in stored.pending_push {
+                push_kind_with_token(
+                    account,
+                    expected_login,
+                    &token,
+                    kind,
+                    on_now.contains(&kind),
+                    local_rev,
+                    deadline,
+                );
+            }
+        }
+    }
+    let start_local_rev = read_raw(account).map_or(0, |s| s.local_rev);
     let Some(wait) = remaining(deadline) else {
         return;
     };
@@ -803,16 +923,23 @@ fn apply_server_sharing(
                 if meta.server_rev.is_some_and(|prev| rev <= prev) {
                     return Ok(None);
                 }
-                meta.server_rev = Some(rev);
+                if meta.pending_push.is_empty() {
+                    meta.server_rev = Some(rev);
+                }
             } else if let Some(ref at) = incoming_updated_at {
                 if meta.server_updated_at.as_deref().is_some_and(|prev| at.as_str() <= prev) {
                     return Ok(None);
                 }
             }
-            if let Some(at) = incoming_updated_at.clone() {
-                meta.server_updated_at = Some(at);
+            if meta.pending_push.is_empty() {
+                if let Some(at) = incoming_updated_at.clone() {
+                    meta.server_updated_at = Some(at);
+                }
             }
             for &(kind, enabled) in &updates {
+                if meta.pending_push.contains(&kind) {
+                    continue;
+                }
                 if enabled {
                     if !now.contains(&kind) {
                         now.push(kind);
@@ -1162,6 +1289,46 @@ mod tests {
         )
         .unwrap();
         assert!(!on(&account).contains(&Kind::Screenshots));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unsent_offline_choice_survives_server_sync_until_confirmed() {
+        let (dir, env) = home();
+        let account = Account::from_env(&env).unwrap();
+        seed_signed_in(&account, 7);
+
+        // Save explicit local consent while offline (no serverRev yet, POST fails).
+        let pushed_rev = set_choice_for_login(&account, 7, Kind::Critiques, true).unwrap();
+        assert!(on(&account).contains(&Kind::Critiques));
+        assert!(read_raw(&account).unwrap().pending_push.contains(&Kind::Critiques));
+
+        // Next online sync fetches the server's unchanged `critiques: false` while POST still hasn't confirmed:
+        // local consent for Critiques MUST be preserved, while non-pending kinds still apply.
+        apply_server_sharing(
+            &account,
+            7,
+            pushed_rev,
+            None,
+            &json!({ "version": 1, "rev": 1, "sharing": { "critiques": false, "design": true } }),
+        )
+        .unwrap();
+        assert!(on(&account).contains(&Kind::Critiques), "unsent local opt-in must not be overwritten");
+        assert!(on(&account).contains(&Kind::Design), "non-pending server toggle still applies");
+        assert!(read_raw(&account).unwrap().pending_push.contains(&Kind::Critiques));
+
+        // Once the POST confirms (rev 2), pendingPush clears and a later Settings opt-out (rev 3) applies.
+        mark_pushed(&account, 7, Kind::Critiques, pushed_rev, None, &json!({ "rev": 2 })).unwrap();
+        assert!(read_raw(&account).unwrap().pending_push.is_empty());
+        apply_server_sharing(
+            &account,
+            7,
+            pushed_rev,
+            None,
+            &json!({ "version": 1, "rev": 3, "sharing": { "critiques": false } }),
+        )
+        .unwrap();
+        assert!(!on(&account).contains(&Kind::Critiques));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

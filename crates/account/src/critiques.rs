@@ -257,6 +257,10 @@ pub(crate) fn ready(io: &Io, root: Option<&std::path::Path>) -> Result<(Account,
 const UPLOAD_BUDGET: Duration = Duration::from_secs(10);
 /// Maximum wait for one HTTP upload attempt so a first timeout still leaves budget for the retry.
 const UPLOAD_ATTEMPT_CAP: Duration = Duration::from_secs(5);
+/// Wait for `critiques off` / `critiques forget` (and upload consent opt-outs) to acquire the
+/// admission lock: strictly longer than `UPLOAD_ATTEMPT_CAP` so an in-flight stalled attempt
+/// finishes and drops the lock before any retry can start.
+pub(crate) const ADMISSION_OFF_WAIT: Duration = Duration::from_secs(6);
 /// Short pause before retrying a transient upload failure.
 const UPLOAD_RETRY_BACKOFF: Duration = Duration::from_millis(250);
 
@@ -548,7 +552,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         return 0;
     }
     let admission = impeccable_home(&io.env).and_then(|home| {
-        crate::store::Store::critique_lock_for(&home, Duration::from_secs(3)).ok()
+        crate::store::Store::critique_lock_for(&home, ADMISSION_OFF_WAIT).ok()
     });
     let Some(_admission) = admission else {
         io.err("Critique sync: couldn't save the setting.\n");
@@ -662,6 +666,14 @@ mod preference_tests {
         assert!(out.get("title").is_none());
         assert!(out["counts"]["p2"].is_null());
         assert!(out["counts"]["p3"].is_null());
+    }
+
+    #[test]
+    fn admission_off_wait_outlasts_one_upload_attempt() {
+        assert!(
+            ADMISSION_OFF_WAIT > UPLOAD_ATTEMPT_CAP,
+            "critiques off/forget must outlast a single stalled upload attempt"
+        );
     }
 
     #[test]
@@ -814,8 +826,8 @@ pub fn frame_request<R>(
     wait: Duration,
     send: impl FnOnce(&Client, &str) -> R,
 ) -> Option<R> {
-    // Under the lock, like a report upload: two seconds at most, so `critiques
-    // off` and `forget`, which wait three, always get their turn.
+    // Under the lock, like a report upload: two seconds at most, well below
+    // `ADMISSION_OFF_WAIT` so `critiques off` and `forget` always get their turn.
     let wait = wait.min(Duration::from_secs(2));
     let session = frame_session(io, login, wait)?;
     let account = session.account();

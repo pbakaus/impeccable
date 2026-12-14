@@ -579,7 +579,7 @@ fn a_busy_admission_lock_is_bounded_and_never_claims_an_optout() {
     let out = impeccable(&env, root, &["critiques", "off"])
         .output()
         .unwrap();
-    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    assert!(start.elapsed() < std::time::Duration::from_secs(9));
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("couldn't save the setting"));
     drop(held);
