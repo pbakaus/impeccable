@@ -5107,3 +5107,196 @@ fn ren_3039_html_plus_stylesheet_in_one_patch_fails_open_and_reports_cross_file_
         res.stdout
     );
 }
+
+#[test]
+fn hooks_and_stop_use_nearest_project_config_from_parent_folder() {
+    let t = Tmp::new();
+    let workspace = t.path();
+    // Parent workspace has its own .impeccable/config.json (which also makes
+    // resolve_cache_cwd key the session cache at the parent folder) with an
+    // ignore for overused-font only; repo-a has a closer config ignoring both
+    // overused-font and side-tab, while repo-b has no config of its own.
+    t.write(
+        ".impeccable/config.json",
+        r#"{"hook":{"perEditRules":"all"},"detector":{"ignoreRules":["overused-font"]}}"#,
+    );
+    t.write("repo-a/.git/HEAD", "ref: refs/heads/main\n");
+    t.write(
+        "repo-a/.impeccable/config.json",
+        r#"{"detector":{"ignoreRules":["overused-font","side-tab"]}}"#,
+    );
+    t.write("repo-b/.git/HEAD", "ref: refs/heads/main\n");
+
+    let slop = "body { font-family: 'Inter', sans-serif; }\n.card { border-left: 4px solid #6366f1; border-radius: 8px; }\n";
+    let file_a = t.write("repo-a/src/app.css", slop);
+    let file_b = t.write("repo-b/src/app.css", slop);
+    let r = rt(&workspace);
+
+    // PostToolUse from parent folder on repo-a honors repo-a's closer config (no side-tab/overused-font).
+    let res_a = hook::run_hook(&r, &edit_event(&workspace, &file_a, "sess-parent"));
+    assert!(
+        !res_a.stdout.contains("[side-tab]") && !res_a.stdout.contains("[overused-font]"),
+        "PostToolUse must apply repo-a's nearest config: {}",
+        res_a.stdout
+    );
+
+    // PostToolUse from parent folder on repo-b falls back to workspace's config (suppresses overused-font, keeps side-tab).
+    let res_b = hook::run_hook(&r, &edit_event(&workspace, &file_b, "sess-parent"));
+    assert!(
+        res_b.stdout.contains("[side-tab]"),
+        "PostToolUse on repo-b should report side-tab: {}",
+        res_b.stdout
+    );
+    assert!(
+        !res_b.stdout.contains("[overused-font]"),
+        "PostToolUse on repo-b should fall back to parent config for overused-font: {}",
+        res_b.stdout
+    );
+
+    // Stop hook from parent folder (using default tiering so side-tab is deferred to Stop)
+    // also applies each file's nearest config.
+    t.write(
+        ".impeccable/config.json",
+        r#"{"detector":{"ignoreRules":["overused-font"]}}"#,
+    );
+    let res_a2 = hook::run_hook(&r, &edit_event(&workspace, &file_a, "sess-stop"));
+    assert!(
+        !res_a2.stdout.contains("[side-tab]") && !res_a2.stdout.contains("[overused-font]"),
+        "{}",
+        res_a2.stdout
+    );
+    let res_b2 = hook::run_hook(&r, &edit_event(&workspace, &file_b, "sess-stop"));
+    assert!(
+        !res_b2.stdout.contains("[side-tab]") && !res_b2.stdout.contains("[overused-font]"),
+        "{}",
+        res_b2.stdout
+    );
+
+    let stop_res = hook::run_stop_hook(&r, &stop_event(&workspace, "sess-stop"));
+    assert!(
+        !stop_res.stdout.contains("repo-a"),
+        "Stop hook must apply repo-a's nearest config and report nothing for repo-a: {}",
+        stop_res.stdout
+    );
+    assert!(
+        stop_res.stdout.contains("repo-b") && stop_res.stdout.contains("[side-tab]"),
+        "Stop hook must still report unignored findings for repo-b: {}",
+        stop_res.stdout
+    );
+    assert!(
+        !stop_res.stdout.contains("[overused-font]"),
+        "Stop hook on repo-b must fall back to parent config for overused-font: {}",
+        stop_res.stdout
+    );
+}
+
+#[test]
+fn hooks_and_before_edit_from_bare_parent_folder_honor_nested_repo_config() {
+    let t = Tmp::new();
+    let e = home_env(&t);
+    let workspace = jsp::join(&[&t.path(), "work"]);
+    // Exact #2143 shape: bare parent folder with no .git / package.json / .impeccable,
+    // holding multiple git repos where repo-a ignores side-tab and overused-font.
+    t.write("work/repo-a/.git/HEAD", "ref: refs/heads/main\n");
+    t.write(
+        "work/repo-a/.impeccable/config.json",
+        r#"{"detector":{"ignoreRules":["overused-font","side-tab"]}}"#,
+    );
+    t.write("work/repo-b/.git/HEAD", "ref: refs/heads/main\n");
+
+    let slop = "body { font-family: 'Inter', sans-serif; }\n.card { border-left: 4px solid #6366f1; border-radius: 8px; }\n";
+    let file_a = t.write("work/repo-a/src/app.css", slop);
+    let file_b = t.write("work/repo-b/src/app.css", slop);
+    let r = rt_with(&workspace, e);
+
+    let res_a = hook::run_hook(&r, &edit_event(&workspace, &file_a, "bare-sess"));
+    assert!(
+        !res_a.stdout.contains("[side-tab]") && !res_a.stdout.contains("[overused-font]"),
+        "bare parent PostToolUse on repo-a: {}",
+        res_a.stdout
+    );
+    let _ = hook::run_hook(&r, &edit_event(&workspace, &file_b, "bare-sess"));
+
+    let stop_res = hook::run_stop_hook(&r, &stop_event(&workspace, "bare-sess"));
+    assert!(
+        !stop_res.stdout.contains("repo-a"),
+        "bare parent Stop must honor repo-a ignores: {}",
+        stop_res.stdout
+    );
+    assert!(
+        stop_res.stdout.contains("src/app.css") && stop_res.stdout.contains("[side-tab]"),
+        "bare parent Stop must still report repo-b findings: {}",
+        stop_res.stdout
+    );
+
+    // hook-before-edit from the bare parent folder also honors repo-a's nearest config.
+    let before_a = json!({
+        "cwd": workspace,
+        "tool_name": "Write",
+        "tool_input": { "file_path": file_a, "content": slop },
+    })
+    .to_string();
+    let (mut gate_io, gate_cap) = Io::captured("", t.0.clone(), HashMap::new());
+    assert_eq!(before_edit::run(&r, &before_a, &mut gate_io), 0);
+    let gate_out = String::from_utf8(gate_cap.stdout.borrow().clone()).unwrap();
+    assert!(
+        gate_out.contains("\"permission\":\"allow\""),
+        "before-edit must honor repo-a nearest config: {gate_out}"
+    );
+}
+
+#[test]
+fn nested_repo_hook_enabled_and_per_edit_rules_override_parent_config() {
+    let t = Tmp::new();
+    let workspace = t.path();
+    // Parent workspace disables hooks and uses default tiering.
+    t.write(".impeccable/config.json", r#"{"hook":{"enabled":false}}"#);
+
+    // repo-a enables hooks and requests perEditRules: "all".
+    t.write("repo-a/.git/HEAD", "ref: refs/heads/main\n");
+    t.write(
+        "repo-a/.impeccable/config.json",
+        r#"{"hook":{"enabled":true,"perEditRules":"all"}}"#,
+    );
+
+    // repo-c enables hooks with default tiering (side-tab deferred to Stop).
+    t.write("repo-c/.git/HEAD", "ref: refs/heads/main\n");
+    t.write("repo-c/.impeccable/config.json", r#"{"hook":{"enabled":true}}"#);
+
+    // repo-b has no config of its own, so it inherits parent's hook.enabled: false.
+    t.write("repo-b/.git/HEAD", "ref: refs/heads/main\n");
+
+    let slop = ".card { border-left: 4px solid #6366f1; border-radius: 8px; }\n";
+    let file_a = t.write("repo-a/src/app.css", slop);
+    let file_b = t.write("repo-b/src/app.css", slop);
+    let file_c = t.write("repo-c/src/app.css", slop);
+    let r = rt(&workspace);
+
+    // PostToolUse on repo-b inherits parent's hook.enabled: false.
+    let res_b = hook::run_hook(&r, &edit_event(&workspace, &file_b, "sess-ov"));
+    assert!(res_b.stdout.is_empty(), "{}", res_b.stdout);
+    assert_eq!(audit_str(&res_b.audit, "skipped"), Some("config-disabled"));
+
+    // PostToolUse on repo-a honors repo-a's enabled: true AND perEditRules: "all" immediately.
+    let res_a = hook::run_hook(&r, &edit_event(&workspace, &file_a, "sess-ov"));
+    assert!(
+        res_a.stdout.contains("[side-tab]"),
+        "nested perEditRules: all must report side-tab immediately: {}",
+        res_a.stdout
+    );
+
+    // PostToolUse on repo-c honors repo-c's enabled: true with default tiering (defers side-tab),
+    // and Stop still runs for repo-c despite parent's hook.enabled: false.
+    let res_c = hook::run_hook(&r, &edit_event(&workspace, &file_c, "sess-ov-stop"));
+    assert!(
+        !res_c.stdout.contains("[side-tab]"),
+        "repo-c default tiering should defer side-tab: {}",
+        res_c.stdout
+    );
+    let stop_res = hook::run_stop_hook(&r, &stop_event(&workspace, "sess-ov-stop"));
+    assert!(
+        stop_res.stdout.contains("repo-c") && stop_res.stdout.contains("[side-tab]"),
+        "Stop must honor nested repo-c enabled: true even when parent disables hooks: {}",
+        stop_res.stdout
+    );
+}
