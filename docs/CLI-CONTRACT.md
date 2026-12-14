@@ -3999,6 +3999,10 @@ prints the full usage, options and exit codes. It names the persona taking
 the journey by name and role (the one the service picked when `--as` is left
 out), and ends in the web's words: Got through, With friction or Got partway,
 after the persona's name ("Mira got through with friction").
+When the result carries an `answer` (the persona's reply to a goal that
+asks something), a line under that prints it after the persona's name
+("Mira's answer: …"): one line, whitespace runs as one space, control characters
+dropped, at most 600 characters.
 
 - `journeys personas` lists the app's personas by slug, name and role.
 - `journeys saved` lists the app's saved journeys.
@@ -4057,8 +4061,10 @@ service's is printed. A 403 `{error: "not-pro"}` (the account has no
 Impeccable Pro) exits 2 like any refusal, and its line names neither Pro nor
 pricing (see "Pro before it's on sale"). A bare 404 reads as journeys not
 being on. A 5xx or no answer is `unreachable`; while following, five in a row
-end the command. Any other code is `unknown`, and an answer whose shape this
-version cannot read is `outdated`: both say to update the CLI.
+end the command. A code this version has no line for keeps the service's
+code in `--json`, a refusal with no code is `unknown`, and an answer whose
+shape this version cannot read is `outdated`: all three say to update the
+CLI. A `bad-url` refusal of a `--pr` start names the pull request.
 
 The CLI never builds a page address. It shows and opens only the `page` the
 service names, and only when that is https (http between a loopback service
