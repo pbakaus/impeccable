@@ -4000,3 +4000,46 @@ control characters.
 Ctrl-C, the 20-minute limit and a Chrome that never turns up each post the
 cancel (three-second deadline, best effort) before the command exits. On
 Windows Ctrl-C ends the command without the cancel.
+
+### Loop on Linux and Windows
+
+`loop install` and `loop update` use platform-specific SHA-256 pins embedded in
+`crates/cli/loop-checksums.txt`. Until a platform has a pin, they say
+“Impeccable Loop for Linux/Windows isn't released yet.” and name
+`npx impeccable loop connect --mcp-only`. No non-macOS release is pinned yet.
+Linux supports x86_64 and aarch64; Windows supports x86_64.
+
+Linux installs `impeccable-loop` and `loop-hook` side by side in
+`$XDG_DATA_HOME/impeccable-loop` (default `~/.local/share/impeccable-loop`).
+It writes `~/.local/share/applications/impeccable-loop.desktop`.
+Windows installs `impeccable-loop.exe` and `loop-hook.exe` in
+`%LOCALAPPDATA%\Programs\Impeccable Loop`; the Loop app creates its own shortcut.
+Neither install requires elevated permissions. Downloads are verified before
+extraction, staged beside the destination, then swapped by directory rename.
+`--no-open` skips launching the app. Updates select the newest pin for that
+platform and do not downgrade an install made by the CLI.
+
+Helper state and `<harness>-install.json` records live in
+`$XDG_DATA_HOME/Impeccable/Loop` on Linux (default `~/.local/share/Impeccable/Loop`)
+and `%LOCALAPPDATA%\Impeccable\Loop` on Windows. macOS keeps
+`~/Applications/Impeccable Loop.app/Contents/MacOS/loop-hook` and
+`~/Library/Application Support/Impeccable Reviews/Loop`.
+An isolated `IMPECCABLE_HOME` retains its existing `loop-support` override.
+Status and disconnect use the same paths as connect.
+
+Hook commands retain `<helper> <harness> <kind>`. Only macOS emits the quarantine
+guard. Claude Code on Windows runs hooks in Git Bash: helper paths use forward
+slashes and POSIX single-quote escaping, including paths containing spaces or
+apostrophes. Codex, Cursor, Copilot, opencode and Antigravity currently fall back
+to MCP-only on Windows because this CLI has no supported Windows hook runner
+contract for them. Connect JSON reports `mode: "mcp_only"` and
+`reason: "windows_hooks_unsupported"` for that fallback.
+
+Release pins accept the existing macOS artifact names unchanged, plus
+`impeccable-loop-<version>-linux-x86_64.tar.gz`,
+`impeccable-loop-<version>-linux-aarch64.tar.gz`, and
+`impeccable-loop-<version>-windows-x86_64.zip`. Each archive contains the app and
+helper at its top level. Record a platform pin with
+`node scripts/check-loop-release.mjs --record <version> <platform>`, where
+platform is `macos` (the default), `linux-x86_64`, `linux-aarch64`, or
+`windows-x86_64`. Recording never replaces a differing existing pin.

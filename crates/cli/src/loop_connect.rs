@@ -817,13 +817,13 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
         if description(h).is_none() {
             return Err(format!("Unknown agent: {h}. Use {}.", offered_harnesses()));
         }
-        if !offered(h) {
+        if !offered(h) && crate::loop_install::current_os() != "windows" {
             return Err(not_offered(h));
         }
     }
     init_target(io)?;
     let home = home(io)?;
-    let helper = home.join(APP).join(HELPER);
+    let helper = helper_path(io, &crate::loop_install::current_os());
     if !helper.is_file() {
         return Err(missing_loop(&helper, &io.env));
     }
@@ -843,7 +843,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
         if only.is_some_and(|h| h != harness) {
             continue;
         }
-        if !offered(harness) {
+        if !offered(harness) && crate::loop_install::current_os() != "windows" {
             if agent(io, &home, harness).is_some() {
                 out.push_str(&format!("{label}: {}\n", not_offered(harness)));
                 rows.push(json!({ "agent": harness, "label": label, "result": "unsupported" }));
@@ -855,6 +855,14 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
             rows.push(json!({ "agent": harness, "label": label, "result": "not_found" }));
             continue;
         };
+        if crate::loop_install::current_os() == "windows" && harness != "claude" {
+            let result = ensure_mcp(&agent, true, &io.env);
+            let ok = result.is_ok();
+            if ok { connected += 1; } else { failed += 1; }
+            out.push_str(&format!("{label}: MCP-only; Windows hook runner is not supported.\n"));
+            rows.push(json!({"agent": harness, "label": label, "result": if ok { "connected" } else { "failed" }, "mode": "mcp_only", "reason": "windows_hooks_unsupported", "error": result.err()}));
+            continue;
+        }
         // A Loop too old to wake this agent connects nothing there: its agent would post cards whose answers never
         // reach it (Paul, 4 Dec, "Pull Loop from them until they can be woken"; impeccable-lead on #1952).
         if let Some(step) = update_step(d, installed_loop.as_ref(), &io.env) {
@@ -1001,7 +1009,7 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Va
         Ok(h) => h,
         Err(e) => return err(e),
     };
-    let helper = home.join(APP).join(HELPER);
+    let helper = helper_path(io, &crate::loop_install::current_os());
     if !helper.is_file() {
         return err(missing_loop(&helper, &io.env));
     }
@@ -1251,7 +1259,7 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
     let sign_in_state = sign_in_status(io);
     let is_signed_in = sign_in_state == impeccable_account::session::QuietSignInStatus::SignedIn;
     let sign_in = sign_in_for(io, is_signed_in);
-    let helper = home.join(APP).join(HELPER);
+    let helper = helper_path(io, &crate::loop_install::current_os());
     let loop_installed = helper.is_file();
     let version = bundle_version(&helper);
     let loop_version = version.as_deref().and_then(loop_version);
@@ -2569,7 +2577,7 @@ fn home(io: &Io) -> Result<PathBuf> {
 /// test process's own HOME in a unit test, and `IMPECCABLE_TEST_REAL_HOME` for the binary
 /// under an integration test; neither exists in a person's run, where this does nothing.
 fn test_guard(io: &Io, paths: &[&Path]) {
-    let real = if cfg!(test) { std::env::var("HOME").ok() } else { io.env(TEST_REAL_HOME).map(str::to_string) };
+    let real = io.env(TEST_REAL_HOME).map(str::to_string).or_else(|| if cfg!(test) { std::env::var("HOME").ok() } else { None });
     let Some(real) = real.filter(|r| !r.is_empty()).map(PathBuf::from) else { return };
     // The agent's CLI inherits this process's HOME, whatever the Io says.
     let inherited = std::env::var_os("HOME").map(PathBuf::from);
@@ -2993,7 +3001,15 @@ fn quote(path: &Path) -> String {
 
 /// The CFBundleShortVersionString of the Loop that owns `helper`
 /// (…/Contents/MacOS/loop-hook). None when it can't be read.
+pub(crate) fn helper_path(io: &Io, os: &str) -> PathBuf {
+    let app = crate::loop_install::app_path(io, os);
+    app.join(match os { "windows" => "loop-hook.exe", "linux" => "loop-hook", _ => HELPER })
+}
+
 fn bundle_version(helper: &Path) -> Option<String> {
+    if helper.file_name()?.to_str()? == "loop-hook.exe" || helper.parent()?.file_name()?.to_str()? == "impeccable-loop" {
+        return fs::read_to_string(helper.parent()?.join(".version")).ok();
+    }
     let plist = helper.parent()?.parent()?.join("Info.plist");
     Command::new("/usr/bin/plutil")
         .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
@@ -3019,7 +3035,7 @@ const UNAPPROVED: &str = "^[0-9a-fA-F]{2}[0-389abAB][0-9a-fA-F];";
 /// approved. Loop is signed but not notarized, so it runs only without one. Read with
 /// getxattr, no process; the same test as the guarded hook command's.
 pub(crate) fn blocked(helper: &Path) -> bool {
-    quarantine(helper).is_some_and(|q| {
+    crate::loop_install::current_os() == "macos" && quarantine(helper).is_some_and(|q| {
         let flags = q.split(';').next().unwrap_or_default();
         flags.len() == 4 && u16::from_str_radix(flags, 16).is_ok_and(|f| f & 0x40 == 0)
     })
@@ -3685,9 +3701,10 @@ fn shell_words(line: &str) -> Vec<String> {
 /// Loop's hooks and approvals, with journal-owned MCP entries in the same apply.
 fn spec(io: &Io, agent: &Agent, helper: &Path) -> Spec {
     let mut spec = mcp_spec(agent);
+    if crate::loop_install::current_os() == "windows" && agent.harness != "claude" { return spec; }
     let version = bundle_version(helper).as_deref().and_then(loop_version);
-    let guarded = version.as_ref().is_some_and(|v| *v >= GUARDED_SINCE);
-    let helper_q = quote(helper);
+    let guarded = crate::loop_install::current_os() == "macos" && version.as_ref().is_some_and(|v| *v >= GUARDED_SINCE);
+    let helper_q = if crate::loop_install::current_os() == "windows" { quote(Path::new(&helper.display().to_string().replace('\\', "/"))) } else { quote(helper) };
     let harness = agent.harness;
     let command = if guarded {
         format!("/usr/bin/xattr -p com.apple.quarantine {helper_q} 2>/dev/null | /usr/bin/grep -Eq '{UNAPPROVED}' || exec {helper_q} {harness}")
@@ -3718,7 +3735,7 @@ fn spec(io: &Io, agent: &Agent, helper: &Path) -> Spec {
         spec.hooks.push(Hook {
             event: "PostToolUse".into(),
             matcher: Some("Bash".into()),
-            command: format!("{} designer-hook", quote(Path::new(&target().command))),
+            command: format!("{} designer-hook", quote(Path::new(&if crate::loop_install::current_os() == "windows" { target().command.replace('\\', "/") } else { target().command }))),
             timeout: Some(5),
             run_async: None,
             async_rewake: None,
@@ -3739,18 +3756,23 @@ fn support_path(io: &Io, home: &Path) -> PathBuf {
             return io.cwd.join(own).join("loop-support");
         }
     }
+    let os = crate::loop_install::current_os();
+    if os != "macos" { return crate::loop_install::data_home(io, &os).join("Impeccable/Loop"); }
     SUPPORT.iter().fold(home.join(SUPPORT_PARENT), |d, part| d.join(part))
 }
 
 /// Loop's support folder, made safe before anything else is written: each folder is the
 /// person's own and never a symlink, and the folders are 0700.
 fn support_dir(io: &Io, home: &Path) -> Result<PathBuf> {
+    let os = crate::loop_install::current_os();
     let (parent, parts): (PathBuf, &[&str]) = if crate::install_sign_in::own_home(&io.env) {
         if let Some(own) = io.env("IMPECCABLE_HOME").filter(|v| !v.is_empty()) {
             (io.cwd.join(own), &["loop-support"])
         } else {
             (home.join(SUPPORT_PARENT), &SUPPORT)
         }
+    } else if os != "macos" {
+        (crate::loop_install::data_home(io, &os), &["Impeccable", "Loop"])
     } else {
         (home.join(SUPPORT_PARENT), &SUPPORT)
     };
