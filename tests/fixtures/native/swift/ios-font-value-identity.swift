@@ -11,7 +11,7 @@ struct Notice: View {
   }
 }
 Notice()
-Text("Body").font(.system(size: baseSize))
+Text("Body").font(.system(size: baseSize)) // expect: ios-fixed-font-size
 Text("Body").font(.system(size: scaled))
 Text("Body").font(.body)
 Image(systemName: "star").font(.system(size: 14))

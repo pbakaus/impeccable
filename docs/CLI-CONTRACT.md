@@ -4008,7 +4008,10 @@ The source walker, explicit file targets, `--changed`, and edit hooks accept
 import androidx.compose; other native sources yield no findings. Native checks
 use balanced calls and receiver modifier chains, with comments and literals
 excluded from matching. Line numbers are one-based. The existing inline
-disable directives are recognized in line comments only.
+disable directives are recognized in line comments only, including with
+`--report-unused-ignores`. That flag judges native waivers against the native
+platform's rule set and uses the engine's comment mask; directive text inside
+string literals never waives a finding or becomes a stale-waiver warning.
 
 Native metadata is owned by `crates/detect/src/native/catalog.rs`, independently
 of the web registry. The default `--list-rules` output is unchanged;
@@ -4042,7 +4045,8 @@ rules. Arbitrary app font helpers are not inferred to be unscaled. Metrics reads
 that do not render text are exempt. Fixed fonts on unresolved view receivers
 are treated as text; visible icons and Label(...).labelStyle(.iconOnly) are
 exempt. Scaling exemptions follow the same scoped binding or font expression
-through UIFontMetrics or ScaledMetric. Tiny Swift Font/UIFont definitions and
+through UIFontMetrics or ScaledMetric. Only the returned scaled value is
+exempt; separate uses of the original input remain checked. Tiny Swift Font/UIFont definitions and
 Compose TextStyle/SpanStyle definitions report on their size definition,
 including entries in Typography.
 
@@ -4063,7 +4067,9 @@ ordinary list/grid/drawer entries and Row/Box containers are exempt. A clickable
 Text with its own background can be a primary action even when weighted or
 full-width; list exemptions require actual item/container context.
 
-Compose icon controls can be named by enclosing click labels or semantics.
+Compose icon controls need their own click label or semantics; an independent
+control cannot borrow an ancestor's ordinary label. Ancestor clearAndSetSemantics
+replaces child semantics and is handled separately.
 Text in a merging clickable Row, Box or Column can name its icon content,
 including text from same-file composable helpers; independent clickable
 controls still need their own spoken names. Empty or whitespace-only icon

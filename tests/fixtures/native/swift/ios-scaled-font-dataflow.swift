@@ -1,7 +1,7 @@
 import SwiftUI
 let baseSize = 14.0
 let scaled = UIFontMetrics(forTextStyle: .body).scaledValue(for: baseSize)
-Text("Body").font(.system(size: baseSize))
+Text("Body").font(.system(size: baseSize)) // expect: ios-fixed-font-size
 let baseFont = UIFont.systemFont(ofSize: 16)
 let scaledFont = UIFontMetrics.default.scaledFont(for: baseFont)
 @ScaledMetric var captionSize = 13

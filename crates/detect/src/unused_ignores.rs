@@ -72,12 +72,19 @@ pub enum ScanEngine {
     Regex { page_analyzers: bool },
     /// The static HTML engine, which runs the element and page rules.
     Html,
+    /// Native rules for the file's phone/tablet platform.
+    Native { platform: &'static str },
 }
 
 impl ScanEngine {
     /// The engine [`detect_text`](crate::detect_text::detect_text) is for
     /// `content` at `file_path`.
     pub fn regex_for(content: &str, file_path: &str) -> Self {
+        match crate::detect_text::ext_from_file_path(file_path).as_str() {
+            ".swift" => return ScanEngine::Native { platform: "ios" },
+            ".kt" => return ScanEngine::Native { platform: "android" },
+            _ => {}
+        }
         ScanEngine::Regex {
             page_analyzers: should_run_page_analyzers(content, file_path),
         }
@@ -108,6 +115,12 @@ pub fn rule_can_fire(rule: &str, engine: ScanEngine, design_system: Option<&Desi
     if rule == "*" {
         return true;
     }
+    let page_analyzers = match engine {
+        ScanEngine::Native { platform } => return crate::native::catalog::RULES.iter()
+            .any(|row|row.platform==platform && row.rule.id==rule),
+        ScanEngine::Html => None,
+        ScanEngine::Regex { page_analyzers } => Some(page_analyzers),
+    };
     if get_antipattern(rule).is_none() {
         return false;
     }
@@ -123,12 +136,9 @@ pub fn rule_can_fire(rule: &str, engine: ScanEngine, design_system: Option<&Desi
             _ => true,
         };
     }
-    match engine {
-        ScanEngine::Html => true,
-        ScanEngine::Regex { page_analyzers } => {
-            !is_built_in(rule) || regex_engine_rule_ids(page_analyzers).contains(&rule)
-        }
-    }
+    page_analyzers.is_none_or(|page_analyzers| {
+        !is_built_in(rule) || regex_engine_rule_ids(page_analyzers).contains(&rule)
+    })
 }
 
 fn is_built_in(rule: &str) -> bool {

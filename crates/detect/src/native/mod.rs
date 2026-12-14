@@ -69,22 +69,31 @@ pub fn detect_with_root(
     ignores: bool,
     scan_root: Option<&str>,
 ) -> Vec<Finding> {
+    detect_with_comments(source, path, ignores, scan_root).0
+}
+/// Findings and the exact comment-only source used by native waiver handling.
+pub fn detect_with_comments(
+    source: &str,
+    path: &str,
+    ignores: bool,
+    scan_root: Option<&str>,
+) -> (Vec<Finding>, String) {
     let ios = path.to_ascii_lowercase().ends_with(".swift");
     if scope::excluded_path(path, ios, scan_root) {
-        return vec![];
+        return (vec![], String::new());
     }
     let masked = if ios {
         context::ios_source(source)
     } else {
         source.to_string()
     };
-    let s = scope::without_previews(Source::new(&masked));
+    let s = scope::without_previews(Source::with_language(&masked, ios));
     if scope::excluded_import(&s) {
-        return vec![];
+        return (vec![], String::new());
     }
     let ui = s.text(0, s.tokens.len());
     if (ios && !ui.contains("importSwiftUI")) || (!ios && !ui.contains("importandroidx.compose")) {
-        return vec![];
+        return (vec![], s.comments);
     }
     let mut report = Report {
         findings: vec![],
@@ -114,11 +123,12 @@ pub fn detect_with_root(
             f.snippet = text.trim().chars().take(160).collect();
         }
     }
-    if ignores {
+    let findings = if ignores {
         impeccable_core::inline_ignores::apply_inline_ignores(report.findings, Some(&s.comments))
     } else {
         report.findings
-    }
+    };
+    (findings, s.comments)
 }
 pub fn filter_scopes(findings: Vec<Finding>, scopes: &[&str]) -> Vec<Finding> {
     findings

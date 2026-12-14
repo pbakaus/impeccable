@@ -448,8 +448,8 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// The file's findings, plus the source text when the regex path read
-    /// it (`None` for the HTML engine, which reads the file itself).
+    /// Findings and the source used for waivers: raw web text or native comments.
+    /// The HTML engine reads its file itself and returns `None` here.
     fn detect_local_file(
         &mut self,
         file_path: &str,
@@ -479,6 +479,12 @@ impl<'a> Ctx<'a> {
         let ext = ext_from_file_path(file_path);
         if ext == ".swift" || ext == ".kt" {
             self.native_files += 1;
+            if self.report_unused_ignores {
+                let (findings, comments) = crate::native::detect_with_comments(
+                    &content, file_path, options.inline_ignores, native_scan_root,
+                );
+                return Ok((findings, Some(comments)));
+            }
         } else {
             self.regex_only_files += 1;
             self.regex_only_exts.insert(ext);
@@ -520,7 +526,7 @@ impl<'a> Ctx<'a> {
         // unused-ignore). A real IO failure is a scan error, same as the
         // first read, so the run says so instead of publishing ignores-off
         // findings.
-        let source_was_regex = source.is_some();
+        let source_was_text = source.is_some();
         let content = match source {
             Some(content) => content,
             None => match std::fs::read(file_path) {
@@ -528,8 +534,8 @@ impl<'a> Ctx<'a> {
                 Err(err) => return Err(EngineError::new(node_scan_error(file_path, &err))),
             },
         };
-        // The regex path is the one that handed back its text.
-        let engine = if source_was_regex {
+        // Native paths select their platform's rule set; web text selects regex rules.
+        let engine = if source_was_text {
             ScanEngine::regex_for(&content, file_path)
         } else {
             ScanEngine::Html

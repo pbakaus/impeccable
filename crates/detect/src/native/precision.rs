@@ -10,10 +10,12 @@ pub fn named_clickable(s: &Source, c: &Call) -> bool {
         .filter(|p| p.start <= c.start && c.end <= p.end)
         .any(|p| {
             modifier(s, p).iter().any(|m| {
-                (["clickable", "combinedClickable"].contains(&s.at(m.start))
-                    && s.named(m, "onClickLabel").is_some_and(|v| v != "null"))
-                    || (["semantics", "clearAndSetSemantics"].contains(&s.at(m.start))
-                        && m.body(s).contains("contentDescription="))
+                s.at(m.start) == "clearAndSetSemantics"
+                    || p.start == c.start
+                        && ((["clickable", "combinedClickable"].contains(&s.at(m.start))
+                            && s.named(m, "onClickLabel").is_some_and(|v| v != "null"))
+                            || s.at(m.start) == "semantics"
+                                && m.body(s).contains("contentDescription="))
             })
         })
 }
@@ -189,37 +191,119 @@ fn reference<'a>(s: &'a Source, mut a: usize, mut b: usize) -> Option<&'a super:
     }
     None
 }
+fn metrics_result_start(s: &Source, c: &Call) -> usize {
+    let receiver = c.start - 2;
+    let start = if s.at(receiver) == ")" {
+        s.close(receiver).unwrap() - 1
+    } else if s.at(receiver) == "default" && receiver >= 2 && s.at(receiver - 2) == "UIFontMetrics"
+    {
+        receiver - 2
+    } else {
+        receiver
+    };
+    if start >= 2 && s.at(start - 1) == "." && ["UIKit", "self", "Self"].contains(&s.at(start - 2))
+    {
+        start - 2
+    } else {
+        start
+    }
+}
 pub fn scaled_bindings(s: &Source) -> Vec<usize> {
-    let mut scaled = vec![];
-    for c in metrics_calls(s) {
-        if let Some((mut a, mut b)) = s.named_range(&c, "for", ":") {
-            for _ in 0..8 {
-                let Some(binding) = reference(s, a, b) else {
-                    break;
-                };
-                if scaled.contains(&binding.declaration) {
-                    break;
-                }
+    let calls = metrics_calls(s);
+    let mut scaled: Vec<_> = s
+        .bindings()
+        .iter()
+        .filter(|binding| {
+            calls
+                .iter()
+                .any(|c| binding.value == (metrics_result_start(s, c), c.end))
+        })
+        .map(|binding| binding.declaration)
+        .collect();
+    // Aliases of the returned result stay scaled; aliases of its input do not.
+    for _ in 0..8 {
+        let mut changed = false;
+        for binding in s.bindings() {
+            if !scaled.contains(&binding.declaration)
+                && reference(s, binding.value.0, binding.value.1)
+                    .is_some_and(|value| scaled.contains(&value.declaration))
+            {
                 scaled.push(binding.declaration);
-                (a, b) = binding.value;
+                changed = true;
             }
+        }
+        if !changed {
+            break;
         }
     }
     scaled
+}
+fn only_scaled_uses(
+    s: &Source,
+    binding: &super::values::Binding,
+    metrics: &[Call],
+    seen: &[usize],
+) -> bool {
+    if seen.len() >= 8 || seen.contains(&binding.declaration) {
+        return false;
+    }
+    let mut seen = seen.to_vec();
+    seen.push(binding.declaration);
+    let mut uses = 0;
+    for i in 0..s.tokens.len() {
+        if s.at(i) != binding.name
+            || i == binding.declaration + 1
+            || binding.value.0 <= i && i < binding.value.1
+            || [":", "="].contains(&s.at(i + 1))
+        {
+            continue;
+        }
+        let start = if i >= 2 && s.at(i - 1) == "." {
+            i - 2
+        } else {
+            i
+        };
+        if !reference(s, start, i + 1).is_some_and(|value| value.declaration == binding.declaration)
+        {
+            continue;
+        }
+        uses += 1;
+        if metrics.iter().any(|c| {
+            s.named_range(c, "for", ":")
+                .is_some_and(|(a, b)| a <= start && i < b)
+        }) {
+            continue;
+        }
+        let alias = s.bindings().iter().find(|alias| {
+            alias.value.0 <= start
+                && i < alias.value.1
+                && reference(s, alias.value.0, alias.value.1)
+                    .is_some_and(|value| value.declaration == binding.declaration)
+        });
+        if alias.is_none_or(|alias| !only_scaled_uses(s, alias, metrics, &seen)) {
+            return false;
+        }
+    }
+    uses > 0
 }
 pub fn font_scaled(s: &Source, a: usize, b: usize) -> bool {
     let ids = s.scaled_bindings();
     if reference(s, a, b).is_some_and(|binding| ids.contains(&binding.declaration)) {
         return true;
     }
-    // The same literal font expression may be passed directly through metrics.
-    if metrics_calls(s).iter().any(|c| {
+    let metrics = metrics_calls(s);
+    if metrics.is_empty() {
+        return false;
+    }
+    // A font constructed directly in a metrics input is consumed only there.
+    if metrics.iter().any(|c| {
         s.named_range(c, "for", ":")
             .is_some_and(|(x, y)| x <= a && b <= y)
     }) {
         return true;
     }
+    // A stored font is exempt only if every use (including aliases) scales it.
     s.bindings().iter().any(|binding| {
-        binding.value.0 <= a && b <= binding.value.1 && ids.contains(&binding.declaration)
+        binding.value.0 <= a && b <= binding.value.1 && only_scaled_uses(s, binding, &metrics, &[])
     })
 }

@@ -3,8 +3,8 @@ IconButton(onClick = {}) { Icon(icon, contentDescription = null) } // expect: an
 Surface(onClick = {}) { Icon(icon, contentDescription = null) } // expect: android-icon-button-no-description
 Box(Modifier.clickable {}) { Image(bitmap, contentDescription = null) } // expect: android-icon-button-no-description
 FloatingActionButton(onClick = {}) { Icon(icon, contentDescription = null) } // expect: android-icon-button-no-description
-Box(Modifier.clickable(onClickLabel = "Play") {}) { IconButton(onClick = {}) { Icon(icon, contentDescription = null) } }
-Box(Modifier.semantics { contentDescription = "Play" }) { IconButton(onClick = {}) { Icon(icon, contentDescription = null) } }
+Box(Modifier.clickable(onClickLabel = "Play") {}) { IconButton(onClick = {}) { Icon(icon, contentDescription = null) } } // expect: android-icon-button-no-description
+Box(Modifier.semantics { contentDescription = "Play" }) { IconButton(onClick = {}) { Icon(icon, contentDescription = null) } } // expect: android-icon-button-no-description
 Box(Modifier.clearAndSetSemantics { contentDescription = "Play" }) { IconButton(onClick = {}) { Icon(icon, contentDescription = null) } }
 IconButton(onClick = {}, modifier = Modifier.semantics { contentDescription = "Play" }) { Icon(icon, contentDescription = null) }
 Row { Text("Play"); Icon(icon, contentDescription = null) }

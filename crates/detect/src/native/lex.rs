@@ -15,6 +15,9 @@ pub struct Source {
 }
 impl Source {
     pub fn new(input: &str) -> Self {
+        Self::with_language(input, false)
+    }
+    pub fn with_language(input: &str, swift: bool) -> Self {
         let b = input.as_bytes();
         let mut tokens: Vec<Token> = vec![];
         let mut comments = vec![b' '; b.len()];
@@ -67,7 +70,7 @@ impl Source {
             if quote < b.len() && (b[quote] == b'"' || (hashes == 0 && b[quote] == b'\'')) {
                 let triple = b[quote..].starts_with(b"\"\"\"");
                 let count = if triple { 3 } else { 1 };
-                i = skip_string(b, quote, count, hashes);
+                i = skip_string(b, quote, count, hashes, swift);
                 for j in start..i {
                     if b[j] == b'\n' {
                         comments[j] = b'\n';
@@ -313,17 +316,22 @@ pub fn number(s: &str) -> Option<f64> {
 }
 // Skip Kotlin interpolation as part of its containing literal, including nested
 // quoted strings and lambdas; none of that text is a UI expression.
-fn skip_string(b: &[u8], quote: usize, count: usize, hashes: usize) -> usize {
+fn skip_string(b: &[u8], quote: usize, count: usize, hashes: usize, swift: bool) -> usize {
     let mut i = quote + count;
     let end = vec![b[quote]; count];
     let suffix = vec![b'#'; hashes];
     while i < b.len() {
+        // Swift multiline strings escape quotes (and raw strings use \#... escapes).
+        // Kotlin triple-quoted strings keep backslashes literally.
+        if b[i] == b'\\'
+            && ((hashes == 0 && (count == 1 || swift))
+                || swift && b.get(i + 1..i + 1 + hashes) == Some(suffix.as_slice()))
+        {
+            i = (i + 2 + hashes).min(b.len());
+            continue;
+        }
         if b[i..].starts_with(&end) && b.get(i + count..i + count + hashes) == Some(&suffix[..]) {
             return i + count + hashes;
-        }
-        if b[i] == b'\\' && hashes == 0 && count == 1 {
-            i = (i + 2).min(b.len());
-            continue;
         }
         if hashes == 0 && b[i..].starts_with(b"${") {
             i += 2;
@@ -331,7 +339,7 @@ fn skip_string(b: &[u8], quote: usize, count: usize, hashes: usize) -> usize {
             while i < b.len() && depth > 0 {
                 if b[i] == b'"' || b[i] == b'\'' {
                     let n = if b[i..].starts_with(b"\"\"\"") { 3 } else { 1 };
-                    i = skip_string(b, i, n, 0);
+                    i = skip_string(b, i, n, 0, swift);
                 } else {
                     if b[i] == b'{' {
                         depth += 1;
