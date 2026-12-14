@@ -856,11 +856,26 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
             continue;
         };
         if crate::loop_install::current_os() == "windows" && harness != "claude" {
-            let result = ensure_mcp(&agent, true, &io.env);
-            let ok = result.is_ok();
-            if ok { connected += 1; } else { failed += 1; }
-            out.push_str(&format!("{label}: MCP-only; Windows hook runner is not supported.\n"));
-            rows.push(json!({"agent": harness, "label": label, "result": if ok { "connected" } else { "failed" }, "mode": "mcp_only", "reason": "windows_hooks_unsupported", "error": result.err()}));
+            match ensure_mcp(&agent, true, &io.env) {
+                Ok(added) => {
+                    connected += 1;
+                    let manual = manual_mcp(&agent);
+                    let what = if manual.is_some() { "MCP setup needs a manual step" }
+                        else if added { "MCP server added" } else { "MCP server already there" };
+                    let (line, mut row) = format_mcp_connect_row(harness, label, what, true, added, &sign_in, manual);
+                    out.push_str(&line);
+                    out.push_str("  MCP-only; Windows hook runner is not supported.\n");
+                    row["mode"] = json!("mcp_only");
+                    row["reason"] = json!("windows_hooks_unsupported");
+                    row["loop"] = json!("unsupported");
+                    rows.push(row);
+                }
+                Err(e) => {
+                    failed += 1;
+                    out.push_str(&format!("{label}: not connected: {e}\n"));
+                    rows.push(json!({"agent": harness, "label": label, "result": "failed", "mode": "mcp_only", "reason": "windows_hooks_unsupported", "error": e}));
+                }
+            }
             continue;
         }
         // A Loop too old to wake this agent connects nothing there: its agent would post cards whose answers never

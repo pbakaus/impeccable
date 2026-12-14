@@ -852,6 +852,21 @@ exit 0
         assert!(!fs::read_to_string(settings)
             .unwrap_or_default()
             .contains("loop-hook"));
+        if os == "windows" {
+            fs::write(bin.join("opencode"), "#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(bin.join("opencode"), fs::Permissions::from_mode(0o755)).unwrap();
+            let config = home.join(".config/opencode/opencode.jsonc");
+            fs::create_dir_all(config.parent().unwrap()).unwrap();
+            fs::write(&config, "{}\n").unwrap();
+            cap.stdout.borrow_mut().clear();
+            assert_eq!(run_on(&["connect".into(), "--agent".into(), "opencode".into(), "--json".into()], &mut io, os), 0);
+            let report: serde_json::Value = serde_json::from_slice(&cap.stdout.borrow()).unwrap();
+            let row = &report["agents"][0];
+            assert_eq!(row["mode"], "mcp_only");
+            assert!(row["manualMcp"].as_str().unwrap().contains("opencode.jsonc"), "{report}");
+            assert!(!config.with_extension("json").exists());
+        }
+
     }
 }
 
@@ -867,5 +882,66 @@ fn unreleased_platform_install_and_update_name_mcp_only() {
             assert!(err.contains("npx impeccable loop connect --mcp-only"), "{err}");
         }
         fs::remove_dir_all(home).unwrap();
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+fn portable_quit_fixture_child() {
+    if std::env::var("IMPECCABLE_LOOP_QUIT_CHILD").as_deref() == Ok("1") {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+fn portable_update_quits_only_its_installed_executable_or_refuses_safely() {
+    let home = Stage::new(&std::env::temp_dir()).unwrap();
+    let app = home.0.join("installed");
+    let other = home.0.join("other-build");
+    let name = if cfg!(windows) {
+        "impeccable-loop.exe"
+    } else {
+        "impeccable-loop"
+    };
+    for dir in [&app, &other] {
+        fs::create_dir(dir).unwrap();
+        fs::copy(std::env::current_exe().unwrap(), dir.join(name)).unwrap();
+    }
+    let launch = |dir: &Path| {
+        Command::new(dir.join(name))
+            .args([
+                "--exact",
+                "loop_install::tests::portable_quit_fixture_child",
+            ])
+            .env("IMPECCABLE_LOOP_QUIT_CHILD", "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut installed = launch(&app);
+    let mut sibling = launch(&other);
+    std::thread::sleep(Duration::from_millis(150));
+    let result = quit_portable(&app, std::env::consts::OS, Duration::from_millis(500));
+    let still_running = installed.try_wait().unwrap().is_none();
+    let sibling_running = sibling.try_wait().unwrap().is_none();
+    if still_running {
+        installed.kill().unwrap();
+    }
+    let status = installed.wait().unwrap();
+    if sibling_running {
+        sibling.kill().unwrap();
+    }
+    sibling.wait().unwrap();
+    assert!(sibling_running, "another installed build must stay running");
+    if cfg!(target_os = "linux") {
+        assert!(result.is_ok(), "{result:?}");
+        assert!(!still_running && !status.success());
+    } else {
+        // A console fixture cannot receive a graceful window-close request: don't
+        // force-kill it or allow an updater to swap files while it is still running.
+        assert_eq!(result.unwrap_err(), RUNNING);
+        assert!(still_running);
     }
 }

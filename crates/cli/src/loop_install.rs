@@ -346,6 +346,93 @@ fn quit_running_with(app: &Path, wait: Duration, signal: i32) -> Result<()> {
     }
 }
 
+/// Only the installed executable is stopped; helpers and other builds stay running.
+fn quit_portable(app: &Path, os: &str, wait: Duration) -> Result<()> {
+    let name = if os == "windows" {
+        "impeccable-loop.exe"
+    } else {
+        "impeccable-loop"
+    };
+    #[cfg(target_os = "linux")]
+    {
+        let exe = fs::canonicalize(app.join(name)).map_err(|e| e.to_string())?;
+        let pids = portable_pids(&exe)?;
+        for pid in pids {
+            // Recheck the executable immediately before signalling: a PID may have exited.
+            if fs::canonicalize(format!("/proc/{pid}/exe")).ok().as_ref() == Some(&exe) {
+                // SAFETY: SIGTERM to a process whose executable we just matched by full path.
+                if unsafe { libc::kill(pid, libc::SIGTERM) } != 0
+                    && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+                {
+                    return Err(RUNNING.into());
+                }
+            }
+        }
+        let deadline = std::time::Instant::now() + wait;
+        while !portable_pids(&exe)?.is_empty() {
+            if std::time::Instant::now() >= deadline {
+                return Err(RUNNING.into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // Request a normal window close and wait; a tray app that declines keeps its
+        // install intact and asks the person to quit it. Never force-kill an app's work.
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+$target = $env:IMPECCABLE_LOOP_EXE
+Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $target } | ForEach-Object {
+    $process = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
+    if ($null -ne $process -and $process.MainModule.FileName -eq $target) {
+        if (-not $process.CloseMainWindow()) { exit 1 }
+        if (-not $process.WaitForExit([int]$env:IMPECCABLE_LOOP_QUIT_MS)) { exit 1 }
+    }
+}
+"#;
+        let exe = fs::canonicalize(app.join(name)).map_err(|e| e.to_string())?;
+        let path = exe.display().to_string();
+        let path = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else {
+            path.strip_prefix(r"\\?\").unwrap_or(&path).to_string()
+        };
+        let status = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("IMPECCABLE_LOOP_EXE", path)
+            .env(
+                "IMPECCABLE_LOOP_QUIT_MS",
+                wait.as_millis().min(i32::MAX as u128).to_string(),
+            )
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|e| format!("Cannot ask Loop to quit: {e}"))?;
+        if !status.success() {
+            return Err(RUNNING.into());
+        }
+    }
+    // Other hosts only reach portable installs through the foreign-platform fixture seam.
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let _ = (app, name, wait);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn portable_pids(exe: &Path) -> Result<Vec<i32>> {
+    let entries =
+        fs::read_dir("/proc").map_err(|e| format!("Cannot check whether Loop is running: {e}"))?;
+    Ok(entries
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse::<i32>().ok()?;
+            (fs::canonicalize(entry.path().join("exe")).ok().as_deref() == Some(exe)).then_some(pid)
+        })
+        .collect())
+}
+
 fn swap(staged: &Path, app: &Path, backup: &Path, update: bool) -> Result<()> {
     if update {
         fs::rename(app, backup).map_err(|e| format!("Cannot move old Loop aside: {e}"))?;
@@ -1287,6 +1374,11 @@ fn install_portable(
         }
     }
     fs::write(unpacked.join(".version"), version.to_string()).map_err(|e| e.to_string())?;
+    if update {
+        quit_portable(&app, os, QUIT_WAIT).map_err(|e| if e == RUNNING {
+            format!("Impeccable Loop didn't quit. Quit it yourself, then run {} again.", impeccable_account::cli_command(&io.env, "loop update"))
+        } else { e })?;
+    }
     swap(&unpacked, &app, &backup, update)?;
     if os == "linux" {
         let applications = io

@@ -4017,7 +4017,9 @@ Windows installs `impeccable-loop.exe` and `loop-hook.exe` in
 Neither install requires elevated permissions. Downloads are verified before
 extraction, staged beside the destination, then swapped by directory rename.
 `--no-open` skips launching the app. Updates select the newest pin for that
-platform and do not downgrade an install made by the CLI.
+platform and do not downgrade an install made by the CLI. Before swapping an
+update, the CLI asks the installed app to quit and waits for it to exit. An app
+that does not quit leaves the old install intact and reports how to retry.
 
 Helper state and `<harness>-install.json` records live in
 `$XDG_DATA_HOME/Impeccable/Loop` on Linux (default `~/.local/share/Impeccable/Loop`)
