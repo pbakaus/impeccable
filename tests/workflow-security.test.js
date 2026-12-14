@@ -66,6 +66,39 @@ describe('workflow execution boundaries', () => {
       }
     }
     expect(release.jobs['publish-plan'].if).toContain('inputs.dry_run == false');
+    // The tools that hold signing, app and npm credentials come from main at
+    // the dispatched commit; the release branch is a separate, pinned,
+    // read-only checkout (matching promote.yml).
+    expect(publish.if).toContain("github.ref == 'refs/heads/main'");
+    expect(JSON.stringify(publish.steps[0])).toContain('refs/heads/main');
+    const publishCheckouts = publish.steps.filter((st) => String(st.uses ?? '').startsWith('actions/checkout@'));
+    expect(publishCheckouts[0].with.ref).toBe('${{ github.sha }}');
+    expect(publishCheckouts[0].with.path).toBeUndefined();
+    expect(publishCheckouts[1].with).toMatchObject({ ref: '${{ needs.gates.outputs.sha }}', path: 'release-src' });
+    const releaseGatesStep = release.jobs.gates.steps.find((st) => String(st.run ?? '').includes('release-gates.mjs'));
+    expect(releaseGatesStep?.run).toContain('--root release-src');
+    const checksumStep = publish.steps.find((st) => String(st.run ?? '').includes('release-publish-engine.mjs checksums'));
+    expect(checksumStep?.run).toContain('--root release-src');
+    // Build jobs hold no credentials and must build the pinned release commit at root.
+    for (const buildJob of ['build-engine', 'build-skill']) {
+      const checkouts = release.jobs[buildJob].steps.filter((st) => String(st.uses ?? '').startsWith('actions/checkout@'));
+      expect(checkouts.length, buildJob).toBe(1);
+      expect(checkouts[0].with.ref, buildJob).toBe('${{ needs.gates.outputs.sha }}');
+      expect(checkouts[0].with.path, buildJob).toBeUndefined();
+    }
+    const installStep = release.jobs['build-skill'].steps.find((st) => String(st.run ?? '').includes('bun install'));
+    expect(installStep?.run).toContain('--frozen-lockfile');
+    // Tarball publish must use a leading ./ so npm does not parse dir/file.tgz as a GitHub repo shorthand,
+    // and publish-plan must dry-run that exact path so dry runs catch path regressions.
+    const npmShimStep = publish.steps.find((st) => String(st.run ?? '').includes('npm publish'));
+    expect(npmShimStep?.run).toContain('"./skill-dist/impeccable-${VERSION}.tgz"');
+    const dryRunTarballStep = release.jobs['publish-plan'].steps.find((st) => String(st.run ?? '').includes('npm publish'));
+    expect(dryRunTarballStep?.run).toContain('"./skill-dist/impeccable-${VERSION}.tgz"');
+    expect(dryRunTarballStep?.run).toContain('--dry-run');
+    // Resuming after skill-v<version> is already published must verify and hash the published bundle.
+    const verifyPublishedStep = publish.steps.find((st) => st.name === 'Verify the published skill bundle');
+    expect(verifyPublishedStep?.if).toContain("steps.skill.outputs.state == 'published'");
+    expect(verifyPublishedStep?.run).toContain('release-publish-skill.mjs verify');
   });
 
   // REN-2843: promotion moves stable only through the release environment,

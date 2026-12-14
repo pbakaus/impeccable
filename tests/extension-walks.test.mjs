@@ -464,15 +464,17 @@ describe('walk page helpers', () => {
     });
   }
 
-  // A changed element whose class Vite's CSS Modules renamed (`_card_a1b2c_12`), in a real Chrome: its selectors are the
-  // browser's to read. Catches one no longer found, a selector widened past its other parts, and a plain match replaced.
-  it('finds a changed element by the class name Vite gave it, only where its own selector finds nothing', async () => {
+  // A changed element whose class Vite or Turbopack's CSS Modules renamed (`_card_a1b2c_12`, `Card-module__a1b2c3__card`),
+  // in a real Chrome: its selectors are the browser's to read. Catches one no longer found, a selector widened past its
+  // other parts or module name, digit-leading class names, and a plain match replaced.
+  it('finds a changed element by the class name Vite or Turbopack gave it, only where its own selector finds nothing', async () => {
     const { helpers } = await import('../extension/walks/page-helpers.js');
     const { default: puppeteer } = await import('puppeteer');
     const browser = await puppeteer.launch({ headless: true });
     try {
       const page = await browser.newPage();
       const named = (name) => `:is(.${name},[class^="${name}_"],[class*=" ${name}_"])`;
+      const namedMod = (mod, name) => `:is(.${name},[class^="${mod}_${name}__"],[class*=" ${mod}_${name}__"])`;
       const box = (top, tag, cls) => `<${tag} class="${cls}" style="position:absolute;top:${top}px;height:50px;width:100px;margin:0"></${tag}>`;
       const CARD = box(100, 'div', '_card_a1b2c_12');
       for (const [label, body, selector, top] of [
@@ -483,6 +485,10 @@ describe('walk page helpers', () => {
         ['no element has the other part', CARD, `section${named('card')}`, null],
         ['a longer name is another class', box(100, 'div', '_card_title_a1b2c_12'), named('card'), null],
         ['a plain match stays the one found', CARD + box(300, 'div', 'card'), named('card'), 300],
+        ['renamed by Turbopack', box(100, 'div', 'Card-module__a1b2c3__card'), named('card'), 100],
+        ['Turbopack module name filters out another module', box(100, 'div', 'Modal-module__a1b2c3__card') + box(300, 'div', 'Card-module__a1b2c3__card'), namedMod('Card', 'card'), 300],
+        ['Turbopack another module alone does not match', box(100, 'div', 'Modal-module__a1b2c3__card'), namedMod('Card', 'card'), null],
+        ['Turbopack digit-leading module class name', box(100, 'div', '404-module__a1b2c3__card'), namedMod('404', 'card'), 100],
       ]) {
         await page.setContent(`<!doctype html><body>${body}</body>`);
         const marker = `&${selector}`;
@@ -580,17 +586,25 @@ describe('walk worker', () => {
   const sockets = [];
   globalThis.WebSocket = class { static OPEN = 1; constructor(url, protocols) { Object.assign(this, { url, protocols }); sockets.push(this); } close() {} };
   const toolbar = [];
+  const panelOptions = [];
+  const panelOpened = [];
+  const panelClosed = [];
   const titles = [];
   globalThis.chrome = {
     runtime: {
       id: 'ext', onMessage: event('message'), onConnect: event('connect'), onInstalled: event('installed'), onStartup: event('startup'),
       getURL: (file) => `chrome-extension://ext/${file}`, async sendMessage() {}, getManifest: () => MANIFEST,
     },
-    action: { async setPopup({ popup }) { toolbar.push({ popup }); }, async setBadgeText() {}, async setBadgeBackgroundColor() {}, async setTitle({ title }) { titles.push(title); } },
+    action: { onClicked: event('action-clicked'), async setPopup({ popup }) { toolbar.push({ popup }); }, async setBadgeText() {}, async setBadgeBackgroundColor() {}, async setTitle({ title }) { titles.push(title); } },
     debugger: { onEvent: event('debugger-event'), onDetach: event('detach') },
     storage: { session: area(), local: area(), sync: { async get(defaults) { return defaults; } } },
     tabs: { onRemoved: event('removed'), onReplaced: event('replaced'), onCreated: event('created'), onUpdated: event('updated'), async sendMessage() {} },
-    sidePanel: { async open() {}, async setPanelBehavior({ openPanelOnActionClick }) { toolbar.push({ openPanelOnActionClick }); } },
+    sidePanel: {
+      async open(where) { panelOpened.push(where); },
+      async close(where) { panelClosed.push(where); },
+      async setOptions(options) { panelOptions.push(options); },
+      async setPanelBehavior({ openPanelOnActionClick }) { toolbar.push({ openPanelOnActionClick }); },
+    },
     // The walked tab's frames: the top document alone, unless a test gives it more.
     webNavigation: { frames: [{ frameId: 0, parentFrameId: -1 }], async getAllFrames() { return this.frames; }, onCommitted: event('committed') },
     // The extension's own cover, and its blank fields for a sign-in's still, run in the top document (frame 0); nothing else answers.
@@ -648,12 +662,55 @@ describe('walk worker', () => {
     assert.equal(heard[0].hello.helpers, hashed);
   });
 
-  it('keeps the toolbar icon on the side panel through a walk and after it, never a popup', async () => {
+  it('keeps the side panel tab-scoped from the toolbar icon and outing page, never global or a popup', async () => {
     await loaded;
     // The server calls the walk off.
     sockets.at(-1).onclose({ reason: 'cancelled' });
-    assert.deepEqual(toolbar, [{ openPanelOnActionClick: true }]);
+    assert.deepEqual(toolbar, [{ openPanelOnActionClick: false }]);
+    assert.deepEqual(panelOptions.filter((option) => !('tabId' in option)), [{ enabled: false }]);
     assert.equal('default_popup' in MANIFEST.action, false);
+
+    // Clicking the toolbar icon enables and opens the side panel for that tab only.
+    const [optsBefore, opensBefore, closesBefore] = [panelOptions.length, panelOpened.length, panelClosed.length];
+    for (const listener of listeners['action-clicked']) listener({ id: 4, windowId: 1 });
+    assert.deepEqual(panelOptions.slice(optsBefore), [{ tabId: 4, path: MANIFEST.side_panel.default_path, enabled: true }]);
+    assert.deepEqual(panelOpened.slice(opensBefore), [{ tabId: 4 }]);
+
+    // Once that tab's panel connects, clicking the toolbar icon on that tab toggles it closed and disables it.
+    const portListeners = { message: [], disconnect: [] };
+    const port = {
+      name: 'panel-tab',
+      posted: [],
+      postMessage(msg) { this.posted.push(msg); },
+      onMessage: { addListener: (fn) => portListeners.message.push(fn) },
+      onDisconnect: { addListener: (fn) => portListeners.disconnect.push(fn) },
+    };
+    for (const listener of listeners.connect) listener(port);
+    for (const listener of portListeners.message) listener({ tabId: 4 });
+    for (const listener of listeners['action-clicked']) listener({ id: 4, windowId: 1 });
+    assert.deepEqual(panelOptions.at(-1), { tabId: 4, enabled: false });
+    assert.deepEqual(panelClosed.slice(closesBefore), [{ tabId: 4 }]);
+
+    // Closing a tab's panel via Chrome's close button (port disconnect) disables it for that tab so it does not linger.
+    for (const listener of listeners['action-clicked']) listener({ id: 9, windowId: 1 });
+    assert.deepEqual(panelOpened.at(-1), { tabId: 9 });
+    const otherListeners = { message: [], disconnect: [] };
+    const otherPort = {
+      name: 'panel-tab',
+      postMessage() {},
+      onMessage: { addListener: (fn) => otherListeners.message.push(fn) },
+      onDisconnect: { addListener: (fn) => otherListeners.disconnect.push(fn) },
+    };
+    for (const listener of listeners.connect) listener(otherPort);
+    for (const listener of otherListeners.message) listener({ tabId: 9 });
+    for (const listener of otherListeners.disconnect) listener();
+    assert.deepEqual(panelOptions.at(-1), { tabId: 9, enabled: false });
+
+    // An outing page's open request enables and opens the side panel for its own tab only.
+    const beforePageOpen = panelOpened.length;
+    for (const listener of listeners.message) listener({ panel: 'open' }, fromPage, () => undefined);
+    assert.deepEqual(panelOptions.at(-1), { tabId: 4, path: MANIFEST.side_panel.default_path, enabled: true });
+    assert.deepEqual(panelOpened.slice(beforePageOpen), [{ tabId: 4 }]);
   });
 
   it('ends a walk the server switched off as failed, said once in the panel and the toolbar', async () => {

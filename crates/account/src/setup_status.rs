@@ -334,7 +334,23 @@ pub fn run_with(
     };
     let cwd = io.cwd.to_string_lossy().into_owned();
     let env = io.env.clone();
-    let result = Session::load(&account).and_then(|mut s| read(&mut s, &cwd, &env));
+    let load = if json {
+        match Session::load_quietly_or_needed(&account) {
+            Ok(Ok(session)) => Ok(session),
+            Ok(Err(reason)) => {
+                let v = serde_json::json!({
+                    "signedIn": false,
+                    "signInNeeded": reason.as_str(),
+                });
+                io.out(&format!("{v}\n"));
+                return 1;
+            }
+            Err(e) => Err(e),
+        }
+    } else {
+        Session::load(&account)
+    };
+    let result = load.and_then(|mut s| read(&mut s, &cwd, &env));
     let v = match result {
         Ok(v) if usable(&v) => v,
         Ok(_) => {
@@ -352,6 +368,10 @@ pub fn run_with(
         }
         Err(SessionError::Api(ApiError::Status { status: 404, .. })) => {
             io.err("Couldn't read your setup: this account service doesn't offer it yet.\n");
+            return 1;
+        }
+        Err(SessionError::KeychainMigrationRefused(msg)) => {
+            io.err(&format!("{msg}\n"));
             return 1;
         }
         Err(e) => {

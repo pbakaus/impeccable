@@ -412,7 +412,7 @@ fn spec_regions(spec: &Value) -> Vec<Value> {
 fn gate_spec(io: &Io, state: &Value) -> Gate {
     let s = self_cmd(io);
     let Some(spec) = load_spec(&abs(io, SPEC_PATH)) else {
-        let comp = state.get("comp").and_then(Value::as_str).unwrap_or("");
+        let comp = impeccable_common::launcher::path_arg(state.get("comp").and_then(Value::as_str).unwrap_or(""));
         return Gate::fail(vec![format!(
             "no spec at {SPEC_PATH}: run comp-spec.mjs --comp {comp} --grid, name the regions, then --regions regions.json"
         )]);
@@ -491,19 +491,19 @@ fn gate_spec(io: &Io, state: &Value) -> Gate {
         let chosen = lead.pointer("/type/chosen").filter(|v| !v.is_null());
         if !has_type {
             reasons.push(format!(
-                "the lead text region {lead_id} has no type measurement: run {s} font-match --measure {lead_id} (and --rank {lead_id} --text \"<its first words>\" to choose the face by metrics). Set font-size from the printed cap height; do not pick a face by name."
+                "the lead text region {lead_id} has no type measurement: run {s} font-match --measure {lead_id} (and --rank {lead_id} --text '<its first words>' to choose the face by metrics). Set font-size from the printed cap height; do not pick a face by name."
             ));
         } else if type_comp.is_some() && chosen.is_none() {
             let wc = lead.pointer("/type/widthClass").and_then(Value::as_str).unwrap_or("");
             let wt = lead.pointer("/type/weightClass").and_then(Value::as_str).unwrap_or("");
             let cap = lead.pointer("/type/comp/capHeightPx").map(util::fmt_value).unwrap_or_default();
             reasons.push(format!(
-                "the lead text region {lead_id} is measured ({wc} {wt}, cap {cap}px) but no face is ranked: run {s} font-match --rank {lead_id} --text \"<its first words>\" [--candidates \"Family:weight,...\"] and use the USE line."
+                "the lead text region {lead_id} is measured ({wc} {wt}, cap {cap}px) but no face is ranked: run {s} font-match --rank {lead_id} --text '<its first words>' [--candidates \"Family:weight,...\"] and use the USE line."
             ));
         } else if type_comp.is_some() && chosen.is_some() && !choice_stamped(lead_id, chosen.unwrap()) {
             let fam = chosen.unwrap().get("family").and_then(Value::as_str).unwrap_or("?");
             reasons.push(format!(
-                "the lead text region {lead_id} carries a \"chosen\" face that font-match did not write ({fam}). A face typed into spec.json is the guess this gate exists to refuse; run {s} font-match --rank {lead_id} --text \"<its first words>\" and let it record the choice (with no browser it records the catalog's nearest face)."
+                "the lead text region {lead_id} carries a \"chosen\" face that font-match did not write ({fam}). A face typed into spec.json is the guess this gate exists to refuse; run {s} font-match --rank {lead_id} --text '<its first words>' and let it record the choice (with no browser it records the catalog's nearest face)."
             ));
         }
         let unmeasured: Vec<String> = text_regions
@@ -2977,6 +2977,7 @@ fn next_instruction(io: &Io, state: &Value) -> String {
         }
     }
     let comp = state.get("comp").and_then(Value::as_str).unwrap_or("");
+    let comp_arg = impeccable_common::launcher::path_arg(comp);
     let direction = state.get("direction").and_then(Value::as_str);
     let bp = state.get("breakpoint").and_then(Value::as_str);
     match phase {
@@ -2988,7 +2989,7 @@ fn next_instruction(io: &Io, state: &Value) -> String {
             format!("Comp round for the chosen direction{dir}: read reference/visualize.md, generate three compositional comps of the requested surface at its own viewport into {MOCKS_DIR}/ (each with a prompt sidecar), put them in front of the user, and set \"approved\": true in the chosen comp's sidecar. Then {s} build-phase advance. No page code before this closes.")
         }
         "spec" => format!(
-            "Measure the comp: {s} comp-spec --comp {comp} --grid, open {}, write regions.json (every illustration, photo, texture as its own plate region; every text block its own text region), run {s} comp-spec --comp {comp} --regions regions.json. Then measure the type: {s} font-match --measure <id> for each text region (cap height, width class, weight class) and {s} font-match --rank <lead text region> --text \"<its first words>\" to choose the headline face by metrics (the USE line is the CSS; with no browser it records the catalog's nearest face, which is the choice; do not install one, and do not write a chosen face into the spec by hand). Then {s} build-phase advance.",
+            "Measure the comp: {s} comp-spec --comp {comp_arg} --grid, open {}, write regions.json (every illustration, photo, texture as its own plate region; every text block its own text region), run {s} comp-spec --comp {comp_arg} --regions regions.json. Then measure the type: {s} font-match --measure <id> for each text region (cap height, width class, weight class) and {s} font-match --rank <lead text region> --text '<its first words>' to choose the headline face by metrics (the USE line is the CSS; with no browser it records the catalog's nearest face, which is the choice; do not install one, and do not write a chosen face into the spec by hand). Then {s} build-phase advance.",
             format!("{BUILD_DIR}/comp-grid.png")
         ),
         "plates" => format!("Produce every plate in the spec ({s} comp-spec --print lists them). For each illustration, photo, or figure, run {s} comp-spec --crop <id> --out <crop.png> and save {s} comp-spec --plate-prompt <id> to a prompt file. For an isolated figure or object on the page ground, add --background transparent to that plate-prompt command. Prefer the harness image tool with the crop as reference and that prompt; request native transparent PNG for cutouts. With the API fallback, run {s} generate-image --ref <crop.png> --prompt-file <prompt.txt> --out <plate.png> --size <WxH> --quality high; add --background transparent for cutouts. Create the output directory first and choose a supported size matching the region's aspect at least 1.5x its pixel size. generate-image embeds the prompt; after a harness generation run {s} embed-prompt <plate.png> --prompt-file <prompt.txt>. Preserve white paint, fine edges, and interior holes; verify alpha and inspect the cutout on light and dark grounds. Do not chroma-key native transparent output. Keep photos and textures opaque. Place cutouts with a plain <img> over the page's own ground; inspect glass and other translucent material carefully. Textures (paper, cloth, grain): crop a clean patch from {s} comp-spec --crop <id> --raw and mirror-tile it to the plate size; generate only when no clean patch exists. The gate scores a texture against its whole region box, so draw its region around clean ground. Keep candidate crops in separate files. Test each with {s} build-phase check-plate <id> --candidate <png> --json; this does not replace the selected asset or advance state. Inspect the candidate before explicitly selecting it at the spec plate path. Then {s} build-phase advance scores all selected plates against their comp regions. A pass does not replace visual inspection of placement, scale, and alpha. Score the plates before the review opens: once advance reports nothing but the pending review, run {s} component-review plan, then {s} component-review capture --manifest .impeccable/review/components.json and {s} component-review serve --session <session>, and wait for the user: advance also waits until they accept this plan and asset review for the current spec. A plate replaced after they accept needs a new round. Write no page code before this passes."),
