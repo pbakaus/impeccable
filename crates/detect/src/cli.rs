@@ -19,7 +19,7 @@ use crate::project_tokens::{may_need_tokens, ProjectTokens};
 use crate::engines::{EngineError, Engines, ScanOptions};
 use crate::file_system::{
     build_import_graph_reporting, detect_framework_config, is_port_listening, uses_html_engine,
-    walk_dir_reporting,
+    walk_dir_reporting_with_exts,
 };
 use crate::github_annotations::{
     format_github_annotations, is_advisory, GITHUB_JSON_CONFLICT, GITHUB_LIST_RULES_CONFLICT,
@@ -1529,9 +1529,14 @@ fn scan_targets(
             // Unreadable directories and files are reported, not silently
             // skipped, and each one forces exit 1 (#711).
             let mut walk_failures: Vec<(String, String)> = Vec::new();
-            let walked = walk_dir_reporting(&resolved, &dir_cfg.extensions, &mut |dir, err| {
-                walk_failures.push((dir.to_string(), node_scan_error(dir, err)));
-            });
+            let walked = walk_dir_reporting_with_exts(
+                &resolved,
+                &dir_cfg.extensions,
+                &mut |d| Some(ctx.config_for_file(d).1.extensions),
+                &mut |dir, err| {
+                    walk_failures.push((dir.to_string(), node_scan_error(dir, err)));
+                },
+            );
             let mut files: Vec<String> = Vec::new();
             let mut html_count = 0usize;
             for f in walked {
@@ -1867,6 +1872,29 @@ mod nearest_config_tests {
             run_detect_json(&workspace, &home, &["--json", "--no-config", "repo-a/src/app.css"]);
         assert_eq!(code_no_cfg, 2);
         assert!(!findings_no_cfg.is_empty());
+
+        // 6. Directory walk from parent picks up custom extensions declared only in a nested repo.
+        let repo_c = workspace.join("repo-c");
+        std::fs::create_dir_all(repo_c.join(".git")).unwrap();
+        std::fs::create_dir_all(repo_c.join(".impeccable")).unwrap();
+        std::fs::create_dir_all(repo_c.join("views")).unwrap();
+        std::fs::write(
+            repo_c.join(".impeccable/config.json"),
+            r#"{"detector":{"extensions":[{"ext":".html.erb","engine":"text"}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            repo_c.join("views/card.html.erb"),
+            "<style>.title { background: linear-gradient(90deg, #f472b6, #a78bfa); -webkit-background-clip: text; color: transparent; }</style><h1 class=\"title\">Hi</h1>\n",
+        )
+        .unwrap();
+        let (_, findings_ext) = run_detect_json(&workspace, &home, &["--json", "."]);
+        assert!(
+            findings_ext
+                .iter()
+                .any(|f| f["file"].as_str().unwrap_or("").contains("card.html.erb")),
+            "directory scan from parent must include nested custom extensions: {findings_ext:?}"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

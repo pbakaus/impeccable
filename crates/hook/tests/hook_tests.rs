@@ -5242,3 +5242,59 @@ fn hooks_and_before_edit_from_bare_parent_folder_honor_nested_repo_config() {
         "before-edit must honor repo-a nearest config: {gate_out}"
     );
 }
+
+#[test]
+fn nested_repo_hook_enabled_and_per_edit_rules_override_parent_config() {
+    let t = Tmp::new();
+    let workspace = t.path();
+    // Parent workspace disables hooks and uses default tiering.
+    t.write(".impeccable/config.json", r#"{"hook":{"enabled":false}}"#);
+
+    // repo-a enables hooks and requests perEditRules: "all".
+    t.write("repo-a/.git/HEAD", "ref: refs/heads/main\n");
+    t.write(
+        "repo-a/.impeccable/config.json",
+        r#"{"hook":{"enabled":true,"perEditRules":"all"}}"#,
+    );
+
+    // repo-c enables hooks with default tiering (side-tab deferred to Stop).
+    t.write("repo-c/.git/HEAD", "ref: refs/heads/main\n");
+    t.write("repo-c/.impeccable/config.json", r#"{"hook":{"enabled":true}}"#);
+
+    // repo-b has no config of its own, so it inherits parent's hook.enabled: false.
+    t.write("repo-b/.git/HEAD", "ref: refs/heads/main\n");
+
+    let slop = ".card { border-left: 4px solid #6366f1; border-radius: 8px; }\n";
+    let file_a = t.write("repo-a/src/app.css", slop);
+    let file_b = t.write("repo-b/src/app.css", slop);
+    let file_c = t.write("repo-c/src/app.css", slop);
+    let r = rt(&workspace);
+
+    // PostToolUse on repo-b inherits parent's hook.enabled: false.
+    let res_b = hook::run_hook(&r, &edit_event(&workspace, &file_b, "sess-ov"));
+    assert!(res_b.stdout.is_empty(), "{}", res_b.stdout);
+    assert_eq!(audit_str(&res_b.audit, "skipped"), Some("config-disabled"));
+
+    // PostToolUse on repo-a honors repo-a's enabled: true AND perEditRules: "all" immediately.
+    let res_a = hook::run_hook(&r, &edit_event(&workspace, &file_a, "sess-ov"));
+    assert!(
+        res_a.stdout.contains("[side-tab]"),
+        "nested perEditRules: all must report side-tab immediately: {}",
+        res_a.stdout
+    );
+
+    // PostToolUse on repo-c honors repo-c's enabled: true with default tiering (defers side-tab),
+    // and Stop still runs for repo-c despite parent's hook.enabled: false.
+    let res_c = hook::run_hook(&r, &edit_event(&workspace, &file_c, "sess-ov-stop"));
+    assert!(
+        !res_c.stdout.contains("[side-tab]"),
+        "repo-c default tiering should defer side-tab: {}",
+        res_c.stdout
+    );
+    let stop_res = hook::run_stop_hook(&r, &stop_event(&workspace, "sess-ov-stop"));
+    assert!(
+        stop_res.stdout.contains("repo-c") && stop_res.stdout.contains("[side-tab]"),
+        "Stop must honor nested repo-c enabled: true even when parent disables hooks: {}",
+        stop_res.stdout
+    );
+}

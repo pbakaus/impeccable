@@ -168,13 +168,20 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
         config.limits.max_chars = config.limits.max_chars.min(CURSOR_ADDITIONAL_CONTEXT_MAX_CHARS);
     }
     if !config.enabled {
-        return result(
-            &audit,
-            vec![
-                ("skipped", Value::from("config-disabled")),
-                ("durationMs", ms_since(started)),
-            ],
-        );
+        let any_nested_enabled = target_files.iter().any(|f| {
+            let root =
+                impeccable_detect::config::find_config_root(f, &project_cwd, &rt.homedir());
+            root != project_cwd && read_config(&root).enabled
+        });
+        if !any_nested_enabled {
+            return result(
+                &audit,
+                vec![
+                    ("skipped", Value::from("config-disabled")),
+                    ("durationMs", ms_since(started)),
+                ],
+            );
+        }
     }
 
     // Native source in a native project is left alone; its web code is
@@ -223,7 +230,6 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
     }
     let mut scans = HashMap::new();
     let mut file_configs: HashMap<String, HookConfig> = HashMap::new();
-    let tiered = per_edit_tiering_active(&config, harness);
 
     let mut clean_winner: Option<String> = None;
     let mut already_reported_hit = false;
@@ -291,6 +297,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
             last_skip = "config-disabled";
             continue;
         }
+        let tiered = per_edit_tiering_active(&file_config, harness);
         let ext = js::to_lower_case(&jsp::extname(file_path));
         let configured = match_configured_extension(file_path, &file_config.extensions);
         audit.insert(
@@ -819,21 +826,12 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
     );
 
     let config = read_config(&session_cwd);
-    if !config.enabled {
-        return result(
-            &audit,
-            vec![
-                ("skipped", Value::from("config-disabled")),
-                ("durationMs", ms_since(started)),
-            ],
-        );
-    }
     // Native projects skip the build-completion reminder. Resolving the
     // platform reads PRODUCT.md, so it is paid only when a build state exists.
     let native_build = std::path::Path::new(&session_cwd).join(".impeccable/build/state.json").is_file()
         && resolve_project_platform(rt, &session_cwd).is_native();
     let mut cache = read_cache(&session_cwd);
-    if !native_build && matches!(harness, "claude" | "codex" | "gemini" | "hermes") {
+    if config.enabled && !native_build && matches!(harness, "claude" | "codex" | "gemini" | "hermes") {
         if let Some(message) = crate::build_completion::reminder(rt, &session_cwd, &session_id, stop_hook_active, &mut cache) {
             return RunResult {
                 stdout: payload(&message, "Stop", harness),
@@ -890,13 +888,6 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
         }
         let at_session_cwd = *root == session_cwd;
         let root_config = if at_session_cwd { config.clone() } else { read_config(root) };
-        if !root_config.enabled {
-            first_skip.get_or_insert_with(|| result(
-                &root_audit,
-                vec![("skipped", Value::from("config-disabled")), ("durationMs", ms_since(started))],
-            ));
-            continue;
-        }
         let mut root_cache = if at_session_cwd { cache.clone() } else { read_cache(root) };
         let mut already_reported: Vec<String> = session_state.reported_for(root).to_vec();
         for k in reported_findings(&root_cache, &session_id) {
@@ -911,9 +902,14 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
             }
         }
         if touched.is_empty() {
+            let skip_reason = if !root_config.enabled {
+                "config-disabled"
+            } else {
+                "no-touched-files"
+            };
             first_skip.get_or_insert_with(|| result(
                 &root_audit,
-                vec![("skipped", Value::from("no-touched-files")), ("durationMs", ms_since(started))],
+                vec![("skipped", Value::from(skip_reason)), ("durationMs", ms_since(started))],
             ));
             continue;
         }
@@ -933,12 +929,32 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
             };
             (cfg_root, cfg)
         };
+        let file_enabled_for_stop = |cfg_root: &str, file_cfg: &HookConfig| -> bool {
+            if !file_cfg.enabled {
+                return false;
+            }
+            if config.enabled {
+                return true;
+            }
+            let rel = jsp::to_posix(&rt.relative(&session_cwd, cfg_root));
+            !rel.is_empty() && rel != "." && rel != ".." && !rel.starts_with("../") && !jsp::is_absolute(&rel)
+        };
+        if !touched.iter().any(|f| {
+            let (cfg_root, file_cfg) = resolve_stop_file_cfg(f);
+            file_enabled_for_stop(&cfg_root, &file_cfg)
+        }) {
+            first_skip.get_or_insert_with(|| result(
+                &root_audit,
+                vec![("skipped", Value::from("config-disabled")), ("durationMs", ms_since(started))],
+            ));
+            continue;
+        }
         let touched_paths: Vec<String> = touched
             .iter()
             .filter(|f| {
                 let (cfg_root, file_cfg) = resolve_stop_file_cfg(f);
                 let ext = js::to_lower_case(&jsp::extname(f));
-                file_cfg.enabled
+                file_enabled_for_stop(&cfg_root, &file_cfg)
                     && !has_path_traversal(f)
                     && !is_sensitive_path(f)
                     && !is_generated_path(f)
@@ -974,7 +990,7 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
                 continue;
             }
             let (file_cfg_root, file_config) = resolve_stop_file_cfg(file_path);
-            if !file_config.enabled {
+            if !file_enabled_for_stop(&file_cfg_root, &file_config) {
                 continue;
             }
             let ext = js::to_lower_case(&jsp::extname(file_path));
