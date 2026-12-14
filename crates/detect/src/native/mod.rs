@@ -79,7 +79,7 @@ pub fn detect_with_comments(
     scan_root: Option<&str>,
 ) -> (Vec<Finding>, String) {
     let ios = path.to_ascii_lowercase().ends_with(".swift");
-    if scope::excluded_path(path, ios, scan_root) {
+    if scope::excluded_path(path, ios, scan_root) || !paths::ships_to_phone(path, ios) {
         return (vec![], String::new());
     }
     let masked = if ios {

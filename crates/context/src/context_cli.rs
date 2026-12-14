@@ -121,15 +121,18 @@ fn hook_enabled_at(root: &str, env: &Env) -> bool {
     enabled
 }
 
+/// What the detector reads for this project: native apps get SwiftUI and
+/// Compose rules, so the directive says UI rather than web UI.
+fn ui_subject(ctx: &Ctx) -> &'static str {
+    if is_native(ctx.platform.as_deref()) { "UI" } else { "web UI" }
+}
+
 fn is_native(platform: Option<&str>) -> bool {
     matches!(platform, Some("ios") | Some("android") | Some("adaptive"))
 }
 
 /// JS: automaticHookMode(ctx)
 pub fn automatic_hook_mode(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider) -> &'static str {
-    if is_native(ctx.platform.as_deref()) {
-        return "none";
-    }
     let active_root = jsp::resolve(if ctx.project_root.is_empty() { cwd } else { &ctx.project_root }, &[]);
     if !hook_enabled_at(&active_root, env) {
         return "none";
@@ -402,7 +405,7 @@ fn append_detector_fallback(parts: &mut Parts, ctx: &Ctx, cwd: &str, env: &Env, 
         append_openai_plugin_directive(parts, ctx, cwd, env, provider, &host);
         return;
     }
-    if current_hook_wiring(ctx, cwd, env, provider) || is_native(ctx.platform.as_deref()) {
+    if current_hook_wiring(ctx, cwd, env, provider) {
         return;
     }
     let manifests = match provider.id.as_str() {
@@ -415,8 +418,9 @@ fn append_detector_fallback(parts: &mut Parts, ctx: &Ctx, cwd: &str, env: &Env, 
         format!(" Check or repair {} wiring with `impeccable hooks status` or `impeccable hooks on`.", manifests.join(" or "))
     };
     parts.push(format!(
-        "MANUAL_DETECTOR_REQUIRED: No automatic Impeccable design hook is active this session.{wiring} Once changed web UI edits finish (never during concept selection), run {} once (without git, pass changed files instead of `--changed`).",
-        changed_detect_command(ctx, cwd, provider),
+        "MANUAL_DETECTOR_REQUIRED: No automatic Impeccable design hook is active this session.{wiring} Once changed {} edits finish (never during concept selection), run {} once (without git, pass changed files instead of `--changed`).",
+        ui_subject(ctx),
+            changed_detect_command(ctx, cwd, provider),
     ));
 }
 
@@ -433,10 +437,11 @@ fn append_openai_plugin_directive(
             parts.push(
                 "OPENAI_PLUGIN_WEB: Running without a local Codex desktop hook setup. Do not mention hooks. All design workflows, references, and code edits work normally; if the user explicitly asks for a feature that needs a local computer (live browser preview, screenshots, Loop, or automatic hooks) and it is unavailable here, explain in one plain line that it requires a local computer.".to_string(),
             );
-            if !current_hook_wiring(ctx, cwd, env, provider) && !is_native(ctx.platform.as_deref()) {
+            if !current_hook_wiring(ctx, cwd, env, provider) {
                 parts.push(format!(
-                    "MANUAL_DETECTOR_REQUIRED: Once changed web UI edits finish (never during concept selection), run {} once (without git, pass changed files instead of `--changed`).",
-                    changed_detect_command(ctx, cwd, provider),
+                    "MANUAL_DETECTOR_REQUIRED: Once changed {} edits finish (never during concept selection), run {} once (without git, pass changed files instead of `--changed`).",
+                    ui_subject(ctx),
+            changed_detect_command(ctx, cwd, provider),
                 ));
             }
         }
@@ -452,10 +457,11 @@ fn append_openai_plugin_directive(
                     crate::openai_plugin::codex_hooks_manifest_has_live_hook(&jsp::join(&[root, ".codex", "hooks.json"]))
                 });
             if crate::openai_plugin::codex_hooks_manifest_has_live_hook(&user_manifest) || project_wired {
-                if !active_enabled && !is_native(ctx.platform.as_deref()) {
+                if !active_enabled {
                     parts.push(format!(
-                        "MANUAL_DETECTOR_REQUIRED: Automatic Impeccable design hooks are disabled for this project. Once changed web UI edits finish (never during concept selection), run {} once (without git, pass changed files instead of `--changed`).",
-                        changed_detect_command(ctx, cwd, provider),
+                        "MANUAL_DETECTOR_REQUIRED: Automatic Impeccable design hooks are disabled for this project. Once changed {} edits finish (never during concept selection), run {} once (without git, pass changed files instead of `--changed`).",
+                        ui_subject(ctx),
+            changed_detect_command(ctx, cwd, provider),
                     ));
                 }
                 return;
@@ -470,10 +476,11 @@ fn append_openai_plugin_directive(
                     provider.verb_cmd("hooks decline-codex-offer"),
                 ));
             }
-            if !is_native(ctx.platform.as_deref()) {
+            {
                 parts.push(format!(
-                    "MANUAL_DETECTOR_REQUIRED: Once changed web UI edits finish (never during concept selection), run {} once (without git, pass changed files instead of `--changed`).",
-                    changed_detect_command(ctx, cwd, provider),
+                    "MANUAL_DETECTOR_REQUIRED: Once changed {} edits finish (never during concept selection), run {} once (without git, pass changed files instead of `--changed`).",
+                    ui_subject(ctx),
+            changed_detect_command(ctx, cwd, provider),
                 ));
             }
         }
@@ -634,7 +641,7 @@ fn hook_consent_declined_at(root: &str) -> bool {
 /// directive and doctor so both report the same state.
 pub fn check_hook_not_installed(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider) -> Vec<Finding> {
     let manifests = hook_manifests_for(&provider.id);
-    if manifests.is_empty() || is_native(ctx.declared_platform.as_deref()) {
+    if manifests.is_empty() {
         return vec![];
     }
     let active_root = jsp::resolve(if ctx.project_root.is_empty() { cwd } else { &ctx.project_root }, &[]);
@@ -1278,7 +1285,7 @@ pub fn run_with_hook_repair(
         None => options.clone(),
     };
     let ctx = load_context(&cwd, &load_options, &env);
-    if !is_native(ctx.declared_platform.as_deref()) && hook_enabled_at(&ctx.project_root, &env) {
+    if hook_enabled_at(&ctx.project_root, &env) {
         let mut notices = Vec::new();
         for root in hook_manifest_search_roots(&ctx, &cwd, &env) {
             match repair(&root) {
@@ -2055,14 +2062,19 @@ mod user_scope_hook_tests {
     }
 
     #[test]
-    fn native_platforms_exclude_user_hooks() {
+    fn native_platforms_use_user_hooks_like_web() {
+        // The detector reads SwiftUI and Compose, so a native project gets
+        // the same hook as a web one.
         let fixture = UserHookFixture::new("codex");
         fixture.put("home/.codex/hooks.json", CODEX_HOOK);
+        fixture.put("project/PRODUCT.md", "# Product\n\n## Platform\nweb\n");
+        let web_mode = fixture.mode();
+        assert_ne!(web_mode, "none");
         for platform in ["ios", "android", "adaptive"] {
             fixture.put("project/PRODUCT.md", &format!("# Product\n\n## Platform\n{platform}\n"));
             let ctx = load_context(&fixture.project, &TargetOptions::default(), &fixture.env);
             assert_eq!(ctx.platform.as_deref(), Some(platform));
-            assert_eq!(fixture.mode(), "none", "{platform}");
+            assert_eq!(fixture.mode(), web_mode, "{platform}");
         }
     }
 
@@ -2525,13 +2537,20 @@ mod hook_not_installed_tests {
     #[test]
     fn silent_where_there_is_nothing_to_install() {
         // No hook surface for this harness (a plugin or source checkout
-        // resolves to `source`), and native projects have no web hook.
+        // resolves to `source`).
         for provider in ["source", "kiro", "hermes"] {
             assert!(Fixture::new(provider).findings().is_empty(), "{provider}");
         }
-        let fixture = Fixture::new("claude-code");
-        fixture.put("project/PRODUCT.md", "# App\n\n## Platform\n\nios\n");
-        assert!(fixture.findings().is_empty());
+    }
+
+    #[test]
+    fn native_projects_are_offered_the_hook_like_web() {
+        let web = Fixture::new("claude-code");
+        web.put("project/PRODUCT.md", "# App\n\n## Platform\n\nweb\n");
+        let native = Fixture::new("claude-code");
+        native.put("project/PRODUCT.md", "# App\n\n## Platform\n\nios\n");
+        assert!(!web.findings().is_empty());
+        assert_eq!(native.findings().len(), web.findings().len());
     }
 }
 
