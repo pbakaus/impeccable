@@ -136,8 +136,9 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
   };
   /**
    * Starts `journey` on its grant, once answered (`answer`): Always allow first adds its site to the person's list, as
-   * the notice's press does; once starts this journey alone and keeps nothing. Never its page: one it can't start is
-   * called off, so the agent hears now and not at the end of its wait.
+   * the notice's press does; once starts this journey alone and keeps nothing. Never its page: one this browser can't
+   * take (a walk under way) is called off, so the agent hears now and not at the end of its wait; one the server didn't
+   * answer is tried again at the next check-in.
    */
   const granted = async (journey, grant, still) => {
     if (asking === journey.id) auto.withdraw();
@@ -145,7 +146,9 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     if (!still()) return;
     if (grant.allow === 'always') { await auto.allow(grant.origin); if (!still()) return; }
     const started = await auto.start(journey, still, grant.allow === 'once' ? grant.origin : null).catch(() => ({ ok: false, why: 'failed' }));
-    if (!started.ok && started.why !== 'gone' && still()) await decline(journey.id);
+    if (started.ok || started.why === 'gone' || !still()) return;
+    if (started.why === 'failed') await edit((journeys) => { if (journeys[journey.id]) journeys[journey.id].answered = false; }, still);
+    else await decline(journey.id);
   };
   /** The journey whose site the side panel is asking about, by id: one at a time. */
   let asking = null;
@@ -179,13 +182,13 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     for (const [id, journey] of Object.entries(await shown())) if (journey.decline && live()) await decline(id);
     // Kept before the notice: a worker ended between the two never shows it a second time.
     const fresh = await edit((kept) => journeys.filter((journey) => !Object.hasOwn(kept, journey.id)).map((journey) => { kept[journey.id] = { page: journey.page, ...(journey.url ? { url: journey.url } : {}) }; return journey; }), live) ?? [];
-    /** Whether this check-in started one on a grant: one walk at a time, so the next waits for the next check-in. */
+    /** Whether this check-in started one on a grant: one walk at a time, so any other waits for the next check-in. */
     let begun = false;
     for (const journey of fresh) {
       if (!live()) return;
       // Already allowed where it was started: no notice and no press.
       const grant = grantOf(journey);
-      if (grant) { if (await answer(journey.id, live)) { begun = true; await granted(journey, grant, live); } continue; }
+      if (grant) { if (!begun && await answer(journey.id, live)) { begun = true; await granted(journey, grant, live); } continue; }
       const origin = auto ? originOf(journey.url) : null;
       const always = origin ? await auto.sites() : [];
       if (!live()) return;

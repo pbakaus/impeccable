@@ -1330,7 +1330,8 @@ describe('agent journeys that start on their own', async () => {
   for (const [label, grant, start, outcome] of [
     ['always: its site joins the list and it starts', { allow: 'always', origin: SITE }, { ok: true }, { allowed: [SITE], onces: [null], declines: [] }],
     ['once: it starts on that site alone, kept nowhere', { allow: 'once', origin: SITE }, { ok: true }, { allowed: [], onces: [SITE], declines: [] }],
-    ['once it can’t start: called off, no page', { allow: 'once', origin: SITE }, { ok: false, why: 'failed' }, { allowed: [], onces: [SITE], declines: [ID] }],
+    ['once this browser can’t take it: called off', { allow: 'once', origin: SITE }, { ok: false, why: 'refused' }, { allowed: [], onces: [SITE], declines: [ID] }],
+    ['once the server didn’t answer: tried again at the next check-in', { allow: 'once', origin: SITE }, { ok: false, why: 'failed' }, { allowed: [], onces: [SITE, SITE], declines: [] }],
   ]) {
     it(`starts a journey allowed where it was started with no notice, question or page (${label})`, async () => {
       const h = harness({ start });
@@ -1338,7 +1339,7 @@ describe('agent journeys that start on their own', async () => {
       await h.agent.checkIn();
       await h.agent.checkIn();
       assert.deepEqual({ allowed: h.allowed, onces: h.onces, declines: h.declines }, outcome);
-      assert.deepEqual([h.starts.length, h.notices.length, h.panel.length, h.tabs], [1, 0, 0, []]);
+      assert.deepEqual([h.notices.length, h.panel.length, h.tabs], [0, 0, []]);
     });
   }
 
