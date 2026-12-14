@@ -225,7 +225,8 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     const at = generation;
     const live = () => at === generation && server === issuer() && forgetting === 0;
     // A site the person asked elsewhere to stop always allowing is off their list before any journey here starts.
-    const forgot = auto?.forget ? { forgot: async (origins) => { for (const origin of origins) await auto.forget(origin); } } : {};
+    // Only while this check-in still counts: one overtaken by a sign-out or a switch changes nothing.
+    const forgot = auto?.forget ? { forgot: async (origins) => { for (const origin of origins) if (live()) await auto.forget(origin); } } : {};
     const journeys = await session.waiting({ auto: Boolean(auto), ...forgot }).catch(() => null);
     if (!journeys || !live()) return;
     // Not nows the server has yet to hear.

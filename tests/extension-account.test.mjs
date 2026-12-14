@@ -1190,7 +1190,7 @@ describe('agent journeys that start on their own', async () => {
   const { checkIns } = await import('../extension/account/waiting.js');
   const ID = '01a25300-0000-7000-8000-000000000001';
   const journey = (url) => ({ id: ID, page: `https://app.impeccable.style/app/acme/outings/${ID}`, persona: 'Maya', site: new URL(url).host, task: 'Book a table', url });
-  function harness({ url = 'http://localhost:3000/book', sites = [], forgets = [], auto = true, notify = true, start = { ok: true }, issuer = () => 'https://api.impeccable.style', allowing = async () => {}, clearing = async () => {}, listing = async () => {} } = {}) {
+  function harness({ url = 'http://localhost:3000/book', sites = [], forgets = [], meanwhile = async () => {}, auto = true, notify = true, start = { ok: true }, issuer = () => 'https://api.impeccable.style', allowing = async () => {}, clearing = async () => {}, listing = async () => {} } = {}) {
     const notices = [];
     const cleared = [];
     const tabs = [];
@@ -1214,7 +1214,7 @@ describe('agent journeys that start on their own', async () => {
     };
     const waitedWith = [];
     const session = {
-      waiting: async (how) => { waitedWith.push({ auto: how.auto, ...(how.forgot ? { forgot: typeof how.forgot } : {}) }); if (how.forgot && forgets.length) await how.forgot(forgets); return listed; },
+      waiting: async (how) => { waitedWith.push({ auto: how.auto, ...(how.forgot ? { forgot: typeof how.forgot } : {}) }); await meanwhile(h); if (how.forgot && forgets.length) await how.forgot(forgets); return listed; },
       decline: async (id) => { declines.push(id); return { ok: true }; },
       askWaiting: async (id, host) => { asks.push([id, host]); return { ok: true }; },
     };
@@ -1229,12 +1229,18 @@ describe('agent journeys that start on their own', async () => {
   }
   const turns = async () => { for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve)); };
 
-  // A site asked elsewhere to stop being always allowed is off the list before the check-in starts anything.
-  for (const [label, forgets, started] of [['a site they always allow', [], true], ['a site they since asked where a journey started to stop allowing', ['http://localhost:3000'], false]]) {
+  // A site asked elsewhere to stop being always allowed is off the list before the check-in starts anything; a check-in
+  // overtaken by a sign-out changes nothing.
+  const SIGNED_OUT = async (h) => { await h.agent.forget(); };
+  for (const [label, forgets, meanwhile, starts, notices, kept] of [
+    ['a site they always allow', [], undefined, 1, 0, 2],
+    ['a site they since asked where a journey started to stop allowing', ['http://localhost:3000'], undefined, 0, 1, 1],
+    ['nothing, its removal read by a check-in a sign-out overtook', ['http://localhost:3000'], SIGNED_OUT, 0, 0, 2],
+  ]) {
     it(`starts one with no notice on ${label} only, and tells the server this build can`, async () => {
-      const h = harness({ sites: ['http://localhost:3000', 'https://shop.example.com'], forgets });
+      const h = harness({ sites: ['http://localhost:3000', 'https://shop.example.com'], forgets, meanwhile });
       await h.agent.checkIn();
-      assert.deepEqual([h.starts, h.notices.length, h.waitedWith[0], h.allowed.length], [started ? [[ID, 'function']] : [], started ? 0 : 1, { auto: true, forgot: 'function' }, 2 - forgets.length]);
+      assert.deepEqual([h.starts.length, h.notices.length, h.waitedWith[0], h.allowed.length], [starts, notices, { auto: true, forgot: 'function' }, kept]);
     });
   }
 
