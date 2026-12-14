@@ -15,7 +15,7 @@ import { current, ready } from '../walks/store.js';
 import { faceOf, isLive } from '../walks/view.js';
 import { PRODUCTION, issuerAllowed, randomText } from './flow.js';
 import { PLAN_ID, appOf, createSession, idbStore } from './session.js';
-import { ALARM, answerElsewhere, checkIns } from './waiting.js';
+import { ALARM, answersFor, checkIns } from './waiting.js';
 import { liveState, serveLive } from './live/worker.js';
 import { serveLoop } from './live/loop.js';
 
@@ -92,18 +92,8 @@ const auto = BUILD.agent ? {
   withdraw: withdrawJourney,
 } : null;
 const agent = checkIns({ session, chrome, issuer: () => issuer, auto });
-// A Yes/No standing on a journey an agent started may be answered where it was started (chat or the terminal): the
-// server in use is asked while the question stands and stays the same one, and the first answer wins. A sign-out or a
-// switch ends such a journey anyway (link.js `endAgentJourney`).
-if (auto) {
-  answersFrom(async (ask, open) => {
-    const { handoff } = await chrome.storage.session.get('handoff').catch(() => ({}));
-    const at = issuer;
-    if (!Array.isArray(handoff?.authorized)) return null;
-    const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
-    return answerElsewhere({ session, id: handoff.outing, ask, open: () => open() && issuer === at, wait });
-  });
-}
+// A Yes/No standing on a journey may be answered where it was started (chat or the terminal): the first answer wins.
+if (auto) answersFrom(answersFor({ session, chrome, issuer: () => issuer }));
 const live = serveLive({ session, chosen, signIn: () => ANSWERS['sign-in']() });
 // Live via Loop (REN-2916): only where Loop is installed and the person's designer is bound. Why it stays quiet otherwise
 // is said by the pill in the page (REN-3110); a build that can switch servers also hears which Loop is installed.

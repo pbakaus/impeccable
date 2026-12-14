@@ -45,7 +45,7 @@ export const ANSWER_EVERY_MS = 2000;
  * question standing on it in Chrome: asked of the server every `ANSWER_EVERY_MS` while `open()`, and only that exact
  * question's. `yes` or `no`; null once the question closed (a press in Chrome came first) or the server has no such journey.
  */
-export async function answerElsewhere({ session, id, ask, open, wait }) {
+async function answerElsewhere({ session, id, ask, open, wait }) {
   while (open()) {
     await wait(ANSWER_EVERY_MS);
     if (!open()) return null;
@@ -55,6 +55,19 @@ export async function answerElsewhere({ session, id, ask, open, wait }) {
   }
   return null;
 }
+
+/**
+ * Where a Yes/No standing on the walk is answered besides the panel and the badge (walks/control.js `answersFrom`): the
+ * walk's journey, as its kept hand-off names it, however it started (the agent's start, or Start pressed on its page,
+ * which the terminal opens), asked of the server in use while the question stands and that server stays in use. A walk
+ * that is no journey of this person's is answered 404, and asked no more.
+ */
+export const answersFor = ({ session, chrome, issuer, wait = (ms) => new Promise((done) => { setTimeout(done, ms); }) }) => async (ask, open) => {
+  const at = issuer();
+  const { handoff } = await chrome.storage.session.get('handoff').catch(() => ({}));
+  if (typeof handoff?.outing !== 'string') return null;
+  return answerElsewhere({ session, id: handoff.outing, ask, open: () => open() && issuer() === at, wait });
+};
 
 /**
  * `issuer()` names the server in use; the shown list is that server's alone. `auto`: `{ busy, sites, allow, start, ask, withdraw }`

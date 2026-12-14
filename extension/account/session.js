@@ -512,8 +512,10 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
      */
     async answer(id) {
       if (typeof id !== 'string' || !WAITING_ID.test(id)) return { ok: false, gone: true };
-      const answer = await call(issuer(), `/journeys/${id}/answer`).catch(() => null);
-      if (answer?.status === 404) return { ok: false, gone: true };
+      // Nothing sent (signed out, another server) or refused again after a fresh token is asked no more, as a journey
+      // that isn't there: asking every 2 s would trade the sign-in's token each time. Only a request that failed is asked again.
+      const answer = await call(issuer(), `/journeys/${id}/answer`).catch(() => undefined);
+      if (answer === null || answer?.status === 404) return { ok: false, gone: true };
       if (answer?.status !== 200) return { ok: false };
       const given = answer.json?.answer;
       const read = given && typeof given.ask === 'string' && typeof given.question === 'string' && (given.value === 'yes' || given.value === 'no');
