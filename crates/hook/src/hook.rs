@@ -222,6 +222,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
         }
     }
     let mut scans = HashMap::new();
+    let mut file_configs: HashMap<String, HookConfig> = HashMap::new();
     let tiered = per_edit_tiering_active(&config, harness);
 
     let mut clean_winner: Option<String> = None;
@@ -269,8 +270,29 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
             last_skip = "generated";
             continue;
         }
+        let file_cfg_root =
+            impeccable_detect::config::find_config_root(file_path, &project_cwd, &rt.homedir());
+        let file_config = if file_cfg_root == project_cwd {
+            config.clone()
+        } else {
+            file_configs
+                .entry(file_cfg_root.clone())
+                .or_insert_with(|| {
+                    let mut c = read_config(&file_cfg_root);
+                    if harness == "cursor" {
+                        c.limits.max_chars =
+                            c.limits.max_chars.min(CURSOR_ADDITIONAL_CONTEXT_MAX_CHARS);
+                    }
+                    c
+                })
+                .clone()
+        };
+        if !file_config.enabled {
+            last_skip = "config-disabled";
+            continue;
+        }
         let ext = js::to_lower_case(&jsp::extname(file_path));
-        let configured = match_configured_extension(file_path, &config.extensions);
+        let configured = match_configured_extension(file_path, &file_config.extensions);
         audit.insert(
             "ext".into(),
             Value::String(
@@ -283,11 +305,11 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
             last_skip = "extension";
             continue;
         }
-        if plain_script_out_of_scope(&ext, configured.is_some(), &project_cwd, &rt.env) {
+        if plain_script_out_of_scope(&ext, configured.is_some(), &file_cfg_root, &rt.env) {
             last_skip = "plain-script";
             continue;
         }
-        if is_ignored_file(&rt.proc_cwd, file_path, &project_cwd, &config.ignore_files) {
+        if is_ignored_file(&rt.proc_cwd, file_path, &file_cfg_root, &file_config.ignore_files) {
             last_skip = "config-ignore-file";
             continue;
         }
@@ -299,7 +321,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
             last_skip = "outside-project";
             continue;
         }
-        let max_file_bytes = config.limits.max_file_bytes;
+        let max_file_bytes = file_config.limits.max_file_bytes;
         if max_file_bytes > 0.0 {
             let size = std::fs::metadata(file_path).map(|m| m.len()).unwrap_or(0);
             if size as f64 > max_file_bytes {
@@ -335,9 +357,15 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
             last_skip = "live-preview";
             continue;
         }
-        let use_html_engine = uses_html_engine(file_path, &config.extensions);
+        let use_html_engine = uses_html_engine(file_path, &file_config.extensions);
         let scan = scans.entry(file_path.clone()).or_insert_with(|| {
-            design_system_options_for_file_content(rt, &config, &project_cwd, file_path, Some(&content))
+            design_system_options_for_file_content(
+                rt,
+                &file_config,
+                &file_cfg_root,
+                file_path,
+                Some(&content),
+            )
         });
         let is_first_entry =
             is_primary && !stop_baseline::has_file_entry(&cache, &session_id, file_path);
@@ -420,7 +448,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
             }
         }
         let raw_count = findings.len();
-        let filtered = filter_findings(findings, &config);
+        let filtered = filter_findings(findings, &file_config);
         let has_baseline_now =
             is_primary && !detector_threw && stop_baseline::has_baseline(&cache, &session_id, file_path);
         if tiered && is_primary && !detector_threw && !has_baseline_now {
@@ -891,15 +919,32 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
         }
         // A plugin hook next to a project hook fires this pass twice at once:
         // only the first copy scans, as PostToolUse does.
+        let mut stop_file_configs: HashMap<String, HookConfig> = HashMap::new();
+        let mut resolve_stop_file_cfg = |file_path: &str| -> (String, HookConfig) {
+            let cfg_root =
+                impeccable_detect::config::find_config_root(file_path, root, &rt.homedir());
+            let cfg = if cfg_root == *root {
+                root_config.clone()
+            } else {
+                stop_file_configs
+                    .entry(cfg_root.clone())
+                    .or_insert_with(|| read_config(&cfg_root))
+                    .clone()
+            };
+            (cfg_root, cfg)
+        };
         let touched_paths: Vec<String> = touched
             .iter()
             .filter(|f| {
+                let (cfg_root, file_cfg) = resolve_stop_file_cfg(f);
                 let ext = js::to_lower_case(&jsp::extname(f));
-                !has_path_traversal(f)
+                file_cfg.enabled
+                    && !has_path_traversal(f)
                     && !is_sensitive_path(f)
                     && !is_generated_path(f)
-                    && (ALLOWED_EXTS.contains(&ext.as_str()) || match_configured_extension(f, &root_config.extensions).is_some())
-                    && !is_ignored_file(&rt.proc_cwd, f, root, &root_config.ignore_files)
+                    && (ALLOWED_EXTS.contains(&ext.as_str())
+                        || match_configured_extension(f, &file_cfg.extensions).is_some())
+                    && !is_ignored_file(&rt.proc_cwd, f, &cfg_root, &file_cfg.ignore_files)
                     && exists(f)
                     && is_scan_target_inside_project(rt, f, root)
             })
@@ -928,12 +973,16 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
             {
                 continue;
             }
+            let (file_cfg_root, file_config) = resolve_stop_file_cfg(file_path);
+            if !file_config.enabled {
+                continue;
+            }
             let ext = js::to_lower_case(&jsp::extname(file_path));
-            let configured = match_configured_extension(file_path, &root_config.extensions);
+            let configured = match_configured_extension(file_path, &file_config.extensions);
             if !ALLOWED_EXTS.contains(&ext.as_str()) && configured.is_none() {
                 continue;
             }
-            if is_ignored_file(&rt.proc_cwd, file_path, root, &root_config.ignore_files) {
+            if is_ignored_file(&rt.proc_cwd, file_path, &file_cfg_root, &file_config.ignore_files) {
                 continue;
             }
             if !exists(file_path) || !is_scan_target_inside_project(rt, file_path, root) {
@@ -947,9 +996,15 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
             if crate::hook_lib::has_live_preview_markers(&content) {
                 continue;
             }
-            let use_html_engine = uses_html_engine(file_path, &root_config.extensions);
+            let use_html_engine = uses_html_engine(file_path, &file_config.extensions);
             let scan = scans.entry(file_path.clone()).or_insert_with(|| {
-                design_system_options_for_file_content(rt, &root_config, root, file_path, Some(&content))
+                design_system_options_for_file_content(
+                    rt,
+                    &file_config,
+                    &file_cfg_root,
+                    file_path,
+                    Some(&content),
+                )
             });
             let findings = if use_html_engine {
                 match detector_detect_html_source(rt, &content, file_path, scan) {
@@ -960,7 +1015,7 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
                 detector_detect_text(&content, file_path, scan)
             };
             stop_baseline::reconcile(&mut root_cache, &session_id, file_path, &findings);
-            let filtered = filter_findings(findings, &root_config);
+            let filtered = filter_findings(findings, &file_config);
             let classified = stop_baseline::classify(&root_cache, &session_id, file_path, filtered.clone());
             pre_existing += classified.pre_existing;
             new_findings += classified.new;

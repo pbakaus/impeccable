@@ -513,6 +513,14 @@ pub fn read_config(cwd: &str) -> HookConfig {
     config
 }
 
+/// Resolve the nearest `.impeccable/config.json` (or `config.local.json`) above
+/// `file_path`, falling back to `fallback_cwd` when no closer project config exists.
+pub fn resolve_file_config(rt: &Runtime, file_path: &str, fallback_cwd: &str) -> (String, HookConfig) {
+    let root = impeccable_detect::config::find_config_root(file_path, fallback_cwd, &rt.homedir());
+    let config = read_config(&root);
+    (root, config)
+}
+
 /// JS: numberOr(value, fallback)
 fn number_or(value: Option<&Value>, fallback: f64) -> f64 {
     match value {
