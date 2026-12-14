@@ -263,12 +263,14 @@ pub struct Presence {
 
 impl Presence {
     pub fn start(env: &HashMap<String, String>, harness: &str, cwd: &Path) -> Option<Presence> {
+        let issuer = impeccable_account::config::Account::from_env(env).ok()?.issuer;
         let procs = snapshot();
         let me = procs.get(&std::process::id())?;
         let parent = harness_process(&procs, me.pid);
         let repo = impeccable_account::repo::repo_key(&cwd.display().to_string(), env);
         let record = json!({
             "v": 1,
+            "issuer": issuer,
             "pid": me.pid,
             "start": me.start,
             "parent": parent.map(|p| json!({ "pid": p.pid, "start": p.start })),
@@ -515,7 +517,7 @@ pub(crate) fn agents_with_loop(
             "since": r["since"],
             "connected": true,
         });
-        for field in ["tools", "tools_at"] {
+        for field in ["issuer", "tools", "tools_at"] {
             if let Some(value) = r.get(field) {
                 row[field] = value.clone();
             }
@@ -572,7 +574,7 @@ pub(crate) fn agents_with_loop(
                 "connected": connected,
             });
             if let Some(tools) = tools {
-                for field in ["tools", "tools_at"] {
+                for field in ["issuer", "tools", "tools_at"] {
                     if let Some(value) = tools.get(field) {
                         row[field] = value.clone();
                     }
@@ -959,7 +961,7 @@ mod tests {
                 "parent": { "pid": 701, "start": server_lstart },
                 "harness": "antigravity-client", "session": null, "from": null,
                 "cwd": "/", "repo": null, "since": mcp_sec,
-                "tools": "signed_in", "tools_at": 42
+                "tools": "signed_in", "tools_at": 42, "issuer": "https://api.impeccable-staging.style"
             })
             .to_string(),
         )
@@ -971,7 +973,7 @@ mod tests {
                 "parent": { "pid": 701, "start": server_lstart },
                 "harness": "antigravity-client", "session": null, "from": "ia-simplify",
                 "cwd": repo_a.display().to_string(), "repo": null, "since": mcp_sec,
-                "tools": "signed_out", "tools_at": 43
+                "tools": "signed_out", "tools_at": 43, "issuer": "https://api.impeccable.style"
             })
             .to_string(),
         )
@@ -991,9 +993,11 @@ mod tests {
         let joined = online.iter().find(|a| a["key"] == "antigravity:sess-1").unwrap();
         assert_eq!(joined["tools"], "signed_in", "chat uses the unnamed shared MCP");
         assert_eq!(joined["tools_at"], 42);
+        assert_eq!(joined["issuer"], "https://api.impeccable-staging.style");
         let named = online.iter().find(|a| a["pid"] == 703).unwrap();
         assert_eq!(named["tools"], "signed_out", "named session keeps its own tools state");
         assert_eq!(named["tools_at"], 43);
+        assert_eq!(named["issuer"], "https://api.impeccable.style");
 
         // Without open `antigravity-app` Loop records, the unnamed app MCP (702) stays listed as fallback.
         let empty_loop = root.join("loop-empty");
@@ -1149,13 +1153,15 @@ mod tests {
                 "v": 1, "pid": 600, "start": mcp_lstart,
                 "parent": { "pid": 599, "start": mcp_lstart },
                 "harness": "cursor-vscode", "session": null, "from": null,
-                "cwd": "/", "repo": null, "since": mcp_sec
+                "cwd": "/", "repo": null, "since": mcp_sec,
+                "issuer": "https://api.impeccable-staging.style"
             })
             .to_string(),
         )
         .unwrap();
         let online = agents_with_loop(Some(&running_dir), Some(&loop_dir), &env, || procs.clone());
         assert_eq!(online.len(), 2, "{online:?}");
+        assert!(online.iter().all(|a| a["issuer"] == "https://api.impeccable-staging.style"));
         assert!(online.iter().all(|a| a["connected"] == true && a["harness"] == "cursor"), "{online:?}");
         // key_in resolves each single-chat host to its session key (matching `--url`).
         assert_eq!(key_in(&online, 501).as_deref(), Some("cursor:sess-agents"));
@@ -1180,6 +1186,7 @@ mod tests {
         assert_eq!(fallback.len(), 1, "{fallback:?}");
         assert_eq!(fallback[0]["harness"], "cursor-vscode");
         assert_eq!(fallback[0]["connected"], true);
+        assert_eq!(fallback[0]["issuer"], "https://api.impeccable-staging.style");
 
         let _ = std::fs::remove_dir_all(&root);
     }

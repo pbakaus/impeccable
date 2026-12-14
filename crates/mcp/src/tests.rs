@@ -696,6 +696,7 @@ fn presence_records_ok_and_auth_answers_at_stdio() {
                     let r: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
                     if r["tools"] == expected {
                         assert!(r["tools_at"].as_u64().unwrap() > 0);
+                        assert_eq!(r["issuer"], account.issuer);
                         assert!(r.get("login").is_none());
                         break;
                     }
