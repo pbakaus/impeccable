@@ -3336,26 +3336,34 @@ mod tests {
             }
         });
 
+        let wake_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let wake_addr = wake_listener.local_addr().unwrap();
+        let delivered_body: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let delivered_srv = delivered_body.clone();
+        let wake_thread = std::thread::spawn(move || {
+            for attempt in 0..2 {
+                let (mut s, _) = wake_listener.accept().unwrap();
+                let body = read_http_body(&mut s);
+                if attempt == 0 {
+                    // 400 fails immediately without internal retry, forcing a cursor-based redelivery.
+                    let _ = s.write_all(
+                        b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 4\r\n\r\nfail",
+                    );
+                } else {
+                    *delivered_srv.lock().unwrap() = Some(body);
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok",
+                    );
+                }
+            }
+        });
+
         let tmp = std::env::temp_dir().join(format!("loop-listen-seed-retry-{}", random_uuid_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
-        let marker = tmp.join("attempts");
-        #[cfg(not(windows))]
-        let exec_cmd = format!(
-            "if [ ! -f '{}' ]; then touch '{}'; exit 1; fi; cat > '{}.json'",
-            marker.display(),
-            marker.display(),
-            marker.display()
-        );
-        #[cfg(windows)]
-        let exec_cmd = format!(
-            "if not exist \"{0}\" (type nul > \"{0}\" & exit /b 1) else (findstr \"^\" > \"{0}.json\")",
-            marker.display()
-        );
-
         let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
         let opts = Options {
             item: Some("card-retry-seed".into()),
-            exec: Some(exec_cmd),
+            wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
             wait_one: true,
             timeout: Some(Duration::from_secs(5)),
             ..Options::default()
@@ -3364,10 +3372,15 @@ mod tests {
         let outcome =
             listen_loop(&account, &opts, &mut io, None, Duration::from_millis(50)).unwrap();
         api_thread.join().unwrap();
-        let delivered = std::fs::read_to_string(format!("{}.json", marker.display())).unwrap();
+        wake_thread.join().unwrap();
         let _ = std::fs::remove_dir_all(&tmp);
 
         assert_eq!(outcome, ListenOutcome::Done);
+        let delivered = delivered_body
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("retry wake did not deliver");
         let v: Value = serde_json::from_str(delivered.trim()).unwrap();
         assert_eq!(v["itemId"], "card-retry-seed");
     }
