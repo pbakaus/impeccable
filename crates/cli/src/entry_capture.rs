@@ -124,18 +124,13 @@ impl CdpEntryRenderer {
         if width <= 0. || height <= 0. {
             return Err("invalid reference dimensions".into());
         }
-        let frames: Vec<(&str, Option<[u32; 2]>)> = match request.stage {
-            EntryStage::Hero => vec![("hero", None)],
-            EntryStage::Responsive => vec![
-                (
-                    "desktop",
-                    Some([1440, (height * 1440. / width).ceil() as u32]),
-                ),
-                (
-                    "mobile",
-                    Some([390, 844.max((height * 390. / width).ceil() as u32)]),
-                ),
-            ],
+        let portrait = impeccable_comp_verbs::comp_spec::spec_is_portrait(Some(&spec));
+        let (frames, reflow_frame) = match request.stage {
+            EntryStage::Hero => (vec![("hero", None)], None),
+            EntryStage::Responsive => {
+                let (frames, reflow) = responsive_frames(width, height, portrait);
+                (frames, Some(reflow))
+            }
         };
         if ids.is_empty() {
             return capture_text_only(request, snapshot, &inventory, &frames, forbidden, clock);
@@ -166,20 +161,22 @@ impl CdpEntryRenderer {
             frames: vec![],
         };
         for (name, viewport) in frames {
-            // Mobile is captured as actual page evidence; the desktop comp does
-            // not prescribe mobile artwork positions. Do not score its placements.
-            let selected = if name == "mobile" {
+            // The reflow frame (mobile on a landscape comp, desktop on a portrait
+            // comp) is captured as actual page evidence; the comp does not prescribe
+            // its artwork positions. Do not score its placements.
+            let is_reflow = reflow_frame == Some(name);
+            let selected = if is_reflow {
                 &ids[..1]
             } else {
                 &ids[..]
             };
             // Images outside the declared raster regions contradict the spec as
             // they would on a page that declares none; that is what catches a
-            // re-encoded comp the byte checks cannot see. Hero and desktop keep
-            // the comp's layout, so the region boxes (scaled to the frame width)
-            // are excluded. Mobile reflows away from them, so there the declared
-            // plates are excluded wherever they land.
-            let exclude = if name == "mobile" {
+            // re-encoded comp the byte checks cannot see. The comp-matching frame
+            // keeps the comp's layout, so the region boxes (scaled to the frame width)
+            // are excluded. The reflow frame reflows away from them, so there the
+            // declared plates are excluded wherever they land.
+            let exclude = if is_reflow {
                 json!({"paths": plates})
             } else {
                 let scale = viewport.map(|v| v[0] as f64 / width).unwrap_or(1.);
@@ -193,13 +190,26 @@ impl CdpEntryRenderer {
                 json!({"boxes": scaled})
             };
             snapshot.take_requested()?;
-            let captured = snapshot.capture_regions_at_viewport(
-                &mut CdpAssetRenderer::from_process_env().pinned_at(clock.epoch_ms).measuring_raster_coverage(exclude),
-                &request.spec,
-                selected,
-                true,
-                viewport,
-            );
+            let mut renderer = CdpAssetRenderer::from_process_env()
+                .pinned_at(clock.epoch_ms)
+                .measuring_raster_coverage(exclude);
+            let captured = if is_reflow {
+                snapshot.capture_reflow_regions_at_viewport(
+                    &mut renderer,
+                    &request.spec,
+                    selected,
+                    true,
+                    viewport,
+                )
+            } else {
+                snapshot.capture_regions_at_viewport(
+                    &mut renderer,
+                    &request.spec,
+                    selected,
+                    true,
+                    viewport,
+                )
+            };
             // Judge what the page asked for before anything else, so a capture
             // that failed because the comp was withheld says why.
             check_requests(name, &snapshot, request, &forbidden)?;
@@ -571,4 +581,48 @@ pub fn static_inventory(root: &Path) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     walk(&root, &root, 0, &mut 0, &mut out)?;
     Ok(out)
+}
+
+/// Viewports and reflow-frame name for the responsive stage.
+/// On a landscape comp, desktop (1440 wide at the comp's aspect) matches the comp
+/// and mobile reflows. On a portrait comp, mobile (390 wide at the comp's aspect)
+/// matches the comp and desktop renders at 1440x900 as the reflow frame.
+fn responsive_frames(width: f64, height: f64, portrait: bool) -> (Vec<(&'static str, Option<[u32; 2]>)>, &'static str) {
+    if portrait {
+        (
+            vec![
+                ("desktop", Some([1440, 900])),
+                ("mobile", Some([390, (height * 390. / width).ceil() as u32])),
+            ],
+            "desktop",
+        )
+    } else {
+        (
+            vec![
+                ("desktop", Some([1440, (height * 1440. / width).ceil() as u32])),
+                ("mobile", Some([390, 844.max((height * 390. / width).ceil() as u32)])),
+            ],
+            "mobile",
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::responsive_frames;
+
+    #[test]
+    fn responsive_frames_match_comp_orientation() {
+        let (land, reflow) = responsive_frames(1536., 1024., false);
+        assert_eq!(reflow, "mobile");
+        assert_eq!(land, vec![("desktop", Some([1440, 960])), ("mobile", Some([390, 844]))]);
+
+        let (port, reflow) = responsive_frames(876., 1898., true);
+        assert_eq!(reflow, "desktop");
+        assert_eq!(port, vec![("desktop", Some([1440, 900])), ("mobile", Some([390, 845]))]);
+
+        let (port_2x3, reflow) = responsive_frames(800., 1200., true);
+        assert_eq!(reflow, "desktop");
+        assert_eq!(port_2x3, vec![("desktop", Some([1440, 900])), ("mobile", Some([390, 585]))]);
+    }
 }

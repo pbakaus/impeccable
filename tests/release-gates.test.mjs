@@ -158,7 +158,48 @@ describe('release gates', () => {
     git(root, 'push', '-q', 'origin', `engine-v${V}`);
     const r = tagsGate(root, V);
     assert.equal(r.ok, false);
+    // Resuming allows existing tags only when every one resolves to HEAD.
+    assert.equal(tagsGate(root, V, { allowExistingTagsAtHead: true }).ok, true);
+    writeAll(root, { 'README.md': 'moved head\n' });
+    git(root, 'add', 'README.md');
+    git(root, 'commit', '-q', '-m', 'advance head');
+    const stale = tagsGate(root, V, { allowExistingTagsAtHead: true });
+    assert.equal(stale.ok, false);
+    assert.match(stale.detail, /engine-v4\.14\.0/);
     assert.match(r.detail, /engine-v4\.14\.0 \(origin\)/);
+  });
+
+  it('tags: resume accepts an engine ancestor only across checksum copies, with skill and CLI strict', () => {
+    const root = repo('tags-checksums', { mainFiles: agreeing() });
+    const engineTag = 'engine-v0.1.50';
+    git(root, 'tag', '-a', engineTag, '-m', 'engine');
+    git(root, 'push', '-q', 'origin', engineTag);
+    writeAll(root, {
+      'skill/scripts/engine-checksums.txt': 'new checksums\n',
+      'plugin/skills/impeccable/scripts/engine-checksums.txt': 'new checksums\n',
+      '.claude/skills/impeccable/scripts/engine-checksums.txt': 'new checksums\n',
+    });
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'record checksums');
+    for (const tag of [`skill-v${V}`, `cli-v${V}`]) {
+      git(root, 'tag', tag);
+      git(root, 'push', '-q', 'origin', tag);
+    }
+    const opts = { engineVersion: '0.1.50', allowExistingTagsAtHead: true };
+    assert.equal(tagsGate(root, V, opts).ok, true);
+    assert.equal(tagsGate(root, V, { engineVersion: '0.1.50' }).ok, false);
+    git(root, 'tag', '-f', `skill-v${V}`, 'HEAD~1');
+    assert.equal(tagsGate(root, V, opts).ok, false);
+    git(root, 'tag', '-f', `skill-v${V}`, 'HEAD');
+    git(root, 'tag', '-f', `cli-v${V}`, 'HEAD~1');
+    assert.equal(tagsGate(root, V, opts).ok, false);
+    git(root, 'tag', '-f', `cli-v${V}`, 'HEAD');
+    writeAll(root, { 'README.md': 'unapproved change\n' });
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'other change');
+    const refused = tagsGate(root, V, opts);
+    assert.equal(refused.ok, false);
+    assert.match(refused.detail, /engine-v0\.1\.50/);
   });
 
   it('tags: two-version mode checks the engine tag at the engine version', () => {

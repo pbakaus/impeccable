@@ -6,6 +6,19 @@ without review.
 
 Format: `- \`<case-id>\`: <what differs> (<why>)`
 
+## Logical block spacing in static scans (#1746)
+
+`cramped-padding-block-spacing.html` adds six flush cases and seven inset
+cases. The static cascade now maps `padding-block` and `margin-block`,
+including their start/end longhands, to the horizontal writing mode's
+top/bottom sides. The new JSON/text fixture goldens report only the six
+flush cases; single values, pairs, longhands and contained child margins
+clear all seven inset cases; variable pairs select their side only after
+substitution. No pre-existing antipattern fixture uses these
+block spacing properties, so their findings are unchanged.
+
+- `detect-dir-json-all-fixtures`, `detect-dir-text-all-fixtures`, `detect-dir-quiet-all-fixtures`, `detect-scope-layout-text`, `detect-scope-both`, `detect-no-advisory-json`, `detect-no-advisory-text`: six new cramped-padding findings from the new fixture. Existing aggregate goldens already carry accepted deltas and are intentionally not re-recorded. The type-only scope does not include this rule.
+
 ## Recorded 2026-08-17: the engine names its own commands
 
 The JS scripts printed their own file names in usage lines, directives, and
@@ -7734,3 +7747,7 @@ Removed `AUTONOMY_DIRECTIVE_CHECK` and `SUBAGENT_AUTHORIZATION` completely from 
 ## Recorded 2026-12-13: `world` existing-design notice adds unattended backup guidance
 
 When `impeccable world <id>` finds an existing `DESIGN.md`, its non-destructive stdout message now appends unattended replacement guidance (`If running unattended with no question tool to confirm replacing <file>, copy the previous file to DESIGN.md.before-world first and disclose it in the final report.`). Re-recorded `world-refuses-docs-design` from the binary and reviewed line by line (`<IMPECCABLE>` normalization matches `next_step::command`); stderr, exit code, and `docs/DESIGN.md` are unchanged.
+
+## Recorded 2026-12-14: `loop listen` adds `--wait-one`, `--item`, `--session`, and `--timeout` (#2161)
+
+Added four new oracle cases (`loop-listen-help`, `loop-listen-once-wait-one`, `loop-listen-bad-timeout`, `loop-listen-bad-item`) in `tests/oracle/cases/loop-listen.mjs` pinning the `impeccable loop listen` usage output and flag validation for `--item`, `--session`, `--wait-one`, and `--timeout` with no network. Recorded from the binary and reviewed by hand; no existing goldens changed.

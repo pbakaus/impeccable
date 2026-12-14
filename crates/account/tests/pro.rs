@@ -4,8 +4,8 @@ use impeccable_account::config::Account;
 use impeccable_account::{login, logout};
 use impeccable_account::pro::verify::{parse_keyring, Keyring};
 use impeccable_account::pro::{
-    decide, forget, refresh, Decision, Refreshed, WHY_EXPIRED, WHY_NOT_ENTITLED, WHY_NOT_READY,
-    WHY_UNVERIFIED,
+    decide, forget, not_ready_message, refresh, report_after_sign_in, Decision, Refreshed,
+    WHY_EXPIRED, WHY_NOT_ENTITLED, WHY_NOT_READY, WHY_UNVERIFIED,
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -80,10 +80,7 @@ fn a_manifest_with_a_bad_signature_installs_nothing() {
     assert_eq!(s.fake.hits(&format!("/cli/v1/artifact/{sha}")), 0);
     assert!(matches!(
         decide(&s.account, &s.keys, unix_now()),
-        Decision::Open {
-            why: Some(WHY_NOT_READY),
-            ..
-        }
+        Decision::NotReady { .. }
     ));
 }
 
@@ -233,10 +230,7 @@ fn a_lease_from_an_earlier_sign_in_is_not_used() {
     ));
     assert!(matches!(
         decide(&s.account, &s.keys, unix_now()),
-        Decision::Open {
-            why: Some(WHY_NOT_READY),
-            ..
-        }
+        Decision::NotReady { .. }
     ));
 }
 
@@ -315,7 +309,7 @@ fn whoami_seeing_pro_clears_a_stale_not_entitled_answer() {
     assert_eq!(whoami(&s.env), 0);
     assert!(matches!(
         decide(&s.account, &s.keys, unix_now()),
-        Decision::Open { why: Some(WHY_NOT_READY), renew: true }
+        Decision::NotReady { renew: true }
     ));
 }
 
@@ -449,4 +443,467 @@ fn a_sign_in_that_fails_to_save_leaves_the_current_pro_state_alone() {
     std::fs::create_dir(&secret).unwrap();
     assert!(login(&s.env, &mut |url| browser(url), Duration::from_secs(10)).is_err());
     assert!(matches!(decide(&s.account, &s.keys, unix_now()), Decision::Pro { .. }));
+}
+
+fn engine_parts() -> (u64, u64, u64) {
+    let mut parts = impeccable_account::pro::ENGINE.split('.');
+    let major = parts.next().unwrap().parse().unwrap();
+    let minor = parts.next().unwrap().parse().unwrap();
+    let patch = parts.next().unwrap().parse().unwrap();
+    (major, minor, patch)
+}
+
+fn prev_engine(delta: u64) -> String {
+    let (major, minor, patch) = engine_parts();
+    assert!(patch >= delta, "ENGINE patch {patch} < {delta}");
+    format!("{major}.{minor}.{}", patch - delta)
+}
+
+fn write_private_file(path: &std::path::Path, bytes: &[u8]) {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(path, bytes).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+fn write_jwks(s: &Setup, kid: &str, key: &ring::signature::Ed25519KeyPair) {
+    use ring::signature::KeyPair;
+    let jwks = serde_json::json!({
+        "keys": [{
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": b64(key.public_key().as_ref()),
+            "kid": kid,
+            "use": "sig",
+            "alg": "EdDSA",
+        }]
+    });
+    let dir = s.account.dir().join("pro");
+    write_private_file(&dir.join("lease-keys.json"), jwks.to_string().as_bytes());
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_engine_build(
+    s: &Setup,
+    dir_engine: &str,
+    manifest_engine: &str,
+    target_str: &str,
+    artifact: &[u8],
+    revision: u64,
+    lease_exp: u64,
+    login_id: u64,
+    installed_at: u64,
+    release_key: &ring::signature::Ed25519KeyPair,
+    lease_key: &ring::signature::Ed25519KeyPair,
+) -> (String, std::path::PathBuf) {
+    let sha = sha256_hex(artifact);
+    let artifacts_dir = s.account.home.join("pro/artifacts");
+    std::fs::create_dir_all(&artifacts_dir).unwrap();
+    let exe = artifacts_dir.join(format!("{sha}{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&exe, artifact).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let manifest = serde_json::json!({
+        "schema": 1,
+        "key_id": "r1",
+        "engine": manifest_engine,
+        "target": target_str,
+        "artifact_revision": revision,
+        "artifact_sha256": sha,
+        "size": artifact.len(),
+        "pack_version": "test",
+    })
+    .to_string();
+    let signature = b64(release_key.sign(manifest.as_bytes()).as_ref());
+    let h = b64(
+        serde_json::json!({ "alg": "EdDSA", "typ": "JWT", "kid": "l1" })
+            .to_string()
+            .as_bytes(),
+    );
+    let iat = lease_exp.saturating_sub(DAY).min(unix_now());
+    let p = b64(
+        serde_json::json!({
+            "sub": "user",
+            "gid": "grant",
+            "artifact_sha256": sha,
+            "iat": iat,
+            "exp": lease_exp,
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    let sig = b64(lease_key.sign(format!("{h}.{p}").as_bytes()).as_ref());
+    let lease = format!("{h}.{p}.{sig}");
+    let install_dir = s
+        .account
+        .dir()
+        .join("pro")
+        .join(format!("{dir_engine}-{target_str}"));
+    std::fs::create_dir_all(&install_dir).unwrap();
+    let current = serde_json::json!({
+        "manifest": manifest,
+        "signature": signature,
+        "lease": lease,
+        "login": login_id,
+        "installed_at": installed_at,
+    });
+    write_private_file(&install_dir.join("current.json"), current.to_string().as_bytes());
+    (sha, exe)
+}
+
+#[test]
+fn pro_user_with_404_manifest_gets_not_ready_and_never_falls_back_to_open() {
+    let s = setup("pro-404-not-ready");
+    let login_id = impeccable_account::store::Store::new(&s.account)
+        .state()
+        .unwrap()
+        .login;
+    s.fake.route(
+        "GET",
+        "/cli/v1/manifest",
+        404,
+        vec![],
+        r#"{"error":"not_found"}"#,
+    );
+    let outcome = refresh(&s.account, &s.keys);
+    assert!(matches!(outcome, Refreshed::Unavailable(_)), "{outcome:?}");
+    let not_ready_marker = s.account.dir().join(format!(
+        "pro/{}-{}/not-ready-{login_id}",
+        impeccable_account::pro::ENGINE,
+        impeccable_account::pro::target()
+    ));
+    assert!(not_ready_marker.is_file(), "404 must record per-engine not-ready marker");
+
+    // Even if the plan hint is absent, the per-engine not-ready marker keeps Pro users out of open fallback.
+    let _ = std::fs::remove_file(s.account.dir().join("plan"));
+    assert!(matches!(
+        decide(&s.account, &s.keys, unix_now()),
+        Decision::NotReady { .. }
+    ));
+
+    // report_after_sign_in must not promise silent open-rule downgrade.
+    let (mut io, cap) = impeccable_common::Io::captured("", std::env::temp_dir(), s.env.clone());
+    report_after_sign_in(&mut io, &outcome);
+    let err = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
+    assert!(err.contains(impeccable_account::pro::ENGINE), "{err}");
+    assert!(err.contains("IMPECCABLE_PRO=off"), "{err}");
+    assert!(!err.contains("scans use the open rules"), "{err}");
+
+    // Plain not_ready_message carries engine version and explicit opt-out.
+    let msg = not_ready_message();
+    assert_eq!(
+        msg,
+        format!(
+            "Pro rules for version {} aren't ready yet. Try again in a few minutes, or run with IMPECCABLE_PRO=off to use the open rules.",
+            impeccable_account::pro::ENGINE
+        )
+    );
+
+    // Once the Pro build is published, refresh installs it and clears the not-ready marker.
+    ready(&s, b"new pro build", unix_now() + 2 * DAY);
+    assert!(!not_ready_marker.exists());
+    assert!(matches!(
+        decide(&s.account, &s.keys, unix_now()),
+        Decision::Pro { .. }
+    ));
+}
+
+#[test]
+fn pro_user_runs_newest_verified_compatible_previous_pro_build_and_triggers_refresh() {
+    let s = setup("prev-pro-fallback");
+    let login_id = impeccable_account::store::Store::new(&s.account)
+        .state()
+        .unwrap()
+        .login;
+    write_jwks(&s, "l1", &s.lease_key);
+    let tgt = impeccable_account::pro::target();
+    let older = prev_engine(2);
+    let newer = prev_engine(1);
+    let now = unix_now();
+    let (_, older_exe) = install_engine_build(
+        &s,
+        &older,
+        &older,
+        &tgt,
+        b"older pro build",
+        1,
+        now + 2 * DAY,
+        login_id,
+        now - 200,
+        &s.release,
+        &s.lease_key,
+    );
+    let (_, newer_exe) = install_engine_build(
+        &s,
+        &newer,
+        &newer,
+        &tgt,
+        b"newer pro build",
+        1,
+        now + 2 * DAY,
+        login_id,
+        now - 100,
+        &s.release,
+        &s.lease_key,
+    );
+
+    // Runs the newest verified compatible previous Pro build and requests background refresh for ENGINE.
+    assert_eq!(
+        decide(&s.account, &s.keys, now),
+        Decision::Pro {
+            exe: newer_exe.clone(),
+            renew: true,
+        }
+    );
+
+    // An older not-entitled marker from before the previous install does not misclassify an upgraded Pro user as Free.
+    write_private_file(
+        &s.account.dir().join(format!("pro/not-entitled-{login_id}")),
+        (now - 300).to_string().as_bytes(),
+    );
+    assert_eq!(
+        decide(&s.account, &s.keys, now),
+        Decision::Pro {
+            exe: newer_exe.clone(),
+            renew: true,
+        }
+    );
+    let _ = std::fs::remove_file(s.account.dir().join(format!("pro/not-entitled-{login_id}")));
+
+    // If the newer previous build's artifact is tampered, dispatch refuses it and falls back to the older verified build.
+    std::fs::write(&newer_exe, b"tampered bytes!").unwrap();
+    assert_eq!(
+        decide(&s.account, &s.keys, now),
+        Decision::Pro {
+            exe: older_exe,
+            renew: true,
+        }
+    );
+
+    // Once ENGINE's own floor is > 0 (ENGINE was previously installed), never downgrade to an older engine build.
+    let floor_path = s.account.home.join(format!(
+        "pro/floor-{}-{}",
+        impeccable_account::pro::ENGINE,
+        tgt
+    ));
+    write_private_file(&floor_path, b"1");
+    assert!(matches!(
+        decide(&s.account, &s.keys, now),
+        Decision::NotReady { renew: true }
+    ));
+}
+
+#[test]
+fn unverified_or_incompatible_previous_pro_builds_are_refused() {
+    let tgt = impeccable_account::pro::target();
+    let (major, minor, patch) = engine_parts();
+    let prev = prev_engine(1);
+    let now = unix_now();
+
+    // 1. Bad manifest signature (untrusted release key)
+    {
+        let s = setup("prev-bad-sig");
+        let login_id = impeccable_account::store::Store::new(&s.account).state().unwrap().login;
+        write_jwks(&s, "l1", &s.lease_key);
+        install_engine_build(&s, &prev, &prev, &tgt, b"prev", 1, now + DAY, login_id, now, &keypair(), &s.lease_key);
+        assert!(matches!(decide(&s.account, &s.keys, now), Decision::NotReady { .. }));
+    }
+
+    // 2. Expired lease
+    {
+        let s = setup("prev-expired");
+        let login_id = impeccable_account::store::Store::new(&s.account).state().unwrap().login;
+        write_jwks(&s, "l1", &s.lease_key);
+        install_engine_build(&s, &prev, &prev, &tgt, b"prev", 1, now - 10, login_id, now - 100, &s.release, &s.lease_key);
+        assert!(matches!(decide(&s.account, &s.keys, now), Decision::NotReady { .. }));
+    }
+
+    // 3. Wrong login
+    {
+        let s = setup("prev-wrong-login");
+        let login_id = impeccable_account::store::Store::new(&s.account).state().unwrap().login;
+        write_jwks(&s, "l1", &s.lease_key);
+        install_engine_build(&s, &prev, &prev, &tgt, b"prev", 1, now + DAY, login_id + 99, now, &s.release, &s.lease_key);
+        assert!(matches!(decide(&s.account, &s.keys, now), Decision::NotReady { .. }));
+    }
+
+    // 4. Below that previous engine's revision floor
+    {
+        let s = setup("prev-below-floor");
+        let login_id = impeccable_account::store::Store::new(&s.account).state().unwrap().login;
+        write_jwks(&s, "l1", &s.lease_key);
+        install_engine_build(&s, &prev, &prev, &tgt, b"prev", 1, now + DAY, login_id, now, &s.release, &s.lease_key);
+        write_private_file(
+            &s.account.home.join(format!("pro/floor-{prev}-{tgt}")),
+            b"2",
+        );
+        assert!(matches!(decide(&s.account, &s.keys, now), Decision::NotReady { .. }));
+    }
+
+    // 5. Incompatible versions: different minor, newer patch, wrong target
+    {
+        let s = setup("prev-incompatible");
+        let login_id = impeccable_account::store::Store::new(&s.account).state().unwrap().login;
+        write_jwks(&s, "l1", &s.lease_key);
+        let diff_minor = format!("{major}.{}.99", minor.saturating_sub(1));
+        if diff_minor != format!("{major}.{minor}.99") {
+            install_engine_build(&s, &diff_minor, &diff_minor, &tgt, b"prev-minor", 1, now + DAY, login_id, now, &s.release, &s.lease_key);
+        }
+        let newer_patch = format!("{major}.{minor}.{}", patch + 1);
+        install_engine_build(&s, &newer_patch, &newer_patch, &tgt, b"newer-patch", 1, now + DAY, login_id, now, &s.release, &s.lease_key);
+        install_engine_build(&s, &prev, &prev, "other-arch", b"other-arch", 1, now + DAY, login_id, now, &s.release, &s.lease_key);
+        assert!(matches!(decide(&s.account, &s.keys, now), Decision::NotReady { .. }));
+    }
+
+    // 6. Manifest for another engine placed inside ENGINE's current.json triggers NotReady (not Open)
+    {
+        let s = setup("cur-wrong-engine");
+        let login_id = impeccable_account::store::Store::new(&s.account).state().unwrap().login;
+        write_jwks(&s, "l1", &s.lease_key);
+        install_engine_build(
+            &s,
+            impeccable_account::pro::ENGINE,
+            &prev,
+            &tgt,
+            b"wrong-engine",
+            1,
+            now + DAY,
+            login_id,
+            now,
+            &s.release,
+            &s.lease_key,
+        );
+        assert!(matches!(decide(&s.account, &s.keys, now), Decision::NotReady { .. }));
+    }
+
+    // 7. Symlinked previous-engine install directory under pro/ is refused.
+    #[cfg(unix)]
+    {
+        let s = setup("prev-symlink-dir");
+        let login_id = impeccable_account::store::Store::new(&s.account).state().unwrap().login;
+        write_jwks(&s, "l1", &s.lease_key);
+        install_engine_build(&s, &prev, &prev, &tgt, b"prev", 1, now + DAY, login_id, now, &s.release, &s.lease_key);
+        let real_dir = s.account.dir().join("pro").join(format!("{prev}-{tgt}"));
+        let outside = s.account.home.join("linked-prev");
+        std::fs::rename(&real_dir, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &real_dir).unwrap();
+        assert!(matches!(decide(&s.account, &s.keys, now), Decision::NotReady { .. }));
+    }
+}
+
+#[test]
+fn free_and_signed_out_users_still_run_open_rules_unchanged() {
+    // Signed-out user: silent open rules, no renewal.
+    let fake = Fake::start();
+    let env = fake.env("signed-out-open");
+    let account = Account::from_env(&env).unwrap();
+    let keys = Keyring::new();
+    assert_eq!(
+        decide(&account, &keys, unix_now()),
+        Decision::Open {
+            why: None,
+            renew: false,
+        }
+    );
+
+    // Free user settled via whoami/login: standing_refusal -> open rules.
+    let s = setup("free-settled-open");
+    s.fake.knobs.lock().unwrap().entitled = false;
+    assert_eq!(whoami(&s.env), 0);
+    assert!(matches!(
+        decide(&s.account, &s.keys, unix_now()),
+        Decision::Open {
+            why: Some(WHY_NOT_ENTITLED),
+            ..
+        }
+    ));
+
+    // Free user who signed in without running settle (e.g. --auth-only): plan is "free", no Pro markers -> open rules.
+    let fake_free = Fake::start();
+    fake_free.knobs.lock().unwrap().entitled = false;
+    let env_free = fake_free.env("free-auth-only-open");
+    login(&env_free, &mut |url| browser(url), Duration::from_secs(10)).unwrap();
+    let acc_free = Account::from_env(&env_free).unwrap();
+    assert!(matches!(
+        decide(&acc_free, &keys, unix_now()),
+        Decision::Open {
+            why: Some(WHY_NOT_READY),
+            renew: true,
+        }
+    ));
+}
+
+#[test]
+fn background_plan_refresh_settles_downgrade_and_clears_not_ready() {
+    let s = setup("plan-refresh-downgrade");
+    let login_id = impeccable_account::store::Store::new(&s.account)
+        .state()
+        .unwrap()
+        .login;
+    s.fake.route(
+        "GET",
+        "/cli/v1/manifest",
+        404,
+        vec![],
+        r#"{"error":"not_found"}"#,
+    );
+    assert!(matches!(
+        refresh(&s.account, &s.keys),
+        Refreshed::Unavailable(_)
+    ));
+    let not_ready_marker = s.account.dir().join(format!(
+        "pro/{}-{}/not-ready-{login_id}",
+        impeccable_account::pro::ENGINE,
+        impeccable_account::pro::target()
+    ));
+    assert!(not_ready_marker.is_file());
+    assert!(matches!(
+        decide(&s.account, &s.keys, unix_now()),
+        Decision::NotReady { .. }
+    ));
+
+    // A failed background entitlement read must not downgrade a Pro user to open rules.
+    s.fake.route(
+        "GET",
+        "/cli/v1/entitlement",
+        503,
+        vec![],
+        r#"{"error":"busy"}"#,
+    );
+    let (mut io, _) = impeccable_common::Io::captured("", std::env::temp_dir(), s.env.clone());
+    assert_eq!(impeccable_account::plan_hint::run_refresh(&[], &mut io), 1);
+    assert!(not_ready_marker.is_file());
+    assert!(matches!(
+        decide(&s.account, &s.keys, unix_now()),
+        Decision::NotReady { .. }
+    ));
+
+    // A confirmed downgrade via plan-refresh settles Pro immediately, clearing not-ready
+    // and returning the Free user to the open rules without needing a manifest call.
+    s.fake.knobs.lock().unwrap().entitled = false;
+    s.fake.route(
+        "GET",
+        "/cli/v1/entitlement",
+        200,
+        vec![("content-type", "application/json".into())],
+        r#"{"pro":false,"reason":"not_entitled","plan":"free"}"#,
+    );
+    let (mut io, _) = impeccable_common::Io::captured("", std::env::temp_dir(), s.env.clone());
+    assert_eq!(impeccable_account::plan_hint::run_refresh(&[], &mut io), 0);
+    assert!(!not_ready_marker.exists());
+    assert!(matches!(
+        decide(&s.account, &s.keys, unix_now()),
+        Decision::Open {
+            why: Some(WHY_NOT_ENTITLED),
+            ..
+        }
+    ));
 }

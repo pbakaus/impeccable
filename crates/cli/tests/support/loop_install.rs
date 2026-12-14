@@ -150,8 +150,9 @@ fn urls_and_missing_pins_fail_closed() {
     assert!(secure_url("http://example.com/loop.zip?sig=abc", true).is_err());
     let home = Stage::new(&std::env::temp_dir()).unwrap();
     let mut io = Io::stdio();
-    io.env
-        .insert("HOME".into(), home.0.to_string_lossy().into_owned());
+    let home_str = home.0.to_string_lossy().into_owned();
+    io.env.insert("HOME".into(), home_str.clone());
+    io.env.insert("USERPROFILE".into(), home_str);
     assert!(run_inner(&["install".into()], &io, "# no pins", "macos")
         .unwrap_err()
         .contains("No Loop release is pinned"));
@@ -601,4 +602,131 @@ fn after_login_skips_loop_offer_in_own_impeccable_home() {
     assert_eq!(String::from_utf8_lossy(&cap.stderr.borrow()), "");
     assert!(!home.join(".claude.json").exists());
     let _ = fs::remove_dir_all(&home);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn installed_app_accepts_system_applications_and_prefers_newer_bundle() {
+    let root = std::env::temp_dir().join(format!("impeccable-loop-sysapps-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let home = root.join("home");
+    let sys_apps = root.join("system-applications");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&sys_apps).unwrap();
+
+    let make_app = |apps: &Path, version: &str, with_hook: bool| {
+        let app = apps.join(APP);
+        let macos = app.join("Contents/MacOS");
+        fs::create_dir_all(&macos).unwrap();
+        if with_hook {
+            fs::write(macos.join("loop-hook"), "#!/bin/sh\nexit 0\n").unwrap();
+        }
+        fs::write(
+            app.join("Contents/Info.plist"),
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>\n"
+            ),
+        )
+        .unwrap();
+        app
+    };
+
+    let env = std::collections::HashMap::from([
+        ("HOME".to_string(), home.display().to_string()),
+        ("IMPECCABLE_TEST_SYSTEM_APPS".to_string(), sys_apps.display().to_string()),
+    ]);
+    let (io, _) = Io::captured("", home.clone(), env.clone());
+    assert_eq!(installed_app(&io), None);
+
+    // Loop installed only in /Applications: detected by installed_app and respected by `loop install`.
+    let sys_app = make_app(&sys_apps, "0.3.0", true);
+    assert_eq!(installed_app(&io), Some(sys_app.clone()));
+    let said = run_inner(&["install".into(), "--no-open".into()], &io, "", "macos").unwrap();
+    assert!(said.contains("Loop is already installed"), "{said}");
+    assert!(!home.join("Applications").join(APP).exists(), "must not duplicate into ~/Applications");
+
+    // When both ~/Applications and /Applications hold Loop, prefer the newer version.
+    let user_app = make_app(&home.join("Applications"), "0.2.9", true);
+    assert_eq!(installed_app(&io), Some(sys_app.clone()));
+
+    // Equal versions tie-break to ~/Applications.
+    make_app(&home.join("Applications"), "0.3.0", true);
+    assert_eq!(installed_app(&io), Some(user_app.clone()));
+
+    // A newer copy in ~/Applications wins over /Applications.
+    make_app(&home.join("Applications"), "0.3.1", true);
+    assert_eq!(installed_app(&io), Some(user_app));
+
+    // Crashed swap in /Applications (only .impeccable-loop-previous.app present):
+    // while another macOS account holds the shared /Applications lock, a second account must fail
+    // with "in progress" without touching the backup or duplicating into its own ~/Applications.
+    fs::remove_dir_all(home.join("Applications").join(APP)).unwrap();
+    fs::rename(&sys_app, sys_apps.join(".impeccable-loop-previous.app")).unwrap();
+    {
+        let _other_user_lock = install_lock(&sys_apps).unwrap();
+        let other_home = root.join("other-home");
+        fs::create_dir_all(&other_home).unwrap();
+        let other_env = std::collections::HashMap::from([
+            ("HOME".to_string(), other_home.display().to_string()),
+            ("IMPECCABLE_TEST_SYSTEM_APPS".to_string(), sys_apps.display().to_string()),
+        ]);
+        let (other_io, _) = Io::captured("", other_home.clone(), other_env);
+        let err = run_inner(&["install".into(), "--no-open".into()], &other_io, "", "macos").unwrap_err();
+        assert!(err.contains("in progress"), "{err}");
+        assert!(sys_apps.join(".impeccable-loop-previous.app").exists(), "must not touch backup while shared lock is held");
+        assert!(!other_home.join("Applications").join(APP).exists(), "must not duplicate while shared lock is held");
+    }
+    // Once the shared lock is released, `loop install` recovers the backup instead of duplicating.
+    let recovered = run_inner(&["install".into(), "--no-open".into()], &io, "", "macos").unwrap();
+    assert!(recovered.contains("Loop is already installed"), "{recovered}");
+    assert!(sys_app.exists(), "should recover /Applications backup");
+    assert!(!home.join("Applications").join(APP).exists(), "must not duplicate into ~/Applications after backup recovery");
+
+    // Symlinked ~/Applications -> /Applications must not double-lock the same directory.
+    let linked_home = root.join("linked-home");
+    fs::create_dir_all(&linked_home).unwrap();
+    std::os::unix::fs::symlink(&sys_apps, linked_home.join("Applications")).unwrap();
+    let linked_env = std::collections::HashMap::from([
+        ("HOME".to_string(), linked_home.display().to_string()),
+        ("IMPECCABLE_TEST_SYSTEM_APPS".to_string(), sys_apps.display().to_string()),
+    ]);
+    let (linked_io, _) = Io::captured("", linked_home, linked_env);
+    let linked_said = run_inner(&["install".into(), "--no-open".into()], &linked_io, "", "macos").unwrap();
+    assert!(linked_said.contains("Loop is already installed"), "{linked_said}");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn loop_update_reports_permission_denied_when_system_applications_is_read_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("impeccable-loop-ro-sysapps-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let home = root.join("home");
+    let sys_apps = root.join("system-applications");
+    let macos = sys_apps.join(APP).join("Contents/MacOS");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&macos).unwrap();
+    fs::write(macos.join("loop-hook"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::write(
+        sys_apps.join(APP).join("Contents/Info.plist"),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.2.9</string></dict></plist>\n",
+    )
+    .unwrap();
+    fs::set_permissions(&sys_apps, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let env = std::collections::HashMap::from([
+        ("HOME".to_string(), home.display().to_string()),
+        ("IMPECCABLE_TEST_SYSTEM_APPS".to_string(), sys_apps.display().to_string()),
+    ]);
+    let (io, _) = Io::captured("", home.clone(), env);
+    let manifest = "f18220d7dd399930b7b75fbdac170a0eac84f8c35a5a2488d3bc2bd0167d3cb0  impeccable-loop-0.3.0.zip\n";
+    let err = run_inner(&["update".into(), "--no-open".into()], &io, manifest, "macos").unwrap_err();
+    let _ = fs::set_permissions(&sys_apps, fs::Permissions::from_mode(0o755));
+    assert!(
+        err.contains("permission denied") && err.contains("~/Applications"),
+        "{err}"
+    );
+    let _ = fs::remove_dir_all(&root);
 }

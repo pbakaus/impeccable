@@ -22,22 +22,30 @@ pub fn artifact_hash(root: &Path, state: &Value) -> Option<String> {
 }
 
 /// The tree the screenshot fallback fingerprints, project-relative: the
-/// `fingerprintScope` in `.impeccable/config.json` when set, else "" (the whole
-/// project). A scope that does not contain the entry is refused.
+/// `fingerprintScope` in `.impeccable/config.local.json` or `.impeccable/config.json`
+/// when set (local wins), else "" (the whole project). A scope that does not
+/// contain the entry is refused.
 pub fn input_scope(root: &Path, state: &Value) -> Result<String, String> {
-    let Ok(raw) = std::fs::read_to_string(root.join(".impeccable/config.json")) else { return Ok(String::new()) };
-    let config: Value = serde_json::from_str(&raw).map_err(|e| format!(".impeccable/config.json is not valid JSON ({e})"))?;
-    let scope = match config.get("fingerprintScope") {
-        None => return Ok(String::new()),
-        Some(Value::String(scope)) => scope.trim_start_matches("./").trim_end_matches('/'),
-        Some(_) => return Err("fingerprintScope in .impeccable/config.json must be a folder path string".into()),
-    };
-    let inside = root.canonicalize().ok().zip(artifact_path(root, state)).is_some_and(|(base, entry)| entry.starts_with(scoped(&base, scope)));
+    let mut found: Option<(&str, String)> = None;
+    for rel in [".impeccable/config.local.json", ".impeccable/config.json"] {
+        let Ok(raw) = std::fs::read_to_string(root.join(rel)) else { continue };
+        let config: Value = serde_json::from_str(&raw).map_err(|e| format!("{rel} is not valid JSON ({e})"))?;
+        match config.get("fingerprintScope") {
+            None => continue,
+            Some(Value::String(scope)) => {
+                found = Some((rel, scope.trim_start_matches("./").trim_end_matches('/').to_string()));
+                break;
+            }
+            Some(_) => return Err(format!("fingerprintScope in {rel} must be a folder path string")),
+        }
+    }
+    let Some((source, scope)) = found else { return Ok(String::new()) };
+    let inside = root.canonicalize().ok().zip(artifact_path(root, state)).is_some_and(|(base, entry)| entry.starts_with(scoped(&base, &scope)));
     if !inside {
         let entry = state["artifact"].as_str().unwrap_or("the entry page");
-        return Err(format!("fingerprintScope \"{scope}\" in .impeccable/config.json does not contain {entry}; set it to the folder that holds the page being built, relative to the project root"));
+        return Err(format!("fingerprintScope \"{scope}\" in {source} does not contain {entry}; set it to the folder that holds the page being built, relative to the project root"));
     }
-    Ok(scope.to_string())
+    Ok(scope)
 }
 
 /// `scope` (always `/`-separated) under `root`, one component at a time: a
@@ -231,6 +239,13 @@ mod tests {
         std::fs::write(dir.join(".impeccable/config.json"), r#"{"fingerprintScope":"./apps/web/"}"#).unwrap();
         assert_eq!(input_scope(&dir, &json!({"artifact":"apps/web/index.html"})).unwrap(), "apps/web");
         assert!(input_hash(&dir, "apps/web").is_ok());
+        // config.local.json overrides config.json and works on its own too.
+        std::fs::create_dir_all(dir.join("apps/docs")).unwrap();
+        std::fs::write(dir.join("apps/docs/index.html"), "<main/>").unwrap();
+        std::fs::write(dir.join(".impeccable/config.local.json"), r#"{"fingerprintScope":"apps/docs"}"#).unwrap();
+        assert_eq!(input_scope(&dir, &json!({"artifact":"apps/docs/index.html"})).unwrap(), "apps/docs");
+        std::fs::remove_file(dir.join(".impeccable/config.json")).unwrap();
+        assert_eq!(input_scope(&dir, &json!({"artifact":"apps/docs/index.html"})).unwrap(), "apps/docs");
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
