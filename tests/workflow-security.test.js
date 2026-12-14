@@ -18,6 +18,19 @@ describe('workflow execution boundaries', () => {
     }
   });
 
+  test('release engine builds never restore or seed Rust build caches before approval', () => {
+    const job = workflows['release.yml'].jobs['build-engine'];
+    expect(JSON.stringify(job)).not.toMatch(/secrets\.|"environment"|"permissions"/);
+    const cacheSteps = job.steps.filter((step) => (
+      step.uses?.startsWith('namespacelabs/nscloud-cache-action@')
+      || step.uses?.startsWith('Swatinem/rust-cache@')
+      || step.uses?.startsWith('actions/cache@')
+    ));
+    expect(cacheSteps).toEqual([]);
+    const cross = job.steps.find((step) => step.if === 'matrix.cross');
+    expect(cross?.run).toBe('cargo install cross --locked');
+  });
+
   test('CI uses a read-only repository token without job-level escalation', () => {
     const ci = workflows['ci.yml'];
     expect(ci.permissions).toEqual({ contents: 'read' });

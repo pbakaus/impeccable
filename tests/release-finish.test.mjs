@@ -5,7 +5,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { checksumsToReleaseBranch, moveBetaPointer, pointerJson, POINTER } from '../scripts/release-finish.mjs';
+import { checksumsToReleaseBranch, moveBetaPointer, movePointer, pointerJson, POINTER, SITE } from '../scripts/release-finish.mjs';
 import { NeedsPerson } from '../scripts/release-pro.mjs';
 
 const enc = (s) => Buffer.from(s).toString('base64');
@@ -15,9 +15,10 @@ const quick = { log: () => {}, sleep: async () => { t += 60_000; }, now: () => t
 const notFound = () => { const e = new Error('404'); e.status = 404; return e; };
 
 function fakeGit({ files: start = {}, extraFile = null, checks = 'success' } = {}) {
-  const repo = { files: { ...start }, branches: { main: {} }, prs: [], calls: [] };
+  const repo = { files: { ...start }, branches: { main: {} }, prs: [], calls: [], requests: [] };
   const api = async (method, route, body) => {
     repo.calls.push(`${method} ${route.split('?')[0]}`);
+    repo.requests.push({ method, route, body });
     const contents = route.match(/\/contents\/([^?]+)(?:\?ref=(.+))?$/);
     if (contents && method === 'GET') {
       const ref = decodeURIComponent(contents[2]);
@@ -46,7 +47,13 @@ function fakeGit({ files: start = {}, extraFile = null, checks = 'success' } = {
       return extraFile ? [...changed, { filename: extraFile }] : changed;
     }
     if (method === 'GET' && route.endsWith('/pulls/7')) return { ...repo.prs[0], state: repo.prs[0].merged ? 'closed' : 'open', merged: !!repo.prs[0].merged };
-    if (method === 'GET' && route.includes('/check-runs')) return { check_runs: [{ name: 'build', status: 'completed', conclusion: checks }] };
+    if (method === 'GET' && route.includes('/check-runs')) return { check_runs: typeof checks === 'function' ? checks(route) : [{ name: 'build', status: 'completed', conclusion: checks }] };
+    if (method === 'GET' && route.endsWith('/git/commits/head-sha')) return { tree: { sha: 'tree-sha' } };
+    if (method === 'POST' && route.endsWith('/git/commits')) return { sha: 'retry-head-sha' };
+    if (method === 'PATCH' && route.includes('/git/refs/heads/')) {
+      repo.prs[0].head = { ...repo.prs[0].head, sha: body.sha };
+      return {};
+    }
     if (method === 'PUT' && route.endsWith('/pulls/7/merge')) {
       repo.prs[0].merged = true;
       Object.assign(repo.files, repo.branches[repo.prs[0].head.ref]);
@@ -201,6 +208,107 @@ describe('release finish steps', () => {
     }
     const { api } = fakeGit({ files: { 'published-skill.json': '{"skills":"4.15.0","sha256":"x"}' } });
     await assert.rejects(moveBetaPointer(api, { version: '4.14.0', sha256: SUM, ...quick }), /older than stable 4\.15\.0/);
+  });
+
+  for (const scenario of [
+    { name: 'retries a transient Cloudflare Pages failure and merges the new head', failures: ['Cloudflare Pages'], persistent: false, retries: 1 },
+    { name: 'stops after one retry for persistent Cloudflare Pages failure', failures: ['Cloudflare Pages'], persistent: true, retries: 1 },
+    { name: 'stops immediately for an Audit failure', failures: ['Audit'], persistent: true, retries: 0 },
+    { name: 'stops immediately for Audit and Cloudflare Pages failures', failures: ['Audit', 'Cloudflare Pages'], persistent: true, retries: 0 },
+  ]) {
+    it(`movePointer: ${scenario.name}`, async () => {
+      const heads = [];
+      const logs = [];
+      const { api, repo } = fakeGit({ checks: (route) => {
+        const head = route.match(/\/commits\/([^/]+)\/check-runs/)[1];
+        heads.push(head);
+        return ['Audit', 'PR preview', 'Greptile', 'Cloudflare Pages'].map((name) => ({
+          name,
+          status: 'completed',
+          conclusion: scenario.failures.includes(name) && (head === 'head-sha' || scenario.persistent) ? 'failure' : 'success',
+        }));
+      } });
+      const result = movePointer(api, {
+        channel: 'beta', version: '4.14.0', sha256: SUM,
+        served: async () => ({ beta: repo.prs[0]?.merged ? '4.14.0' : undefined }),
+        ...quick, log: (line) => logs.push(line),
+      });
+      if (scenario.persistent) {
+        await assert.rejects(result, (e) => e instanceof NeedsPerson &&
+          scenario.failures.every((name) => e.message.includes(`${name} (failure)`)));
+        assert.equal(repo.prs[0].merged, undefined);
+        assert.equal(repo.requests.filter((r) => r.route.endsWith('/merge')).length, 0);
+      } else {
+        await result;
+        assert.equal(repo.prs[0].merged, true);
+        const merge = repo.requests.find((r) => r.method === 'PUT' && r.route.endsWith('/merge'));
+        assert.deepEqual(merge.body, { merge_method: 'merge', sha: 'retry-head-sha' });
+      }
+      const retries = repo.requests.filter((r) => r.method === 'POST' && r.route.endsWith('/git/commits'));
+      const updates = repo.requests.filter((r) => r.method === 'PATCH');
+      const commits = repo.requests.filter((r) => r.method === 'GET' && r.route.includes('/git/commits/'));
+      assert.equal(retries.length, scenario.retries);
+      assert.equal(updates.length, scenario.retries);
+      assert.equal(commits.length, scenario.retries);
+      assert.deepEqual(heads, scenario.retries ? ['head-sha', 'retry-head-sha'] : ['head-sha']);
+      if (scenario.retries) {
+        assert.equal(commits[0].route, `/repos/${SITE}/git/commits/head-sha`);
+        assert.equal(retries[0].route, `/repos/${SITE}/git/commits`);
+        assert.deepEqual(retries[0].body, {
+          message: 'Retrigger Cloudflare Pages build', tree: 'tree-sha', parents: ['head-sha'],
+        });
+        assert.equal(updates[0].route, `/repos/${SITE}/git/refs/heads/bot/beta-pointer-4.14.0`);
+        assert.deepEqual(updates[0].body, { sha: 'retry-head-sha' });
+        assert.ok(logs.includes(`→ retrying transient Cloudflare Pages failure on ${SITE}#7 (retry-h)`));
+      }
+    });
+  }
+
+  it('movePointer: waits for Cloudflare Pages check to appear and succeed on the retried head before merging', async () => {
+    const logs = [];
+    let retryPolls = 0;
+    const { api, repo } = fakeGit({ files: { 'published-skill.json': '{"skills":"4.13.1","sha256":"x"}' }, checks: (route) => {
+      const head = route.match(/\/commits\/([^/]+)\/check-runs/)[1];
+      if (head === 'head-sha') {
+        return [
+          { name: 'Audit', status: 'completed', conclusion: 'success' },
+          { name: 'Cloudflare Pages', status: 'completed', conclusion: 'failure' },
+        ];
+      }
+      retryPolls += 1;
+      if (retryPolls === 1) {
+        return [{ name: 'Audit', status: 'completed', conclusion: 'success' }];
+      }
+      return [
+        { name: 'Audit', status: 'completed', conclusion: 'success' },
+        { name: 'Cloudflare Pages', status: 'completed', conclusion: 'success' },
+      ];
+    } });
+    await movePointer(api, {
+      channel: 'beta', version: '4.14.0', sha256: SUM,
+      served: async () => ({ beta: repo.prs[0]?.merged ? '4.14.0' : undefined }),
+      ...quick, log: (line) => logs.push(line),
+    });
+    assert.equal(retryPolls, 2);
+    assert.equal(repo.prs[0].merged, true);
+    const merge = repo.requests.find((r) => r.method === 'PUT' && r.route.endsWith('/merge'));
+    assert.deepEqual(merge.body, { merge_method: 'merge', sha: 'retry-head-sha' });
+  });
+
+  it('movePointer: refuses to merge if retried Cloudflare Pages check finishes non-success (e.g. skipped)', async () => {
+    const { api, repo } = fakeGit({ files: { 'published-skill.json': '{"skills":"4.13.1","sha256":"x"}' }, checks: (route) => {
+      const head = route.match(/\/commits\/([^/]+)\/check-runs/)[1];
+      return [
+        { name: 'Audit', status: 'completed', conclusion: 'success' },
+        { name: 'Cloudflare Pages', status: 'completed', conclusion: head === 'head-sha' ? 'failure' : 'skipped' },
+      ];
+    } });
+    await assert.rejects(
+      movePointer(api, { channel: 'beta', version: '4.14.0', sha256: SUM, served: async () => ({ beta: undefined }), ...quick }),
+      (e) => e instanceof NeedsPerson && /Cloudflare Pages \(skipped\)/.test(e.message),
+    );
+    assert.equal(repo.prs[0].merged, undefined);
+    assert.equal(repo.requests.filter((r) => r.route.endsWith('/merge')).length, 0);
   });
 
   it('beta pointer: already on main means no PR, only the live check', async () => {
