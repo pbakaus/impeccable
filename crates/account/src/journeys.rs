@@ -1204,18 +1204,25 @@ fn result(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
         };
         say.out(io, &format!("  {mark} {}", plain(d["text"].as_str().unwrap_or(""))));
     }
+    let line = |i: &Value| {
+        let page = match i["page"].as_str().filter(|p| !p.is_empty()) {
+            Some(page) => format!(" on {}", plain(page)),
+            None => String::new(),
+        };
+        let at = say.dim(&format!("step {}{page}", i["step"]));
+        format!("  {at}  {}", plain(i["what"].as_str().unwrap_or("")))
+    };
+    // Why a journey that ended partway ended, where the service sends it apart from the issues: said, never counted.
+    if let Some(stop) = outcome.get("stop").filter(|s| s["step"].is_u64() && s["what"].is_string()) {
+        say.out(io, &line(stop));
+    }
     if issues.is_empty() {
         say.out(io, "No issues.");
     } else {
         say.out(io, &say.bold(&say.yellow(&plural(issues.len() as u64, "issue"))));
     }
     for i in &issues {
-        let page = match i["page"].as_str().filter(|p| !p.is_empty()) {
-            Some(page) => format!(" on {}", plain(page)),
-            None => String::new(),
-        };
-        let at = say.dim(&format!("step {}{page}", i["step"]));
-        say.out(io, &format!("  {at}  {}", plain(i["what"].as_str().unwrap_or(""))));
+        say.out(io, &line(i));
     }
     if let Some(replay) = outcome["replayUrl"].as_str() {
         say.out(io, &format!("Watch it again: {}", plain(replay)));

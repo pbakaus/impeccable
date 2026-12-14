@@ -250,3 +250,28 @@ fn a_cancelled_or_failed_journey_still_names_who_took_it() {
         assert!(text.contains(said), "{state}: {text}");
     }
 }
+
+#[test]
+fn why_a_journey_stopped_partway_is_said_but_never_counted_as_an_issue() {
+    // Catches: the terminal counting the reason a journey ended partway as one of its issues, or dropping that reason
+    // once the service sends it apart from them.
+    let fix = json!([
+        { "step": 1, "page": "/todos", "what": "The Add button does nothing" },
+        { "step": 2, "page": "/todos", "what": "No way to save" },
+    ]);
+    for (issues, count) in [(fix, "2 issues"), (json!([]), "No issues.")] {
+        let (fake, env) = signed_in(&format!("journeys-stop-{}", issues.as_array().unwrap().len()));
+        started(&fake);
+        let outcome = json!({
+            "finished": false, "steps": 3, "ms": 9000, "replayUrl": null, "doneWhen": [], "issues": issues,
+            "stop": { "step": 3, "page": "/signup", "what": "Left: It wanted an account." },
+        });
+        answer(&fake, "GET", ONE, 200, status("done", outcome));
+        let out = impeccable(&env, &["journeys", "add a todo", "--url", "http://localhost:5173/todos", "--repo", "acme/storefront"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(said.contains(count) && said.contains("Left: It wanted an account."), "{said}");
+        assert!(!said.contains("3 issues") && !said.contains("1 issue\n"), "{said}");
+    }
+}
