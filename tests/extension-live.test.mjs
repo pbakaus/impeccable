@@ -814,13 +814,14 @@ describe('Live worker', () => {
     await raced;
     assert.equal(local.liveLoopAbsentSeen, undefined, 'superseded absent notice does not persist seen');
 
-    // First acknowledged delivery shows once and persists across origins and restarts.
+    // First acknowledged delivery shows once and persists across origins and restarts, including overlapping calls on the same document.
     const first = await liveWorker({ local });
     await Promise.all([
       first.notice({ tabId: 7, docId: 'doc-7' }, { loop: 'absent' }),
+      first.notice({ tabId: 7, docId: 'doc-7' }, { loop: 'absent' }),
       first.notice({ tabId: 8, docId: 'doc-8' }, { loop: 'absent' }),
     ]);
-    assert.deepEqual(first.told, [[7, 'doc-7', { notice: { loop: 'absent' } }]], 'concurrent absent notices only show once');
+    assert.deepEqual(first.told, [[7, 'doc-7', { notice: { loop: 'absent' } }]], 'overlapping same-document and cross-document absent notices deliver once without cancelling');
     assert.equal(local.liveLoopAbsentSeen, true);
 
     // Another localhost origin without clicking Close: no injection, no notice.

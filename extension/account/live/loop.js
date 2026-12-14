@@ -94,8 +94,9 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
    */
   let conn = null;
   let n = 0;
-  /** While the account is changing (sign-in, sign-out, server), nothing connects or owns. */
+  /** While the account is changing (sign-in, sign-out, server), nothing connects or owns; `accountGen` fences in-flight checks. */
   let suspended = 0;
+  let accountGen = 0;
   let quietUntil = 0;
   /** The focused window's local tab: { windowId, tabId, bounds }, or null; `focusGen` moves on every focus event. */
   let focus = null;
@@ -232,14 +233,16 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
 
   /** No Loop for server `at`: said only when confirmed absent on macOS and not already shown, or when another server's Loop is found. */
   async function absent(at) {
+    const gen = accountGen;
+    const stale = () => Boolean(conn || suspended || accountGen !== gen || issuer() !== at);
     if (probe && probed?.at !== at) probed = { at, found: await installed(hostFor(at)) };
-    if (conn || suspended || issuer() !== at) return;
+    if (stale()) return;
     const found = probe ? probed?.found : null;
     if (found) { say({ loop: 'absent', found }); return; }
     if (await nonMac() || await absentSeen()) return;
-    if (conn || suspended || issuer() !== at) return;
+    if (stale()) return;
     const hasLoop = typeof session.loopInstalled === 'function' ? await session.loopInstalled().catch(() => null) : null;
-    if (conn || suspended || issuer() !== at) return;
+    if (stale()) return;
     if (hasLoop !== false) { if (why?.loop === 'absent' && !why.found) say(null); return; }
     say({ loop: 'absent' });
   }
@@ -761,6 +764,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     /** Before the account changes: the channel goes, and nothing connects until the returned `done()`. */
     accountChanging() {
       suspended++;
+      accountGen++;
       focusGen++;
       close();
       snap = null;

@@ -209,6 +209,22 @@ describe('Live via Loop: the extension’s end', () => {
     await serve(mismatch, () => 'https://api.impeccable.style', { probe: true });
     await tick(400);
     assert.deepEqual(mismatch.whys, [{ loop: 'absent', found: 'staging' }]);
+
+    // Account A's in-flight /setup answer (`false`) is dropped if the account switches to B (Loop installed) on the same issuer.
+    let resolveA;
+    let calls = 0;
+    const switched = world({
+      loop: 'absent',
+      loopInstalled: () => (++calls === 1 ? new Promise((resolve) => { resolveA = resolve; }) : true),
+    });
+    const served = await serve(switched);
+    assert.equal(calls, 1, 'account A setup read is in flight');
+    const done = served.accountChanging();
+    done();
+    await tick(80);
+    resolveA(false);
+    await tick(20);
+    assert.deepEqual(switched.whys, [], 'stale account A setup answer never triggers an absent notice for account B');
   });
 
   it('says a sign-in away in the page in front without asking Loop, again in another page, and lets it go once signed in', async () => {

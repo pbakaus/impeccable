@@ -260,19 +260,19 @@ export function serveLive({ session, chosen, signIn }) {
    */
   const latest = new Map();
   async function notice({ tabId, docId }, why) {
+    const isAbsent = Boolean(why) && keyOf(why) === 'absent';
+    if (isAbsent) {
+      if (absentPending || absentTold) return;
+      absentPending = true;
+    }
     const turn = (latest.get(docId) ?? 0) + 1;
     latest.set(docId, turn);
     const tell = async () => {
       if (latest.get(docId) !== turn) return null;
       return chrome.tabs.sendMessage(tabId, { liveLoop: { notice: why } }, { documentId: docId }).catch(() => null);
     };
-    if (!why) { await tell(); return; }
-    const isAbsent = keyOf(why) === 'absent';
-    if (isAbsent) {
-      if (absentPending || absentTold) return;
-      absentPending = true;
-    }
     try {
+      if (!why) { await tell(); return; }
       if (isAbsent && await absentSeen()) return;
       if (!(await state())) return;
       const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);

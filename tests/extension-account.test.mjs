@@ -463,6 +463,19 @@ describe('account session', () => {
     await session.signOut();
     assert.deepEqual(await session.signIn(), { ok: true });
     assert.equal(await session.loopInstalled(), false, 'sign-out + sign-in clears cached setup state');
+
+    // An in-flight /setup read from account A is dropped if the person signs out and into account B on the same issuer.
+    let finishAccountA;
+    setupReply[ISSUER] = () => new Promise((resolve) => { finishAccountA = () => resolve(json(200, { places: [{ kind: 'loop', state: 'off' }] })); });
+    state.now += 11 * 60_000;
+    const staleRead = session.loopInstalled();
+    await settle();
+    await session.signOut();
+    setupReply[ISSUER] = () => json(200, { places: [{ kind: 'loop', state: 'on' }] });
+    assert.deepEqual(await session.signIn(), { ok: true });
+    finishAccountA();
+    assert.equal(await staleRead, null, 'stale /setup response from previous account is dropped');
+    assert.equal(await session.loopInstalled(), true, 'new account reads its own /setup state cleanly');
   });
 });
 
