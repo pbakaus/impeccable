@@ -106,6 +106,13 @@
 
   return errored.some(face => {
     if (unreadableSheet) return true;
+    // Per CSS Font Loading §4.2, FontFaceSet.delete() is a no-op returning false
+    // for CSS-connected @font-face entries, and returns true only for script-added
+    // FontFace objects (whose source CSSOM cannot prove). Restore and reject them.
+    if (document.fonts.delete(face)) {
+      document.fonts.add(face);
+      return true;
+    }
     const fam = normFamily(face.family);
     const byFamily = rules.filter(r => normFamily(r.style.getPropertyValue('font-family')) === fam);
     if (!byFamily.length) return true;

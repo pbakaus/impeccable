@@ -248,4 +248,55 @@ body { margin: 0; font-family: "PrimaryWebFont", "BrokenUrlFont", sans-serif; }
         "{}",
         String::from_utf8_lossy(&broken.stderr)
     );
+
+    // 4. Script-created URL-backed FontFace colliding with a local()-only CSS fallback
+    // on an assembled page must still fail (never blessed by the CSS rule).
+    fs::write(
+        f.project.join("add-font.js"),
+        r#"const f = new FontFace("Alegreya fallback: Missing Host Font", 'url("broken.woff2")', { weight: "400 500", style: "normal" });
+document.fonts.add(f);
+f.load().catch(() => {});"#,
+    )
+    .unwrap();
+    fs::write(
+        f.project.join("component.html"),
+        r#"<!doctype html>
+<style>
+@import url("fallback.css");
+@font-face {
+  font-family: "PrimaryWebFont";
+  src: url("albertsans.ttf");
+  unicode-range: U+0020-007E;
+}
+body { margin: 0; font-family: "PrimaryWebFont", "Alegreya fallback: Missing Host Font", sans-serif; }
+</style>
+<body><p>A&#x03A9;</p><script src="add-font.js"></script></body>"#,
+    )
+    .unwrap();
+    let assembled_manifest = json!({
+        "schemaVersion": 2,
+        "id": "hero",
+        "stage": "hero",
+        "title": "Script font fallback fixture",
+        "comp": { "path": "comp.png", "width": 100, "height": 100 },
+        "components": [{
+            "id": "hero",
+            "name": "Hero",
+            "medium": "HTML/CSS/SVG",
+            "note": "Assembled script font test",
+            "box": { "x": 0, "y": 0, "w": 1, "h": 1 },
+            "preview": { "kind": "page", "path": "component.html" },
+            "dependencies": ["fallback.css", "albertsans.ttf", "broken.woff2", "add-font.js"],
+        }]
+    });
+    let scripted = f.capture(&assembled_manifest);
+    assert!(
+        !scripted.status.success(),
+        "script-added broken FontFace colliding with local()-only CSS rule must fail"
+    );
+    assert!(
+        String::from_utf8_lossy(&scripted.stderr).contains("A component font failed to load."),
+        "{}",
+        String::from_utf8_lossy(&scripted.stderr)
+    );
 }
