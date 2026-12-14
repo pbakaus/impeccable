@@ -138,14 +138,18 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
    * Starts `journey` on its grant, once answered (`answer`): Always allow first adds its site to the person's list, as
    * the notice's press does; once starts this journey alone and keeps nothing. Never its page: one this browser can't
    * take (a walk under way) is called off, so the agent hears now and not at the end of its wait; one the server didn't
-   * answer is tried again at the next check-in.
+   * answer is tried again at once, then at the next check-in while it is still listed.
    */
   const granted = async (journey, grant, still) => {
     if (asking === journey.id) auto.withdraw();
     await chrome.notifications.clear(`${NOTICE}${journey.id}`).catch(() => undefined);
     if (!still()) return;
     if (grant.allow === 'always') { await auto.allow(grant.origin); if (!still()) return; }
-    const started = await auto.start(journey, still, grant.allow === 'once' ? grant.origin : null).catch(() => ({ ok: false, why: 'failed' }));
+    const once = grant.allow === 'once' ? grant.origin : null;
+    let started = await auto.start(journey, still, once).catch(() => ({ ok: false, why: 'failed' }));
+    // The server may have handed it over and its answer was lost: then it is listed no more, so it is asked again at
+    // once (the server lets this browser ask again until the walk joins).
+    if (started.why === 'failed' && still()) started = await auto.start(journey, still, once).catch(() => ({ ok: false, why: 'failed' }));
     if (started.ok || started.why === 'gone' || !still()) return;
     if (started.why === 'failed') await edit((journeys) => { if (journeys[journey.id]) journeys[journey.id].answered = false; }, still);
     else await decline(journey.id);

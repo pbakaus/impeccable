@@ -1335,7 +1335,7 @@ describe('agent journeys that start on their own', async () => {
     ['always: its site joins the list and it starts', { allow: 'always', origin: SITE }, { ok: true }, { allowed: [SITE], onces: [null], declines: [] }],
     ['once: it starts on that site alone, kept nowhere', { allow: 'once', origin: SITE }, { ok: true }, { allowed: [], onces: [SITE], declines: [] }],
     ['once this browser can’t take it: called off', { allow: 'once', origin: SITE }, { ok: false, why: 'refused' }, { allowed: [], onces: [SITE], declines: [ID] }],
-    ['once the server didn’t answer: tried again at the next check-in', { allow: 'once', origin: SITE }, { ok: false, why: 'failed' }, { allowed: [], onces: [SITE, SITE], declines: [] }],
+    ['once the server didn’t answer: tried once more at once, then again at the next check-in', { allow: 'once', origin: SITE }, { ok: false, why: 'failed' }, { allowed: [], onces: [SITE, SITE, SITE, SITE], declines: [] }],
   ]) {
     it(`starts a journey allowed where it was started with no notice, question or page (${label})`, async () => {
       const h = harness({ start });
