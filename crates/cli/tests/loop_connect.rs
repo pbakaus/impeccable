@@ -2997,7 +2997,9 @@ fn loop_is_full_or_nothing_claude_code_codex_antigravity_cursor_and_opencode_onl
     assert!(read(&b.home().join(".cursor/hooks.json")).contains("loop-hook"));
     assert!(read(&b.home().join(".cursor/rules/impeccable.mdc")).contains(INSTRUCTION));
     assert!(read(&b.home().join(".config/opencode/plugin/impeccable-loop.ts")).contains("promptAsync"));
-    assert!(read(&b.home().join(".config/opencode/AGENTS.md")).contains(INSTRUCTION));
+    let opencode_agents = read(&b.home().join(".config/opencode/AGENTS.md"));
+    assert!(opencode_agents.contains(INSTRUCTION_PLAIN), "{opencode_agents}");
+    assert!(!opencode_agents.contains("In Claude Code or Antigravity"), "{opencode_agents}");
     for (harness, label) in unsupported {
         assert!(said.contains(&format!("{label}: Loop doesn't support {label} yet.")), "{said}");
         assert!(loop_hooks_in(&b, harness).is_empty(), "{harness}: {:?}", loop_hooks_in(&b, harness));
