@@ -92,6 +92,15 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     }
     if (isOutingPage(journey.page)) await chrome.tabs.create({ url: journey.page, active: true });
   };
+  /**
+   * Marks journey `id` answered, once: true for the first answer alone (the panel's or a notice press), so two answers
+   * moments apart never both start it.
+   */
+  const answer = (id, still) => edit((journeys) => {
+    if (!journeys[id] || journeys[id].answered) return false;
+    journeys[id].answered = true;
+    return true;
+  }, still);
   /** The journey whose site the side panel is asking about, by id: one at a time. */
   let asking = null;
   /** Asks about `journey`'s site in the side panel, without waiting: the check-ins go on meanwhile. */
@@ -101,8 +110,8 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     void auto.ask(originOf(journey.url)).then(async (said) => {
       if (asking === id) asking = null;
       if (!still() || !['once', 'always', 'no'].includes(said)) return;
-      // Answered: never asked again, and its notice goes.
-      await edit((journeys) => { if (journeys[id]) journeys[id].answered = true; }, still);
+      // Answered: never asked again, and its notice goes. Only the first answer starts it.
+      if (!(await answer(id, still)) && said !== 'no') return;
       await chrome.notifications.clear(`${NOTICE}${id}`).catch(() => undefined);
       if (!still()) return;
       if (said === 'no') await decline(id);
@@ -151,11 +160,25 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
       if (!live()) { if (made) await chrome.notifications.clear(notice).catch(() => undefined); return; }
       if (!made) await decline(journey.id);
     }
+    if (!auto || !live()) return;
+    let kept = await shown();
+    let always = await auto.sites();
+    // Shown at an earlier check-in, still waiting and unanswered, on a site always allowed since (an Always allow the
+    // person gave their agent, or another journey's): the first such starts now, as the notice's press starts it. Tried
+    // once; never one the person said Not now to.
+    const now = journeys.find((journey) => {
+      const one = kept[journey.id];
+      return one && !one.decline && !one.answered && !one.tried && !fresh.includes(journey) && !isOwnPage(journey.url) && always.includes(originOf(journey.url));
+    });
+    if (now && await edit((journeys) => { if (!journeys[now.id]) return false; journeys[now.id].tried = true; return true; }, live)) {
+      const started = await auto.start(now, live).catch(() => ({ ok: false, why: 'failed' }));
+      if (started.why === 'refused') { if (live()) await decline(now.id); }
+      else if (started.ok) await chrome.notifications.clear(`${NOTICE}${now.id}`).catch(() => undefined);
+    }
     // The side panel asks about one at a time: the first the server still lists, shown and not answered, on a site not
     // always allowed yet. Asked again at a later check-in when nobody answered, or a worker started again lost it.
-    if (!auto?.ask || asking !== null || !live()) return;
-    const kept = await shown();
-    const always = await auto.sites();
+    if (!auto.ask || asking !== null || !live()) return;
+    [kept, always] = [await shown(), await auto.sites()];
     const next = journeys.find((journey) => {
       const one = kept[journey.id];
       const origin = originOf(journey.url);
@@ -219,7 +242,8 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
       await chrome.notifications.clear(notice).catch(() => undefined);
       const journey = (await shown())[id];
       if (!journey || !still()) return;
-      await edit((journeys) => { if (journeys[id]) journeys[id].answered = true; }, still);
+      // Only the first answer starts it: a Not now is told whenever it comes.
+      if (!(await answer(id, still)) && button !== 1) return;
       if (button === 1) { await decline(id); return; }
       // Always allow and start, pressed as such: the site joins the person's list, and the journey starts with no page.
       await begin(id, journey, still, button === 0);

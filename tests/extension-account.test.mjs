@@ -1166,6 +1166,22 @@ describe('agent journeys that start on their own', async () => {
     assert.deepEqual([h.starts.map(([id]) => id), h.panel.length, h.notices.length], [[ID, NEXT], 1, 1]);
   });
 
+  // Allowed since it was shown (Always allow on the agent's own question, say): it starts at the next check-in.
+  it('starts a waiting journey once its site is allowed since it was shown, and never one the person said Not now to', async () => {
+    const h = harness();
+    await h.agent.checkIn();
+    h.allowed.push('http://localhost:3000');
+    await h.agent.checkIn();
+    await h.agent.checkIn();
+    assert.deepEqual([h.starts, h.cleared], [[[ID, 'function']], [`journey:${ID}`]]);
+    const declined = harness();
+    await declined.agent.checkIn();
+    await declined.agent.pressed(`journey:${ID}`, 1);
+    declined.allowed.push('http://localhost:3000');
+    await declined.agent.checkIn();
+    assert.deepEqual(declined.starts, []);
+  });
+
   for (const [answer, outcome] of [
     ['once', { tabs: [journey('http://localhost:3000/').page], declines: [], askedAgain: false }],
     ['no', { tabs: [], declines: [ID], askedAgain: false }],

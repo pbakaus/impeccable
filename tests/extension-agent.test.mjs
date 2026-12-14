@@ -349,6 +349,21 @@ describe('agent session', () => {
     assert.equal(tabs.created, 0);
   });
 
+  // A waiting journey's question in the side panel only offers one: the agent's own browser_open takes the browser.
+  it('takes the browser from a waiting journey’s question for the agent’s own, and keeps the agent’s question', async () => {
+    const { current } = await loaded;
+    const { askJourney } = await import('../extension/walks/control.js');
+    const journey = askJourney('https://github.com', 'Your agent');
+    await until(() => current().ask?.what === 'github.com', 'the journey’s question');
+    const opened = call('browser_open', { url: 'https://linear.app/acme' });
+    assert.equal(await journey, 'void');
+    await until(() => current().ask?.what === 'linear.app', 'the agent’s question');
+    await turn();
+    assert.deepEqual([current().state, current().who.name, current().ask?.what], ['waiting', 'Claude Code', 'linear.app']);
+    assert.deepEqual(await press('no'), { ok: true });
+    assert.equal((await opened).isError, true);
+  });
+
   it('opens the tab on Always allow and answers with the tree, each control by ref and no secret field’s value', async () => {
     const { current } = await loaded;
     const opened = call('browser_open', { url: 'https://linear.app/acme' });

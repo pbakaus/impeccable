@@ -169,14 +169,18 @@ export async function askJourney(origin, name) {
   let said;
   try {
     said = await askSite(new URL(origin).host);
-    if (said === 'void' && current().state === 'stopped') said = 'no';
   } finally {
     journeyAsking = false;
-    dispatch({ type: 'agent-over' });
   }
-  return said;
+  // One that gave way left nothing behind, and what took the browser keeps it. Stop on it is Not now.
+  const now = current();
+  if (said === 'void' && !(now.state === 'stopped' && now.agent && now.tab === null)) return said;
+  dispatch({ type: 'agent-over' });
+  return said === 'void' ? 'no' : said;
 }
-/** A walk taken on, a notice pressed, or a sign-out: a waiting journey's question gives way, unanswered. */
+/** Whether the question standing is a waiting journey's: its Stop ends no session of the person's agent (agent.js). */
+export const askingJourney = () => journeyAsking;
+/** A walk taken on, the person's agent opening a page, a notice pressed, or a sign-out: a waiting journey's question gives way, unanswered. */
 export function withdrawJourney() {
   if (journeyAsking) dispatch({ type: 'unwait' });
 }

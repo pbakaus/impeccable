@@ -616,12 +616,15 @@ describe('walk worker', () => {
       async updateSessionRules({ removeRuleIds = [], addRules = [] }) { this.rules = [...this.rules.filter((rule) => !removeRuleIds.includes(rule.id)), ...addRules]; },
     },
   };
+  // The last worker was asking about a site for the person's agent, before any tab: nobody is left to hear the answer.
+  void chrome.storage.session.set({ view: { v: 1, state: 'waiting', linked: false, agent: true, ask: { kind: 'site', what: 'linear.app' } } });
   const loaded = import('../extension/walks/worker.js');
 
-  it('clears the network rules a walk left when the worker starts', async () => {
+  it('clears the network rules a walk left, and a question nobody is left to hear, when the worker starts', async () => {
     await loaded;
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(chrome.declarativeNetRequest.rules, []);
+    const { current } = await import('../extension/walks/store.js');
+    assert.deepEqual([chrome.declarativeNetRequest.rules, current().state, current().ask], [[], 'signed-out', null]);
   });
 
   const handOver = (sender) => new Promise((resolve) => {
