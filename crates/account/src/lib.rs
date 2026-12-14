@@ -424,6 +424,28 @@ pub fn sign_in_recorded(io: &Io) -> bool {
     })
 }
 
+/// Whether the account service's current OAuth metadata advertises `scope` as a scope
+/// `impeccable login` will request (bounded by `within`; fails closed to `false`).
+pub fn scope_offered(account: &config::Account, scope: &str, within: std::time::Duration) -> bool {
+    stale_grant::offers(account, scope, within)
+}
+
+/// Whether an active sign-in is recorded on this machine and lacks `taste:read`
+/// (pure local state read: no network, no Keychain prompt). Returns `false` when
+/// signed out or when the current sign-in already holds `taste:read`.
+pub fn sign_in_lacks_taste_read(io: &Io) -> bool {
+    Account::from_env(&io.env).ok().is_some_and(|account| {
+        store::Store::new(&account)
+            .try_state()
+            .ok()
+            .flatten()
+            .filter(|s| s.signed_in)
+            .is_some_and(|s| {
+                !s.taste && !s.scopes.iter().any(|sc| sc == oauth::TASTE_READ_SCOPE)
+            })
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Skip {
     Never,

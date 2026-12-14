@@ -5152,3 +5152,51 @@ fn loop_connect_isolated_home_never_touches_sibling_claude_accounts() {
     assert!(isolated_claude.join(".claude.json").is_file());
     assert_eq!(read(&sibling.join(".claude.json")), untouched);
 }
+
+#[test]
+fn loop_connect_taste_warns_and_session_hook_skips_when_sign_in_lacks_taste_read() {
+    let mut b = Box::new("taste-missing-scope");
+    b.install_loop();
+    let claude = b.home().join(".claude");
+    fs::create_dir_all(&claude).unwrap();
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), claude.display().to_string());
+    b.env.insert("IMPECCABLE_CREDENTIAL_STORE".into(), "file".into());
+    let account = impeccable_account::config::Account::from_env(&b.env).unwrap();
+    impeccable_account::store::private_dir(&account.dir()).unwrap();
+    let state = serde_json::json!({
+        "taste": false,
+        "schema": 1,
+        "scopes": ["account:read", "rules:read"],
+        "issuer": account.issuer,
+        "generation": 1,
+        "signed_in": true,
+        "backend": "file",
+        "token_endpoint": format!("{}/oauth/token", account.issuer),
+        "login": 1,
+        "signed_out_at": 0
+    });
+    impeccable_account::store::write_private(
+        &account.dir().join("state.json"),
+        state.to_string().as_bytes(),
+    )
+    .unwrap();
+
+    // Plain `loop connect` must not nag about Taste when the active sign-in lacks taste:read.
+    let plain = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(plain.status.success(), "{}", text(&plain));
+    assert!(!text(&plain).contains("loop connect --taste"), "{}", text(&plain));
+
+    // Explicit `loop connect --taste` warns clearly, and SessionStart skips the taste.get line.
+    let explicit = b.run(&["loop", "connect", "--agent", "claude", "--taste"]);
+    assert!(explicit.status.success(), "{}", text(&explicit));
+    let out = text(&explicit);
+    assert!(out.contains("Taste: warning"), "{out}");
+    assert!(out.contains("does not include Taste yet"), "{out}");
+
+    b.env.insert("IMPECCABLE_HOOK_HARNESS".into(), "claude".into());
+    let hook = b.run_with_stdin(&["hook"], b"{\"hook_event_name\":\"SessionStart\"}");
+    assert!(hook.status.success(), "{}", text(&hook));
+    let hook_out = String::from_utf8_lossy(&hook.stdout);
+    assert!(!hook_out.contains(TASTE_LINE), "{hook_out}");
+    assert!(hook_out.contains("Ask the person through Loop:"), "{hook_out}");
+}

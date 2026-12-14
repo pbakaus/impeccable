@@ -4241,6 +4241,11 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
     if targets.is_empty() && hook_targets.is_empty() {
         return (out, rows);
     }
+    let lacks_taste_scope = impeccable_account::sign_in_lacks_taste_read(io);
+    if lacks_taste_scope && choice == Taste::Ask {
+        // Don't prompt or advertise Taste when the active sign-in lacks `taste:read`.
+        return (out, rows);
+    }
     let note = read_json(&support.join(TARGETS)).unwrap_or_else(|| json!({}));
     let answered = |f: &Path| note[TASTE_KEY][f.display().to_string()].is_string();
     let hook_answered = |h: &str, r: &Path| taste_hook_answer(&note, h, r).is_some();
@@ -4429,6 +4434,11 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
                 }
             }
         }
+    }
+    if lacks_taste_scope && choice == Taste::Yes {
+        out.push_str(
+            "Taste: warning — your current sign-in does not include Taste yet, so session hooks will skip taste.get until Taste is enabled on your sign-in.\n",
+        );
     }
     if yes.is_none() && (!ask.is_empty() || !ask_hooks.is_empty()) {
         out.push_str(&format!(

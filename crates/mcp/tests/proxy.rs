@@ -415,3 +415,125 @@ fn artifact_update_omitted_optional_arrays_are_not_synthesized() {
         );
     }
 }
+
+#[test]
+fn taste_403_insufficient_scope_under_taste_beta_never_opens_browser() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let fake = Fake::start();
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.cli_mcp = true;
+        k.taste = true;
+        k.taste_beta = true;
+        k.taste_beta_joined = false;
+    }
+    let env = fake.env("mcp-taste-beta-no-loop");
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+    fake.route(
+        "POST",
+        "/mcp",
+        403,
+        vec![("content-type", "application/json".into())],
+        json!({ "error": "insufficient_scope" }).to_string(),
+    );
+
+    let opens = Arc::new(AtomicUsize::new(0));
+    let opens_seen = opens.clone();
+    let up = Arc::new(service(
+        env.clone(),
+        true,
+        Box::new(move |url: &str| {
+            opens_seen.fetch_add(1, Ordering::SeqCst);
+            browser(url);
+            true
+        }),
+    ));
+    let tokens_before = fake.hits("/oauth/token");
+    let session = format!(
+        "{}\n{}\n{}\n",
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "taste.note", "arguments": { "rule": "quiet borders" } } }),
+    );
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    serve(session.as_bytes(), &mut out, &mut err, up);
+    let replies: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 3, "{replies:?}");
+    for r in &replies {
+        let text = r["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            text.contains("Taste is not enabled on this sign-in yet"),
+            "expected plain fallback message, got: {r}"
+        );
+    }
+    assert_eq!(opens.load(Ordering::SeqCst), 0, "must never pop browser under taste beta");
+    assert_eq!(fake.hits("/oauth/token"), tokens_before, "must not re-run oauth token exchange");
+}
+
+#[test]
+fn taste_403_insufficient_scope_after_reauth_still_ungranted_never_loops() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let fake = Fake::start();
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.cli_mcp = true;
+        k.taste = true;
+        k.taste_beta = false;
+        k.taste_denied = true;
+    }
+    let env = fake.env("mcp-taste-ga-no-loop");
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+    fake.route(
+        "POST",
+        "/mcp",
+        403,
+        vec![("content-type", "application/json".into())],
+        json!({ "error": "insufficient_scope" }).to_string(),
+    );
+
+    let opens = Arc::new(AtomicUsize::new(0));
+    let opens_seen = opens.clone();
+    let up = Arc::new(service(
+        env.clone(),
+        true,
+        Box::new(move |url: &str| {
+            opens_seen.fetch_add(1, Ordering::SeqCst);
+            browser(url);
+            true
+        }),
+    ));
+    let call1 = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } });
+    let (mut out1, mut err1) = (Vec::new(), Vec::new());
+    serve(format!("{call1}\n").as_bytes(), &mut out1, &mut err1, up.clone());
+    let r1: Value = serde_json::from_str(String::from_utf8(out1).unwrap().lines().last().unwrap()).unwrap();
+    assert!(
+        r1["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("Taste is not enabled on this sign-in yet")),
+        "{r1}"
+    );
+    assert_eq!(opens.load(Ordering::SeqCst), 1, "should try re-auth once when GA offers taste:read");
+
+    // Second call on the same sign-in must NOT open the browser again.
+    let call2 = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } });
+    let (mut out2, mut err2) = (Vec::new(), Vec::new());
+    serve(format!("{call2}\n").as_bytes(), &mut out2, &mut err2, up);
+    let r2: Value = serde_json::from_str(String::from_utf8(out2).unwrap().lines().last().unwrap()).unwrap();
+    assert!(
+        r2["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("Taste is not enabled on this sign-in yet")),
+        "{r2}"
+    );
+    assert_eq!(opens.load(Ordering::SeqCst), 1, "must not open browser a second time after ungranted re-auth");
+}
