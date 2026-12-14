@@ -14,6 +14,7 @@ fn impeccable(env: &HashMap<String, String>, cwd: &Path, args: &[&str]) -> Comma
     cmd.args(args)
         .current_dir(cwd)
         .env_clear()
+        .env("IMPECCABLE_PRO", "off")
         .envs(env)
         .stdin(Stdio::null());
     for key in ["PATH", "SystemRoot", "TEMP", "TMP"] {

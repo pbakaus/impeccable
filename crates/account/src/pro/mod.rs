@@ -12,11 +12,16 @@
 //!   newer revision was accepted since the refresh started.
 //! - **Dispatch** (offline, on every scan): re-verify the manifest, the
 //!   revision floor, the lease and its sign-in, then the artifact's digest,
-//!   then run the artifact with
-//!   `IMPECCABLE_PRO_CHILD=1`. Anything missing or failing runs the open
-//!   engine unchanged with one line on stderr saying why. Under two days of
-//!   lease left, a background refresh starts; offline, the lease runs to its
-//!   end (offline grace), then the open rules.
+//!   then run the artifact with `IMPECCABLE_PRO_CHILD=1`. When this engine's
+//!   Pro build isn't ready yet for an entitled Pro user, a verified compatible
+//!   previous Pro build (same major.minor, strictly older patch) runs instead
+//!   while a background refresh fetches the new build; with none installed,
+//!   scans print a plain notice and exit 1 (hooks skip without running open
+//!   rules) rather than silently downgrading to open rules, unless
+//!   `IMPECCABLE_PRO=off` is set. Signed-out and non-entitled accounts keep
+//!   running the open engine unchanged. Under one day of lease left, a
+//!   background refresh starts; offline, an installed lease runs to its end
+//!   (offline grace), then the open rules.
 //! - Never dispatched: a Pro child (`IMPECCABLE_PRO_CHILD`), an explicit
 //!   `$IMPECCABLE_BIN`, `IMPECCABLE_PRO=off`, and every non-scan verb.
 
@@ -90,6 +95,7 @@ struct Current {
 }
 
 struct Paths {
+    engine: String,
     dir: PathBuf,
     /// This engine and target's own install (manifest, lease, retry clock,
     /// refresh claim), so two skills pinning different engines under one
@@ -105,6 +111,7 @@ impl Paths {
     fn for_engine(account: &Account, engine: &str) -> Paths {
         let dir = account.dir().join("pro");
         Paths {
+            engine: engine.to_string(),
             install: dir.join(format!("{engine}-{}", target())),
             dir,
             artifacts: account.home.join("pro").join("artifacts"),
@@ -114,10 +121,15 @@ impl Paths {
     fn ensure(&self) -> Result<(), String> {
         private_dir(&self.dir).and_then(|_| private_dir(&self.install))
     }
-    /// Every engine's install folder under this account.
+    /// Every engine's install folder under this account (never following symlinks).
     fn installs(&self) -> Vec<PathBuf> {
         std::fs::read_dir(&self.dir)
-            .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
+            .map(|d| {
+                d.flatten()
+                    .filter(|e| e.file_type().is_ok_and(|ft| ft.is_dir()))
+                    .map(|e| e.path())
+                    .collect()
+            })
             .unwrap_or_default()
     }
     fn current(&self) -> PathBuf {
@@ -138,13 +150,22 @@ impl Paths {
     /// outside the account's Pro state, so forgetting a lease never lowers it.
     fn floor(&self) -> PathBuf {
         self.artifacts
-            .with_file_name(format!("floor-{ENGINE}-{}", target()))
+            .with_file_name(format!("floor-{}-{}", self.engine, target()))
     }
     fn jwks(&self) -> PathBuf {
         self.dir.join("lease-keys.json")
     }
     fn attempt(&self) -> PathBuf {
         self.install.join("attempt")
+    }
+    /// Per-engine "Pro build not ready yet" marker for one sign-in (`State::login`),
+    /// written when an entitled manifest fetch returns 404 or a structured 503.
+    fn not_ready_for(&self, login: u64) -> PathBuf {
+        self.install.join(format!("not-ready-{login}"))
+    }
+    /// Explicit entitlement confirmation for one sign-in (`State::login`).
+    fn entitled_for(&self, login: u64) -> PathBuf {
+        self.dir.join(format!("entitled-{login}"))
     }
     /// "Not entitled" from builds before per-sign-in markers: it applies to
     /// every sign-in.
@@ -252,10 +273,24 @@ fn raise_floor(paths: &Paths, revision: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// Remove every engine's installed manifest and lease for this account.
+/// Remove every engine's installed manifest, lease, and entitlement/not-ready markers for this account.
 fn remove_installed(paths: &Paths) {
     for install in paths.installs() {
         let _ = std::fs::remove_file(install.join("current.json"));
+        if let Ok(entries) = std::fs::read_dir(&install) {
+            for e in entries.flatten() {
+                if e.file_name().to_string_lossy().starts_with("not-ready-") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(&paths.dir) {
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().starts_with("entitled-") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
     }
     let _ = std::fs::remove_file(paths.legacy_current());
     let _ = std::fs::remove_file(paths.legacy_lease());
@@ -310,12 +345,23 @@ fn refusal(paths: &Paths, login: u64) -> Option<u64> {
     }
 }
 
-/// A "not entitled" for sign-in `login` that the installed Pro state, if
-/// any, doesn't outrank: one recorded at or after the refresh that installed
-/// it started.
+/// The latest `installed_at` among this sign-in's installed Pro builds
+/// (this engine or any previous engine folder).
+fn latest_installed_at(paths: &Paths, login: u64) -> u64 {
+    let mut latest = installed(paths, login).map_or(0, |c| c.installed_at);
+    for install in paths.installs() {
+        if let Some(c) = read_installed(&install.join("current.json"), login) {
+            latest = latest.max(c.installed_at);
+        }
+    }
+    latest
+}
+
+/// A "not entitled" for sign-in `login` that no installed Pro state for this
+/// sign-in outranks: one recorded at or after the latest install started.
 fn standing_refusal(paths: &Paths, login: u64) -> Option<u64> {
     let at = refusal(paths, login)?;
-    let since = installed(paths, login).map_or(0, |c| c.installed_at);
+    let since = latest_installed_at(paths, login);
     (at >= since).then_some(at)
 }
 
@@ -358,6 +404,9 @@ pub fn settle(account: &Account, login: u64, pro: bool) {
         | std::fs::remove_file(paths.not_entitled()).is_ok();
     if lifted {
         remove_attempts(&paths);
+    }
+    if private_dir(&paths.dir).is_ok() {
+        let _ = write_private(&paths.entitled_for(login), now().to_string().as_bytes());
     }
 }
 
@@ -475,9 +524,41 @@ fn from_api(e: ApiError, account: &Account, login: Option<u64>) -> Refreshed {
             forget_if(account, login, true);
             Refreshed::NotEntitled
         }
+        (Some(404), Some("not_found")) => {
+            Refreshed::Unavailable(format!("version {ENGINE} isn't published yet"))
+        }
         (Some(503), Some(code)) => Refreshed::Unavailable(code.to_string()),
         (None, _) => Refreshed::Unavailable(e.to_string()),
         _ => Refreshed::Failed(format!("the Pro service answered {e}")),
+    }
+}
+
+/// Whether a manifest fetch failure means the current engine's Pro build is
+/// not yet available for an entitled sign-in (the service checks entitlement
+/// before returning 404 or structured 503).
+fn is_manifest_not_ready(e: &SessionError) -> bool {
+    match e {
+        SessionError::Api(api) => matches!(
+            (api.status(), api.code()),
+            (Some(404), _) | (Some(503), Some(_))
+        ),
+        _ => false,
+    }
+}
+
+/// Record that this engine's Pro build was not yet available for an entitled
+/// sign-in. Checked against the current sign-in and any newer refusal so a
+/// stale refresh never marks a later sign-in or a revoked account as not-ready.
+fn record_not_ready(account: &Account, paths: &Paths, login: u64, started: u64) {
+    let store = Store::new(account);
+    if !store.state().is_some_and(|s| s.signed_in && s.login == login) {
+        return;
+    }
+    if refusal(paths, login).is_some_and(|t| t >= started) {
+        return;
+    }
+    if paths.ensure().is_ok() {
+        let _ = write_private(&paths.not_ready_for(login), started.to_string().as_bytes());
     }
 }
 
@@ -518,7 +599,12 @@ fn refresh_with(account: &Account, keys: &Keyring, wait: Duration) -> Refreshed 
     let (bytes, signature) = match fetched {
         Ok((b, Some(s))) => (b, s),
         Ok((_, None)) => return Refreshed::Failed("the release has no signature".into()),
-        Err(e) => return fail(e),
+        Err(e) => {
+            if is_manifest_not_ready(&e) {
+                record_not_ready(account, &paths, login, started);
+            }
+            return fail(e);
+        }
     };
     let manifest = match verify_manifest(&bytes, &signature, keys, ENGINE, &target) {
         Ok(m) => m,
@@ -627,6 +713,7 @@ fn refresh_with(account: &Account, keys: &Keyring, wait: Duration) -> Refreshed 
     }
     // Earlier "not entitled" markers stay: `installed_at` outranks them, and
     // deleting here could erase one recorded while this install waited.
+    let _ = std::fs::remove_file(paths.not_ready_for(login));
     let _ = std::fs::remove_file(paths.legacy_lease());
     drop(lock);
     Refreshed::Ready {
@@ -636,11 +723,16 @@ fn refresh_with(account: &Account, keys: &Keyring, wait: Duration) -> Refreshed 
     }
 }
 
-/// The installed state, if it belongs to sign-in `login`.
-fn installed(paths: &Paths, login: u64) -> Option<Current> {
-    read_text(&paths.current())
+/// Read an installed `current.json`, if it belongs to sign-in `login`.
+fn read_installed(path: &Path, login: u64) -> Option<Current> {
+    read_text(path)
         .and_then(|t| serde_json::from_str::<Current>(&t).ok())
         .filter(|c| c.login == login)
+}
+
+/// The installed state for this engine, if it belongs to sign-in `login`.
+fn installed(paths: &Paths, login: u64) -> Option<Current> {
+    read_installed(&paths.current(), login)
 }
 
 /// Verify a new lease with the cached lease keys; on an unknown key id (or
@@ -670,18 +762,31 @@ fn accept_lease(
     Ok(claims.exp)
 }
 
-/// Why a scan runs the open engine, as one terse line (or nothing, for a
-/// machine that was never signed in).
+/// Dispatch outcome for one scan.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Decision {
     Pro {
         exe: PathBuf,
         renew: bool,
     },
+    /// Signed-in Pro user whose current engine's Pro build isn't ready yet and
+    /// no verified compatible previous Pro build is installed. Never silently
+    /// falls back to the open rules.
+    NotReady {
+        renew: bool,
+    },
     Open {
         why: Option<&'static str>,
         renew: bool,
     },
+}
+
+/// Plain message printed to stderr when a Pro user hits an engine whose Pro
+/// build isn't ready yet and no verified compatible previous Pro build exists.
+pub fn not_ready_message() -> String {
+    format!(
+        "Pro rules for version {ENGINE} aren't ready yet. Try again in a few minutes, or run with IMPECCABLE_PRO=off to use the open rules."
+    )
 }
 
 pub const WHY_NOT_READY: &str = "Pro rules aren't ready yet; using the open rules.";
@@ -738,6 +843,118 @@ fn say_pro_on(paths: &Paths, login: u64, args: &[String]) -> bool {
 
 pub const PRO_ON: &str = "Pro rules are on.";
 
+fn parse_engine_semver(s: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = s.split('.');
+    let major = parse_semver_num(parts.next()?)?;
+    let minor = parse_semver_num(parts.next()?)?;
+    let patch = parse_semver_num(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn parse_semver_num(part: &str) -> Option<u64> {
+    if part.is_empty() || (part.len() > 1 && part.starts_with('0')) {
+        return None;
+    }
+    if !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    part.parse().ok()
+}
+
+/// Find the newest verified compatible previous Pro build for `login` and this
+/// platform (`same major.minor`, strictly older patch version). Runs every
+/// security check: manifest signature under pinned keys for its declared
+/// engine, anti-rollback floor for that engine, unexpired lease against cached
+/// JWKS, and artifact SHA-256 / size / ownership / `O_NOFOLLOW`.
+fn compatible_previous_pro(
+    account: &Account,
+    paths: &Paths,
+    keys: &Keyring,
+    login: u64,
+    at: u64,
+) -> Option<PathBuf> {
+    // Once this engine has accepted a Pro build (floor > 0), never downgrade
+    // to an older engine's binary.
+    if floor(paths) > 0 {
+        return None;
+    }
+    let cur = parse_engine_semver(ENGINE)?;
+    let tgt = target();
+    let suffix = format!("-{tgt}");
+    let jwks = read_text(&paths.jwks()).and_then(|t| serde_json::from_str::<Jwks>(&t).ok())?;
+    let refused = refusal(paths, login);
+
+    let mut candidates: Vec<(u64, String)> = paths
+        .installs()
+        .into_iter()
+        .filter_map(|dir| {
+            let name = dir.file_name()?.to_str()?;
+            let engine = name.strip_suffix(&suffix)?;
+            let ver = parse_engine_semver(engine)?;
+            (ver.0 == cur.0 && ver.1 == cur.1 && ver.2 < cur.2)
+                .then(|| (ver.2, engine.to_string()))
+        })
+        .collect();
+    // Newest compatible patch first.
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+
+    for (_, prev_engine) in candidates {
+        let prev_paths = Paths::for_engine(account, &prev_engine);
+        let Some(current) = installed(&prev_paths, login) else {
+            continue;
+        };
+        if refused.is_some_and(|t| t >= current.installed_at) {
+            continue;
+        }
+        let Ok(manifest) = verify_manifest(
+            current.manifest.as_bytes(),
+            &current.signature,
+            keys,
+            &prev_engine,
+            &tgt,
+        ) else {
+            continue;
+        };
+        if manifest.artifact_revision < floor(&prev_paths) {
+            continue;
+        }
+        if verify_lease(&current.lease, &jwks, &manifest.artifact_sha256, at).is_err() {
+            continue;
+        }
+        let exe = prev_paths.artifact(&manifest.artifact_sha256);
+        if sha256_file(&exe, manifest.size).as_deref() == Some(manifest.artifact_sha256.as_str()) {
+            return Some(exe);
+        }
+    }
+    None
+}
+
+/// Whether this sign-in is known to hold Pro entitlement (from a per-engine
+/// not-ready marker, an explicit entitlement confirmation, any Pro install
+/// recorded for this sign-in, or a Pro/Team plan hint). Confirmed Free users
+/// are handled earlier by `standing_refusal`.
+fn is_known_pro(account: &Account, paths: &Paths, login: u64) -> bool {
+    let refused = refusal(paths, login);
+    let fresh_ts = |p: &Path| {
+        read_text(p)
+            .and_then(|t| t.trim().parse::<u64>().ok())
+            .is_some_and(|at| refused.is_none_or(|r| r < at))
+    };
+    if fresh_ts(&paths.not_ready_for(login)) || fresh_ts(&paths.entitled_for(login)) {
+        return true;
+    }
+    if paths.installs().into_iter().any(|dir| {
+        read_installed(&dir.join("current.json"), login)
+            .is_some_and(|c| refused.is_none_or(|r| r < c.installed_at))
+    }) {
+        return true;
+    }
+    crate::plan_hint::is_pro(account)
+}
+
 /// The offline decision for one scan. No network. The cheap checks come
 /// first; the artifact is hashed only when everything else holds.
 pub fn decide(account: &Account, keys: &Keyring, at: u64) -> Decision {
@@ -760,9 +977,18 @@ pub fn decide(account: &Account, keys: &Keyring, at: u64) -> Decision {
         why: Some(why),
         renew,
     };
-    // Nothing installed, or installed for an earlier sign-in.
+    let not_ready = || {
+        if let Some(exe) = compatible_previous_pro(account, &paths, keys, state.login, at) {
+            return Decision::Pro { exe, renew };
+        }
+        if is_known_pro(account, &paths, state.login) {
+            return Decision::NotReady { renew };
+        }
+        open(WHY_NOT_READY)
+    };
+    // Nothing installed for this engine, or installed for an earlier sign-in.
     let Some(current) = installed(&paths, state.login) else {
-        return open(WHY_NOT_READY);
+        return not_ready();
     };
     let manifest = match verify_manifest(
         current.manifest.as_bytes(),
@@ -772,8 +998,10 @@ pub fn decide(account: &Account, keys: &Keyring, at: u64) -> Decision {
         &target(),
     ) {
         Ok(m) => m,
-        // An engine update makes the installed build stale: fetch the new one.
-        Err(verify::ManifestError::NotForThisEngine) => return open(WHY_NOT_READY),
+        // An engine update makes the installed build stale: use a verified
+        // compatible previous Pro build if one exists, otherwise refuse silent
+        // open-rule fallback while the new engine's Pro build is fetched.
+        Err(verify::ManifestError::NotForThisEngine) => return not_ready(),
         Err(_) => return open(WHY_UNVERIFIED),
     };
     if manifest.artifact_revision < floor(&paths) {
@@ -805,6 +1033,67 @@ fn due(paths: &Paths, at: u64, every: u64) -> bool {
     at.saturating_sub(last) >= every
 }
 
+fn non_empty_str<'a>(
+    map: &'a serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<&'a str> {
+    match map.get(key) {
+        Some(serde_json::Value::String(s)) if !s.is_empty() => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+/// Match `impeccable_hook::hook_lib::resolve_harness` for Gemini and Antigravity
+/// without depending on `impeccable-hook`.
+fn hook_harness(
+    io: &Io,
+    event: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> &'static str {
+    match io.env("IMPECCABLE_HOOK_HARNESS") {
+        Some("cursor") => return "cursor",
+        Some("github") => return "github",
+        Some("claude") => return "claude",
+        Some("codex") => return "codex",
+        Some("gemini") => return "gemini",
+        Some("hermes") => return "hermes",
+        Some("antigravity") => return "antigravity",
+        _ => {}
+    }
+    if let Some(ev) = event {
+        if matches!(
+            non_empty_str(ev, "hook_event_name"),
+            Some("BeforeTool" | "AfterAgent")
+        ) {
+            return "gemini";
+        }
+        if non_empty_str(ev, "conversationId").is_some() && !ev.contains_key("conversation_id") {
+            return "antigravity";
+        }
+    }
+    "other"
+}
+
+/// Inspect stdin on a `hook` invocation when Pro isn't ready yet: `SessionStart`
+/// and Gemini `BeforeTool` run no rules (they deliver session guidance lines and
+/// build-phase session ownership) and must still reach the hook handler, whereas
+/// edit/stop scan events must skip without running open rules (answering `{}`
+/// for Antigravity). `io.stdin()` caches the bounded read for reuse.
+fn is_non_scan_hook(io: &mut Io) -> bool {
+    let parsed = serde_json::from_str::<serde_json::Value>(io.stdin()).ok();
+    let obj = parsed.as_ref().and_then(|v| v.as_object());
+    let event_name = obj.and_then(|o| non_empty_str(o, "hook_event_name"));
+    let harness = hook_harness(io, obj);
+    if event_name == Some("SessionStart")
+        || (event_name == Some("BeforeTool") && harness == "gemini")
+    {
+        return true;
+    }
+    if harness == "antigravity" {
+        io.out("{}");
+    }
+    false
+}
+
 /// The entry point the open binary calls before routing a scan verb. `Some`
 /// is the Pro child's exit code; `None` means run the open engine (after
 /// any line this printed).
@@ -825,18 +1114,42 @@ pub fn dispatch(args: &[String], io: &mut Io) -> Option<i32> {
     let account = Account::from_env(&io.env).ok()?;
     let keys = verify::pinned_keys(&io.env);
     let decision = decide(&account, &keys, now());
-    let (why, renew) = match &decision {
-        Decision::Pro { renew, .. } => (None, *renew),
-        Decision::Open { why, renew } => (*why, *renew),
+    let renew = match &decision {
+        Decision::Pro { renew, .. }
+        | Decision::NotReady { renew }
+        | Decision::Open { renew, .. } => *renew,
     };
     if renew {
         spawn_refresh(&account);
     }
-    if let Some(why) = why.filter(|w| say(w, args)) {
-        io.err(&format!("{why}\n"));
-    }
-    let Decision::Pro { exe, .. } = decision else {
-        return None;
+    let exe = match decision {
+        Decision::Pro { exe, .. } => exe,
+        Decision::NotReady { .. } => {
+            match args.first().map(String::as_str) {
+                Some("hook") => {
+                    if is_non_scan_hook(io) {
+                        return None;
+                    }
+                    // Skip open rules without blocking edits while the Pro build catches up.
+                    return Some(0);
+                }
+                Some("hook-before-edit") => {
+                    return Some(0);
+                }
+                Some("detect") if args.iter().any(|a| a == "--help" || a == "-h") => {
+                    return None;
+                }
+                _ => {}
+            }
+            io.err(&format!("{}\n", not_ready_message()));
+            return Some(1);
+        }
+        Decision::Open { why, .. } => {
+            if let Some(why) = why.filter(|w| say(w, args)) {
+                io.err(&format!("{why}\n"));
+            }
+            return None;
+        }
     };
     let mut cmd = std::process::Command::new(&exe);
     cmd.args(args).env("IMPECCABLE_PRO_CHILD", "1");
@@ -939,7 +1252,9 @@ pub fn run_refresh(_args: &[String], io: &mut Io) -> i32 {
 pub fn report_after_sign_in(io: &mut Io, outcome: &Refreshed) {
     match outcome {
         Refreshed::Ready { .. } | Refreshed::NotEntitled => report(io, outcome),
-        _ => io.err("Pro rules: not ready yet; scans use the open rules until they are.\n"),
+        _ => io.err(&format!(
+            "Pro rules: not ready yet for version {ENGINE}; try again in a few minutes, or run with IMPECCABLE_PRO=off to use the open rules.\n"
+        )),
     }
 }
 
@@ -958,7 +1273,14 @@ mod notice_tests {
     #[test]
     fn the_off_lines_carry_no_internal_words() {
         // Catches: customer lines naming internals ("lease", "manifest", "artifact", "Pro build" jargon in the expired case).
-        for line in [WHY_NOT_READY, WHY_NOT_ENTITLED, WHY_EXPIRED, WHY_UNVERIFIED] {
+        let not_ready = not_ready_message();
+        for line in [
+            WHY_NOT_READY,
+            WHY_NOT_ENTITLED,
+            WHY_EXPIRED,
+            WHY_UNVERIFIED,
+            not_ready.as_str(),
+        ] {
             for word in ["lease", "manifest", "artifact"] {
                 assert!(!line.to_lowercase().contains(word), "{line}");
             }
@@ -970,7 +1292,7 @@ mod notice_tests {
         // Catches: "Pro rules are on." repeating on every scan or edit hook, or landing in --json output.
         let dir = std::env::temp_dir().join(format!("impeccable-pro-on-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let paths = Paths { dir: dir.join("pro"), install: dir.join("pro").join("engine"), artifacts: dir.join("artifacts") };
+        let paths = Paths { engine: ENGINE.into(), dir: dir.join("pro"), install: dir.join("pro").join("engine"), artifacts: dir.join("artifacts") };
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         // Hooks and machine output never say it, and never use it up.
         assert!(!say_pro_on(&paths, 7, &args(&["hook"])));
