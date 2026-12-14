@@ -8,33 +8,33 @@ Read DESIGN.md, representative code, tokens, components, and assets.
 
 - **Redesign:** preserve product truth, content, function, constraints, and explicit brand commitments; replace the old visual world rather than polishing it.
 - **Established world:** inherit it. Missing DESIGN.md never erases coherent code identity; document it instead of inventing one. <!-- rule:skill-new-work-gate -->
-- **Incomplete brand:** preserve confirmed assets and recognizable traits, then expand the system with the user for this surface.
-- **Seeded world:** DESIGN.md's frontmatter names a catalog `world:` (from `impeccable world <id>`) with no code carrying it yet (starter CSS does not count). Treat it as established even when boot reports no visual authority, and never roll or replace it unless the user explicitly asks for a redesign (step 4 of [new-work-world.md](new-work-world.md)). Its prose and colors stay directional until the first build resolves them and `document` records the system. Surface rolls deal structures only for this world, where the world's `Reference image:` line in DESIGN.md is the comps' anchor; on code-led builds download it into `.impeccable/reference/` (never `.impeccable/mocks/`) and open that path before coding.
+- **Incomplete brand:** preserve confirmed assets and traits, then expand the system with the user for this surface.
+- **Seeded world:** DESIGN.md's frontmatter names a catalog `world:` (from `impeccable world <id>`) with no code carrying it yet (starter CSS excluded). Treat it as established even when boot reports no visual authority, and never replace it unless asked to redesign (step 4 of [new-work-world.md](new-work-world.md)). Its prose and colors stay directional until the first build resolves them and `document` records the system. Surface rolls deal structures only for this world, anchored on `Reference image:` in DESIGN.md; on code-led builds download it into `.impeccable/reference/` (never `.impeccable/mocks/`) and open it before coding.
 - **World named in the request:** unless DESIGN.md names it, first run `{{scripts_path}}/impeccable world <id>` (stop on failure; never rerun `context`; while shaping, only read `--print`). If it writes nothing, ask, then replace DESIGN.md and `.impeccable/design.json` with `--print`'s `design_md` and `sidecar`. Then step 2 and `concept-seed --scope surface`.
 - **No visual authority:** create a new world with the user.
 
-A section, component, feature, or state inside an established surface inherits that surface. Never turn a local addition into a new identity exercise.
+A local addition inside an established surface inherits that surface; never turn it into a new identity exercise.
 
 ## 2. Ask what will change the work
 
-Before implementation, get the user's answer through the structured question tool when available. Ask two or three related questions. Skip settled facts, not the questions: DESIGN.md settles the visual world, not this surface's purpose or concept.
+Before implementation, ask two or three related questions through the structured question tool when available. Skip settled facts, not the questions: DESIGN.md settles the visual world, not this surface's concept.
 
-- **Persuade:** who must act, what they should believe, which real proof, content, or assets earn that belief.
-- **Operate:** the task, information, important states, frequency, constraints.
+- **Persuade:** who must act, what they should believe, which real proof or assets earn that belief.
+- **Operate:** the task, information, key states, frequency, constraints.
 - **Read:** the reader's question, source material, structure, wayfinding.
 - **Experience:** what leads, how exploration unfolds, which interaction or transition matters.
 
-Across modes, ask what success looks like, what must remain untouched, and what would make a polished result feel wrong. Never ask for CSS values or canned aesthetic lanes. On a new or replacement world these are product questions only: propose no look of your own before concept-seed has run, because a direction named in a question is the one the answer confirms.
+Across modes, ask what success looks like, what must stay untouched, and what would make a polished result feel wrong. Never ask for CSS values or canned aesthetics. On a new or replacement world ask product questions only: propose no look before concept-seed runs.
 
 ## 3. Choose the right amount of invention
 
 ### Extend an existing surface
 
-Inherit its world and composition. Resolve only the new purpose, content, hierarchy, states, interaction, and how the addition joins the surrounding experience. No concept tournament, and no DESIGN.md change unless the user approves a durable system change.
+Inherit its world and composition. Resolve only the new purpose, content, hierarchy, states, interaction, and integration. No concept tournament or DESIGN.md change unless the user approves a system change.
 
 ### Create a whole surface inside an established world
 
-Keep the visual system fixed. Derive five to seven materially different structures from the content, task, and user behavior, ordered by resonance. A whole new page, screen, or flow is open unless the person's own words fix its layout; the kind of content (a pricing table, a list of dates, a form) never settles it. When the boot printed HOW_WE_BUILD: skip-layouts, the person turned this round off: derive the structure yourself and build it, with no decision page. Run:
+Keep the visual system fixed. Derive five to seven materially different structures from content, task, and behavior, ordered by resonance. A new page, screen, or flow is open unless the user's words fix its layout; content kind never settles it. When boot printed HOW_WE_BUILD: skip-layouts, derive the structure yourself with no decision page. Run:
 
 `{{scripts_path}}/impeccable concept-seed --scope surface --mode <mode>`
 
@@ -69,6 +69,10 @@ Calibration: AI-generated interfaces cluster around a few looks regardless of su
 <claude>
 Your measured rendition prior: warm, bookish, family, and child-facing subjects come out as cream grounds, serif display with italic accents, and lamplight, even when the assigned direction never asked for them. Treat that first palette as already spent. Before writing code, reread your OWN-WORLD block: when it says cream, paper, parchment, ivory, or lamplight for a Persuade surface the brief did not pin, the rendition failed and you rework it from the world's saturated materials first. The same subject renders as bookcloth, thread, jacket, and endpaper color on other models; nothing about the subject requires your default.
 </claude>
+
+<gemini>
+Your measured rendition prior on Persuade surfaces: flat 2D bordered boxes, 1px hairline grids, and a small 2D canvas chart tucked inside a card (or over-correcting into generic dark neon gradients). Refuse both. Keep the palette true to the subject's world (light, warm, saturated, or dark), and stage the hero with real spatial depth: a full-bleed WebGL2/GLSL shader or 3D scene plus native modern CSS scroll and state choreography.
+</gemini>
 
 ## 5. Record the decision
 

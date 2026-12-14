@@ -20,7 +20,7 @@ Inspect the existing motion language, interaction states, target devices, and pe
 - direct attention at a meaningful moment;
 - embody the selected visual world.
 
-Ask only when a material constraint cannot be inferred. Do not animate a static area merely because it exists.
+Ask only when a constraint cannot be inferred; never animate static areas just because they exist.
 
 ## Set the motion thesis
 
@@ -40,12 +40,12 @@ Transform and opacity are reliable foundations, not the entire palette. Choose p
 - **Continuity and relationship:** shared-element motion, FLIP-style transforms, view transitions, or deliberate spatial movement.
 - **Focus and depth:** bounded blur, filter, backdrop, light, or shadow changes.
 - **Reveal and composition:** masks, clip paths, cropping, or controlled occlusion.
-- **Material and energy:** color, gradient position, texture, distortion, or shader effects when the world and runtime support them.
-- **State and feedback:** the smallest change that makes cause and result unmistakable.
+- **Material and energy:** `@property` light/gradient shifts, variable type (`font-variation-settings`), texture, distortion, or WebGL/GLSL shaders.
+- **State and feedback:** the smallest unmistakable change, using CSS Anchor Positioning (`position-anchor`) for tethered callouts when helpful.
 
-Do not stack techniques for spectacle. One strong material idea, carried through the focal sequence and quiet supporting states, is usually enough.
+Do not stack effects for spectacle. One strong material idea across the focal sequence and quiet supporting states is enough.
 
-Sibling stagger is appropriate when a list appears as a list. Cap the total delay, and never reinterpret every scrolled section as a staggered list.
+Sibling stagger fits a real list; cap total delay and never treat every scrolled section as a staggered list.
 
 ## Timing and easing
 
