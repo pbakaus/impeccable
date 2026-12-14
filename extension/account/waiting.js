@@ -252,10 +252,10 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     let always = await auto.sites();
     // Shown at an earlier check-in, still waiting and unanswered, on a site always allowed since (an Always allow the
     // person gave their agent, or another journey's): the first such starts now, as the notice's press starts it. Tried
-    // once; never one the person said Not now to.
+    // once; never one the person said Not now to, nor one allowed where it was started, which waits for its grant's start.
     const now = journeys.find((journey) => {
       const one = kept[journey.id];
-      return one && !one.declined && !one.answered && !one.tried && !fresh.includes(journey) && !isOwnPage(journey.url) && always.includes(originOf(journey.url));
+      return one && !one.declined && !one.answered && !one.tried && !fresh.includes(journey) && !grantOf(journey) && !isOwnPage(journey.url) && always.includes(originOf(journey.url));
     });
     if (now && !begun && await edit((journeys) => { if (!journeys[now.id]) return false; journeys[now.id].tried = true; return true; }, live)) {
       const started = await auto.start(now, live).catch(() => ({ ok: false, why: 'failed' }));

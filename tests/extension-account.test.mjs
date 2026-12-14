@@ -259,22 +259,29 @@ describe('account session', () => {
       json(200, { answer: { step: 4, ask: 'send', question: 'Submit "Continue"', value: 'yes', from: 'chat', at: '2026-12-14T11:01:00Z' } }),
       json(200, { answer: null }),
       json(503, { error: 'unread' }),
-      // Refused again after a fresh token: asked no more, as for a journey that isn't there.
-      json(401, {}),
-      json(401, {}),
       json(404, { error: 'not-found' }),
+      // A stale token while the token server fails for a moment: asked again. Then a sign-in it ended: asked no more.
+      json(401, {}),
     ];
     server[`${ISSUER}/extension/v1/journeys/o7/answer`] = () => answers.shift();
     const ask = async (call) => { const answer = call(); for (let i = 0; i < 4; i++) { await settle(); open(); } return answer; };
     const listed = await ask(() => session.waiting({ auto: true }));
     assert.deepEqual(listed.map((j) => [j.id, j.grant ?? null]), [['o7', { allow: 'once', origin: 'https://shop.example.com' }], ['o8', null], ['o9', null], ['o11', { allow: 'always', origin: 'https://shop.example.com' }]]);
     const asked = [];
-    for (let n = 0; n < 5; n++) asked.push(await ask(() => session.answer('o7')));
+    for (let n = 0; n < 4; n++) asked.push(await ask(() => session.answer('o7')));
+    const token = `${ISSUER}/oauth/token`;
+    const issues = server[token];
+    server[token] = () => json(503, {});
+    asked.push(await ask(() => session.answer('o7')));
+    server[token] = () => json(400, { error: 'invalid_grant' });
+    asked.push(await ask(() => session.answer('o7')));
+    server[token] = issues;
     assert.deepEqual(asked, [
       { ok: true, answer: { ask: 'send', question: 'Submit "Continue"', value: 'yes' } },
       { ok: true, answer: null },
       { ok: false },
       { ok: false, gone: true },
+      { ok: false },
       { ok: false, gone: true },
     ]);
   });
@@ -1180,7 +1187,8 @@ describe('agent journeys that start on their own', async () => {
     const declines = [];
     // The side panel's site question: each one asked, answered by the test.
     const panel = [];
-    const h = { withdrawn: 0 };
+    // `busy`: Chrome walks another journey.
+    const h = { withdrawn: 0, busy: false };
     const kept = {};
     const allowed = [...sites];
     const listed = [journey(url)];
@@ -1199,7 +1207,7 @@ describe('agent journeys that start on their own', async () => {
     const agent = checkIns({
       session, chrome, issuer,
       auto: auto ? {
-        sites: async () => allowed, allow: async (origin) => { allowed.push(origin); await allowing(); }, start: async (j, still, once) => { starts.push([j.id, typeof still]); onces.push(once ?? null); return start; },
+        busy: async () => h.busy, sites: async () => allowed, allow: async (origin) => { allowed.push(origin); await allowing(); }, start: async (j, still, once) => { starts.push([j.id, typeof still]); onces.push(once ?? null); return start; },
         ask: (origin) => new Promise((answer) => { panel.push({ origin, answer }); }), withdraw: () => { h.withdrawn += 1; for (const asked of panel) asked.answer('void'); },
       } : null,
     });
@@ -1387,6 +1395,20 @@ describe('agent journeys that start on their own', async () => {
       assert.deepEqual([h.notices.length, h.panel.length, h.tabs], [0, 0, []]);
     });
   }
+
+  // Allowed where it was started, on a site they also always allow, while Chrome walks another: it waits for its grant's
+  // start and is never handed over to be refused and called off (Greptile on #2170).
+  it('keeps a journey allowed where it was started waiting while Chrome is busy, though its site is always allowed', async () => {
+    const h = harness({ sites: [SITE] });
+    h.listed.splice(0, 1, { ...journey('http://localhost:3000/book'), grant: { allow: 'once', origin: SITE } });
+    h.busy = true;
+    await h.agent.checkIn();
+    await h.agent.checkIn();
+    assert.deepEqual([h.starts, h.declines], [[], []]);
+    h.busy = false;
+    await h.agent.checkIn();
+    assert.deepEqual([h.onces, h.declines], [[SITE], []]);
+  });
 
   // Four waiting, the fourth allowed where it was started: it starts, and the three before it are shown as ever.
   it('starts a granted journey listed after three it has to show, and shows those three as before', async () => {
