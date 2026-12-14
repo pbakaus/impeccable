@@ -99,6 +99,37 @@ describe('workflow execution boundaries', () => {
     const verifyPublishedStep = publish.steps.find((st) => st.name === 'Verify the published skill bundle');
     expect(verifyPublishedStep?.if).toContain("steps.skill.outputs.state == 'published'");
     expect(verifyPublishedStep?.run).toContain('release-publish-skill.mjs verify');
+    // Engine checksums commit atomically across all tracked copies BEFORE tagging skill-v / cli-v.
+    const record = publish.steps.find((st) => st.name === 'Record the engine checksums on the release branch');
+    expect(record?.id).toBe('checksums');
+    expect(record?.run).toContain('--base "$SHA"');
+    const patchIndex = publish.steps.findIndex((st) => st.name === 'Patch the engine checksums into the bundle and the npm package');
+    expect(publish.steps.indexOf(record)).toBe(patchIndex + 1);
+    for (const prefix of ['Publish skill-v', 'Publish cli-v', 'Verify the published skill bundle', 'Verify the locally signed bundle', 'Stop for local signing']) {
+      const step = publish.steps.find((st) => st.name?.startsWith(prefix));
+      expect(publish.steps.indexOf(record)).toBeLessThan(publish.steps.indexOf(step));
+      expect(step?.env?.TAG_SHA).toBe('${{ steps.checksums.outputs.tag_sha }}');
+      expect(step?.run).toContain('[ -n "$TAG_SHA" ]');
+      expect(step?.run).not.toMatch(/\$SHA\b|\$\{SHA\}/);
+      expect(step?.run).toContain(prefix.startsWith('Verify') ? '[ "$tagged" = "$TAG_SHA" ]' : prefix === 'Stop for local signing' ? '--target ${TAG_SHA}' : '--target "$TAG_SHA"');
+    }
+    const engineRelease = publish.steps.find((st) => st.name?.startsWith('Publish the engine-v'));
+    expect(engineRelease?.run).toContain('--target "$SHA"');
+    expect(engineRelease?.run).toContain('POST "repos/${GITHUB_REPOSITORY}/git/refs"');
+    const engineReuse = publish.steps.find((st) => st.name?.startsWith('Reuse the published engine-v'));
+    expect(engineReuse?.run).toContain('commits/refs/tags/engine-v${ENGINE}');
+    const skillPublish = publish.steps.find((st) => st.name?.startsWith('Publish skill-v'));
+    expect(skillPublish?.run).toContain('POST "repos/${GITHUB_REPOSITORY}/git/refs"');
+    const cliPublish = publish.steps.find((st) => st.name?.startsWith('Publish cli-v'));
+    expect(cliPublish?.run).toContain('POST "repos/${GITHUB_REPOSITORY}/git/refs"');
+    // Beta release finishes pointer before dispatching the Pro engine bump asynchronously.
+    const pointerIdx = publish.steps.findIndex((st) => st.name === 'Move the beta pointer');
+    const proIdx = publish.steps.findIndex((st) => st.name === 'Dispatch the Pro engine bump');
+    expect(pointerIdx).toBeGreaterThan(publish.steps.indexOf(record));
+    expect(proIdx).toBeGreaterThan(pointerIdx);
+    expect(publish.steps[proIdx]?.run).toContain('release-pro.mjs --dispatch-only');
+    expect(publish.steps[proIdx]?.run).toContain('commits/refs/tags/engine-v${ENGINE}');
+    expect(publish.steps[proIdx]?.run).toContain('--sha "$engine_sha"');
   });
 
   // REN-2843: promotion moves stable only through the release environment,
