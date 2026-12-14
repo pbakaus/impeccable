@@ -30,7 +30,6 @@
  * account server's launch flag is off, unless --allow-prelaunch-copy.
  */
 
-import { CHECKSUM_COPY_RE } from './release-finish.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -166,6 +165,8 @@ function parseRemoteTags(output) {
   }
   return byTag;
 }
+
+export const CHECKSUM_COPY_RE = /^(?:skill\/|(?:\.[a-z0-9-]+\/|plugin\/|cursor-plugin\/)skills\/impeccable\/|workspace\/custom-skills\/impeccable\/)scripts\/engine-checksums\.txt$/;
 
 export function tagsGate(root, version, { engineVersion, allowExistingTagsAtHead = false } = {}) {
   // Two-version mode tags the engine with its own number.

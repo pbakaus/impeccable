@@ -115,6 +115,12 @@ describe('workflow execution boundaries', () => {
     }
     const engineRelease = publish.steps.find((st) => st.name?.startsWith('Publish the engine-v'));
     expect(engineRelease?.run).toContain('--target "$SHA"');
+    const engineReuse = publish.steps.find((st) => st.name?.startsWith('Reuse the published engine-v'));
+    expect(engineReuse?.run).toContain('commits/refs/tags/engine-v${ENGINE}');
+    const skillPublish = publish.steps.find((st) => st.name?.startsWith('Publish skill-v'));
+    expect(skillPublish?.run).toContain('git/ref/tags/skill-v${VERSION}');
+    const cliPublish = publish.steps.find((st) => st.name?.startsWith('Publish cli-v'));
+    expect(cliPublish?.run).toContain('git/ref/tags/cli-v${VERSION}');
     // Beta release finishes pointer before dispatching the Pro engine bump asynchronously.
     const pointerIdx = publish.steps.findIndex((st) => st.name === 'Move the beta pointer');
     const proIdx = publish.steps.findIndex((st) => st.name === 'Dispatch the Pro engine bump');

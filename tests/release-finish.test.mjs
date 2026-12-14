@@ -67,14 +67,22 @@ const BRANCH = 'release/4.14.0';
 const COPIES = ['skill/scripts/engine-checksums.txt', 'plugin/skills/impeccable/scripts/engine-checksums.txt', '.claude/skills/impeccable/scripts/engine-checksums.txt'];
 const TEXT = '# digests\n' + ['linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64', 'windows-x64.exe'].map((target) => `4.14.0 impeccable-${target} ${SUM}\n`).join('');
 function checksumGit() {
-  const repo = { files: Object.fromEntries(COPIES.map((file) => [file, 'old\n'])), branches: { main: {}, [BRANCH]: {} }, calls: [] };
+  const repo = {
+    files: Object.fromEntries(COPIES.map((file) => [file, 'old\n'])),
+    branches: { main: {}, [BRANCH]: {} },
+    commits: { 'base-sha': { tree: { sha: 'tree-sha' }, parents: [] } },
+    trees: {},
+    calls: [],
+  };
   const api = async (method, route, body) => {
     repo.calls.push(`${method} ${route.split('?')[0]}`);
-    if (route.includes('/compare/')) return repo.compare ?? { status: 'ahead', files: Object.keys(repo.branches[BRANCH]).map((filename) => ({ filename, status: 'modified' })) };
     if (method === 'GET' && route.includes('/git/ref/heads/release/')) return { object: { sha: repo.head ?? 'base-sha' } };
-    if (method === 'GET' && route.includes('/git/commits/')) return { tree: { sha: 'tree-sha' } };
+    if (method === 'GET' && route.includes('/git/commits/')) {
+      const sha = route.split('/git/commits/')[1];
+      return repo.commits[sha] ?? { tree: { sha: 'tree-sha' }, parents: [] };
+    }
     if (method === 'GET' && route.includes('/git/trees/')) {
-      return repo.tree ?? { tree: Object.entries({ ...repo.files, ...repo.branches[BRANCH] }).map(([path, text]) => ({
+      return repo.tree ?? { tree: Object.entries(repo.files).map(([path, text]) => ({
         path, type: 'blob', mode: '100644', sha: blobSha(text),
       })) };
     }
@@ -89,6 +97,11 @@ function checksumGit() {
     }
     if (method === 'POST' && route.endsWith('/git/commits')) {
       repo.newCommit = body;
+      repo.commits['checksum-commit'] = {
+        tree: { sha: body.tree },
+        parents: body.parents.map((sha) => ({ sha })),
+        verification: { verified: true },
+      };
       return { sha: 'checksum-commit' };
     }
     if (method === 'PATCH' && route.includes('/git/refs/heads/release/')) {
@@ -115,33 +128,34 @@ describe('release finish steps', () => {
       assert.equal(repo.branches[BRANCH][file], TEXT);
       assert.equal(repo.files[file], 'old\n');
     }
+    // Rerun against the verified single-parent commit reuses it without creating another commit.
     assert.deepEqual(await checksumsToReleaseBranch(api, { branch: BRANCH, text: TEXT, expectedBase: 'base-sha', ...quick }), {
       changed: false, sha: result.sha, updated: 0, total: 3,
     });
-    for (const endpoint of ['blobs', 'trees', 'commits']) {
-      assert.equal(repo.calls.filter((c) => c.endsWith(`/git/${endpoint}`)).length, 1);
-    }
+    assert.equal(repo.calls.filter((c) => c.endsWith('/git/commits')).length, 1);
+    assert.equal(repo.calls.filter((c) => c.startsWith('PATCH ')).length, 1);
     await assert.rejects(checksumsToReleaseBranch(api, { branch: 'main', text: TEXT }), /only a release/);
     await assert.rejects(checksumsToReleaseBranch(api, { branch: 'release/foo/../main', text: TEXT }), /only a release/);
   });
 
-  it('checksums refuse unapproved lineage, including divergence, renames and empty comparisons', async () => {
-    for (const compare of [
-      { status: 'diverged', files: [{ filename: COPIES[0], status: 'modified' }] },
-      { status: 'behind', files: [{ filename: COPIES[0], status: 'modified' }] },
-      { status: 'ahead', files: [{ filename: 'README.md', status: 'modified' }] },
-      { status: 'ahead', files: [{ filename: COPIES[0], status: 'added' }] },
-      { status: 'ahead', files: [{ filename: COPIES[0], status: 'modified', previous_filename: COPIES[1] }] },
-      { status: 'ahead', files: [] }, { status: 'ahead' },
+  it('checksums refuse unapproved lineage, unsigned commits, extra parents, and tree mismatches', async () => {
+    for (const headCommit of [
+      { tree: { sha: 'new-tree' }, parents: [{ sha: 'other-parent' }], verification: { verified: true } },
+      { tree: { sha: 'new-tree' }, parents: [{ sha: 'base-sha' }, { sha: 'merge-parent' }], verification: { verified: true } },
+      { tree: { sha: 'new-tree' }, parents: [{ sha: 'base-sha' }], verification: { verified: false } },
+      { tree: { sha: 'new-tree' }, parents: [{ sha: 'base-sha' }] },
+      { tree: { sha: 'tampered-mode-or-file-tree' }, parents: [{ sha: 'base-sha' }], verification: { verified: true } },
     ]) {
       const { api, repo } = checksumGit();
-      repo.compare = compare;
-      await assert.rejects(checksumsToReleaseBranch(api, { branch: BRANCH, text: TEXT, expectedBase: 'verified-sha', ...quick }), /verified base commit/);
-      assert.equal(repo.calls.some((c) => c.startsWith('POST')), false);
+      repo.head = 'attacker-head';
+      repo.commits['attacker-head'] = headCommit;
+      await assert.rejects(
+        checksumsToReleaseBranch(api, { branch: BRANCH, text: TEXT, expectedBase: 'base-sha', ...quick }),
+        /verified base commit|authenticated release commit/,
+      );
+      assert.equal(repo.calls.some((c) => c.endsWith('/git/commits') && c.startsWith('POST ')), false);
+      assert.equal(repo.calls.some((c) => c.startsWith('PATCH ')), false);
     }
-    const { api, repo } = checksumGit();
-    repo.compare = { status: 'ahead', files: [{ filename: COPIES[2], status: 'modified' }] };
-    assert.equal((await checksumsToReleaseBranch(api, { branch: BRANCH, text: TEXT, expectedBase: 'verified-sha', ...quick })).changed, true);
   });
 
   it('checksums fail closed on malformed text, truncated trees and missing required copies', async () => {

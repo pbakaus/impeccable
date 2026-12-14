@@ -264,7 +264,9 @@ export async function verifyProReady(api, { engine, sha, log = console.log } = {
   }
   const escaped = engine.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const wanted = new RegExp(`\\(release production ${escaped}\\)$`);
-  for (let page = 1; page <= 5; page++) {
+  const maxPages = 20;
+  let exhausted = false;
+  for (let page = 1; page <= maxPages; page++) {
     const { workflow_runs: runs = [] } = await api('GET', `/repos/${PRISTINE}/actions/workflows/cli-pro-release.yml/runs?branch=main&status=success&per_page=100&page=${page}`);
     for (const run of runs) {
       if (run.conclusion !== 'success') continue;
@@ -276,9 +278,13 @@ export async function verifyProReady(api, { engine, sha, log = console.log } = {
         return run;
       }
     }
-    if (runs.length < 100) break;
+    if (runs.length < 100) {
+      exhausted = true;
+      break;
+    }
   }
-  throw new NeedsPerson(`no successful production Pro build found for engine ${engine}: finish cli-pro-release.yml (target=production, engine=${engine}) before promoting to stable`);
+  const detail = exhausted ? '' : ` (searched ${maxPages * 100} successful runs without exhausting history)`;
+  throw new NeedsPerson(`no successful production Pro build found for engine ${engine}${detail}: finish cli-pro-release.yml (target=production, engine=${engine}) before promoting to stable`);
 }
 
 async function main(argv) {

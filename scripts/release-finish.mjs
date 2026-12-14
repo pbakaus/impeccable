@@ -27,6 +27,7 @@
 
 import { createHash } from 'node:crypto';
 import { checkRecorded } from './release-publish-skill.mjs';
+import { CHECKSUM_COPY_RE } from './release-gates.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
@@ -50,7 +51,7 @@ async function fileAt(api, repo, file, ref) {
   }
 }
 
-export const CHECKSUM_COPY_RE = /^(?:skill\/|(?:\.[a-z0-9-]+\/|plugin\/|cursor-plugin\/)skills\/impeccable\/|workspace\/custom-skills\/impeccable\/)scripts\/engine-checksums\.txt$/;
+export { CHECKSUM_COPY_RE };
 
 /** Atomically records verified checksums across every tracked distribution copy. */
 export async function checksumsToReleaseBranch(api, { branch, text, expectedBase, log = console.log }) {
@@ -63,33 +64,54 @@ export async function checksumsToReleaseBranch(api, { branch, text, expectedBase
   const base = `/repos/${IMPECCABLE}`;
   const ref = await api('GET', `${base}/git/ref/heads/${branch}`);
   const branchSha = ref.object.sha;
-  if (expectedBase && branchSha !== expectedBase) {
-    const cmp = await api('GET', `${base}/compare/${expectedBase}...${branchSha}`);
-    if (cmp.status !== 'ahead' || !Array.isArray(cmp.files) || !cmp.files.length || cmp.files.length > 50 ||
-        !cmp.files.every((f) => f.status === 'modified' && CHECKSUM_COPY_RE.test(f.filename) && !f.previous_filename)) {
-      throw new Error(`refusing to commit/tag: ${branch} moved past the verified base commit with unexpected changes`);
-    }
-  }
-  const commit = await api('GET', `${base}/git/commits/${branchSha}`);
-  const treeSha = commit.tree.sha;
-  const tree = await api('GET', `${base}/git/trees/${treeSha}?recursive=1`);
-  if (tree.truncated) throw new Error('refusing truncated checksum tree');
-  const copies = tree.tree.filter((e) => e.type === 'blob' && CHECKSUM_COPY_RE.test(e.path));
+  const sourceSha = expectedBase || branchSha;
+  const sourceCommit = await api('GET', `${base}/git/commits/${sourceSha}`);
+  const sourceTreeSha = sourceCommit.tree.sha;
+  const sourceTree = await api('GET', `${base}/git/trees/${sourceTreeSha}?recursive=1`);
+  if (sourceTree.truncated) throw new Error('refusing truncated checksum tree');
+  const copies = sourceTree.tree.filter((e) => e.type === 'blob' && CHECKSUM_COPY_RE.test(e.path));
   for (const required of ['skill/scripts/engine-checksums.txt', 'plugin/skills/impeccable/scripts/engine-checksums.txt']) {
     if (!copies.some((e) => e.path === required)) throw new Error(`missing required checksum copy: ${required}`);
   }
-  const stale = copies.filter((e) => e.sha !== wantBlobSha);
+  const stale = copies.filter((e) => e.sha !== wantBlobSha || e.mode !== '100644');
+  if (expectedBase && branchSha !== expectedBase) {
+    // Only reuse an already-created single-parent checksum commit whose tree
+    // matches the exact tree derived from the verified base commit and carries
+    // a GitHub-verified signature (created by the release app via the API).
+    const headCommit = await api('GET', `${base}/git/commits/${branchSha}`);
+    const parents = (headCommit.parents ?? []).map((p) => p.sha);
+    if (parents.length !== 1 || parents[0] !== expectedBase) {
+      throw new Error(`refusing to commit/tag: ${branch} moved past the verified base commit with unexpected lineage`);
+    }
+    if (!headCommit.verification?.verified) {
+      throw new Error(`refusing to commit/tag: ${branch} head ${branchSha.slice(0, 7)} is not an authenticated release commit`);
+    }
+    let expectedTreeSha = sourceTreeSha;
+    if (stale.length) {
+      const blob = await api('POST', `${base}/git/blobs`, { content: b64(text), encoding: 'base64' });
+      const built = await api('POST', `${base}/git/trees`, {
+        base_tree: sourceTreeSha,
+        tree: stale.map((e) => ({ path: e.path, mode: '100644', type: 'blob', sha: blob.sha })),
+      });
+      expectedTreeSha = built.sha;
+    }
+    if (headCommit.tree.sha !== expectedTreeSha) {
+      throw new Error(`refusing to commit/tag: ${branch} moved past the verified base commit with unexpected changes`);
+    }
+    log(`✓ ${branch} already carries verified engine ${engine} checksums across all ${copies.length} copies (${branchSha.slice(0, 7)})`);
+    return { changed: false, sha: branchSha, updated: 0, total: copies.length };
+  }
   if (!stale.length) {
     log(`✓ ${branch} already carries engine ${engine} checksums across all ${copies.length} copies (${branchSha.slice(0, 7)})`);
     return { changed: false, sha: branchSha, updated: 0, total: copies.length };
   }
   const blob = await api('POST', `${base}/git/blobs`, { content: b64(text), encoding: 'base64' });
   const newTree = await api('POST', `${base}/git/trees`, {
-    base_tree: treeSha,
-    tree: stale.map((e) => ({ path: e.path, mode: e.mode || '100644', type: 'blob', sha: blob.sha })),
+    base_tree: sourceTreeSha,
+    tree: stale.map((e) => ({ path: e.path, mode: '100644', type: 'blob', sha: blob.sha })),
   });
   const newCommit = await api('POST', `${base}/git/commits`, {
-    message: `Record engine ${engine} checksums from the release run`, tree: newTree.sha, parents: [branchSha],
+    message: `Record engine ${engine} checksums from the release run`, tree: newTree.sha, parents: [sourceSha],
   });
   await api('PATCH', `${base}/git/refs/heads/${branch}`, { sha: newCommit.sha, force: false });
   log(`✓ committed engine ${engine} checksums to ${branch} (${stale.length}/${copies.length} copies, ${newCommit.sha.slice(0, 7)})`);

@@ -481,10 +481,18 @@ jobs:
             --notes "Prebuilt impeccable engine binaries (engine-v${ENGINE}). The launcher, the npm shim and impeccable install download these on first run. Docs: https://impeccable.style" \
             out/*
 
-      # publish-engine, rerun: the release exists, so continue from its bits.
+      # publish-engine, rerun: the release exists, so verify its tag target
+      # belongs to this run's approved lineage before reusing its bits.
       - name: Reuse the published engine-v${{ env.ENGINE }} assets
         if: steps.existing.outputs.release == 'true'
-        run: node scripts/release-publish-engine.mjs reuse --engine "$ENGINE" --out out
+        run: |
+          set -euo pipefail
+          tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${ENGINE}" --jq .sha)"
+          if [ "$tagged" != "$SHA" ]; then
+            parent="$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${SHA}" --jq 'if (.parents | length) == 1 then .parents[0].sha else "" end')"
+            [ "$tagged" = "$parent" ] || { echo "::error::tag engine-v${ENGINE} points at ${tagged}, not ${SHA} or its sole parent ${parent}"; exit 1; }
+          fi
+          node scripts/release-publish-engine.mjs reuse --engine "$ENGINE" --out out
 
       - name: Publish the platform packages (npm trusted publishing)
         run: node scripts/release-publish-engine.mjs npm --engine "$ENGINE" --assets out
@@ -608,6 +616,10 @@ jobs:
         run: |
           [ -n "$TAG_SHA" ] || { echo "::error::missing checksum commit"; exit 1; }
           set -euo pipefail
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/skill-v${VERSION}" > /dev/null 2>&1; then
+            tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/skill-v${VERSION}" --jq .sha)"
+            [ "$tagged" = "$TAG_SHA" ] || { echo "::error::existing tag skill-v${VERSION} points at ${tagged}, not ${TAG_SHA}"; exit 1; }
+          fi
           notes="Impeccable ${VERSION} (beta). What's new: https://impeccable.style/changelog/#v${VERSION}. Beta users: npx impeccable@beta update --channel beta"
           if [ "${{ steps.skill.outputs.state }}" = draft ]; then
             gh release edit "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$TAG_SHA" --title "Skill ${VERSION} (beta)" --notes "$notes" --prerelease --latest=false --draft=false
@@ -621,7 +633,11 @@ jobs:
         run: |
           [ -n "$TAG_SHA" ] || { echo "::error::missing checksum commit"; exit 1; }
           set -euo pipefail
-          if gh release view "cli-v${VERSION}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "cli-v${VERSION} exists"; exit 0; fi
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/cli-v${VERSION}" > /dev/null 2>&1; then
+            tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/cli-v${VERSION}" --jq .sha)"
+            [ "$tagged" = "$TAG_SHA" ] || { echo "::error::existing tag cli-v${VERSION} points at ${tagged}, not ${TAG_SHA}"; exit 1; }
+          fi
+          if gh release view "cli-v${VERSION}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "cli-v${VERSION} exists at ${TAG_SHA}"; exit 0; fi
           gh release create "cli-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$TAG_SHA" --title "CLI ${VERSION} (beta)" \
             --notes "Impeccable CLI ${VERSION} (beta): npx impeccable@beta. What's new: https://impeccable.style/changelog/#cli-v${VERSION}" \
             --prerelease --latest=false
