@@ -507,7 +507,7 @@ fn waiting(needs: Value) -> Value {
 fn what_a_journey_waits_on_is_answered_from_the_terminal() {
     // Catches: an allow or answer sending the wrong body, a refusal read as a CLI to update, a service without the
     // answer route read as journeys being off, and a start that can't say "allow it" up front.
-    let (fake, env) = signed_in("journeys-answer");
+    let (fake, env) = signed_in("journeys-allow");
     let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
     const ANSWER: &str = "/cli/v1/journeys/j1/answer";
     answer(&fake, "POST", ANSWER, 200, json!({ "id": "j1", "state": "waiting_for_browser", "answered": { "kind": "site", "value": "once" } }));

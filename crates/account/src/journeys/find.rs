@@ -51,8 +51,9 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
         if let Some(pr) = page.pr {
             query.append_pair("pr", &pr.to_string());
         }
+        // Later pages ask for what is still wanted, so the list stays within --limit.
         if let Some(limit) = page.limit {
-            query.append_pair("limit", &limit.to_string());
+            query.append_pair("limit", &(limit as usize - rows.len()).to_string());
         }
         if let Some(before) = &before {
             query.append_pair("before", before);
@@ -143,8 +144,11 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
     // The older ones (`more`: a count, from services before `older`).
     if let Some(older) = older.as_deref().filter(|o| super::time_shape(o)) {
         let mut again = String::from("journeys list");
-        if let (Some(repo), Some(pr)) = (page.repo, page.pr) {
-            again += &format!(" --repo {repo} --pr {pr}");
+        if let Some(repo) = page.repo {
+            again += &format!(" --repo {repo}");
+        }
+        if let Some(pr) = page.pr {
+            again += &format!(" --pr {pr}");
         }
         let older_cmd = crate::next_step::command(&io.env, &format!("{again} --before {older}"));
         say.out(io, &say.dim(&format!("Older ones: `{older_cmd}`.")));

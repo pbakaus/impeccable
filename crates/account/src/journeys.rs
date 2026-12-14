@@ -1302,9 +1302,6 @@ fn watch(
                             asked = Some(key.clone());
                             asking = Some((need, key));
                         }
-                        if let Some(raw) = status.raw.as_object_mut() {
-                            raw.remove("needs");
-                        }
                     } else if !one_look && approve::holds(&status.raw, seen) {
                         // Nobody to ask: what it waits for and how to answer, exit 3.
                         return Ok(going(&status, ctx, say, io));
@@ -1328,8 +1325,9 @@ fn watch(
                     return Ok(done);
                 }
                 // Only the person's Chrome can fail to turn up; the cloud
-                // browser's wait counts towards the overall timeout.
-                if status.state == "waiting_for_browser" && chrome && limit.is_none() {
+                // browser's wait counts towards the overall timeout. A question
+                // open here is the person's time, not Chrome's.
+                if status.state == "waiting_for_browser" && chrome && limit.is_none() && asking.is_none() {
                     let since = *waiting_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= BROWSER_WAIT {
                         return Err(Stop::Refusal("no-browser".into()));
