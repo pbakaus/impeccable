@@ -1101,6 +1101,9 @@ fn watch(
     let mut shown = 0;
     let mut misses = 0;
     let mut waiting_since: Option<Instant> = None;
+    let mut first = true;
+    // `journeys status` with no --wait: one look, tried once more if it goes unanswered.
+    let one_look = limit == Some(Duration::ZERO);
     // Whether any step was printed, so the result is set apart from them.
     let mut printed = false;
     // The deadline the client was last built with.
@@ -1109,9 +1112,8 @@ fn watch(
         if ctrl_c() {
             return Err(Stop::Stopped);
         }
-        // Until the journey has answered once, a read that went unanswered is tried once more.
-        let unanswered = last.is_none() && misses < 2;
-        let Some(budget) = read_budget(total.saturating_sub(started.elapsed()), unanswered) else {
+        let again = one_look && last.is_none() && misses < 2;
+        let Some(budget) = read_budget(total.saturating_sub(started.elapsed()), first, again) else {
             if limit.is_none() {
                 return Err(Stop::Timeout);
             }
@@ -1121,6 +1123,7 @@ fn watch(
                 None => Err(Stop::Unreachable),
             };
         };
+        first = false;
         if bound.is_none_or(|b| budget < b) {
             door.within(budget);
             bound = Some(budget);
@@ -1174,8 +1177,8 @@ fn watch(
                 last = Some(status);
             }
         }
-        // A read to try again waits the poll; else none waits past the time given.
-        let pause = if last.is_none() { POLL } else { POLL.min(total.saturating_sub(started.elapsed())) };
+        // The one look's second try waits the poll; else nothing waits past the time given.
+        let pause = if again { POLL } else { POLL.min(total.saturating_sub(started.elapsed())) };
         let wake = Instant::now() + pause;
         while Instant::now() < wake && !ctrl_c() {
             std::thread::sleep(Duration::from_millis(50));
@@ -1183,14 +1186,17 @@ fn watch(
     }
 }
 
-/// How long the next read may take with `left` of the watch to go. Until the
-/// journey has answered, a read always runs with the whole deadline
-/// (`journeys status` without `--wait` is one look, tried twice); after it,
-/// none starts once the time is up and none runs past it.
-fn read_budget(left: Duration, unanswered: bool) -> Option<Duration> {
+/// How long the next read may take with `left` of the watch to go. `journeys
+/// status` without `--wait` is one look with the whole deadline, tried `again`
+/// once if it goes unanswered. Otherwise the first read always runs; after
+/// it, none starts once the time is up and none runs past it.
+fn read_budget(left: Duration, first: bool, again: bool) -> Option<Duration> {
     let most = Duration::from_secs(10);
-    if unanswered {
+    if again {
         return Some(most);
+    }
+    if first {
+        return Some(left.clamp(Duration::from_secs(2), most));
     }
     (!left.is_zero()).then(|| left.min(most))
 }
@@ -1632,14 +1638,16 @@ mod tests {
     fn a_watch_reads_once_then_never_past_its_time() {
         // Catches: `status --wait` starting a read after its time is up or allowing one longer than what is left, or plain `status` skipping its one look.
         let s = Duration::from_secs;
-        for (left, first, budget) in [
-            (s(0), true, Some(s(10))),
-            (s(60), true, Some(s(10))),
-            (s(3), false, Some(s(3))),
-            (s(60), false, Some(s(10))),
-            (s(0), false, None),
+        for (left, first, again, budget) in [
+            (s(0), true, true, Some(s(10))),
+            (s(0), false, true, Some(s(10))),
+            (s(1), true, false, Some(s(2))),
+            (s(60), true, false, Some(s(10))),
+            (s(3), false, false, Some(s(3))),
+            (s(60), false, false, Some(s(10))),
+            (s(0), false, false, None),
         ] {
-            assert_eq!(read_budget(left, first), budget, "{left:?} first={first}");
+            assert_eq!(read_budget(left, first, again), budget, "{left:?} first={first} again={again}");
         }
     }
 

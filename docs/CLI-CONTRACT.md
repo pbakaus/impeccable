@@ -3928,7 +3928,8 @@ Impeccable.
   A link to the journey's page (`…/outings/<id>`) is read by the id in it;
   any other link (a replay or a share link) is looked up. The id may be in
   any case. Without `--wait` it is one read with a 10-second deadline, tried
-  once more if it goes unanswered.
+  once more if it goes unanswered; with `--wait`, no read starts after that
+  time and none runs past it (the first gets at least 2 seconds).
 - `journeys stop <id>` calls one off.
 
 The repository is `--repo <owner/name>`, else the checkout's GitHub `origin`;

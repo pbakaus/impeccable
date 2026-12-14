@@ -130,6 +130,8 @@ pub(super) fn lookup(door: &mut Door, link: &str) -> Result<Found, Stop> {
                 "not-built",
                 format!("Impeccable can't read a journey from that link yet. {instead}"),
             ),
+            // No answer, or a sign-in it won't take: that, not a journey missing.
+            Err(Err(stop)) => Err(stop),
             _ => said(
                 "no-outing",
                 format!("Impeccable can't find one of your journeys at that link. {instead}"),
