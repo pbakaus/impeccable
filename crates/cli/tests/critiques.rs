@@ -193,7 +193,7 @@ fn gates_and_service_failures_preserve_the_saved_report() {
     let out = write(&real_budget(&env), root);
     gate.open();
     assert!(out.status.success());
-    assert!(start.elapsed() < std::time::Duration::from_secs(4));
+    assert!(start.elapsed() < std::time::Duration::from_secs(14));
     assert!(said(&out).starts_with("Not saved to Impeccable: "), "{}", said(&out));
 }
 #[test]
@@ -1120,4 +1120,113 @@ fn a_critique_names_the_branch_commit_and_pull_request_it_ran_on() {
     assert_eq!((first["headSha"].as_str(), first["branch"].as_str(), first["pr"].as_u64()), (Some(sha.as_str()), Some("ada/fix-nav"), Some(134)));
     assert_eq!(second["headSha"].as_str(), Some(sha.as_str()));
     assert!(second.get("branch").is_none() && second.get("pr").is_none(), "{second}");
+}
+
+#[test]
+fn critique_write_never_hangs_on_stdin_and_critiques_on_enables_upload_consent() {
+    let fake = Fake::start();
+    fake.knobs.lock().unwrap().critiques = true;
+    let env = fake.env("critique-explicit-on");
+    let root = Path::new(&env["IMPECCABLE_HOME"]);
+    std::fs::write(root.join("report.md"), "# Report\nCrowded header.\n").unwrap();
+    // Sign in with only `setup` enabled (leaving `critiques` and `screenshots` off).
+    let mut child = impeccable(&env, root, &["login", "--no-browser"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut url)
+        .unwrap();
+    browser(url.trim());
+    assert!(child.wait().unwrap().success());
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    impeccable_account::uploads::seed(&account, &[impeccable_account::uploads::Kind::Setup]);
+
+    // Keeping stdin piped and open (never sending EOF or a line) must never hang critique-storage write.
+    let mut write_child = Command::new(env!("CARGO_BIN_EXE_impeccable"))
+        .args(["critique-storage", "write", "pricing", "report.md"])
+        .current_dir(root)
+        .env_clear()
+        .envs(&env)
+        .env("IMPECCABLE_CRITIQUE_META", META)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _open_stdin = write_child.stdin.take();
+    let out = write_child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let line = said(&out);
+    assert!(
+        line.contains("Not saved to Impeccable: critique uploads are off; the report is saved locally."),
+        "expected honest stdout line when off, got: {line}"
+    );
+    assert!(line.contains("critiques on"), "{line}");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0);
+
+    // `impeccable critiques on` is explicit consent: enables Kind::Critiques, leaves Screenshots off,
+    // does not contradict itself with "Nothing is sent until...", and fails open if /cli/v1/sharing 404s.
+    fake.route("POST", "/cli/v1/sharing", 404, vec![], "{}");
+    let on_out = impeccable(&env, root, &["critiques", "on"]).output().unwrap();
+    assert!(on_out.status.success(), "{}", String::from_utf8_lossy(&on_out.stderr));
+    let on_stdout = String::from_utf8_lossy(&on_out.stdout);
+    assert!(on_stdout.contains("Critique sync: on."), "{on_stdout}");
+    assert!(
+        !on_stdout.contains("Nothing is sent until"),
+        "critiques on must not contradict itself: {on_stdout}"
+    );
+    let enabled = impeccable_account::uploads::on(&account);
+    assert!(enabled.contains(&impeccable_account::uploads::Kind::Critiques), "{enabled:?}");
+    assert!(enabled.contains(&impeccable_account::uploads::Kind::Setup), "{enabled:?}");
+    assert!(!enabled.contains(&impeccable_account::uploads::Kind::Screenshots), "{enabled:?}");
+
+    // Next save uploads immediately and prints the receipt on stdout.
+    let uploaded = write(&env, root);
+    assert!(uploaded.status.success());
+    assert!(said(&uploaded).starts_with("Saved to Impeccable"), "{}", said(&uploaded));
+    assert_eq!(fake.hits("/cli/v1/critiques"), 1);
+}
+
+#[test]
+fn critique_400_and_413_surface_server_detail_without_blaming_update() {
+    let (fake, env) = setup("critique-400-detail");
+    let root = Path::new(&env["IMPECCABLE_HOME"]);
+    assert!(impeccable(&env, root, &["critiques", "on"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    fake.route(
+        "POST",
+        "/cli/v1/critiques",
+        400,
+        vec![("content-type", "application/json".into())],
+        r#"{"error":"invalid_request","field":"counts"}"#,
+    );
+    let out400 = write(&env, root);
+    assert!(out400.status.success());
+    let line400 = said(&out400);
+    assert!(line400.contains("invalid_request: counts"), "{line400}");
+    assert!(line400.contains("saved locally"), "{line400}");
+    assert!(!line400.contains("npx impeccable update"), "{line400}");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 1, "400 must not retry");
+
+    fake.route(
+        "POST",
+        "/cli/v1/critiques",
+        413,
+        vec![("content-type", "application/json".into())],
+        r#"{"error":"too_large"}"#,
+    );
+    let out413 = write(&env, root);
+    assert!(out413.status.success());
+    let line413 = said(&out413);
+    assert!(line413.contains("too large"), "{line413}");
+    assert!(line413.contains("saved locally"), "{line413}");
+    assert!(!line413.contains("npx impeccable update"), "{line413}");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 2, "413 must not retry");
 }

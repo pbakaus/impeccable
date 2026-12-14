@@ -435,6 +435,31 @@ pub fn set_choice(account: &Account, kind: Kind, enabled: bool) -> Result<(), St
     set_choice_inner(account, None, kind, enabled)
 }
 
+/// Apply an explicit CLI command choice (e.g. `impeccable critiques on|off`) when signed in.
+/// Never prompts on stdin, never modifies other upload kinds (such as `Screenshots`), leaves
+/// `uploads.json` untouched when `kind` is already in the requested state, and syncs the choice
+/// best-effort to `POST /cli/v1/sharing` (failing open locally when offline or unsupported).
+pub fn set_explicit_for_signed_in(io: &Io, kind: Kind, enabled: bool) -> Result<(), String> {
+    let Ok(account) = Account::from_env(&io.env) else {
+        return Ok(());
+    };
+    let Some(login) = current_login(&account) else {
+        return Ok(());
+    };
+    let already_matches = if enabled {
+        on(&account).contains(&kind) && !is_declined(&account, kind)
+    } else {
+        !on(&account).contains(&kind) && is_declined(&account, kind)
+    };
+    if !already_matches {
+        set_choice_for_login(&account, login, kind, enabled)?;
+    }
+    if !io.env.get("CI").is_some_and(|v| !v.is_empty()) {
+        push_choice_best_effort(&account, login, kind, enabled);
+    }
+    Ok(())
+}
+
 /// Same as [`set_choice`], additionally verifying under the uploads lock that the active sign-in
 /// is still `expected_login` (so a mid-prompt account switch or logout never writes to the new
 /// account).
