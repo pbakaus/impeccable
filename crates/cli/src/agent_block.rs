@@ -770,7 +770,7 @@ mod tests {
 
         fs::create_dir_all(&claude).unwrap();
         fs::create_dir_all(&codex).unwrap();
-        let before = listing(&io);
+        let before = listing(&io).replace('\\', "/");
         assert!(before.contains("Codex (~/.codex/AGENTS.md): none\n"), "{before}");
         assert!(
             before.contains("Claude Code (SessionStart hook in ~/.claude/settings.json): none\n"),
@@ -781,7 +781,7 @@ mod tests {
         fs::create_dir_all(bin.parent().unwrap()).unwrap();
         fs::write(&bin, "#!/bin/sh\n").unwrap();
         crate::claude_session::set(&claude, Some(&crate::claude_session::command(&bin))).unwrap();
-        let wired = listing(&io);
+        let wired = listing(&io).replace('\\', "/");
         assert!(
             wired.contains("Claude Code (SessionStart hook in ~/.claude/settings.json): wired\n"),
             "{wired}"
@@ -800,7 +800,7 @@ mod tests {
             cached.to_string().as_bytes(),
         )
         .unwrap();
-        let with_switches = listing(&io);
+        let with_switches = listing(&io).replace('\\', "/");
         assert!(
             with_switches.contains(
                 "Claude Code (SessionStart hook in ~/.claude/settings.json): browser, a11y\n"
