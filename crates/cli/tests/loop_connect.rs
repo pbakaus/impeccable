@@ -2962,12 +2962,12 @@ fn scoped_disconnect_remove_mcp_and_json_leave_other_harnesses_and_custom_server
 }
 
 #[test]
-fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
-    // Catches (REN-3045, Paul: "the loop should either work, or not"): Loop's hooks, line and record written into a
-    // harness whose lifecycle doesn't work (Copilot, opencode), and status or connect silent about why.
-    // Claude Code, Codex, Antigravity (back under REN-3139) and Cursor (back under REN-2916) connect.
+fn loop_is_full_or_nothing_claude_code_codex_antigravity_cursor_and_opencode_only() {
+    // Catches Loop's hooks, line and record written into a harness without non-blocking wake (Copilot),
+    // and status or connect silent about why.
+    // Claude Code, Codex, Antigravity, Grok Build (Cursor) and opencode connect.
     let b = every_agent("full-or-nothing", "0.2.6");
-    let unsupported = [("copilot", "GitHub Copilot CLI"), ("opencode", "opencode")];
+    let unsupported = [("copilot", "GitHub Copilot CLI")];
     for (harness, label) in unsupported {
         let out = b.run(&["loop", "connect", "--agent", harness, "--no-taste"]);
         assert!(!out.status.success(), "{harness}");
@@ -2979,11 +2979,20 @@ fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
     let out = b.run(&["loop", "connect", "--no-taste"]);
     assert!(out.status.success(), "{}", text(&out));
     let said = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(said.contains("Claude Code: connected.") && said.contains("Codex: connected.") && said.contains("Antigravity: connected.") && said.contains("Grok Build: connected."), "{said}");
-    // The hook files themselves, not the install records: 0.2.6 is the first Loop that wakes Antigravity and Cursor.
+    assert!(
+        said.contains("Claude Code: connected.")
+            && said.contains("Codex: connected.")
+            && said.contains("Antigravity: connected.")
+            && said.contains("Grok Build: connected.")
+            && said.contains("opencode: connected."),
+        "{said}"
+    );
+    // The hook/plugin files themselves, not just install records.
     assert!(read(&b.home().join(".gemini/config/hooks.json")).contains("loop-hook"));
     assert!(read(&b.home().join(".cursor/hooks.json")).contains("loop-hook"));
     assert!(read(&b.home().join(".cursor/rules/impeccable.mdc")).contains(INSTRUCTION));
+    assert!(read(&b.home().join(".config/opencode/plugin/impeccable-loop.ts")).contains("promptAsync"));
+    assert!(read(&b.home().join(".config/opencode/AGENTS.md")).contains(INSTRUCTION));
     for (harness, label) in unsupported {
         assert!(said.contains(&format!("{label}: Loop doesn't support {label} yet.")), "{said}");
         assert!(loop_hooks_in(&b, harness).is_empty(), "{harness}: {:?}", loop_hooks_in(&b, harness));
@@ -2996,7 +3005,7 @@ fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
     }
     let rows: serde_json::Value = serde_json::from_slice(&b.run(&["loop", "status", "--json"]).stdout).unwrap();
     for row in rows["agents"].as_array().unwrap() {
-        let full = ["claude", "codex", "antigravity", "cursor"].iter().any(|a| row["agent"] == *a);
+        let full = ["claude", "codex", "antigravity", "cursor", "opencode"].iter().any(|a| row["agent"] == *a);
         assert_eq!(row["supported"], full, "{row}");
     }
     // Impeccable's MCP server (its other tools) still reaches them through --mcp-only, as login gives it.
@@ -4362,7 +4371,7 @@ fn mcp_only_warns_and_marks_json_when_loop_is_not_offered() {
     assert_eq!(ov["ok"], true, "{ov}");
     assert_eq!(ov["agents"][0]["agent"], "opencode", "{ov}");
     assert_eq!(ov["agents"][0]["result"], "connected", "{ov}");
-    assert_eq!(ov["agents"][0]["loop"], "unsupported", "{ov}");
+    assert!(ov["agents"][0].get("loop").is_none(), "offered harness should not carry unsupported loop field: {ov}");
 
     // Offered harnesses stay clean without the unsupported warning or JSON field.
     let codex_text = b.run(&["loop", "connect", "--mcp-only", "--agent", "codex"]);

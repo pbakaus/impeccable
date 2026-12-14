@@ -218,6 +218,13 @@ pub fn serve_limited(
     limits: Limits,
 ) {
     let mut agent: Option<String> = None;
+    // Loop requires a harness with non-blocking wake (or explicit IMPECCABLE_LOOP_WAKE=1 alongside `impeccable loop listen`).
+    // Any other client keeps Impeccable's other tools and is listed none of Loop's.
+    let mut loop_client: Option<String> = None;
+    let wake_override = here.is_some_and(|(env, _)| {
+        env.get("IMPECCABLE_LOOP_WAKE")
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    });
     // Antigravity drops a dotted tool's schema, so it gets every tool under its underscore name (REN-2509), and
     // `renamed` maps each name it was given back to the service's.
     let mut underscores = false;
@@ -299,7 +306,7 @@ pub fn serve_limited(
                             if let Some(flag) = has_tool(&reply, asset::NAME) {
                                 artifact_asset = flag;
                             }
-                            frame(out, &named_for(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed));
+                            frame(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref(), wake_override), underscores, &mut renamed));
                         }
                     }
                 }
@@ -324,7 +331,7 @@ pub fn serve_limited(
                                 if let Some(flag) = has_tool(&reply, asset::NAME) {
                                     artifact_asset = flag;
                                 }
-                                frame(out, &named_for(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed));
+                                frame(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref(), wake_override), underscores, &mut renamed));
                             }
                         }
                     }
@@ -344,13 +351,34 @@ pub fn serve_limited(
                         dotted(&mut request, &renamed);
                     }
                     if method == "initialize" {
-                        agent = request.pointer("/params/clientInfo/name").and_then(Value::as_str).map(agent_label);
-                        underscores = request.pointer("/params/clientInfo/name").and_then(Value::as_str).is_some_and(wants_underscores);
+                        let raw_client = request.pointer("/params/clientInfo/name").and_then(Value::as_str);
+                        loop_client = Some(raw_client.unwrap_or("").to_string());
+                        agent = raw_client.map(agent_label);
+                        underscores = raw_client.is_some_and(wants_underscores);
                         if let (Some((env, cwd)), None) = (here, &presence) {
                             presence = presence::Presence::start(env, agent.as_deref().unwrap_or("agent"), cwd);
                         }
                         if !std::mem::replace(&mut inbox_asked, true) {
                             inbox = upstream.claims(here);
+                        }
+                    }
+                    if method == "tools/call"
+                        && request.pointer("/params/name").and_then(Value::as_str).is_some_and(is_loop_only_tool)
+                        && !wake_override
+                    {
+                        if let (Some(client), Some(id)) = (loop_client.as_deref().filter(|c| !loop_supported(c)), request.get("id")) {
+                            let label = client_label(client);
+                            frame(
+                                out,
+                                &said(
+                                    id,
+                                    &request,
+                                    &format!(
+                                        "Loop doesn't support non-blocking wake in {label} yet. Use Claude Code, Codex, Antigravity, Grok Build, or opencode, or run `impeccable loop listen` with IMPECCABLE_LOOP_WAKE=1."
+                                    ),
+                                ),
+                            );
+                            continue;
                         }
                     }
                     // The name the session gives itself, before a missing one is filled with the harness's.
@@ -424,7 +452,7 @@ pub fn serve_limited(
                             if let Some(flag) = has_tool(&reply, asset::NAME) {
                                 artifact_asset = flag;
                             }
-                            frame(out, &named_for(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed));
+                            frame(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref(), wake_override), underscores, &mut renamed));
                         }
                         _ => {
                             let key = id.to_string();
@@ -723,6 +751,65 @@ fn loop_name(name: &str) -> String {
         }
     }
     name.to_string()
+}
+
+/// Exact `clientInfo.name` values for harnesses with proven non-blocking Loop wake (matching the CLI's
+/// `FULL_LIFECYCLE`). Exact names keep unrelated clients that share a word (e.g. `claude-ai`) out unless the host
+/// explicitly enables a wake driver via `IMPECCABLE_LOOP_WAKE=1`. Antigravity variants (`agy`, `Google Antigravity`)
+/// match via `wants_underscores`, and Grok Build TUI (`grok-*`) matches via `is_grok_client`.
+pub const LOOP_CLIENTS: &[&str] = &[
+    "claude-code",
+    "codex-mcp-client",
+    "antigravity-client",
+    "cursor-vscode",
+    "Cursor",
+    "opencode",
+];
+
+fn is_grok_client(client: &str) -> bool {
+    let c = client.trim().to_ascii_lowercase();
+    c == "grok" || c.starts_with("grok-") || c.starts_with("grok ")
+}
+
+/// Whether Loop has a proven non-blocking wake path in this client.
+fn loop_supported(client: &str) -> bool {
+    LOOP_CLIENTS.contains(&client.trim()) || wants_underscores(client) || is_grok_client(client)
+}
+
+/// A tool only Loop uses: Loop's own (`loop.*`, `needs_you.*`, either spelling) and the inbox its answers wake
+/// through (`inbox.*`).
+fn is_loop_only_tool(name: &str) -> bool {
+    is_loop_tool(name) || name.starts_with("inbox.") || name.starts_with("inbox_")
+}
+
+fn client_label(client: &str) -> String {
+    let c = client.to_ascii_lowercase();
+    for (key, label) in [
+        ("antigravity", "Antigravity"),
+        ("cursor", "Grok Build"),
+        ("copilot", "GitHub Copilot"),
+        ("opencode", "opencode"),
+        ("gemini", "Gemini CLI"),
+    ] {
+        if c.contains(key) {
+            return label.to_string();
+        }
+    }
+    if client.trim().is_empty() {
+        "this agent".to_string()
+    } else {
+        agent_label(client)
+    }
+}
+
+/// Strips Loop's tools from a `tools/list` reply for a blocking-only client unless `wake_override` is set.
+fn without_loop(mut reply: Value, client: Option<&str>, wake_override: bool) -> Value {
+    if !wake_override && client.is_some_and(|c| !loop_supported(c)) {
+        if let Some(list) = reply.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
+            list.retain(|t| !t["name"].as_str().is_some_and(is_loop_only_tool));
+        }
+    }
+    reply
 }
 
 /// Whether a client drops the schema of a tool whose name holds a dot: Antigravity (`antigravity-client`, and `agy`).

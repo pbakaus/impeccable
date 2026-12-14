@@ -119,9 +119,11 @@ fn names_needs_you_calls_for_the_agent_that_made_them() {
     assert_eq!(args(4)["from"], "codex-mcp-client");
     assert_eq!(args(5)["from"], "tab 3");
 
-    // Every client reaches Loop, and its clientInfo.name is sanitized to a plain ASCII <=40-char `from`
-    // label (omitted when nothing ASCII remains).
+    // Unlisted clients are refused before reaching upstream unless IMPECCABLE_LOOP_WAKE=1 is set;
+    // with the opt-in override, clientInfo.name is sanitized to a plain ASCII <=40-char `from` label.
     let long_expected = format!("{}bc", "a".repeat(38));
+    let wake_env = std::collections::HashMap::from([("IMPECCABLE_LOOP_WAKE".to_string(), "1".to_string())]);
+    let cwd = std::env::temp_dir();
     for (name, from) in [
         ("Claude\u{200B} Code\n✨", Some("Claude Code")),
         ("\u{2800}\u{200B}", None),
@@ -132,9 +134,21 @@ fn names_needs_you_calls_for_the_agent_that_made_them() {
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.list", "arguments": {} } }),
         ];
         let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
-        let seen = std::sync::Arc::new(Seen::default());
-        serve(input.as_bytes(), &mut Vec::new(), &mut Vec::new(), seen.clone());
-        assert_eq!(seen.by_id(2)["params"]["arguments"]["from"].as_str(), from);
+        let blocked = std::sync::Arc::new(Seen::default());
+        serve(input.as_bytes(), &mut Vec::new(), &mut Vec::new(), blocked.clone());
+        assert!(blocked.by_id(2).is_null(), "unlisted client {name:?} should be refused without IMPECCABLE_LOOP_WAKE=1");
+
+        let allowed = std::sync::Arc::new(Seen::default());
+        impeccable_mcp::serve_limited(
+            input.as_bytes(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            allowed.clone(),
+            None,
+            Some((&wake_env, cwd.as_path())),
+            impeccable_mcp::Limits::default(),
+        );
+        assert_eq!(allowed.by_id(2)["params"]["arguments"]["from"].as_str(), from);
     }
 }
 
@@ -218,15 +232,19 @@ fn antigravity_lists_underscore_names_and_either_form_reaches_the_service_dotted
     }
 }
 
-// Catches every MCP client (including cloud harnesses, custom agents, and unnamed clients) receiving
-// Loop's tools (`loop.*`, `inbox.*`) and calling them through the proxy for `loop.answer` long-poll,
-// without a client-name allowlist hiding them.
+// Catches blocking-only or unknown clients being listed Loop's tools (`loop.*`, `inbox.*`) while every harness
+// with proven non-blocking wake (Claude Code, Codex, Antigravity, Grok Build / Cursor, opencode) gets them, and
+// any custom host setting `IMPECCABLE_LOOP_WAKE=1` alongside `impeccable loop listen` opts in cleanly.
 #[test]
-fn every_client_is_listed_and_can_call_loops_tools() {
+fn only_nonblocking_clients_or_wake_override_get_loops_tools() {
     for client in [
-        "claude-code", "codex-mcp-client", "claude-ai", "Codex Desktop", "",
-        "cursor-vscode", "Cursor", "github-copilot-developer", "opencode", "antigravity-client", "gemini-cli-mcp-client",
-        "t3-cloud-agent",
+        "claude-code",
+        "codex-mcp-client",
+        "antigravity-client",
+        "cursor-vscode",
+        "Cursor",
+        "grok-shell-impeccable",
+        "opencode",
     ] {
         let (names, seen) = session_as(client, &["loop.post"]);
         let has = |n: &str| names.iter().any(|x| x == n || x == &n.replace('.', "_"));
@@ -236,6 +254,46 @@ fn every_client_is_listed_and_can_call_loops_tools() {
         assert_eq!(seen.len(), 1, "{client} loop.post call should reach upstream");
         assert_eq!(seen[0]["name"], "loop.post", "{client}");
     }
+
+    for client in [
+        "claude-ai",
+        "Codex Desktop",
+        "",
+        "github-copilot-developer",
+        "gemini-cli-mcp-client",
+        "t3-cloud-agent",
+    ] {
+        let (names, seen) = session_as(client, &["loop.post", "taste.get"]);
+        assert!(!names.iter().any(|x| x.starts_with("loop") || x.starts_with("inbox")), "{client} leaked Loop tools: {names:?}");
+        assert!(names.iter().any(|x| x == "taste.get") && names.iter().any(|x| x == "apps_list"), "{client} lost other tools: {names:?}");
+        assert!(seen[0].is_null(), "{client} loop.post should be refused locally before upstream");
+        assert_eq!(seen[1]["name"], "taste.get", "{client} other tools stay callable");
+    }
+
+    // Explicit opt-in for hosts running `impeccable loop listen`: IMPECCABLE_LOOP_WAKE=1 exposes Loop tools.
+    let lines = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "t3-cloud-agent" } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": { "name": "loop.post", "arguments": { "title": "t" } } }),
+    ];
+    let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let up = std::sync::Arc::new(Listing::default());
+    let mut out = Vec::new();
+    let env = std::collections::HashMap::from([("IMPECCABLE_LOOP_WAKE".to_string(), "1".to_string())]);
+    let cwd = std::env::temp_dir();
+    impeccable_mcp::serve_limited(
+        input.as_bytes(),
+        &mut out,
+        &mut Vec::new(),
+        up.clone(),
+        None,
+        Some((&env, cwd.as_path())),
+        impeccable_mcp::Limits::default(),
+    );
+    let listed: Value = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|r| r["id"] == 2).unwrap();
+    let names: Vec<String> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    assert!(names.iter().any(|x| x == "loop.post"), "wake override should list loop.post: {names:?}");
+    assert_eq!(up.by_id(10)["params"]["name"], "loop.post");
 }
 
 // Catches Claude Code and Codex losing the dotted names their Loop line says (`loop.post`), while a call in the

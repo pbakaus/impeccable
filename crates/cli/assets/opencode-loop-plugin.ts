@@ -1,12 +1,12 @@
-// Impeccable Loop for opencode (REN-2057): registers Needs you cards and wakes an idle session when its answer lands.
-// opencode has no blocking stop hook, but a plugin can start a turn itself: on session.idle it runs Loop's helper in
-// the background, and when the helper says an answer is ready, promptAsync continues the same session.
+// Impeccable Loop for opencode: registers Loop cards and wakes an idle session non-blocking when its answer lands.
+// On session.idle it runs Loop's helper in the background, and when an answer is ready, promptAsync continues the
+// same session without holding the main thread.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 
 const COMMAND = __COMMAND__;
 
-/** opencode's session ids (ses_…) as the UUID Loop keys sessions by: stable, one per session. */
+/** opencode's session ids (ses_...) as the UUID Loop keys sessions by: stable, one per session. */
 const sessionUUID = (id: string) => {
   const h = createHash("sha256").update(`opencode:${id}`).digest("hex");
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
@@ -28,24 +28,35 @@ export const ImpeccableLoop = async ({ client, directory }: any) => {
       if (event.type === "session.created") {
         await run("lifecycle", { hook_event_name: "SessionStart", session_id: sessionUUID(event.properties.info.id), cwd: directory });
       }
+      if (event.type === "session.deleted" || event.type === "session.error") {
+        const id = event.properties?.sessionID ?? event.properties?.info?.id;
+        if (id) waiting.delete(id);
+      }
       if (event.type === "session.idle") {
         const id = event.properties.sessionID;
-        if (waiting.has(id)) return;
+        if (!id || waiting.has(id)) return;
         waiting.add(id);
-        run("lifecycle", { hook_event_name: "Stop", session_id: sessionUUID(id), cwd: directory }).then(async (out) => {
-          waiting.delete(id);
-          if (!out) return;
-          const reason = (() => { try { return JSON.parse(out).reason; } catch { return null; } })();
-          if (reason) await client.session.promptAsync({ path: { id }, body: { parts: [{ type: "text", text: reason }] } });
-        });
+        run("lifecycle", { hook_event_name: "Stop", session_id: sessionUUID(id), cwd: directory })
+          .then(async (out) => {
+            waiting.delete(id);
+            if (!out) return;
+            const reason = (() => { try { return JSON.parse(out).reason; } catch { return null; } })();
+            if (reason) {
+              await client.session.promptAsync({ path: { id }, body: { parts: [{ type: "text", text: reason }] } }).catch(() => {});
+            }
+          })
+          .catch(() => {
+            waiting.delete(id);
+          });
       }
     },
     "tool.execute.after": async (input: any, output: any) => {
-      const match = /^impeccable_((?:needs_you|loop)_(?:post|answer|withdraw))$/.exec(input.tool ?? "");
+      const match = /^impeccable_((?:needs_you|loop)[._](?:post|answer|withdraw))$/.exec(input.tool ?? "");
       if (!match) return;
+      const toolSuffix = match[1].replace(".", "_");
       await run("register", {
         hook_event_name: "PostToolUse", session_id: sessionUUID(input.sessionID), cwd: directory,
-        tool_name: `mcp__impeccable__${match[1]}`, tool_response: { content: output?.content ?? [{ type: "text", text: String(output?.output ?? "") }] },
+        tool_name: `mcp__impeccable__${toolSuffix}`, tool_response: { content: output?.content ?? [{ type: "text", text: String(output?.output ?? "") }] },
       });
     },
   };

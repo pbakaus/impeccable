@@ -2586,10 +2586,11 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   untouched; they also register Chrome's native-messaging host when a verified engine is cached. `loop status`
   reports an entry that isn't exactly the local server for today's account as `different`, so Loop
   shows the agent as not connected, and adds `account` and `signedIn` to its object.
-- **Loop is full or nothing** (REN-3045): it is offered only where its whole lifecycle works, Claude Code, Codex and
-  Antigravity (`FULL_LIFECYCLE` in `loop_connect.rs`; the catalog's `loop.offered`). Antigravity is back under
-  REN-3139: Loop's helper waits in the background and wakes agy through its permission prompt, so Stop no longer holds
-  its TUI. Cursor, GitHub Copilot CLI and opencode get none of Loop:
+- **Loop requires non-blocking wake**: it is offered only where its whole non-blocking lifecycle works: Claude Code,
+  Codex, Antigravity, Grok Build (Cursor), and opencode (`FULL_LIFECYCLE` in `loop_connect.rs`; the catalog's
+  `loop.offered`). Antigravity wakes through a background wait and its `permit` hook; opencode wakes non-blocking
+  through `plugin/impeccable-loop.ts` (`client.session.promptAsync` on `session.idle`). GitHub Copilot CLI gets none
+  of Loop:
   - `loop connect --agent <one of them>` prints `Loop doesn't support <label> yet.` (the `--json` form as its
     `error`), exits 1 and writes nothing; connecting every agent prints that line for each one installed and writes
     none of Loop's hooks, line or record there (`result: "unsupported"` in `--json`).
@@ -2597,14 +2598,16 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
     `supported` (false for these, with no other fields), and login's Loop offer never names them.
   - `switches-refresh` first takes out what an earlier connect wrote there, signed in or not: the Loop line in its
     rule files, Loop's hooks and wake plugin, and Loop's record for that folder; its `impeccable` MCP server stays.
-    No rule file those harnesses read (Copilot's, opencode's, `~/.gemini/GEMINI.md`, Cursor's personal rule) gets
+    No rule file an unoffered harness reads (Copilot's `copilot-instructions.md`) gets
     the Loop line from the page's set. Claude Code is strictly hook-only: `login`, `loop connect` and
     `switches-refresh` wire our user-level `SessionStart` hook in `<config-dir>/settings.json` for every Claude
     config folder touched (`$CLAUDE_CONFIG_DIR`, `~/.claude`, and sibling `~/.claude*` folders), never write a
     block to `CLAUDE.md`, and strip any legacy Impeccable block from `CLAUDE.md` once the hook is wired.
-  - `loop connect --mcp-only` and login still give them the `impeccable` MCP server; `impeccable mcp` lists and forwards
-    Loop's tools (`loop.*`, `needs_you.*`, `inbox.*`, either spelling) to every MCP client regardless of
-    `clientInfo.name`, so cloud, remote, and non-hooked harnesses can use Loop via `loop.answer` long-poll.
+  - `loop connect --mcp-only` and login still give unoffered harnesses the `impeccable` MCP server (Impeccable's
+    other tools); `impeccable mcp` lists and forwards Loop's tools (`loop.*`, `needs_you.*`, `inbox.*`, either
+    spelling) only to clients with proven non-blocking wake (`LOOP_CLIENTS`, Antigravity `agy`/`antigravity*`, and
+    Grok Build `grok*`), or when `IMPECCABLE_LOOP_WAKE=1` is set alongside `impeccable loop listen`. Blocking-only
+    and unknown clients keep Impeccable's other tools and get a one-line refusal if they call a Loop tool directly.
   - A supported agent on a Loop too old to wake it (Codex below 0.1.4, Antigravity and Cursor below 0.2.6) is
     connected not at all: no MCP entry, record, Loop line or hooks (Paul, 4 Dec: "Pull Loop from them until they
     can be woken"). Connect prints `<label>: not connected. Update Loop to use it with <label>: impeccable loop
