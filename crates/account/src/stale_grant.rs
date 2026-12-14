@@ -12,9 +12,11 @@ const NOTICE: &str = "Saving to your Impeccable account needs a fresh sign-in. R
 const DEADLINE: Duration = Duration::from_secs(2);
 
 /// `within` is what is left of the caller's own wait: the check never extends it.
-pub(crate) fn offers(account: &Account, scope: &str, within: Duration) -> bool {
+/// Returns `Some(true)` when the service explicitly advertises `scope`, `Some(false)` when
+/// metadata was read and omits `scope`, or `None` when metadata could not be read in time.
+pub(crate) fn offers_checked(account: &Account, scope: &str, within: Duration) -> Option<bool> {
     if within.is_zero() {
-        return false;
+        return None;
     }
     let account = account.clone();
     let scope = scope.to_string();
@@ -22,9 +24,15 @@ pub(crate) fn offers(account: &Account, scope: &str, within: Duration) -> bool {
     // leaving an upload running after the caller stops waiting.
     crate::session::read_within(within, move || {
         oauth::metadata(&Client::with_deadline(&account, within), &account)
-            .is_ok_and(|m| offered(&m, &scope))
+            .ok()
+            .map(|m| offered(&m, &scope))
     })
-    .unwrap_or(false)
+    .flatten()
+}
+
+/// `within` is what is left of the caller's own wait: the check never extends it.
+pub(crate) fn offers(account: &Account, scope: &str, within: Duration) -> bool {
+    offers_checked(account, scope, within).unwrap_or(false)
 }
 
 /// The scopes a sign-in asks for beyond the base ones, each only while the service
