@@ -207,6 +207,8 @@ button.region:hover{opacity:1;background-color:oklch(99.5% 0 0 / .14);z-index:4}
 .send-row{position:sticky;bottom:0;z-index:10;margin-top:auto;background:var(--ks-paper-raised);border-top:1px solid var(--ks-rule)}
 .send-inner{max-width:1240px;margin:0 auto;display:flex;align-items:center;justify-content:flex-end;gap:20px;padding:14px 48px 18px}
 .send-row p{font-size:var(--ks-type-ui-size);color:var(--ks-text-muted);text-align:right}
+.send-inner .undo-line{margin-right:auto;text-align:left}
+.send-status strong{color:var(--ks-ink);font-weight:600}
 
 /* The comp overlay (C). */
 @keyframes overlay-in{from{opacity:0;transform:scale(.985)}to{opacity:1;transform:none}}
@@ -233,7 +235,8 @@ button.region:hover{opacity:1;background-color:oklch(99.5% 0 0 / .14);z-index:4}
  .cap{display:none}
  
  .summary{padding:24px 16px 0}
- .send-inner{padding:12px 16px;flex-wrap:wrap}
+ .send-inner{padding:12px 16px;flex-wrap:wrap;gap:10px 16px}
+ .send-inner .undo-line{flex:1 1 100%;margin-right:0}
  .send-row p{text-align:left}
 }
 @media (prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}}

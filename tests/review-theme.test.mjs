@@ -415,3 +415,65 @@ test('grouped previews keep their original mattes and approved dimming in either
     rmSync(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('plan review summary keeps "Not sent yet" visible beside the send button during and after undo toast fade', async () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'review-plan-unsent-'));
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, colorScheme: 'light' });
+  let child;
+  try {
+    await page.clock.install();
+    const server = await componentServer(cwd, {
+      schemaVersion: 3, id: 'plan-unsent-status', stage: 'components', title: 'Plan unsent status',
+      comp: { path: 'sample.png', width: 640, height: 400, background: '#e8d8b8' },
+      components: [{
+        id: 'art', name: 'Review sample', kind: 'image', role: 'asset', medium: 'Raster', note: 'Hero plate',
+        box: { x: 0, y: 0, w: 1, h: 1 }, preview: { kind: 'image', path: 'sample.png' }, dependencies: [],
+        material: { format: 'png', width: 640, height: 400, alpha: 'opaque' },
+      }],
+      codeRegions: [],
+    });
+    child = server.child;
+    await page.goto(server.url);
+    await page.locator('#start').click();
+    await page.locator('#decide-yes').click();
+
+    // Arrived on Summary automatically after approving the last item.
+    const sendRow = page.locator('.send-row');
+    await sendRow.waitFor();
+    const undoLine = sendRow.locator('.undo-line');
+    const statusLine = sendRow.locator('.send-status');
+    assert.equal(await undoLine.isVisible(), true, 'undo toast should appear on Summary arrival');
+    assert.match(await undoLine.textContent() ?? '', /Approved: Review sample\./);
+    assert.equal(await statusLine.isVisible(), true, 'unsent status must be visible alongside undo toast');
+    assert.match(await statusLine.textContent() ?? '', /Not sent yet\.\s+Approval confirms nothing is missing from the comp\./);
+
+    // Advance to the 6s undo timer: undo starts fading and disables its button,
+    // then clears cleanly from the DOM 450ms later while "Not sent yet." stays visible.
+    await page.clock.runFor(6000);
+    assert.equal(await undoLine.evaluate(el => el.classList.contains('gone')), true, 'undo toast should enter fading state at 6s');
+    assert.equal(await sendRow.locator('#undo').isDisabled(), true, 'undo button should be disabled once fade begins');
+    assert.equal(await statusLine.isVisible(), true, 'unsent status must stay visible while undo fades');
+
+    await page.clock.runFor(500);
+    assert.equal(await sendRow.locator('.undo-line').count(), 0, 'undo toast should clear from DOM after fade');
+    assert.equal(await statusLine.isVisible(), true, 'unsent status must remain visible after undo fades');
+    assert.match(await statusLine.textContent() ?? '', /Not sent yet\.\s+Approval confirms nothing is missing from the comp\./);
+
+    // Mobile width: no horizontal overflow and unsent status remains visible.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth, null, { timeout: 5000 });
+    assert.equal(await statusLine.isVisible(), true, 'unsent status must stay visible on mobile width');
+
+    // Submitting clears the send row and marks the round as sent.
+    await page.locator('#send').click();
+    await page.locator('.summary-head h1', { hasText: 'Plan and assets approved.' }).waitFor();
+    assert.equal(await sendRow.count(), 0, 'send row should disappear after decisions are sent');
+  } finally {
+    await page.close();
+    if (child && child.exitCode === null) {
+      child.kill();
+      await new Promise(resolve => child.once('exit', resolve));
+    }
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
