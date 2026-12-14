@@ -1,0 +1,7 @@
+{
+  "stdout": "Usage: impeccable loop listen [--wake <url>] [--exec <cmd>] [--workspace <slug>] [--item <id>] [--session <name>] [--wait-one] [--timeout <sec>] [--replay] [--once]\n\nListens for newly answered Loop cards and wakes your local or remote agent harness.\nStarts from now by default (never replays older deliveries unless --replay is passed;\npassing --item <id> also delivers an already-pending notice for that specific card).\nWithout --wake or --exec, writes one JSON notice per line to stdout.\n\nOptions:\n  --wake <url>       POST each zero-content delivery notice as JSON to <url> (http or https)\n  --exec <cmd>       Run <cmd> for each delivery (JSON on stdin, IMPECCABLE_* env vars)\n  --workspace <slug> Watch only one workspace ('-' for personal, or an org slug)\n  --item <id>        Watch only one Loop card id (also catches fast answers before connect)\n  --session <name>   Watch only deliveries for one session name (`from`)\n  --wait-one         Exit 0 after dispatching the first matching delivery (for background tasks)\n  --timeout <sec>    Stop waiting and exit 124 after <sec> seconds (1..=86400)\n  --replay           Also deliver pending notices that existed before listen started\n  --once             Drain pending deliveries once and exit\n",
+  "stderr": "",
+  "exit": 0,
+  "signal": null,
+  "files": {}
+}

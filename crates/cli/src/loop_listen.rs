@@ -15,7 +15,7 @@ use impeccable_common::Io;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -71,6 +71,26 @@ struct Options {
 enum ListenOutcome {
     Done,
     TimedOut,
+}
+
+#[derive(Debug)]
+enum DrainError {
+    TimedOut,
+    Failed(String),
+}
+
+fn deadline_expired(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|d| Instant::now() >= d)
+}
+
+fn remaining_budget(deadline: Option<Instant>, cap: Duration) -> Result<Duration, ()> {
+    match deadline {
+        Some(d) => match d.checked_duration_since(Instant::now()) {
+            Some(rem) if !rem.is_zero() => Ok(rem.min(cap)),
+            _ => Err(()),
+        },
+        None => Ok(cap),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,7 +261,7 @@ struct DispatchPool {
 }
 
 impl DispatchPool {
-    fn new(wake: Option<Url>, exec: Option<String>) -> Self {
+    fn new(wake: Option<Url>, exec: Option<String>, deadline: Option<Instant>) -> Self {
         let (job_tx, job_rx) = mpsc::sync_channel::<(Notice, TargetMask)>(DISPATCH_QUEUE_CAP);
         let shared_rx = Arc::new(Mutex::new(job_rx));
         let (res_tx, res_rx) = mpsc::channel::<(String, TargetMask, Option<String>)>();
@@ -259,8 +279,13 @@ impl DispatchPool {
                         Err(_) => break,
                     }
                 };
-                let (remaining, err) =
-                    dispatch_background(&notice, targets, wake_opt.as_ref(), exec_opt.as_deref());
+                let (remaining, err) = dispatch_background(
+                    &notice,
+                    targets,
+                    wake_opt.as_ref(),
+                    exec_opt.as_deref(),
+                    deadline,
+                );
                 let _ = tx.send((notice.id, remaining, err));
             }));
         }
@@ -450,16 +475,22 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
     };
     if opts.once {
         let mut tracker = DeliveryTracker::default();
+        let deadline = opts.timeout.map(|d| Instant::now() + d);
         return match drain_deliveries(
             &account,
             &opts,
             &mut tracker,
             None,
             MAX_DRAIN_PAGES,
+            deadline,
             io,
         ) {
             Ok(_) => 0,
-            Err(e) => {
+            Err(DrainError::TimedOut) => {
+                io.err("Timed out waiting for a Loop delivery.\n");
+                EXIT_TIMEOUT
+            }
+            Err(DrainError::Failed(e)) => {
                 io.err(&format!("{e}\n"));
                 1
             }
@@ -553,20 +584,39 @@ fn seed_cursor(
     opts: &Options,
     tracker: &mut DeliveryTracker,
     max_pages: usize,
-) -> Result<(usize, Option<Notice>), String> {
-    let mut session = Session::load_quietly(account).map_err(|e| format_session_error(e).0)?;
-    session.client = impeccable_account::http::Client::with_deadline(account, Duration::from_secs(15));
+    deadline: Option<Instant>,
+) -> Result<(usize, Option<Notice>), DrainError> {
+    let mut session = Session::load_quietly(account)
+        .map_err(|e| DrainError::Failed(format_session_error(e).0))?;
     let mut skipped = 0usize;
     let mut matched_pending: Option<Notice> = None;
     let mut page_after = tracker.cursor.clone();
     let mut pages = 0usize;
 
+    let rollback = |tracker: &mut DeliveryTracker, pending: &Option<Notice>| {
+        if let Some(n) = pending {
+            tracker.slots.remove(&n.id);
+        }
+    };
+
     loop {
+        let Ok(budget) = remaining_budget(deadline, Duration::from_secs(15)) else {
+            rollback(tracker, &matched_pending);
+            return Err(DrainError::TimedOut);
+        };
+        session.client = impeccable_account::http::Client::with_deadline(account, budget);
         pages += 1;
         let url = deliveries_url(&account.issuer, opts.workspace.as_deref(), page_after.as_deref());
-        let body = session
-            .call(|client, token| client.get_json(&url, Some(token)))
-            .map_err(|e| format_session_error(e).0)?;
+        let body = match session.call(|client, token| client.get_json(&url, Some(token))) {
+            Ok(b) => b,
+            Err(e) => {
+                rollback(tracker, &matched_pending);
+                if deadline_expired(deadline) {
+                    return Err(DrainError::TimedOut);
+                }
+                return Err(DrainError::Failed(format_session_error(e).0));
+            }
+        };
         let items = body
             .get("items")
             .and_then(Value::as_array)
@@ -577,6 +627,9 @@ fn seed_cursor(
                 continue;
             };
             if opts.item.is_some() && matches_filter(&notice, opts) && matched_pending.is_none() {
+                // Reserve a blocking slot so later unrelated notices on this or subsequent pages
+                // cannot advance `tracker.cursor` past this notice before it is delivered.
+                tracker.mark_in_flight(&notice.id);
                 matched_pending = Some(notice);
                 continue;
             }
@@ -594,13 +647,18 @@ fn seed_cursor(
                 }
                 page_after = Some(next.to_string());
                 if pages >= max_pages {
-                    return Err(format!(
+                    rollback(tracker, &matched_pending);
+                    return Err(DrainError::Failed(format!(
                         "Initial delivery backlog exceeded {max_pages} pages while seeding cursor."
-                    ));
+                    )));
                 }
             }
             _ => break,
         }
+    }
+    if deadline_expired(deadline) {
+        rollback(tracker, &matched_pending);
+        return Err(DrainError::TimedOut);
     }
     Ok((skipped, matched_pending))
 }
@@ -611,10 +669,11 @@ fn drain_deliveries(
     tracker: &mut DeliveryTracker,
     pool: Option<&DispatchPool>,
     max_pages: usize,
+    deadline: Option<Instant>,
     io: &mut Io,
-) -> Result<usize, String> {
-    let mut session = Session::load_quietly(account).map_err(|e| format_session_error(e).0)?;
-    session.client = impeccable_account::http::Client::with_deadline(account, Duration::from_secs(15));
+) -> Result<usize, DrainError> {
+    let mut session = Session::load_quietly(account)
+        .map_err(|e| DrainError::Failed(format_session_error(e).0))?;
     let mut dispatched = 0usize;
     let mut sync_failures = 0usize;
     let mut page_after = tracker.cursor.clone();
@@ -622,11 +681,21 @@ fn drain_deliveries(
     let mut truncated = false;
 
     loop {
+        let Ok(budget) = remaining_budget(deadline, Duration::from_secs(15)) else {
+            return Err(DrainError::TimedOut);
+        };
+        session.client = impeccable_account::http::Client::with_deadline(account, budget);
         pages += 1;
         let url = deliveries_url(&account.issuer, opts.workspace.as_deref(), page_after.as_deref());
-        let body = session
-            .call(|client, token| client.get_json(&url, Some(token)))
-            .map_err(|e| format_session_error(e).0)?;
+        let body = match session.call(|client, token| client.get_json(&url, Some(token))) {
+            Ok(b) => b,
+            Err(e) => {
+                if deadline_expired(deadline) {
+                    return Err(DrainError::TimedOut);
+                }
+                return Err(DrainError::Failed(format_session_error(e).0));
+            }
+        };
         let items = body
             .get("items")
             .and_then(Value::as_array)
@@ -647,6 +716,9 @@ fn drain_deliveries(
                 tracker.record_done(&notice.id);
                 continue;
             }
+            if deadline_expired(deadline) {
+                return Err(DrainError::TimedOut);
+            }
             let targets = tracker.targets_for(&notice.id, TargetMask::from_opts(opts));
             if let Some(p) = pool {
                 match p.try_submit(notice.clone(), targets) {
@@ -660,7 +732,13 @@ fn drain_deliveries(
                     }
                 }
             } else {
-                let (remaining, err) = dispatch_notice_sync(&notice, targets, opts, io);
+                let (remaining, err) = dispatch_notice_sync(&notice, targets, opts, deadline, io);
+                if deadline_expired(deadline) {
+                    if !remaining.is_empty() {
+                        tracker.record_failed(&notice.id, remaining);
+                    }
+                    return Err(DrainError::TimedOut);
+                }
                 if let Some(e) = err {
                     io.err(&format!("loop listen: {e}\n"));
                     sync_failures += 1;
@@ -671,6 +749,9 @@ fn drain_deliveries(
                 tracker.record_outcome(&notice.id, remaining);
             }
             if opts.wait_one && dispatched > 0 {
+                if deadline_expired(deadline) {
+                    return Err(DrainError::TimedOut);
+                }
                 return Ok(dispatched);
             }
         }
@@ -687,14 +768,19 @@ fn drain_deliveries(
         }
     }
 
+    if deadline_expired(deadline) {
+        return Err(DrainError::TimedOut);
+    }
     if truncated {
         tracker.pending_retry = true;
-        return Err(format!(
+        return Err(DrainError::Failed(format!(
             "Delivery backlog exceeded {max_pages} pages; run again to continue."
-        ));
+        )));
     }
     if sync_failures > 0 {
-        return Err(format!("{sync_failures} delivery wake(s) failed."));
+        return Err(DrainError::Failed(format!(
+            "{sync_failures} delivery wake(s) failed."
+        )));
     }
     Ok(dispatched)
 }
@@ -703,15 +789,25 @@ fn dispatch_notice_sync(
     notice: &Notice,
     targets: TargetMask,
     opts: &Options,
+    deadline: Option<Instant>,
     io: &mut Io,
 ) -> (TargetMask, Option<String>) {
+    if deadline_expired(deadline) {
+        return (targets, Some("timed out".into()));
+    }
     let payload = notice.to_json();
     let line = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
     if opts.wake.is_none() && opts.exec.is_none() {
         io.out(&format!("{line}\n"));
         return (TargetMask::default(), None);
     }
-    dispatch_background(notice, targets, opts.wake.as_ref(), opts.exec.as_deref())
+    dispatch_background(
+        notice,
+        targets,
+        opts.wake.as_ref(),
+        opts.exec.as_deref(),
+        deadline,
+    )
 }
 
 fn dispatch_background(
@@ -719,6 +815,7 @@ fn dispatch_background(
     targets: TargetMask,
     wake: Option<&Url>,
     exec: Option<&str>,
+    deadline: Option<Instant>,
 ) -> (TargetMask, Option<String>) {
     let payload = notice.to_json();
     let line = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
@@ -726,7 +823,7 @@ fn dispatch_background(
     let mut errs = Vec::new();
     if targets.wake {
         if let Some(url) = wake {
-            if let Err(e) = post_wake(url, &line) {
+            if let Err(e) = post_wake(url, &line, deadline) {
                 remaining.wake = true;
                 errs.push(format!("wake POST to {url} failed: {e}"));
             }
@@ -734,7 +831,7 @@ fn dispatch_background(
     }
     if targets.exec {
         if let Some(cmd) = exec {
-            if let Err(e) = run_exec(cmd, notice, &line) {
+            if let Err(e) = run_exec(cmd, notice, &line, deadline) {
                 remaining.exec = true;
                 errs.push(format!("--exec failed: {e}"));
             }
@@ -748,12 +845,15 @@ fn dispatch_background(
     (remaining, err)
 }
 
-fn post_wake(url: &Url, body: &str) -> Result<(), String> {
-    let agent = impeccable_context::http::agent_builder(url.as_str())
-        .timeout(Duration::from_secs(10))
-        .build();
+fn post_wake(url: &Url, body: &str, deadline: Option<Instant>) -> Result<(), String> {
     let backoffs = [Duration::from_millis(250), Duration::from_secs(1)];
     for attempt in 0..=backoffs.len() {
+        let Ok(budget) = remaining_budget(deadline, Duration::from_secs(10)) else {
+            return Err("timed out".into());
+        };
+        let agent = impeccable_context::http::agent_builder(url.as_str())
+            .timeout(budget)
+            .build();
         let res = agent
             .post(url.as_str())
             .set("Content-Type", "application/json")
@@ -765,15 +865,31 @@ fn post_wake(url: &Url, body: &str) -> Result<(), String> {
             }
             Err(e) if attempt < backoffs.len() => {
                 let _ = e;
-                std::thread::sleep(backoffs[attempt]);
+                let Ok(sleep_for) = remaining_budget(deadline, backoffs[attempt]) else {
+                    return Err("timed out".into());
+                };
+                std::thread::sleep(sleep_for);
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => {
+                if deadline_expired(deadline) {
+                    return Err("timed out".into());
+                }
+                return Err(e.to_string());
+            }
         }
     }
     Ok(())
 }
 
-fn run_exec(cmd: &str, notice: &Notice, json_line: &str) -> Result<(), String> {
+fn run_exec(
+    cmd: &str,
+    notice: &Notice,
+    json_line: &str,
+    deadline: Option<Instant>,
+) -> Result<(), String> {
+    if deadline_expired(deadline) {
+        return Err("timed out".into());
+    }
     #[cfg(windows)]
     let mut child = Command::new("cmd")
         .args(["/C", cmd])
@@ -802,7 +918,23 @@ fn run_exec(cmd: &str, notice: &Notice, json_line: &str) -> Result<(), String> {
         let _ = stdin.write_all(json_line.as_bytes());
         let _ = stdin.write_all(b"\n");
     }
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let status = if let Some(d) = deadline {
+        loop {
+            match child.try_wait().map_err(|e| e.to_string())? {
+                Some(s) => break s,
+                None => {
+                    let Some(rem) = d.checked_duration_since(Instant::now()) else {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err("timed out".into());
+                    };
+                    std::thread::sleep(rem.min(Duration::from_millis(25)));
+                }
+            }
+        }
+    } else {
+        child.wait().map_err(|e| e.to_string())?
+    };
     if status.success() {
         Ok(())
     } else {
@@ -810,16 +942,25 @@ fn run_exec(cmd: &str, notice: &Notice, json_line: &str) -> Result<(), String> {
     }
 }
 
-fn fresh_bearer(account: &Account) -> Result<String, (String, bool)> {
+fn fresh_bearer(account: &Account, deadline: Option<Instant>) -> Result<Option<String>, (String, bool)> {
+    let Ok(budget) = remaining_budget(deadline, Duration::from_secs(15)) else {
+        return Ok(None);
+    };
     let mut session = Session::load_quietly(account).map_err(format_session_error)?;
+    session.client = impeccable_account::http::Client::with_deadline(account, budget);
     let mut captured = String::new();
-    session
-        .call(|_client, token| {
-            captured = token.to_string();
-            Ok(())
-        })
-        .map_err(format_session_error)?;
-    Ok(captured)
+    match session.call(|_client, token| {
+        captured = token.to_string();
+        Ok(())
+    }) {
+        Ok(()) => Ok(Some(captured)),
+        Err(e) => {
+            if deadline_expired(deadline) {
+                return Ok(None);
+            }
+            Err(format_session_error(e))
+        }
+    }
 }
 
 fn random_uuid_v4() -> String {
@@ -855,13 +996,17 @@ fn listen_loop(
     let listener = random_uuid_v4();
     let ws_url = events_url(&account.issuer, &listener, opts.workspace.as_deref());
     let mut tracker = DeliveryTracker::default();
+    let deadline = opts.timeout.map(|d| Instant::now() + d);
     // `--wait-one` dispatches synchronously so it exits immediately once the single matching wake succeeds.
     let pool = if !opts.wait_one && (opts.wake.is_some() || opts.exec.is_some()) {
-        Some(DispatchPool::new(opts.wake.clone(), opts.exec.clone()))
+        Some(DispatchPool::new(
+            opts.wake.clone(),
+            opts.exec.clone(),
+            deadline,
+        ))
     } else {
         None
     };
-    let deadline = opts.timeout.map(|d| Instant::now() + d);
     let mut backoff = Duration::from_secs(1);
     let mut sessions = 0usize;
     let mut seeded = opts.replay;
@@ -870,35 +1015,35 @@ fn listen_loop(
         if let Some(ref p) = pool {
             p.poll_results(&mut tracker, io);
         }
-        if deadline.is_some_and(|d| Instant::now() >= d) {
-            if let Some(ref p) = pool {
-                p.drain_in_flight(&mut tracker, io, Duration::from_secs(15));
-            }
+        if deadline_expired(deadline) {
             return Ok(ListenOutcome::TimedOut);
         }
         if let Some(limit) = max_sessions {
             if sessions >= limit {
                 if let Some(ref p) = pool {
-                    p.drain_in_flight(&mut tracker, io, Duration::from_secs(15));
+                    if let Ok(budget) = remaining_budget(deadline, Duration::from_secs(15)) {
+                        p.drain_in_flight(&mut tracker, io, budget);
+                    }
+                }
+                if deadline_expired(deadline) {
+                    return Ok(ListenOutcome::TimedOut);
                 }
                 return Ok(ListenOutcome::Done);
             }
         }
         sessions += 1;
 
-        let token = match fresh_bearer(account) {
-            Ok(t) => t,
+        let token = match fresh_bearer(account, deadline) {
+            Ok(Some(t)) => t,
+            Ok(None) => return Ok(ListenOutcome::TimedOut),
             Err((msg, fatal)) => {
                 if fatal {
                     return Err(msg);
                 }
                 io.err(&format!("{msg}\n"));
-                let wait = deadline
-                    .map(|d| d.saturating_duration_since(Instant::now()).min(backoff))
-                    .unwrap_or(backoff);
-                if wait.is_zero() {
+                let Ok(wait) = remaining_budget(deadline, backoff) else {
                     return Ok(ListenOutcome::TimedOut);
-                }
+                };
                 std::thread::sleep(wait);
                 backoff = (backoff * 2).min(Duration::from_secs(30));
                 continue;
@@ -906,13 +1051,17 @@ fn listen_loop(
         };
 
         let started = Instant::now();
-        match WsClient::connect(&ws_url, &token) {
+        match WsClient::connect(&ws_url, &token, deadline) {
             Ok(mut ws) => {
                 if !seeded {
-                    match seed_cursor(account, opts, &mut tracker, MAX_DRAIN_PAGES) {
+                    match seed_cursor(account, opts, &mut tracker, MAX_DRAIN_PAGES, deadline) {
                         Ok((_, matched_pending)) => {
                             seeded = true;
                             if let Some(notice) = matched_pending {
+                                if deadline_expired(deadline) {
+                                    tracker.slots.remove(&notice.id);
+                                    return Ok(ListenOutcome::TimedOut);
+                                }
                                 let targets = tracker.targets_for(&notice.id, TargetMask::from_opts(opts));
                                 if let Some(ref p) = pool {
                                     match p.try_submit(notice.clone(), targets) {
@@ -923,7 +1072,14 @@ fn listen_loop(
                                         }
                                     }
                                 } else {
-                                    let (remaining, err) = dispatch_notice_sync(&notice, targets, opts, io);
+                                    let (remaining, err) =
+                                        dispatch_notice_sync(&notice, targets, opts, deadline, io);
+                                    if deadline_expired(deadline) {
+                                        if !remaining.is_empty() {
+                                            tracker.record_failed(&notice.id, remaining);
+                                        }
+                                        return Ok(ListenOutcome::TimedOut);
+                                    }
                                     if let Some(e) = err {
                                         io.err(&format!("loop listen: {e}\n"));
                                     }
@@ -935,7 +1091,8 @@ fn listen_loop(
                                 }
                             }
                         }
-                        Err(e) => {
+                        Err(DrainError::TimedOut) => return Ok(ListenOutcome::TimedOut),
+                        Err(DrainError::Failed(e)) => {
                             io.err(&format!("loop listen: {e}\n"));
                             // Retry seeding on reconnect instead of falling through and replaying history.
                             if let Some(limit) = max_sessions {
@@ -943,12 +1100,9 @@ fn listen_loop(
                                     return Err(e);
                                 }
                             }
-                            let wait = deadline
-                                .map(|d| d.saturating_duration_since(Instant::now()).min(backoff))
-                                .unwrap_or(backoff);
-                            if wait.is_zero() {
+                            let Ok(wait) = remaining_budget(deadline, backoff) else {
                                 return Ok(ListenOutcome::TimedOut);
-                            }
+                            };
                             std::thread::sleep(wait);
                             backoff = (backoff * 2).min(Duration::from_secs(30));
                             continue;
@@ -961,11 +1115,13 @@ fn listen_loop(
                         &mut tracker,
                         pool.as_ref(),
                         MAX_DRAIN_PAGES,
+                        deadline,
                         io,
                     ) {
                         Ok(n) if opts.wait_one && n > 0 => return Ok(ListenOutcome::Done),
                         Ok(_) => {}
-                        Err(e) => io.err(&format!("loop listen: {e}\n")),
+                        Err(DrainError::TimedOut) => return Ok(ListenOutcome::TimedOut),
+                        Err(DrainError::Failed(e)) => io.err(&format!("loop listen: {e}\n")),
                     }
                 }
                 let mut last_ping = Instant::now();
@@ -976,20 +1132,14 @@ fn listen_loop(
                     if let Some(ref p) = pool {
                         p.poll_results(&mut tracker, io);
                     }
-                    let mut poll_wait = if tracker.has_in_flight() || tracker.needs_retry() {
+                    let poll_cap = if tracker.has_in_flight() || tracker.needs_retry() {
                         Duration::from_millis(50)
                     } else {
                         Duration::from_millis(500)
                     };
-                    if let Some(d) = deadline {
-                        let Some(rem) = d.checked_duration_since(Instant::now()) else {
-                            if let Some(ref p) = pool {
-                                p.drain_in_flight(&mut tracker, io, Duration::from_secs(15));
-                            }
-                            return Ok(ListenOutcome::TimedOut);
-                        };
-                        poll_wait = poll_wait.min(rem);
-                    }
+                    let Ok(poll_wait) = remaining_budget(deadline, poll_cap) else {
+                        return Ok(ListenOutcome::TimedOut);
+                    };
                     match ws.read_frame(poll_wait) {
                         Ok(Some(WsFrame::Text(text))) => {
                             if text == "pong" {
@@ -1005,13 +1155,19 @@ fn listen_loop(
                                         &mut tracker,
                                         pool.as_ref(),
                                         MAX_DRAIN_PAGES,
+                                        deadline,
                                         io,
                                     ) {
                                         Ok(n) if opts.wait_one && n > 0 => {
                                             return Ok(ListenOutcome::Done);
                                         }
                                         Ok(_) => {}
-                                        Err(e) => io.err(&format!("loop listen: {e}\n")),
+                                        Err(DrainError::TimedOut) => {
+                                            return Ok(ListenOutcome::TimedOut);
+                                        }
+                                        Err(DrainError::Failed(e)) => {
+                                            io.err(&format!("loop listen: {e}\n"));
+                                        }
                                     }
                                     last_retry = Instant::now();
                                 }
@@ -1026,7 +1182,14 @@ fn listen_loop(
                         Ok(Some(WsFrame::Close(code))) => {
                             if code == Some(1000) && max_sessions.is_some() {
                                 if let Some(ref p) = pool {
-                                    p.drain_in_flight(&mut tracker, io, Duration::from_secs(15));
+                                    if let Ok(budget) =
+                                        remaining_budget(deadline, Duration::from_secs(15))
+                                    {
+                                        p.drain_in_flight(&mut tracker, io, budget);
+                                    }
+                                }
+                                if deadline_expired(deadline) {
+                                    return Ok(ListenOutcome::TimedOut);
                                 }
                                 return Ok(ListenOutcome::Done);
                             }
@@ -1038,6 +1201,9 @@ fn listen_loop(
                     if let Some(ref p) = pool {
                         p.poll_results(&mut tracker, io);
                     }
+                    if deadline_expired(deadline) {
+                        return Ok(ListenOutcome::TimedOut);
+                    }
                     if tracker.needs_retry() && last_retry.elapsed() >= retry_interval {
                         match drain_deliveries(
                             account,
@@ -1045,11 +1211,13 @@ fn listen_loop(
                             &mut tracker,
                             pool.as_ref(),
                             MAX_DRAIN_PAGES,
+                            deadline,
                             io,
                         ) {
                             Ok(n) if opts.wait_one && n > 0 => return Ok(ListenOutcome::Done),
                             Ok(_) => {}
-                            Err(e) => io.err(&format!("loop listen: {e}\n")),
+                            Err(DrainError::TimedOut) => return Ok(ListenOutcome::TimedOut),
+                            Err(DrainError::Failed(e)) => io.err(&format!("loop listen: {e}\n")),
                         }
                         last_retry = Instant::now();
                     }
@@ -1067,11 +1235,21 @@ fn listen_loop(
                     backoff = Duration::from_secs(1);
                 }
             }
+            Err(WsConnectError::TimedOut) => {
+                return Ok(ListenOutcome::TimedOut);
+            }
             Err(WsConnectError::HttpStatus(401)) => {
                 // Force a fresh token refresh on the next iteration via a lightweight authenticated call.
+                let Ok(budget) = remaining_budget(deadline, Duration::from_secs(15)) else {
+                    return Ok(ListenOutcome::TimedOut);
+                };
                 let mut session = Session::load_quietly(account).map_err(|e| format_session_error(e).0)?;
+                session.client = impeccable_account::http::Client::with_deadline(account, budget);
                 let url = deliveries_url(&account.issuer, opts.workspace.as_deref(), tracker.cursor.as_deref());
                 if let Err(e) = session.call(|client, tok| client.get_json(&url, Some(tok))) {
+                    if deadline_expired(deadline) {
+                        return Ok(ListenOutcome::TimedOut);
+                    }
                     let (msg, fatal) = format_session_error(e);
                     if fatal {
                         return Err(msg);
@@ -1085,23 +1263,28 @@ fn listen_loop(
                 return Err("Loop delivery listener is not enabled on this server.".into());
             }
             Err(e) => {
+                if deadline_expired(deadline) {
+                    return Ok(ListenOutcome::TimedOut);
+                }
                 io.err(&format!("loop listen: reconnecting after {e}\n"));
             }
         }
         if let Some(limit) = max_sessions {
             if sessions >= limit {
                 if let Some(ref p) = pool {
-                    p.drain_in_flight(&mut tracker, io, Duration::from_secs(15));
+                    if let Ok(budget) = remaining_budget(deadline, Duration::from_secs(15)) {
+                        p.drain_in_flight(&mut tracker, io, budget);
+                    }
+                }
+                if deadline_expired(deadline) {
+                    return Ok(ListenOutcome::TimedOut);
                 }
                 return Ok(ListenOutcome::Done);
             }
         }
-        let wait = deadline
-            .map(|d| d.saturating_duration_since(Instant::now()).min(backoff))
-            .unwrap_or(backoff);
-        if wait.is_zero() {
+        let Ok(wait) = remaining_budget(deadline, backoff) else {
             return Ok(ListenOutcome::TimedOut);
-        }
+        };
         std::thread::sleep(wait);
         backoff = (backoff * 2).min(Duration::from_secs(30));
     }
@@ -1116,6 +1299,7 @@ enum WsConnectError {
     Tls(String),
     HttpStatus(u16),
     BadHandshake(String),
+    TimedOut,
 }
 
 impl std::fmt::Display for WsConnectError {
@@ -1126,6 +1310,7 @@ impl std::fmt::Display for WsConnectError {
             Self::Tls(e) => write!(f, "TLS error: {e}"),
             Self::HttpStatus(code) => write!(f, "HTTP {code}"),
             Self::BadHandshake(e) => write!(f, "WebSocket handshake failed: {e}"),
+            Self::TimedOut => write!(f, "timed out"),
         }
     }
 }
@@ -1140,6 +1325,13 @@ impl WsStream {
         match self {
             WsStream::Plain(s) => s.set_read_timeout(dur),
             WsStream::Tls(s) => s.sock.set_read_timeout(dur),
+        }
+    }
+
+    fn set_write_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        match self {
+            WsStream::Plain(s) => s.set_write_timeout(dur),
+            WsStream::Tls(s) => s.sock.set_write_timeout(dur),
         }
     }
 }
@@ -1209,13 +1401,56 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn connect_tcp(host: &str, port: u16, raw_url: &str) -> Result<TcpStream, WsConnectError> {
+fn connect_tcp_with_deadline(
+    host: &str,
+    port: u16,
+    deadline: Option<Instant>,
+    err_prefix: &str,
+) -> Result<TcpStream, WsConnectError> {
+    let addrs: Vec<_> = (unbracket(host), port)
+        .to_socket_addrs()
+        .map_err(|e| WsConnectError::Io(format!("{err_prefix}{e}")))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(WsConnectError::Io(format!("{err_prefix}no addresses resolved")));
+    }
+    let mut last_err: Option<io::Error> = None;
+    for addr in addrs {
+        let Ok(budget) = remaining_budget(deadline, Duration::from_secs(15)) else {
+            return Err(WsConnectError::TimedOut);
+        };
+        match TcpStream::connect_timeout(&addr, budget) {
+            Ok(tcp) => {
+                let io_budget = remaining_budget(deadline, Duration::from_secs(15))
+                    .map_err(|()| WsConnectError::TimedOut)?;
+                let _ = tcp.set_read_timeout(Some(io_budget));
+                let _ = tcp.set_write_timeout(Some(io_budget));
+                return Ok(tcp);
+            }
+            Err(e) => {
+                if deadline_expired(deadline) {
+                    return Err(WsConnectError::TimedOut);
+                }
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(WsConnectError::Io(format!(
+        "{err_prefix}{}",
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "connect failed".into())
+    )))
+}
+
+fn connect_tcp(
+    host: &str,
+    port: u16,
+    raw_url: &str,
+    deadline: Option<Instant>,
+) -> Result<TcpStream, WsConnectError> {
     let Some(proxy_raw) = impeccable_context::http::proxy_url_for(raw_url) else {
-        let tcp = TcpStream::connect((unbracket(host), port))
-            .map_err(|e| WsConnectError::Io(e.to_string()))?;
-        let _ = tcp.set_read_timeout(Some(Duration::from_secs(15)));
-        let _ = tcp.set_write_timeout(Some(Duration::from_secs(15)));
-        return Ok(tcp);
+        return connect_tcp_with_deadline(host, port, deadline, "");
     };
     let normalized = if proxy_raw.contains("://") {
         proxy_raw
@@ -1238,10 +1473,7 @@ fn connect_tcp(host: &str, port: u16, raw_url: &str) -> Result<TcpStream, WsConn
         }
     };
     let proxy_port = proxy.port().unwrap_or(default_port);
-    let mut tcp = TcpStream::connect((unbracket(proxy_host), proxy_port))
-        .map_err(|e| WsConnectError::Io(format!("proxy connect failed: {e}")))?;
-    let _ = tcp.set_read_timeout(Some(Duration::from_secs(15)));
-    let _ = tcp.set_write_timeout(Some(Duration::from_secs(15)));
+    let mut tcp = connect_tcp_with_deadline(proxy_host, proxy_port, deadline, "proxy connect failed: ")?;
 
     match scheme {
         "http" => {
@@ -1392,7 +1624,11 @@ fn connect_tcp(host: &str, port: u16, raw_url: &str) -> Result<TcpStream, WsConn
 }
 
 impl WsClient {
-    fn connect(raw_url: &str, bearer: &str) -> Result<Self, WsConnectError> {
+    fn connect(
+        raw_url: &str,
+        bearer: &str,
+        deadline: Option<Instant>,
+    ) -> Result<Self, WsConnectError> {
         let parsed = Url::parse(raw_url).map_err(|e| WsConnectError::InvalidUrl(e.to_string()))?;
         let tls = match parsed.scheme() {
             "wss" => true,
@@ -1403,7 +1639,7 @@ impl WsClient {
             .host_str()
             .ok_or_else(|| WsConnectError::InvalidUrl("missing host".into()))?;
         let port = parsed.port_or_known_default().unwrap_or(if tls { 443 } else { 80 });
-        let tcp = connect_tcp(host, port, raw_url)?;
+        let tcp = connect_tcp(host, port, raw_url, deadline)?;
 
         let mut stream = if tls {
             let server_name = rustls::pki_types::ServerName::try_from(unbracket(host).to_string())
@@ -1438,10 +1674,20 @@ impl WsClient {
              Sec-WebSocket-Version: 13\r\n\
              Authorization: Bearer {bearer}\r\n\r\n"
         );
+        let write_budget =
+            remaining_budget(deadline, Duration::from_secs(15)).map_err(|()| WsConnectError::TimedOut)?;
+        let _ = stream.set_write_timeout(Some(write_budget));
+        let _ = stream.set_read_timeout(Some(write_budget));
         stream
             .write_all(req.as_bytes())
             .and_then(|()| stream.flush())
-            .map_err(|e| WsConnectError::Io(e.to_string()))?;
+            .map_err(|e| {
+                if deadline_expired(deadline) {
+                    WsConnectError::TimedOut
+                } else {
+                    WsConnectError::Io(e.to_string())
+                }
+            })?;
 
         let mut head = Vec::with_capacity(512);
         let mut tmp = [0u8; 512];
@@ -1449,7 +1695,16 @@ impl WsClient {
             if head.len() > 8_192 {
                 return Err(WsConnectError::BadHandshake("response headers too large".into()));
             }
-            let n = stream.read(&mut tmp).map_err(|e| WsConnectError::Io(e.to_string()))?;
+            let read_budget = remaining_budget(deadline, Duration::from_secs(15))
+                .map_err(|()| WsConnectError::TimedOut)?;
+            let _ = stream.set_read_timeout(Some(read_budget));
+            let n = stream.read(&mut tmp).map_err(|e| {
+                if deadline_expired(deadline) {
+                    WsConnectError::TimedOut
+                } else {
+                    WsConnectError::Io(e.to_string())
+                }
+            })?;
             if n == 0 {
                 return Err(WsConnectError::BadHandshake("eof during handshake".into()));
             }
@@ -2086,13 +2341,13 @@ mod tests {
         let (mut io, _captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
 
         // First drain fails on notice 1, succeeds on notice 2, returns Err (exit 1 in --once).
-        let first = drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io);
+        let first = drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, None, &mut io);
         assert!(first.is_err());
         assert_eq!(tracker.cursor, None);
         assert!(tracker.needs_retry());
 
         // Second drain retries ONLY notice 1 (notice 2 is in seen), then advances cursor past both.
-        let second = drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io);
+        let second = drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, None, &mut io);
         assert_eq!(second.unwrap(), 1);
         assert_eq!(
             tracker.cursor.as_deref(),
@@ -2161,7 +2416,7 @@ mod tests {
         };
         let mut tracker = DeliveryTracker::default();
         let (mut io, captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
-        let count = drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io).unwrap();
+        let count = drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, None, &mut io).unwrap();
         srv.join().unwrap();
         assert_eq!(count, 12);
         let out = String::from_utf8(captured.stdout.borrow().clone()).unwrap();
@@ -2191,8 +2446,12 @@ mod tests {
         let cap_account = seed_signed_in_account(&tmp, &format!("http://{cap_addr}"));
         let mut cap_tracker = DeliveryTracker::default();
         let (mut cap_io, _) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
-        let err = drain_deliveries(&cap_account, &opts, &mut cap_tracker, None, 2, &mut cap_io)
-            .unwrap_err();
+        let err = match drain_deliveries(&cap_account, &opts, &mut cap_tracker, None, 2, None, &mut cap_io)
+            .unwrap_err()
+        {
+            DrainError::Failed(msg) => msg,
+            DrainError::TimedOut => panic!("expected page-cap failure, got timeout"),
+        };
         cap_srv.join().unwrap();
         let _ = std::fs::remove_dir_all(&tmp);
         assert!(err.contains("exceeded 2 pages"));
@@ -2215,7 +2474,7 @@ mod tests {
             write_server_frame_raw(&mut s, true, 0x0, br#""deliveries"}"#);
         });
 
-        let mut ws = WsClient::connect(&format!("ws://{addr}/events"), "tok").unwrap();
+        let mut ws = WsClient::connect(&format!("ws://{addr}/events"), "tok", None).unwrap();
         assert_eq!(
             ws.read_frame(Duration::from_secs(2)).unwrap(),
             Some(WsFrame::Ping(b"hb".to_vec()))
@@ -2358,7 +2617,7 @@ mod tests {
             std::env::remove_var("no_proxy");
             std::env::set_var("HTTP_PROXY", &proxy_url);
         }
-        let ws_res = WsClient::connect("ws://proxy-target.invalid/cli/v1/needs-you/events", "tok");
+        let ws_res = WsClient::connect("ws://proxy-target.invalid/cli/v1/needs-you/events", "tok", None);
         for (k, v) in saved {
             // SAFETY: serialized by PROXY_TEST_LOCK in unit tests.
             unsafe {
@@ -2512,7 +2771,7 @@ mod tests {
         let (mut io, _) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
 
         // Drain 1: --wake fails (400), --exec succeeds. Only --wake stays pending.
-        assert!(drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io).is_err());
+        assert!(drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, None, &mut io).is_err());
         assert_eq!(
             tracker.targets_for("01a26600-0000-7000-8000-000000000501", TargetMask::from_opts(&opts)),
             TargetMask { wake: true, exec: false }
@@ -2520,7 +2779,7 @@ mod tests {
 
         // Drain 2: retries ONLY --wake; --exec must NOT run a second time.
         assert_eq!(
-            drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io).unwrap(),
+            drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, None, &mut io).unwrap(),
             1
         );
         api_thread.join().unwrap();
@@ -2895,5 +3154,240 @@ mod tests {
 
         assert_eq!(outcome, ListenOutcome::TimedOut);
         assert!(captured.stdout.borrow().is_empty());
+    }
+
+    #[test]
+    fn seed_cursor_failed_matched_item_is_retried_even_when_followed_by_unrelated_notice() {
+        let api_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            let mut ws_handle = None;
+            while delivery_calls < 2 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                    ws_handle = Some(std::thread::spawn(move || {
+                        let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+                        let _ = read_client_frame(&mut s);
+                        write_server_frame(&mut s, 0x1, b"pong");
+                        std::thread::sleep(Duration::from_millis(600));
+                    }));
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    // On retry (call 2), cursor must NOT have advanced past the matched notice!
+                    assert!(
+                        !first_line.contains("after=01a26600-0000-7000-8000-000000000902"),
+                        "cursor advanced past failed matched notice: {first_line}"
+                    );
+                    let body = json!({
+                        "items": [
+                            {
+                                "id": "01a26600-0000-7000-8000-000000000901",
+                                "itemId": "card-retry-seed",
+                                "workspace": "-",
+                                "state": "answered",
+                                "questionKey": null,
+                                "session": null
+                            },
+                            {
+                                "id": "01a26600-0000-7000-8000-000000000902",
+                                "itemId": "card-unrelated",
+                                "workspace": "-",
+                                "state": "answered",
+                                "questionKey": null,
+                                "session": null
+                            }
+                        ],
+                        "next": null
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    s.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+            if let Some(h) = ws_handle {
+                h.join().unwrap();
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-seed-retry-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let marker = tmp.join("attempts");
+        #[cfg(not(windows))]
+        let exec_cmd = format!(
+            "if [ ! -f '{}' ]; then touch '{}'; exit 1; fi; cat > '{}.json'",
+            marker.display(),
+            marker.display(),
+            marker.display()
+        );
+        #[cfg(windows)]
+        let exec_cmd = format!(
+            "if not exist \"{0}\" (type nul > \"{0}\" & exit /b 1) else (findstr \"^\" > \"{0}.json\")",
+            marker.display()
+        );
+
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let opts = Options {
+            item: Some("card-retry-seed".into()),
+            exec: Some(exec_cmd),
+            wait_one: true,
+            timeout: Some(Duration::from_secs(5)),
+            ..Options::default()
+        };
+        let (mut io, _) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        let outcome =
+            listen_loop(&account, &opts, &mut io, None, Duration::from_millis(50)).unwrap();
+        api_thread.join().unwrap();
+        let delivered = std::fs::read_to_string(format!("{}.json", marker.display())).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::Done);
+        let v: Value = serde_json::from_str(delivered.trim()).unwrap();
+        assert_eq!(v["itemId"], "card-retry-seed");
+    }
+
+    #[test]
+    fn wait_one_timeout_bounds_slow_deliveries_and_never_dispatches_late() {
+        let api_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            while delivery_calls < 1 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    // Stall past the 1s --timeout before answering with a matching notice.
+                    std::thread::sleep(Duration::from_millis(1600));
+                    let body = json!({
+                        "items": [{
+                            "id": "01a26600-0000-7000-8000-000000000951",
+                            "itemId": "card-late",
+                            "workspace": "-",
+                            "state": "answered",
+                            "questionKey": null,
+                            "session": null
+                        }],
+                        "next": null
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-slow-http-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let opts = Options {
+            item: Some("card-late".into()),
+            wait_one: true,
+            timeout: Some(Duration::from_secs(1)),
+            ..Options::default()
+        };
+        let (mut io, captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        let start = Instant::now();
+        let outcome = listen_loop(&account, &opts, &mut io, None, RETRY_INTERVAL).unwrap();
+        let elapsed = start.elapsed();
+        api_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::TimedOut);
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "timed out too late: {elapsed:?}"
+        );
+        assert!(
+            captured.stdout.borrow().is_empty(),
+            "must not dispatch a notice after deadline"
+        );
+    }
+
+    #[test]
+    fn wait_one_timeout_kills_slow_exec_and_returns_timed_out() {
+        let api_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            while delivery_calls < 1 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    let body = json!({
+                        "items": [{
+                            "id": "01a26600-0000-7000-8000-000000000961",
+                            "itemId": "card-slow-exec",
+                            "workspace": "-",
+                            "state": "answered",
+                            "questionKey": null,
+                            "session": null
+                        }],
+                        "next": null
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-slow-exec-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        #[cfg(not(windows))]
+        let slow_cmd = "sleep 10".to_string();
+        #[cfg(windows)]
+        let slow_cmd = "ping -n 11 127.0.0.1 >nul".to_string();
+        let opts = Options {
+            item: Some("card-slow-exec".into()),
+            exec: Some(slow_cmd),
+            wait_one: true,
+            timeout: Some(Duration::from_secs(1)),
+            ..Options::default()
+        };
+        let (mut io, _) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        let start = Instant::now();
+        let outcome = listen_loop(&account, &opts, &mut io, None, RETRY_INTERVAL).unwrap();
+        let elapsed = start.elapsed();
+        api_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::TimedOut);
+        assert!(
+            elapsed < Duration::from_millis(1600),
+            "slow --exec outlasted --timeout: {elapsed:?}"
+        );
     }
 }
