@@ -1327,12 +1327,14 @@ describe('walk worker', () => {
   // moved on while it was taken or its title read (`moved`): the picture and the title would be of the next page. Its
   // title goes with its picture only, and neither to a server that never said it takes them (`older`).
   // `remote`: Continue said where the journey was started, which this build tells the other end it takes: a word
-  // while the 401 still holds is refused as a press would be, the next one after it is gone goes on.
+  // while the sign-in still shows is refused, an empty password field on the same page included, which a press in the
+  // panel goes past (the first row); the next one after it is gone goes on.
   let blankFields;
   for (const [sign, show, pictured, unblank = false, older = false, remote = false] of [
     ['a visible password field', () => { fresh('s1'); page.seen = { password: true }; }, true],
     ['a move to a sign-in host', () => { fresh('s2'); fire('Fetch.requestPaused', { requestId: 'r1', resourceType: 'Document', frameId: 'main', request: { url: 'https://accounts.google.com/signin' } }); }, false],
     ['a 401 asking for a password', () => { page.seen = { status: 401 }; fresh('l2'); fire('Network.responseReceived', { type: 'Document', frameId: 'main', loaderId: 'l2', requestId: 'r2', response: { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="x"' } } }); }, false],
+    ['a visible password field, continued from where the journey was started', () => { fresh('s3'); page.seen = { password: true }; }, true, false, false, true],
     ['a 401, continued from where the journey was started', () => { page.seen = { status: 401 }; fresh('l3'); fire('Network.responseReceived', { type: 'Document', frameId: 'main', loaderId: 'l3', requestId: 'r3', response: { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="x"' } } }); }, false, false, false, true],
     ['a password field Chrome filled, on a page a frame of which can’t be drawn blank', () => { fresh('s4'); page.seen = { password: true, filled: true }; }, false, true],
     ['a visible password field, the tab moving on as it is pictured', () => {
@@ -1403,8 +1405,10 @@ describe('walk worker', () => {
           for (let turn = 0; turn < 40 && current().state !== 'walking'; turn++) await settle(5);
           assert.deepEqual([words[1].open(), told.at(-1).event], [false, 'resumed']);
         } else {
-          page.seen = {};
+          // Pressed in the panel, an empty password field still on the same page is the person's word it is done.
+          if (sign !== 'a visible password field') page.seen = {};
           assert.equal(await command('resume'), true);
+          page.seen = {};
         }
       } finally {
         continuesFrom(null);
