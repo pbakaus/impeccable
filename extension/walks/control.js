@@ -6,7 +6,7 @@ import { unseen, whenPressed, withoutBadge } from './badge.js';
 import { resultLink } from './handoff.js';
 import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
 import { current, dispatch, onView, ready } from './store.js';
-import { ON_TAB, detachAction, isLive } from './view.js';
+import { ASK_SHOWN, ON_TAB, detachAction, isLive } from './view.js';
 
 /** Ops the hub may always ask: opening and letting go, a look at the tab, and what it tells the panel. */
 const FREE = new Set(['open', 'close', 'tab', 'brief', 'step', 'checks', 'finish']);
@@ -196,6 +196,18 @@ export function withdrawJourney() {
   if (journeyAsking) dispatch({ type: 'unwait' });
 }
 
+/**
+ * The question for a submit the server did not mark, cut once, so the panel shows just what the server is told (it keeps
+ * a question of one line and at most 300 characters as it is, and words a longer one its own way, which no answer
+ * matches): one line, the page's label shortened to what the panel shows.
+ */
+function submitAsk(label) {
+  const line = String(label).replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
+  const what = `Submit "${line}"`;
+  if (what.length <= ASK_SHOWN) return what;
+  return `Submit "${line.slice(0, ASK_SHOWN - 11).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…"`;
+}
+
 /** A click or key the server marked (`ask`: delete, pay or send) is done only once the person says yes to it. */
 const askOf = (name, req) => (ACTS.has(name) && req?.ask && typeof req.ask === 'object' && req.action !== 'up' && req.action !== 'move' ? { kind: req.ask.kind, what: req.ask.what } : null);
 
@@ -243,7 +255,7 @@ for (const [name, run] of Object.entries(ops)) {
           checked = true;
           // Looked at as the press will be made, with the badge out of the way: else a submit under it goes unasked.
           const control = await submitIn(name, req, withoutBadge);
-          if (control) [ask, agreed] = [{ kind: 'send', what: control === UNREADABLE ? 'Press something it can’t read' : `Submit "${control}"` }, false];
+          if (control) [ask, agreed] = [{ kind: 'send', what: control === UNREADABLE ? 'Press something it can’t read' : submitAsk(control) }, false];
           continue;
         }
         if (!agreed) {

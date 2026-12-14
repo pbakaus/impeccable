@@ -2744,7 +2744,8 @@ describe('walk worker', () => {
     const field = node('x-field', '', {}, post, false);
     const darkMode = node('x-switch', '', { role: 'switch', 'aria-label': 'Dark mode' }, null, false);
     const at = { 13: shadowed(node('button', '', { type: 'button' }), darkMode), 10: shadowed(node('svg', '', {}, null, false), icon), 11: { nodeType: 3, parentElement: deleteButton }, 12: shadowed(node('button', 'Go', { type: 'submit' }), field),
-      1: node('button', 'Add to basket', { type: 'button' }), 2: node('button', 'Go', {}, search), 3: node('button', 'Filter', {}, filter), 4: node('a', 'Order history', { href: '/orders' }), 5: node('button', 'Place order', {}, post), 6: node('iframe', '', {}, null, false), 7: node('button', 'Pay now', {}, post), 9: node('app-card', 'Details', {}, null, false) };
+      1: node('button', 'Add to basket', { type: 'button' }), 2: node('button', 'Go', {}, search), 3: node('button', 'Filter', {}, filter), 4: node('a', 'Order history', { href: '/orders' }), 5: node('button', 'Place order', {}, post), 6: node('iframe', '', {}, null, false), 7: node('button', 'Pay now', {}, post), 9: node('app-card', 'Details', {}, null, false),
+      14: node('button', 'Pay', { 'aria-label': `pay ${'and confirm '.repeat(40)}` }, post), 15: node('button', 'Place\norder', { title: 'Place\norder\tnow' }, post) };
     const dom = vm.createContext({ document: { elementFromPoint: (x) => (x === 7 ? node('div', '', {}, null, false) : at[x] ?? null), activeElement: null } });
     const was = answers['Runtime.evaluate'];
     answers['Runtime.evaluate'] = (params) => (/submitsAt/.test(params.expression) ? { result: { value: vm.runInContext(params.expression, dom) } } : was(params));
@@ -2765,12 +2766,14 @@ describe('walk worker', () => {
     };
     const pressed = (from) => sent.slice(from).filter((m) => m === 'Input.dispatchMouseEvent' || m === 'Input.dispatchKeyEvent').length;
     /** Does the deed and answers any question it puts with `answer`: what was asked, and whether it was done. */
+    let shown = null;
     const tried = async (op, req, answer = 'no') => {
       const from = sent.length;
       const heard = told.length;
       const deed = ops[op](req).then(() => true, (err) => err.name);
       await settle(20);
       const asked = current().ask;
+      shown = asked?.what ?? null;
       if (asked) await command(answer);
       return { asked: asked ? [asked.kind, asked.what.includes('"')] : null, told: told.slice(heard).filter((m) => m.event === 'asking').map((m) => [m.kind, m.what === asked?.what]), done: await deed, pressed: pressed(from) > 0 };
     };
@@ -2797,6 +2800,12 @@ describe('walk worker', () => {
       assert.deepEqual((await tried('mouse', { action: 'click', x: 7, y: 1 })).asked, ['send', true], 'a "Pay now" inside a closed shadow root, by name');
       assert.deepEqual((await tried('mouse', { action: 'click', x: 8, y: 1 })).asked, ['send', false], 'a point Chrome couldn’t hit-test');
       assert.deepEqual(await tried('mouse', { action: 'click', x: 9, y: 1 }), NOT_ASKED, 'a light-DOM custom element, harmless');
+      // The question the server keeps is one line of at most 300 characters: a long or broken label is cut once, and the
+      // panel shows what the server is told.
+      for (const [x, label] of [[14, 'a long label'], [15, 'a label with line breaks']]) {
+        assert.deepEqual((await tried('mouse', { action: 'click', x, y: 1 })).told, [['send', true]], label);
+        assert.ok(shown.length <= 300 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(shown), label);
+      }
       // A press inside a shadow root is the press of the control around it, crossing to the host (cross-model read).
       assert.deepEqual((await tried('mouse', { action: 'click', x: 10, y: 1 })).asked, ['send', true], 'an icon in a component, in a "Pay now"');
       assert.deepEqual((await tried('mouse', { action: 'click', x: 11, y: 1 })).asked, ['send', true], 'the text of a "Delete"');
