@@ -494,7 +494,7 @@ function clickByText(wanted, opts) {
     return `${Math.round(b.width / 8)}x${Math.round(b.height / 8)}`;
   };
   const kindWord = /^(?:pictures?|images?|photos?|photographs?|avatars?|thumbnails?|portraits?|pics?)$/;
-  const shots = nth && opts?.any && /\b(?:pictures?|images?|photos?|photographs?|avatars?|thumbnails?|portraits?|pics?)\b/i.test(wanted) && (!best || best.score < 4) ? candidates.filter((el) => {
+  const shots = nth && opts?.any && /\b(?:pictures?|images?|photos?|photographs?|avatars?|thumbnails?|portraits?|pics?)\b/i.test(wanted) && (!best || best.score - (within?.contains && encloses(within, best.el) ? 3 : 0) < 4) ? candidates.filter((el) => {
     const b = el.getBoundingClientRect();
     return el.tagName.toLowerCase() === "img" && b.width >= 16 && b.height >= 16 && (!within?.contains || encloses(within, el));
   }) : [];
@@ -2938,4 +2938,4 @@ export const atAPoint = Object.freeze(["clickByText","confirmingControl","fieldR
 export const noSecrets = Object.freeze({"typeInto":3,"fieldReads":1});
 
 /** This file's and consent-rules.js's hash (sha-256 of the two, this line left out): the hello says it. */
-export const HASH = '26fcedab097d6d71';
+export const HASH = '4fd1dcfd15cee2eb';
