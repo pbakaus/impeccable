@@ -1230,3 +1230,113 @@ fn critique_400_and_413_surface_server_detail_without_blaming_update() {
     assert!(!line413.contains("npx impeccable update"), "{line413}");
     assert_eq!(fake.hits("/cli/v1/critiques"), 2, "413 must not retry");
 }
+
+#[test]
+fn critique_uploads_flag_gates_writes_and_frames_silently_while_forget_still_works() {
+    let fake = Fake::start();
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.critiques = true;
+        k.critique_uploads_off = true;
+    }
+    let env = fake.env("critique-uploads-flag");
+    login(&env);
+    let root = Path::new(&env["IMPECCABLE_HOME"]);
+    std::fs::write(root.join("report.md"), "Report").unwrap();
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    impeccable_account::uploads::seed(
+        &account,
+        &[
+            impeccable_account::uploads::Kind::Critiques,
+            impeccable_account::uploads::Kind::Screenshots,
+        ],
+    );
+    let clear_flag_cache = || {
+        let _ = std::fs::remove_file(account.dir().join("critique-uploads-offered"));
+    };
+
+    // 1. Flag explicitly false: local report saved, silent (zero upload prose, zero prompts),
+    //    zero POST /cli/v1/critiques, zero GET /cli/v1/sharing, critique-frames is a silent no-op.
+    let sharing_before = fake.hits("/cli/v1/sharing");
+    let out = write(&env, root);
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(said(&out), "", "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0);
+    assert_eq!(fake.hits("/cli/v1/sharing"), sharing_before);
+
+    // Even under DO_NOT_TRACK=1, do not advertise uploads while the flag is off (and make 0 requests).
+    let meta_before = fake.hits("/.well-known/oauth-authorization-server");
+    let mut dnt_env = env.clone();
+    dnt_env.insert("DO_NOT_TRACK".into(), "1".into());
+    let dnt_out = write(&dnt_env, root);
+    assert!(dnt_out.status.success());
+    assert!(dnt_out.stderr.is_empty());
+    assert_eq!(said(&dnt_out), "", "{}", String::from_utf8_lossy(&dnt_out.stdout));
+    assert_eq!(fake.hits("/.well-known/oauth-authorization-server"), meta_before);
+
+    let state = impeccable_account::store::Store::new(&account).state().unwrap();
+    let frames = impeccable(
+        &env,
+        root,
+        &[
+            "critique-frames",
+            "11111111-2222-4333-8444-555555555555",
+            &state.login.to_string(),
+            "http://127.0.0.1:9/page",
+            "Home",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(frames.status.success());
+    assert!(frames.stdout.is_empty());
+    assert!(frames.stderr.is_empty());
+    assert_eq!(fake.hits("/cli/v1/sharing"), sharing_before);
+
+    // `critiques forget` MUST still work while uploads are flagged off.
+    let forget = impeccable(&env, root, &["critiques", "forget"]).output().unwrap();
+    assert!(forget.status.success(), "{}", String::from_utf8_lossy(&forget.stderr));
+    assert!(String::from_utf8_lossy(&forget.stdout).contains("Critique history deleted"));
+    assert_eq!(fake.hits("/cli/v1/critiques/forget"), 1);
+
+    // Re-enable local sync and consent for subsequent flag cases.
+    assert!(impeccable(&env, root, &["critiques", "on"]).output().unwrap().status.success());
+    impeccable_account::uploads::seed(&account, &[impeccable_account::uploads::Kind::Critiques]);
+
+    // 2. Missing field (older server) fails closed silently.
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.critique_uploads_off = false;
+        k.critique_uploads_omitted = true;
+    }
+    clear_flag_cache();
+    let out = write(&env, root);
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    assert_eq!(said(&out), "");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0);
+
+    // 3. Metadata error (HTTP 500) fails closed silently.
+    fake.knobs.lock().unwrap().critique_uploads_omitted = false;
+    fake.route("GET", "/.well-known/oauth-authorization-server", 500, vec![], "{}");
+    clear_flag_cache();
+    let out = write(&env, root);
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    assert_eq!(said(&out), "");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0);
+
+    // 4. Flag true: uploads proceed normally with full receipt.
+    fake.knobs
+        .lock()
+        .unwrap()
+        .routes
+        .remove(&("GET".into(), "/.well-known/oauth-authorization-server".into()));
+    clear_flag_cache();
+    let out = write(&env, root);
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    assert!(said(&out).starts_with("Saved to Impeccable:"), "{}", said(&out));
+    assert_eq!(fake.hits("/cli/v1/critiques"), 1);
+}
