@@ -134,35 +134,64 @@ pub fn check_product(product: Option<&str>, product_path: &str) -> Vec<Finding> 
     out
 }
 
-/// Android app modules: a manifest that declares an activity is an app with
-/// screens (a library module's manifest usually declares none).
-const ANDROID_MANIFESTS: [&str; 3] =
-    ["app/src/main/AndroidManifest.xml", "src/main/AndroidManifest.xml", "androidApp/src/main/AndroidManifest.xml"];
-/// Folders whose `*.xcodeproj` is the app's: the project root itself, and the
-/// iOS half of a Kotlin Multiplatform project.
-const XCODE_PROJECT_DIRS: [&str; 2] = ["", "iosApp"];
+/// Folders never searched for app markers: dependencies and build output.
+const MARKER_SKIP_DIRS: [&str; 9] =
+    ["node_modules", "Pods", "Carthage", "build", "DerivedData", "SourcePackages", ".build", "vendor", "dist"];
 
-/// An Xcode project in `dir` (or its `iosApp/`) that builds for iPhone or iPad.
-/// A macOS-only project is not iOS, so the project file has to say so.
-fn has_ios_xcode_project(dir: &str) -> bool {
-    XCODE_PROJECT_DIRS.iter().any(|rel| {
-        let base = if rel.is_empty() { dir.to_string() } else { jsp::join(&[dir, rel]) };
-        read_dir_entries(&base).is_some_and(|entries| {
-            entries.iter().any(|e| {
-                e.is_dir
-                    && e.name.ends_with(".xcodeproj")
-                    && safe_read(&jsp::join(&[&base, &e.name, "project.pbxproj"])).is_some_and(|pbx| {
-                        pbx.contains("SDKROOT = iphoneos") || pbx.contains("iphoneos iphonesimulator")
-                    })
+/// Where an app's project can sit: the root, each top-level folder, and one
+/// more level under top-level folders whose name says ios, android or app
+/// (`ios-app/Tivi/`, `android-app/app/`). Listings only, never a tree walk.
+fn marker_dirs(dir: &str) -> Vec<String> {
+    let mut dirs = vec![dir.to_string()];
+    let Some(entries) = read_dir_entries(dir) else { return dirs };
+    for e in entries.iter().filter(|e| e.is_dir && !e.name.starts_with('.') && !MARKER_SKIP_DIRS.contains(&e.name.as_str())) {
+        if e.name.ends_with(".xcodeproj") || e.name.ends_with(".xcworkspace") {
+            continue;
+        }
+        let child = jsp::join(&[dir, &e.name]);
+        let lower = e.name.to_lowercase();
+        if lower.contains("ios") || lower.contains("android") || lower.contains("app") {
+            if let Some(grand) = read_dir_entries(&child) {
+                for g in grand.iter().filter(|g| g.is_dir && !g.name.starts_with('.') && !g.name.ends_with(".xcodeproj")) {
+                    dirs.push(jsp::join(&[&child, &g.name]));
+                }
+            }
+        }
+        dirs.push(child);
+    }
+    dirs
+}
+
+/// XcodeGen's `project.yml` targets iOS when it names the platform or an iOS
+/// deployment target (generated projects often don't commit `project.pbxproj`).
+static XCODEGEN_IOS_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"(?m)^\s*(platform:\s*\[?\s*iOS\b|iOS:\s*['"]?\d)"#).unwrap());
+
+/// An Xcode project that builds for iPhone or iPad. A macOS-only project is
+/// not iOS, so the project file has to say so.
+fn has_ios_xcode_project(dirs: &[String]) -> bool {
+    dirs.iter().any(|base| {
+        safe_read(&jsp::join(&[base, "project.yml"])).is_some_and(|y| XCODEGEN_IOS_RE.is_match(&y))
+            || read_dir_entries(base).is_some_and(|entries| {
+                entries.iter().any(|e| {
+                    e.is_dir
+                        && e.name.ends_with(".xcodeproj")
+                        && safe_read(&jsp::join(&[base, &e.name, "project.pbxproj"])).is_some_and(|pbx| {
+                            pbx.contains("SDKROOT = iphoneos")
+                                || pbx.contains("iphoneos iphonesimulator")
+                                || pbx.contains("IPHONEOS_DEPLOYMENT_TARGET")
+                        })
+                })
             })
-        })
     })
 }
 
-fn has_android_app_manifest(dir: &str) -> bool {
-    ANDROID_MANIFESTS
-        .iter()
-        .any(|rel| safe_read(&jsp::join(&[dir, rel])).is_some_and(|m| m.contains("<activity")))
+/// An Android app module: a manifest that declares an activity is an app with
+/// screens (a library module's manifest usually declares none).
+fn has_android_app_manifest(dirs: &[String]) -> bool {
+    dirs.iter().any(|base| {
+        safe_read(&jsp::join(&[base, "src/main/AndroidManifest.xml"])).is_some_and(|m| m.contains("<activity"))
+    })
 }
 
 /// Native project markers in `dir`: the files and package.json dependencies
@@ -181,10 +210,11 @@ fn native_evidence_at(dir: &str) -> Vec<NativeEvidence> {
             evidence.push(NativeEvidence { platform, reason });
         }
     }
-    if !evidence.iter().any(|e| e.platform == "ios") && has_ios_xcode_project(dir) {
+    let dirs = marker_dirs(dir);
+    if !evidence.iter().any(|e| e.platform == "ios") && has_ios_xcode_project(&dirs) {
         evidence.push(NativeEvidence { platform: "ios", reason: "an Xcode project that builds for iOS" });
     }
-    if !evidence.iter().any(|e| e.platform == "android") && has_android_app_manifest(dir) {
+    if !evidence.iter().any(|e| e.platform == "android") && has_android_app_manifest(&dirs) {
         evidence.push(NativeEvidence { platform: "android", reason: "an Android app manifest" });
     }
     if let Some(pkg) = read_json(&jsp::join(&[dir, "package.json"])) {
