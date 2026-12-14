@@ -125,6 +125,154 @@ fn is_native(platform: Option<&str>) -> bool {
     matches!(platform, Some("ios") | Some("android") | Some("adaptive"))
 }
 
+fn optional_claude_config_dir(cwd: &str, env: &Env) -> Option<String> {
+    if let Some(dir) = env_nonempty(env, "CLAUDE_CONFIG_DIR") {
+        return Some(jsp::resolve(cwd, &[dir]));
+    }
+    let home = crate::util::homedir(env);
+    if home.is_empty() {
+        return None;
+    }
+    Some(jsp::join(&[&home, ".claude"]))
+}
+
+fn is_impeccable_plugin_key(key: &str) -> bool {
+    key == "impeccable" || key.starts_with("impeccable@")
+}
+
+fn plugin_root_has_design_hook(plugin_root: &str) -> bool {
+    let manifest = jsp::join(&[plugin_root, "hooks", "hooks.json"]);
+    read_json(&manifest)
+        .and_then(|raw| crate::hook_markers::active_manifest_hook_subtree(&raw))
+        .is_some_and(|hooks| crate::staleness::js_truthy(&hooks) && value_has_hook_marker(&hooks))
+}
+
+fn plugin_root_from_skill_dir(skill_dir: &str) -> Option<String> {
+    let skills_dir = jsp::dirname(skill_dir);
+    if jsp::basename(&skills_dir) != "skills" {
+        return None;
+    }
+    let root = jsp::dirname(&skills_dir);
+    (root != skills_dir).then_some(root)
+}
+
+fn same_resolved_path(a: &str, b: &str) -> bool {
+    let ra = jsp::resolve(a, &[]);
+    let rb = jsp::resolve(b, &[]);
+    if cfg!(windows) {
+        ra.eq_ignore_ascii_case(&rb)
+    } else {
+        ra == rb
+    }
+}
+
+fn installed_plugin_entry_matches(entry: &Value, roots: &[String]) -> bool {
+    let Some(obj) = entry.as_object() else { return false };
+    let scope = obj.get("scope").and_then(Value::as_str).unwrap_or("");
+    if matches!(scope, "project" | "local") {
+        let Some(project_path) = obj.get("projectPath").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        if !roots.iter().any(|r| same_resolved_path(r, project_path)) {
+            return false;
+        }
+    }
+    obj.get("installPath")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .is_some_and(plugin_root_has_design_hook)
+}
+
+fn plugin_cache_has_design_hook(claude_dir: &str, key: &str) -> bool {
+    let Some((name, marketplace)) = key.split_once('@') else { return false };
+    let safe = |s: &str| !s.is_empty() && s != "." && s != ".." && !s.contains('/') && !s.contains('\\');
+    if !safe(name) || !safe(marketplace) {
+        return false;
+    }
+    let base = jsp::join(&[claude_dir, "plugins", "cache", marketplace, name]);
+    if plugin_root_has_design_hook(&base) {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(&base) else { return false };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() && plugin_root_has_design_hook(&path.to_string_lossy()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether an Impeccable Claude Code plugin (e.g. `impeccable@impeccable`) is
+/// enabled in project or user `enabledPlugins` settings and backed by a plugin
+/// `hooks/hooks.json` carrying a live Impeccable launcher design hook (#2137).
+/// Higher-precedence settings (`settings.local.json` over `settings.json`,
+/// project over user) override lower-precedence ones, and `disableAllHooks: true`
+/// disables plugin hooks too.
+pub fn claude_plugin_hook_active(roots: &[String], cwd: &str, env: &Env, skill_dir: Option<&str>) -> bool {
+    let claude_dir = optional_claude_config_dir(cwd, env);
+    let mut settings_files: Vec<String> = Vec::new();
+    if let Some(dir) = &claude_dir {
+        settings_files.push(jsp::join(&[dir, "settings.json"]));
+        settings_files.push(jsp::join(&[dir, "settings.local.json"]));
+    }
+    for root in roots.iter().rev() {
+        settings_files.push(jsp::join(&[root, ".claude", "settings.json"]));
+        settings_files.push(jsp::join(&[root, ".claude", "settings.local.json"]));
+    }
+    let mut states: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    let mut disable_all_hooks = false;
+    for path in &settings_files {
+        let Some(raw) = read_json(path) else { continue };
+        if let Some(b) = raw.get("disableAllHooks").and_then(Value::as_bool) {
+            disable_all_hooks = b;
+        }
+        if let Some(enabled) = raw.get("enabledPlugins").and_then(Value::as_object) {
+            for (key, val) in enabled {
+                if is_impeccable_plugin_key(key) {
+                    if let Some(b) = val.as_bool() {
+                        states.insert(key.clone(), b);
+                    }
+                }
+            }
+        }
+    }
+    if disable_all_hooks {
+        return false;
+    }
+    let enabled_keys: Vec<String> = states
+        .into_iter()
+        .filter_map(|(k, v)| v.then_some(k))
+        .collect();
+    if enabled_keys.is_empty() {
+        return false;
+    }
+    if skill_dir
+        .and_then(plugin_root_from_skill_dir)
+        .is_some_and(|root| plugin_root_has_design_hook(&root))
+    {
+        return true;
+    }
+    let Some(dir) = claude_dir else { return false };
+    if let Some(raw) = read_json(&jsp::join(&[&dir, "plugins", "installed_plugins.json"])) {
+        let plugins_map = raw.get("plugins").and_then(Value::as_object).or_else(|| raw.as_object());
+        if let Some(plugins) = plugins_map {
+            for key in &enabled_keys {
+                let Some(entry) = plugins.get(key) else { continue };
+                let matched = match entry {
+                    Value::Array(items) => items.iter().any(|item| installed_plugin_entry_matches(item, roots)),
+                    Value::Object(_) => installed_plugin_entry_matches(entry, roots),
+                    _ => false,
+                };
+                if matched {
+                    return true;
+                }
+            }
+        }
+    }
+    enabled_keys.iter().any(|key| plugin_cache_has_design_hook(&dir, key))
+}
+
 /// JS: automaticHookMode(ctx)
 pub fn automatic_hook_mode(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider) -> &'static str {
     if is_native(ctx.platform.as_deref()) {
@@ -144,16 +292,22 @@ pub fn automatic_hook_mode(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider)
     if provider.id == "gemini" {
         return "none";
     }
+    let roots = hook_manifest_search_roots(ctx, cwd, env);
+    if matches!(provider.id.as_str(), "claude-code" | "source")
+        && claude_plugin_hook_active(&roots, cwd, env, provider.skill_dir.as_deref())
+    {
+        return "stop";
+    }
     let manifests = hook_manifests_for(&provider.id);
-    for root in hook_manifest_search_roots(ctx, cwd, env) {
+    for root in &roots {
         // A manifest can live above the resolved product. Honor the hook
         // lifecycle config beside that manifest before treating it as active
         // coverage (#710).
-        if !hook_enabled_at(&root, env) {
+        if !hook_enabled_at(root, env) {
             continue;
         }
         for rel in manifests {
-            if let Some(raw) = read_json(&jsp::join(&[&root, rel])) {
+            if let Some(raw) = read_json(&jsp::join(&[root, rel])) {
                 if let Some(h) = crate::hook_markers::active_manifest_hook_subtree(&raw) {
                     if crate::staleness::js_truthy(&h) && value_has_hook_marker(&h) {
                         return if STOP_REVIEW_PROVIDERS.contains(&provider.id.as_str()) { "stop" } else { "per-edit" };
@@ -186,12 +340,15 @@ pub fn automatic_hook_mode(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider)
 /// Git repository. A linked worktree nested in its own main checkout (Claude
 /// Code's `.claude/worktrees/<name>`) does not stop the walk, so it still finds
 /// the checkout's manifest (#1016); any other `.git` does.
-fn hook_manifest_search_roots(ctx: &Ctx, cwd: &str, env: &Env) -> Vec<String> {
+/// Walk up from `dir` to its enclosing git boundary (without crossing `$HOME`)
+/// to locate project-scoped harness settings and hook caches.
+pub fn hook_search_roots_for_dir(dir: &str, env: &Env) -> Vec<String> {
     let mut roots: Vec<String> = Vec::new();
-    let mut current = jsp::resolve(if ctx.project_root.is_empty() { cwd } else { &ctx.project_root }, &[]);
-    let home = jsp::resolve(&crate::util::homedir(env), &[]);
+    let mut current = jsp::resolve(dir, &[]);
+    let home_raw = crate::util::homedir(env);
+    let home = if home_raw.is_empty() { String::new() } else { jsp::resolve(&home_raw, &[]) };
     loop {
-        if current == home {
+        if !home.is_empty() && current == home {
             break;
         }
         if !roots.contains(&current) {
@@ -210,6 +367,11 @@ fn hook_manifest_search_roots(ctx: &Ctx, cwd: &str, env: &Env) -> Vec<String> {
         current = parent;
     }
     roots
+}
+
+fn hook_manifest_search_roots(ctx: &Ctx, cwd: &str, env: &Env) -> Vec<String> {
+    let start = if ctx.project_root.is_empty() { cwd } else { &ctx.project_root };
+    hook_search_roots_for_dir(start, env)
 }
 
 fn read_build_path_at(root: &str) -> Option<(String, String)> {
@@ -364,7 +526,7 @@ const HOOK_EVIDENCE_WINDOW_MS: f64 = 7.0 * 24.0 * 60.0 * 60.0 * 1000.0;
 /// last 7 days counts as an installed hook, a removed one included (#1392).
 /// The first root is the active project, whose own config turns the hook off
 /// for it even when an enclosing root's cache is recent.
-fn hook_ran_recently(roots: &[String], env: &Env) -> bool {
+pub fn hook_ran_recently(roots: &[String], env: &Env) -> bool {
     let now = now_ms();
     roots.first().is_some_and(|active| hook_enabled_at(active, env)) && roots.iter().any(|root| {
         hook_enabled_at(root, env)
@@ -377,16 +539,29 @@ fn hook_ran_recently(roots: &[String], env: &Env) -> bool {
 }
 
 fn current_hook_wiring(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider) -> bool {
+    let roots = hook_manifest_search_roots(ctx, cwd, env);
+    let active_enabled = roots.first().is_some_and(|active| hook_enabled_at(active, env));
     let provider_dir = match provider.id.as_str() {
         "claude-code" => ".claude", "codex" | "agents" => ".agents",
         "cursor" => ".cursor", "github" => ".github",
-        // A plugin install resolves to `source`, so its hook shows only in the cache.
-        "source" => return hook_ran_recently(&hook_manifest_search_roots(ctx, cwd, env), env),
+        // A plugin install resolves to `source`: recognize an enabled Claude Code
+        // plugin with a live `hooks/hooks.json` immediately, before any cache exists (#2137),
+        // and keep recent cache evidence as fallback (#1392).
+        "source" => {
+            return active_enabled
+                && (claude_plugin_hook_active(&roots, cwd, env, provider.skill_dir.as_deref())
+                    || hook_ran_recently(&roots, env));
+        }
         _ => return automatic_hook_mode(ctx, cwd, env, provider) != "none",
     };
+    if provider.id == "claude-code"
+        && active_enabled
+        && claude_plugin_hook_active(&roots, cwd, env, provider.skill_dir.as_deref())
+    {
+        return true;
+    }
     let target = crate::hook_wiring::HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == provider_dir).unwrap();
     let expected = (target.manifest)();
-    let roots = hook_manifest_search_roots(ctx, cwd, env);
     automatic_hook_mode(ctx, cwd, env, provider) != "none" &&
         (roots.iter().any(|root|
             hook_enabled_at(root, env) && hook_manifests_for(&provider.id).iter().any(|rel|
@@ -652,7 +827,9 @@ pub fn check_hook_not_installed(ctx: &Ctx, cwd: &str, env: &Env, provider: &Prov
             .map(|hooks| crate::staleness::js_truthy(&hooks) && crate::hook_markers::value_has_impeccable_hook_marker(&hooks))
             .unwrap_or(false)
     });
-    if installed || hook_ran_recently(&roots, env) {
+    let plugin_active = provider.id == "claude-code"
+        && claude_plugin_hook_active(&roots, cwd, env, provider.skill_dir.as_deref());
+    if installed || plugin_active || hook_ran_recently(&roots, env) {
         return vec![];
     }
     // `hooks on` writes a manifest only beside a skill folder in the directory
@@ -2476,6 +2653,74 @@ mod hook_not_installed_tests {
         assert!(manual_detector_required(&fixture, &fixture.project));
         fixture.put("project/.impeccable/hook.cache.json", &recent_cache());
         assert!(!manual_detector_required(&fixture, &fixture.project));
+    }
+
+    #[test]
+    fn enabled_claude_plugin_is_recognized_before_first_edit_and_respects_overrides() {
+        let mut fixture = Fixture::new("source");
+        let plugin_root = fixture.root.join("plugin-cache").join("impeccable").join("4.13.8");
+        let plugin_skill = plugin_root.join("skills").join("impeccable");
+        std::fs::create_dir_all(plugin_skill.join("reference")).unwrap();
+        std::fs::write(plugin_skill.join("reference/ios.md"), "").unwrap();
+        std::fs::create_dir_all(plugin_root.join("hooks")).unwrap();
+        std::fs::write(
+            plugin_root.join("hooks/hooks.json"),
+            r#"{"hooks":{"PostToolUse":[{"matcher":"Edit|Write","hooks":[{"type":"command","command":"sh \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" hook"}]}]}}"#,
+        ).unwrap();
+        fixture.env.insert("IMPECCABLE_SKILL_DIR".into(), plugin_skill.to_string_lossy().into_owned());
+        fixture.env.remove("IMPECCABLE_PROVIDER_ID");
+
+        // Plugin files on disk without enabledPlugins still require the manual detector.
+        assert!(manual_detector_required(&fixture, &fixture.project));
+
+        // Enabling in project .claude/settings.json recognizes the plugin immediately (no hook.cache.json yet).
+        fixture.put("project/.claude/settings.json", r#"{"enabledPlugins":{"impeccable@impeccable":true}}"#);
+        assert!(!manual_detector_required(&fixture, &fixture.project));
+
+        // Also recognized from a monorepo workspace target walking up to the enclosing repo root.
+        fixture.put("project/packages/web/package.json", r#"{"name":"web"}"#);
+        let options = TargetOptions { target_path: Some("packages/web".to_string()) };
+        let ctx = load_context(&fixture.project, &options, &fixture.env);
+        let provider = crate::provider::detect(&fixture.env, &fixture.project);
+        let mut parts = super::Parts::default();
+        super::append_detector_fallback(&mut parts, &ctx, &fixture.project, &fixture.env, &provider);
+        let rendered = parts.render();
+        assert!(!rendered.contains("MANUAL_DETECTOR_REQUIRED"), "{rendered}");
+
+        // Project settings.local.json disabling the plugin overrides settings.json.
+        fixture.put("project/.claude/settings.local.json", r#"{"enabledPlugins":{"impeccable@impeccable":false}}"#);
+        assert!(manual_detector_required(&fixture, &fixture.project));
+
+        // Removing the local override restores recognition; disableAllHooks turns it off again.
+        std::fs::remove_file(fixture.root.join("project/.claude/settings.local.json")).unwrap();
+        assert!(!manual_detector_required(&fixture, &fixture.project));
+        fixture.put("project/.claude/settings.local.json", r#"{"disableAllHooks":true}"#);
+        assert!(manual_detector_required(&fixture, &fixture.project));
+
+        // User-level enabledPlugins + installed_plugins.json works even without IMPECCABLE_SKILL_DIR.
+        std::fs::remove_file(fixture.root.join("project/.claude/settings.json")).unwrap();
+        std::fs::remove_file(fixture.root.join("project/.claude/settings.local.json")).unwrap();
+        fixture.env.remove("IMPECCABLE_SKILL_DIR");
+        fixture.env.insert("IMPECCABLE_PROVIDER_ID".into(), "claude-code".into());
+        fixture.put("home/.claude/settings.json", r#"{"enabledPlugins":{"impeccable@impeccable":true}}"#);
+        fixture.put(
+            "home/.claude/plugins/installed_plugins.json",
+            &serde_json::json!({
+                "version": 2,
+                "plugins": {
+                    "impeccable@impeccable": [{
+                        "scope": "user",
+                        "installPath": plugin_root.to_string_lossy()
+                    }]
+                }
+            }).to_string(),
+        );
+        assert!(!manual_detector_required(&fixture, &fixture.project));
+        assert!(fixture.findings().is_empty(), "claude-code doctor must not report hook-not-installed when plugin is active");
+
+        // Project hook.enabled=false still forces MANUAL_DETECTOR_REQUIRED.
+        fixture.put("project/.impeccable/config.local.json", r#"{"hook":{"enabled":false}}"#);
+        assert!(manual_detector_required(&fixture, &fixture.project));
     }
 
     #[test]

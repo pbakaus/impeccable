@@ -373,6 +373,17 @@ fn hermes_hook_is_wired(rt: &Runtime) -> bool {
     impeccable_context::hermes::plugin_enabled(&home)
 }
 
+fn claude_plugin_hook_is_wired(rt: &Runtime, cwd: &str) -> bool {
+    let roots = impeccable_context::context_cli::hook_search_roots_for_dir(cwd, &rt.env);
+    let skill_dir = impeccable_context::provider::detect(&rt.env, &rt.proc_cwd).skill_dir;
+    impeccable_context::context_cli::claude_plugin_hook_active(&roots, &rt.proc_cwd, &rt.env, skill_dir.as_deref())
+}
+
+fn recent_hook_cache_active(rt: &Runtime, cwd: &str) -> bool {
+    let roots = impeccable_context::context_cli::hook_search_roots_for_dir(cwd, &rt.env);
+    impeccable_context::context_cli::hook_ran_recently(&roots, &rt.env)
+}
+
 fn target_is_wired(rt: &Runtime, cwd: &str, target: &impeccable_context::hook_wiring::ManifestTarget) -> bool {
     let fresh = (target.manifest)();
     let provider_id = match target.provider {
@@ -467,14 +478,26 @@ fn status_report(rt: &Runtime, cwd: &str) -> String {
         ),
     ];
     let hermes_wired = hermes_hook_is_wired(rt);
-    let mut any = hermes_wired;
+    let claude_plugin_wired = claude_plugin_hook_is_wired(rt, cwd);
+    let mut any = hermes_wired || claude_plugin_wired;
     for target in HOOK_MANIFEST_TARGETS {
         let wired = target_is_wired(rt, cwd, target);
         if target.provider != ".gemini" { any |= wired; }
-        lines.push(format!("  wiring {}: {}", target.provider, if wired { "wired" } else { "not wired (missing or stale entries)" }));
+        let label = if wired {
+            "wired"
+        } else if target.provider == ".claude" && claude_plugin_wired {
+            "wired (enabled plugin)"
+        } else {
+            "not wired (missing or stale entries)"
+        };
+        lines.push(format!("  wiring {}: {}", target.provider, label));
     }
     if hermes_wired {
         lines.push("  wiring .hermes: wired (enabled plugin)".to_string());
+    }
+    if !any && recent_hook_cache_active(rt, cwd) {
+        any = true;
+        lines.push("  wiring plugin: active (recent hook activity in hook.cache.json)".to_string());
     }
     if cfg.enabled && !any {
         lines.push("enabled in config, not wired in any harness; repair with: impeccable hooks on".to_string());
@@ -522,6 +545,7 @@ fn set_enabled(rt: &Runtime, cwd: &str, value: bool) -> Result<String, String> {
     let local_target = write_hook_config(rt, cwd, &consent, true)?;
     let repaired = repair_hook_manifests(rt, cwd, false)?;
     let hermes_wired = hermes_hook_is_wired(rt);
+    let claude_plugin_wired = claude_plugin_hook_is_wired(rt, cwd);
     let mut parts = vec![
         format!(
             "Design hook enabled for this project (wrote {}).",
@@ -542,6 +566,8 @@ fn set_enabled(rt: &Runtime, cwd: &str, value: bool) -> Result<String, String> {
             "Hook manifests already installed for: {}.",
             repaired.already.join(", ")
         ));
+    } else if claude_plugin_wired {
+        parts.push("Claude Code design hook plugin is already enabled.".to_string());
     } else if hermes_wired {
         parts.push("Hermes design hook plugin is already enabled.".to_string());
     } else if repaired.skipped.is_empty() {
@@ -564,7 +590,10 @@ fn set_enabled(rt: &Runtime, cwd: &str, value: bool) -> Result<String, String> {
             names.join(", ")
         ));
     }
-    if !hermes_wired && !HOOK_MANIFEST_TARGETS.iter().any(|target| target.provider != ".gemini" && target_is_wired(rt, cwd, target)) {
+    if !hermes_wired
+        && !claude_plugin_wired
+        && !HOOK_MANIFEST_TARGETS.iter().any(|target| target.provider != ".gemini" && target_is_wired(rt, cwd, target))
+    {
         let user_dir = impeccable_context::context_cli::claude_config_dir(&rt.proc_cwd, &rt.env);
         parts.push(format!(
             "No design harness is wired. Checked Claude Code project skill {} and user launcher {}. Install the skill for your harness or fix the skipped settings, then run impeccable hooks on.",
@@ -590,7 +619,11 @@ fn repair_hook_manifests(rt: &Runtime, cwd: &str, safe_only: bool) -> Result<Rep
         backups: vec![],
         skipped: vec![],
     };
+    let claude_plugin_wired = claude_plugin_hook_is_wired(rt, cwd);
     for target in HOOK_MANIFEST_TARGETS {
+        if target.provider == ".claude" && claude_plugin_wired {
+            continue;
+        }
         if safe_only && target_is_wired(rt, cwd, target) {
             continue;
         }
