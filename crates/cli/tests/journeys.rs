@@ -266,7 +266,7 @@ fn the_personas_answer_is_printed_cleaned_and_bounded_when_there_is_one() {
         let mut end = status("done", outcome);
         end["persona"] = json!({ "slug": "maya", "name": "Maya", "role": null });
         answer(&fake, "GET", ONE, 200, end);
-        let watched = impeccable(&env, &["journeys", "who wrote the first quote?", "--url", "http://localhost:5173", "--repo", "acme/storefront", "--cloud"])
+        let watched = impeccable(&env, &["journeys", "who wrote the first quote?", "--url", "http://localhost:5173", "--repo", "acme/storefront"])
             .output()
             .unwrap();
         let status = impeccable(&env, &["journeys", "status", "j1"]).output().unwrap();
