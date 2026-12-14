@@ -25,7 +25,10 @@ type Result<T> = std::result::Result<T, String>;
 /// person off macOS still needs the command. Closed, the line names only the command, with no account or Loop page.
 fn platform(io: &Io, os: &str) -> Result<()> {
     let available = check_platform(os).and_then(|()| {
-        if os != "macos" && !crate::loop_connect::helper_path(io, os).is_file() {
+        if os != "macos" && !crate::loop_connect::helper_path(io, os).is_file()
+            && !all_pins(PINS)?.keys().any(|name| artifact_version(name)
+                .is_some_and(|v| *name == artifact(&v, os, platform_arch(os))))
+        {
             Err(format!("Impeccable Loop for {} isn't released yet.", if os == "linux" { "Linux" } else { "Windows" }))
         } else { Ok(()) }
     });
@@ -892,7 +895,7 @@ fn with_taste(
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|a| a["result"] == "connected")
+        .filter(|a| a["result"] == "connected" && a["mode"] != "mcp_only")
         .filter_map(|a| a["agent"].as_str().map(str::to_owned))
         .collect();
     let rows = if connected.is_empty() {

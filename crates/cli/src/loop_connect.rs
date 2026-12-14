@@ -773,7 +773,7 @@ pub(crate) fn connect_text(io: &mut Io, only: Option<&str>) -> (Result<String>, 
             }
             let agents = rows
                 .iter()
-                .filter(|r| r["result"] == "connected")
+                .filter(|r| r["result"] == "connected" && r["mode"] != "mcp_only")
                 .filter_map(|r| r["agent"].as_str().map(str::to_owned))
                 .collect();
             (connect_report(out, only, connected, failed), agents)
