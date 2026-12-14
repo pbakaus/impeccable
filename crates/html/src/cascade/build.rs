@@ -1305,14 +1305,56 @@ fn compute_styles(
                 }
             }
         }
-        // Minimal user-agent emphasis styles. Author declarations below
-        // still win, including explicit normal/inherit resets.
-        if doc.element(node).is_some_and(|el| matches!(el.tag_lower().as_str(), "em" | "i" | "cite" | "dfn" | "var" | "address")) {
-            values.insert("fontStyle".to_string(), "italic".to_string());
+        // Minimal user-agent defaults (emphasis + browser heading scale/weight).
+        // Author declarations below still win, including explicit normal/inherit resets.
+        if let Some(el) = doc.element(node) {
+            let tag = el.tag_lower();
+            match tag.as_str() {
+                "em" | "i" | "cite" | "dfn" | "var" | "address" => {
+                    values.insert("fontStyle".to_string(), "italic".to_string());
+                }
+                "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if !specified_map.contains_key("fontSize") => {
+                    let factor = match tag.as_str() {
+                        "h1" => 2.0,
+                        "h2" => 1.5,
+                        "h3" => 1.17,
+                        "h4" => 1.0,
+                        "h5" => 0.83,
+                        _ => 0.67,
+                    };
+                    if let Some(parent_px) = values
+                        .get("fontSize")
+                        .map(|v| impeccable_core::js::parse_float(v))
+                        .filter(|n| n.is_finite() && *n > 0.0)
+                    {
+                        values.insert(
+                            "fontSize".to_string(),
+                            format!("{}px", impeccable_core::js::number_to_string(parent_px * factor)),
+                        );
+                    }
+                }
+                _ => {}
+            }
         }
         let mut layers_unknown = false;
+        // Resolve an author-declared fontSize first so em-based properties
+        // (letterSpacing, lineHeight) written earlier in the same block use
+        // the element's final font size regardless of declaration order.
+        if let Some(decl) = specified_map.get("fontSize") {
+            let next = normalize_static_css_value(
+                "fontSize",
+                &decl.value,
+                &custom_props,
+                parent_style.as_deref(),
+                Some(&values),
+                root_font_px,
+            );
+            let (next, unknown) = shorthand_slot_or_default("fontSize", next);
+            layers_unknown |= unknown;
+            values.insert("fontSize".to_string(), next);
+        }
         for (prop, decl) in specified_map {
-            if prop.starts_with("--") {
+            if prop.starts_with("--") || prop == "fontSize" {
                 continue;
             }
             let next = normalize_static_css_value(

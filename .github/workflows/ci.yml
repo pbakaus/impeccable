@@ -214,6 +214,10 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - name: Install Vue regression compiler
+        run: |
+          npm install --prefix "$RUNNER_TEMP/vue-compiler" --ignore-scripts --no-audit --no-fund @vue/compiler-sfc@3.5.44
+          echo "IMPECCABLE_TEST_VUE_MODULES=$RUNNER_TEMP/vue-compiler/node_modules" >> "$GITHUB_ENV"
 
       # rust-toolchain.toml names the channel; `rustup show` installs it.
       # Never override the toolchain here.
@@ -297,6 +301,11 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - name: Install Vue regression compiler
+        shell: pwsh
+        run: |
+          npm install --prefix "$env:RUNNER_TEMP/vue-compiler" --ignore-scripts --no-audit --no-fund @vue/compiler-sfc@3.5.44
+          "IMPECCABLE_TEST_VUE_MODULES=$env:RUNNER_TEMP/vue-compiler/node_modules" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Install the pinned toolchain
         run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
