@@ -3993,9 +3993,11 @@ extension version that needs Start pressed. A journey that failed
 `site-not-allowed`, `not-picked-up`) prints why Chrome never took it in
 place of the general line. When the command's own 2-minute wait for Chrome
 runs out (error `no-browser`, the journey called off), its line comes from
-the last read: Chrome not connected, or no `chrome` sent, keeps the general
-line; connected with `grants` false says nobody pressed Start; connected
-otherwise says nobody allowed the site (a `site` need standing) or that
+the last read: Chrome not connected keeps the general line; no `chrome` sent
+says the journey didn't start in Chrome (nobody pressed Start, or no Chrome
+with the extension picked it up: the read can't tell which) and to run it
+again and press Start, or add `--detach`; connected with `grants` false
+says nobody pressed Start; connected otherwise says nobody allowed the site (a `site` need standing) or that
 Chrome had it but didn't start it, in the words of `why`. That wait doesn't
 run while the last read carries `allowed: true` (the service's word that the
 journey carries the person's allow and Chrome starts it by itself once free)
@@ -4017,9 +4019,9 @@ the app is `--app <key>`, else `main`. `status` and `stop` need neither.
 
 Exit codes: 0 the journey reached its goal; 1 it ended without getting there,
 failed or was cancelled; 2 it couldn't start (a refusal, bad usage) or the
-command stopped watching (20 minutes, Ctrl-C, no Chrome within 2 minutes);
-3 waiting on the person (above), or for `status`, still going; 4 no sign-in
-the service takes. With several
+command stopped watching (20 minutes, Ctrl-C, not started in Chrome within
+2 minutes); 3 waiting on the person (above), or for `status`, still going;
+4 no sign-in the service takes. With several
 `--device` values the journeys run one after another: 2 if any couldn't
 start, else 1 if any didn't get there, else 0. `--detach` exits 0 once the
 journey has started.
@@ -4119,10 +4121,14 @@ walking another journey, and the line above the link says so. Without
 `allowed` the page opens, `--allow-site` or not: a service that doesn't send
 it can't be told from one saying Chrome won't start the journey by itself. The link is printed either way, with a line saying the journey
 waits in Chrome for that page to be opened when it was not. Followed with
-`--json`, stderr carries the start line, the link and one line at the end
-saying how it ended. Text from the service is printed without its
-control characters.
+`--json`, stderr carries the start line, the link, the press-Start line
+below and one line at the end saying how it ended. While a journey followed
+in Chrome waits for it (not on a question open at the terminal, and not
+while it waits, allowed, for a busy Chrome), the command says once to press
+Start on that page if it doesn't start on its own. Text from the service is
+printed without its control characters.
 
-Ctrl-C, the 20-minute limit and a Chrome that never turns up each post the
-cancel (three-second deadline, best effort) before the command exits. On
-Windows Ctrl-C ends the command without the cancel.
+Ctrl-C, the 20-minute limit and a journey not started in Chrome within 2
+minutes (`error` `no-browser`, its line from the last read as above) each
+post the cancel (three-second deadline, best effort) before the command
+exits. On Windows Ctrl-C ends the command without the cancel.

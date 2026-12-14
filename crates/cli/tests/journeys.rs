@@ -731,13 +731,14 @@ fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
     answer(&fake, "POST", "/cli/v1/journeys/j1/cancel", 200, json!({ "id": "j1", "state": "cancelled" }));
     let acts = json!({ "connected": true, "seenAt": null, "grants": true });
     let away = gave_up(json!({ "connected": false, "seenAt": null, "grants": true }), Value::Null);
-    assert_eq!(gave_up(Value::Null, Value::Null), away);
+    // A service that never sends `chrome` can't say which it is: a line true of a Chrome there or not.
+    let unsaid = gave_up(Value::Null, Value::Null);
     let chrome_only = gave_up(json!({ "connected": true, "seenAt": null, "grants": false }), Value::Null);
     let not_allowed = gave_up(acts.clone(), json!({ "kind": "site", "origin": "https://shop.example", "since": "2999-01-01T00:00:00.000Z" }));
     // Chrome there and acting on grants, nothing needed, but the service doesn't say the journey is allowed: it may be
     // one Chrome never starts, so the command's own wait still ends it.
     let had_it = gave_up(acts.clone(), Value::Null);
-    let lines = [&away, &chrome_only, &not_allowed, &had_it];
+    let lines = [&away, &unsaid, &chrome_only, &not_allowed, &had_it];
     for (i, line) in lines.iter().enumerate() {
         assert!(lines.iter().filter(|l| l == &line).count() == 1, "{i}: {lines:?}");
     }
