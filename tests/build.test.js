@@ -795,3 +795,44 @@ describe('batch line endings', () => {
     expect(bad).toEqual([path.join(dir, 'a', 'scripts', 'bad.cmd')]);
   });
 });
+
+describe('Pi distribution command prefix', () => {
+  const PI_TEST_DIR = path.join(process.cwd(), 'test-tmp-pi-prefix');
+
+  afterEach(() => fs.rmSync(PI_TEST_DIR, { recursive: true, force: true }));
+
+  test('rewrites user-facing /impeccable invocations to /skill:impeccable without breaking paths or other harnesses', () => {
+    const skills = [{
+      name: 'impeccable',
+      description: 'Design skill',
+      userInvocable: true,
+      body: [
+        'Run /impeccable doctor or `{{command_prefix}}impeccable hooks on`.',
+        'Commands: {{available_commands}}',
+        'Launcher: `{{scripts_path}}/impeccable context`',
+        'Docs: https://impeccable.style/impeccable',
+      ].join('\n'),
+      references: [{
+        name: 'routing',
+        content: 'When the user invokes `/impeccable` or `/impeccable foundations`, route to {{command_prefix}}impeccable polish.',
+      }],
+    }];
+
+    transformers.transformPi(skills, PI_TEST_DIR);
+    transformers.transformClaudeCode(skills, PI_TEST_DIR);
+
+    const piSkill = fs.readFileSync(path.join(PI_TEST_DIR, 'pi/.pi/skills/impeccable/SKILL.md'), 'utf-8');
+    expect(piSkill).toContain('Run /skill:impeccable doctor or `/skill:impeccable hooks on`.');
+    expect(piSkill).toContain('/skill:impeccable audit');
+    expect(piSkill).toContain('`.pi/skills/impeccable/scripts/impeccable context`');
+    expect(piSkill).toContain('https://impeccable.style/impeccable');
+    expect(piSkill).not.toMatch(/(?<![a-zA-Z0-9_./}>-])\/impeccable\b/);
+
+    const piRef = fs.readFileSync(path.join(PI_TEST_DIR, 'pi/.pi/skills/impeccable/reference/routing.md'), 'utf-8');
+    expect(piRef).toContain('When the user invokes `/skill:impeccable` or `/skill:impeccable foundations`, route to /skill:impeccable polish.');
+
+    const claudeSkill = fs.readFileSync(path.join(PI_TEST_DIR, 'claude-code/.claude/skills/impeccable/SKILL.md'), 'utf-8');
+    expect(claudeSkill).toContain('Run /impeccable doctor or `/impeccable hooks on`.');
+    expect(claudeSkill).not.toContain('/skill:impeccable');
+  });
+});
