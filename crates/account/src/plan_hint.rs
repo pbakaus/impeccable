@@ -79,6 +79,22 @@ fn cached(account: &Account) -> Option<(&'static str, bool)> {
     Some((word, now() < until.parse::<u64>().ok()?))
 }
 
+/// Whether the cached plan for the current sign-in names a paid Pro/Team plan.
+/// Uses `read_private` so symlinks are never followed. Cleared under the sign-in
+/// lock on sign-in and sign-out and overwritten with `free` on downgrade.
+pub(crate) fn is_pro(account: &Account) -> bool {
+    let Some(bytes) = crate::store::read_private(&account.dir().join(FILE)).ok().flatten() else {
+        return false;
+    };
+    let Ok(s) = std::str::from_utf8(&bytes) else {
+        return false;
+    };
+    let Some((word, _until)) = s.trim().split_once(' ') else {
+        return false;
+    };
+    matches!(word, "pro" | "team")
+}
+
 /// `pro` or `team` for `context`'s `PLAN:` line, from files alone: a current copy that
 /// names a paid plan, a recorded sign-in, and sign-in offered. Free, signed out, a lapsed
 /// or unreadable copy, or sign-in closed is `None`. The offer is asked last, so a boot
