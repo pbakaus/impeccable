@@ -809,6 +809,10 @@ exit 0
                 home.join("missing").display().to_string(),
             ),
         ]);
+        // No account service is needed to exercise local hook/MCP configuration.
+        let account = impeccable_account::config::Account::from_env(&env).unwrap();
+        fs::create_dir_all(account.dir()).unwrap();
+        fs::write(account.dir().join("sign-in-open"), "0 9999999999\n").unwrap();
         let (mut io, cap) = Io::captured("", home.clone(), env);
         let helper = crate::loop_connect::helper_path(&io, os);
         fs::create_dir_all(helper.parent().unwrap()).unwrap();
