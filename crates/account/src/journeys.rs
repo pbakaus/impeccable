@@ -174,8 +174,6 @@ struct Ctx {
     device: Option<String>,
     /// Whether the journey was called off when the command stopped watching it.
     cancelled: bool,
-    /// Whether it was asked to run in Impeccable's browser (`--cloud`).
-    cloud: bool,
 }
 
 /// Why the command stopped short.
@@ -226,10 +224,6 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "no-errand" => format!("{app} has no saved journey called {}. Run `npx impeccable journeys saved` to see them.", or(&c.workflow)),
         "slug-taken" => format!("{app} already has a saved journey called {}. Save this one under another name.", or(&c.save)),
         "no-browser" => "No Chrome with the Impeccable extension is connected. Open Chrome with the extension, or add --cloud to run the journey in Impeccable's browser.".into(),
-        // Without a plan, Impeccable's browser opens only the repository's own previews: the address is fine, the browser isn't.
-        "bad-url" if c.cloud && c.url.is_some() => {
-            "Impeccable's browser opens only this repository's previews. Leave out --cloud to run it in your Chrome.".into()
-        }
         "bad-url" => format!("Impeccable can't open {} for a journey. Check the address and try again.", or(&c.url)),
         "no-preview" => format!("Pull request #{} has no preview yet. Wait for it, or give --url.", c.pr.unwrap_or(0)),
         "no-outing" => "Impeccable can't find this journey anymore. Start it again.".into(),
@@ -1795,7 +1789,6 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         url: a.url.clone(),
         persona: a.persona.clone(),
         save: a.save.clone(),
-        cloud: a.cloud,
         ..Ctx::default()
     };
     match go(&a, sub, &mut ctx, &say, io) {
@@ -2080,22 +2073,6 @@ mod tests {
             assert_eq!(line.contains(page), !cancelled, "{line}");
         }
         assert_eq!((Stop::NotStarted.code(), Stop::NotStarted.exit()), ("no-browser", 2));
-    }
-
-    #[test]
-    fn a_public_address_refused_in_impeccables_browser_points_to_chrome() {
-        // Catches: `--cloud --url <site>` refused as bad-url telling the person to check an address that is fine.
-        // The line for --pr is the pull request's preview, whatever --cloud says.
-        for (url, pr, cloud, to_chrome, names) in [
-            (Some("https://example.com"), None, true, true, "your Chrome"),
-            (Some("https://example.com"), None, false, false, "https://example.com"),
-            (None, Some(12), true, false, "#12"),
-        ] {
-            let c = Ctx { url: url.map(str::to_string), pr, cloud, ..Ctx::default() };
-            let line = refusal_line("bad-url", &c).unwrap();
-            assert_eq!(line.contains("--cloud"), to_chrome, "{line}");
-            assert!(line.contains(names), "{line}");
-        }
     }
 
     #[test]
