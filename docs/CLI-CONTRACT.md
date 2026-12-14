@@ -2596,11 +2596,10 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
     `switches-refresh` wire our user-level `SessionStart` hook in `<config-dir>/settings.json` for every Claude
     config folder touched (`$CLAUDE_CONFIG_DIR`, `~/.claude`, and sibling `~/.claude*` folders), never write a
     block to `CLAUDE.md`, and strip any legacy Impeccable block from `CLAUDE.md` once the hook is wired.
-  - `loop connect --mcp-only` and login still give them the `impeccable` MCP server for Impeccable's other tools;
-    `impeccable mcp` lists Loop's tools (`loop.*`, `needs_you.*`, `inbox.*`, either spelling) only to a client whose
-    `clientInfo.name` is exactly `claude-code` or `codex-mcp-client` (`LOOP_CLIENTS`; a missing name fails closed),
-    and answers any other client's call to one with the tool error
-    `Loop doesn't support <harness> yet.` without reaching the service.
+  - `loop connect --mcp-only` and login still give them the `impeccable` MCP server; `impeccable mcp` lists and forwards
+    Loop's tools (`loop.*`, `needs_you.*`, `inbox.*`, either spelling) to every MCP client regardless of
+    `clientInfo.name`, so cloud, remote, and non-hooked harnesses can use Loop via `loop.answer` long-poll or
+    `impeccable loop listen`.
   - A supported agent on a Loop too old to wake it (Codex below 0.1.4, Antigravity and Cursor below 0.2.6) is
     connected not at all: no MCP entry, record, Loop line or hooks (Paul, 4 Dec: "Pull Loop from them until they
     can be woken"). Connect prints `<label>: not connected. Update Loop to use it with <label>: impeccable loop

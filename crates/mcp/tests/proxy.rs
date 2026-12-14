@@ -119,9 +119,14 @@ fn names_needs_you_calls_for_the_agent_that_made_them() {
     assert_eq!(args(4)["from"], "codex-mcp-client");
     assert_eq!(args(5)["from"], "tab 3");
 
-    // Only Claude Code and Codex reach Loop (REN-3045), so a client with any other name, however it would be cut to a
-    // label, is refused before its call could carry a `from`.
-    for (name, from) in [("Claude\u{200B} Code\n✨", None), ("\u{2800}\u{200B}", None), (&format!("{}é{}", "a".repeat(38), "bcd"), None)] {
+    // Every client reaches Loop, and its clientInfo.name is sanitized to a plain ASCII <=40-char `from`
+    // label (omitted when nothing ASCII remains).
+    let long_expected = format!("{}bc", "a".repeat(38));
+    for (name, from) in [
+        ("Claude\u{200B} Code\n✨", Some("Claude Code")),
+        ("\u{2800}\u{200B}", None),
+        (&format!("{}é{}", "a".repeat(38), "bcd"), Some(long_expected.as_str())),
+    ] {
         let lines = [
             json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": name } } }),
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.list", "arguments": {} } }),
@@ -213,33 +218,24 @@ fn antigravity_lists_underscore_names_and_either_form_reaches_the_service_dotted
     }
 }
 
-// Catches (REN-3045) Loop's tools offered half-way: every client but Claude Code, Codex, Antigravity and Cursor (both
-// its app and cursor-agent, REN-2916) keeps Impeccable's other tools and gets none of Loop's (loop.*, the needs_you.*
-// aliases, the inbox), and is told why when it calls one.
+// Catches every MCP client (including cloud harnesses, custom agents, and unnamed clients) receiving
+// Loop's tools (`loop.*`, `inbox.*`) and calling them through the proxy for `loop.answer` long-poll and
+// `impeccable loop listen`, without a client-name allowlist hiding them.
 #[test]
-fn only_claude_code_codex_antigravity_and_cursor_are_listed_loops_tools() {
-    for (client, loop_listed) in [
-        ("claude-code", true), ("codex-mcp-client", true), ("claude-ai", false), ("Codex Desktop", false), ("", false),
-        ("cursor-vscode", true), ("Cursor", true), ("github-copilot-developer", false), ("opencode", false), ("antigravity-client", true), ("gemini-cli-mcp-client", false),
+fn every_client_is_listed_and_can_call_loops_tools() {
+    for client in [
+        "claude-code", "codex-mcp-client", "claude-ai", "Codex Desktop", "",
+        "cursor-vscode", "Cursor", "github-copilot-developer", "opencode", "antigravity-client", "gemini-cli-mcp-client",
+        "t3-cloud-agent",
     ] {
-        let (names, _) = session_as(client, &[]);
+        let (names, seen) = session_as(client, &["loop.post"]);
         let has = |n: &str| names.iter().any(|x| x == n || x == &n.replace('.', "_"));
-        assert_eq!(has("loop.post"), loop_listed, "{client}: {names:?}");
-        assert_eq!(has("inbox.read"), loop_listed, "{client}: {names:?}");
+        assert!(has("loop.post"), "{client} missing loop.post: {names:?}");
+        assert!(has("inbox.read"), "{client} missing inbox.read: {names:?}");
         assert!(has("taste.get") && has("apps_list"), "{client} keeps Impeccable's other tools: {names:?}");
+        assert_eq!(seen.len(), 1, "{client} loop.post call should reach upstream");
+        assert_eq!(seen[0]["name"], "loop.post", "{client}");
     }
-    let lines = [
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "github-copilot-developer" } } }),
-        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.post", "arguments": {} } }),
-    ];
-    let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    let up = std::sync::Arc::new(Listing::default());
-    let mut out = Vec::new();
-    serve(input.as_bytes(), &mut out, &mut Vec::new(), up.clone());
-    let reply: Value = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|r| r["id"] == 2).unwrap();
-    assert_eq!(reply["result"]["isError"], true);
-    assert_eq!(reply["result"]["content"][0]["text"], "Loop doesn't support GitHub Copilot yet.");
-    assert_eq!(up.by_id(2), Value::Null);
 }
 
 // Catches Claude Code and Codex losing the dotted names their Loop line says (`loop.post`), while a call in the
