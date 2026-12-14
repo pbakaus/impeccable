@@ -1624,9 +1624,7 @@ exit 0
             if !connect_line.ends_with("connected.") || traces.is_empty() || !loop_tools { wrong.push(format!("{id}: should have Loop")); }
         } else {
             if !traces.is_empty() { wrong.push(format!("{id}: Loop written: {traces:?}")); }
-            // Every MCP client gets Loop's tools for `loop.answer` long-poll,
-            // even when local Mac hook installation isn't offered for that harness.
-            if !loop_tools { wrong.push(format!("{id}: Loop tools missing: {tools:?}")); }
+            if loop_tools { wrong.push(format!("{id}: Loop tools leaked to blocking-only harness: {tools:?}")); }
             if !tools.iter().any(|t| t.starts_with("taste")) { wrong.push(format!("{id}: lost Impeccable's other tools: {tools:?}")); }
             if !h["loop"].is_null() {
                 let says = format!("{label}: Loop doesn't support {label} yet.");
@@ -1634,10 +1632,10 @@ exit 0
             }
         }
     }
-    // opencode here has no AGENTS.md of its own, so it reads ~/.claude/CLAUDE.md: no Loop line there either.
+    // Claude Code stays hook-only and never writes Loop's line into ~/.claude/CLAUDE.md.
     let claude_md = std::fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap_or_default();
-    if claude_md.contains("Ask the person through Loop") { wrong.push("CLAUDE.md, which opencode reads, has the Loop line".into()); }
-    // Claude Code, connected, still hears Loop's line: once, from its session hook (REN-3045).
+    if claude_md.contains("Ask the person through Loop") { wrong.push("CLAUDE.md has the Loop line".into()); }
+    // Claude Code, connected, still hears Loop's line: once, from its session hook.
     let mut child = impeccable(&env, &["hook"]).current_dir(&home)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     std::io::Write::write_all(&mut child.stdin.take().unwrap(), serde_json::json!({
@@ -1646,6 +1644,17 @@ exit 0
     let session = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
     if session.matches("Ask the person through Loop").count() != 1 { wrong.push(format!("Claude Code's session hook: {session:?}")); }
     table.push(format!("claude session hook | {}", session.trim()));
+    // The proxy's client allowlist matches the harnesses the catalog offers non-blocking Loop wake for.
+    let mut offered_clients: Vec<String> = harnesses.iter().filter(|h| h["loop"]["offered"] == true)
+        .flat_map(|h| match h["id"].as_str().unwrap() {
+            "cursor" => vec!["cursor-vscode".to_string(), "Cursor".to_string()],
+            id => vec![client_of(id)],
+        })
+        .collect();
+    offered_clients.sort();
+    let mut allowed: Vec<String> = impeccable_mcp::LOOP_CLIENTS.iter().map(|c| c.to_string()).collect();
+    allowed.sort();
+    if offered_clients != allowed { wrong.push(format!("proxy allows {allowed:?}, catalog offers {offered_clients:?}")); }
     println!("{}", table.join("\n"));
     assert!(wrong.is_empty(), "{wrong:#?}\n{}", table.join("\n"));
 }

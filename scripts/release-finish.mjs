@@ -176,12 +176,32 @@ export async function movePointer(api, { channel, version, sha256, quiet = false
     if (files.length !== 1 || files[0].filename !== file || files[0].previous_filename) {
       throw new NeedsPerson(`impeccable-site#${pr.number} changes more than ${file}: ${files.map((f) => f.filename).join(', ')}`);
     }
-    const current = await api('GET', `/repos/${SITE}/pulls/${pr.number}`);
-    const head = current.head.sha;
+    let current = await api('GET', `/repos/${SITE}/pulls/${pr.number}`);
+    let head = current.head.sha;
+    let retriedPages = false;
     const state = await until(`impeccable-site#${pr.number}'s checks`, async () => {
       const { check_runs: runs } = await api('GET', `/repos/${SITE}/commits/${head}/check-runs?per_page=100`);
       if (!runs.length || runs.some((r) => r.status !== 'completed')) return null;
-      const bad = runs.filter((r) => !['success', 'skipped', 'neutral'].includes(r.conclusion));
+      if (retriedPages && !runs.some((r) => r.name === 'Cloudflare Pages')) return null;
+      const bad = runs.filter((r) => (
+        retriedPages && r.name === 'Cloudflare Pages'
+          ? r.conclusion !== 'success'
+          : !['success', 'skipped', 'neutral'].includes(r.conclusion)
+      ));
+      if (bad.length > 0 && bad.every((r) => r.name === 'Cloudflare Pages') && !retriedPages) {
+        retriedPages = true;
+        const commit = await api('GET', `/repos/${SITE}/git/commits/${head}`);
+        const emptyCommit = await api('POST', `/repos/${SITE}/git/commits`, {
+          message: 'Retrigger Cloudflare Pages build',
+          tree: commit.tree.sha,
+          parents: [head],
+        });
+        await api('PATCH', `/repos/${SITE}/git/refs/heads/${branch}`, { sha: emptyCommit.sha });
+        log(`→ retrying transient Cloudflare Pages failure on ${SITE}#${pr.number} (${emptyCommit.sha.slice(0, 7)})`);
+        head = emptyCommit.sha;
+        current = { ...current, head: { ...current.head, sha: emptyCommit.sha } };
+        return null;
+      }
       return bad.length ? `checks failed: ${bad.map((r) => `${r.name} (${r.conclusion})`).join(', ')}` : 'success';
     }, opts(45));
     if (state !== 'success') throw new NeedsPerson(`impeccable-site#${pr.number}: ${state}`);
