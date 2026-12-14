@@ -4,7 +4,7 @@
 import {
   ASSET_KINDS, clearDecision, currentDecision, decide, defaultAssetKind, extraRegions, figureLayout,
   SPLIT_GUIDANCE, assetFlags, isBakedComposite, isSplit, flagMessage, introLine, isFlagged, itemState, loupeOffset, medianColor, newPlanDraft, planQueue, planStatement,
-  planSubmission, planSummary, planView, priorRound, progressLights, regionReclassify, ringSamples, sendLabel,
+  planSubmission, planSummary, planView, priorRound, progressLights, regionReclassify, ringSamples, sendLabel, sendStatusText,
   setRegionReclassify,
   type AssetKind, type PlanDraft, type PlanHistory, type PlanItem, type PlanPacket,
 } from './plan-model';
@@ -72,7 +72,12 @@ export function mountPlanReview(host: HTMLElement, packet: PlanPacket, options: 
   let justSent = false;
   let error = '';
   let toast: { label: string; before: PlanDraft; view: View; current?: string; timer: number } | null = null;
-  /** The last decision and its undo, shown in the caption slot above the decision bar (or the send row on the summary), never floating over the controls. */
+  let removeToastTimer: number | null = null;
+  function clearToastTimers() {
+    if (toast) clearTimeout(toast.timer);
+    if (removeToastTimer !== null) { clearTimeout(removeToastTimer); removeToastTimer = null; }
+  }
+  /** The last decision and its undo, shown in the caption slot above the decision bar (or on the left of the send row on the summary), never floating over the controls or hiding the unsent status. */
   const undoLine = () => toast ? `<p class="hint undo-line" role="status">${esc(toast.label)} <button type="button" class="text-action" id="undo">Undo${kbd('⌘Z')}</button></p>` : '';
   let hintSeen = storage.get('impeccable.review.flipHint') === '1';
   let resize: ResizeObserver | null = null;
@@ -146,8 +151,24 @@ export function mountPlanReview(host: HTMLElement, packet: PlanPacket, options: 
     go('stage', queue[next].id, delta > 0 ? 'next' : 'prev');
   }
   function showToast(label: string, before: PlanDraft) {
-    if (toast) clearTimeout(toast.timer);
-    toast = { label, before, view, current, timer: window.setTimeout(() => { toast = null; root.querySelector('.undo-line')?.classList.add('gone'); }, 6000) };
+    clearToastTimers();
+    const entry: NonNullable<typeof toast> = {
+      label, before, view, current,
+      timer: window.setTimeout(() => {
+        if (toast !== entry) return;
+        toast = null;
+        const el = root.querySelector<HTMLElement>('.undo-line');
+        if (!el) return;
+        el.classList.add('gone');
+        el.setAttribute('aria-hidden', 'true');
+        const btn = el.querySelector<HTMLButtonElement>('#undo');
+        if (btn) { btn.disabled = true; btn.tabIndex = -1; }
+        const clear = () => { removeToastTimer = null; el.remove(); };
+        if (reduced()) clear();
+        else removeToastTimer = window.setTimeout(clear, 450);
+      }, 6000),
+    };
+    toast = entry;
   }
   function commit(next: PlanDraft, label: string) {
     const before = draft;
@@ -195,7 +216,7 @@ export function mountPlanReview(host: HTMLElement, packet: PlanPacket, options: 
   }
   function undo() {
     if (!toast || locked()) return;
-    const t = toast; clearTimeout(t.timer); toast = null;
+    const t = toast; clearToastTimers(); toast = null;
     draft = t.before;
     go(t.view, t.current, 'prev');
   }
@@ -205,7 +226,7 @@ export function mountPlanReview(host: HTMLElement, packet: PlanPacket, options: 
     sending = true; error = ''; render();
     try {
       await options.onSubmit(planSubmission(packet, draft));
-      submitted = true; justSent = true; marking = false; toast = null;
+      submitted = true; justSent = true; marking = false; clearToastTimers(); toast = null;
     } catch (e) { error = e instanceof Error ? e.message : 'The review could not be saved.'; }
     finally { sending = false; render(); }
   }
@@ -380,10 +401,8 @@ export function mountPlanReview(host: HTMLElement, packet: PlanPacket, options: 
 
   function summary() {
     const s = planSummary(packet, draft);
-    const helper = options.status ? 'This round can no longer be sent.'
-      : s.pending && !s.hasChanges ? `${s.pending} still to decide.`
-      : s.mode === 'approve' ? 'Approval confirms nothing is missing from the comp.'
-      : `${s.pending ? `${s.pending} undecided stay open. ` : ''}The agent applies your notes and opens a new round.`;
+    const sendStatus = sendStatusText(packet, draft, options.status);
+    const statusLine = `<p class="send-status">${sendStatus.lead ? `<strong>${esc(sendStatus.lead)}</strong> ` : ''}${esc(sendStatus.detail)}</p>`;
     const card = (c: PlanItem) => {
       const d = currentDecision(c, draft);
       const st = itemState(c, draft);
@@ -414,7 +433,7 @@ export function mountPlanReview(host: HTMLElement, packet: PlanPacket, options: 
         </div>
       </section>
     </div>
-    ${submitted ? '' : `<div class="send-row"><div class="send-inner">${toast ? undoLine() : `<p>${esc(helper)}</p>`}<button type="button" class="ks-button ks-button-primary" id="send" ${!s.canSubmit || !!form || sending || !!options.status ? 'disabled' : ''}>${sending ? 'Sending…' : esc(sendLabel(packet, draft))}${sending ? '' : ksArrow}</button></div></div>`}`;
+    ${submitted ? '' : `<div class="send-row"><div class="send-inner">${toast ? undoLine() : ''}${statusLine}<button type="button" class="ks-button ks-button-primary" id="send" ${!s.canSubmit || !!form || sending || !!options.status ? 'disabled' : ''}>${sending ? 'Sending…' : esc(sendLabel(packet, draft))}${sending ? '' : ksArrow}</button></div></div>`}`;
   }
 
   function mapOverlay() {
@@ -625,7 +644,7 @@ export function mountPlanReview(host: HTMLElement, packet: PlanPacket, options: 
 
   render();
   return {
-    destroy() { resize?.disconnect(); strips?.(); document.removeEventListener('keydown', onKey); document.removeEventListener('keyup', onKeyUp); window.removeEventListener('blur', onBlur); root.replaceChildren(); },
+    destroy() { clearToastTimers(); toast = null; resize?.disconnect(); strips?.(); document.removeEventListener('keydown', onKey); document.removeEventListener('keyup', onKeyUp); window.removeEventListener('blur', onBlur); root.replaceChildren(); },
     getDraft(): PlanDraft { return structuredClone(draft); },
   };
 }

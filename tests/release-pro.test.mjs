@@ -187,7 +187,7 @@ describe('release pro step', () => {
   });
 
   it('the bump file pattern matches what engine:bump writes, and nothing else', () => {
-    for (const f of ['rules/Cargo.toml', 'rules/pro-cli/Cargo.lock', 'src/engine/pkg/impeccable_bg.wasm', 'src/engine/BUILD-INFO.json', 'src/assets/antipatterns.json', 'test/engine-workerd.spec.ts']) assert.ok(BUMP_FILES.test(f), f);
-    for (const f of ['src/engine/pkg/sub/x.js', 'rules/src/lib.rs', 'package.json', 'src/assets/other.json']) assert.ok(!BUMP_FILES.test(f), f);
+    for (const f of ['rules/Cargo.toml', 'rules/pro-cli/Cargo.lock', 'src/engine/pkg/impeccable_bg.wasm', 'src/engine/BUILD-INFO.json', 'src/assets/antipatterns.json', 'src/agents/harnesses.json', 'src/agents/harnesses.rev', 'test/engine-workerd.spec.ts']) assert.ok(BUMP_FILES.test(f), f);
+    for (const f of ['src/engine/pkg/sub/x.js', 'rules/src/lib.rs', 'package.json', 'src/assets/other.json', 'src/agents/other.json']) assert.ok(!BUMP_FILES.test(f), f);
   });
 });

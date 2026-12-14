@@ -1,5 +1,5 @@
 {
-  "stdout": "docs/DESIGN.md already exists, so nothing was written. To merge this world into it, run impeccable world kinpaku --print and fold its DESIGN.md into yours.\n",
+  "stdout": "docs/DESIGN.md already exists, so nothing was written. To merge this world into it, run <IMPECCABLE> world kinpaku --print and fold its DESIGN.md into yours. If running unattended with no question tool to confirm replacing docs/DESIGN.md, copy the previous file to DESIGN.md.before-world first and disclose it in the final report.\n",
   "stderr": "",
   "exit": 0,
   "signal": null,

@@ -31,6 +31,8 @@ Modes:
   poll --reply <id> error \"msg\"    Reply with an error message
   poll --reply <id> done --data '<json>'
                                    Reply with a structured JSON result (manual_edit_apply)
+  poll --reply <id> done --data-file <path>
+                                   Read the structured JSON result from a file (safe on Windows)
   poll --reply <id> done --then-poll
                                    Reply, then keep waiting for the next event in the
                                    same call (the generate lane: done, then the accept)
@@ -41,6 +43,7 @@ Options:
   --ack-timeout=MS    Stream mode: max wait for --reply after generate/steer (default: 600000)
   --file PATH         Attach a source file path to the reply (generate/steer flow)
   --data JSON         Attach a JSON result object to the reply (manual_edit_apply flow). Must be valid JSON
+  --data-file PATH    Read the JSON result object from PATH instead of --data (safe on Windows)
   --then-poll         After a successful --reply, run the one-shot poll and print its event
                       (the reply's ack rides along as _replyAck). --timeout= bounds the wait
   --help              Show this help message
@@ -108,7 +111,7 @@ fn parse_reply_args(args: &[String], env: &Env, cwd: &str) -> Result<Option<Repl
         return Ok(None);
     };
     let usage = format!(
-        "Usage: {} --reply <id> <status> [--file path] [--data '<json>'] [message]",
+        "Usage: {} --reply <id> <status> [--file path] [--data '<json>' | --data-file path] [message]",
         script_cmd(env, cwd, "live-poll")
     );
     let id = args.get(reply_idx + 1).cloned();
@@ -135,36 +138,79 @@ fn parse_reply_args(args: &[String], env: &Env, cwd: &str) -> Result<Option<Repl
             ))
         }
     };
-    let file_idx = args.iter().position(|a| a == "--file");
-    let file = file_idx.and_then(|i| args.get(i + 1).cloned());
-    let data_idx = args.iter().position(|a| a == "--data");
-    let mut data: Option<Value> = None;
-    if let Some(i) = data_idx {
-        if let Some(raw) = args.get(i + 1) {
-            match serde_json::from_str::<Value>(raw) {
-                Ok(v) => data = Some(v),
-                Err(_) => {
-                    let msg = crate::json_error::json_parse_error(raw)
-                        .unwrap_or_else(|| "Unexpected token".to_string());
-                    return Err(format!("--data must be valid JSON: {}", msg));
+    let mut file: Option<String> = None;
+    let mut data_raw: Option<String> = None;
+    let mut data_file: Option<String> = None;
+    let mut seen_data = false;
+    let mut seen_data_file = false;
+    let mut message: Option<String> = None;
+    let mut i = reply_idx + 3;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--file" => {
+                if let Some(v) = args.get(i + 1) {
+                    file = Some(v.clone());
+                    i += 2;
+                } else {
+                    i += 1;
                 }
+            }
+            "--data" => {
+                seen_data = true;
+                if let Some(v) = args.get(i + 1) {
+                    data_raw = Some(v.clone());
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            "--data-file" => {
+                seen_data_file = true;
+                let Some(v) = args.get(i + 1).filter(|p| !p.is_empty()) else {
+                    return Err(format!("{}\nMissing file path after --data-file.", usage));
+                };
+                data_file = Some(v.clone());
+                i += 2;
+            }
+            a if a.starts_with("--") || a.is_empty() => {
+                i += 1;
+            }
+            a => {
+                if message.is_none() {
+                    message = Some(a.to_string());
+                }
+                i += 1;
             }
         }
     }
-    let file_next = file_idx.map(|i| i + 1);
-    let data_next = data_idx.map(|i| i + 1);
-    let message = args.iter().enumerate().find_map(|(i, a)| {
-        if i > reply_idx + 2
-            && !a.starts_with("--")
-            && Some(i) != file_next
-            && Some(i) != data_next
-            && !a.is_empty()
-        {
-            Some(a.clone())
-        } else {
-            None
+    if seen_data && seen_data_file {
+        return Err("Use either --data or --data-file, not both.".to_string());
+    }
+    let mut data: Option<Value> = None;
+    if let Some(raw) = data_raw {
+        match serde_json::from_str::<Value>(&raw) {
+            Ok(v) => data = Some(v),
+            Err(_) => {
+                let msg = crate::json_error::json_parse_error(&raw)
+                    .unwrap_or_else(|| "Unexpected token".to_string());
+                return Err(format!("--data must be valid JSON: {}", msg));
+            }
         }
-    });
+    } else if let Some(path) = data_file {
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| format!("Could not read --data-file {}: {}", path, e))?;
+        match serde_json::from_str::<Value>(&raw) {
+            Ok(v) => data = Some(v),
+            Err(e) => {
+                // Never echo file contents in stderr on parse failure.
+                return Err(format!(
+                    "--data-file must contain valid JSON (line {}, column {}).",
+                    e.line(),
+                    e.column()
+                ));
+            }
+        }
+    }
     Ok(Some(Reply {
         id,
         ty: status,
@@ -979,5 +1025,80 @@ mod tests {
         assert_eq!(parsed["status"], json!("steer_done"));
         assert!(parsed.get("file").is_none(), "{}", parsed);
         assert_eq!(parsed["_instructions"], json!("Poll again now."));
+    }
+
+    #[test]
+    fn parse_reply_args_reads_json_from_data_file() {
+        let dir = std::env::temp_dir().join(format!("impeccable-data-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let payload_path = dir.join("reply.json");
+        std::fs::write(
+            &payload_path,
+            r#"{"status":"done","appliedEntryIds":["ab12cd34"],"failed":[],"files":["src/page.html"],"notes":[]}"#,
+        )
+        .unwrap();
+        let args: Vec<String> = vec![
+            "--reply".into(),
+            "ab12cd34".into(),
+            "done".into(),
+            "--data-file".into(),
+            payload_path.to_string_lossy().into_owned(),
+        ];
+        let parsed = parse_reply_args(&args, &Env::new(), ".").unwrap().unwrap();
+        assert_eq!(parsed.id, "ab12cd34");
+        assert_eq!(parsed.ty, "done");
+        assert!(parsed.message.is_none(), "data-file path must not become message");
+        assert_eq!(parsed.data.unwrap()["status"], json!("done"));
+
+        // Reject combining --data and --data-file.
+        let both: Vec<String> = vec![
+            "--reply".into(),
+            "ab12cd34".into(),
+            "done".into(),
+            "--data".into(),
+            "{}".into(),
+            "--data-file".into(),
+            payload_path.to_string_lossy().into_owned(),
+        ];
+        assert!(parse_reply_args(&both, &Env::new(), ".").is_err());
+
+        // Reject invalid JSON in --data-file without echoing file contents.
+        let bad_path = dir.join("bad.json");
+        std::fs::write(&bad_path, "SECRET_TOKEN_MUST_NOT_ECHO").unwrap();
+        let bad: Vec<String> = vec![
+            "--reply".into(),
+            "ab12cd34".into(),
+            "done".into(),
+            "--data-file".into(),
+            bad_path.to_string_lossy().into_owned(),
+        ];
+        let err = parse_reply_args(&bad, &Env::new(), ".").err().unwrap();
+        assert!(err.contains("--data-file must contain valid JSON"), "{err}");
+        assert!(!err.contains("SECRET_TOKEN_MUST_NOT_ECHO"), "{err}");
+
+        // Reject missing path.
+        let missing: Vec<String> = vec![
+            "--reply".into(),
+            "ab12cd34".into(),
+            "done".into(),
+            "--data-file".into(),
+        ];
+        assert!(parse_reply_args(&missing, &Env::new(), ".").is_err());
+
+        // Positional message after --data-file is parsed in order without swallowing the path.
+        let with_msg: Vec<String> = vec![
+            "--reply".into(),
+            "ab12cd34".into(),
+            "done".into(),
+            "--data-file".into(),
+            payload_path.to_string_lossy().into_owned(),
+            "note".into(),
+        ];
+        let parsed_msg = parse_reply_args(&with_msg, &Env::new(), ".").unwrap().unwrap();
+        assert_eq!(parsed_msg.message.as_deref(), Some("note"));
+        assert_eq!(parsed_msg.data.unwrap()["status"], json!("done"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

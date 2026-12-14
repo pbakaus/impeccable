@@ -17,6 +17,7 @@ sha2 = "0.10"
 libc = "0.2"
 # A round's picture over the card's cap is made smaller here before it is sent (REN-3203).
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+url = "2"
 
 [dev-dependencies]
 # The account service's fake (crates/account/tests/support) and what it needs.
@@ -24,4 +25,3 @@ ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 ring = "0.17.14"
 sha2 = "0.10"
 base64 = "0.22"
-url = "2"

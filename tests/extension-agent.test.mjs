@@ -212,9 +212,10 @@ describe('agent session', () => {
   globalThis.createImageBitmap = async () => ({ close() {} });
   globalThis.OffscreenCanvas = class { getContext() { return { drawImage() {} }; } async convertToBlob() { return new Blob(['x']); } };
   const tabs = { created: 0, removed: [] };
-  /** What Chrome shows outside the panel: the toolbar badge and the notices. */
-  const shown = { badge: '', notices: new Map() };
-  const panel = { windows: [], opened: [], closed: [] };
+  /** What Chrome shows outside the panel: the toolbar badge, notices, and standalone approval popup windows. */
+  const shown = { badge: '', badgeBg: '', badgeFg: '', notices: new Map(), popups: [], popupsClosed: [], popupsFocused: [] };
+  let nextWinId = 90;
+  const panel = { windows: [], opened: [], closed: [], openRejects: false };
   globalThis.chrome = {
     runtime: {
       id: 'ext', lastError: undefined, onMessage: event('message'), onConnect: event('connect'), onInstalled: event('installed'), onStartup: event('startup'),
@@ -225,8 +226,12 @@ describe('agent session', () => {
         core.asked.push(msg);
         return core.answer(msg);
       },
-      // Whether the side panel is open: as each test says.
-      async getContexts({ contextTypes }) { return contextTypes.includes('SIDE_PANEL') ? panel.windows.map((windowId) => ({ contextType: 'SIDE_PANEL', windowId })) : []; },
+      // Whether the side panel is open: as each test says (number = window-wide, or { windowId, tabId }).
+      async getContexts({ contextTypes }) {
+        return contextTypes.includes('SIDE_PANEL')
+          ? panel.windows.map((entry) => (typeof entry === 'number' ? { contextType: 'SIDE_PANEL', windowId: entry } : { contextType: 'SIDE_PANEL', ...entry }))
+          : [];
+      },
       connectNative(name) {
         assert.equal(name, 'style.impeccable.browser');
         const port = {
@@ -239,7 +244,13 @@ describe('agent session', () => {
       },
     },
     alarms: { create() {}, onAlarm: event('alarm') },
-    action: { async setPopup() {}, async setBadgeText({ text }) { shown.badge = text; }, async setBadgeBackgroundColor() {}, async setTitle() {} },
+    action: {
+      async setPopup() {},
+      async setBadgeText({ text }) { shown.badge = text; },
+      async setBadgeBackgroundColor({ color }) { shown.badgeBg = color; },
+      async setBadgeTextColor({ color }) { shown.badgeFg = color; },
+      async setTitle() {},
+    },
     notifications: { async create(id, options) { shown.notices.set(id, options); }, async clear(id) { shown.notices.delete(id); }, onClicked: event('notice-clicked') },
     debugger: {
       onEvent: event('debugger-event'), onDetach: event('detach'), async attach() {}, async detach() {},
@@ -254,8 +265,23 @@ describe('agent session', () => {
       async group() { return 5; }, async remove(id) { tabs.removed.push(id); }, async update() {},
     },
     tabGroups: { async update() {}, async get() { return { title: 'Impeccable · Claude Code' }; } },
-    windows: { async get() { return { focused: true, state: 'normal', width: 800, height: 600 }; }, async getLastFocused() { return { id: 7 }; } },
-    sidePanel: { async open({ windowId }) { panel.opened.push(windowId); }, async close({ windowId }) { panel.closed.push(windowId); }, async setPanelBehavior() {}, async setOptions() {} },
+    windows: {
+      onRemoved: event('window-removed'),
+      async get() { return { focused: true, state: 'normal', width: 800, height: 600 }; },
+      async getLastFocused() { return { id: 7 }; },
+      async create(opts) { const id = ++nextWinId; shown.popups.push({ id, ...opts }); return { id }; },
+      async remove(id) { shown.popupsClosed.push(id); for (const fn of listeners['window-removed']) fn(id); },
+      async update(id, opts) { shown.popupsFocused.push({ id, ...opts }); return { id }; },
+    },
+    sidePanel: {
+      async open({ tabId, windowId }) {
+        if (panel.openRejects) throw new Error('sidePanel.open() may only be called in response to a user gesture.');
+        panel.opened.push(tabId ?? windowId);
+      },
+      async close({ tabId, windowId }) { panel.closed.push(tabId ?? windowId); },
+      async setPanelBehavior() {},
+      async setOptions() {},
+    },
     offscreen: { async createDocument() {} },
     webNavigation: { frames: [{ frameId: 0, parentFrameId: -1 }], async getAllFrames() { return this.frames; } },
     scripting: { async executeScript({ func }) { return ['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name) ? [{ frameId: 0, result: 0 }] : []; } },
@@ -312,7 +338,7 @@ describe('agent session', () => {
     assert.equal(panel.opened.length, opens);
     for (const listener of listeners['notice-clicked']) listener('impeccable-agent-site');
     await until(() => panel.opened.length > opens, 'the panel to open');
-    assert.deepEqual([panel.opened.at(-1), shown.notices.size, current().ask?.kind], [1, 0, 'site']);
+    assert.deepEqual([panel.opened.at(-1), shown.notices.size, current().ask?.kind], [3, 0, 'site']);
     // A Yes isn't one of a site question's answers: nothing opens on it.
     assert.deepEqual(await press('yes'), { ok: false });
     assert.deepEqual(await press('no'), { ok: true });
@@ -460,6 +486,11 @@ describe('agent session', () => {
     const going = call('browser_act', { op: 'goto', url: 'https://github.com/acme' });
     await until(() => current().ask?.kind === 'site', 'the question');
     assert.equal(current().ask.what, 'github.com');
+    // Clicking the notification while the agent already has a tab opens the panel on the agent's tab (11), not the earlier tab (3).
+    const opens = panel.opened.length;
+    for (const listener of listeners['notice-clicked']) listener('impeccable-agent-site');
+    await until(() => panel.opened.length > opens, 'the panel to open on the agent tab');
+    assert.equal(panel.opened.at(-1), 11);
     assert.deepEqual(await press('once'), { ok: true });
     const result = await going;
     assert.equal(result.isError, undefined, said(result));
@@ -601,12 +632,27 @@ describe('agent session', () => {
     panel.windows = [2];
     let [opens, closes] = [panel.opened.length, panel.closed.length];
     await session();
-    assert.deepEqual([panel.opened.slice(opens), panel.closed.slice(closes), current()], [[1], [1], empty]);
+    assert.deepEqual([panel.opened.slice(opens), panel.closed.slice(closes), current()], [[3], [3], empty]);
     // Open there when it began: neither opened nor closed, and back at its default view.
     panel.windows = [1];
     [opens, closes] = [panel.opened.length, panel.closed.length];
     await session();
     assert.deepEqual([panel.opened.slice(opens), panel.closed.slice(closes), current()], [[], [], empty]);
+    // Open on the initial tab, then notification opens the panel on the agent's own tab (11): only tab 11 closes at session end.
+    panel.windows = [1];
+    [opens, closes] = [panel.opened.length, panel.closed.length];
+    const opening = call('browser_open', { url: 'https://linear.app/acme' });
+    await until(() => current().ask?.kind === 'site' || current().state === 'walking', 'asked or open');
+    if (current().ask) await press('once');
+    assert.equal((await opening).isError, undefined);
+    const going = call('browser_act', { op: 'goto', url: 'https://news.example.com/' });
+    await until(() => current().ask?.kind === 'site', 'second-site question');
+    for (const listener of listeners['notice-clicked']) listener('impeccable-agent-site');
+    await until(() => panel.opened.length > opens, 'agent tab panel opened');
+    await press('no');
+    await going;
+    assert.equal((await call('browser_end')).isError, undefined);
+    assert.deepEqual([panel.opened.slice(opens), panel.closed.slice(closes), current()], [[11], [11], empty]);
     panel.windows = [];
     toExtension({ type: 'agent-gone' });
   });
@@ -822,6 +868,89 @@ describe('agent session', () => {
 
     await call('browser_end');
     toExtension({ type: 'agent-gone' });
+  });
+
+  // Catches Chrome MV3 rejecting sidePanel.open() without a user gesture: opens a focused extension popup window
+  // with the trusted panel UI + amber '?' badge, focuses it on notification click, and closes it when answered.
+  // Also catches an unanswered site prompt timing out and falsely reporting "didn't allow" instead of "no answer in time".
+  it('opens a focused approval popup when sidePanel.open rejects and distinguishes timeout from denial', async () => {
+    const { current } = await loaded;
+    panel.openRejects = true;
+    const realSetTimeout = globalThis.setTimeout;
+    try {
+      const popupsBefore = shown.popups.length;
+      const closedBefore = shown.popupsClosed.length;
+      const postedBefore = posted.length;
+      const asked = call('browser_open', { url: 'https://portal.azure.com/' });
+      await until(() => current().ask?.kind === 'site' && shown.popups.length > popupsBefore, 'focused approval popup to open');
+      const popup = shown.popups.at(-1);
+      assert.equal(popup.type, 'popup');
+      assert.equal(popup.focused, true);
+      assert.equal(popup.url, 'chrome-extension://ext/walks/panel/panel.html?prompt=site');
+      assert.equal(shown.badge, '?');
+      assert.equal(shown.badgeBg, '#d97706');
+      assert.equal(shown.badgeFg, '#ffffff');
+      assert.ok(
+        posted.slice(postedBefore).some((f) => f.event === 'ask-site' && f.host === 'portal.azure.com' && f.id === undefined),
+        'must emit id-less ask-site event frame for Loop nudge',
+      );
+
+      // Clicking the Chrome notification focuses the open approval popup rather than silently failing sidePanel.open.
+      for (const listener of listeners['notice-clicked']) listener('impeccable-agent-site');
+      await turn();
+      assert.deepEqual(shown.popupsFocused.at(-1), { id: popup.id, focused: true });
+
+      // Answering Allow once opens the tab, closes the approval popup, and emits ask-site-done cleanly.
+      assert.deepEqual(await press('once'), { ok: true });
+      const opened = await asked;
+      assert.equal(opened.isError, undefined, said(opened));
+      assert.ok(shown.popupsClosed.slice(closedBefore).includes(popup.id), 'approval popup must close after Allow');
+      assert.ok(
+        posted.slice(postedBefore).some((f) => f.event === 'ask-site-done' && f.host === 'portal.azure.com' && f.id === undefined),
+        'must emit id-less ask-site-done event frame after Allow',
+      );
+      assert.equal(shown.badge, '');
+
+      // Even if a side panel was open on the original tab (tab 3), moving to a new site on the agent's own tab
+      // (tab 11, where no tab-scoped side panel is open) must still open a focused approval popup.
+      panel.windows = [{ windowId: 1, tabId: 3 }];
+      const popupsBeforeSecond = shown.popups.length;
+      const secondAsk = call('browser_act', { op: 'goto', url: 'https://second.example/' });
+      await until(() => current().ask?.kind === 'site' && shown.popups.length > popupsBeforeSecond, 'approval popup on second site');
+      assert.deepEqual(await press('no'), { ok: true });
+      const secondRes = await secondAsk;
+      assert.equal(secondRes.isError, true);
+      assert.match(said(secondRes), /didn’t allow second\.example/);
+      panel.windows = [];
+
+      await call('browser_end');
+      toExtension({ type: 'agent-gone' });
+
+      // Timeout: speed up the 120s ask timer so it fires immediately, and verify the error says "No answer in time"
+      // rather than falsely claiming the person denied the site, and still closes the approval popup.
+      let firedAskTimer = false;
+      globalThis.setTimeout = (fn, ms, ...rest) => {
+        if (ms >= 100_000 && ms <= 300_000 && !firedAskTimer) {
+          firedAskTimer = true;
+          return realSetTimeout(fn, 25, ...rest);
+        }
+        return realSetTimeout(fn, ms, ...rest);
+      };
+      const popupsBeforeTimeout = shown.popups.length;
+      const timedOut = await call('browser_open', { url: 'https://dash.cloudflare.com/' });
+      assert.equal(firedAskTimer, true, 'expected askSite timeout timer to fire');
+      assert.equal(timedOut.isError, true);
+      assert.match(said(timedOut), /No answer in time to allow dash\.cloudflare\.com/);
+      assert.doesNotMatch(said(timedOut), /didn[’']t allow/);
+      const timeoutPopup = shown.popups.at(popupsBeforeTimeout);
+      assert.ok(timeoutPopup, 'timeout path should have opened an approval popup');
+      assert.ok(shown.popupsClosed.includes(timeoutPopup.id), 'approval popup must close on timeout');
+      assert.equal(shown.badge, '');
+      toExtension({ type: 'agent-gone' });
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      panel.openRejects = false;
+    }
   });
 });
 

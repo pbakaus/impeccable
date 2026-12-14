@@ -40,6 +40,29 @@ export default [
   { id: 'loop-help', verb: 'loop', args: ['--help'] },
   { id: 'loop-unknown-verb', verb: 'loop', args: ['bogus'] },
   {
+    id: 'loop-disconnect-bad-args-json',
+    verb: 'loop',
+    args: ['disconnect', '--bogus', '--json'],
+  },
+  {
+    id: 'loop-disconnect-unknown-agent-json',
+    platforms: ['darwin'],
+    verb: 'loop',
+    args: ['disconnect', '--agent', 'nope', '--json'],
+  },
+  {
+    id: 'loop-disconnect-scoped-json',
+    platforms: ['darwin'],
+    verb: 'loop',
+    args: ['disconnect', '--agent', 'claude', '--remove-mcp', '--json'],
+    env: {
+      IMPECCABLE_AGENTS_HOME: '<WS>/.oracle-home/.impeccable/agents',
+      IMPECCABLE_LOOP_SUPPORT: '<WS>/.oracle-home/Library/Application Support/Impeccable Loop',
+      IMPECCABLE_ALLOW_TEST_HOME: '1',
+      CLAUDE_CONFIG_DIR: '',
+    },
+  },
+  {
     id: 'loop-connect-upgrade-bad-args-json',
     verb: 'loop',
     args: ['connect', '--upgrade', '--mcp-only', '--json'],
