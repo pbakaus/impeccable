@@ -967,6 +967,31 @@ describe('agent session', () => {
       panel.openRejects = false;
     }
   });
+
+  // Remote approvals: Allow once given where a journey was started opens that journey alone, as its own start, kept in
+  // no list; a later change of the list never stops it.
+  it('starts a journey on a site allowed for it alone, kept in no list, and only as its own start', async () => {
+    const { current } = await loaded;
+    const link = await import('../extension/walks/link.js');
+    const SITE = 'https://shop.example';
+    const block = JSON.stringify({ v: 1, outing: 'o1', socket: 'wss://impeccable.reviews/api/outings/o1/socket', ticket: 'ticket-0123456789', persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, url: `${SITE}/`, allow: [] });
+    const before = (await chrome.storage.local.get('agentSites')).agentSites;
+    await chrome.storage.local.set({ agentSites: [] });
+    try {
+      assert.deepEqual(await link.startAgentJourney(block, undefined, () => true), { ok: false, why: 'url' });
+      assert.deepEqual(await link.startAgentJourney(block, undefined, () => true, 'https://other.example'), { ok: false, why: 'url' });
+      assert.deepEqual(await link.startAgentJourney(block, undefined, () => true, SITE), { ok: true });
+      assert.equal(current().state, 'waiting');
+      await chrome.storage.local.set({ agentSites: ['https://linear.app'] });
+      for (const listener of listeners['storage-changed']) listener({ agentSites: { oldValue: [], newValue: ['https://linear.app'] } }, 'local');
+      await turn();
+      await turn();
+      assert.equal(current().state, 'waiting');
+    } finally {
+      await link.endAgentJourney();
+      await chrome.storage.local.set({ agentSites: before });
+    }
+  });
 });
 
 // Edge 3 of the approved design (Loop answer 01a234ac): align places a small icon by the pixels already drawn on the

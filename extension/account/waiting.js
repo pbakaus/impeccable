@@ -13,6 +13,11 @@
 // The side panel asks it too, with its own site question (Allow once, Always allow, Not now), for a person whose notices
 // are hidden or off: one journey at a time, asked again at the next check-in while it still waits. Always allow is the
 // notice's own press; Allow once is its Start, which opens the journey's page; Not now is its Not now.
+//
+// Or nobody in Chrome need answer at all: a journey the person allowed where they started it (chat or the terminal) is
+// listed with their `grant`, and starts with no notice, no question and no page. Always allow there adds its site to
+// their list, as the press does; Allow once starts that journey alone. One answered or stopped there leaves the list,
+// and its notice and question go.
 import { isOutingPage } from '../walks/handoff.js';
 import { isOwnPage } from '../walks/guard.js';
 import { COPY } from '../walks/panel/copy.js';
@@ -33,10 +38,29 @@ const originOf = (url) => {
   try { const at = new URL(url); return /^https?:$/.test(at.protocol) ? at.origin : null; } catch { return null; }
 };
 
+/** How often a Yes/No standing on a journey an agent started is asked about where it was started. */
+export const ANSWER_EVERY_MS = 2000;
+/**
+ * The Yes or No the person gave where journey `id` was started (chat or the terminal) to `ask` (`{ kind, what }`), the
+ * question standing on it in Chrome: asked of the server every `ANSWER_EVERY_MS` while `open()`, and only that exact
+ * question's. `yes` or `no`; null once the question closed (a press in Chrome came first) or the server has no such journey.
+ */
+export async function answerElsewhere({ session, id, ask, open, wait }) {
+  while (open()) {
+    await wait(ANSWER_EVERY_MS);
+    if (!open()) return null;
+    const { ok, gone, answer } = await session.answer(id).catch(() => ({ ok: false }));
+    if (gone) return null;
+    if (ok && answer && answer.ask === ask.kind && answer.question === ask.what && open()) return answer.value;
+  }
+  return null;
+}
+
 /**
  * `issuer()` names the server in use; the shown list is that server's alone. `auto`: `{ sites, allow, start, ask, withdraw }`
- * in a build that starts a journey on its own (else null): the sites the person always allows, adding one, starting one,
- * asking about one's site in the side panel (walks/control.js `askJourney`), and letting that question go.
+ * in a build that starts a journey on its own (else null): the sites the person always allows, adding one, starting one
+ * (`start(journey, still, once)`, `once` a site allowed for that start alone), asking about one's site in the side
+ * panel (walks/control.js `askJourney`), and letting that question go.
  */
 export function checkIns({ session, chrome, issuer, auto = null }) {
   let queue = Promise.resolve();
@@ -102,6 +126,27 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     journeys[id].answered = true;
     return true;
   }, still);
+  /**
+   * The person's grant for `journey`, given where it was started (chat or the terminal), if the server lists one: only
+   * for its own start, and never our own app's site.
+   */
+  const grantOf = (journey) => {
+    const origin = auto && !isOwnPage(journey.url) ? originOf(journey.url) : null;
+    return origin && journey.grant?.origin === origin ? journey.grant : null;
+  };
+  /**
+   * Starts `journey` on its grant, once answered (`answer`): Always allow first adds its site to the person's list, as
+   * the notice's press does; once starts this journey alone and keeps nothing. Never its page: one it can't start is
+   * called off, so the agent hears now and not at the end of its wait.
+   */
+  const granted = async (journey, grant, still) => {
+    if (asking === journey.id) auto.withdraw();
+    await chrome.notifications.clear(`${NOTICE}${journey.id}`).catch(() => undefined);
+    if (!still()) return;
+    if (grant.allow === 'always') { await auto.allow(grant.origin); if (!still()) return; }
+    const started = await auto.start(journey, still, grant.allow === 'once' ? grant.origin : null).catch(() => ({ ok: false, why: 'failed' }));
+    if (!started.ok && started.why !== 'gone' && still()) await decline(journey.id);
+  };
   /** The journey whose site the side panel is asking about, by id: one at a time. */
   let asking = null;
   /** Asks about `journey`'s site in the side panel, without waiting: the check-ins go on meanwhile. */
@@ -134,8 +179,13 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     for (const [id, journey] of Object.entries(await shown())) if (journey.decline && live()) await decline(id);
     // Kept before the notice: a worker ended between the two never shows it a second time.
     const fresh = await edit((kept) => journeys.filter((journey) => !Object.hasOwn(kept, journey.id)).map((journey) => { kept[journey.id] = { page: journey.page, ...(journey.url ? { url: journey.url } : {}) }; return journey; }), live) ?? [];
+    /** Whether this check-in started one on a grant: one walk at a time, so the next waits for the next check-in. */
+    let begun = false;
     for (const journey of fresh) {
       if (!live()) return;
+      // Already allowed where it was started: no notice and no press.
+      const grant = grantOf(journey);
+      if (grant) { if (await answer(journey.id, live)) { begun = true; await granted(journey, grant, live); } continue; }
       const origin = auto ? originOf(journey.url) : null;
       const always = origin ? await auto.sites() : [];
       if (!live()) return;
@@ -163,6 +213,16 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     }
     if (!auto || !live()) return;
     let kept = await shown();
+    // No longer listed: answered or stopped where it was started, or over. Its notice and the side panel's question go.
+    const listed = new Set(journeys.map((journey) => journey.id));
+    if (asking !== null && !listed.has(asking)) auto.withdraw();
+    const unlisted = Object.keys(kept).filter((id) => !listed.has(id) && !kept[id].unlisted);
+    if (unlisted.length && await edit((journeys) => { for (const id of unlisted) if (journeys[id]) journeys[id].unlisted = true; return true; }, live)) {
+      await Promise.all(unlisted.map((id) => chrome.notifications.clear(`${NOTICE}${id}`).catch(() => undefined)));
+    }
+    // Allowed where it was started since it was shown: the first such starts now, its notice and question gone.
+    const given = journeys.find((journey) => { const one = kept[journey.id]; return one && !one.declined && !one.answered && !fresh.includes(journey) && grantOf(journey); });
+    if (given && !begun && await answer(given.id, live)) { await granted(given, grantOf(given), live); return; }
     let always = await auto.sites();
     // Shown at an earlier check-in, still waiting and unanswered, on a site always allowed since (an Always allow the
     // person gave their agent, or another journey's): the first such starts now, as the notice's press starts it. Tried
@@ -171,7 +231,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
       const one = kept[journey.id];
       return one && !one.declined && !one.answered && !one.tried && !fresh.includes(journey) && !isOwnPage(journey.url) && always.includes(originOf(journey.url));
     });
-    if (now && await edit((journeys) => { if (!journeys[now.id]) return false; journeys[now.id].tried = true; return true; }, live)) {
+    if (now && !begun && await edit((journeys) => { if (!journeys[now.id]) return false; journeys[now.id].tried = true; return true; }, live)) {
       const started = await auto.start(now, live).catch(() => ({ ok: false, why: 'failed' }));
       if (started.why === 'refused') { if (live()) await decline(now.id); }
       else if (started.ok) await chrome.notifications.clear(`${NOTICE}${now.id}`).catch(() => undefined);
@@ -183,7 +243,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     const next = journeys.find((journey) => {
       const one = kept[journey.id];
       const origin = originOf(journey.url);
-      return one && !one.declined && !one.answered && origin && !isOwnPage(journey.url) && !always.includes(origin) && isOutingPage(journey.page);
+      return one && !one.declined && !one.answered && origin && !isOwnPage(journey.url) && !always.includes(origin) && !grantOf(journey) && isOutingPage(journey.page);
     });
     if (next && asking === null && live()) offer(next, live);
   }

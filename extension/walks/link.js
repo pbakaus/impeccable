@@ -201,13 +201,17 @@ let agentEpoch = 0;
  * switch while that request is out ends it, though the start itself begins after (cross-model floor read on #1932).
  */
 export const agentJourneyToken = () => agentEpoch;
-export async function startAgentJourney(text, sees, wanted = () => true) {
+export async function startAgentJourney(text, sees, wanted = () => true, once = null) {
   const epoch = agentEpoch;
   const still = () => epoch === agentEpoch && wanted();
   await ready;
   const { accountServer, agentSites } = await chrome.storage.local.get(['accountServer', 'agentSites']).catch(() => ({}));
-  const read = readAgentHandoff(text, accountServer, agentSites);
+  // `once`: a site the person allowed for this journey alone, where they started it: never kept in their list, and
+  // only as this journey's own start.
+  const onceOnly = typeof once === 'string' ? [once] : [];
+  const read = readAgentHandoff(text, accountServer, [...(Array.isArray(agentSites) ? agentSites : []), ...onceOnly]);
   if (!read.ok) return read;
+  if (onceOnly.length && read.handoff.site !== once) return { ok: false, why: 'url' };
   // No tab of ours yet: the walk opens its own, blank, grouped and guarded before it goes to the start (driver.js
   // `open`), so nothing loads before the walk's guard and its Stop are there. In the window in front, as Chrome has it.
   const front = await chrome.windows.getLastFocused().catch(() => null);
@@ -216,9 +220,9 @@ export async function startAgentJourney(text, sees, wanted = () => true) {
   // before the removal listener could see a walk. Its start is granted too, so a public start opens (driver.js `admit`).
   const allowed = async () => {
     const now = (await chrome.storage.local.get('agentSites').catch(() => ({}))).agentSites;
-    return Array.isArray(now) && authorized.every((origin) => now.includes(origin));
+    return authorized.every((origin) => onceOnly.includes(origin) || (Array.isArray(now) && now.includes(origin)));
   };
-  return claim(still, { ...read.handoff, allow: authorized, windowId: front?.id ?? null, authorized, issuer: accountServer ?? null, ...(SIGHTS.includes(sees) ? { sees } : {}) }, read.handoff, allowed);
+  return claim(still, { ...read.handoff, allow: authorized, windowId: front?.id ?? null, authorized, ...(onceOnly.length ? { once: onceOnly } : {}), issuer: accountServer ?? null, ...(SIGHTS.includes(sees) ? { sees } : {}) }, read.handoff, allowed);
 }
 
 /**
@@ -281,7 +285,9 @@ chrome.storage.onChanged?.addListener((changes, area) => {
   if (area !== 'local' || !changes.agentSites) return;
   const now = new Set(Array.isArray(changes.agentSites.newValue) ? changes.agentSites.newValue : []);
   void chrome.storage.session.get('handoff').then(({ handoff }) => {
-    if (Array.isArray(handoff?.authorized) && handoff.authorized.some((origin) => !now.has(origin)) && isLive(current())) void command('stop');
+    // A site allowed for this journey alone is in no list: taking another out never stops it.
+    const once = Array.isArray(handoff?.once) ? handoff.once : [];
+    if (Array.isArray(handoff?.authorized) && handoff.authorized.some((origin) => !now.has(origin) && !once.includes(origin)) && isLive(current())) void command('stop');
   }).catch(() => undefined);
 });
 

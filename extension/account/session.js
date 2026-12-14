@@ -87,6 +87,8 @@ const personaOf = (p) => ({
 /** A face sheet's small copy, as the server's face door answers it: a picture of at most this many bytes. */
 const FACE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const FACE_BYTES = 256 * 1024;
+/** A grant the person gave where a journey was started, as the check-in reads it: `{ allow, origin }`, or null. */
+const journeyGrant = (grant) => (grant && (grant.allow === 'once' || grant.allow === 'always') && typeof grant.origin === 'string' && grant.origin.length <= 2048 ? { allow: grant.allow, origin: grant.origin } : null);
 /** A waiting journey's id: an outing's, as the hand-off takes it (walks/handoff.js `ID`). */
 const WAITING_ID = /^[A-Za-z0-9_-]{1,80}$/;
 /** How a journey in History ended, as the server says it. */
@@ -483,14 +485,31 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
      * The check-in: the server hears Chrome is open, and answers the journeys an agent asked for that wait
      * for the person's Start, `[{ id, page, persona, site, task, url? }]` (at most 3), or null. `url`: where the walk
      * starts, when the server says. `auto`: this build can start a journey on its own on a site the person always
-     * allows (REN-3189), which the server tells the agent.
+     * allows (REN-3189), which the server tells the agent; it also acts on the person's `grant` given where the journey
+     * was started (`{ allow: 'once' | 'always', origin }`, only for the journey's own start) and answers a Yes/No
+     * from there (`answer`), which the server tells the agent too.
      */
     async waiting({ auto = false } = {}) {
-      const list = await read(issuer(), auto ? '/waiting?auto=1' : '/waiting');
+      const list = await read(issuer(), auto ? '/waiting?auto=1&grants=1' : '/waiting');
       // Short enough for one line of a notice.
       const text = (value, max) => (typeof value !== 'string' ? '' : value.length > max ? `${value.slice(0, max - 1)}…` : value);
       return rowsOf(list, 'journeys', (j) => typeof j?.id === 'string' && WAITING_ID.test(j.id) && typeof j.page === 'string' && j.page.length <= 2048, 'waiting')?.slice(0, 3)
-        .map((j) => ({ id: j.id, page: j.page, persona: text(j.persona, 40), site: text(j.site, 60), task: text(j.task, 120), ...(typeof j.url === 'string' && j.url.length <= 2048 ? { url: j.url } : {}) })) ?? null;
+        .map((j) => ({ id: j.id, page: j.page, persona: text(j.persona, 40), site: text(j.site, 60), task: text(j.task, 120), ...(typeof j.url === 'string' && j.url.length <= 2048 ? { url: j.url } : {}), ...(journeyGrant(j.grant) ? { grant: journeyGrant(j.grant) } : {}) })) ?? null;
+    },
+
+    /**
+     * The Yes or No given where journey `id` was started (chat or the terminal) to the question it stands on now:
+     * `{ ok: true, answer }` with `answer` null or `{ ask, question, value: 'yes' | 'no' }`, `{ ok: false, gone: true }`
+     * when the server has no such journey of this person's, or `{ ok: false }` when it could not be asked.
+     */
+    async answer(id) {
+      if (typeof id !== 'string' || !WAITING_ID.test(id)) return { ok: false, gone: true };
+      const answer = await call(issuer(), `/journeys/${id}/answer`).catch(() => null);
+      if (answer?.status === 404) return { ok: false, gone: true };
+      if (answer?.status !== 200) return { ok: false };
+      const given = answer.json?.answer;
+      const read = given && typeof given.ask === 'string' && typeof given.question === 'string' && (given.value === 'yes' || given.value === 'no');
+      return { ok: true, answer: read ? { ask: given.ask, question: given.question, value: given.value } : null };
     },
 
     /**

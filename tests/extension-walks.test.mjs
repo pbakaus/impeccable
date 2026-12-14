@@ -3371,6 +3371,36 @@ describe('walk worker', () => {
     }
   });
 
+  // Remote approvals: a Yes or No given where the journey was started settles the question as a press would, and a press
+  // in Chrome that comes first wins.
+  it('takes a Yes or No given where the journey was started, and a press in Chrome first wins', async () => {
+    const { ops, command, current } = await ownTab();
+    const { answersFrom } = await import('../extension/walks/control.js');
+    page.seen = {};
+    const turns = async (n) => { for (let i = 0; i < n; i++) await new Promise(setImmediate); };
+    const clicks = (from) => sent.slice(from).filter((m) => m === 'Input.dispatchMouseEvent').length;
+    const ASK = { kind: 'delete', what: 'Delete “Buy oat milk”' };
+    try {
+      for (const [remote, press, done, failed] of [['yes', null, 3], ['no', null, 0, 'Declined'], ['yes', 'no', 0, 'Declined']]) {
+        const asked = [];
+        let open;
+        let answer;
+        answersFrom((ask, isOpen) => { asked.push(ask); open = isOpen; return new Promise((resolve) => { answer = resolve; }); });
+        const at = sent.length;
+        const click = ops.mouse({ action: 'click', x: 5, y: 5, ask: ASK });
+        await turns(20);
+        assert.deepEqual([current().ask?.kind, asked, open()], ['delete', [ASK], true]);
+        if (press) assert.equal(await command(press), true);
+        answer(remote);
+        if (!failed) await click; else await assert.rejects(click, { name: failed });
+        assert.deepEqual([clicks(at), current().ask, open()], [done, null, false]);
+        await ops.writes({ open: false });
+      }
+    } finally {
+      answersFrom(null);
+    }
+  });
+
   // The tab asks for a request as a page would: a top-level document unless `extra` says otherwise.
   let moves = 0;
   const move = (url, extra = {}) => fireOn(21, 'Fetch.requestPaused', { requestId: `go-${(moves += 1)}`, resourceType: 'Document', frameId: 'main', request: { method: 'GET', url }, ...extra });

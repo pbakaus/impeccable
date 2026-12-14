@@ -124,6 +124,9 @@ const overtaken = () => fail('Paused', 'the journey was paused before this was d
 const ASK_MS = 120_000;
 /** The question standing, if one is: its answer. */
 let answering = null;
+/** Where a Yes/No is answered besides the panel and the badge (account/worker.js): `yes`, `no`, or nothing. */
+let elsewhere = async () => null;
+export function answersFrom(listener) { elsewhere = typeof listener === 'function' ? listener : async () => null; }
 
 /**
  * Asks the person, in the side panel and on the badge, and waits: `yes`, `no`, `timeout` when nobody answered in time
@@ -132,10 +135,18 @@ let answering = null;
  */
 function consent(ask) {
   if (!dispatch({ type: 'ask', ask })) return Promise.resolve('void');
-  return new Promise((resolve) => {
+  const said = new Promise((resolve) => {
     const timer = setTimeout(() => settle('timeout'), ASK_MS);
-    answering = (said) => { clearTimeout(timer); resolve(said); };
+    answering = (value) => { clearTimeout(timer); resolve(value); };
   });
+  // A Yes/No may also be answered where the journey was started (chat or the terminal): whichever answer comes first,
+  // as a press in the panel would. A site's question is the person's alone.
+  const mine = answering;
+  const open = () => answering === mine;
+  if (ask.kind !== 'site') {
+    void Promise.resolve().then(() => elsewhere(ask, open)).then((value) => { if ((value === 'yes' || value === 'no') && open()) settle(value); }, () => undefined);
+  }
+  return said;
 }
 /** The question is over: answered, or gone with the walking. */
 function settle(said) {

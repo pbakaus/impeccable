@@ -152,7 +152,7 @@ function harness({ grant = null, me = 401, offered = true, stalls = false, launc
     return createSession({ fetch, store, issuer: () => state.use, redirectUri: REDIRECT, now: () => state.now, launch: (url) => (dies('launch') ? never : answer(url)) });
   };
   const open = () => { for (const go of gates.splice(0)) go(); };
-  return { session: boot(), boot, sent, disk, open, state, live, ended, revoking };
+  return { session: boot(), boot, sent, disk, open, state, live, ended, revoking, server };
 }
 const kept = (at = ISSUER, refresh = 'refresh-0') => ({ state: 'signed-in', issuer: at, resource: `${at}/extension/v1`, client: CLIENT_ID, refresh, retire: [] });
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -240,6 +240,31 @@ describe('account session', () => {
     assert.match(keys[0], /^[\w-]{8,128}$/);
     assert.equal(keys[1], keys[0], 'the retry after the stale token kept its key');
     assert.notEqual(keys[2], keys[0], 'a second request reused the first one\'s key');
+  });
+
+  // Remote approvals: the person's grant on a waiting journey, and their Yes/No, given where the journey was started.
+  it('reads a waiting journey’s grant only as once or always for a site, and the Yes or No given where it was started', async () => {
+    const { session, server, open } = harness({ grant: kept() });
+    const row = (id, grant) => ({ id, page: `https://app.impeccable.style/app/acme/outings/${id}`, persona: 'Dana', site: 'shop.example.com', task: 'Buy a mug.', url: 'https://shop.example.com/', grant });
+    server[`${ISSUER}/extension/v1/waiting?auto=1&grants=1`] = () => json(200, { journeys: [
+      row('o7', { allow: 'once', origin: 'https://shop.example.com', from: 'chat', by: 'u1', at: '2026-12-14T11:00:00Z' }),
+      row('o8', { allow: 'forever', origin: 'https://shop.example.com' }),
+      row('o9', { allow: 'always' }),
+    ] });
+    const answers = [
+      json(200, { answer: { step: 4, ask: 'send', question: 'Submit "Continue"', value: 'yes', from: 'chat', at: '2026-12-14T11:01:00Z' } }),
+      json(200, { answer: null }),
+      json(404, { error: 'not-found' }),
+    ];
+    server[`${ISSUER}/extension/v1/journeys/o7/answer`] = () => answers.shift();
+    const ask = async (call) => { const answer = call(); for (let i = 0; i < 4; i++) { await settle(); open(); } return answer; };
+    const listed = await ask(() => session.waiting({ auto: true }));
+    assert.deepEqual(listed.map((j) => [j.id, j.grant ?? null]), [['o7', { allow: 'once', origin: 'https://shop.example.com' }], ['o8', null], ['o9', null]]);
+    assert.deepEqual([await ask(() => session.answer('o7')), await ask(() => session.answer('o7')), await ask(() => session.answer('o7'))], [
+      { ok: true, answer: { ask: 'send', question: 'Submit "Continue"', value: 'yes' } },
+      { ok: true, answer: null },
+      { ok: false, gone: true },
+    ]);
   });
 
   it('refreshes once for callers that ask at the same time', async () => {
@@ -567,7 +592,7 @@ describe('account worker', () => {
     await tick();
     await tick();
     // A build where the person's agent may act asks with `auto`: it starts journeys on sites they always allow (REN-3189).
-    const GET = ['/extension/v1/waiting?auto=1', 'GET', 'Bearer access-in'];
+    const GET = ['/extension/v1/waiting?auto=1&grants=1', 'GET', 'Bearer access-in'];
     const no = (id) => [`/extension/v1/waiting/${id}/decline`, 'POST', 'Bearer access-in'];
     // Twice asked, one notice: never the page that isn't ours, which the server is told No for, so no agent waits on it.
     assert.deepEqual(asked, [GET, no('o8'), GET]);
@@ -1104,6 +1129,8 @@ describe('agent journeys that start on their own', async () => {
     const cleared = [];
     const tabs = [];
     const starts = [];
+    // The site each start allowed for itself alone (a once grant), or null.
+    const onces = [];
     const asks = [];
     const declines = [];
     // The side panel's site question: each one asked, answered by the test.
@@ -1127,11 +1154,11 @@ describe('agent journeys that start on their own', async () => {
     const agent = checkIns({
       session, chrome, issuer,
       auto: auto ? {
-        sites: async () => allowed, allow: async (origin) => { allowed.push(origin); await allowing(); }, start: async (j, still) => { starts.push([j.id, typeof still]); return start; },
-        ask: (origin) => new Promise((answer) => { panel.push({ origin, answer }); }), withdraw: () => { h.withdrawn += 1; },
+        sites: async () => allowed, allow: async (origin) => { allowed.push(origin); await allowing(); }, start: async (j, still, once) => { starts.push([j.id, typeof still]); onces.push(once ?? null); return start; },
+        ask: (origin) => new Promise((answer) => { panel.push({ origin, answer }); }), withdraw: () => { h.withdrawn += 1; for (const asked of panel) asked.answer('void'); },
       } : null,
     });
-    return Object.assign(h, { agent, notices, cleared, tabs, starts, asks, declines, allowed, waitedWith, panel, listed });
+    return Object.assign(h, { agent, notices, cleared, tabs, starts, onces, asks, declines, allowed, waitedWith, panel, listed });
   }
   const turns = async () => { for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve)); };
 
@@ -1297,6 +1324,72 @@ describe('agent journeys that start on their own', async () => {
     await gone.agent.checkIn();
     assert.equal(gone.notices.length, 0);
   });
+
+  // Remote approvals: allowed where it was started (chat or the terminal), it starts with nothing asked in Chrome.
+  const SITE = 'http://localhost:3000';
+  for (const [label, grant, start, outcome] of [
+    ['always: its site joins the list and it starts', { allow: 'always', origin: SITE }, { ok: true }, { allowed: [SITE], onces: [null], declines: [] }],
+    ['once: it starts on that site alone, kept nowhere', { allow: 'once', origin: SITE }, { ok: true }, { allowed: [], onces: [SITE], declines: [] }],
+    ['once it can’t start: called off, no page', { allow: 'once', origin: SITE }, { ok: false, why: 'failed' }, { allowed: [], onces: [SITE], declines: [ID] }],
+  ]) {
+    it(`starts a journey allowed where it was started with no notice, question or page (${label})`, async () => {
+      const h = harness({ start });
+      h.listed.splice(0, 1, { ...journey('http://localhost:3000/book'), grant });
+      await h.agent.checkIn();
+      await h.agent.checkIn();
+      assert.deepEqual({ allowed: h.allowed, onces: h.onces, declines: h.declines }, outcome);
+      assert.deepEqual([h.starts.length, h.notices.length, h.panel.length, h.tabs], [1, 0, 0, []]);
+    });
+  }
+
+  it('acts on no grant for another site or for our own app: the notice asks as before', async () => {
+    for (const [url, origin] of [['http://localhost:3000/book', 'http://localhost:4000'], ['https://app.impeccable.style/app/acme', 'https://app.impeccable.style']]) {
+      const h = harness({ url });
+      h.listed[0].grant = { allow: 'always', origin };
+      await h.agent.checkIn();
+      assert.deepEqual([h.allowed, h.starts, h.notices.length], [[], [], 1]);
+    }
+  });
+
+  it('starts one shown and asked about in Chrome once it is allowed where it was started: the notice and question go', async () => {
+    const h = harness();
+    await h.agent.checkIn();
+    assert.deepEqual([h.notices.length, h.panel.length], [1, 1]);
+    h.listed[0] = { ...h.listed[0], grant: { allow: 'once', origin: SITE } };
+    await h.agent.checkIn();
+    await h.agent.checkIn();
+    assert.deepEqual([h.onces, h.allowed, h.cleared, h.withdrawn], [[SITE], [], [`journey:${ID}`], 1]);
+    await turns();
+    assert.deepEqual([h.starts.length, h.allowed], [1, []]);
+  });
+
+  it('clears the notice and the question of a journey no longer listed (answered or stopped where it was started)', async () => {
+    const h = harness();
+    await h.agent.checkIn();
+    h.listed.splice(0);
+    await h.agent.checkIn();
+    await h.agent.checkIn();
+    assert.deepEqual([h.cleared, h.withdrawn, h.starts], [[`journey:${ID}`], 1, []]);
+  });
+
+  // A Yes/No standing in Chrome, answered where the journey was started: only that exact question's answer counts.
+  const ASK = { kind: 'send', what: 'Submit "Continue"' };
+  const given = (value, ask = ASK) => ({ ok: true, answer: { ask: ask.kind, question: ask.what, value } });
+  for (const [label, replies, opened, outcome] of [
+    ['its answer, past nothing yet, a failed read and another question', [{ ok: true, answer: null }, { ok: false }, given('yes', { kind: 'send', what: 'Submit "Pay"' }), given('no')], Infinity, { said: 'no', asked: 4 }],
+    ['nothing once the server has no such journey', [{ ok: false, gone: true }, given('yes')], Infinity, { said: null, asked: 1 }],
+    ['nothing once the question closed in Chrome', [{ ok: true, answer: null }, given('yes')], 1, { said: null, asked: 1 }],
+  ]) {
+    it(`takes from where a journey was started ${label}`, async () => {
+      const { answerElsewhere, ANSWER_EVERY_MS } = await import('../extension/account/waiting.js');
+      const waits = [];
+      let asked = 0;
+      const session = { answer: async (id) => { assert.equal(id, ID); asked += 1; return replies.shift(); } };
+      const said = await answerElsewhere({ session, id: ID, ask: ASK, open: () => asked < opened, wait: async (ms) => { waits.push(ms); } });
+      assert.deepEqual({ said, asked }, outcome);
+      assert.ok(waits.every((ms) => ms === ANSWER_EVERY_MS));
+    });
+  }
 
   it('starts nothing on its own in a build that may not (the store build), and Start opens the journey page', async () => {
     const h = harness({ auto: false, sites: ['http://localhost:3000'] });
