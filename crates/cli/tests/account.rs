@@ -1624,7 +1624,7 @@ exit 0
             if !connect_line.ends_with("connected.") || traces.is_empty() || !loop_tools { wrong.push(format!("{id}: should have Loop")); }
         } else {
             if !traces.is_empty() { wrong.push(format!("{id}: Loop written: {traces:?}")); }
-            // Every MCP client gets Loop's tools for `loop.answer` long-poll and `impeccable loop listen`,
+            // Every MCP client gets Loop's tools for `loop.answer` long-poll,
             // even when local Mac hook installation isn't offered for that harness.
             if !loop_tools { wrong.push(format!("{id}: Loop tools missing: {tools:?}")); }
             if !tools.iter().any(|t| t.starts_with("taste")) { wrong.push(format!("{id}: lost Impeccable's other tools: {tools:?}")); }

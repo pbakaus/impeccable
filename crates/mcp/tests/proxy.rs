@@ -219,8 +219,8 @@ fn antigravity_lists_underscore_names_and_either_form_reaches_the_service_dotted
 }
 
 // Catches every MCP client (including cloud harnesses, custom agents, and unnamed clients) receiving
-// Loop's tools (`loop.*`, `inbox.*`) and calling them through the proxy for `loop.answer` long-poll and
-// `impeccable loop listen`, without a client-name allowlist hiding them.
+// Loop's tools (`loop.*`, `inbox.*`) and calling them through the proxy for `loop.answer` long-poll,
+// without a client-name allowlist hiding them.
 #[test]
 fn every_client_is_listed_and_can_call_loops_tools() {
     for client in [
