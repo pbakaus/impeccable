@@ -1135,9 +1135,20 @@ fn start(door: &mut Door, body: &Value, pr: Option<u64>, io: &mut Io) -> Result<
     let mut pause = Duration::from_secs(2);
     // When progress was last said, on stderr.
     let mut told: Option<Duration> = None;
+    // A retry gets at least this long to answer, and never runs past PREVIEW_WAIT.
+    const TRY: Duration = Duration::from_secs(5);
+    let mut retry = false;
     loop {
-        match (door.post(JOURNEYS, body.clone()), pr) {
-            (Err(Stop::Refusal(code)), Some(n)) if code == "no-preview" && since.elapsed() + pause < PREVIEW_WAIT => {
+        if retry {
+            door.within(PREVIEW_WAIT.saturating_sub(since.elapsed()).min(crate::http::REQUEST_DEADLINE));
+        }
+        let sent = door.post(JOURNEYS, body.clone());
+        if retry {
+            door.within(crate::http::REQUEST_DEADLINE);
+        }
+        retry = true;
+        match (sent, pr) {
+            (Err(Stop::Refusal(code)), Some(n)) if code == "no-preview" && since.elapsed() + pause + TRY < PREVIEW_WAIT => {
                 let waited = since.elapsed();
                 let line = match told {
                     None => Some(format!("Pull request #{n} has no preview yet. Waiting up to 3 minutes for it (--no-wait-preview not to).")),

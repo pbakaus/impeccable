@@ -170,9 +170,12 @@ pub(super) fn settle(
     io: &mut Io,
 ) -> Result<(), Stop> {
     let Some(body) = reply(need, typed) else {
-        let what = if matches!(need, Need::Site { .. }) { "allow" } else { "answer" };
-        let cmd = crate::next_step::command(&io.env, &format!("journeys {what} {id}"));
-        say.out(io, &format!("Left for now. Answer later with `{cmd}`, or in Chrome."));
+        let cmd = |rest: String| crate::next_step::command(&io.env, &format!("journeys {rest}"));
+        let later = match need {
+            Need::Site { .. } => format!("`{}`", cmd(format!("allow {id}"))),
+            Need::Answer { .. } => format!("`{}` or `{}`", cmd(format!("answer {id} yes")), cmd(format!("answer {id} no"))),
+        };
+        say.out(io, &format!("Left for now. Answer later with {later}, or in Chrome."));
         return Ok(());
     };
     match send(door, id, &body, left) {

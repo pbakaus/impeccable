@@ -4039,8 +4039,9 @@ free (nothing with `--json`). Without `allowed` the 2-minute wait runs as
 above, whatever `chrome` says.
 
 `--pr`: a start refused `no-preview` is asked again (after 2 s, then
-doubling to every 15 s) for up to 3 minutes, with progress on stderr;
-`--no-wait-preview` refuses at once. `--as default:<slug>` is passed on as
+doubling to every 15 s) for up to 3 minutes, with progress on stderr; a
+retry starts only with at least 5 seconds left and never runs past the 3
+minutes. `--no-wait-preview` refuses at once. `--as default:<slug>` is passed on as
 it is.
 
 The repository is `--repo <owner/name>`, else the checkout's GitHub `origin`;
