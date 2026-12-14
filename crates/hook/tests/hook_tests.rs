@@ -536,7 +536,7 @@ fn check_monorepo_design_hook(mode: &str) {
             }
             "stop" => {
                 let mut cache = read_cache(&cwd);
-                touch_file(&mut cache, "s1", &file);
+                bump_edit_count(&mut cache, "s1", &file);
                 persist_cache(&r, &cwd, &cache);
                 hook::run_stop_hook(&r, &stop_event(&cwd, "s1")).stdout
             }
@@ -668,8 +668,8 @@ fn monorepo_design_batch_notes_follow_the_displayed_file() {
                 .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000)).unwrap();
             let out = if mode == "stop" {
                 let mut cache = read_cache(&cwd);
-                touch_file(&mut cache, "s1", &a);
-                touch_file(&mut cache, "s1", &b);
+                bump_edit_count(&mut cache, "s1", &a);
+                bump_edit_count(&mut cache, "s1", &b);
                 persist_cache(&r, &cwd, &cache);
                 hook::run_stop_hook(&r, &stop_event(&cwd, "s1")).stdout
             } else {
@@ -1253,7 +1253,8 @@ fn cache_round_trip_and_gc() {
 fn git_excludes_land_in_info_exclude_not_gitignore() {
     let t = Tmp::new();
     let root = t.path();
-    std::fs::create_dir_all(t.0.join(".git")).unwrap();
+    std::fs::create_dir_all(t.0.join(".git/objects")).unwrap();
+    t.write(".git/HEAD", "ref: refs/heads/main\n");
     t.write(".gitignore", "node_modules\n");
     let r = rt(&root);
     let res = ensure_hook_git_excludes(&r, &root);
@@ -3973,7 +3974,8 @@ fn context_restores_a_missing_user_claude_manifest_with_local_consent() {
 fn context_repairs_consented_manifest_at_the_enclosing_repository_root() {
     let t = Tmp::new();
     let cwd = t.path();
-    std::fs::create_dir_all(t.0.join(".git")).unwrap();
+    std::fs::create_dir_all(t.0.join(".git/objects")).unwrap();
+    t.write(".git/HEAD", "ref: refs/heads/main\n");
     std::fs::create_dir_all(t.0.join(".claude/skills/impeccable")).unwrap();
     t.write(".impeccable/config.local.json", r#"{"hook":{"consent":"accepted"},"updateCheck":false}"#);
     t.write("app/PRODUCT.md", "# Product\n\n## Platform\nweb\n");
