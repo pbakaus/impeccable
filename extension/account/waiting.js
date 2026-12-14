@@ -71,10 +71,32 @@ export const answersFor = ({ session, chrome, issuer, wait = (ms) => new Promise
 };
 
 /**
+ * The person's word, given where the walk's journey was started (chat or the terminal), that they signed in at the
+ * sign-in the walk is paused at (walks/control.js `continuesFrom`): asked every `ANSWER_EVERY_MS` while `open()` and
+ * the server in use stays in use, the `at` of the first one that is not `seen`. Null once closed or the journey is gone.
+ * It only asks the walk to go on, as Continue in the side panel does: it types nothing and allows no site.
+ */
+export const continuesFor = ({ session, chrome, issuer, wait = (ms) => new Promise((done) => { setTimeout(done, ms); }) }) => async (open, seen = null) => {
+  const at = issuer();
+  const { handoff } = await chrome.storage.session.get('handoff').catch(() => ({}));
+  if (typeof handoff?.outing !== 'string') return null;
+  const still = () => open() && issuer() === at;
+  while (still()) {
+    await wait(ANSWER_EVERY_MS);
+    if (!still()) return null;
+    const { ok, gone, carryOn } = await session.answer(handoff.outing).catch(() => ({ ok: false }));
+    if (gone) return null;
+    if (ok && carryOn && carryOn.at !== seen && still()) return carryOn.at;
+  }
+  return null;
+};
+
+/**
  * `issuer()` names the server in use; the shown list is that server's alone. `auto`: `{ busy, sites, allow, start, ask, withdraw }`
  * in a build that starts a journey on its own (else null): whether Chrome walks a journey now, the sites the person
  * always allows, adding one, starting one (`start(journey, still, once)`, `once` a site allowed for that start alone),
- * asking about one's site in the side panel (walks/control.js `askJourney`), and letting that question go.
+ * asking about one's site in the side panel (walks/control.js `askJourney`), and letting that question go; `forget`
+ * (optional): taking a site off the person's list, for one they asked where a journey was started to stop allowing.
  */
 export function checkIns({ session, chrome, issuer, auto = null }) {
   let queue = Promise.resolve();
@@ -202,7 +224,9 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     const server = issuer();
     const at = generation;
     const live = () => at === generation && server === issuer() && forgetting === 0;
-    const journeys = await session.waiting({ auto: Boolean(auto) }).catch(() => null);
+    // A site the person asked elsewhere to stop always allowing is off their list before any journey here starts.
+    const forgot = auto?.forget ? { forgot: async (origins) => { for (const origin of origins) await auto.forget(origin); } } : {};
+    const journeys = await session.waiting({ auto: Boolean(auto), ...forgot }).catch(() => null);
     if (!journeys || !live()) return;
     // Not nows the server has yet to hear.
     for (const [id, journey] of Object.entries(await shown())) if (journey.decline && live()) await decline(id);

@@ -10,12 +10,12 @@ import { BUILD } from '../shared/build.js';
 import { HOST_ALARM, addSite, admit, agentName, removeSite } from '../walks/agent.js';
 import { adopt, agentJourneyToken, endAgentJourney, opensPanel, startAgentJourney } from '../walks/link.js';
 import { openTabPanel } from '../walks/toolbar.js';
-import { answersFrom, askJourney, askingJourney, planned, withdrawJourney } from '../walks/control.js';
+import { answersFrom, askJourney, askingJourney, continuesFrom, planned, withdrawJourney } from '../walks/control.js';
 import { current, ready } from '../walks/store.js';
 import { faceOf, isLive } from '../walks/view.js';
 import { PRODUCTION, issuerAllowed, randomText } from './flow.js';
 import { PLAN_ID, appOf, createSession, idbStore } from './session.js';
-import { ALARM, answersFor, checkIns } from './waiting.js';
+import { ALARM, answersFor, checkIns, continuesFor } from './waiting.js';
 import { liveState, serveLive } from './live/worker.js';
 import { serveLoop } from './live/loop.js';
 
@@ -65,6 +65,7 @@ const auto = BUILD.agent ? {
   busy: async () => { await ready; return isLive(current()) && !askingJourney(); },
   sites: alwaysSites,
   allow: (origin) => addSite(origin),
+  forget: (origin) => removeSite(origin),
   /**
    * `still()`: the check-in's word that this sign-in and server are still the ones it started under. A journey handed
    * over but not walked here (a walk under way, a block it may not take, signed out or switched meanwhile) answers
@@ -93,7 +94,11 @@ const auto = BUILD.agent ? {
 } : null;
 const agent = checkIns({ session, chrome, issuer: () => issuer, auto });
 // A Yes/No standing on a journey may be answered where it was started (chat or the terminal): the first answer wins.
-if (auto) answersFrom(answersFor({ session, chrome, issuer: () => issuer }));
+// So may the person's word there that they signed in at the sign-in a walk is paused at: Continue, as in the panel.
+if (auto) {
+  answersFrom(answersFor({ session, chrome, issuer: () => issuer }));
+  continuesFrom(continuesFor({ session, chrome, issuer: () => issuer }));
+}
 const live = serveLive({ session, chosen, signIn: () => ANSWERS['sign-in']() });
 // Live via Loop (REN-2916): only where Loop is installed and the person's designer is bound. Why it stays quiet otherwise
 // is said by the pill in the page (REN-3110); a build that can switch servers also hears which Loop is installed.

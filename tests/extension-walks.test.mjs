@@ -1326,11 +1326,14 @@ describe('walk worker', () => {
   // never where a frame of it could not be drawn blank (`unblank`): a field Chrome filled would show, nor where the tab
   // moved on while it was taken or its title read (`moved`): the picture and the title would be of the next page. Its
   // title goes with its picture only, and neither to a server that never said it takes them (`older`).
+  // `remote`: Continue said where the journey was started, which this build tells the other end it takes: a word
+  // while the 401 still holds is refused as a press would be, the next one after it is gone goes on.
   let blankFields;
-  for (const [sign, show, pictured, unblank = false, older = false] of [
+  for (const [sign, show, pictured, unblank = false, older = false, remote = false] of [
     ['a visible password field', () => { fresh('s1'); page.seen = { password: true }; }, true],
     ['a move to a sign-in host', () => { fresh('s2'); fire('Fetch.requestPaused', { requestId: 'r1', resourceType: 'Document', frameId: 'main', request: { url: 'https://accounts.google.com/signin' } }); }, false],
     ['a 401 asking for a password', () => { page.seen = { status: 401 }; fresh('l2'); fire('Network.responseReceived', { type: 'Document', frameId: 'main', loaderId: 'l2', requestId: 'r2', response: { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="x"' } } }); }, false],
+    ['a 401, continued from where the journey was started', () => { page.seen = { status: 401 }; fresh('l3'); fire('Network.responseReceived', { type: 'Document', frameId: 'main', loaderId: 'l3', requestId: 'r3', response: { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="x"' } } }); }, false, false, false, true],
     ['a password field Chrome filled, on a page a frame of which can’t be drawn blank', () => { fresh('s4'); page.seen = { password: true, filled: true }; }, false, true],
     ['a visible password field, the tab moving on as it is pictured', () => {
       fresh('s5'); page.seen = { password: true };
@@ -1352,6 +1355,9 @@ describe('walk worker', () => {
   ]) {
     it(`pauses itself at ${sign}, until the sign-in is gone`, async () => {
       const { ops, command, current, COPY, walk } = await walked();
+      const { continuesFrom } = await import('../extension/walks/control.js');
+      const words = [];
+      if (remote) continuesFrom((open, seen) => new Promise((resolve) => { words.push({ open, seen, resolve }); }));
       const { get } = chrome.tabs;
       chrome.tabs.get = async (id) => ({ ...(await get(id)), title: 'Sign in' });
       walk.signInPage = !older;
@@ -1384,9 +1390,25 @@ describe('walk worker', () => {
         // Told the other end while paused, once however often it is pressed.
         assert.deepEqual(told.slice(at).filter((m) => m.event === 'note'), [{ event: 'note', what: 'continue-refused', why: 'sign-in' }]);
       }
-      assert.equal(told.filter((m) => m.event === 'paused').at(-1).why, 'sign-in');
-      page.seen = {};
-      assert.equal(await command('resume'), true);
+      assert.deepEqual(told.filter((m) => m.event === 'paused').at(-1), { event: 'paused', why: 'sign-in', ...(remote ? { remote: true } : {}) });
+      try {
+        if (remote) {
+          const at = told.length;
+          words.at(-1).resolve('t1');
+          for (let turn = 0; turn < 40 && words.length < 2; turn++) await settle(5);
+          // Still paused, waiting for a word newer than the one it took.
+          assert.deepEqual([current().state, words.length, words[1].seen, words[1].open(), told.slice(at).filter((m) => m.event === 'resumed').length], ['paused', 2, 't1', true, 0]);
+          page.seen = {};
+          words[1].resolve('t2');
+          for (let turn = 0; turn < 40 && current().state !== 'walking'; turn++) await settle(5);
+          assert.deepEqual([words[1].open(), told.at(-1).event], [false, 'resumed']);
+        } else {
+          page.seen = {};
+          assert.equal(await command('resume'), true);
+        }
+      } finally {
+        continuesFrom(null);
+      }
       await asked;
       assert.deepEqual([answered, current().state, current().held, titles.at(-1)], [true, 'walking', null, MANIFEST.name]);
     });

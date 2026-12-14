@@ -41,7 +41,8 @@ export function planned(on) { plannedWalk = on; }
 function pauseFor(why) {
   const was = current();
   if (!dispatch({ type: 'pause', why })) return false;
-  if (was.state !== 'paused' || was.held !== current().held) say({ event: 'paused', why: current().held });
+  // `remote`: this build goes on when the person says where the journey was started that they signed in (`continuesFrom`).
+  if (was.state !== 'paused' || was.held !== current().held) say({ event: 'paused', why: current().held, ...(current().held === 'sign-in' && carriedOn ? { remote: true } : {}) });
   // The walk itself reached a sign-in: its page pictured once, before the person has it, for a server that takes it.
   if (why === 'sign-in' && was.state === 'walking' && walk?.signInPage) void stillAtSignIn();
   return true;
@@ -127,6 +128,26 @@ let answering = null;
 /** Where a Yes/No is answered besides the panel and the badge (account/worker.js): `yes`, `no`, or nothing. */
 let elsewhere = async () => null;
 export function answersFrom(listener) { elsewhere = typeof listener === 'function' ? listener : async () => null; }
+/**
+ * Where the person says they signed in, besides Continue in the panel (account/worker.js): `(open, seen)` resolves to
+ * the `at` of a word not `seen` yet, or null. Each one is a press of Continue: checked as one, and refused while the
+ * sign-in still shows, when the next one is waited for.
+ */
+let carriedOn = null;
+export function continuesFrom(listener) { carriedOn = typeof listener === 'function' ? listener : null; }
+/** The last word taken, across pauses: one the server still shows from before is not taken twice. */
+let carriedAt = null;
+let carrying = 0;
+async function carryOnFromElsewhere() {
+  const mine = ++carrying;
+  const open = () => carrying === mine && current().state === 'paused' && current().held === 'sign-in';
+  while (carriedOn && open()) {
+    const at = await carriedOn(open, carriedAt).catch(() => null);
+    if (!at || !open()) return;
+    carriedAt = at;
+    await attempt('resume');
+  }
+}
 
 /**
  * Asks the person, in the side panel and on the badge, and waits: `yes`, `no`, `timeout` when nobody answered in time
@@ -384,6 +405,7 @@ whenPressed((what) => { void command(what); });
 // A sign-in pause the person then takes over stays that way: they are signing in.
 const hushes = (view) => view.state === 'paused' || (view.state === 'takeover' && view.held === 'sign-in');
 let walking = false;
+let atSignIn = false;
 onView((view) => {
   // Before anything else hears of it: every op under way is overtaken from this moment.
   if (walking && view.state !== 'walking') fence();
@@ -396,6 +418,10 @@ onView((view) => {
   drivenBy(view.state === 'takeover' ? 'takeover' : view.state === 'paused' && view.held === 'sign-in' ? 'sign-in' : null);
   // A question the walk no longer stands behind is over, unanswered.
   if (answering && !view.ask) settle('void');
+  // Paused at a sign-in: the person may say where the journey was started that they are done.
+  const signingIn = view.state === 'paused' && view.held === 'sign-in';
+  if (signingIn && !atSignIn) void carryOnFromElsewhere();
+  atSignIn = signingIn;
   // Only the person's own take-over at a sign-in opens the sign-in pages to the tab: a page can fake a sign-in
   // and so a pause, never a take-over.
   void (hushes(view) ? hold(view.state === 'takeover' && view.held === 'sign-in') : unhold());

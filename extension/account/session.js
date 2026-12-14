@@ -92,6 +92,10 @@ const journeyGrant = (grant, url) => {
   if (!grant || (grant.allow !== 'once' && grant.allow !== 'always') || typeof grant.origin !== 'string') return null;
   try { return new URL(url).origin === grant.origin ? { allow: grant.allow, origin: grant.origin } : null; } catch { return null; }
 };
+/** Whether `value` is a web origin alone (scheme, host and port), as the server names a site. */
+const originOnly = (value) => {
+  try { const at = new URL(value); return /^https?:$/.test(at.protocol) && at.origin === value; } catch { return false; }
+};
 /** The most waiting journeys a check-in reads: the oldest three, and journeys allowed where they were started after them. */
 const WAITING_MOST = 10;
 /** A waiting journey's id: an outing's, as the hand-off takes it (walks/handoff.js `ID`). */
@@ -494,10 +498,15 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
      * starts, when the server says. `auto`: this build can start a journey on its own on a site the person always
      * allows (REN-3189), which the server tells the agent; it also acts on the person's `grant` given where the journey
      * was started (`{ allow: 'once' | 'always', origin }`, only for the journey's own start) and answers a Yes/No
-     * from there (`answer`), which the server tells the agent too.
+     * from there (`answer`), which the server tells the agent too. `forgot(origins)`: this build also takes the sites
+     * the person asked there to stop always allowing, each handed over once; awaited before the list is answered, so
+     * a site taken off is off before any journey on it starts.
      */
-    async waiting({ auto = false } = {}) {
-      const list = await read(issuer(), auto ? '/waiting?auto=1&grants=1' : '/waiting');
+    async waiting({ auto = false, forgot = null } = {}) {
+      const sites = auto && typeof forgot === 'function';
+      const list = await read(issuer(), auto ? `/waiting?auto=1&grants=1${sites ? '&sites=1' : ''}` : '/waiting');
+      const gone = sites ? rowsOf(list, 'forget', (f) => typeof f?.origin === 'string' && originOnly(f.origin), 'forget') ?? [] : [];
+      if (gone.length) await forgot(gone.map((f) => f.origin));
       // Short enough for one line of a notice.
       const text = (value, max) => (typeof value !== 'string' ? '' : value.length > max ? `${value.slice(0, max - 1)}…` : value);
       // The oldest three, then any later one the person already allowed for its own start: it starts with no notice, so
@@ -509,7 +518,8 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
 
     /**
      * The Yes or No given where journey `id` was started (chat or the terminal) to the question it stands on now:
-     * `{ ok: true, answer }` with `answer` null or `{ ask, question, value: 'yes' | 'no' }`, `{ ok: false, gone: true }`
+     * `{ ok: true, answer }` with `answer` null or `{ ask, question, value: 'yes' | 'no' }`, and `carryOn` (`{ origin, at }`)
+     * when the person said there they have signed in at the sign-in it is paused at, `{ ok: false, gone: true }`
      * when the server has no such journey of this person's, or `{ ok: false }` when it could not be asked.
      */
     async answer(id) {
@@ -524,7 +534,9 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       if (answer?.status !== 200) return { ok: false };
       const given = answer.json?.answer;
       const read = given && typeof given.ask === 'string' && typeof given.question === 'string' && (given.value === 'yes' || given.value === 'no');
-      return { ok: true, answer: read ? { ask: given.ask, question: given.question, value: given.value } : null };
+      const carry = answer.json?.continue;
+      const carryOn = carry && typeof carry.at === 'string' && typeof carry.origin === 'string' && originOnly(carry.origin) ? { origin: carry.origin, at: carry.at } : null;
+      return { ok: true, answer: read ? { ask: given.ask, question: given.question, value: given.value } : null, ...(carryOn ? { carryOn } : {}) };
     },
 
     /**
