@@ -5004,3 +5004,151 @@ fn doctor_loop_status_and_update_report_stale_path_binary_without_deleting_it() 
     // 5. Never auto-deleted outside ~/.impeccable.
     assert!(stale_bin.is_file(), "stale PATH binary must never be auto-deleted");
 }
+
+#[test]
+fn loop_connect_mcp_only_wires_every_claude_account_and_registers_browser_host() {
+    // Catches sibling Claude Code accounts (~/.claude-b, ~/.claude-c) keeping the
+    // remote HTTP MCP entry (or missing impeccable) so none of their sessions get local browser_*
+    // tools, or loop connect skipping Chrome native-messaging host registration.
+    let mut b = Box::new("claude-multi-mcp");
+    b.env.remove("CI");
+
+    let default_claude = b.home().join(".claude");
+    let claude_b = b.home().join(".claude-b");
+    let claude_c = b.home().join(".claude-c");
+    let claude_empty = b.home().join(".claude-empty");
+    let claude_notes = b.home().join(".claude-notes");
+    let claude_custom = b.home().join(".claude-custom");
+    fs::create_dir_all(&default_claude).unwrap();
+    fs::create_dir_all(&claude_b).unwrap();
+    fs::create_dir_all(&claude_c).unwrap();
+    fs::create_dir_all(&claude_empty).unwrap();
+    fs::create_dir_all(&claude_notes).unwrap();
+    fs::create_dir_all(&claude_custom).unwrap();
+    // A folder holding only CLAUDE.md isn't an account; leave it alone.
+    fs::write(claude_notes.join("CLAUDE.md"), "# notes only\n").unwrap();
+    // A sibling holding a custom wrapper whose binary starts with `impeccable` stays untouched.
+    let custom_wrapper = r#"{"mcpServers":{"impeccable":{"type":"stdio","command":"/opt/impeccable-proxy","args":["mcp"]}}}"#;
+    fs::write(claude_custom.join(".claude.json"), custom_wrapper).unwrap();
+    // A symlink pointing outside HOME must never be written.
+    let outside = b.root.join("outside-claude");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("settings.json"), "{}\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, b.home().join(".claude-link")).unwrap();
+
+    fs::write(
+        b.home().join(".claude.json"),
+        r#"{"mcpServers":{"impeccable-staging":{"type":"http","url":"https://api.impeccable-staging.style/mcp"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        claude_b.join(".claude.json"),
+        r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.impeccable.style/mcp"},"impeccable-staging":{"type":"http","url":"https://api.impeccable-staging.style/mcp"}}}"#,
+    )
+    .unwrap();
+    fs::write(claude_c.join("settings.json"), "{}\n").unwrap();
+
+    // Seed a Chrome profile + verified cached engine so native-host registration runs.
+    let chrome = if cfg!(target_os = "macos") {
+        b.home().join("Library/Application Support/Google/Chrome")
+    } else {
+        b.home().join(".config/google-chrome")
+    };
+    fs::create_dir_all(&chrome).unwrap();
+    let eng_dir = b.home().join(".impeccable/bin/0.1.49");
+    fs::create_dir_all(&eng_dir).unwrap();
+    let eng_bin = eng_dir.join("impeccable");
+    script(&eng_bin, "#!/bin/sh\nexit 0\n");
+    fs::write(
+        eng_dir.join("impeccable.verified"),
+        format!("sha {}\n", fs::metadata(&eng_bin).unwrap().len()),
+    )
+    .unwrap();
+
+    let out = b.run(&["loop", "connect", "--mcp-only", "--agent", "claude"]);
+    assert!(out.status.success(), "{}", text(&out));
+
+    let launcher = b.launcher();
+    for path in [
+        b.home().join(".claude.json"),
+        claude_b.join(".claude.json"),
+        claude_c.join(".claude.json"),
+    ] {
+        let v: serde_json::Value = serde_json::from_str(&read(&path)).unwrap();
+        assert_eq!(v["mcpServers"]["impeccable"]["type"], "stdio", "{path:?}: {v}");
+        assert_eq!(v["mcpServers"]["impeccable"]["command"], launcher, "{path:?}: {v}");
+        assert_eq!(v["mcpServers"]["impeccable"]["args"], serde_json::json!(["mcp"]), "{path:?}: {v}");
+        assert_eq!(
+            v["mcpServers"]["impeccable"]["env"]["IMPECCABLE_ACCOUNT_URL"],
+            "https://api.impeccable.style",
+            "{path:?}: {v}"
+        );
+    }
+    // Other servers (such as impeccable-staging) stay untouched.
+    let top_default: serde_json::Value = serde_json::from_str(&read(&b.home().join(".claude.json"))).unwrap();
+    assert_eq!(
+        top_default["mcpServers"]["impeccable-staging"]["url"],
+        "https://api.impeccable-staging.style/mcp"
+    );
+    let top_b: serde_json::Value = serde_json::from_str(&read(&claude_b.join(".claude.json"))).unwrap();
+    assert_eq!(
+        top_b["mcpServers"]["impeccable-staging"]["url"],
+        "https://api.impeccable-staging.style/mcp"
+    );
+    // Unrelated empty, CLAUDE.md-only, outside-HOME symlink, and custom-wrapper siblings stay untouched.
+    assert!(!claude_empty.join(".claude.json").exists());
+    assert!(!claude_notes.join(".claude.json").exists());
+    assert!(!outside.join(".claude.json").exists());
+    assert_eq!(read(&claude_custom.join(".claude.json")), custom_wrapper);
+    // Chrome's native-messaging host manifest is registered alongside MCP setup.
+    #[cfg(unix)]
+    {
+        assert!(b.home().join(".impeccable/browser/host").is_file());
+        assert!(chrome.join("NativeMessagingHosts/style.impeccable.browser.json").is_file());
+    }
+
+    // Running with CLAUDE_CONFIG_DIR=$HOME/.claude writes BOTH $HOME/.claude/.claude.json AND $HOME/.claude.json.
+    fs::write(
+        b.home().join(".claude.json"),
+        r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.impeccable.style/mcp"}}}"#,
+    )
+    .unwrap();
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), default_claude.display().to_string());
+    let out2 = b.run(&["loop", "connect", "--mcp-only", "--agent", "claude"]);
+    assert!(out2.status.success(), "{}", text(&out2));
+    let replaced_default: serde_json::Value = serde_json::from_str(&read(&b.home().join(".claude.json"))).unwrap();
+    assert_eq!(replaced_default["mcpServers"]["impeccable"]["type"], "stdio");
+    let replaced_dir: serde_json::Value = serde_json::from_str(&read(&default_claude.join(".claude.json"))).unwrap();
+    assert_eq!(replaced_dir["mcpServers"]["impeccable"]["type"], "stdio");
+
+    // Under CI, sibling accounts are not rewritten.
+    let remote_only = r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.impeccable.style/mcp"}}}"#;
+    fs::write(claude_b.join(".claude.json"), remote_only).unwrap();
+    b.env.insert("CI".into(), "true".into());
+    b.env.remove("CLAUDE_CONFIG_DIR");
+    let out3 = b.run(&["loop", "connect", "--mcp-only", "--agent", "claude"]);
+    assert!(out3.status.success(), "{}", text(&out3));
+    assert_eq!(read(&claude_b.join(".claude.json")), remote_only);
+}
+
+#[test]
+fn loop_connect_isolated_home_never_touches_sibling_claude_accounts() {
+    let mut b = Box::new("claude-isolated-mcp");
+    let isolated_imp = b.root.join("isolated-impeccable");
+    let isolated_claude = b.root.join("isolated-claude");
+    let sibling = b.home().join(".claude-b");
+    fs::create_dir_all(&isolated_imp).unwrap();
+    fs::create_dir_all(&isolated_claude).unwrap();
+    fs::create_dir_all(&sibling).unwrap();
+    let untouched = r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.impeccable.style/mcp"}}}"#;
+    fs::write(sibling.join(".claude.json"), untouched).unwrap();
+
+    b.env.insert("IMPECCABLE_HOME".into(), isolated_imp.display().to_string());
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), isolated_claude.display().to_string());
+
+    let out = b.run(&["loop", "connect", "--mcp-only", "--agent", "claude"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(isolated_claude.join(".claude.json").is_file());
+    assert_eq!(read(&sibling.join(".claude.json")), untouched);
+}

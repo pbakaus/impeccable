@@ -244,6 +244,7 @@ pub fn serve_limited(
     let cwd = here.map(|(_, cwd)| cwd.to_path_buf());
     let mut inbox: Option<Arc<claims::Claims>> = None;
     let mut inbox_asked = false;
+    let browser_env = here.and_then(|(env, _)| BrowserEnv::from_env(env));
     // Set from upstream `tools/list`; fail closed until the service advertises each capability.
     let mut late_pictures = false;
     let mut artifact_create = false;
@@ -301,7 +302,7 @@ pub fn serve_limited(
                             if let Some(flag) = has_tool(&reply, asset::NAME) {
                                 artifact_asset = flag;
                             }
-                            frame(out, &named_for(without_loop(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
+                            frame(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
                         }
                     }
                 }
@@ -326,7 +327,7 @@ pub fn serve_limited(
                                 if let Some(flag) = has_tool(&reply, asset::NAME) {
                                     artifact_asset = flag;
                                 }
-                                frame(out, &named_for(without_loop(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
+                                frame(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
                             }
                         }
                     }
@@ -387,14 +388,19 @@ pub fn serve_limited(
                     }
                     let browser_tool = request.get("method").and_then(Value::as_str) == Some("tools/call")
                         && request.pointer("/params/name").and_then(Value::as_str).is_some_and(browser::is_browser_tool);
-                    if let (Some(socket), true, Some(id)) = (socket, browser_tool, request.get("id").cloned()) {
+                    if let (true, Some(id)) = (browser_tool, request.get("id").cloned()) {
+                        let Some(socket) = socket else {
+                            let reason = browser_unreachable(None, browser_env.as_ref());
+                            frame(out, &said(&id, &request, &reason));
+                            continue;
+                        };
                         let key = id.to_string();
                         browsing.insert(key.clone());
                         let until = Instant::now() + limits.browser;
                         flying.insert(key.clone(), InFlight { request: request.clone(), until, allowance: limits.browser });
                         let calls = browser_calls.get_or_insert_with(|| {
                             let (calls, queue) = std::sync::mpsc::channel::<(String, Value, String, Instant)>();
-                            let (tx, socket, driving) = (tx.clone(), socket.to_path_buf(), driving.clone());
+                            let (tx, socket, driving, env, upstream) = (tx.clone(), socket.to_path_buf(), driving.clone(), browser_env.clone(), upstream.clone());
                             std::thread::spawn(move || {
                                 let mut link: Option<browser::Link> = None;
                                 for (key, request, agent, until) in queue {
@@ -404,7 +410,7 @@ pub fn serve_limited(
                                         let _ = tx.send(Msg::Done(key, said(&request["id"], &request, TIMED_OUT)));
                                         continue;
                                     }
-                                    let reply = browsed(&request, &socket, &agent, &mut link).unwrap_or(Value::Null);
+                                    let reply = browsed(&request, &socket, env.as_ref(), &agent, &upstream, &mut link).unwrap_or(Value::Null);
                                     driving.store(link.is_some(), std::sync::atomic::Ordering::SeqCst);
                                     let _ = tx.send(Msg::Done(key, reply));
                                 }
@@ -432,7 +438,7 @@ pub fn serve_limited(
                             if let Some(flag) = has_tool(&reply, asset::NAME) {
                                 artifact_asset = flag;
                             }
-                            frame(out, &named_for(without_loop(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
+                            frame(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
                         }
                         _ => {
                             let key = id.to_string();
@@ -606,9 +612,10 @@ fn has_tool(reply: &Value, name: &str) -> Option<bool> {
 }
 
 /// A tool list as the agent sees it. The service's own `artifact.asset` takes a digest; the agent gets this one, which
-/// takes a file. The agent driving keeps its browser tools; any other lists them while the relay is up and free.
+/// takes a file. Browser tools are listed while this agent drives, while the relay is up (free or busy), or on a
+/// desktop with a supported Chromium browser installed so an unreachable bridge returns its one-line cause and fix.
 /// Local tools don't wait on the account service: when its list fails, they're the list.
-fn listed(mut reply: Value, request: &Value, socket: Option<&std::path::Path>, driving: bool) -> Value {
+fn listed(mut reply: Value, request: &Value, socket: Option<&std::path::Path>, browser_env: Option<&BrowserEnv>, driving: bool) -> Value {
     if let Some(list) = reply.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
         if let Some(at) = list.iter().position(|t| t["name"] == asset::NAME) {
             list[at] = asset::tool();
@@ -622,13 +629,88 @@ fn listed(mut reply: Value, request: &Value, socket: Option<&std::path::Path>, d
             }
         }
     }
-    if driving || socket.is_some_and(browser::ready) {
+    let show_browser = driving
+        || socket.is_some_and(|s| browser::probe(s).is_up())
+        || browser_env.is_some_and(BrowserEnv::should_list);
+    if show_browser {
         match reply.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
             Some(list) => list.extend(browser::tools()),
             None => reply = json!({ "jsonrpc": "2.0", "id": request["id"], "result": { "tools": browser::tools() } }),
         }
     }
     reply
+}
+
+/// Paths used to decide whether local browser tools belong on `tools/list` and why an unreachable
+/// bridge isn't answering (missing Chrome host registration vs Chrome/extension disconnected).
+#[derive(Clone)]
+struct BrowserEnv {
+    user_home: PathBuf,
+    impeccable_home: PathBuf,
+    config_home: Option<PathBuf>,
+    can_open_browser: bool,
+}
+
+impl BrowserEnv {
+    fn from_env(env: &HashMap<String, String>) -> Option<Self> {
+        let impeccable_home = impeccable_account::config::impeccable_home(env)?;
+        let user_home = env
+            .get("HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| impeccable_home.parent().map(std::path::Path::to_path_buf))?;
+        let config_home = env
+            .get("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        Some(Self {
+            user_home,
+            impeccable_home,
+            config_home,
+            can_open_browser: can_open_browser(env),
+        })
+    }
+
+    fn should_list(&self) -> bool {
+        cfg!(unix)
+            && self.can_open_browser
+            && (host_setup::registered(&self.user_home, &self.impeccable_home, self.config_home.as_deref())
+                || host_setup::has_browser(&self.user_home, self.config_home.as_deref())
+                || host_setup::has_sandboxed_browser(&self.user_home))
+    }
+}
+
+/// One plain line naming why the local browser bridge isn't reachable, with the one fix.
+fn browser_unreachable(socket: Option<&std::path::Path>, browser_env: Option<&BrowserEnv>) -> String {
+    if !cfg!(unix) {
+        return browser::UNSUPPORTED_OS.to_string();
+    }
+    let Some(socket) = socket else {
+        return browser::PATH_TOO_LONG.to_string();
+    };
+    if let Some(env) = browser_env {
+        if host_setup::registered(&env.user_home, &env.impeccable_home, env.config_home.as_deref()) {
+            return browser::NOT_CONNECTED.to_string();
+        }
+        if let Some(conflict) = host_setup::conflicting_manifest(&env.user_home, &env.impeccable_home, env.config_home.as_deref()) {
+            return format!(
+                "Chrome's Impeccable browser host at {} points at another Impeccable home. Remove it, run `npx impeccable install`, then restart Chrome.",
+                conflict.display()
+            );
+        }
+        if host_setup::has_browser(&env.user_home, env.config_home.as_deref()) {
+            return browser::NOT_REGISTERED.to_string();
+        }
+        if host_setup::has_sandboxed_browser(&env.user_home) {
+            return browser::SANDBOXED_CHROME.to_string();
+        }
+        return browser::NO_CHROME.to_string();
+    }
+    if socket.parent().is_some_and(|dir| dir.join("host").is_file()) {
+        browser::NOT_CONNECTED.to_string()
+    } else {
+        browser::NOT_REGISTERED.to_string()
+    }
 }
 
 /// An agent's name in a form the service always accepts as a session label: plain ASCII letters, digits and
@@ -1182,8 +1264,164 @@ fn land_one(
     }
 }
 
+/// Best-effort Loop nudge card while Chrome waits for the person to allow a site: posted at most once
+/// on `ask-site` (repeated events are ignored so no card is orphaned) and withdrawn automatically on
+/// `ask-site-done` or drop (bounded drain so an MCP exit doesn't leave a blocking card behind).
+/// Strictly advisory: no Loop answer can ever grant Chrome site access.
+#[derive(Default)]
+struct NudgeState {
+    started: bool,
+    done: bool,
+    card_id: Option<String>,
+}
+
+struct SiteNudge {
+    upstream: Arc<dyn Upstream>,
+    from: String,
+    state: Arc<Mutex<NudgeState>>,
+    withdraw_done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl SiteNudge {
+    fn new(upstream: &Arc<dyn Upstream>, agent: &str) -> Self {
+        let from = agent_label(agent);
+        let from = if from.is_empty() { "Your agent".into() } else { from };
+        Self {
+            upstream: Arc::clone(upstream),
+            from,
+            state: Arc::new(Mutex::new(NudgeState::default())),
+            withdraw_done: Mutex::new(None),
+        }
+    }
+
+    fn post(&self, raw_host: &str, raw_agent: Option<&str>) {
+        let host: String = raw_host
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+            .take(120)
+            .collect();
+        if host.is_empty() {
+            return;
+        }
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.started || guard.done {
+                return;
+            }
+            guard.started = true;
+        }
+        let who = raw_agent.map(agent_label).filter(|s| !s.is_empty()).unwrap_or_else(|| self.from.clone());
+        let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let qk = format!("browser-site-{host}-{nonce}");
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": format!("nudge-{nonce}"),
+            "method": "tools/call",
+            "params": {
+                "name": "loop.post",
+                "arguments": {
+                    "title": format!("Allow {who} on {host} in Chrome"),
+                    "priority": "high",
+                    "blocking": true,
+                    "from": self.from,
+                    "question_key": qk,
+                    "request_id": qk,
+                    "target": { "type": "none" },
+                    "person_because": "approval",
+                    "notes": format!("{who} is waiting to open {host} in Chrome. Click Allow once, Always allow, or Not now in Chrome's Impeccable window."),
+                    "interaction": {
+                        "kind": "task",
+                        "steps": [{
+                            "id": "allow",
+                            "text": format!("Approve or decline {host} in Chrome's Impeccable window.")
+                        }]
+                    }
+                }
+            }
+        });
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        *self.withdraw_done.lock().unwrap_or_else(|e| e.into_inner()) = Some(done_rx);
+        let (upstream, state, from) = (Arc::clone(&self.upstream), Arc::clone(&self.state), self.from.clone());
+        std::thread::spawn(move || {
+            let Ok(reply) = upstream.call(&req) else {
+                let _ = done_tx.send(());
+                return;
+            };
+            let card_id = reply
+                .pointer("/result/content/0/text")
+                .and_then(Value::as_str)
+                .and_then(|t| serde_json::from_str::<Value>(t).ok())
+                .and_then(|v| v["id"].as_str().map(str::to_string));
+            let Some(card_id) = card_id else {
+                let _ = done_tx.send(());
+                return;
+            };
+            let withdraw_now = {
+                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.done {
+                    true
+                } else {
+                    guard.card_id = Some(card_id.clone());
+                    false
+                }
+            };
+            if withdraw_now {
+                withdraw_nudge(upstream, card_id, from);
+            }
+            let _ = done_tx.send(());
+        });
+    }
+
+    fn close(&self) {
+        let card_id = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.done = true;
+            guard.card_id.take()
+        };
+        if let Some(card_id) = card_id {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            *self.withdraw_done.lock().unwrap_or_else(|e| e.into_inner()) = Some(done_rx);
+            let (upstream, from) = (Arc::clone(&self.upstream), self.from.clone());
+            std::thread::spawn(move || {
+                withdraw_nudge(upstream, card_id, from);
+                let _ = done_tx.send(());
+            });
+        }
+    }
+}
+
+impl Drop for SiteNudge {
+    fn drop(&mut self) {
+        self.close();
+        // Bound the drain so a closing MCP process still withdraws an open blocking card without hanging.
+        if let Some(rx) = self.withdraw_done.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = rx.recv_timeout(Duration::from_secs(2));
+        }
+    }
+}
+
+fn withdraw_nudge(upstream: Arc<dyn Upstream>, card_id: String, from: String) {
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": format!("nudge-withdraw-{card_id}"),
+        "method": "tools/call",
+        "params": {
+            "name": "loop.withdraw",
+            "arguments": { "id": card_id, "from": from }
+        }
+    });
+    let _ = upstream.call(&req);
+}
+
 /// A browser tool's call, answered over the relay; None for anything else.
-fn browsed(request: &Value, socket: &std::path::Path, agent: &str, link: &mut Option<browser::Link>) -> Option<Value> {
+fn browsed(
+    request: &Value,
+    socket: &std::path::Path,
+    browser_env: Option<&BrowserEnv>,
+    agent: &str,
+    upstream: &Arc<dyn Upstream>,
+    link: &mut Option<browser::Link>,
+) -> Option<Value> {
     if request.get("method").and_then(Value::as_str) != Some("tools/call") {
         return None;
     }
@@ -1193,10 +1431,20 @@ fn browsed(request: &Value, socket: &std::path::Path, agent: &str, link: &mut Op
     if link.is_none() {
         *link = browser::Link::connect(socket, agent);
     }
+    let nudge = SiteNudge::new(upstream, agent);
     let answer = match link.as_mut() {
-        None => Err(browser::GONE.to_string()),
-        Some(l) => l.call(name, &args),
+        None => Err(browser_unreachable(Some(socket), browser_env)),
+        Some(l) => l.call_with_events(name, &args, |event| match event["event"].as_str() {
+            Some("ask-site") => {
+                if let Some(host) = event["host"].as_str() {
+                    nudge.post(host, event["agent"].as_str());
+                }
+            }
+            Some("ask-site-done") => nudge.close(),
+            _ => {}
+        }),
     };
+    nudge.close();
     Some(match answer {
         Ok(result) => {
             // The relay hands the browser back when this connection closes, and this process outlives the

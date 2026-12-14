@@ -364,7 +364,7 @@ function main(argv) {
     return 2;
   }
   if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
-    console.error('usage: release-gates.mjs --version X.Y.Z [--engine-version X.Y.Z] [--channel beta] [--changelog <file>] [--json]');
+    console.error('usage: release-gates.mjs --version X.Y.Z [--engine-version X.Y.Z] [--channel beta] [--root <dir>] [--changelog <file>] [--json]');
     return 2;
   }
   if (!['stable', 'beta'].includes(channel)) {
@@ -374,8 +374,9 @@ function main(argv) {
   if (engineVersion) {
     console.error(`!! TWO-VERSION MODE: engine ${engineVersion}, skill and CLI ${version}. The versions gate checks each half against its own number; from 4.14.0 every field must name one version and --engine-version goes away.`);
   }
+  const root = value('--root') ? path.resolve(value('--root')) : ROOT;
   const changelog = value('--changelog');
-  const results = runGates(ROOT, { version, engineVersion, channel, changelog: changelog && path.resolve(changelog) });
+  const results = runGates(root, { version, engineVersion, channel, changelog: changelog && path.resolve(changelog) });
   if (argv.includes('--json')) {
     console.log(JSON.stringify({ version, channel, ok: results.every((r) => r.ok), gates: results }, null, 2));
   } else {

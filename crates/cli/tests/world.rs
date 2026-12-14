@@ -240,7 +240,7 @@ fn seeds_design_md_and_a_marked_sidecar_then_names_the_next_step() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(
         text(&out.stdout),
-        "Kinpaku is now this project's design system.\nWrote DESIGN.md and .impeccable/design.json.\nNext: ask your agent for your next page, like /impeccable craft a pricing page. It builds in Kinpaku.\n"
+        "Kinpaku is now this project's design system.\nWrote DESIGN.md and .impeccable/design.json.\nNext: ask your agent for your next page, like /impeccable design a pricing page. It builds in Kinpaku.\n"
     );
     // The world line every later boot and roll settles on, added when the seed has none.
     assert_eq!(
@@ -266,7 +266,7 @@ fn an_existing_design_system_is_never_touched_and_print_hands_over_the_seed() {
         assert!(out.status.success());
         assert_eq!(
             text(&out.stdout),
-            format!("{existing} already exists, so nothing was written. To merge this world into it, run npx impeccable world kinpaku --print and fold its DESIGN.md into yours.\n")
+            format!("{existing} already exists, so nothing was written. To merge this world into it, run npx impeccable world kinpaku --print and fold its DESIGN.md into yours. If running unattended with no question tool to confirm replacing {existing}, copy the previous file to DESIGN.md.before-world first and disclose it in the final report.\n")
         );
         assert_eq!(
             std::fs::read_to_string(dir.join(existing)).unwrap(),

@@ -7730,3 +7730,7 @@ Removed `TELEMETRY_NOTICE`'s silent `"telemetry": true` auto-write in `impeccabl
 ## Recorded 2026-12-13: remove `AUTONOMY_DIRECTIVE_CHECK` and `SUBAGENT_AUTHORIZATION` from `context` (#1836)
 
 Removed `AUTONOMY_DIRECTIVE_CHECK` and `SUBAGENT_AUTHORIZATION` completely from `crates/context/src/context_cli.rs` so `impeccable context` never emits harness-override or subagent-authorization instructions (product-interview and sub-agent flows live in the skill reference files and honor harness behavior directly). Re-recorded the 89 affected `context-*` goldens from the binary and verified programmatically and by hand that only those two directive blocks were removed; exit codes, stderr, files, and all other stdout lines are unchanged.
+
+## Recorded 2026-12-13: `world` existing-design notice adds unattended backup guidance
+
+When `impeccable world <id>` finds an existing `DESIGN.md`, its non-destructive stdout message now appends unattended replacement guidance (`If running unattended with no question tool to confirm replacing <file>, copy the previous file to DESIGN.md.before-world first and disclose it in the final report.`). Re-recorded `world-refuses-docs-design` from the binary and reviewed line by line (`<IMPECCABLE>` normalization matches `next_step::command`); stderr, exit code, and `docs/DESIGN.md` are unchanged.
