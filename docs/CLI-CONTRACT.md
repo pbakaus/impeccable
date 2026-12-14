@@ -3940,7 +3940,8 @@ the app is `--app <key>`, else `main`. `status` and `stop` need neither.
 
 Exit codes: 0 the journey reached its goal; 1 it ended without getting there,
 failed or was cancelled; 2 it couldn't start (a refusal, bad usage) or the
-command stopped watching (20 minutes, Ctrl-C, no Chrome within 2 minutes);
+command stopped watching (20 minutes, Ctrl-C, not started in Chrome within
+2 minutes);
 3 (`status` only) still going; 4 no sign-in the service takes. With several
 `--device` values the journeys run one after another: 2 if any couldn't
 start, else 1 if any didn't get there, else 0. `--detach` exits 0 once the
@@ -3997,6 +3998,8 @@ For a journey in Chrome that the command is following, it opens the page with
 the link is printed either way. Text from the service is printed without its
 control characters.
 
-Ctrl-C, the 20-minute limit and a Chrome that never turns up each post the
-cancel (three-second deadline, best effort) before the command exits. On
-Windows Ctrl-C ends the command without the cancel.
+Ctrl-C, the 20-minute limit and a journey not started in Chrome within 2
+minutes (`error` `no-browser`: nobody pressed Start, or no Chrome with the
+extension picked it up; the status can't tell which) each post the cancel
+(three-second deadline, best effort) before the command exits. On Windows
+Ctrl-C ends the command without the cancel.

@@ -121,6 +121,10 @@ enum Stop {
     /// A refusal code [`refusal_line`] has a line for.
     Refusal(String),
     Timeout,
+    /// The journey waited in Chrome for longer than [`BROWSER_WAIT`]: nobody
+    /// pressed Start, or no Chrome with the extension picked it up. The
+    /// status doesn't say which, so its line is true of both.
+    NotStarted,
     Stopped,
     Unreachable,
     Outdated,
@@ -205,6 +209,7 @@ impl Stop {
         match self {
             Stop::Refusal(code) => code,
             Stop::Timeout => "timeout",
+            Stop::NotStarted => "no-browser",
             Stop::Stopped => "stopped",
             Stop::Unreachable => "unreachable",
             Stop::Outdated => "outdated",
@@ -224,6 +229,15 @@ impl Stop {
             Stop::Refusal(code) => refusal_line(code, c).unwrap_or_default(),
             Stop::Timeout if c.cancelled => format!("The journey took longer than {minutes} minutes, so it was called off."),
             Stop::Timeout => at(&format!("The journey is taking longer than {minutes} minutes, so this stopped watching. It may still be going")),
+            Stop::NotStarted => {
+                let waited = BROWSER_WAIT.as_secs() / 60;
+                let what = if c.cancelled {
+                    format!("The journey didn't start in Chrome within {waited} minutes, so it was called off.")
+                } else {
+                    at(&format!("The journey didn't start in Chrome within {waited} minutes, so this stopped watching. It may still be waiting"))
+                };
+                format!("{what} Run it again and press Start on its page in Chrome, or add --detach to leave it waiting.")
+            }
             Stop::Stopped if c.id.is_none() => "Stopped before the next journey started.".into(),
             Stop::Stopped if c.cancelled => "Stopped. The journey is called off.".into(),
             Stop::Stopped => at("Stopped watching. The journey may still be going"),
@@ -914,10 +928,8 @@ fn journey(
         }
         Err(stop) => {
             // Stopped watching while it is under way (Ctrl-C, the timeout,
-            // no Chrome turning up): it is called off, best effort.
-            if matches!(stop, Stop::Stopped | Stop::Timeout)
-                || matches!(&stop, Stop::Refusal(code) if code == "no-browser")
-            {
+            // nothing starting it in Chrome): it is called off, best effort.
+            if matches!(stop, Stop::Stopped | Stop::Timeout | Stop::NotStarted) {
                 door.within(Duration::from_secs(3));
                 ctx.cancelled = door
                     .post(&format!("{JOURNEYS}/{id}/cancel"), json!({}))
@@ -1055,6 +1067,8 @@ fn watch(
     let mut shown = 0;
     let mut misses = 0;
     let mut waiting_since: Option<Instant> = None;
+    // The Start line is said once, however often the journey waits.
+    let mut told_start = false;
     let mut first = true;
     // The deadline the client was last built with.
     let mut bound: Option<Duration> = None;
@@ -1111,9 +1125,13 @@ fn watch(
                 // Only the person's Chrome can fail to turn up; the cloud
                 // browser's wait counts towards the overall timeout.
                 if status.state == "waiting_for_browser" && chrome && limit.is_none() {
+                    if !told_start {
+                        told_start = true;
+                        say.info(io, "If it doesn't start on its own, press Start on that page in Chrome.");
+                    }
                     let since = *waiting_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= BROWSER_WAIT {
-                        return Err(Stop::Refusal("no-browser".into()));
+                        return Err(Stop::NotStarted);
                     }
                 } else {
                     waiting_since = None;
@@ -1604,6 +1622,21 @@ mod tests {
         ] {
             assert_eq!(read_budget(left, first), budget, "{left:?} first={first}");
         }
+    }
+
+    #[test]
+    fn a_journey_nobody_started_in_chrome_is_not_blamed_on_a_missing_chrome() {
+        // Catches: a connected Chrome whose Start nobody pressed told that no Chrome is connected, or the line losing the page or --detach.
+        let page = "https://impeccable.style/app/acme/journeys/j1";
+        let no_chrome = refusal_line("no-browser", &Ctx::default());
+        for cancelled in [true, false] {
+            let c = Ctx { page: Some(page.into()), cancelled, ..Ctx::default() };
+            let line = Stop::NotStarted.line(&c);
+            assert_ne!(Some(line.clone()), no_chrome, "cancelled={cancelled}");
+            assert!(line.contains("Start") && line.contains("--detach"), "{line}");
+            assert_eq!(line.contains(page), !cancelled, "{line}");
+        }
+        assert_eq!((Stop::NotStarted.code(), Stop::NotStarted.exit()), ("no-browser", 2));
     }
 
     #[test]
