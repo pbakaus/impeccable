@@ -15,7 +15,7 @@ use impeccable_core::checks::measures::{
 use impeccable_core::checks::rules::RuleHit;
 use impeccable_core::checks::text_context::FinePrint;
 use impeccable_core::checks::text_rules::{
-    font_weight_number, is_bold_title_leading, is_cjk_text, is_line_clamp,
+    font_weight_number, is_arabic_text, is_bold_title_leading, is_cjk_text, is_line_clamp,
     is_under_ui_text_floor, justifies_without_word_spaces_text, tracking_is_crushed,
     ALL_CAPS_LONG_RUN, JUSTIFY_NARROW_CHARS_PER_LINE, LEADING_CAPS_LABEL_MIN_RATIO, LEADING_DISPLAY_TYPE_PX,
     LEADING_HEADING_CONTEXT, NON_RENDERED_TAGS, QUALITY_TEXT_TAGS, SMALLPRINT_TEXT_FLOOR_PX,
@@ -1261,12 +1261,27 @@ pub fn check_quality(q: &QualityInput<'_, '_>) -> Vec<RuleHit> {
         }
     }
 
-    // --- Wide letter spacing on body text ---
-    if q.has_direct_text && text_len > 20 {
+    // --- Wide letter spacing on body text (and any positive tracking on Arabic) ---
+    if q.has_direct_text {
         if let (Some(ls), Some(font_size)) = (q.letter_spacing_px, font_size) {
             if ls > 0.0 && font_size > 0.0 {
                 let tracking_em = ls / font_size;
-                if tracking_em > 0.05 {
+                let own = collapse_ws(js::trim(&el.text_content()));
+                let direct = collapse_ws(js::trim(&el.direct_text()));
+                let script_sample = if direct.chars().any(char::is_alphabetic) {
+                    &direct
+                } else {
+                    &own
+                };
+                if is_arabic_text(script_sample) {
+                    findings.push(RuleHit::new(
+                        "wide-tracking",
+                        format!(
+                            "letter-spacing: {}em breaks cursive letter joins on Arabic text",
+                            to_fixed(tracking_em, 2)
+                        ),
+                    ));
+                } else if text_len > 20 && tracking_em > 0.05 {
                     // Wide tracking is the standard treatment for an
                     // uppercase eyebrow, label or button. `text-transform`
                     // says so outright, and capitals typed into the markup
@@ -1275,7 +1290,6 @@ pub fn check_quality(q: &QualityInput<'_, '_>) -> Vec<RuleHit> {
                     // A run inside the label length keeps the looser reading
                     // it had (a CJK label with a Latin acronym); this engine
                     // has no layout, so it counts as one line.
-                    let own = collapse_ws(js::trim(&el.text_content()));
                     let every_letter_caps = utf16_len(&own) < ALL_CAPS_LONG_RUN
                         && is_capitalized_run(&own)
                         && own.chars().filter(|c| c.is_alphabetic()).all(|c| c.is_uppercase());
@@ -1286,13 +1300,7 @@ pub fn check_quality(q: &QualityInput<'_, '_>) -> Vec<RuleHit> {
                                 || (text_len <= TRACKED_LABEL_MAX_CHARS && is_capitalized_run(&own))));
                     // CJK text takes open tracking by convention, as the
                     // browser engine and extreme-negative-tracking read it.
-                    // The script is read from the element's own text, not a
-                    // child's; text with no letters of its own is read whole.
-                    let cjk = {
-                        let direct = collapse_ws(js::trim(&el.direct_text()));
-                        let sample = if direct.chars().any(char::is_alphabetic) { &direct } else { &own };
-                        impeccable_core::checks::text_rules::is_cjk_text(sample)
-                    };
+                    let cjk = is_cjk_text(script_sample);
                     if !caps_label && !cjk {
                         findings.push(RuleHit::new(
                             "wide-tracking",
@@ -1408,4 +1416,26 @@ pub fn has_nonblank_direct_text(el: &StaticElement<'_>) -> bool {
     el.child_nodes()
         .iter()
         .any(|c| matches!(c, ChildNode::Text(t) if !js::trim(t).is_empty()))
+}
+
+#[cfg(test)]
+mod arabic_wide_tracking_tests {
+    use crate::engine::{detect_html_source, DetectHtmlOptions};
+    use std::path::Path;
+
+    #[test]
+    fn static_wide_tracking_flags_positive_tracking_on_short_uppercase_and_subtle_arabic() {
+        let html = r#"<!doctype html><html lang="ar"><head><meta charset="utf-8"><style>
+            .badge { text-transform: uppercase; letter-spacing: 0.08em; font-size: 12px; }
+            .prose { letter-spacing: 0.03em; font-size: 16px; }
+            .clean { letter-spacing: 0; font-size: 16px; }
+        </style></head><body>
+            <span class="badge">تسجيل الدخول</span>
+            <p class="prose">مرحبا بكم في المنصة الجديدة لتجربة المستخدم</p>
+            <p class="clean">مرحبا بكم في المنصة الجديدة لتجربة المستخدم</p>
+        </body></html>"#;
+        let findings = detect_html_source(html, Path::new("arabic.html"), &DetectHtmlOptions::default());
+        let wide: Vec<_> = findings.iter().filter(|f| f.antipattern == "wide-tracking").collect();
+        assert_eq!(wide.len(), 2, "expected badge + subtle prose flagged, got: {wide:?}");
+    }
 }
