@@ -81,6 +81,10 @@ function checksumGit() {
       const sha = route.split('/git/commits/')[1];
       return repo.commits[sha] ?? { tree: { sha: 'tree-sha' }, parents: [] };
     }
+    if (method === 'GET' && route.includes('/commits/')) {
+      const sha = route.split('/commits/')[1];
+      return repo.restCommits?.[sha] ?? { commit: { tree: { sha: 'tree-sha' }, verification: { verified: false } }, parents: [], author: null, committer: null };
+    }
     if (method === 'GET' && route.includes('/git/trees/')) {
       return repo.tree ?? { tree: Object.entries(repo.files).map(([path, text]) => ({
         path, type: 'blob', mode: '100644', sha: blobSha(text),
@@ -97,10 +101,12 @@ function checksumGit() {
     }
     if (method === 'POST' && route.endsWith('/git/commits')) {
       repo.newCommit = body;
-      repo.commits['checksum-commit'] = {
-        tree: { sha: body.tree },
+      repo.restCommits ??= {};
+      repo.restCommits['checksum-commit'] = {
+        commit: { tree: { sha: body.tree }, verification: { verified: true } },
         parents: body.parents.map((sha) => ({ sha })),
-        verification: { verified: true },
+        author: { login: 'impeccable-release[bot]' },
+        committer: { login: 'web-flow' },
       };
       return { sha: 'checksum-commit' };
     }
@@ -128,7 +134,7 @@ describe('release finish steps', () => {
       assert.equal(repo.branches[BRANCH][file], TEXT);
       assert.equal(repo.files[file], 'old\n');
     }
-    // Rerun against the verified single-parent commit reuses it without creating another commit.
+    // Rerun against the verified single-parent release-app commit reuses it without creating another commit.
     assert.deepEqual(await checksumsToReleaseBranch(api, { branch: BRANCH, text: TEXT, expectedBase: 'base-sha', ...quick }), {
       changed: false, sha: result.sha, updated: 0, total: 3,
     });
@@ -138,20 +144,20 @@ describe('release finish steps', () => {
     await assert.rejects(checksumsToReleaseBranch(api, { branch: 'release/foo/../main', text: TEXT }), /only a release/);
   });
 
-  it('checksums refuse unapproved lineage, unsigned commits, extra parents, and tree mismatches', async () => {
-    for (const headCommit of [
-      { tree: { sha: 'new-tree' }, parents: [{ sha: 'other-parent' }], verification: { verified: true } },
-      { tree: { sha: 'new-tree' }, parents: [{ sha: 'base-sha' }, { sha: 'merge-parent' }], verification: { verified: true } },
-      { tree: { sha: 'new-tree' }, parents: [{ sha: 'base-sha' }], verification: { verified: false } },
-      { tree: { sha: 'new-tree' }, parents: [{ sha: 'base-sha' }] },
-      { tree: { sha: 'tampered-mode-or-file-tree' }, parents: [{ sha: 'base-sha' }], verification: { verified: true } },
+  it('checksums refuse unapproved lineage, non-app signed commits, unsigned commits, extra parents, and tree mismatches', async () => {
+    for (const restCommit of [
+      { commit: { tree: { sha: 'new-tree' }, verification: { verified: true } }, parents: [{ sha: 'other-parent' }], author: { login: 'impeccable-release[bot]' }, committer: { login: 'web-flow' } },
+      { commit: { tree: { sha: 'new-tree' }, verification: { verified: true } }, parents: [{ sha: 'base-sha' }, { sha: 'merge-parent' }], author: { login: 'impeccable-release[bot]' }, committer: { login: 'web-flow' } },
+      { commit: { tree: { sha: 'new-tree' }, verification: { verified: true } }, parents: [{ sha: 'base-sha' }], author: { login: 'some-writer' }, committer: { login: 'some-writer' } },
+      { commit: { tree: { sha: 'new-tree' }, verification: { verified: false } }, parents: [{ sha: 'base-sha' }], author: { login: 'impeccable-release[bot]' }, committer: { login: 'web-flow' } },
+      { commit: { tree: { sha: 'tampered-mode-or-file-tree' }, verification: { verified: true } }, parents: [{ sha: 'base-sha' }], author: { login: 'impeccable-release[bot]' }, committer: { login: 'web-flow' } },
     ]) {
       const { api, repo } = checksumGit();
       repo.head = 'attacker-head';
-      repo.commits['attacker-head'] = headCommit;
+      repo.restCommits = { 'attacker-head': restCommit };
       await assert.rejects(
         checksumsToReleaseBranch(api, { branch: BRANCH, text: TEXT, expectedBase: 'base-sha', ...quick }),
-        /verified base commit|authenticated release commit/,
+        /verified base commit|authenticated impeccable-release\[bot\] commit/,
       );
       assert.equal(repo.calls.some((c) => c.endsWith('/git/commits') && c.startsWith('POST ')), false);
       assert.equal(repo.calls.some((c) => c.startsWith('PATCH ')), false);

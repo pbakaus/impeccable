@@ -76,15 +76,18 @@ export async function checksumsToReleaseBranch(api, { branch, text, expectedBase
   const stale = copies.filter((e) => e.sha !== wantBlobSha || e.mode !== '100644');
   if (expectedBase && branchSha !== expectedBase) {
     // Only reuse an already-created single-parent checksum commit whose tree
-    // matches the exact tree derived from the verified base commit and carries
-    // a GitHub-verified signature (created by the release app via the API).
-    const headCommit = await api('GET', `${base}/git/commits/${branchSha}`);
-    const parents = (headCommit.parents ?? []).map((p) => p.sha);
+    // matches the exact tree derived from the verified base commit and was
+    // authored by the impeccable-release GitHub App with a verified signature.
+    const head = await api('GET', `${base}/commits/${branchSha}`);
+    const parents = (head.parents ?? []).map((p) => p.sha);
     if (parents.length !== 1 || parents[0] !== expectedBase) {
       throw new Error(`refusing to commit/tag: ${branch} moved past the verified base commit with unexpected lineage`);
     }
-    if (!headCommit.verification?.verified) {
-      throw new Error(`refusing to commit/tag: ${branch} head ${branchSha.slice(0, 7)} is not an authenticated release commit`);
+    const verified = head.commit?.verification?.verified === true;
+    const appAuthor = head.author?.login === 'impeccable-release[bot]';
+    const appCommitter = head.committer?.login === 'web-flow' || head.committer?.login === 'impeccable-release[bot]';
+    if (!verified || !appAuthor || !appCommitter) {
+      throw new Error(`refusing to commit/tag: ${branch} head ${branchSha.slice(0, 7)} is not an authenticated impeccable-release[bot] commit`);
     }
     let expectedTreeSha = sourceTreeSha;
     if (stale.length) {
@@ -95,7 +98,7 @@ export async function checksumsToReleaseBranch(api, { branch, text, expectedBase
       });
       expectedTreeSha = built.sha;
     }
-    if (headCommit.tree.sha !== expectedTreeSha) {
+    if (head.commit?.tree?.sha !== expectedTreeSha) {
       throw new Error(`refusing to commit/tag: ${branch} moved past the verified base commit with unexpected changes`);
     }
     log(`✓ ${branch} already carries verified engine ${engine} checksums across all ${copies.length} copies (${branchSha.slice(0, 7)})`);

@@ -474,12 +474,20 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/release-publish-engine.mjs layout --artifacts artifacts --out out
+          # Atomically bind the tag to $SHA (422 means the tag exists; verify it points to $SHA, never swallow auth/5xx errors).
+          if ! err="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/engine-v${ENGINE}" -f sha="$SHA" 2>&1)"; then
+            echo "$err" | grep -q "Reference already exists" || { echo "::error::failed to create tag engine-v${ENGINE}: ${err}"; exit 1; }
+            tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${ENGINE}" --jq .sha)"
+            [ "$tagged" = "$SHA" ] || { echo "::error::existing tag engine-v${ENGINE} points at ${tagged}, not ${SHA}"; exit 1; }
+          fi
           # gh creates a draft, uploads every asset, then publishes, and deletes
           # the draft if a step fails, so the release is never public half-filled.
           gh release create "engine-v${ENGINE}" --repo "$GITHUB_REPOSITORY" --target "$SHA" \
             --title "impeccable engine engine-v${ENGINE}" \
             --notes "Prebuilt impeccable engine binaries (engine-v${ENGINE}). The launcher, the npm shim and impeccable install download these on first run. Docs: https://impeccable.style" \
             out/*
+          tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${ENGINE}" --jq .sha)"
+          [ "$tagged" = "$SHA" ] || { echo "::error::published tag engine-v${ENGINE} points at ${tagged}, not ${SHA}"; exit 1; }
 
       # publish-engine, rerun: the release exists, so verify its tag target
       # belongs to this run's approved lineage before reusing its bits.
@@ -616,7 +624,8 @@ jobs:
         run: |
           [ -n "$TAG_SHA" ] || { echo "::error::missing checksum commit"; exit 1; }
           set -euo pipefail
-          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/skill-v${VERSION}" > /dev/null 2>&1; then
+          if ! err="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/skill-v${VERSION}" -f sha="$TAG_SHA" 2>&1)"; then
+            echo "$err" | grep -q "Reference already exists" || { echo "::error::failed to create tag skill-v${VERSION}: ${err}"; exit 1; }
             tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/skill-v${VERSION}" --jq .sha)"
             [ "$tagged" = "$TAG_SHA" ] || { echo "::error::existing tag skill-v${VERSION} points at ${tagged}, not ${TAG_SHA}"; exit 1; }
           fi
@@ -627,13 +636,16 @@ jobs:
             gh release create "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$TAG_SHA" --title "Skill ${VERSION} (beta)" \
               --notes "$notes" --prerelease --latest=false skill-dist/universal.zip skill-dist/universal.zip.sig.json
           fi
+          tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/skill-v${VERSION}" --jq .sha)"
+          [ "$tagged" = "$TAG_SHA" ] || { echo "::error::published tag skill-v${VERSION} points at ${tagged}, not ${TAG_SHA}"; exit 1; }
       - name: Publish cli-v${{ env.VERSION }} as a prerelease
         env:
           TAG_SHA: ${{ steps.checksums.outputs.tag_sha }}
         run: |
           [ -n "$TAG_SHA" ] || { echo "::error::missing checksum commit"; exit 1; }
           set -euo pipefail
-          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/cli-v${VERSION}" > /dev/null 2>&1; then
+          if ! err="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/cli-v${VERSION}" -f sha="$TAG_SHA" 2>&1)"; then
+            echo "$err" | grep -q "Reference already exists" || { echo "::error::failed to create tag cli-v${VERSION}: ${err}"; exit 1; }
             tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/cli-v${VERSION}" --jq .sha)"
             [ "$tagged" = "$TAG_SHA" ] || { echo "::error::existing tag cli-v${VERSION} points at ${tagged}, not ${TAG_SHA}"; exit 1; }
           fi
@@ -641,6 +653,8 @@ jobs:
           gh release create "cli-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$TAG_SHA" --title "CLI ${VERSION} (beta)" \
             --notes "Impeccable CLI ${VERSION} (beta): npx impeccable@beta. What's new: https://impeccable.style/changelog/#cli-v${VERSION}" \
             --prerelease --latest=false
+          tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/cli-v${VERSION}" --jq .sha)"
+          [ "$tagged" = "$TAG_SHA" ] || { echo "::error::published tag cli-v${VERSION} points at ${tagged}, not ${TAG_SHA}"; exit 1; }
       - name: Publish the npm shim to the beta tag
         run: |
           set -euo pipefail
