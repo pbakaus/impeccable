@@ -156,6 +156,15 @@ describe('ci-test-plan', () => {
     assert.equal(outputs.oracle, 'false');
   });
 
+  for (const file of ['skill/reference/ios.md', 'skill/reference/android.md']) {
+    it(`keeps native reference ${file} on oracle without Rust`, () => {
+      const outputs = runPlan({ GITHUB_EVENT_NAME: 'pull_request', CI_CHANGED_FILES: file });
+
+      assert.equal(outputs.oracle, 'true');
+      assert.equal(outputs.rust, 'false');
+    });
+  }
+
   it('keeps skill browser scripts on oracle', () => {
     const outputs = runPlan({
       GITHUB_EVENT_NAME: 'pull_request',

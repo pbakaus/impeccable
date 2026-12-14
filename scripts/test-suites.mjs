@@ -123,7 +123,7 @@ export const SUITES = {
       /^tests\/oracle\//,
       /^tests\/fixtures\//,
       /^tests\/lib\/engine-bin\.mjs$/,
-      /^skill\/scripts\//,
+      /^skill\/(scripts\/|reference\/(ios|android)\.md$)/,
     ],
     commands: [
       {
