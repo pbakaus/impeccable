@@ -302,10 +302,10 @@ const USAGE: &str = "Usage: impeccable status [--json]\n\nShows what Impeccable 
 
 /// `impeccable status [--json]`.
 pub fn run(args: &[String], io: &mut Io) -> i32 {
-    run_with(args, io, false, &|_| String::new())
+    run_with(args, io, false, &|_, _| String::new())
 }
 
-/// `run`, with `local` building (only when text output prints it) what this machine knows that the service doesn't, such as the
+/// `run`, with `local` building (only when text output prints it, from the service's answer) what this machine adds, such as the
 /// Impeccable block in each agent's rule file) printed after the project line and before
 /// the service's own lines, so the next step stays last. The JSON form never carries it.
 /// When `local_mcp_registered` is true, an `"off"` `agent-tools` place is displayed as
@@ -314,7 +314,7 @@ pub fn run_with(
     args: &[String],
     io: &mut Io,
     local_mcp_registered: bool,
-    local: &dyn Fn(&Io) -> String,
+    local: &dyn Fn(&Io, &Value) -> String,
 ) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         io.out(USAGE);
@@ -392,7 +392,7 @@ pub fn run_with(
         io.out(&line);
     }
     // Built only here, where it prints: help, --json and errors never read the files.
-    let local = local(io);
+    let local = local(io, &v);
     io.out(&local);
     let shown = if local_mcp_registered { closing(v, true, false) } else { v };
     io.out(&lines_for(&shown, Some(&io.env)));

@@ -100,13 +100,24 @@ pub(crate) fn is_pro(account: &Account) -> bool {
 /// or unreadable copy, or sign-in closed is `None`. The offer is asked last, so a boot
 /// with no paid plan on file never starts its background read.
 pub fn at_boot(io: &Io) -> Option<&'static str> {
+    paid_on_file(io, crate::sign_in_offered_at_boot)
+}
+
+/// The same answer for `--help`, `help` and the CLI's own words: files only, and never
+/// starts a background read, so a lapsed offer copy reads as closed until something else
+/// renews it.
+pub fn on_file(io: &Io) -> Option<&'static str> {
+    paid_on_file(io, crate::sign_in_offered_cached)
+}
+
+fn paid_on_file(io: &Io, offered: fn(&Io) -> bool) -> Option<&'static str> {
     let account = Account::from_env(&io.env).ok()?;
     let word = match cached(&account)? {
         (word @ ("pro" | "team"), true) => word,
         _ => return None,
     };
     let signed_in = Store::new(&account).state().is_some_and(|s| s.signed_in);
-    (signed_in && crate::sign_in_offered_at_boot(io)).then_some(word)
+    (signed_in && offered(io)).then_some(word)
 }
 
 /// Credential-free gate for the detached `plan-refresh`: a recorded sign-in whose copy is

@@ -2513,7 +2513,10 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   uploads use) goes along in the `Impeccable-Project` header, never in the
   URL. Text output: `Signed in to <account>.`, then `This project: <name>.`
   (with the repository URL when the service has matched one) for the project
-  the service marks `current`, then `Impeccable lines in your agents' rule files:`
+  the service marks `current`, then, when the answer's `plan.tier` is not `free` and
+  sign-in is open, `Your plan adds: journeys, loop, taste, world, walkthrough. Start with:
+  impeccable journeys --help` (the commands `impeccable pro` lists, `login` aside, `journeys`
+  first), then `Impeccable lines in your agents' rule files:`
   followed by `impeccable switches`'s lines (read on this machine, REN-2056), then
   the setup lines below, so `Next:` stays last. `--json` prints
   the service's answer as it came. Exit 1, with one line on stderr, when not
@@ -3110,6 +3113,8 @@ After the skills are installed, `impeccable install` ends with its own `Done!` l
 ## `impeccable pro`
 
 While sign-in is open, `impeccable pro` (no arguments) prints what Pro and Team add and their commands (`login`, `loop`, `taste`, `world`, `journeys`, `walkthrough`), then `More: https://impeccable.style/pro`, and exits 0. Closed, or with arguments, it answers like any unknown verb: `Unknown command: "pro"` on stderr, exit 1. `impeccable --help` lists only free commands, plus a `pro` row while sign-in is open (the day's cached answer only).
+
+A machine signed in to a paid plan (the `plan` copy `context`'s `PLAN:` line reads: current, `pro` or `team`, a recorded sign-in, and the day's cached sign-in answer open; files only, no network and no background read) also gets that plan's commands: `--help` adds a `Your plan adds:` block before `Options:` with the rows `impeccable pro` lists, `login` aside and `journeys` first, and `impeccable help` prints the same rows after the skills list. On such a machine `journey`, `persona` and `personas` answer ``Unknown command: "<verb>". Did you mean `impeccable journeys`? See: impeccable journeys --help`` on stderr and exit 2, running nothing. Anywhere else (signed out, Free, a lapsed copy, sign-in closed) help and those verbs are unchanged: no block, and `Unknown command` with exit 1.
 
 ## Whether sign-in is offered at all
 
