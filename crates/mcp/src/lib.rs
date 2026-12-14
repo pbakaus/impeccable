@@ -52,8 +52,9 @@ const PROTOCOL: &str = "2025-06-18";
 pub enum Failure {
     /// The sign-in is gone or expired: signing in again may fix it.
     Auth,
-    /// The service answered 403 `insufficient_scope` for a scope that signing in again may grant.
-    InsufficientScope,
+    /// The service answered 403 `insufficient_scope` for a scope that signing in again may grant,
+    /// carrying the sign-in `login` captured when the refused request ran.
+    InsufficientScope(Option<u64>),
     /// A tool cannot run on this sign-in and re-authenticating will not change that; returned to
     /// the agent as a plain non-blocking tool message without opening a browser.
     Unavailable(String),
@@ -84,9 +85,10 @@ pub trait Upstream: Send + Sync {
     fn studio_origins(&self) -> Vec<String> {
         vec!["https://app.impeccable.style".into(), "https://impeccable.style".into()]
     }
-    /// Record that `request` still returned `insufficient_scope` after a fresh sign-in so
-    /// subsequent calls on the same sign-in return a plain fallback message instead of looping.
-    fn note_ungranted(&self, _request: &Value) {}
+    /// Record that `request` still returned `insufficient_scope` under `failed_login` after a
+    /// fresh sign-in (which started from `prior_login`), so repeated Taste calls on the same
+    /// sign-in return a plain fallback message instead of looping the browser.
+    fn note_ungranted(&self, _prior_login: Option<u64>, _failed_login: Option<u64>, _request: &Value) {}
     /// The last result the service gave the current sign-in for `kind` (`initialize` or `tools/list`), for a start
     /// it doesn't answer in time.
     fn kept(&self, _kind: &str) -> Option<Value> {
@@ -540,7 +542,7 @@ fn tools_listed(request: &Value, upstream: &Arc<dyn Upstream>, wait: Duration, t
     let ok = |result: Value| json!({ "jsonrpc": "2.0", "id": id, "result": result });
     match within(upstream, request, wait, "tools/list", Some(tx.clone())) {
         Some(Ok(reply)) => reply,
-        Some(Err(Failure::Auth | Failure::InsufficientScope)) => {
+        Some(Err(Failure::Auth | Failure::InsufficientScope(_))) => {
             let _ = writeln!(err, "impeccable mcp: not signed in; Impeccable's tools appear once you sign in");
             ok(json!({ "tools": [sign_in_tool()] }))
         }
@@ -564,7 +566,7 @@ fn within(upstream: &Arc<dyn Upstream>, request: &Value, wait: Duration, kind: &
         // What a late answer leaves the agent with: the service's result, or, signed out, the sign-in tool.
         let kept = match &got {
             Ok(reply) => reply.get("result").cloned(),
-            Err(Failure::Auth | Failure::InsufficientScope) if kind == "tools/list" => Some(json!({ "tools": [sign_in_tool()] })),
+            Err(Failure::Auth | Failure::InsufficientScope(_)) if kind == "tools/list" => Some(json!({ "tools": [sign_in_tool()] })),
             Err(_) => None,
         };
         if let Some(result) = kept {
@@ -1467,15 +1469,6 @@ fn required_taste_scope(request: &Value) -> Option<&'static str> {
     }
 }
 
-fn scope_key(request: &Value) -> String {
-    if let Some(scope) = required_taste_scope(request) {
-        return format!("scope:{scope}");
-    }
-    let method = request.get("method").and_then(Value::as_str).unwrap_or("");
-    let tool = request.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
-    format!("req:{method}:{tool}")
-}
-
 fn unavailable_scope_message(request: &Value) -> String {
     match required_taste_scope(request) {
         Some("taste:write") => {
@@ -1489,29 +1482,31 @@ fn unavailable_scope_message(request: &Value) -> String {
 /// A call that may need the person: tried, and on a sign-in failure signed in again and tried once more.
 fn held(request: &Value, key: &str, tx: &std::sync::mpsc::Sender<Msg>, upstream: &dyn Upstream) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
-    match upstream.call(request) {
-        Ok(reply) => reply,
-        Err(Failure::Unavailable(line)) => said(&id, request, &line),
-        Err(Failure::Other(why)) => failed(&id, Failure::Other(why)),
-        Err(Failure::Auth | Failure::InsufficientScope) if !upstream.browser() => said(&id, request, NO_BROWSER),
-        Err(Failure::Auth | Failure::InsufficientScope) => {
-            let _ = tx.send(Msg::Holding(key.to_string()));
-            if let Some(token) = request.pointer("/params/_meta/progressToken") {
-                let _ = tx.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": token, "progress": 0, "message": WAITING } })));
-            }
-            let _ = tx.send(Msg::Note(format!("impeccable mcp: {WAITING}")));
-            match upstream.sign_in().and_then(|()| upstream.call(request).map_err(|f| match f {
-                Failure::Auth => NOT_APPROVED.to_string(),
-                Failure::InsufficientScope => {
-                    upstream.note_ungranted(request);
-                    unavailable_scope_message(request)
-                }
-                Failure::Unavailable(why) | Failure::Other(why) => why,
-            })) {
-                Ok(reply) => reply,
-                Err(line) => said(&id, request, &line),
-            }
+    let prior_login = match upstream.call(request) {
+        Ok(reply) => return reply,
+        Err(Failure::Unavailable(line)) => return said(&id, request, &line),
+        Err(Failure::Other(why)) => return failed(&id, Failure::Other(why)),
+        Err(Failure::Auth | Failure::InsufficientScope(_)) if !upstream.browser() => {
+            return said(&id, request, NO_BROWSER);
         }
+        Err(Failure::Auth) => None,
+        Err(Failure::InsufficientScope(login)) => login,
+    };
+    let _ = tx.send(Msg::Holding(key.to_string()));
+    if let Some(token) = request.pointer("/params/_meta/progressToken") {
+        let _ = tx.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": token, "progress": 0, "message": WAITING } })));
+    }
+    let _ = tx.send(Msg::Note(format!("impeccable mcp: {WAITING}")));
+    match upstream.sign_in().and_then(|()| upstream.call(request).map_err(|f| match f {
+        Failure::Auth => NOT_APPROVED.to_string(),
+        Failure::InsufficientScope(failed_login) => {
+            upstream.note_ungranted(prior_login, failed_login, request);
+            unavailable_scope_message(request)
+        }
+        Failure::Unavailable(why) | Failure::Other(why) => why,
+    })) {
+        Ok(reply) => reply,
+        Err(line) => said(&id, request, &line),
     }
 }
 
@@ -1526,7 +1521,7 @@ fn said(id: &Value, request: &Value, line: &str) -> Value {
 
 fn failed(id: &Value, f: Failure) -> Value {
     let message = match f {
-        Failure::Auth | Failure::InsufficientScope => NOT_APPROVED.to_string(),
+        Failure::Auth | Failure::InsufficientScope(_) => NOT_APPROVED.to_string(),
         Failure::Unavailable(why) | Failure::Other(why) => why,
     };
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": message } })
@@ -1554,7 +1549,7 @@ pub fn service_in(
         unopened: Mutex::new(None),
         inbox: std::sync::OnceLock::new(),
         project: std::sync::OnceLock::new(),
-        ungranted_scopes: Mutex::new(std::collections::HashSet::new()),
+        ungranted_scopes: Mutex::new(HashMap::new()),
     }
 }
 
@@ -1572,23 +1567,47 @@ struct Service {
     inbox: std::sync::OnceLock<Arc<claims::Claims>>,
     /// This folder's `Impeccable-Project` key (`repo::repo_key`), cached once resolved.
     project: std::sync::OnceLock<String>,
-    /// `(login, scope_key)` pairs known to be ungranted on this sign-in (either not offered by
-    /// OAuth metadata or still refused after re-auth) so repeated calls never loop the browser.
-    ungranted_scopes: Mutex<std::collections::HashSet<(u64, String)>>,
+    /// `(login, taste_scope) -> expires_at` entries known to be ungranted on this sign-in
+    /// (explicitly unoffered by OAuth metadata or still refused after re-auth) so repeated Taste
+    /// calls never loop the browser. Entries expire after `UNGRANTED_TTL`.
+    ungranted_scopes: Mutex<HashMap<(u64, &'static str), Instant>>,
 }
 
+/// How long an explicitly unoffered or post-reauth-refused Taste scope stays suppressed on the
+/// same sign-in before re-checking (a manual `impeccable login` mints a new login id immediately).
+const UNGRANTED_TTL: Duration = Duration::from_secs(300);
+
 impl Service {
-    fn is_ungranted(&self, login: u64, key: &str) -> bool {
-        let guard = self.ungranted_scopes.lock().unwrap_or_else(|e| e.into_inner());
-        guard.contains(&(login, key.to_string()))
+    fn is_ungranted(&self, login: u64, scope: &'static str) -> bool {
+        let now = Instant::now();
+        let mut guard = self.ungranted_scopes.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, exp| *exp > now);
+        guard.contains_key(&(login, scope))
     }
 
-    fn remember_ungranted(&self, login: u64, key: String) {
+    fn remember_ungranted(&self, login: u64, scope: &'static str, prior_login: Option<u64>) {
+        let now = Instant::now();
         let mut guard = self.ungranted_scopes.lock().unwrap_or_else(|e| e.into_inner());
-        guard.retain(|(l, _)| *l == login);
-        if guard.len() < 64 {
-            guard.insert((login, key));
+        guard.retain(|_, exp| *exp > now);
+        // When an automatic re-auth minted `login` from `prior_login` and still received
+        // `insufficient_scope`, carry forward `prior_login`'s still-valid Taste refusals so
+        // alternating denied reads (`taste.get`) and writes (`taste.note`) cannot reset each
+        // other and reopen the browser forever.
+        if let Some(prev) = prior_login.filter(|p| *p != login) {
+            let carried: Vec<(&'static str, Instant)> = guard
+                .iter()
+                .filter_map(|((l, sc), exp)| (*l == prev).then_some((*sc, *exp)))
+                .collect();
+            for (sc, exp) in carried {
+                guard.entry((login, sc)).or_insert(exp);
+            }
         }
+        if guard.len() >= 64 {
+            if let Some(oldest) = guard.iter().min_by_key(|(_, exp)| **exp).map(|(k, _)| *k) {
+                guard.remove(&oldest);
+            }
+        }
+        guard.insert((login, scope), now + UNGRANTED_TTL);
     }
     /// Where the service's last `kind` result is kept: per account, beside its sign-in.
     fn kept_path(&self, kind: &str) -> Option<PathBuf> {
@@ -1648,22 +1667,28 @@ impl Upstream for Service {
             Err(SessionError::Api(ApiError::Status { status: 401, .. })) => Err(Failure::Auth),
             Err(SessionError::Api(ApiError::Status { status: 403, code })) if code.as_deref() == Some("insufficient_scope") => {
                 let login = session.state.login;
-                let key = scope_key(request);
-                if self.is_ungranted(login, &key) {
-                    return Err(Failure::Unavailable(unavailable_scope_message(request)));
-                }
                 if let Some(taste_scope) = required_taste_scope(request) {
-                    let offered = impeccable_account::scope_offered(
+                    if self.is_ungranted(login, taste_scope) {
+                        return Err(Failure::Unavailable(unavailable_scope_message(request)));
+                    }
+                    match impeccable_account::scope_offered(
                         &account,
                         taste_scope,
                         Duration::from_secs(2),
-                    );
-                    if !offered {
-                        self.remember_ungranted(login, key);
-                        return Err(Failure::Unavailable(unavailable_scope_message(request)));
+                    ) {
+                        Some(false) => {
+                            self.remember_ungranted(login, taste_scope, None);
+                            return Err(Failure::Unavailable(unavailable_scope_message(request)));
+                        }
+                        // Unreadable metadata (transient outage/timeout): don't open the browser
+                        // blindly, and don't cache so recovery can re-auth on the next call.
+                        None => {
+                            return Err(Failure::Unavailable(unavailable_scope_message(request)));
+                        }
+                        Some(true) => {}
                     }
                 }
-                Err(Failure::InsufficientScope)
+                Err(Failure::InsufficientScope(Some(login)))
             }
             Err(SessionError::Api(ApiError::Status { status: 403, code })) => Err(Failure::Other(match code {
                 Some(code) => format!("Impeccable refused that ({code}). Check your plan and workspace access."),
@@ -1674,9 +1699,9 @@ impl Upstream for Service {
         }
     }
 
-    fn note_ungranted(&self, request: &Value) {
-        if let Some(login) = self.signed_in_as() {
-            self.remember_ungranted(login, scope_key(request));
+    fn note_ungranted(&self, prior_login: Option<u64>, failed_login: Option<u64>, request: &Value) {
+        if let (Some(login), Some(taste_scope)) = (failed_login, required_taste_scope(request)) {
+            self.remember_ungranted(login, taste_scope, prior_login);
         }
     }
 

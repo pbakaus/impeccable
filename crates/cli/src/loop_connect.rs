@@ -4437,7 +4437,7 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
     }
     if lacks_taste_scope && choice == Taste::Yes {
         out.push_str(
-            "Taste: warning — your current sign-in does not include Taste yet, so session hooks will skip taste.get until Taste is enabled on your sign-in.\n",
+            "Taste: warning: your current sign-in does not include Taste yet, so session hooks will skip taste.get until Taste is enabled on your sign-in.\n",
         );
     }
     if yes.is_none() && (!ask.is_empty() || !ask_hooks.is_empty()) {

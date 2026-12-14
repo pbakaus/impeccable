@@ -425,9 +425,11 @@ pub fn sign_in_recorded(io: &Io) -> bool {
 }
 
 /// Whether the account service's current OAuth metadata advertises `scope` as a scope
-/// `impeccable login` will request (bounded by `within`; fails closed to `false`).
-pub fn scope_offered(account: &config::Account, scope: &str, within: std::time::Duration) -> bool {
-    stale_grant::offers(account, scope, within)
+/// `impeccable login` will request (bounded by `within`). Returns `Some(true)` when offered,
+/// `Some(false)` when metadata was read and omits `scope`, or `None` when metadata could not
+/// be read (network error or timeout).
+pub fn scope_offered(account: &config::Account, scope: &str, within: std::time::Duration) -> Option<bool> {
+    stale_grant::offers_checked(account, scope, within)
 }
 
 /// Whether an active sign-in is recorded on this machine and lacks `taste:read`
