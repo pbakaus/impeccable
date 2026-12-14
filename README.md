@@ -185,7 +185,7 @@ Notes:
 
 ## Project files and git
 
-Impeccable writes its working files under `.impeccable/`. A few are shared project artifacts and belong in the repo: `config.json`, `live/config.json`, `design.json`, `surfaces/*.md`, and `critique/ignore.md`. Critique reports stay local unless `reports.commit` is true. Keep `PRODUCT.md` and `DESIGN.md` in the repo too. The rest is screenshots, caches, and runtime state.
+Impeccable writes its working files under `.impeccable/`. A few are shared project artifacts and belong in the repo: `config.json`, `live/config.json`, `design.json`, `design-full.md`, `surfaces/*.md`, `critique/ignore.md`, and `audit/ignore.md`. Critique reports stay local unless `reports.commit` is true. Keep `PRODUCT.md` and `DESIGN.md` in the repo too. The rest is screenshots, caches, and runtime state.
 
 <details>
 <summary><b>Copy the <code>.gitignore</code> entries</b></summary>
@@ -195,7 +195,7 @@ Impeccable writes its working files under `.impeccable/`. A few are shared proje
 # Ephemeral output, runtime state, and per-dev overrides.
 # The **/ prefix covers .impeccable at the repo root or in a nested workspace.
 # Shared artifacts stay tracked: config.json, live/config.json,
-# design.json, surfaces/*.md, critique/ignore.md.
+# design.json, design-full.md, surfaces/*.md, critique/ignore.md, audit/ignore.md.
 **/.impeccable/config.local.json
 **/.impeccable/hook.cache.json
 **/.impeccable/hook.pending.json

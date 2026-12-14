@@ -1958,6 +1958,7 @@ pub fn run_regex_matchers(
                                 nested_tags: jsx || ext == ".astro",
                                 raw_text: !JS_SOURCE_EXTS.contains(&ext.as_str()) && !css,
                                 markup: !css,
+                                inert_template: ext != ".vue",
                             },
                         );
                         (text, starts, markup)

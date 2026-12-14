@@ -120,6 +120,9 @@ const RETIRE_FIRST_WAIT_MS = 30_000;
 const RETIRE_LONGEST_WAIT_MS = 30 * 60_000;
 /** How long one metadata read answers both `available()` and `liveOffered()` after it lands. */
 const OFFERS_SHARED_MS = 2000;
+/** How long one `/setup` read answers `loopInstalled()` (shorter on error/unknown so transient failures recover). */
+const LOOP_CHECK_MS = 10 * 60_000;
+const LOOP_CHECK_RETRY_MS = 30_000;
 
 /**
  * A session against the server `issuer()` names. `fetch` and `store` are the network and the disk; `launch` opens
@@ -213,6 +216,10 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
     });
     if (!current) { void retire(at); return false; }
     if (replaced.length) void retire(at);
+    if (expected === 'signing-in') {
+      accountGen++;
+      if (loopStatus?.at === at) loopStatus = null;
+    }
     access = { token: tokens.access, until: now() + tokens.expiresIn * 1000 - 30_000, issuer: at };
     return true;
   }
@@ -227,7 +234,11 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
           await edit(at, (was) => (was?.refresh === grant.refresh && SIGNED_IN.includes(was.state) ? { ...was, state: 'refreshing' } : was));
           const traded = await trade(at, refreshBody({ refresh: grant.refresh, issuer: at }));
           // The grant ended (revoked, expired, or a refresh token used too often): signed out.
-          if (traded.refused) await edit(at, (was) => (was?.refresh === grant.refresh ? to('signed-out')(was) : was));
+          if (traded.refused) {
+            accountGen++;
+            if (loopStatus?.at === at) loopStatus = null;
+            await edit(at, (was) => (was?.refresh === grant.refresh ? to('signed-out')(was) : was));
+          }
           if (!traded.tokens) return null;
           return (await keep(at, 'refreshing', traded.tokens)) ? traded.tokens.access : null;
         } finally {
@@ -357,6 +368,28 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
     }
   }
 
+  /** Bumped on every sign-in, sign-out, and revoked refresh so an in-flight `/setup` read never leaks across accounts. */
+  let accountGen = 0;
+  /** Whether this account has Loop connected on `at` (`/setup`), cached per issuer with a short retry on unknown. */
+  let loopStatus = null;
+  function readLoopInstalled(at) {
+    const gen = accountGen;
+    if (loopStatus?.at === at && loopStatus.gen === gen && (loopStatus.until === undefined || loopStatus.until > now())) return loopStatus.read;
+    const pending = read(at, '/setup').then((setup) => {
+      if (accountGen !== gen || issuer() !== at) return null;
+      const place = Array.isArray(setup?.places) ? setup.places.find((p) => p?.kind === 'loop') : null;
+      if (place?.state === 'on' || place?.state === 'quiet') return true;
+      if (place?.state === 'off') return false;
+      return null;
+    }, () => null);
+    const one = { at, gen, read: pending };
+    loopStatus = one;
+    void pending.then((heard) => {
+      if (loopStatus === one && accountGen === gen) one.until = now() + (heard === null ? LOOP_CHECK_RETRY_MS : LOOP_CHECK_MS);
+    });
+    return pending;
+  }
+
   return {
     /**
      * Whether sign-in may be offered here: the server takes extension sign-ins (its door asked with no token answers
@@ -383,6 +416,9 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
 
     /** Whether the server in use offers Live (`impeccable_live_offered: true` in its metadata). Missing or an error: no. */
     async liveOffered() { return (await offers(issuer()))?.live === true; },
+
+    /** Whether Loop is connected on the server in use (`true` on/quiet, `false` off, `null` unavailable or unread). */
+    async loopInstalled() { return readLoopInstalled(issuer()); },
 
     /**
      * Whether the server in use has the store reviewer's sign-in open now (`impeccable_reviewer_sign_in: true`), so
@@ -629,7 +665,9 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
     /** Signs this browser out of the server in use at once; the server is asked to end the grant after, not waited for. */
     async signOut() {
       const at = issuer();
+      accountGen++;
       if (access?.issuer === at) access = null;
+      if (loopStatus?.at === at) loopStatus = null;
       await edit(at, (was) => (was ? { state: 'signing-out', retire: [...was.retire, ...(SIGNED_IN.includes(was.state) && was.refresh ? [was.refresh] : [])] } : null));
       void retire(at);
     },

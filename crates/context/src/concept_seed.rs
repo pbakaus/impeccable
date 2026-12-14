@@ -1189,6 +1189,7 @@ mod tests {
         assert!(block.contains("- With image generation, each dealt card declares a comp under .impeccable/mocks/decision/; serve first"), "{block}");
         assert!(block.contains("Without image generation, each card carries an HTML sketch: one self-contained file of the first viewport only"), "{block}");
         assert!(block.contains("any pictures must be inline data: URLs or inline SVG"), "{block}");
+        assert!(out.contains("declare each card's html path and write\n  its HTML sketch after serving, lead first"), "{out}");
         assert!(!block.contains("canon included"), "{block}");
     }
 

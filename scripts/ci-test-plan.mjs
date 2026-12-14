@@ -22,7 +22,7 @@ const RUST_PATTERNS = [
   /^Cargo\.(toml|lock)$/,
   /^rust-toolchain\.toml$/,
   /^browser-bundle\//,
-  /^tests\/oracle\//,
+  /^tests\/oracle\/(vectors\/|golden\/detect-|workspaces\/detect-config\/)/,
   /^\.github\/workflows\/ci\.yml$/,
 ];
 const rustChanged = changedFiles.some((file) => RUST_PATTERNS.some((re) => re.test(file)));
