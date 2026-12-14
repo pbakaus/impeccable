@@ -1099,20 +1099,34 @@ fn land_one(
     }
 }
 
-/// Best-effort Loop nudge card while Chrome waits for the person to allow a site: posted on
-/// `ask-site` and withdrawn automatically on `ask-site-done` or when the browser call finishes
-/// (whichever comes first). Strictly advisory: no Loop answer can ever grant Chrome site access.
+/// Best-effort Loop nudge card while Chrome waits for the person to allow a site: posted at most once
+/// on `ask-site` (repeated events are ignored so no card is orphaned) and withdrawn automatically on
+/// `ask-site-done` or drop (bounded drain so an MCP exit doesn't leave a blocking card behind).
+/// Strictly advisory: no Loop answer can ever grant Chrome site access.
+#[derive(Default)]
+struct NudgeState {
+    started: bool,
+    done: bool,
+    card_id: Option<String>,
+}
+
 struct SiteNudge {
     upstream: Arc<dyn Upstream>,
     from: String,
-    state: Arc<Mutex<(Option<String>, bool)>>,
+    state: Arc<Mutex<NudgeState>>,
+    withdraw_done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl SiteNudge {
     fn new(upstream: &Arc<dyn Upstream>, agent: &str) -> Self {
         let from = agent_label(agent);
         let from = if from.is_empty() { "Your agent".into() } else { from };
-        Self { upstream: Arc::clone(upstream), from, state: Arc::new(Mutex::new((None, false))) }
+        Self {
+            upstream: Arc::clone(upstream),
+            from,
+            state: Arc::new(Mutex::new(NudgeState::default())),
+            withdraw_done: Mutex::new(None),
+        }
     }
 
     fn post(&self, raw_host: &str, raw_agent: Option<&str>) {
@@ -1123,6 +1137,13 @@ impl SiteNudge {
             .collect();
         if host.is_empty() {
             return;
+        }
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.started || guard.done {
+                return;
+            }
+            guard.started = true;
         }
         let who = raw_agent.map(agent_label).filter(|s| !s.is_empty()).unwrap_or_else(|| self.from.clone());
         let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
@@ -1153,39 +1174,53 @@ impl SiteNudge {
                 }
             }
         });
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        *self.withdraw_done.lock().unwrap_or_else(|e| e.into_inner()) = Some(done_rx);
         let (upstream, state, from) = (Arc::clone(&self.upstream), Arc::clone(&self.state), self.from.clone());
         std::thread::spawn(move || {
-            let Ok(reply) = upstream.call(&req) else { return };
+            let Ok(reply) = upstream.call(&req) else {
+                let _ = done_tx.send(());
+                return;
+            };
             let card_id = reply
                 .pointer("/result/content/0/text")
                 .and_then(Value::as_str)
                 .and_then(|t| serde_json::from_str::<Value>(t).ok())
                 .and_then(|v| v["id"].as_str().map(str::to_string));
-            let Some(card_id) = card_id else { return };
+            let Some(card_id) = card_id else {
+                let _ = done_tx.send(());
+                return;
+            };
             let withdraw_now = {
                 let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                if guard.1 {
+                if guard.done {
                     true
                 } else {
-                    guard.0 = Some(card_id.clone());
+                    guard.card_id = Some(card_id.clone());
                     false
                 }
             };
             if withdraw_now {
                 withdraw_nudge(upstream, card_id, from);
             }
+            let _ = done_tx.send(());
         });
     }
 
     fn close(&self) {
         let card_id = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            guard.1 = true;
-            guard.0.take()
+            guard.done = true;
+            guard.card_id.take()
         };
         if let Some(card_id) = card_id {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            *self.withdraw_done.lock().unwrap_or_else(|e| e.into_inner()) = Some(done_rx);
             let (upstream, from) = (Arc::clone(&self.upstream), self.from.clone());
-            std::thread::spawn(move || withdraw_nudge(upstream, card_id, from));
+            std::thread::spawn(move || {
+                withdraw_nudge(upstream, card_id, from);
+                let _ = done_tx.send(());
+            });
         }
     }
 }
@@ -1193,6 +1228,10 @@ impl SiteNudge {
 impl Drop for SiteNudge {
     fn drop(&mut self) {
         self.close();
+        // Bound the drain so a closing MCP process still withdraws an open blocking card without hanging.
+        if let Some(rx) = self.withdraw_done.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = rx.recv_timeout(Duration::from_secs(2));
+        }
     }
 }
 

@@ -551,7 +551,8 @@ fn ask_site_event_posts_loop_nudge_and_withdraws_when_done() {
     let extension = std::thread::spawn(move || {
         let call = read_frame(&mut ext, FROM_EXTENSION_MAX).unwrap().unwrap();
         assert_eq!(call["tool"], "browser_open");
-        // Emit id-less ask-site advisory event while Chrome waits for the person's Allow.
+        // Emit duplicate id-less ask-site events while Chrome waits: only one Loop nudge card may be posted.
+        write_frame(&mut ext, &json!({ "event": "ask-site", "host": "portal.azure.com", "agent": "Claude Code" }), FROM_EXTENSION_MAX).unwrap();
         write_frame(&mut ext, &json!({ "event": "ask-site", "host": "portal.azure.com", "agent": "Claude Code" }), FROM_EXTENSION_MAX).unwrap();
         // Wait until the test verifies the Loop nudge card arrived before simulating the Allow click.
         allowed_rx.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -589,6 +590,7 @@ fn ask_site_event_posts_loop_nudge_and_withdraws_when_done() {
 
     let withdrawn = withdraw_rx.recv_timeout(Duration::from_secs(3)).expect("Loop nudge card withdrawn");
     assert_eq!(withdrawn["id"], "card-site-1");
+    assert!(post_rx.try_recv().is_err(), "duplicate ask-site must never orphan a second Loop card");
 
     drop(to);
     extension.join().unwrap();
