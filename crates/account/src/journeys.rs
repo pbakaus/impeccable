@@ -177,7 +177,7 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
             }
         ),
         "errands-full" => format!("{app} has as many saved journeys as it can hold. Archive one in Impeccable, then save this one again."),
-        "screen-reader" => "This persona hears pages through a screen reader, which a journey in your Chrome can't do. Add --cloud, or pick another persona with --as.".into(),
+        "screen-reader" => "This persona hears pages through a screen reader, which a journey in your Chrome can't do. Pick another persona with --as.".into(),
         "spent" => "Journeys are paused in this workspace. They start again within 24 hours.".into(),
         "no-credits" => "This month's journey credits are used up. Buy more on the Plan page in Impeccable, then try again.".into(),
         "wallet-frozen" => "Journeys are paused because of a payment hold on this account. Email support@impeccable.style to sort it out.".into(),

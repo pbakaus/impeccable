@@ -163,7 +163,7 @@ fn a_refused_pull_request_start_names_the_pull_request_and_each_code_has_its_own
     let (fake, env) = signed_in("journeys-pr-refused");
     let refused = |body: Value| {
         answer(&fake, "POST", START, 409, body);
-        let out = impeccable(&env, &["journeys", "add a todo", "--pr", "12732", "--repo", "acme/storefront", "--cloud", "--json"])
+        let out = impeccable(&env, &["journeys", "add a todo", "--pr", "12732", "--repo", "acme/storefront", "--json"])
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(2));
