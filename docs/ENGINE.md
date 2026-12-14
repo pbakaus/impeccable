@@ -312,3 +312,18 @@ and replays the oracle against a release build from the checkout under test.
 On macOS, `rust-macos` only type-checks every workspace target and runs the
 macOS-only `designer` and `loop_connect` tests; a green macOS job does not mean
 the full suite passed there.
+
+## Native source checks
+
+`crates/detect/src/native` owns its lexer, balanced call and trailing-closure
+extraction, SwiftUI and Compose checks, and a platform-scoped catalog.
+`detect_text` dispatches native extensions before the web engine. The hook
+uses this same entry point and includes native findings in its immediate
+tier. Native rows are never installed in the shared registry or browser
+artifacts; use `detect --list-rules --scope ios|android` to inspect them.
+
+The enabled native catalog has four iOS rules for fixed fonts, tiny text,
+tap semantics, and Reduce Motion, plus six Android rules for tiny text,
+touch targets, icon names, font scaling, clickable text, and trapped Back.
+Only these ten rules are compiled into native detection; their metadata
+and fixtures stay separate from the web rule registry.

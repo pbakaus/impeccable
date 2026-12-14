@@ -22,6 +22,7 @@ pub mod github_annotations;
 pub mod ignores;
 pub mod jsp;
 pub mod list_rules;
+pub mod native;
 pub mod profiler;
 pub mod project_tokens;
 pub mod regex_matchers;

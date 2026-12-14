@@ -6,7 +6,7 @@ use std::io::Write;
 
 use impeccable_common::Io;
 use impeccable_core::findings::Finding;
-use impeccable_core::registry::{all_antipatterns, filter_by_scopes, rule_scopes};
+use impeccable_core::registry::{all_antipatterns, rule_scopes};
 use serde_json::Value;
 
 use crate::config::{
@@ -14,7 +14,7 @@ use crate::config::{
     DetectionConfig,
 };
 use crate::design_system::{load_design_system_for_target, DesignSystemCache};
-use crate::detect_text::{detect_text, ext_from_file_path, TextOptions};
+use crate::detect_text::{detect_text, detect_text_with_native_root, ext_from_file_path, TextOptions};
 use crate::project_tokens::{may_need_tokens, ProjectTokens};
 use crate::engines::{EngineError, Engines, ScanOptions};
 use crate::file_system::{
@@ -384,6 +384,8 @@ struct Ctx<'a> {
     /// Local files that went to the regex engine instead of the static HTML
     /// engine, so the run can say its findings are an undercount (#884).
     regex_only_files: usize,
+    /// SwiftUI and Compose sources the native engine read.
+    native_files: usize,
     /// Local files the engines read.
     files_scanned: usize,
     /// Of those, the UI files (markup, styles, components) and the ones the
@@ -446,12 +448,13 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// The file's findings, plus the source text when the regex path read
-    /// it (`None` for the HTML engine, which reads the file itself).
+    /// Findings and the source used for waivers: raw web text or native comments.
+    /// The HTML engine reads its file itself and returns `None` here.
     fn detect_local_file(
         &mut self,
         file_path: &str,
         options: &ScanOptions,
+        native_scan_root: Option<&str>,
     ) -> Result<(Vec<Finding>, Option<String>), EngineError> {
         if uses_html_engine(file_path, &self.config.extensions) {
             return self
@@ -473,10 +476,21 @@ impl<'a> Ctx<'a> {
                 }));
             }
         };
-        self.regex_only_files += 1;
-        self.regex_only_exts.insert(ext_from_file_path(file_path));
+        let ext = ext_from_file_path(file_path);
+        if ext == ".swift" || ext == ".kt" {
+            self.native_files += 1;
+            if self.report_unused_ignores {
+                let (findings, comments) = crate::native::detect_with_comments(
+                    &content, file_path, options.inline_ignores, native_scan_root,
+                );
+                return Ok((findings, Some(comments)));
+            }
+        } else {
+            self.regex_only_files += 1;
+            self.regex_only_exts.insert(ext);
+        }
         let tokens = may_need_tokens(&content).then(|| self.tokens.for_file(file_path));
-        let findings = detect_text(
+        let findings = detect_text_with_native_root(
             &content,
             file_path,
             &TextOptions {
@@ -486,6 +500,7 @@ impl<'a> Ctx<'a> {
                 rule_pack: options.rule_pack,
                 tokens: tokens.as_deref(),
             },
+            native_scan_root,
         );
         Ok((findings, Some(content)))
     }
@@ -497,8 +512,9 @@ impl<'a> Ctx<'a> {
         &mut self,
         file_path: &str,
         options: &ScanOptions,
+        native_scan_root: Option<&str>,
     ) -> Result<Vec<Finding>, EngineError> {
-        let (findings, source) = self.detect_local_file(file_path, options)?;
+        let (findings, source) = self.detect_local_file(file_path, options, native_scan_root)?;
         if !self.report_unused_ignores {
             return Ok(findings);
         }
@@ -510,7 +526,7 @@ impl<'a> Ctx<'a> {
         // unused-ignore). A real IO failure is a scan error, same as the
         // first read, so the run says so instead of publishing ignores-off
         // findings.
-        let source_was_regex = source.is_some();
+        let source_was_text = source.is_some();
         let content = match source {
             Some(content) => content,
             None => match std::fs::read(file_path) {
@@ -518,8 +534,8 @@ impl<'a> Ctx<'a> {
                 Err(err) => return Err(EngineError::new(node_scan_error(file_path, &err))),
             },
         };
-        // The regex path is the one that handed back its text.
-        let engine = if source_was_regex {
+        // Native paths select their platform's rule set; web text selects regex rules.
+        let engine = if source_was_text {
             ScanEngine::regex_for(&content, file_path)
         } else {
             ScanEngine::Html
@@ -544,7 +560,8 @@ impl<'a> Ctx<'a> {
             if let Some(fp) = fp {
                 if !fp.is_empty() && exists(&fp) {
                     let opts = self.scan_options_for(Some(&fp));
-                    let found = self.scan_local_file(&fp, &opts)?;
+                    let native_root = self.cwd.clone();
+                    let found = self.scan_local_file(&fp, &opts, Some(&native_root))?;
                     self.note_scanned(&opts);
                     return Ok(found);
                 }
@@ -804,7 +821,7 @@ fn detect_cli(
             }
         }
     }
-    let valid = rule_scopes();
+    let valid = crate::list_rules::catalog_scopes();
     let unknown: Vec<&String> = scopes
         .iter()
         .filter(|s| !valid.contains(&s.as_str()))
@@ -1000,6 +1017,7 @@ fn detect_cli(
         stdin_tty,
         had_operational_failure: false,
         regex_only_files: 0,
+        native_files: 0,
         files_scanned: 0,
         ui_files_scanned: 0,
         html_files_scanned: 0,
@@ -1095,6 +1113,9 @@ fn detect_cli(
             let note = regex_only_note(ctx.regex_only_files, &ctx.regex_only_exts, &ctx.dev_server_ports);
             ctx.io.err(&note);
         }
+        if !json_mode && !quiet_mode && !github_mode && !sarif_mode && ctx.native_files > 0 {
+            ctx.io.err(&native_note(ctx.native_files));
+        }
     }
 
     // Hold unused-ignore findings out of the config and scope filters.
@@ -1109,7 +1130,7 @@ fn detect_cli(
     };
     all = filter_detection_findings(all, &ctx.config);
     let scope_refs: Vec<&str> = scopes.iter().map(|s| s.as_str()).collect();
-    all = filter_by_scopes(all, &scope_refs, |f: &Finding| f.antipattern.as_str());
+    all = crate::native::filter_scopes(all, &scope_refs);
     if no_advisory {
         all.retain(|f| !is_advisory(f));
     }
@@ -1303,6 +1324,14 @@ fn unreported_rules(ignore_rules: &[String], scopes: &[String]) -> Vec<String> {
     out.sort();
     out.dedup();
     out
+}
+
+/// What a native scan covers and what it can't: the rest needs the screens.
+fn native_note(n: usize) -> String {
+    format!(
+        "\n{n} SwiftUI or Jetpack Compose file{} checked with the native rules (type size, taps announced as buttons, Reduce Motion; on Android also touch targets, labels and Back).\nContrast, clipping at large text sizes and layout need the rendered screens from a simulator or emulator; findings are an undercount, not a clean bill of health.\n",
+        if n == 1 { "" } else { "s" }
+    )
 }
 
 fn regex_only_note(n: usize, exts: &BTreeSet<String>, ports: &BTreeSet<u32>) -> String {
@@ -1515,7 +1544,7 @@ fn scan_targets(
                     continue;
                 }
                 let opts = ctx.scan_options_for(Some(file));
-                let mut file_findings = match ctx.scan_local_file(file, &opts) {
+                let mut file_findings = match ctx.scan_local_file(file, &opts, Some(&resolved)) {
                     Ok(f) => {
                         ctx.note_scanned(&opts);
                         ctx.files_scanned += 1;
@@ -1559,7 +1588,8 @@ fn scan_targets(
                 continue;
             }
             let opts = ctx.scan_options_for(Some(&resolved));
-            match ctx.scan_local_file(&resolved, &opts) {
+            let native_root = ctx.cwd.clone();
+            match ctx.scan_local_file(&resolved, &opts, Some(&native_root)) {
                 Ok(f) => {
                     ctx.note_scanned(&opts);
                     all.extend(f)

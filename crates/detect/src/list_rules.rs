@@ -3,6 +3,17 @@
 use impeccable_core::registry::{all_antipatterns, Antipattern};
 use serde_json::{json, Value};
 
+/// Native platform scopes come from their own catalog, not the web registry.
+pub fn catalog_scopes() -> Vec<&'static str> {
+    let mut scopes = impeccable_core::registry::rule_scopes();
+    for native in crate::native::catalog::RULES {
+        if !scopes.contains(&native.platform) {
+            scopes.push(native.platform);
+        }
+    }
+    scopes
+}
+
 /// Rules in registry order, optionally narrowed by `--scope` and
 /// `--no-advisory` the same way a scan would drop them from the report.
 pub fn collect_catalog_rules<'a>(
@@ -10,6 +21,12 @@ pub fn collect_catalog_rules<'a>(
     no_advisory: bool,
 ) -> Vec<&'static Antipattern> {
     all_antipatterns()
+        .chain(
+            crate::native::catalog::RULES
+                .iter()
+                .filter(|r| scopes.iter().any(|s| s == r.platform))
+                .map(|r| &r.rule),
+        )
         .filter(|rule| {
             if no_advisory && rule.severity == Some("advisory") {
                 return false;
@@ -91,6 +108,14 @@ pub fn format_list_rules_json(rules: &[&Antipattern]) -> String {
                 "scopes": rule.scopes.unwrap_or(&[]),
                 "description": rule.description,
             });
+            if let Some(native) = crate::native::catalog::RULES
+                .iter()
+                .find(|r| r.rule.id == rule.id)
+            {
+                row.as_object_mut()
+                    .expect("object")
+                    .insert("platform".into(), Value::from(native.platform));
+            }
             if rule.severity == Some("advisory") {
                 row.as_object_mut()
                     .expect("object")

@@ -169,6 +169,15 @@ export default function cases() {
     });
   }
 
+  // The native engine over its own fixtures: findings, snippets and the native
+  // note. Copied into an App/ folder, since the engine rightly skips anything
+  // under a tests/ folder as test code.
+  for (const lang of ['swift', 'kotlin']) {
+    const stage = ws => fs.cpSync(path.join(REPO_ROOT, 'tests', 'fixtures', 'native', lang), path.join(ws, 'App'), { recursive: true });
+    out.push({ id: `detect-native-json-${lang}`, verb: 'detect', setup: stage, args: ['--no-config', '--json', 'App'] });
+    out.push({ id: `detect-native-text-${lang}`, verb: 'detect', setup: stage, args: ['--no-config', 'App'] });
+  }
+
   out.push(
     ...[false, true].map(noAdvisory => ({
       id: `detect-hard-offset-shadow-lists-${noAdvisory ? 'no-advisory' : 'advisory'}`,
