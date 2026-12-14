@@ -265,7 +265,7 @@ fn refresh_inner(focus: Option<&str>, io: &Io, background: bool) -> Result<Value
             if background { write_bg_paused(&account, state.login, "auth"); }
             return Err(login_needed(&io.env));
         }
-        Err(SessionError::CredentialStore(ref error)) => {
+        Err(SessionError::CredentialStore(ref error) | SessionError::KeychainMigrationRefused(ref error)) => {
             if background { write_bg_paused(&account, state.login, "keychain"); }
             return Err(error.clone());
         }

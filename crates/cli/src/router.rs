@@ -155,12 +155,15 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             // Login is the one setup command: with no skill in place for this machine's
             // agents yet, it installs as `install -y` does, then signs in.
             let help = rest.iter().any(|a| a == "--help" || a == "-h");
+            let auth_only = rest.iter().any(|a| a == "--auth-only");
             // While the service keeps sign-in closed (production before launch), a missing
             // skill is installed and login stops there, naming no account.
-            // Only a valid login installs: help or a mistyped option goes straight to
-            // login, which answers it, and nothing is written.
-            let valid = rest.iter().all(|a| matches!(a.as_str(), "--no-browser" | "--force"));
-            if valid && !impeccable_skills::commands::installed(io) {
+            // Only a valid login installs: help, `--auth-only`, or a mistyped option goes
+            // straight to login, and nothing is installed.
+            let valid = rest
+                .iter()
+                .all(|a| matches!(a.as_str(), "--no-browser" | "--force" | "--auth-only"));
+            if valid && !auth_only && !impeccable_skills::commands::installed(io) {
                 let install = vec!["install".to_string(), "-y".to_string()];
                 if !impeccable_account::sign_in_offered(io) {
                     let code = impeccable_skills::run(&install, io);
@@ -184,8 +187,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 }
             }
             let code = impeccable_account::run_login(rest, io);
-            // Help exits 0 too; only a finished sign-in earns the follow-ups.
-            if code == 0 && !help {
+            // Help exits 0 too; only a full finished sign-in earns the follow-ups.
+            if code == 0 && !help && !auth_only {
                 if let Ok(account) = impeccable_account::config::Account::from_env(&io.env) {
                     impeccable_account::uploads::sync_from_server(io, &account);
                 }
@@ -276,7 +279,10 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             if code == 0 && matches!(rest.first().map(String::as_str), Some("install" | "update")) {
                 crate::hook_trust::after_install(&rest[1..], io, false);
                 crate::engine_cleanup::consolidate_force(io, &rest[1..]);
-                crate::install_sign_in::telemetry_notice(&rest[1..], io);
+                if rest.first().map(String::as_str) == Some("update") {
+                    crate::install_sign_in::migrate_keychain_after_update(&rest[1..], io);
+                    crate::engine_cleanup::warn_stale_path_binaries(&rest[1..], io);
+                }
             }
             code
         }
@@ -299,12 +305,10 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         },
         "install" => {
             let code = impeccable_skills::run(args, io);
-            // Install ends with the usage-data question at most: no account, no plan (REN-3177).
             if code == 0 {
                 crate::hook_trust::after_install(rest, io, false);
                 register_browser_host(rest, io);
                 crate::engine_cleanup::consolidate_force(io, rest);
-                crate::install_sign_in::after_install(rest, io);
             }
             code
         }
@@ -313,7 +317,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             if code == 0 {
                 crate::hook_trust::after_install(rest, io, false);
                 crate::engine_cleanup::consolidate_force(io, rest);
-                crate::install_sign_in::telemetry_notice(rest, io);
+                crate::install_sign_in::migrate_keychain_after_update(rest, io);
+                crate::engine_cleanup::warn_stale_path_binaries(rest, io);
             }
             code
         }
@@ -415,7 +420,17 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         }
         "embed-prompt" => impeccable_context::run_embed_prompt(rest, io),
         "signals" | "context-signals" => impeccable_context::run_signals(rest, io),
-        "doctor" => impeccable_context::run_doctor(rest, io),
+        "doctor" => {
+            let stale: Vec<(String, String)> = if rest.iter().any(|a| a == "--help" || a == "-h") {
+                Vec::new()
+            } else {
+                crate::engine_cleanup::find_stale_path_binaries_cached(io)
+                    .into_iter()
+                    .map(|b| (b.path.display().to_string(), b.version))
+                    .collect()
+            };
+            impeccable_context::doctor::run_with_stale_binaries(rest, io, &stale, VERSION)
+        }
         "design-compact" => impeccable_context::run_design_compact(rest, io),
         "design-lookup" => {
             if impeccable_account::design_file::signed_in_for_read(io) {

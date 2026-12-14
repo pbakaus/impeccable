@@ -19,6 +19,7 @@
 use impeccable_common::Io;
 use impeccable_skills::providers::{Sys, PROVIDER_DIRS};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -167,6 +168,575 @@ pub(crate) fn has_symlink_ancestor(root: &Path, target: &Path) -> bool {
         }
     }
     false
+}
+
+/// An older `impeccable` executable discovered on `PATH`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StalePathBinary {
+    pub path: PathBuf,
+    pub version: String,
+}
+
+/// Minimum engine version that includes the non-interactive Keychain guard and
+/// file-until-signed fallback. Any PATH binary older than this OR older than
+/// the running engine is reported as stale.
+const MIN_SAFE_ENGINE: (u64, u64, u64) = (0, 1, 44);
+
+/// Max age of a cached `PATH` probe result when the `PATH` candidate
+/// fingerprint (paths + canonical targets + file size/mtime) is unchanged.
+const STALE_PATH_CACHE_TTL_SECS: u64 = 600;
+const STALE_PATH_CACHE_FILE: &str = "stale-path-cache.json";
+
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Pure-`stat` walk of `PATH` collecting trusted `impeccable` candidates and a
+/// SHA-256 fingerprint of `(current_version, current_exe, PATH, candidate
+/// metadata)`. Spawns zero subprocesses.
+fn collect_path_candidates(
+    path_env: &str,
+    current_exe: Option<&Path>,
+    current_version: &str,
+) -> (String, Vec<(PathBuf, PathBuf)>) {
+    let current_canon = current_exe.and_then(|p| fs::canonicalize(p).ok());
+    let exe_name = if cfg!(windows) {
+        "impeccable.exe"
+    } else {
+        "impeccable"
+    };
+    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut seen_canon: HashSet<PathBuf> = HashSet::new();
+    let mut candidates: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut hasher = Sha256::new();
+    hasher.update(b"stale-path-v1\0");
+    hasher.update(current_version.as_bytes());
+    hasher.update(b"\0");
+    if let Some(cur) = current_canon.as_deref().or(current_exe) {
+        hasher.update(cur.to_string_lossy().as_bytes());
+    }
+    hasher.update(b"\0");
+    hasher.update(path_env.as_bytes());
+
+    for dir in std::env::split_paths(path_env) {
+        if candidates.len() >= 8 {
+            break;
+        }
+        // Never execute relative PATH entries (e.g. `.` or `""`) inside a workspace.
+        if !dir.is_absolute() || !seen_dirs.insert(dir.clone()) {
+            continue;
+        }
+        let cand = dir.join(exe_name);
+        if fs::symlink_metadata(&cand).is_err() {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&cand) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(canon) = fs::canonicalize(&cand) else {
+            continue;
+        };
+        if !trusted_path_candidate(&cand, &canon) {
+            continue;
+        }
+        if current_exe.is_some_and(|cur| cur == cand.as_path())
+            || current_canon.as_deref() == Some(canon.as_path())
+        {
+            continue;
+        }
+        if !seen_canon.insert(canon.clone()) {
+            continue;
+        }
+        hasher.update(b"\0cand:");
+        hasher.update(cand.to_string_lossy().as_bytes());
+        hasher.update(b"=");
+        hasher.update(canon.to_string_lossy().as_bytes());
+        hasher.update(b":");
+        hasher.update(meta.len().to_le_bytes());
+        if let Ok(mtime) = meta.modified() {
+            if let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH) {
+                hasher.update(dur.as_secs().to_le_bytes());
+                hasher.update(dur.subsec_nanos().to_le_bytes());
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            hasher.update(meta.dev().to_le_bytes());
+            hasher.update(meta.ino().to_le_bytes());
+        }
+        candidates.push((cand, canon));
+    }
+
+    let digest = hasher.finalize();
+    let mut fp = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut fp, "{b:02x}");
+    }
+    (fp, candidates)
+}
+
+const STALE_PATH_CACHE_MAX_BYTES: u64 = 64 * 1024;
+
+fn read_stale_path_cache(impeccable_home: &Path, fingerprint: &str) -> Option<Vec<StalePathBinary>> {
+    if is_symlink(impeccable_home) || !impeccable_home.is_dir() {
+        return None;
+    }
+    let path = impeccable_home.join(STALE_PATH_CACHE_FILE);
+    #[cfg(not(unix))]
+    {
+        let lmeta = fs::symlink_metadata(&path).ok()?;
+        if !lmeta.file_type().is_file() {
+            return None;
+        }
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(&path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > STALE_PATH_CACHE_MAX_BYTES {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions.
+        if meta.uid() != unsafe { libc::geteuid() } || (meta.mode() & 0o077) != 0 {
+            return None;
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(STALE_PATH_CACHE_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > STALE_PATH_CACHE_MAX_BYTES {
+        return None;
+    }
+    let cache: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    if cache.get("version").and_then(serde_json::Value::as_u64) != Some(1)
+        || cache.get("fingerprint").and_then(serde_json::Value::as_str) != Some(fingerprint)
+    {
+        return None;
+    }
+    let checked_at = cache.get("checkedAt").and_then(serde_json::Value::as_u64)?;
+    let now = unix_now_secs();
+    if checked_at > now.saturating_add(60)
+        || now.saturating_sub(checked_at) > STALE_PATH_CACHE_TTL_SECS
+    {
+        return None;
+    }
+    let arr = cache.get("stale").and_then(serde_json::Value::as_array)?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let p = item.get("path").and_then(serde_json::Value::as_str)?;
+        let v = item.get("version").and_then(serde_json::Value::as_str)?;
+        out.push(StalePathBinary {
+            path: PathBuf::from(p),
+            version: v.to_string(),
+        });
+    }
+    Some(out)
+}
+
+fn write_stale_path_cache(impeccable_home: &Path, fingerprint: &str, stale: &[StalePathBinary]) {
+    // Only write into an existing non-symlink `<IMPECCABLE_HOME>` directory so
+    // read-only invocations like `doctor` never create `~/.impeccable`.
+    if is_symlink(impeccable_home) || !impeccable_home.is_dir() {
+        return;
+    }
+    let path = impeccable_home.join(STALE_PATH_CACHE_FILE);
+    if is_symlink(&path) {
+        return;
+    }
+    let entries: Vec<serde_json::Value> = stale
+        .iter()
+        .map(|b| {
+            serde_json::json!({
+                "path": b.path.to_string_lossy(),
+                "version": b.version,
+            })
+        })
+        .collect();
+    let payload = serde_json::json!({
+        "version": 1,
+        "fingerprint": fingerprint,
+        "checkedAt": unix_now_secs(),
+        "stale": entries,
+    });
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        let _ = write_atomic(&path, &bytes, 0o600);
+    }
+}
+
+struct ProbeScan {
+    stale: Vec<StalePathBinary>,
+    complete: bool,
+}
+
+enum ProbeResult {
+    Version(semver::Version),
+    NotImpeccable,
+    Incomplete,
+}
+
+fn probe_candidates(
+    candidates: &[(PathBuf, PathBuf)],
+    current_version: &str,
+    total_budget: Duration,
+    per_probe_budget: Duration,
+) -> ProbeScan {
+    let min_safe = semver::Version::new(MIN_SAFE_ENGINE.0, MIN_SAFE_ENGINE.1, MIN_SAFE_ENGINE.2);
+    let threshold = match parse_plain_semver(current_version) {
+        Some(cur) if cur > min_safe => cur,
+        _ => min_safe,
+    };
+    let mut stale = Vec::new();
+    let mut complete = true;
+    let total_deadline = Instant::now() + total_budget;
+    for (cand, canon) in candidates {
+        let remaining = total_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            complete = false;
+            break;
+        }
+        let budget = remaining.min(per_probe_budget);
+        match probe_path_candidate(canon, budget) {
+            ProbeResult::Version(ver) => {
+                if ver < threshold {
+                    stale.push(StalePathBinary {
+                        path: cand.clone(),
+                        version: ver.to_string(),
+                    });
+                }
+            }
+            ProbeResult::NotImpeccable => {}
+            ProbeResult::Incomplete => {
+                complete = false;
+            }
+        }
+    }
+    ProbeScan { stale, complete }
+}
+
+/// Scan `io.env["PATH"]` for older `impeccable` executables (bounded timeout
+/// via `engine-probe`, symlink-safe, skipping relative entries and
+/// `current_exe`). Always probes fresh (for `update`) and refreshes the
+/// fingerprint cache when the scan completed cleanly and `<IMPECCABLE_HOME>`
+/// already exists. Never deletes or modifies anything on `PATH`.
+pub(crate) fn find_stale_path_binaries(io: &Io) -> Vec<StalePathBinary> {
+    if io
+        .env
+        .get("IMPECCABLE_NO_PATH_PROBE")
+        .is_some_and(|v| !v.is_empty() && v != "0")
+    {
+        return Vec::new();
+    }
+    let Some(path_env) = io.env.get("PATH").filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let current_exe = std::env::current_exe().ok();
+    let (fp, candidates) = collect_path_candidates(path_env, current_exe.as_deref(), crate::VERSION);
+    let scan = if candidates.is_empty() {
+        ProbeScan {
+            stale: Vec::new(),
+            complete: true,
+        }
+    } else {
+        probe_candidates(
+            &candidates,
+            crate::VERSION,
+            Duration::from_secs(4),
+            Duration::from_millis(1500),
+        )
+    };
+    if scan.complete {
+        if let Some(home) = impeccable_account::config::impeccable_home(&io.env) {
+            write_stale_path_cache(&home, &fp, &scan.stale);
+        }
+    }
+    scan.stale
+}
+
+/// Cached variant for frequent read-only checks (`doctor`, `loop status`):
+/// returns immediately (<1 ms) when the `PATH` candidate fingerprint is
+/// unchanged within 10 minutes, and bounds any cache-miss probe to 1.5 s total.
+pub(crate) fn find_stale_path_binaries_cached(io: &Io) -> Vec<StalePathBinary> {
+    if io
+        .env
+        .get("IMPECCABLE_NO_PATH_PROBE")
+        .is_some_and(|v| !v.is_empty() && v != "0")
+    {
+        return Vec::new();
+    }
+    let Some(path_env) = io.env.get("PATH").filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let current_exe = std::env::current_exe().ok();
+    let home = impeccable_account::config::impeccable_home(&io.env);
+    find_stale_path_binaries_cached_in(
+        path_env,
+        current_exe.as_deref(),
+        crate::VERSION,
+        home.as_deref(),
+    )
+}
+
+pub(crate) fn find_stale_path_binaries_cached_in(
+    path_env: &str,
+    current_exe: Option<&Path>,
+    current_version: &str,
+    impeccable_home: Option<&Path>,
+) -> Vec<StalePathBinary> {
+    let (fp, candidates) = collect_path_candidates(path_env, current_exe, current_version);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    if let Some(home) = impeccable_home {
+        if let Some(cached) = read_stale_path_cache(home, &fp) {
+            return cached;
+        }
+    }
+    let scan = probe_candidates(
+        &candidates,
+        current_version,
+        Duration::from_millis(1500),
+        Duration::from_millis(750),
+    );
+    if scan.complete {
+        if let Some(home) = impeccable_home {
+            write_stale_path_cache(home, &fp, &scan.stale);
+        }
+    }
+    scan.stale
+}
+
+pub(crate) fn find_stale_path_binaries_in(
+    path_env: &str,
+    current_exe: Option<&Path>,
+    current_version: &str,
+) -> Vec<StalePathBinary> {
+    let (_fp, candidates) = collect_path_candidates(path_env, current_exe, current_version);
+    probe_candidates(
+        &candidates,
+        current_version,
+        Duration::from_secs(4),
+        Duration::from_millis(1500),
+    )
+    .stale
+}
+
+/// Verify that a `PATH` candidate and its resolved canonical target are
+/// trustworthy to execute: owned by the current user or root, executable,
+/// not world-writable, and with no untrusted or writable parent/ancestor
+/// directories that another user could use to plant or replace the binary.
+fn trusted_path_candidate(cand: &Path, canon: &Path) -> bool {
+    #[cfg(not(unix))]
+    {
+        let _ = (cand, canon);
+        true
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        let owned = |m: &fs::Metadata| m.uid() == uid || m.uid() == 0;
+        let dir_safe = |m: &fs::Metadata, is_direct_parent: bool| {
+            let mode = m.mode();
+            if !m.is_dir() || !owned(m) {
+                return false;
+            }
+            // Reject any world-writable direct parent (even sticky /tmp, where
+            // another user could plant `impeccable`). Higher ancestors may be
+            // root-owned sticky dirs (e.g. /tmp on Linux) because the sticky bit
+            // prevents other non-root users from replacing owned subdirs.
+            if (mode & 0o002) != 0 {
+                return !is_direct_parent && m.uid() == 0 && (mode & 0o1000) != 0;
+            }
+            true
+        };
+        let check_chain = |p: &Path| -> bool {
+            let Ok(lmeta) = fs::symlink_metadata(p) else {
+                return false;
+            };
+            if !owned(&lmeta) {
+                return false;
+            }
+            let Some(mut cur) = p.parent() else {
+                return false;
+            };
+            let mut direct = true;
+            loop {
+                let Ok(m) = fs::metadata(cur) else {
+                    return false;
+                };
+                if !dir_safe(&m, direct) {
+                    return false;
+                }
+                direct = false;
+                match cur.parent() {
+                    Some(parent) if parent != cur => cur = parent,
+                    _ => break,
+                }
+            }
+            true
+        };
+        let Ok(target_meta) = fs::symlink_metadata(canon) else {
+            return false;
+        };
+        let mode = target_meta.mode();
+        if !target_meta.file_type().is_file()
+            || !owned(&target_meta)
+            || (mode & 0o111) == 0
+            || (mode & 0o002) != 0
+        {
+            return false;
+        }
+        check_chain(cand) && check_chain(canon)
+    }
+}
+
+/// Emit plain warnings on stderr for any older `impeccable` executables found
+/// on `PATH` after `update` (skipped for `--help`, `--quiet`, `--json`).
+pub(crate) fn warn_stale_path_binaries(rest: &[String], io: &mut Io) {
+    if rest
+        .iter()
+        .any(|a| matches!(a.as_str(), "-h" | "--help" | "-q" | "--quiet" | "--json"))
+    {
+        return;
+    }
+    let stale = find_stale_path_binaries(io);
+    for b in stale {
+        io.err(&format!(
+            "Warning: older impeccable binary found on PATH: {} (engine {}, current is {}). Remove or update it so tools don't run the older version.\n",
+            b.path.display(),
+            b.version,
+            crate::VERSION
+        ));
+    }
+}
+
+/// Bounded read-only `engine-probe` for a `PATH` candidate (follows validated
+/// symlinks such as Homebrew/npm shims, strips `IMPECCABLE_BIN`, and blocks
+/// downloads/consolidation/telemetry/recursion).
+fn probe_path_candidate(path: &Path, timeout: Duration) -> ProbeResult {
+    struct Remove(PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let out_path = std::env::temp_dir().join(format!(
+        "impeccable-path-probe-{}-{seq}.out",
+        std::process::id()
+    ));
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let Ok(mut file) = opts.open(&out_path) else {
+        return ProbeResult::Incomplete;
+    };
+    let _remove = Remove(out_path);
+    let Ok(stdout_handle) = file.try_clone() else {
+        return ProbeResult::Incomplete;
+    };
+
+    let mut cmd = Command::new(path);
+    cmd.arg("engine-probe")
+        .env_remove("IMPECCABLE_BIN")
+        .env("IMPECCABLE_LAUNCHER_PROBE", "1")
+        .env("IMPECCABLE_NO_PATH_PROBE", "1")
+        .env("IMPECCABLE_NO_ENGINE_CONSOLIDATION", "1")
+        .env("IMPECCABLE_NO_TELEMETRY", "1")
+        .env("IMPECCABLE_NO_UPDATE_CHECK", "1")
+        .env("IMPECCABLE_OFFLINE", "1")
+        .env("IMPECCABLE_DOWNLOAD_BASE", "http://127.0.0.1:1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_handle))
+        .stderr(Stdio::null());
+    impeccable_common::proc::detach(&mut cmd);
+    let Ok(mut child) = cmd.spawn() else {
+        return ProbeResult::Incomplete;
+    };
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return ProbeResult::NotImpeccable;
+                }
+                break;
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                kill_probe_tree(&mut child);
+                return ProbeResult::Incomplete;
+            }
+        }
+    }
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return ProbeResult::Incomplete;
+    }
+    let mut buf = Vec::new();
+    if file.take(256).read_to_end(&mut buf).is_err() {
+        return ProbeResult::Incomplete;
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let Some(ver) = text.trim().strip_prefix("impeccable-engine ") else {
+        return ProbeResult::NotImpeccable;
+    };
+    match semver::Version::parse(ver.trim()) {
+        Ok(v) => ProbeResult::Version(v),
+        Err(_) => ProbeResult::NotImpeccable,
+    }
+}
+
+fn kill_probe_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    unsafe {
+        // Probe runs in its own session (`proc::detach`); kill the whole group so
+        // wrapper descendants (e.g. an npm shim or child process) never leak.
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        let exe = std::env::var_os("SystemRoot")
+            .map(|r| PathBuf::from(r).join("System32/taskkill.exe"))
+            .unwrap_or_else(|| PathBuf::from("taskkill.exe"));
+        let mut cmd = Command::new(exe);
+        cmd.args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        impeccable_common::proc::hide_window(&mut cmd);
+        if let Ok(mut killer) = cmd.spawn() {
+            let end = Instant::now() + Duration::from_secs(2);
+            while matches!(killer.try_wait(), Ok(None)) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = killer.kill();
+            let _ = killer.wait();
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Probe an engine binary's reported version using the `engine-probe`
@@ -718,6 +1288,218 @@ mod tests {
 
         assert!(!consolidate_with_exe(&io, &imp_home, &fake_exe, "0.1.45", Some(("darwin", "arm64"))));
         assert_eq!(fs::read(&victim).unwrap(), b"precious", "symlink target must never be overwritten");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_stale_path_binaries_safely_and_skips_current_newer_relative_and_hanging() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let base = temp_root("stale-path");
+        let dir_old = base.join("old-bin");
+        let dir_symlink = base.join("symlink-bin");
+        let dir_cur = base.join("cur-bin");
+        let dir_newer = base.join("newer-bin");
+        let dir_hang = base.join("hang-bin");
+        let dir_writable = base.join("writable-bin");
+        let dir_shared_parent = base.join("shared-writable-dir");
+        let dir_link_to_shared = base.join("link-to-shared");
+        for d in [
+            &dir_old,
+            &dir_symlink,
+            &dir_cur,
+            &dir_newer,
+            &dir_hang,
+            &dir_writable,
+            &dir_shared_parent,
+            &dir_link_to_shared,
+        ] {
+            fs::create_dir_all(d).unwrap();
+        }
+
+        // 0.1.30 stale binary (like ~/.local/bin/impeccable)
+        let old_bin = dir_old.join("impeccable");
+        write_probe_script(&old_bin, "0.1.30");
+        // Duplicate symlink pointing at the same 0.1.30 target should be deduped.
+        symlink(&old_bin, dir_symlink.join("impeccable")).unwrap();
+        // Current executable (older version script, but skipped because it IS current_exe).
+        let cur_bin = dir_cur.join("impeccable");
+        write_probe_script(&cur_bin, "0.1.30");
+        // Newer binary (0.1.50) must NOT be flagged.
+        write_probe_script(&dir_newer.join("impeccable"), "0.1.50");
+        // Hanging binary spawning a child must time out AND kill its descendant group.
+        let hang_pid_file = base.join("hang-child.pid");
+        let hang_bin = dir_hang.join("impeccable");
+        fs::write(
+            &hang_bin,
+            format!("#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n", hang_pid_file.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&hang_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        // World-writable binary must be skipped rather than executed.
+        let writable_bin = dir_writable.join("impeccable");
+        write_probe_script(&writable_bin, "0.1.20");
+        fs::set_permissions(&writable_bin, fs::Permissions::from_mode(0o777)).unwrap();
+        // Mode-0755 binary inside a world-writable parent dir (and a symlink to it) must be skipped.
+        let planted_marker = base.join("planted-ran");
+        let planted_bin = dir_shared_parent.join("impeccable");
+        fs::write(
+            &planted_bin,
+            format!("#!/bin/sh\ntouch '{}'\necho 'impeccable-engine 0.1.20'\n", planted_marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&planted_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&dir_shared_parent, fs::Permissions::from_mode(0o777)).unwrap();
+        symlink(&planted_bin, dir_link_to_shared.join("impeccable")).unwrap();
+
+        let path_env = std::env::join_paths([
+            Path::new("."),
+            dir_cur.as_path(),
+            dir_old.as_path(),
+            dir_symlink.as_path(),
+            dir_newer.as_path(),
+            dir_writable.as_path(),
+            dir_shared_parent.as_path(),
+            dir_link_to_shared.as_path(),
+            dir_hang.as_path(),
+        ])
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+        let found = find_stale_path_binaries_in(&path_env, Some(&cur_bin), "0.1.48");
+        assert_eq!(
+            found,
+            vec![StalePathBinary {
+                path: old_bin.clone(),
+                version: "0.1.30".into(),
+            }]
+        );
+        assert!(
+            !planted_marker.exists(),
+            "binary inside world-writable parent (direct or symlinked) must never execute"
+        );
+        if let Ok(pid_text) = fs::read_to_string(&hang_pid_file) {
+            if let Ok(pid) = pid_text.trim().parse::<i32>() {
+                // Allow kernel a brief moment to reap SIGKILLed descendant.
+                let mut alive = true;
+                for _ in 0..20 {
+                    // SAFETY: kill(pid, 0) checks existence without sending a signal.
+                    if unsafe { libc::kill(pid, 0) } != 0 {
+                        alive = false;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                assert!(!alive, "hanging probe descendant pid {pid} must be killed on timeout");
+            }
+        }
+        // Never deletes the binary.
+        assert!(old_bin.is_file());
+
+        // warn_stale_path_binaries emits exact path + version on stderr, and respects --quiet / --help.
+        let env = HashMap::from([("PATH".into(), path_env)]);
+        let (mut io, cap) = Io::captured("", base.clone(), env.clone());
+        warn_stale_path_binaries(&[], &mut io);
+        let stderr = String::from_utf8(cap.stderr.borrow().clone()).unwrap();
+        assert!(stderr.contains(&old_bin.display().to_string()), "{stderr}");
+        assert!(stderr.contains("0.1.30"), "{stderr}");
+        assert!(old_bin.is_file(), "warning must never delete the binary");
+
+        for flag in ["--quiet", "-q", "--help", "-h", "--json"] {
+            let (mut io_q, cap_q) = Io::captured("", base.clone(), env.clone());
+            warn_stale_path_binaries(&[flag.into()], &mut io_q);
+            assert!(cap_q.stderr.borrow().is_empty(), "{flag} must suppress stderr warning");
+        }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cached_path_probe_skips_reprobing_when_unchanged_and_invalidates_on_change() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = temp_root("stale-path-cache");
+        let home = base.join("impeccable-home");
+        let dir_old = base.join("bin-old");
+        let dir_cur = base.join("bin-cur");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&dir_old).unwrap();
+        fs::create_dir_all(&dir_cur).unwrap();
+
+        let count_file = base.join("probe-count.txt");
+        let old_bin = dir_old.join("impeccable");
+        let cur_bin = dir_cur.join("impeccable");
+        let script = format!(
+            "#!/bin/sh\necho x >> '{}'\necho 'impeccable-engine 0.1.30'\n",
+            count_file.display()
+        );
+        fs::write(&old_bin, &script).unwrap();
+        fs::set_permissions(&old_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&cur_bin, "#!/bin/sh\necho 'impeccable-engine 0.1.48'\n").unwrap();
+        fs::set_permissions(&cur_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let path_env = std::env::join_paths([dir_old.as_path(), dir_cur.as_path()])
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        // 1. First cached call probes once and writes the cache.
+        let first = find_stale_path_binaries_cached_in(&path_env, Some(&cur_bin), "0.1.48", Some(&home));
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].version, "0.1.30");
+        assert_eq!(fs::read_to_string(&count_file).unwrap().lines().count(), 1);
+
+        // 2. Second cached call with identical PATH & binary metadata returns cached result without probing.
+        let second = find_stale_path_binaries_cached_in(&path_env, Some(&cur_bin), "0.1.48", Some(&home));
+        assert_eq!(second, first);
+        assert_eq!(
+            fs::read_to_string(&count_file).unwrap().lines().count(),
+            1,
+            "cache hit must not re-spawn probe binary"
+        );
+
+        // 3. Updating the binary in place changes size/mtime -> invalidates cache immediately.
+        let upgraded = format!(
+            "#!/bin/sh\necho x >> '{}'\necho 'impeccable-engine 0.1.48' # upgraded\n",
+            count_file.display()
+        );
+        fs::write(&old_bin, &upgraded).unwrap();
+        let third = find_stale_path_binaries_cached_in(&path_env, Some(&cur_bin), "0.1.48", Some(&home));
+        assert!(third.is_empty(), "updated binary must invalidate cache immediately: {third:?}");
+        assert_eq!(fs::read_to_string(&count_file).unwrap().lines().count(), 2);
+
+        // 4. Symlink planted at stale-path-cache.json is refused on read (O_NOFOLLOW).
+        let cache_path = home.join(STALE_PATH_CACHE_FILE);
+        let decoy = base.join("decoy-cache.json");
+        fs::copy(&cache_path, &decoy).unwrap();
+        fs::remove_file(&cache_path).unwrap();
+        std::os::unix::fs::symlink(&decoy, &cache_path).unwrap();
+        let (fp, _) = collect_path_candidates(&path_env, Some(&cur_bin), "0.1.48");
+        assert!(
+            read_stale_path_cache(&home, &fp).is_none(),
+            "symlinked cache file must be rejected"
+        );
+        let _ = fs::remove_file(&cache_path);
+
+        // 5. An incomplete scan (timed-out candidate) must NOT be cached as clean.
+        let dir_hang = base.join("bin-hang");
+        fs::create_dir_all(&dir_hang).unwrap();
+        let hang_bin = dir_hang.join("impeccable");
+        fs::write(&hang_bin, "#!/bin/sh\nsleep 5\n").unwrap();
+        fs::set_permissions(&hang_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let hang_path_env = std::env::join_paths([dir_hang.as_path(), dir_cur.as_path()])
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let res_hang = find_stale_path_binaries_cached_in(&hang_path_env, Some(&cur_bin), "0.1.48", Some(&home));
+        assert!(res_hang.is_empty());
+        assert!(
+            !cache_path.exists(),
+            "incomplete/timed-out probe scan must never write stale-path-cache.json"
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

@@ -31,6 +31,15 @@ const ASSET = `impeccable-${TARGET}${OS === 'windows' ? '.exe' : ''}`;
 const URL = `${BASE}/engine-v${VERSION}/${ASSET}`;
 const MANIFEST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'skill', 'scripts', 'engine-checksums.txt');
 const STAMP = `${CACHED}.verified`;
+const SELF_PATH = (() => {
+  const self = fileURLToPath(import.meta.url);
+  try { return fs.realpathSync(self); } catch { return self; }
+})();
+const MAX_SHIM_DEPTH = 3;
+
+function isSelf(p) {
+  try { return fs.realpathSync(p) === SELF_PATH; } catch { return false; }
+}
 
 function exists(p) { try { return !!p && fs.statSync(p).isFile(); } catch { return false; } }
 function runnable(p) {
@@ -133,9 +142,20 @@ function seedCacheFromPackage(fromPkg) {
 async function locate() {
   const envBin = process.env.IMPECCABLE_BIN;
   if (envBin) {
-    if (runnable(envBin)) return envBin;
-    process.stderr.write(`impeccable: IMPECCABLE_BIN is set to ${envBin} but it is not executable; refusing to fall back\n`);
-    process.exit(127);
+    if (!runnable(envBin)) {
+      process.stderr.write(`impeccable: IMPECCABLE_BIN is set to ${envBin} but it is not executable; refusing to fall back\n`);
+      process.exit(127);
+    }
+    if (isSelf(envBin)) {
+      process.stderr.write(`impeccable: IMPECCABLE_BIN is set to ${envBin}, which resolves to this npm CLI shim rather than a native engine binary; unset IMPECCABLE_BIN or point it to a native engine binary (refusing to fall back)\n`);
+      process.exit(127);
+    }
+    const depth = Number.parseInt(process.env.IMPECCABLE_SHIM_DEPTH || '0', 10);
+    if (Number.isFinite(depth) && depth >= MAX_SHIM_DEPTH) {
+      process.stderr.write(`impeccable: IMPECCABLE_BIN (${envBin}) recursed back into the npm CLI shim; unset IMPECCABLE_BIN or point it to a native engine binary (refusing to fall back)\n`);
+      process.exit(127);
+    }
+    return envBin;
   }
   const fromPkg = fromPackage();
   if (exists(fromPkg)) {
@@ -180,6 +200,10 @@ if (!bin) {
 // stable install must never send its commands to whatever beta ships next.
 const SELF = pkg.publishConfig?.tag === 'beta' ? `npx impeccable@${pkg.version}` : 'npx impeccable';
 const childEnv = { IMPECCABLE_SELF: SELF, ...process.env, IMPECCABLE_CLI_VERSION: pkg.version };
+if (process.env.IMPECCABLE_BIN) {
+  const depth = Number.parseInt(process.env.IMPECCABLE_SHIM_DEPTH || '0', 10);
+  childEnv.IMPECCABLE_SHIM_DEPTH = String((Number.isFinite(depth) && depth > 0 ? depth : 0) + 1);
+}
 if (exists(MANIFEST) && !childEnv.IMPECCABLE_ENGINE_MANIFEST) {
   childEnv.IMPECCABLE_ENGINE_MANIFEST = MANIFEST;
 }
