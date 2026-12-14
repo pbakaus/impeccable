@@ -8,7 +8,8 @@
 // Started on its own (REN-3189, Paul): in a build that may (`auto`), a journey whose start is a site the person always
 // allows (`agentSites`, the list they keep in Options) starts walking with no notice and no press, in a tab of its own,
 // its pill on the page and Stop always there. On a site not allowed yet the notice offers "Always allow <site> and
-// start": that press allows it, and the next journey there starts on its own. The server hears either way.
+// start": that press allows it, and the next journey there starts on its own. The server hears either way. While
+// Chrome walks another journey, one on a site they always allow waits its turn and starts once Chrome is free.
 //
 // The side panel asks it too, with its own site question (Allow once, Always allow, Not now), for a person whose notices
 // are hidden or off: one journey at a time, asked again at the next check-in while it still waits. Always allow is the
@@ -124,6 +125,8 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     if (origin) {
       await auto.allow(origin);
       if (!still()) return;
+      // Chrome walks another journey: unkept, so a later check-in takes it as new, on a site they now always allow.
+      if (await busy()) { await edit((journeys) => { delete journeys[id]; }, still); return; }
       const started = await auto.start({ ...journey, id }, still).catch(() => ({ ok: false, why: 'failed' }));
       if (started.why === 'refused') { if (still()) await decline(id); return; }
       if (started.ok || started.why === 'gone' || !still()) return;
@@ -169,8 +172,8 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     else await decline(journey.id);
   };
   /**
-   * Whether Chrome walks another journey now: one allowed where it was started then waits, still listed with its grant,
-   * and starts at a later check-in once Chrome is free, never called off for it.
+   * Whether Chrome walks another journey now: one allowed where it was started, or on a site the person always allows,
+   * then waits, still listed, and starts at a later check-in once Chrome is free, never called off for it.
    */
   const busy = async () => Boolean(await auto?.busy?.().catch(() => false));
   /** The journey whose site the side panel is asking about, by id: one at a time. */
@@ -205,7 +208,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     for (const [id, journey] of Object.entries(await shown())) if (journey.decline && live()) await decline(id);
     // Kept before the notice: a worker ended between the two never shows it a second time.
     const fresh = await edit((kept) => journeys.filter((journey) => !Object.hasOwn(kept, journey.id)).map((journey) => { kept[journey.id] = { page: journey.page, ...(journey.url ? { url: journey.url } : {}) }; return journey; }), live) ?? [];
-    /** Whether this check-in started one on a grant: one walk at a time, so any other waits for the next check-in. */
+    /** Whether this check-in started one: one walk at a time, so any other waits for the next check-in. */
     let begun = false;
     for (const journey of fresh) {
       if (!live()) return;
@@ -216,7 +219,10 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
       const always = origin ? await auto.sites() : [];
       if (!live()) return;
       if (origin && always.includes(origin)) {
+        // Chrome walks another journey: it waits, unkept, so a later check-in takes it as new once Chrome is free.
+        if (begun || await busy()) { await edit((journeys) => { delete journeys[journey.id]; }, live); continue; }
         const started = await auto.start(journey, live).catch(() => ({ ok: false, why: 'failed' }));
+        if (started.ok) begun = true;
         // Handed over but not walked here: called off, and called off again until the server hears. Only to the server
         // and sign-in it came from: after a switch it is that server's to end, as its wait runs out.
         if (started.why === 'refused') { if (live()) await decline(journey.id); continue; }
@@ -257,7 +263,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
       const one = kept[journey.id];
       return one && !one.declined && !one.answered && !one.tried && !fresh.includes(journey) && !grantOf(journey) && !isOwnPage(journey.url) && always.includes(originOf(journey.url));
     });
-    if (now && !begun && await edit((journeys) => { if (!journeys[now.id]) return false; journeys[now.id].tried = true; return true; }, live)) {
+    if (now && !begun && !(await busy()) && await edit((journeys) => { if (!journeys[now.id]) return false; journeys[now.id].tried = true; return true; }, live)) {
       const started = await auto.start(now, live).catch(() => ({ ok: false, why: 'failed' }));
       if (started.why === 'refused') { if (live()) await decline(now.id); }
       else if (started.ok) await chrome.notifications.clear(`${NOTICE}${now.id}`).catch(() => undefined);

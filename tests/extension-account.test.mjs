@@ -1401,19 +1401,31 @@ describe('agent journeys that start on their own', async () => {
     });
   }
 
-  // Allowed where it was started, on a site they also always allow, while Chrome walks another: it waits for its grant's
-  // start and is never handed over to be refused and called off (Greptile on #2170).
-  it('keeps a journey allowed where it was started waiting while Chrome is busy, though its site is always allowed', async () => {
-    const h = harness({ sites: [SITE] });
-    h.listed.splice(0, 1, { ...journey('http://localhost:3000/book'), grant: { allow: 'once', origin: SITE } });
-    h.busy = true;
-    await h.agent.checkIn();
-    await h.agent.checkIn();
-    assert.deepEqual([h.starts, h.declines], [[], []]);
-    h.busy = false;
-    await h.agent.checkIn();
-    assert.deepEqual([h.onces, h.declines], [[SITE], []]);
-  });
+  // On a site they always allow, while Chrome walks another journey, a journey waits its turn and is never handed over to
+  // be refused and called off. It starts once Chrome is free; one whose wait ran out meanwhile (no longer listed) never
+  // does. However the site came to be always allowed, and allowed where it was started too (Greptile on #2170).
+  const FIRST = '01a25300-0000-7000-8000-000000000009';
+  for (const [label, arrange] of [
+    ['always allowed in Chrome', async (h) => { h.allowed.push(SITE); h.busy = true; await h.agent.checkIn(); }],
+    ['allowed where it was started too', async (h) => { h.allowed.push(SITE); h.listed[0].grant = { allow: 'once', origin: SITE }; h.busy = true; await h.agent.checkIn(); }],
+    ['the first of two that came together walks', async (h) => { h.allowed.push(SITE); h.listed.unshift({ ...journey(`${SITE}/menu`), id: FIRST }); await h.agent.checkIn(); h.listed.shift(); h.busy = true; }],
+    ['Always allow pressed', async (h) => { await h.agent.checkIn(); h.busy = true; await h.agent.pressed(`journey:${ID}`, 0); }],
+    ['allowed since it was shown', async (h) => { await h.agent.checkIn(); h.allowed.push(SITE); h.busy = true; }],
+  ]) {
+    it(`keeps a journey on an always-allowed site waiting while Chrome is busy, and starts it once Chrome is free (${label})`, async () => {
+      for (const ranOut of [false, true]) {
+        const h = harness();
+        const started = () => h.starts.filter(([id]) => id === ID).length;
+        await arrange(h);
+        await h.agent.checkIn();
+        assert.deepEqual([started(), h.declines], [0, []]);
+        if (ranOut) h.listed.splice(0);
+        h.busy = false;
+        await h.agent.checkIn();
+        assert.deepEqual([started(), h.declines], [ranOut ? 0 : 1, []]);
+      }
+    });
+  }
 
   // Four waiting, the fourth allowed where it was started: it starts, and the three before it are shown as ever.
   it('starts a granted journey listed after three it has to show, and shows those three as before', async () => {
