@@ -381,7 +381,13 @@ fn claude_plugin_hook_is_wired(rt: &Runtime, cwd: &str) -> bool {
 
 fn recent_hook_cache_active(rt: &Runtime, cwd: &str) -> bool {
     let roots = impeccable_context::context_cli::hook_search_roots_for_dir(cwd, &rt.env);
-    impeccable_context::context_cli::hook_ran_recently(&roots, &rt.env)
+    roots
+        .first()
+        .is_some_and(|active| impeccable_context::context_cli::hook_enabled_at(active, &rt.env))
+        && roots.iter().any(|root| {
+            impeccable_context::context_cli::hook_enabled_at(root, &rt.env)
+                && impeccable_context::context_cli::hook_cache_has_recent_session(&get_cache_path(root))
+        })
 }
 
 fn target_is_wired(rt: &Runtime, cwd: &str, target: &impeccable_context::hook_wiring::ManifestTarget) -> bool {

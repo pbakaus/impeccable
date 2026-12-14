@@ -100,7 +100,7 @@ fn value_has_hook_marker(v: &Value) -> bool {
     }
 }
 
-fn hook_enabled_at(root: &str, env: &Env) -> bool {
+pub fn hook_enabled_at(root: &str, env: &Env) -> bool {
     if truthy_env(env, "IMPECCABLE_HOOK_DISABLED") {
         return false;
     }
@@ -546,20 +546,25 @@ fn append_seeded_world_directive(parts: &mut Parts, ctx: &Ctx) {
 
 const HOOK_EVIDENCE_WINDOW_MS: f64 = 7.0 * 24.0 * 60.0 * 60.0 * 1000.0;
 
+/// Whether `cache_path` holds a hook session updated within the last 7 days.
+pub fn hook_cache_has_recent_session(cache_path: &str) -> bool {
+    let now = now_ms();
+    read_json(cache_path).is_some_and(|cache| {
+        cache.get("sessions").and_then(Value::as_object).is_some_and(|sessions| sessions.values().any(|session| {
+            session.get("updatedAt").and_then(Value::as_f64).is_some_and(|at| now - at <= HOOK_EVIDENCE_WINDOW_MS)
+        }))
+    })
+}
+
 /// A plugin or app-bundled hook leaves no manifest in reach, but every hook era
 /// records its sessions in `.impeccable/hook.cache.json`: a session updated in the
 /// last 7 days counts as an installed hook, a removed one included (#1392).
 /// The first root is the active project, whose own config turns the hook off
 /// for it even when an enclosing root's cache is recent.
 pub fn hook_ran_recently(roots: &[String], env: &Env) -> bool {
-    let now = now_ms();
     roots.first().is_some_and(|active| hook_enabled_at(active, env)) && roots.iter().any(|root| {
         hook_enabled_at(root, env)
-            && read_json(&jsp::join(&[root, ".impeccable", "hook.cache.json"])).is_some_and(|cache| {
-                cache.get("sessions").and_then(Value::as_object).is_some_and(|sessions| sessions.values().any(|session| {
-                    session.get("updatedAt").and_then(Value::as_f64).is_some_and(|at| now - at <= HOOK_EVIDENCE_WINDOW_MS)
-                }))
-            })
+            && hook_cache_has_recent_session(&jsp::join(&[root, ".impeccable", "hook.cache.json"]))
     })
 }
 
