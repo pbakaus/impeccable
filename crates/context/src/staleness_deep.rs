@@ -557,7 +557,7 @@ pub fn check_workspaces(repo_root: &str, candidates: &[TargetCandidate]) -> (Vec
                 Some(c.product_path.clone().unwrap_or_else(|| format!("{}/PRODUCT.md", c.path))),
                 "mention",
                 format!(
-                    "Workspace `{}` {} that resolves to web, but the workspace itself carries native build files. {}",
+                    "Workspace `{}` {}, and the workspace itself carries native build files. {}",
                     c.path,
                     if inherited { "inherits the repo-root PRODUCT.md" } else { "has a PRODUCT.md" },
                     entry.summary

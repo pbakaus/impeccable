@@ -730,12 +730,12 @@ static FLUTTER_PUBSPEC_RE: Lazy<Regex> =
 
 /// A pubspec that depends on the Flutter SDK or carries a `flutter:` section.
 /// A pure Dart package (models, CLI, API client) has neither.
-fn is_flutter_pubspec(body: &str) -> bool {
+pub(crate) fn is_flutter_pubspec(body: &str) -> bool {
     FLUTTER_PUBSPEC_RE.is_match(body)
 }
 
 /// Whether a package.json depends on a UI framework.
-fn has_ui_dependency(pkg: &Value) -> bool {
+pub(crate) fn has_ui_dependency(pkg: &Value) -> bool {
     ["dependencies", "devDependencies", "peerDependencies"]
         .iter()
         .filter_map(|f| pkg.get(*f).and_then(|v| v.as_object()))

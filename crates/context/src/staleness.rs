@@ -170,7 +170,14 @@ fn has_android_app_manifest(dir: &str) -> bool {
 fn native_evidence_at(dir: &str) -> Vec<NativeEvidence> {
     let mut evidence: Vec<NativeEvidence> = Vec::new();
     for (rel, platform, reason) in NATIVE_EVIDENCE_PATHS {
-        if exists(&jsp::join(&[dir, rel])) {
+        let path = jsp::join(&[dir, rel]);
+        // Every Dart package has a pubspec.yaml; only a Flutter one is an app with screens.
+        let present = if rel == "pubspec.yaml" {
+            safe_read(&path).is_some_and(|body| crate::context::is_flutter_pubspec(&body))
+        } else {
+            exists(&path)
+        };
+        if present {
             evidence.push(NativeEvidence { platform, reason });
         }
     }
@@ -225,6 +232,19 @@ pub fn infer_native_platform(dir: &str) -> Option<(&'static str, Vec<&'static st
     if dir.is_empty() {
         return None;
     }
+    // A hybrid web app (Capacitor, Ionic, Cordova) carries the same android/
+    // and ios/ folders, but its screens are web: a web UI dependency without
+    // React Native or Expo keeps the project web.
+    if let Some(pkg) = read_json(&jsp::join(&[dir, "package.json"])) {
+        let has_dep = |name: &str| {
+            ["dependencies", "devDependencies"]
+                .iter()
+                .any(|f| pkg.get(*f).and_then(|d| d.get(name)).is_some_and(js_truthy))
+        };
+        if !has_dep("react-native") && !has_dep("expo") && crate::context::has_ui_dependency(&pkg) {
+            return None;
+        }
+    }
     let evidence = native_evidence_at(dir);
     let first = evidence.first()?.platform;
     let mixed = evidence.iter().any(|e| e.platform != first);
@@ -248,18 +268,33 @@ pub fn check_native_platform_evidence(
     if platform != Some("web") && unrecognized.is_none() {
         return vec![];
     }
-    let Some((suggested, reasons)) = infer_native_platform(project_root) else { return vec![] };
-    let summary = match &unrecognized {
-        Some(raw) => format!(
-            "PRODUCT.md's `## Platform` is `{}`, which isn't a platform value, so the project is treated as `{}` from its markers ({}).",
-            raw.trim(),
-            suggested,
-            reasons.join(" and ")
+    let inferred = infer_native_platform(project_root);
+    let (summary, suggested) = match (&unrecognized, &inferred) {
+        (Some(raw), Some((suggested, reasons))) => (
+            format!(
+                "PRODUCT.md's `## Platform` is `{}`, which isn't a platform value, so the project is treated as `{}` from its markers ({}).",
+                raw.trim(),
+                suggested,
+                reasons.join(" and ")
+            ),
+            *suggested,
         ),
-        None => format!(
-            "PRODUCT.md declares `## Platform: web`, but the project carries {}. Web guidance is being applied to a native codebase, and the iOS and Android references never load.",
-            reasons.join(" and ")
+        // An unrecognized value is worth saying even with no native markers.
+        (Some(raw), None) => (
+            format!(
+                "PRODUCT.md's `## Platform` is `{}`, which isn't a platform value, so the project is treated as `web`.",
+                raw.trim()
+            ),
+            "web",
         ),
+        (None, Some((suggested, reasons))) => (
+            format!(
+                "PRODUCT.md declares `## Platform: web`, but the project carries {}. Web guidance is being applied to a native codebase, and the iOS and Android references never load.",
+                reasons.join(" and ")
+            ),
+            *suggested,
+        ),
+        (None, None) => return vec![],
     };
     vec![finding(
         "platform-native-evidence",
@@ -267,10 +302,14 @@ pub fn check_native_platform_evidence(
         product_path.map(|s| s.to_string()),
         "mention",
         summary,
-        format!(
-            "Ask the user whether `## Platform` should be `{}`. If it should, write the value and load the matching native reference before designing.",
-            suggested
-        ),
+        if suggested == "web" {
+            "Ask the user which design language the app renders (`web`, `ios`, `android`, or `adaptive`) and write that value.".to_string()
+        } else {
+            format!(
+                "Ask the user whether `## Platform` should be `{}`. If it should, write the value and load the matching native reference before designing.",
+                suggested
+            )
+        },
     )]
 }
 
