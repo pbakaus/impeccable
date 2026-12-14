@@ -294,6 +294,12 @@ export function adoptIn(tab) { adopted = tab; }
  */
 let terminal = null;
 export function watchedFromTerminal(pageTabId) { terminal = typeof pageTabId === 'number' ? pageTabId : null; }
+/**
+ * Whether the walk's tab goes when the walk ends as planned: one it opened for itself (never the person's own, `adopted`)
+ * for a walk watched from the terminal, or for a journey the person's agent started (`strict`), whose result the agent
+ * and the replay hold. Never one the person took over or is signing in on: it is in their hands.
+ */
+const ownsTab = (tab) => !tab.adopted && (terminal !== null || tab.strict) && driver.by === null;
 
 /** Whom to ask before a deed or another site (control.js): resolves to `yes`, `no`, or `void` when the walk stopped walking. */
 let asker = async () => 'no';
@@ -2752,10 +2758,12 @@ export const ops = {
     return {};
   },
 
-  // The debugger leaves; the tab stays as the walk left it.
+  // The debugger leaves; the tab stays as the walk left it, unless the walk opened it for itself where nobody watches it
+  // (`ownsTab`).
   async close() {
     stopOpening();
     const tab = walk;
+    const goes = tab ? ownsTab(tab) : false;
     if (tab) rememberTyped(tab);
     if (tab) tab.ending = true;
     if (tab) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
@@ -2766,7 +2774,8 @@ export const ops = {
       await unhook(tab);
       await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined);
       await letGo(tab, 'closed');
-      if (terminal !== null && !tab.adopted) await chrome.tabs.remove(tab.tabId).catch(() => undefined);
+      // Only the tab: Chrome brings no window to the front for it, and the person's tab in front stays in front.
+      if (goes) await chrome.tabs.remove(tab.tabId).catch(() => undefined);
     }
     return tab ? { writes: writesOf(tab) } : {};
   },

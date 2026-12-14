@@ -2650,6 +2650,42 @@ describe('walk worker', () => {
     }
   });
 
+  // A journey the person's agent started opens a tab of its own, and nobody else closes it: one per journey piled up.
+  it('closes the tab a journey the person’s agent started opened for itself when it ends, and no other', async () => {
+    const { ops, rearm, dispatch } = await walked();
+    const driver = await import('../extension/walks/driver.js');
+    page.seen = {};
+    const { remove, update } = chrome.tabs;
+    const removed = [];
+    const fronted = [];
+    Object.assign(chrome.tabs, { async remove(id) { removed.push(id); }, async update(id, how) { fronted.push([id, how]); } });
+    const ends = async ({ agentJourney, takenOver = false }) => {
+      await ops.close();
+      rearm();
+      driver.grant([SITE], { agentJourney });
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira' });
+      if (takenOver) driver.drivenBy('takeover');
+      removed.length = 0;
+      await ops.close();
+      driver.drivenBy(null);
+      return [...removed];
+    };
+    try {
+      assert.deepEqual(await ends({ agentJourney: true }), [11], 'its own tab goes');
+      assert.deepEqual(await ends({ agentJourney: true, takenOver: true }), [], 'a tab the person took over stays');
+      assert.deepEqual(await ends({ agentJourney: false }), [], 'any other walk’s tab stays');
+      assert.deepEqual(fronted, [], 'nothing is brought to the front');
+    } finally {
+      Object.assign(chrome.tabs, { remove, update });
+      driver.grant([]);
+      await ops.close().catch(() => undefined);
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira', signInPage: true }).catch(() => undefined);
+    }
+  });
+
   it('keeps a journey the person’s agent started to its sites: no free writes, no other local port, no film', async () => {
     const { ops, rearm, dispatch } = await walked();
     const driver = await import('../extension/walks/driver.js');
