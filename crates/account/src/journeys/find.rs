@@ -22,6 +22,8 @@ fn read(door: &mut Door, path: &str) -> Result<Value, Result<Option<String>, Sto
 /// Which journeys `journeys list` asks for.
 pub(super) struct Page<'a> {
     pub repo: Option<&'a str>,
+    /// Everyone's journeys Impeccable walked on this pull request.
+    pub pr: Option<u64>,
     /// How many (the service's default when `None`).
     pub limit: Option<u32>,
     /// Only those asked for before this time.
@@ -45,6 +47,9 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         if let Some(repo) = page.repo {
             query.append_pair("repo", repo);
+        }
+        if let Some(pr) = page.pr {
+            query.append_pair("pr", &pr.to_string());
         }
         if let Some(limit) = page.limit {
             query.append_pair("limit", &limit.to_string());
@@ -120,10 +125,28 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
         if !task.is_empty() {
             say.out(io, &format!("      {task}"));
         }
+        // A pull request's journeys: the commit each push walked, what its review kept, and its replay.
+        if page.pr.is_some() {
+            let head = j["head"].as_str().filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+            let mut about: Vec<String> = head.map(|h| format!("commit {}", &h[..h.len().min(7)])).into_iter().collect();
+            if let Some(n) = j["findings"].as_u64() {
+                about.push(if n == 0 { "nothing to fix".into() } else { super::plural(n, "thing") + " to fix" });
+            }
+            if !about.is_empty() {
+                say.out(io, &say.dim(&format!("      {}", about.join(" · "))));
+            }
+            if let Some(replay) = j["page"].as_str().and_then(|p| super::own_page(&door.account.issuer, p)) {
+                say.out(io, &format!("      {replay}"));
+            }
+        }
     }
     // The older ones (`more`: a count, from services before `older`).
     if let Some(older) = older.as_deref().filter(|o| super::time_shape(o)) {
-        let older_cmd = crate::next_step::command(&io.env, &format!("journeys list --before {older}"));
+        let mut again = String::from("journeys list");
+        if let (Some(repo), Some(pr)) = (page.repo, page.pr) {
+            again += &format!(" --repo {repo} --pr {pr}");
+        }
+        let older_cmd = crate::next_step::command(&io.env, &format!("{again} --before {older}"));
         say.out(io, &say.dim(&format!("Older ones: `{older_cmd}`.")));
     } else if let Some(more) = first["more"].as_u64().filter(|n| *n > 0) {
         say.out(io, &say.dim(&format!("{more} older not shown. Narrow it with --repo owner/name.")));

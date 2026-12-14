@@ -3926,12 +3926,17 @@ Impeccable.
   took it, how it ended and the task. `--limit` is 1 to 50. A page shorter
   than asked that carries `older` is read on from `older` (at most five
   reads); when `older` is left, the last line names `journeys list --before
-  <older>`.
-- `journeys status <id | link> [--wait <seconds>] [--steps]` reads how a
+  <older>`. With `--pr <n>` (the repository from `--repo`, else the
+  checkout) it lists everyone's journeys Impeccable ran on that pull
+  request, every push, each with the commit it ran on (`head`, short), how
+  many things its review kept to fix (`findings`; nothing when null) and
+  its replay link.
+- `journeys status <id | run id | link> [--wait <seconds>] [--steps]` reads how a
   journey went or where it stands, following it for at most that long first.
   A link to the journey's page (`…/outings/<id>`) is read by the id in it;
   any other link (a replay or a share link) is looked up. The id may be in
-  any case. Without `--wait` it is one read with a 10-second deadline, tried
+  any case. A pull request run's id (`i<digits>-…`, from the check's links)
+  is sent as it is and read as the journey the answer names. Without `--wait` it is one read with a 10-second deadline, tried
   once more if it goes unanswered; with `--wait`, no read starts after that
   time and none runs past it (the first gets at least 2 seconds).
 - `journeys stop <id>` calls one off.
@@ -4040,8 +4045,9 @@ Requests, all on the account service with the CLI grant:
   `outcome.stop: {step, page, what}`, `needs: {kind: site | answer, origin?,
   asked?, question?, step?, since}`, `chrome: {connected, seenAt, grants}`,
   `why`. The start answer may carry `needs` and `chrome` too.
-- `GET /cli/v1/journeys?repo=<owner/name>&limit=<n>&before=<time>` (each
-  optional) answers `{journeys: [{id, persona, task, url, device, state,
+- `GET /cli/v1/journeys?repo=<owner/name>&pr=<n>&limit=<n>&before=<time>`
+  (each optional; `pr` with `repo`, rows then also carrying `head` and
+  `findings`) answers `{journeys: [{id, persona, task, url, device, state,
   verdict, error?, createdAt, startedAt, finishedAt, page}], older?}`
   (`more`, a count, from older services is still read).
 - `POST /cli/v1/journeys/<id>/answer` with `{allow: once | always | no}` or

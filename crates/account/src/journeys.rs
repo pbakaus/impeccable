@@ -68,9 +68,10 @@ const USAGE: &str = "Usage:
       list the app's saved journeys
   impeccable journeys personas [--repo <owner/name>] [--app <key>] [--json]
       list the app's personas: who can take a journey, by name and role
-  impeccable journeys list [--repo <owner/name>] [--limit <n>] [--before <time>] [--json]
-      your journeys, newest first, with the id to read each one by
-  impeccable journeys status <id | link> [--wait <seconds>] [--steps] [--json]
+  impeccable journeys list [--repo <owner/name>] [--pr <n>] [--limit <n>] [--before <time>] [--json]
+      your journeys, newest first, with the id to read each one by; with
+      --pr, everyone's journeys Impeccable ran on that pull request
+  impeccable journeys status <id | run id | link> [--wait <seconds>] [--steps] [--json]
       how a journey went, or where it stands: the result and the things to
       fix; with --wait, follow it for at most that long first
   impeccable journeys stop <id> [--json]
@@ -461,7 +462,7 @@ fn app_shape(v: &str) -> bool {
 
 /// A journey's id goes into a URL path, so nothing else is allowed through.
 fn id_shape(v: &str) -> bool {
-    (1..=64).contains(&v.len())
+    (1..=100).contains(&v.len())
         && v.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
@@ -470,6 +471,14 @@ fn id_shape(v: &str) -> bool {
 /// (`2026-12-14`, `2026-12-14T09:30:00.000Z`).
 fn time_shape(t: &str) -> bool {
     (1..=40).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit() || b"-:.TZ".contains(&b))
+}
+
+/// The id of a run on a pull request (`i181003016-…`), as the check's
+/// links carry it, which reads the journey it walked under that journey's id.
+fn run_shape(v: &str) -> bool {
+    v.strip_prefix('i')
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The journey a link to its page names (`…/outings/<id>`), by the id in it.
@@ -596,8 +605,8 @@ fn outcome_shape(v: &Value) -> bool {
 impl Status {
     fn read(v: &Value, id: &str, issuer: &str) -> Option<Status> {
         let state = v["state"].as_str().filter(|s| STATES.contains(s))?;
-        // A journey's id is a UUID, which the service spells in lower case.
-        if !v["id"].as_str().is_some_and(|got| got.eq_ignore_ascii_case(id)) {
+        // A journey's id is a UUID, which the service spells in lower case; a run id reads as its journey's.
+        if !v["id"].as_str().is_some_and(|got| got.eq_ignore_ascii_case(id) || (run_shape(id) && id_shape(got))) {
             return None;
         }
         let mut steps = Vec::new();
@@ -1589,7 +1598,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     // that workflow.
     let sub = match a.words.first().map(String::as_str) {
         Some(s @ ("status" | "stop" | "saved" | "personas" | "list" | "allow" | "answer"))
-            if a.url.is_none() && a.pr.is_none() =>
+            if a.url.is_none() && (a.pr.is_none() || s == "list") =>
         {
             Some(s)
         }
@@ -1718,8 +1727,12 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
         }
         Some("list") => {
             if a.words.len() != 1 || starts || a.wait.is_some() || a.app.is_some() {
-                return Err(usage("journeys list takes only --repo, --limit, --before and --json.".into()));
+                return Err(usage("journeys list takes only --repo, --pr, --limit, --before and --json.".into()));
             }
+            let pr = match &a.pr {
+                None => None,
+                Some(n) => Some(n.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| usage("--pr needs a pull request number.".into()))?),
+            };
             if a.repo.as_deref().is_some_and(|r| !repo_shape(r)) {
                 return Err(Stop::Usage("--repo needs a repository as owner/name, such as acme/storefront.".into()));
             }
@@ -1735,8 +1748,14 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
             if a.before.as_deref().is_some_and(|t| !time_shape(t)) {
                 return Err(usage("--before needs a time, such as 2026-12-14 or 2026-12-14T09:30:00Z.".into()));
             }
+            // A pull request's journeys are its repository's: this checkout's when --repo is left out.
+            let repo = match (&a.repo, pr) {
+                (Some(repo), _) => Some(repo.clone()),
+                (None, Some(_)) => Some(checkout_repo(io).ok_or(Stop::NoRepo)?),
+                (None, None) => None,
+            };
             let mut door = Door::open(io)?;
-            let page = find::Page { repo: a.repo.as_deref(), limit, before: a.before.as_deref() };
+            let page = find::Page { repo: repo.as_deref(), pr, limit, before: a.before.as_deref() };
             return find::list(&mut door, page, say, io);
         }
         Some(_) => {

@@ -614,8 +614,9 @@ fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
 
 #[test]
 fn a_list_reads_on_past_a_short_page_and_a_pr_waits_for_its_preview() {
-    // Catches: a short or empty page that says there are older journeys ending the list, --limit not sent, and a
-    // start on a pull request whose preview is a minute away failing at once.
+    // Catches: a short or empty page that says there are older journeys ending the list, --limit not sent, a pull
+    // request's journeys not asked for or a run id refused, and a start on a pull request whose preview is a minute
+    // away failing at once.
     let (fake, env) = signed_in("journeys-paging");
     let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
     let row = |id: &str| json!({ "id": id, "persona": "Mira", "task": "Buy the blue mug", "state": "done", "createdAt": "2026-12-14T10:02:11.000Z" });
@@ -625,6 +626,14 @@ fn a_list_reads_on_past_a_short_page_and_a_pr_waits_for_its_preview() {
     let v = stdout_json(&run(&["journeys", "list", "--limit", "2", "--json"]));
     assert_eq!(v["journeys"].as_array().map(|l| l.iter().map(|j| j["id"].clone()).collect::<Vec<_>>()), Some(vec![json!("j7"), json!("j8")]));
     assert_eq!(v.get("older"), None);
+
+    // A pull request's journeys, from every push, and one read by the run id the check links.
+    let pr_rows = json!({ "journeys": [{ "id": "j1", "persona": "Talia", "task": "Try /leave", "state": "done", "head": "1d33504abc", "findings": null }] });
+    answer(&fake, "GET", "/cli/v1/journeys?repo=acme%2Fstorefront&pr=12", 200, pr_rows.clone());
+    assert_eq!(stdout_json(&run(&["journeys", "list", "--repo", "acme/storefront", "--pr", "12", "--json"])), pr_rows);
+    answer(&fake, "GET", "/cli/v1/journeys/i181003016-1072c26b", 200, status("done", json!({ "finished": true, "steps": 1, "ms": 1000, "replayUrl": null, "doneWhen": [], "issues": [] })));
+    let out = run(&["journeys", "status", "i181003016-1072c26b", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["id"]), (Some(0), &json!("j1")));
 
     // The list's reads share the start's path.
     let base = fake.hits(START);
