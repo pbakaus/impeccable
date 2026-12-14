@@ -18,22 +18,20 @@ describe('workflow execution boundaries', () => {
     }
   });
 
-  test('release engine builds cache Rust per runner without credentials or extra access', () => {
+  test('release engine builds use branch-isolated Rust cache only on non-Linux without shared volumes or credentials', () => {
     const job = workflows['release.yml'].jobs['build-engine'];
     expect(JSON.stringify(job)).not.toMatch(/secrets\.|"environment"|"permissions"/);
-    const linuxCache = job.steps.find((step) => step.uses?.startsWith('namespacelabs/nscloud-cache-action@'));
-    expect(linuxCache?.uses).toBe('namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9');
-    expect(linuxCache?.if).toBe("runner.os == 'Linux'");
-    expect(linuxCache?.with).toEqual({ cache: 'rust' });
+    const sharedVolumeCache = job.steps.find((step) => step.uses?.startsWith('namespacelabs/nscloud-cache-action@'));
+    expect(sharedVolumeCache).toBeUndefined();
     const otherCache = job.steps.find((step) => step.uses?.startsWith('Swatinem/rust-cache@'));
     expect(otherCache?.uses).toBe('Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0');
     expect(otherCache?.if).toBe("runner.os != 'Linux'");
     expect(otherCache?.with).toEqual({ 'shared-key': 'release-engine-${{ matrix.target }}' });
-    for (const cache of [linuxCache, otherCache]) expect(cache.uses).toMatch(/@[a-f0-9]{40}$/);
+    expect(otherCache.uses).toMatch(/@[a-f0-9]{40}$/);
     const toolchainIndex = job.steps.findIndex((step) => step.name === 'Install the pinned toolchain');
-    expect(job.steps.slice(toolchainIndex + 1, toolchainIndex + 3)).toEqual([linuxCache, otherCache]);
+    expect(job.steps[toolchainIndex + 1]).toEqual(otherCache);
     const cross = job.steps.find((step) => step.if === 'matrix.cross');
-    expect(cross?.run).toBe('command -v cross > /dev/null 2>&1 || cargo install cross --locked');
+    expect(cross?.run).toBe('cargo install cross --locked');
   });
 
   test('CI uses a read-only repository token without job-level escalation', () => {
