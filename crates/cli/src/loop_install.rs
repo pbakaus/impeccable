@@ -855,6 +855,14 @@ pub(crate) fn system_apps_dir(io: &Io) -> Option<PathBuf> {
     Some(PathBuf::from("/Applications"))
 }
 
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b
+        || match (fs::canonicalize(a), fs::canonicalize(b)) {
+            (Ok(ca), Ok(cb)) => ca == cb,
+            _ => false,
+        }
+}
+
 /// Candidate Applications folders where Loop may live: `~/Applications` first, then `/Applications`.
 fn candidate_apps_dirs(io: &Io) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
@@ -862,7 +870,7 @@ fn candidate_apps_dirs(io: &Io) -> Vec<PathBuf> {
         dirs.push(home.join("Applications"));
     }
     if let Some(sys) = system_apps_dir(io) {
-        if !dirs.iter().any(|d| d == &sys) {
+        if !dirs.iter().any(|d| same_dir(d, &sys)) {
             dirs.push(sys);
         }
     }
@@ -991,11 +999,12 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     platform(io, os)?;
     let home_apps = io.home().ok_or("HOME is not set.")?.join("Applications");
     fs::create_dir_all(&home_apps).map_err(|e| e.to_string())?;
-    // Lock ~/Applications (per-user) and /Applications (shared across macOS accounts, when present)
-    // in fixed order before recovering backups, cleaning stage folders, or swapping bundles.
+    // Lock ~/Applications (per-user) and /Applications (shared across macOS accounts, when present
+    // and distinct after resolving symlinks) in fixed order before recovering backups, cleaning
+    // stage folders, or swapping bundles.
     let _lock = install_lock(&home_apps)?;
     let _sys_lock = system_apps_dir(io)
-        .filter(|d| d != &home_apps && d.is_dir())
+        .filter(|d| d.is_dir() && !same_dir(d, &home_apps))
         .map(|d| install_lock(&d))
         .transpose()?;
     // Under the lock, recover any interrupted swap in either Applications folder before discovery.

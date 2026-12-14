@@ -681,6 +681,18 @@ fn installed_app_accepts_system_applications_and_prefers_newer_bundle() {
     assert!(sys_app.exists(), "should recover /Applications backup");
     assert!(!home.join("Applications").join(APP).exists(), "must not duplicate into ~/Applications after backup recovery");
 
+    // Symlinked ~/Applications -> /Applications must not double-lock the same directory.
+    let linked_home = root.join("linked-home");
+    fs::create_dir_all(&linked_home).unwrap();
+    std::os::unix::fs::symlink(&sys_apps, linked_home.join("Applications")).unwrap();
+    let linked_env = std::collections::HashMap::from([
+        ("HOME".to_string(), linked_home.display().to_string()),
+        ("IMPECCABLE_TEST_SYSTEM_APPS".to_string(), sys_apps.display().to_string()),
+    ]);
+    let (linked_io, _) = Io::captured("", linked_home, linked_env);
+    let linked_said = run_inner(&["install".into(), "--no-open".into()], &linked_io, "", "macos").unwrap();
+    assert!(linked_said.contains("Loop is already installed"), "{linked_said}");
+
     let _ = fs::remove_dir_all(&root);
 }
 
