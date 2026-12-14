@@ -877,6 +877,8 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
             Ok(manual) => {
                 let mut upgraded = Vec::new();
                 let mut upgrade_failures = Vec::new();
+                let mut mcp_added_in = Vec::new();
+                let mut mcp_failures = Vec::new();
                 if harness == "claude" {
                     let committed = installed_specs(OWNER).map(|f| f.committed).unwrap_or_default();
                     for extra_root in other_claude_hook_folders(io, &home, &agent, &helper, &support) {
@@ -891,21 +893,48 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
                             Err(e) => upgrade_failures.push((extra_root, e)),
                         }
                     }
+                    for extra in other_claude_mcp_agents(io, &home, &agent) {
+                        // A sibling account with its own custom `impeccable` server stays untouched.
+                        if !sibling_replaceable(&extra, io) {
+                            continue;
+                        }
+                        match ensure_mcp(&extra, false, &io.env) {
+                            Ok(true) => mcp_added_in.push(extra.root),
+                            Ok(false) => {}
+                            Err(e) => mcp_failures.push((extra.root, e)),
+                        }
+                    }
                 }
                 connected += 1;
                 out.push_str(&format!("{label}: connected.\n"));
                 for root in &upgraded {
                     out.push_str(&format!("  Upgraded Loop hooks in {}.\n", tilde(&home, root)));
                 }
-                let upgrade_error = (!upgrade_failures.is_empty()).then(|| {
-                    failed += 1;
+                for root in &mcp_added_in {
+                    out.push_str(&format!("  MCP server added in {}.\n", tilde(&home, root)));
+                }
+                let mut extra_errors = Vec::new();
+                if !upgrade_failures.is_empty() {
                     let summary = upgrade_failures
                         .iter()
                         .map(|(r, e)| format!("{}: {e}", tilde(&home, r)))
                         .collect::<Vec<_>>()
                         .join("; ");
                     out.push_str(&format!("  Couldn't upgrade Loop hooks in {summary}\n"));
-                    format!("couldn't upgrade Loop hooks in {summary}")
+                    extra_errors.push(format!("couldn't upgrade Loop hooks in {summary}"));
+                }
+                if !mcp_failures.is_empty() {
+                    let summary = mcp_failures
+                        .iter()
+                        .map(|(r, e)| format!("{}: {e}", tilde(&home, r)))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    out.push_str(&format!("  Couldn't add MCP server in {summary}\n"));
+                    extra_errors.push(format!("couldn't add MCP server in {summary}"));
+                }
+                let upgrade_error = (!extra_errors.is_empty()).then(|| {
+                    failed += 1;
+                    extra_errors.join("; ")
                 });
                 if let Some(step) = update_step(d, installed_loop.as_ref(), &io.env) { out.push_str(&format!("  {step}\n")); }
                 if let Some(step) = &sign_in { out.push_str(&format!("  Sign in: {step}\n")); }
@@ -935,6 +964,9 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
         failed = need_update;
     }
     if connected > 0 {
+        for line in register_browser_host(io, &home) {
+            out.push_str(&format!("{line}\n"));
+        }
         out.push_str("To check it works, ask your agent to post a test question to Loop.\n");
     }
     if connected > 0 {
@@ -1668,10 +1700,39 @@ pub(crate) fn connect_mcp(io: &Io, only: Option<&str>) -> (Result<String>, Value
             };
             match ensure_mcp(&agent, true, &io.env) {
                 Ok(added) => {
+                    let mut extra_added = Vec::new();
+                    let mut extra_failures = Vec::new();
+                    if harness == "claude" {
+                        for extra in other_claude_mcp_agents(io, &home, &agent) {
+                            // A sibling account with its own custom `impeccable` server stays untouched.
+                            if !sibling_replaceable(&extra, io) {
+                                continue;
+                            }
+                            match ensure_mcp(&extra, true, &io.env) {
+                                Ok(true) => extra_added.push(extra.root),
+                                Ok(false) => {}
+                                Err(e) => extra_failures.push((extra.root, e)),
+                            }
+                        }
+                    }
                     connected += 1;
                     let manual = manual_mcp(&agent);
-                    let what = if manual.is_some() { "MCP setup needs a manual step" } else if added { "MCP server added" } else { "MCP server already there" };
-                    let (line, row) = format_mcp_connect_row(harness, label, what, offered(harness), added, &sign_in, manual);
+                    let any_added = added || !extra_added.is_empty();
+                    let what = if manual.is_some() { "MCP setup needs a manual step" } else if any_added { "MCP server added" } else { "MCP server already there" };
+                    let (mut line, mut row) = format_mcp_connect_row(harness, label, what, offered(harness), any_added, &sign_in, manual);
+                    for root in &extra_added {
+                        line.push_str(&format!("  MCP server added in {}.\n", tilde(&home, root)));
+                    }
+                    if !extra_failures.is_empty() {
+                        failed += 1;
+                        let summary = extra_failures
+                            .iter()
+                            .map(|(r, e)| format!("{}: {e}", tilde(&home, r)))
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        line.push_str(&format!("  Couldn't add MCP server in {summary}\n"));
+                        row["error"] = json!(format!("couldn't add MCP server in {summary}"));
+                    }
                     out.push_str(&line);
                     rows.push(row);
                 }
@@ -1680,6 +1741,11 @@ pub(crate) fn connect_mcp(io: &Io, only: Option<&str>) -> (Result<String>, Value
                     out.push_str(&format!("{label}: not connected: {e}\n"));
                     rows.push(json!({ "agent": harness, "label": label, "result": "failed", "error": e }));
                 }
+            }
+        }
+        if connected > 0 {
+            for line in register_browser_host(io, &home) {
+                out.push_str(&format!("{line}\n"));
             }
         }
         Ok((out, connected, failed, rows))
@@ -3237,6 +3303,119 @@ fn upgrade_candidates(
         test_guard(io, &[&root]);
         seen.push(canon);
         out.push(root);
+    }
+    out
+}
+
+/// Registers the Chrome native-messaging host alongside MCP setup (skipped under CI or an
+/// isolated IMPECCABLE_HOME so tests and rehearsals never touch Chrome's real manifests).
+fn register_browser_host(io: &Io, user_home: &Path) -> Vec<String> {
+    if io.env("CI").is_some_and(|v| !v.is_empty()) || crate::install_sign_in::own_home(&io.env) {
+        return Vec::new();
+    }
+    let Some(imp_home) = impeccable_account::config::impeccable_home(&io.env) else {
+        return Vec::new();
+    };
+    let config_home = io.env("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
+    impeccable_mcp::host_setup::register(user_home, &imp_home, config_home.as_deref())
+}
+
+/// Whether a sibling Claude Code account's `impeccable` entry may be wired or upgraded
+/// automatically: absent, already exact (a no-op), or unmistakably written by Impeccable itself
+/// (one of `WEB_MCP`, our launcher, an engine under `<IMPECCABLE_HOME>/bin`, or `npx`/`bunx`
+/// running `impeccable mcp`). Custom wrappers whose binary merely starts with `impeccable`
+/// (e.g. `/opt/impeccable-proxy`) are left untouched in sibling accounts.
+fn sibling_replaceable(extra: &Agent, io: &Io) -> bool {
+    match read_entry(extra) {
+        Entry::Absent | Entry::Exact => true,
+        Entry::Other(_) | Entry::Invalid { .. } => false,
+        Entry::Ours(entry) => {
+            if entry["url"].as_str().is_some_and(|u| WEB_MCP.contains(&u)) {
+                return true;
+            }
+            let (command, args): (Option<&str>, Vec<&str>) = match &entry["command"] {
+                Value::String(c) => (Some(c), entry["args"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()),
+                Value::Array(a) => (a.first().and_then(Value::as_str), a.iter().skip(1).filter_map(Value::as_str).collect()),
+                _ => (None, vec![]),
+            };
+            let Some(command) = command else { return false };
+            if args.last() != Some(&"mcp") {
+                return false;
+            }
+            if command == target().command {
+                return true;
+            }
+            let cmd_path = Path::new(command);
+            if let Some(imp_bin) = impeccable_account::config::impeccable_home(&io.env).map(|h| h.join("bin")) {
+                if cmd_path.starts_with(&imp_bin) {
+                    return true;
+                }
+            }
+            let exe_name = cmd_path.file_name().and_then(|n| n.to_str()).unwrap_or(command);
+            matches!(exe_name, "npx" | "bunx")
+                && args.iter().any(|a| *a == "impeccable" || a.starts_with("impeccable@"))
+        }
+    }
+}
+
+/// Other existing Claude Code account folders inside `$HOME` (`~/.claude` and sibling `~/.claude*`
+/// directories that hold `settings.json` or `.claude.json`) so every Claude Code session gets the
+/// local stdio `impeccable` MCP server with zero hand wiring. Skipped under `CI` or an isolated
+/// `IMPECCABLE_HOME`, never follows symlinks outside `$HOME`, and deduplicates by canonical MCP
+/// target file (so `CLAUDE_CONFIG_DIR=$HOME/.claude` still wires `$HOME/.claude.json`).
+fn other_claude_mcp_agents(io: &Io, home: &Path, primary: &Agent) -> Vec<Agent> {
+    if io.env("CI").is_some_and(|v| !v.is_empty()) || crate::install_sign_in::own_home(&io.env) {
+        return Vec::new();
+    }
+    let home_canon = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let mut candidates: Vec<(PathBuf, bool)> = vec![(home.join(primary.description.root), true)];
+    if let Ok(entries) = fs::read_dir(home) {
+        let mut siblings: Vec<PathBuf> = entries
+            .flatten()
+            .filter_map(|e| {
+                let path = e.path();
+                let name = e.file_name();
+                let name = name.to_str()?;
+                (name != primary.description.root && name.starts_with(".claude") && path.is_dir()).then_some(path)
+            })
+            .collect();
+        siblings.sort();
+        candidates.extend(siblings.into_iter().map(|p| (p, false)));
+    }
+    let mut seen_mcp = vec![canonical_target(&primary.mcp_file)];
+    let mut out = Vec::new();
+    for (root, is_default) in candidates {
+        if !root.is_dir() {
+            continue;
+        }
+        let canon = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        // Never follow a symlink pointing outside the user's HOME directory.
+        if !canon.starts_with(&home_canon) {
+            continue;
+        }
+        let mcp_file = if is_default {
+            home.join(primary.description.mcp_file)
+        } else {
+            root.join(primary.description.mcp_file)
+        };
+        let mcp_canon = canonical_target(&mcp_file);
+        if !mcp_canon.starts_with(&home_canon) || seen_mcp.contains(&mcp_canon) {
+            continue;
+        }
+        let has_account = mcp_file.is_file() || root.join("settings.json").is_file();
+        if !has_account {
+            continue;
+        }
+        test_guard(io, &[&root, &mcp_file]);
+        seen_mcp.push(mcp_canon);
+        out.push(Agent {
+            description: primary.description,
+            harness: primary.harness,
+            executable: primary.executable.clone(),
+            mcp_file,
+            env: (!is_default).then(|| ("CLAUDE_CONFIG_DIR", root.clone())),
+            root,
+        });
     }
     out
 }

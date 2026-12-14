@@ -2577,9 +2577,15 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   `https://api.impeccable-staging.style/mcp`, or a command whose last argument is `mcp` run
   through the launcher, an `impeccable` binary or `impeccable` in its arguments) is replaced; a
   CLI replacement that fails puts the earlier entry back. Any other entry of that name is left
-  alone and is an error naming the file. `loop status` reports an entry that isn't exactly the
-  local server for today's account as `different`, so Loop shows the agent as not connected,
-  and adds `account` and `signedIn` to its object.
+  alone and is an error naming the file. For Claude Code (outside `CI` or an isolated
+  `IMPECCABLE_HOME`), `loop connect`, `loop connect --mcp-only` and `login` wire the local server
+  into the selected account (`$CLAUDE_CONFIG_DIR` or `~/.claude`) and every other existing Claude
+  Code account folder inside `$HOME` (`~/.claude` and sibling `~/.claude*` folders holding
+  `settings.json` or `.claude.json`, never following symlinks out of `$HOME`, deduplicated by MCP
+  file), leaving other servers such as `impeccable-staging` and custom non-Impeccable entries
+  untouched; they also register Chrome's native-messaging host when a verified engine is cached. `loop status`
+  reports an entry that isn't exactly the local server for today's account as `different`, so Loop
+  shows the agent as not connected, and adds `account` and `signedIn` to its object.
 - **Loop is full or nothing** (REN-3045): it is offered only where its whole lifecycle works, Claude Code, Codex and
   Antigravity (`FULL_LIFECYCLE` in `loop_connect.rs`; the catalog's `loop.offered`). Antigravity is back under
   REN-3139: Loop's helper waits in the background and wakes agy through its permission prompt, so Stop no longer holds
@@ -3694,12 +3700,23 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
 - **Never written anywhere:** a token, an authorization code, the `state`
   value or the authorization URL.
 - **Browser tools** (macOS and Linux; none on Windows yet). While the
-  Impeccable extension's relay is up and no other agent is driving,
+  Impeccable extension's relay is up (free or busy), this agent is driving, or
+  the session runs on a desktop with a supported Chromium browser installed,
   `tools/list` adds `browser_open`, `browser_act`, `browser_look` and
-  `browser_end`. A `tools/call` of one goes to the extension over the relay
-  and comes back as its MCP result. Another agent driving is the tool error
-  `Another agent is using the browser. Try again when it has finished.`, and an
-  extension that stopped answering is
+  `browser_end` (headless/SSH sessions without a relay keep them unlisted). A
+  `tools/call` of one goes to the extension over the relay and comes back as
+  its MCP result. When the bridge isn't reachable, the tool returns one plain
+  line naming the cause and the one fix: another agent driving returns
+  `Another agent is using the browser. Try again when it has finished.`; an
+  an unregistered Chrome native-messaging host returns
+  ``Chrome isn't registered for Impeccable's browser bridge. Run `npx impeccable install`, then restart Chrome.``
+  (or names the conflicting `style.impeccable.browser.json` path when one already points at another
+  `IMPECCABLE_HOME`);
+  a registered host with no connected extension returns
+  `The Impeccable Chrome extension isn't connected. Open Chrome, check that the Impeccable extension is enabled and signed in, then try again.`;
+  an `IMPECCABLE_HOME` path too long for a unix socket returns
+  ``Impeccable's home path is too long for Chrome's local bridge. Set IMPECCABLE_HOME to a shorter folder, run `npx impeccable install`, and restart Chrome.``;
+  and an extension that stopped answering mid-call returns
   `The Impeccable extension stopped answering. Open Chrome and try again.`
   The check on `tools/list` is a connect and one probe, within about 100 ms.
   `initialize` says `tools.listChanged: true`: when the relay's socket changes
@@ -3725,8 +3742,12 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   browser tools. The relay ends,
   removing its socket, when the extension closes stdin. Frames to the
   extension: `{"id","agent","tool","arguments"}`; answers:
-  `{"id","result"}` or `{"id","error"}`. Sites, Pro and every end of a
-  session are the extension's to decide.
+  `{"id","result"}` or `{"id","error"}`; advisory id-less events from the
+  extension (`{"event":"ask-site","host","agent"}` and
+  `{"event":"ask-site-done","host"}`) are forwarded to the current driver so
+  `impeccable mcp` can post a best-effort Loop nudge card while Chrome waits
+  for approval and withdraw it once answered or ended. Sites, Pro and every
+  end of a session remain the extension's to decide.
 - **Registering the host with Chrome** (macOS and Linux). After a successful
   `install` (or `skills install`), and not for `-h`/`--help` or when `CI` is
   set, and once `<home>/bin` holds an engine the launcher would run (a bundled
