@@ -7735,6 +7735,10 @@ Removed `AUTONOMY_DIRECTIVE_CHECK` and `SUBAGENT_AUTHORIZATION` completely from 
 
 When `impeccable world <id>` finds an existing `DESIGN.md`, its non-destructive stdout message now appends unattended replacement guidance (`If running unattended with no question tool to confirm replacing <file>, copy the previous file to DESIGN.md.before-world first and disclose it in the final report.`). Re-recorded `world-refuses-docs-design` from the binary and reviewed line by line (`<IMPECCABLE>` normalization matches `next_step::command`); stderr, exit code, and `docs/DESIGN.md` are unchanged.
 
+## Recorded 2026-12-14: `loop listen` adds `--wait-one`, `--item`, `--session`, and `--timeout` (#2161)
+
+Added four new oracle cases (`loop-listen-help`, `loop-listen-once-wait-one`, `loop-listen-bad-timeout`, `loop-listen-bad-item`) in `tests/oracle/cases/loop-listen.mjs` pinning the `impeccable loop listen` usage output and flag validation for `--item`, `--session`, `--wait-one`, and `--timeout` with no network. Recorded from the binary and reviewed by hand; no existing goldens changed.
+
 ## Recorded 2026-12-14: opencode joins offered Loop harnesses; blocking-only MCP clients re-gated
 
 opencode's `plugin/impeccable-loop.ts` (`client.session.promptAsync` on `session.idle`) passed live non-blocking wake verification, so `opencode` is now in `FULL_LIFECYCLE` alongside Claude Code, Codex, Antigravity, and Grok Build, and `impeccable mcp` re-gates Loop tools to harnesses with proven non-blocking wake (or explicit `IMPECCABLE_LOOP_WAKE=1` alongside `impeccable loop listen`). Re-recorded `harnesses-catalog` from the binary and reviewed by hand: only `opencode.loop.offered` changed from `false` to `true`; nothing else moved.

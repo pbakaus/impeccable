@@ -35,8 +35,20 @@ pub fn finding(id: &str, artifact: &str, path: Option<String>, severity: &'stati
     Finding { id: id.to_string(), artifact: artifact.to_string(), path, severity, summary, fix }
 }
 
-const KNOWN_CONFIG_KEYS: [&str; 11] =
-    ["hook", "detector", "updateCheck", "stalenessCheck", "projectRoots", "buildPath", "browser", "telemetry", "reports", "$schema", "version"];
+const KNOWN_CONFIG_KEYS: [&str; 12] = [
+    "hook",
+    "detector",
+    "updateCheck",
+    "stalenessCheck",
+    "projectRoots",
+    "buildPath",
+    "fingerprintScope",
+    "browser",
+    "telemetry",
+    "reports",
+    "$schema",
+    "version",
+];
 const BUILD_PATH_VALUES: [&str; 2] = ["comp", "code"];
 const DIRECTION_WORK_PATHS: [&str; 2] = [".impeccable/surfaces", ".impeccable/mocks/decision"];
 const KNOWN_DETECTOR_KEYS: [&str; 5] = ["ignoreRules", "ignoreFiles", "ignoreValues", "designSystem", "extensions"];
@@ -543,3 +555,43 @@ pub fn collect_boot_findings(ctx: &Ctx, cwd: &str, extras: &BootExtras) -> Vec<F
 }
 
 pub static _UNUSED: Lazy<()> = Lazy::new(|| ());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_config_recognizes_fingerprint_scope_and_still_flags_unknown_keys() {
+        let dir = std::env::temp_dir().join(format!(
+            "impeccable-staleness-cfg-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg_dir = dir.join(".impeccable");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("config.json"),
+            r#"{"fingerprintScope":"site"}"#,
+        )
+        .unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        let ok = check_config(&root, None);
+        assert!(
+            ok.is_empty(),
+            "fingerprintScope must not trigger config-unknown-keys: {ok:?}"
+        );
+
+        std::fs::write(
+            cfg_dir.join("config.json"),
+            r#"{"fingerprintScope":"site","notARealKey":true}"#,
+        )
+        .unwrap();
+        let bad = check_config(&root, None);
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert_eq!(bad[0].id, "config-unknown-keys");
+        assert!(bad[0].summary.contains("`notARealKey`"), "{}", bad[0].summary);
+        assert!(bad[0].summary.contains("`fingerprintScope`"), "{}", bad[0].summary);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
