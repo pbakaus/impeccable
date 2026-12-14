@@ -840,3 +840,70 @@ fn free_and_signed_out_users_still_run_open_rules_unchanged() {
         }
     ));
 }
+
+#[test]
+fn background_plan_refresh_settles_downgrade_and_clears_not_ready() {
+    let s = setup("plan-refresh-downgrade");
+    let login_id = impeccable_account::store::Store::new(&s.account)
+        .state()
+        .unwrap()
+        .login;
+    s.fake.route(
+        "GET",
+        "/cli/v1/manifest",
+        404,
+        vec![],
+        r#"{"error":"not_found"}"#,
+    );
+    assert!(matches!(
+        refresh(&s.account, &s.keys),
+        Refreshed::Unavailable(_)
+    ));
+    let not_ready_marker = s.account.dir().join(format!(
+        "pro/{}-{}/not-ready-{login_id}",
+        impeccable_account::pro::ENGINE,
+        impeccable_account::pro::target()
+    ));
+    assert!(not_ready_marker.is_file());
+    assert!(matches!(
+        decide(&s.account, &s.keys, unix_now()),
+        Decision::NotReady { .. }
+    ));
+
+    // A failed background entitlement read must not downgrade a Pro user to open rules.
+    s.fake.route(
+        "GET",
+        "/cli/v1/entitlement",
+        503,
+        vec![],
+        r#"{"error":"busy"}"#,
+    );
+    let (mut io, _) = impeccable_common::Io::captured("", std::env::temp_dir(), s.env.clone());
+    assert_eq!(impeccable_account::plan_hint::run_refresh(&[], &mut io), 1);
+    assert!(not_ready_marker.is_file());
+    assert!(matches!(
+        decide(&s.account, &s.keys, unix_now()),
+        Decision::NotReady { .. }
+    ));
+
+    // A confirmed downgrade via plan-refresh settles Pro immediately, clearing not-ready
+    // and returning the Free user to the open rules without needing a manifest call.
+    s.fake.knobs.lock().unwrap().entitled = false;
+    s.fake.route(
+        "GET",
+        "/cli/v1/entitlement",
+        200,
+        vec![("content-type", "application/json".into())],
+        r#"{"pro":false,"reason":"not_entitled","plan":"free"}"#,
+    );
+    let (mut io, _) = impeccable_common::Io::captured("", std::env::temp_dir(), s.env.clone());
+    assert_eq!(impeccable_account::plan_hint::run_refresh(&[], &mut io), 0);
+    assert!(!not_ready_marker.exists());
+    assert!(matches!(
+        decide(&s.account, &s.keys, unix_now()),
+        Decision::Open {
+            why: Some(WHY_NOT_ENTITLED),
+            ..
+        }
+    ));
+}

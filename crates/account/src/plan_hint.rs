@@ -136,8 +136,18 @@ pub fn run_refresh(_args: &[String], io: &mut Io) -> i32 {
     let wait = std::time::Duration::from_secs(3);
     let Ok(account) = Account::from_env(&io.env) else { return 1 };
     let login = Store::new(&account).state().filter(|s| s.signed_in).map(|s| s.login);
-    let read = crate::session::Session::load_for_upload_waiting(&account, wait)
-        .is_some_and(|mut session| crate::session::entitlement(&mut session).is_ok());
+    let read = crate::session::Session::load_for_upload_waiting(&account, wait).is_some_and(
+        |mut session| {
+            let session_login = session.state.login;
+            match crate::session::entitlement(&mut session) {
+                Ok(entitlement) => {
+                    crate::pro::settle(&account, session_login, entitlement.pro);
+                    true
+                }
+                Err(_) => false,
+            }
+        },
+    );
     if let (false, Some(login)) = (read, login) {
         // Only over a missing or lapsed copy: an answer another read kept while this one
         // waited stands.
