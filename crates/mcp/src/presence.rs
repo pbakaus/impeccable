@@ -298,7 +298,7 @@ impl Presence {
         }
     }
 
-    /// A service answer alone cannot give tools to a client that never re-lists.
+    /// Remember an OK/Auth answer; list delivery alone is not an authentication check.
     pub fn tools(&mut self, authenticated: bool) {
         self.authenticated = Some(authenticated);
         self.save_tools();
@@ -311,7 +311,13 @@ impl Presence {
     }
 
     fn save_tools(&mut self) {
-        self.record["tools"] = json!(if self.served_tools && self.authenticated == Some(true) { "signed_in" } else { "signed_out" });
+        let status = match self.authenticated {
+            None => return,
+            Some(false) => "signed_out",
+            Some(true) if self.served_tools => "signed_in",
+            Some(true) => "not_listed",
+        };
+        self.record["tools"] = json!(status);
         self.record["tools_at"] = json!(now());
         if let Some(dir) = self.file.parent() {
             self.save(dir);
@@ -973,7 +979,7 @@ mod tests {
                 "parent": { "pid": 701, "start": server_lstart },
                 "harness": "antigravity-client", "session": null, "from": "ia-simplify",
                 "cwd": repo_a.display().to_string(), "repo": null, "since": mcp_sec,
-                "tools": "signed_out", "tools_at": 43, "issuer": "https://api.impeccable.style"
+                "tools": "not_listed", "tools_at": 43, "issuer": "https://api.impeccable.style"
             })
             .to_string(),
         )
@@ -995,7 +1001,7 @@ mod tests {
         assert_eq!(joined["tools_at"], 42);
         assert_eq!(joined["issuer"], "https://api.impeccable-staging.style");
         let named = online.iter().find(|a| a["pid"] == 703).unwrap();
-        assert_eq!(named["tools"], "signed_out", "named session keeps its own tools state");
+        assert_eq!(named["tools"], "not_listed", "named session keeps its own tools state");
         assert_eq!(named["tools_at"], 43);
         assert_eq!(named["issuer"], "https://api.impeccable.style");
 

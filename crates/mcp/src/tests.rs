@@ -642,6 +642,14 @@ fn presence_records_ok_and_auth_answers_at_stdio() {
         ]);
         let account = Account::from_env(&env).unwrap();
         std::fs::create_dir_all(account.dir()).unwrap();
+        let sign_in = |login| {
+            let state: State = serde_json::from_value(json!({ "schema": 1, "issuer": issuer, "generation": 1, "login": login, "signed_in": true, "backend": "file", "token_endpoint": format!("{issuer}/token") })).unwrap();
+            let store = Store::new(&account);
+            let lock = store.lock().unwrap();
+            store.save(&lock, &state, &Secret { generation: 1, refresh_token: "fixture-refresh".into(), access_token: "fixture-access".into(), access_expires_at: u64::MAX }).unwrap();
+        };
+        // Start with credentials, but no authenticated service answer: initialize and the first list fail with 503.
+        sign_in(41);
         let schemas = json!({ "tools": [{ "name": TOOL, "inputSchema": { "type": "object" } }] });
         if kept {
             std::fs::write(account.dir().join("mcp-tools-list.json"), json!({ "login": 41, "result": schemas }).to_string()).unwrap();
@@ -649,8 +657,9 @@ fn presence_records_ok_and_auth_answers_at_stdio() {
         let (late_started, started) = mpsc::channel();
         let (release_late, released) = mpsc::channel();
         let server = std::thread::spawn(move || {
-            // Refresh, then (only for the client initially given no tools) a call and a re-list.
-            for _ in 0..if kept { 2 } else { 4 } {
+            // Two offline answers, refresh, 401 + renewal + 401, recovery, then the held old-login call.
+            // The client initially given no schemas also makes an OK call and re-lists.
+            for _ in 0..if kept { 8 } else { 10 } {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 let mut bytes = Vec::new();
@@ -663,7 +672,11 @@ fn presence_records_ok_and_auth_answers_at_stdio() {
                         let header = String::from_utf8_lossy(&bytes[..end]);
                         let len: usize = header.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|s| s.trim().parse().unwrap())).unwrap();
                         if bytes.len() >= end + 4 + len {
-                            break serde_json::from_slice(&bytes[end + 4..end + 4 + len]).unwrap();
+                            break if header.starts_with("POST /token ") {
+                                json!({ "method": "token" })
+                            } else {
+                                serde_json::from_slice(&bytes[end + 4..end + 4 + len]).unwrap()
+                            };
                         }
                     }
                 };
@@ -671,9 +684,18 @@ fn presence_records_ok_and_auth_answers_at_stdio() {
                     late_started.send(()).unwrap();
                     released.recv_timeout(Duration::from_secs(10)).unwrap();
                 }
-                let result = if request["method"] == "tools/list" { schemas.clone() } else { json!({ "content": [] }) };
-                let body = json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }).to_string();
-                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+                let (code, body) = if request["method"] == "token" {
+                    (200, json!({ "access_token": "renewed-fixture", "refresh_token": "fixture-refresh", "token_type": "Bearer", "expires_in": 3600 }))
+                } else if request["id"] == 1 || request["id"] == 0 {
+                    (503, json!({ "error": "temporarily_unavailable" }))
+                } else if request["id"] == 7 {
+                    (401, json!({ "error": "not_signed_in" }))
+                } else {
+                    let result = if request["method"] == "tools/list" { schemas.clone() } else { json!({ "content": [] }) };
+                    (200, json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }))
+                };
+                let body = body.to_string();
+                write!(socket, "HTTP/1.1 {code} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
             }
         });
         let (requests, input) = mpsc::channel();
@@ -704,21 +726,35 @@ fn presence_records_ok_and_auth_answers_at_stdio() {
                     std::thread::sleep(Duration::from_millis(10));
                 }
             };
+            let unchecked = || {
+                let r: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+                assert_eq!(r["issuer"], account.issuer);
+                assert!(r.get("tools").is_none(), "no authenticated answer: {r}");
+                assert!(r.get("tools_at").is_none(), "no authenticated answer: {r}");
+            };
             send(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }));
             assert_eq!(receive()["id"], 1);
+            unchecked();
+            send(json!({ "jsonrpc": "2.0", "id": 0, "method": "tools/list" }));
+            let offline = receive();
+            assert_eq!(offline["id"], 0);
+            if kept { assert_eq!(offline["result"]["tools"][0]["name"], TOOL); }
+            // A ping is a writer barrier: the list's served_tools update has finished before checking absence.
+            send(json!({ "jsonrpc": "2.0", "id": 9, "method": "ping" }));
+            assert_eq!(receive()["id"], 9);
+            unchecked();
+            std::fs::remove_file(account.dir().join("state.json")).unwrap();
+            assert_eq!(receive()["method"], "notifications/tools/list_changed");
+            status("signed_out");
             send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }));
             let list = receive();
             assert_eq!(list["result"]["tools"].as_array().unwrap().len(), if kept { 2 } else { 1 });
             status("signed_out");
 
             // The CLI's sign-in changes on disk without any request from the agent.
-            let state: State = serde_json::from_value(json!({ "schema": 1, "issuer": issuer, "generation": 1, "login": 42, "signed_in": true, "backend": "file", "token_endpoint": format!("{issuer}/token") })).unwrap();
-            let store = Store::new(&account);
-            let lock = store.lock().unwrap();
-            store.save(&lock, &state, &Secret { generation: 1, refresh_token: "fixture-refresh".into(), access_token: "fixture-access".into(), access_expires_at: u64::MAX }).unwrap();
-            drop(lock);
+            sign_in(42);
             assert_eq!(receive()["method"], "notifications/tools/list_changed");
-            status(if kept { "signed_in" } else { "signed_out" });
+            status(if kept { "signed_in" } else { "not_listed" });
             let cached: Value = serde_json::from_slice(&std::fs::read(account.dir().join("mcp-tools-list.json")).unwrap()).unwrap();
             assert_eq!(cached["login"], 42);
             assert_eq!(cached["result"]["tools"][0]["name"], TOOL);
@@ -727,11 +763,21 @@ fn presence_records_ok_and_auth_answers_at_stdio() {
                 // Even an OK call from another path cannot fix a sign-in-only served list.
                 send(tool_call(3, TOOL));
                 assert_eq!(receive()["id"], 3);
-                status("signed_out");
+                status("not_listed");
                 send(json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" }));
                 assert_eq!(receive()["result"]["tools"][0]["name"], TOOL);
                 status("signed_in");
             }
+            // A real 401 is retried after token renewal, then recorded as Auth without changing the login.
+            send(tool_call(7, TOOL));
+            let rejected = receive();
+            assert_eq!(rejected["id"], 7);
+            assert_eq!(rejected["result"]["isError"], true);
+            status("signed_out");
+            send(tool_call(8, TOOL));
+            assert_eq!(receive()["id"], 8);
+            status("signed_in");
+
             // A successful old-login call is held until the watcher has recorded logout's Auth.
             send(tool_call(6, TOOL));
             started.recv_timeout(Duration::from_secs(10)).unwrap();
