@@ -173,6 +173,10 @@ fn failure_line(code: &str, c: &Ctx) -> String {
             "The journey couldn't open {}. Check that it loads, then try again.",
             c.url.as_deref().unwrap_or("the address")
         ),
+        "unreachable" => format!(
+            "The journey couldn't reach {}. Check the address, and that the site is up, then try again.",
+            c.url.as_deref().unwrap_or("its start page")
+        ),
         "no-browser" => "The journey lost your Chrome before the end. Keep Chrome open with the Impeccable extension, or add --cloud.".into(),
         "session-failed" => "The browser the journey ran in stopped partway. Run it again.".into(),
         "job-lost" => "Impeccable lost track of the journey partway. Run it again.".into(),
@@ -1606,6 +1610,17 @@ mod tests {
     fn the_services_words_lose_their_control_characters() {
         // Catches: an escape sequence in a step's text recolouring or clearing the person's terminal.
         assert_eq!(plain("Clicked \x1b[31mSave\x1b[0m\x07"), "Clicked [31mSave[0m");
+    }
+
+    #[test]
+    fn a_start_page_that_never_loaded_is_not_blamed_on_impeccable() {
+        // Catches: a journey whose site was down or whose address was wrong reading as Impeccable's fault.
+        let url = "https://shop.example";
+        for c in [Ctx { url: Some(url.into()), ..Ctx::default() }, Ctx::default()] {
+            let line = failure_line("unreachable", &c);
+            assert!(!line.contains("Impeccable's side"), "{line}");
+            assert_eq!(line.contains(url), c.url.is_some(), "{line}");
+        }
     }
 
     #[test]
