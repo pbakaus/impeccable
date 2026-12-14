@@ -54,7 +54,8 @@ pub(super) fn list(door: &mut Door, repo: Option<&str>, say: &Say, io: &mut Io) 
         return Ok(0);
     }
     for j in list {
-        let when = j["startedAt"].as_str().map_or(String::new(), when);
+        let at = j["startedAt"].as_str().or_else(|| j["createdAt"].as_str());
+        let when = at.map_or(String::new(), when);
         let who = match &j["persona"] {
             Value::String(name) => plain(name),
             p => plain(p["name"].as_str().unwrap_or("")),
@@ -122,12 +123,18 @@ pub(super) fn lookup(door: &mut Door, link: &str) -> Result<Found, Stop> {
             "not-built",
             format!("Impeccable can't read a journey from that link yet. {instead}"),
         ),
-        // A teammate's journey, one that's gone, or a service without this route (it reads `lookup` as an id): the
-        // same true line for each.
-        Err(Ok(Some(code))) if code == "no-outing" => said(
-            "no-outing",
-            format!("Impeccable can't find one of your journeys at that link. {instead}"),
-        ),
+        // A teammate's journey or one that's gone; or a service without this route, which reads `lookup` as a
+        // journey's id. That one has no list either, so a bare 404 there says which.
+        Err(Ok(Some(code))) if code == "no-outing" => match read(door, &format!("{JOURNEYS}?limit=1")) {
+            Err(Ok(None)) => said(
+                "not-built",
+                format!("Impeccable can't read a journey from that link yet. {instead}"),
+            ),
+            _ => said(
+                "no-outing",
+                format!("Impeccable can't find one of your journeys at that link. {instead}"),
+            ),
+        },
         Err(Ok(Some(code))) if code == "no-share" => said(
             "no-share",
             "Impeccable can't find a journey at that link. Check the link, or use the journey's id.".into(),

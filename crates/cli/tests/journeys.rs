@@ -356,6 +356,16 @@ fn a_journey_read_after_the_fact_leads_with_what_to_fix_and_the_rest_is_a_flag_a
     for shown in ["Opened /cart", "The total jumped to fifteen.", "Bought it, but the total jumped.", "Quick checkout", "Pay changes the total"] {
         assert!(steps.contains(shown), "{shown}: {steps}");
     }
+    // How it ended is the service's call (its verdict, else the outcome's issues), never the review's findings.
+    let first = |findings: Value| {
+        let mut v = reviewed(&fake);
+        v["outcome"]["issues"] = json!([]);
+        v["findings"] = findings;
+        answer(&fake, "GET", ONE, 200, v);
+        String::from_utf8_lossy(&run(&[]).stdout).lines().next().unwrap_or_default().to_string()
+    };
+    assert_eq!(first(reviewed(&fake)["findings"].clone()), first(json!([])));
+    answer(&fake, "GET", ONE, 200, reviewed(&fake));
     let v = stdout_json(&run(&["--json"]));
     assert_eq!((&v["steps"], &v["transcript"][1]["said"]), (&json!(2), &json!("The total jumped to fifteen.")));
     assert_eq!((&v["persona"]["name"], &v["page"]), (&json!("Mira"), &json!(format!("{}/app/acme/outings/j1", fake.url))));
@@ -402,8 +412,9 @@ fn a_past_journey_is_found_by_the_list_or_by_any_of_its_links() {
     // old CLI.
     let (fake, env) = signed_in("journeys-find");
     let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
+    // Today's service: no list, and `lookup` read as a journey's id.
     fake.route("GET", START, 404, vec![], "");
-    fake.route("GET", "/cli/v1/journeys/lookup", 404, vec![], "");
+    answer(&fake, "GET", "/cli/v1/journeys/lookup", 404, json!({ "error": "no-outing" }));
     for args in [&["journeys", "list", "--json"][..], &["journeys", "status", "https://app.example/app/acme/runs/r1/personas/mira", "--json"]] {
         let out = run(args);
         assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("not-built")), "{args:?}");
@@ -416,11 +427,14 @@ fn a_past_journey_is_found_by_the_list_or_by_any_of_its_links() {
     let said = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(said.contains("j1") && said.contains("Buy the blue mug") && said.contains("Mira"), "{said}");
     assert_eq!(stdout_json(&run(&["journeys", "list", "--json"])), listed);
+    // With the list there, the same answer is a journey that isn't the person's.
+    let out = run(&["journeys", "status", "https://app.example/app/acme/runs/r1/personas/mira", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("no-outing")));
 
     answer(&fake, "GET", ONE, 200, reviewed(&fake));
     let out = run(&["journeys", "status", &format!("{}/app/acme/outings/j1", fake.url), "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["id"]), (Some(0), &json!("j1")));
-    assert_eq!(fake.hits("/cli/v1/journeys/lookup"), 1);
+    assert_eq!(fake.hits("/cli/v1/journeys/lookup"), 2);
     answer(&fake, "GET", "/cli/v1/journeys/lookup", 200, json!({ "id": "j1" }));
     let out = run(&["journeys", "status", "https://app.example/app/acme/runs/r1/personas/mira", "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["id"]), (Some(0), &json!("j1")));

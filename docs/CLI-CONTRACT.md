@@ -3908,7 +3908,9 @@ severity, step, title and its `fix` on the line under it; else the outcome's
 `outcome.stop` when the service sends it, else a first issue of a journey that
 didn't get there saying the persona left or ran out of time. `reviewing:
 true` adds a line that the review is still running. Then the replay link and
-the journey's id, with the `journeys status <id> --steps` command. Steps
+the journey's id, with the `journeys status <id> --steps` command. The first
+line is "Got through" or "With friction" by the service's `verdict` when it
+sends one, else by whether the outcome has issues. Steps
 print as they land only while a journey is followed: `status` on a journey
 that has already ended prints none. `--steps` prints every step with what the
 persona said (`said`), then their recap, liked and friction lines (`debrief`).
@@ -3984,14 +3986,14 @@ Requests, all on the account service with the CLI grant:
   `outcome.stop: {step, page, what}`.
 - `GET /cli/v1/journeys?repo=<owner/name>` (`repo` optional) answers
   `{journeys: [{id, persona, task, url, device, state, verdict, error?,
-  startedAt, endedAt, page}], more}`.
+  createdAt, startedAt, finishedAt, page}], more}`.
 - `GET /cli/v1/journeys/lookup?link=<link>` answers `{id}` for the person's
   own journey or `{shared}` (the shared read) for a share link; refusals
   `no-outing` (not theirs, gone) and `no-share` (404). On a service without
-  the list or the lookup, a bare 404 is `not-built` with a line saying it
-  can't do that yet, never "journeys aren't on" or "update the CLI"; an older
-  service reads `lookup` as an id and answers `no-outing`, whose line is true
-  of both.
+  the list, a bare 404 is `not-built` with a line saying it can't do that
+  yet, never "journeys aren't on" or "update the CLI". A service without the
+  lookup reads `lookup` as a journey's id and answers `no-outing`; the CLI
+  then asks for the list, and a bare 404 there makes it `not-built` too.
 - `POST /cli/v1/journeys/<id>/cancel` with `{}` answers `{id, state}`.
 - `GET /cli/v1/workflows?repo=&app=` answers `{errands: [...]}`;
   `POST /cli/v1/workflows` saves one for `--save` and answers `{errand}`.

@@ -49,16 +49,17 @@ pub(super) fn stopped_line(code: &str) -> Option<&'static str> {
 }
 
 /// The object `--json` prints for a journey that has ended: the outcome's
-/// fields, then everything else the service sent under its own name, with
-/// the steps (a count in the outcome) as `transcript`. `page` only when it is
-/// one this CLI may show.
+/// fields, then everything else the service sent under its own name (an
+/// outcome field keeps the outcome's value), with the steps (a count in the
+/// outcome) as `transcript`. `page` only when it is one this CLI may show.
 pub(super) fn json(status: &Status, outcome: &Map<String, Value>, page: Option<&str>) -> Value {
-    let mut json = Value::Object(outcome.clone());
+    let mut json = outcome.clone();
     for (k, v) in status.raw.as_object().into_iter().flatten() {
         if !["outcome", "steps", "id", "state", "error", "device", "page"].contains(&k.as_str()) {
-            json[k] = v.clone();
+            json.entry(k.clone()).or_insert_with(|| v.clone());
         }
     }
+    let mut json = Value::Object(json);
     json["transcript"] = status.raw.get("steps").cloned().unwrap_or_else(|| json!([]));
     if let Some(page) = page {
         json["page"] = page.into();
@@ -168,8 +169,9 @@ pub(super) fn headline(
     };
     // The first step the person said No to, as the journey's page names it.
     let said_no = status.steps.iter().find(|s| s.said_no).map(|s| s.n);
-    let clean = match findings(&status.raw, outcome) {
-        Some(list) => list.is_empty(),
+    // The service's own judgement when it sends one, as the web reads it; else the outcome's issues, as before.
+    let clean = match status.raw["verdict"]["outcome"].as_str() {
+        Some(how) => how == "through",
         None => issues_and_stop(outcome).0.is_empty(),
     };
     let line = match (code, status.state.as_str(), said_no) {
