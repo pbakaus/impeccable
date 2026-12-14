@@ -1,6 +1,6 @@
 # Chrome Web Store listing
 
-Text for the Developer Dashboard, version 1.5.2, one section per field. Paste what is inside each block.
+Text for the Developer Dashboard, version 1.5.3, one section per field. Paste what is inside each block.
 Keep it in step with `extension/manifest.json` and the code named beside each permission.
 
 > Draft: the repository owner reviews this text before any of it is pasted.
@@ -60,6 +60,12 @@ Open source: https://github.com/pbakaus/impeccable
 
 No rule count: the registry has 62 rules, but some can't fire in the extension, such as the four that need a
 project's DESIGN.md.
+
+### What's new (version notes for 1.5.3)
+
+```text
+Stops showing the Impeccable Loop install prompt when Loop is already installed or dismissed. Adds a focused site-approval popup when your coding agent asks to use a tab, with clearer timeout and refusal feedback. Improves Journey handling of new tabs, same-origin frames, confirmation dialogs, and History updates, plus sharper purple-gradient, Arabic tracking, and footer-heading checks.
+```
 
 ### What's new (version notes for 1.5.2)
 
