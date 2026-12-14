@@ -264,5 +264,20 @@ describe('release pro step', () => {
       publish: 'success',
     }), { engine: '0.1.5', sha: SHA, log: () => {} });
     assert.equal(ok.id, 4);
+
+    // Paginates past a full first page of staging runs to find a production run on page 2.
+    const pagedApi = async (method, route) => {
+      if (method === 'GET' && route.includes('/contents/')) return manifest(SHA);
+      if (method === 'GET' && route.includes('&page=1')) {
+        return { workflow_runs: Array.from({ length: 100 }, (_, i) => ({ id: 100 + i, conclusion: 'success', display_title: 'Pro CLI release (release staging 0.1.5)' })) };
+      }
+      if (method === 'GET' && route.includes('&page=2')) {
+        return { workflow_runs: [{ id: 250, conclusion: 'success', display_title: 'Pro CLI release (release production 0.1.5)', html_url: 'https://example/run/250' }] };
+      }
+      if (method === 'GET' && route.includes('/jobs')) return { jobs: [{ name: 'publish', conclusion: 'success' }] };
+      throw new Error(`unexpected ${method} ${route}`);
+    };
+    const paged = await verifyProReady(pagedApi, { engine: '0.1.5', sha: SHA, log: () => {} });
+    assert.equal(paged.id, 250);
   });
 });
