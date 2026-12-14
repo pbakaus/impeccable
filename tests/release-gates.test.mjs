@@ -305,4 +305,36 @@ describe('prelaunchCopyGate (release notes before launch)', () => {
       assert.equal(await signInOffered('http://127.0.0.1:9'), false);
     });
   });
+
+  it('CLI --root checks a separate release checkout without running code from it', () => {
+    const mainFiles = agreeing('4.13.9');
+    delete mainFiles['Cargo.toml'];
+    const branchFiles = {
+      ...agreeing(V),
+      'package.json': {
+        name: 'impeccable',
+        version: V,
+        publishConfig: { tag: 'beta' },
+        optionalDependencies: { '@impeccable/cli-linux-x64': V },
+      },
+    };
+    delete branchFiles['Cargo.toml'];
+    const checkout = repo('cli-root', {
+      mainFiles,
+      branch: `release/skill-${V}-beta`,
+      branchFiles,
+    });
+    const script = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../scripts/release-gates.mjs');
+    const out = execFileSync(process.execPath, [
+      script,
+      '--version', V,
+      '--channel', 'beta',
+      '--root', checkout,
+      '--changelog', path.join(checkout, 'site/pages/changelog.astro'),
+      '--json',
+    ], { encoding: 'utf8' });
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.ok, true, out);
+    assert.equal(parsed.gates.find((g) => g.id === 'branch')?.ok, true);
+  });
 });
