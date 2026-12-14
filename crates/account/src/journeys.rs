@@ -206,8 +206,7 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "bad-url" => format!("Impeccable can't open {} for a journey. Check the address and try again.", or(&c.url)),
         "no-preview" => format!("Pull request #{} has no preview yet. Wait for it, or give --url.", c.pr.unwrap_or(0)),
         "no-outing" => "Impeccable can't find this journey anymore. Start it again.".into(),
-        // Impeccable's own hosts, its pull request previews included: never in the person's Chrome this way.
-        "own-site" => "That site can't be opened in your Chrome this way. Run the journey with --cloud, in Impeccable's browser.".into(),
+        "own-site" => own_site_line(c).into(),
         "too-many" => "That's a lot of journeys for now. Try again in a few minutes.".into(),
         "not-built" => "Impeccable can't do that yet. Try again after an update.".into(),
         "bad-device" => "Journeys run on a phone, a tablet or a desktop. Pick one or more of those with --device.".into(),
@@ -216,6 +215,33 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "not-pro" => "Journeys aren't on for this account.".into(),
         _ => return None,
     })
+}
+
+/// Impeccable's own pages are never opened in the person's Chrome this way.
+/// Its hosted pages and pull request previews walk in Impeccable's browser
+/// (`--cloud`); an address on this machine (`*.localhost`, loopback) or its
+/// sign-in consent page can't be reached from there either.
+fn own_site_line(c: &Ctx) -> &'static str {
+    let cloud = "That site can't be opened in your Chrome this way. Run the journey with --cloud, in Impeccable's browser.";
+    let Some(url) = &c.url else {
+        return match c.pr {
+            Some(_) => cloud,
+            // `journeys allow`: the address isn't known here.
+            None => "That journey's site is one of Impeccable's own, so it can't be opened in your Chrome this way. A pull request preview runs with --cloud, in Impeccable's browser.",
+        };
+    };
+    let Ok(u) = url::Url::parse(url) else { return cloud };
+    let local = match u.host() {
+        Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    if local || u.path().to_ascii_lowercase().contains("/app/oauth/authorize") {
+        "That address reads as one of Impeccable's own pages, so it can't be opened in your Chrome. Start the journey at another address of your app."
+    } else {
+        cloud
+    }
 }
 
 /// Why a journey that started ended `failed`, by the journey's own code.

@@ -570,6 +570,20 @@ fn what_a_journey_waits_on_is_answered_from_the_terminal() {
     };
     assert_ne!(sent_to(true, true), sent_to(false, true));
     assert_eq!(sent_to(true, false), sent_to(false, true));
+    // One of Impeccable's own pages: Impeccable's browser is offered only where it can reach the page, never for an
+    // address on this machine or the sign-in consent page.
+    answer(&fake, "POST", START, 422, json!({ "error": "own-site" }));
+    for (at, cloud) in [
+        (&["--url", "http://app.localhost:3000/"][..], false),
+        (&["--url", "http://127.0.0.1:5173/app/OAuth/authorize"], false),
+        (&["--url", "https://shop.example/app/oauth/authorize?x=1"], false),
+        (&["--url", "https://p-12.impeccable.reviews/"], true),
+        (&["--pr", "12"], true),
+    ] {
+        let out = run(&[&["journeys", "add a todo", "--repo", "acme/storefront", "--allow-site", "--json"][..], at].concat());
+        assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("own-site")), "{at:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr).contains("--cloud"), cloud, "{at:?}");
+    }
 }
 
 #[test]

@@ -3946,8 +3946,12 @@ Impeccable.
   Both take the id or a link to the journey's page, and exit 0 once the
   answer is taken. Refusals: `nothing-needed` (it isn't waiting on the
   person: started, ended, or answered already), `no-outing`, `own-site`
-  (one of the service's own hosts, its pull request previews included; its
-  line says to run the journey with `--cloud`), `bad-request`, and 503
+  (one of the service's own pages, its pull request previews included; its
+  line says to run the journey with `--cloud`, except for an address on this
+  machine (`localhost`, `*.localhost`, loopback) or a path of
+  `/app/oauth/authorize`, whose line says to start at another address, and
+  `journeys allow`, which doesn't know the address and names `--cloud` for a
+  pull request preview only), `bad-request`, and 503
   `not-started` (the answer couldn't be kept just now; its line says to try
   again in a minute), each with its own line, exit 2. When the answer's
   `chrome.grants` is false (an extension that takes answers only in Chrome),
