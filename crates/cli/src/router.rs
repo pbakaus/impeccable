@@ -332,7 +332,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "help" | "link" | "check" => {
             let code = impeccable_skills::run(args, io);
             // The skills list names no terminal command; a plan's own follow it, as in `--help`.
-            if code == 0 && verb == "help" && rest.is_empty() && impeccable_account::plan_hint::on_file(io).is_some() {
+            if code == 0 && verb == "help" && rest.is_empty() && plan_commands_here(io) {
                 let rows: String = plan_commands().lines().map(|l| format!("  {l}\n")).collect();
                 io.out(&format!("{rows}\n"));
             }
@@ -588,7 +588,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             1
         }
         // A near miss of `journeys`, for a machine whose plan has it; anyone else gets the line below.
-        v if matches!(v, "journey" | "persona" | "personas") && impeccable_account::plan_hint::on_file(io).is_some() => {
+        v if matches!(v, "journey" | "persona" | "personas") && plan_commands_here(io) => {
             io.err(&format!("Unknown command: \"{v}\". Did you mean `impeccable journeys`? See: impeccable journeys --help\n"));
             2
         }
@@ -1127,11 +1127,11 @@ fn foundations_connect_hint(io: &Io) -> Option<String> {
 /// `impeccable --help` lists only free commands (REN-3177): Pro's are explained by `impeccable pro`,
 /// whose row shows once sign-in is open (the boot cache only, no network; missing or stale is closed).
 /// Before launch nothing may reveal Pro. A machine signed in to a plan that has those commands
-/// sees them too, from files alone, so an agent reading help finds them.
+/// sees them too ([`plan_commands_here`]), so an agent reading help finds them.
 fn root_usage(io: &Io) -> String {
     help_for(
         impeccable_account::sign_in_offered_cached(io),
-        impeccable_account::plan_hint::on_file(io).is_some(),
+        plan_commands_here(io),
     )
 }
 
@@ -1149,6 +1149,17 @@ fn help_for(open: bool, paid: bool) -> String {
         help.push('\n');
     }
     help
+}
+
+/// Whether this sign-in's last-known plan has the commands `impeccable pro` lists, from files
+/// alone even past the copy's day. A signed-in machine with a lapsed copy starts the background
+/// `plan-refresh` `context` starts, so the next run follows the service; signed out starts nothing.
+fn plan_commands_here(io: &Io) -> bool {
+    let paid = impeccable_account::plan_hint::last_known(io).is_some();
+    if impeccable_account::plan_hint::claim_refresh(io) {
+        crate::setup_report::spawn_refresh(io, "plan-refresh");
+    }
+    paid
 }
 
 /// The commands a plan adds, as `impeccable pro` lists them (`login` aside: it's signed in),
