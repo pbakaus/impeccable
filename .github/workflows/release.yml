@@ -170,16 +170,9 @@ jobs:
           - { os: windows, target: x86_64-pc-windows-msvc, short: windows-x64 }
     runs-on: ${{ matrix.os == 'linux' && (vars.RELEASE_RUNNER_LINUX || 'namespace-profile-impeccable') || matrix.os == 'windows' && (vars.RELEASE_RUNNER_WINDOWS || 'namespace-profile-impeccable-windows') || matrix.os }}
     steps:
-      # The tools, from main at the dispatched commit.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      # The release commit, read-only (for ENGINE_VERSION and engine-checksums.txt).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gates.outputs.sha }}
-          path: release-src
           persist-credentials: false
       - name: Install the pinned toolchain
         shell: bash
@@ -212,16 +205,9 @@ jobs:
     needs: gates
     runs-on: ${{ vars.RELEASE_RUNNER_LINUX || 'namespace-profile-impeccable' }}
     steps:
-      # The tools, from main at the dispatched commit.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      # The release commit, read-only (for ENGINE_VERSION and engine-checksums.txt).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gates.outputs.sha }}
-          path: release-src
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -229,10 +215,15 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - name: Install locked build dependencies
         # A new engine's @impeccable/cli-* optionalDependencies are not on npm
-        # until publish runs, so bun install --frozen-lockfile fails here. Verify
-        # every non-optional dependency range still matches bun.lock, then omit
-        # optional packages without modifying bun.lock.
+        # until publish runs, so bun install --frozen-lockfile fails unless
+        # those optional pins temporarily match bun.lock. Verify every other
+        # dependency range matches bun.lock, run real --frozen-lockfile with
+        # --omit=optional so every transitive stays locked, then restore
+        # package.json byte-for-byte.
         run: |
+          set -euo pipefail
+          cp package.json package.json.release-bak
+          trap 'mv -f package.json.release-bak package.json' EXIT
           bun -e '
             const fs = require("fs");
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
@@ -254,8 +245,10 @@ jobs:
                 process.exit(1);
               }
             }
+            pkg.optionalDependencies = lock.optionalDependencies;
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
           '
-          bun install --omit=optional --no-save
+          bun install --frozen-lockfile --omit=optional
       - name: Build the release output
         run: bun run build:release
       - name: Pack the npm shim

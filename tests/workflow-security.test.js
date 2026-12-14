@@ -79,6 +79,15 @@ describe('workflow execution boundaries', () => {
     expect(releaseGatesStep?.run).toContain('--root release-src');
     const checksumStep = publish.steps.find((st) => String(st.run ?? '').includes('release-publish-engine.mjs checksums'));
     expect(checksumStep?.run).toContain('--root release-src');
+    // Build jobs hold no credentials and must build the pinned release commit at root.
+    for (const buildJob of ['build-engine', 'build-skill']) {
+      const checkouts = release.jobs[buildJob].steps.filter((st) => String(st.uses ?? '').startsWith('actions/checkout@'));
+      expect(checkouts.length, buildJob).toBe(1);
+      expect(checkouts[0].with.ref, buildJob).toBe('${{ needs.gates.outputs.sha }}');
+      expect(checkouts[0].with.path, buildJob).toBeUndefined();
+    }
+    const installStep = release.jobs['build-skill'].steps.find((st) => String(st.run ?? '').includes('bun install'));
+    expect(installStep?.run).toContain('--frozen-lockfile');
   });
 
   // REN-2843: promotion moves stable only through the release environment,
