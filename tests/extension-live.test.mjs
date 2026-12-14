@@ -684,7 +684,7 @@ describe('Live worker', () => {
   const wait = () => new Promise((resolve) => setTimeout(resolve, 20));
   // Every storage call answers a little later, as Chrome's does, so writes that overlap really overlap.
   const later = (value) => new Promise((resolve) => setTimeout(() => resolve(value), 2));
-  async function liveWorker() {
+  async function liveWorker({ local = {}, ack = { ok: true }, url = 'http://localhost:5173/' } = {}) {
     const heard = { connect: [], committed: [] };
     const scripts = [];
     const told = [];
@@ -693,25 +693,32 @@ describe('Live worker', () => {
     const kept = {};
     const requests = [];
     const account = { hold: null };
-    const tabs = { active: true, captured: 0 };
+    const tabs = { active: true, captured: 0, url, ack };
     globalThis.chrome = {
       runtime: { id: 'ext', onConnect: { addListener: (f) => heard.connect.push(f) }, getURL: (path) => `chrome-extension://ext/${path}` },
-      webNavigation: { onCommitted: { addListener: (f) => heard.committed.push(f) }, async getFrame({ tabId }) { return { url: 'http://localhost:5173/', documentId: `doc-${tabId}` }; } },
+      webNavigation: { onCommitted: { addListener: (f) => heard.committed.push(f) }, async getFrame({ tabId }) { return { url: tabs.url, documentId: `doc-${tabId}` }; } },
       tabs: {
         onRemoved: { addListener() {} },
-        async sendMessage(tabId, message, options) { told.push([tabId, options?.documentId, message.liveLoop]); },
+        async sendMessage(tabId, message, options) { told.push([tabId, options?.documentId, message.liveLoop]); return tabs.ack; },
         async create({ url }) { opened.push(url); },
         async get(id) { return { id, windowId: 1, active: tabs.active }; },
         async captureVisibleTab() { tabs.captured++; return 'data:image/png;base64,AAAA'; },
       },
       scripting: { async executeScript({ target, files, func }) { scripts.push(files ? 'files' : String(func).includes('quiet') ? 'quiet' : 'probe'); return [{ result: scripts.includes('files'), documentId: `doc-${target.tabId}` }]; } },
-      storage: { session: {
-        async get(key) { return later({ [key]: kept[key] }); },
-        async set(values) { await later(); Object.assign(kept, values); },
-        async remove(key) { await later(); delete kept[key]; },
-      } },
+      storage: {
+        session: {
+          async get(key) { return later({ [key]: kept[key] }); },
+          async set(values) { await later(); Object.assign(kept, values); },
+          async remove(key) { await later(); delete kept[key]; },
+        },
+        local: {
+          async get(key) { return later({ [key]: local[key] }); },
+          async set(values) { await later(); Object.assign(local, values); },
+          async remove(key) { await later(); delete local[key]; },
+        },
+      },
     };
-    const { serveLive } = await import('../extension/account/live/worker.js');
+    const { serveLive } = await import(`../extension/account/live/worker.js?${Math.random()}`);
     const served = serveLive({
       chosen: Promise.resolve(),
       signIn: async () => { signIns++; },
@@ -734,7 +741,7 @@ describe('Live worker', () => {
     };
     const start = (tabId) => served.start(tabId);
     const navigate = (tabId) => { for (const f of heard.committed) f({ tabId, frameId: 0 }); };
-    return { connect, start, navigate, requests, account, tabs, notice: served.notice, scripts, told, opened, signIns: () => signIns };
+    return { connect, start, navigate, requests, account, tabs, notice: served.notice, scripts, told, opened, local, signIns: () => signIns };
   }
   const pillIn = (tabId, documentId = `doc-${tabId}`) => ({ id: 'ext', tab: { id: tabId }, frameId: 0, documentId, url: 'http://localhost:5173/' });
   const draw = { draw: { id: 1, action: 'bolder', ask: '', pick: { label: 'Hero', url: 'http://localhost:5173/', html: '<section></section>', css: '' } } };
@@ -791,6 +798,44 @@ describe('Live worker', () => {
     await w.notice(front, null);
     await slow;
     assert.deepEqual(w.told.at(-1), [7, 'doc-7', { notice: null }]);
+  });
+
+  it('shows the Loop install notice at most once across origins and browser restarts, and only marks it once acknowledged', async () => {
+    const local = {};
+    // A failed delivery does not burn the one-time notice.
+    const dropped = await liveWorker({ local, ack: null });
+    await dropped.notice({ tabId: 7, docId: 'doc-7' }, { loop: 'absent' });
+    assert.equal(local.liveLoopAbsentSeen, undefined, 'unacknowledged delivery does not persist seen');
+
+    // A clear overtaking the notice before delivery also does not burn it.
+    const cleared = await liveWorker({ local });
+    const raced = cleared.notice({ tabId: 7, docId: 'doc-7' }, { loop: 'absent' });
+    await cleared.notice({ tabId: 7, docId: 'doc-7' }, null);
+    await raced;
+    assert.equal(local.liveLoopAbsentSeen, undefined, 'superseded absent notice does not persist seen');
+
+    // First acknowledged delivery shows once and persists across origins and restarts.
+    const first = await liveWorker({ local });
+    await Promise.all([
+      first.notice({ tabId: 7, docId: 'doc-7' }, { loop: 'absent' }),
+      first.notice({ tabId: 8, docId: 'doc-8' }, { loop: 'absent' }),
+    ]);
+    assert.deepEqual(first.told, [[7, 'doc-7', { notice: { loop: 'absent' } }]], 'concurrent absent notices only show once');
+    assert.equal(local.liveLoopAbsentSeen, true);
+
+    // Another localhost origin without clicking Close: no injection, no notice.
+    first.tabs.url = 'http://localhost:3000/';
+    await first.notice({ tabId: 9, docId: 'doc-9' }, { loop: 'absent' });
+    assert.equal(first.told.length, 1);
+
+    // Next Chrome launch (fresh worker sharing chrome.storage.local): zero injection, zero notice.
+    const relaunched = await liveWorker({ local });
+    await relaunched.notice({ tabId: 10, docId: 'doc-10' }, { loop: 'absent' });
+    assert.deepEqual([relaunched.scripts, relaunched.told], [[], []]);
+
+    // Dev server-mismatch notice (`found`) is unaffected by the one-time install marker.
+    await relaunched.notice({ tabId: 10, docId: 'doc-10' }, { loop: 'absent', found: 'staging' });
+    assert.deepEqual(relaunched.told, [[10, 'doc-10', { notice: { loop: 'absent', found: 'staging' } }]]);
   });
 
   it('keeps each tab right when Live starts in one while another navigates', async () => {
