@@ -4025,7 +4025,10 @@ and `%LOCALAPPDATA%\Impeccable\Loop` on Windows. macOS keeps
 `~/Applications/Impeccable Loop.app/Contents/MacOS/loop-hook` and
 `~/Library/Application Support/Impeccable Reviews/Loop`.
 An isolated `IMPECCABLE_HOME` retains its existing `loop-support` override.
-Status and disconnect use the same paths as connect.
+Status and disconnect use the same paths as connect. An existing legacy Loop state directory
+is retained when the per-OS state directory does not yet exist, preserving saved
+connections and taste preferences. Readers, locks and writers share this choice;
+a per-OS state directory takes precedence once present.
 
 Hook commands retain `<helper> <harness> <kind>`. Only macOS emits the quarantine
 guard. Claude Code on Windows runs hooks in Git Bash: helper paths use forward

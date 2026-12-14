@@ -3750,32 +3750,35 @@ fn spec(io: &Io, agent: &Agent, helper: &Path) -> Spec {
 /// Loop's support folder path without creating it: under `<IMPECCABLE_HOME>/loop-support` when
 /// `IMPECCABLE_HOME` is isolated (`own_home`), so isolated runs never read or mutate
 /// real Loop.app records or trip on real Codex config-dir conflicts.
-fn support_path(io: &Io, home: &Path) -> PathBuf {
+fn support_location(io: &Io, home: &Path, os: &str) -> (PathBuf, &'static [&'static str]) {
     if crate::install_sign_in::own_home(&io.env) {
         if let Some(own) = io.env("IMPECCABLE_HOME").filter(|v| !v.is_empty()) {
-            return io.cwd.join(own).join("loop-support");
+            return (io.cwd.join(own), &["loop-support"]);
         }
     }
-    let os = crate::loop_install::current_os();
-    if os != "macos" { return crate::loop_install::data_home(io, &os).join("Impeccable/Loop"); }
-    SUPPORT.iter().fold(home.join(SUPPORT_PARENT), |d, part| d.join(part))
+    let legacy_parent = home.join(SUPPORT_PARENT);
+    if os != "macos" {
+        let parent = crate::loop_install::data_home(io, os);
+        // Preserve records from an existing home until this platform has its own state.
+        // Readers, locks and writers must all make this same choice: otherwise a refresh
+        // can strip a saved preference after reading a different directory from connect.
+        let legacy = SUPPORT.iter().fold(legacy_parent.clone(), |d, part| d.join(part));
+        if parent.join("Impeccable/Loop").exists() || !legacy.is_dir() {
+            return (parent, &["Impeccable", "Loop"]);
+        }
+    }
+    (legacy_parent, &SUPPORT)
+}
+
+fn support_path(io: &Io, home: &Path) -> PathBuf {
+    let (parent, parts) = support_location(io, home, &crate::loop_install::current_os());
+    parts.iter().fold(parent, |dir, part| dir.join(part))
 }
 
 /// Loop's support folder, made safe before anything else is written: each folder is the
 /// person's own and never a symlink, and the folders are 0700.
 fn support_dir(io: &Io, home: &Path) -> Result<PathBuf> {
-    let os = crate::loop_install::current_os();
-    let (parent, parts): (PathBuf, &[&str]) = if crate::install_sign_in::own_home(&io.env) {
-        if let Some(own) = io.env("IMPECCABLE_HOME").filter(|v| !v.is_empty()) {
-            (io.cwd.join(own), &["loop-support"])
-        } else {
-            (home.join(SUPPORT_PARENT), &SUPPORT)
-        }
-    } else if os != "macos" {
-        (crate::loop_install::data_home(io, &os), &["Impeccable", "Loop"])
-    } else {
-        (home.join(SUPPORT_PARENT), &SUPPORT)
-    };
+    let (parent, parts) = support_location(io, home, &crate::loop_install::current_os());
     fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
     let mut dir = parent;
     for part in parts {
@@ -5098,5 +5101,37 @@ mod account_tests {
         let text = status_text(&v, &std::collections::HashMap::new());
         assert!(text.contains("/Users/test/.local/bin/impeccable"), "{text}");
         assert!(text.contains("0.1.30"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod support_location_tests {
+    use super::*;
+
+    #[test]
+    fn platform_state_preserves_legacy_records_until_a_platform_root_exists() {
+        for os in ["linux", "windows"] {
+            let home = std::env::temp_dir().join(format!("loop-state-root-{}-{os}", std::process::id()));
+            let env = std::collections::HashMap::from([
+                ("HOME".into(), home.display().to_string()),
+                ("USERPROFILE".into(), home.display().to_string()),
+                ("LOCALAPPDATA".into(), home.join("Local App Data").display().to_string()),
+                ("XDG_DATA_HOME".into(), home.join("xdg data").display().to_string()),
+            ]);
+            let (io, _) = Io::captured("", home.clone(), env);
+            let path = || {
+                let (parent, parts) = support_location(&io, &home, os);
+                parts.iter().fold(parent, |dir, part| dir.join(part))
+            };
+            let canonical = crate::loop_install::data_home(&io, os).join("Impeccable/Loop");
+            assert_eq!(path(), canonical);
+            let legacy = home.join("Library/Application Support/Impeccable Reviews/Loop");
+            fs::create_dir_all(&legacy).unwrap();
+            fs::write(legacy.join("connect.json"), r#"{"taste":{}}"#).unwrap();
+            assert_eq!(path(), legacy);
+            fs::create_dir_all(&canonical).unwrap();
+            assert_eq!(path(), canonical);
+            fs::remove_dir_all(home).unwrap();
+        }
     }
 }
