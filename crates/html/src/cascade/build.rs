@@ -1313,7 +1313,7 @@ fn compute_styles(
                 "em" | "i" | "cite" | "dfn" | "var" | "address" => {
                     values.insert("fontStyle".to_string(), "italic".to_string());
                 }
-                "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if !specified_map.contains_key("fontSize") => {
                     let factor = match tag.as_str() {
                         "h1" => 2.0,
                         "h2" => 1.5,
@@ -1337,8 +1337,24 @@ fn compute_styles(
             }
         }
         let mut layers_unknown = false;
+        // Resolve an author-declared fontSize first so em-based properties
+        // (letterSpacing, lineHeight) written earlier in the same block use
+        // the element's final font size regardless of declaration order.
+        if let Some(decl) = specified_map.get("fontSize") {
+            let next = normalize_static_css_value(
+                "fontSize",
+                &decl.value,
+                &custom_props,
+                parent_style.as_deref(),
+                Some(&values),
+                root_font_px,
+            );
+            let (next, unknown) = shorthand_slot_or_default("fontSize", next);
+            layers_unknown |= unknown;
+            values.insert("fontSize".to_string(), next);
+        }
         for (prop, decl) in specified_map {
-            if prop.starts_with("--") {
+            if prop.starts_with("--") || prop == "fontSize" {
                 continue;
             }
             let next = normalize_static_css_value(

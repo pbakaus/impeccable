@@ -55,4 +55,18 @@ h1, h2, h3 { font-size: inherit; font-weight: 400; }
         findings.iter().any(|f| f.antipattern == "flat-type-hierarchy"),
         "explicit font-size: inherit reset must override UA heading sizes: {findings:?}"
     );
+
+    // Declaration order: letter-spacing before author font-size on a heading must
+    // resolve em against the author font-size (16px -> 0.64px = 0.04em), not UA 32px.
+    let order = r#"<!doctype html><html><head><style>
+body { font-size: 16px; }
+h1 { letter-spacing: 0.04em; font-size: 16px; }
+</style></head><body>
+<h1>A long sentence heading that exceeds twenty characters comfortably</h1>
+</body></html>"#;
+    let findings = detect_html_source(order, Path::new("order.html"), &DetectHtmlOptions::default());
+    assert!(
+        findings.iter().all(|f| f.antipattern != "wide-tracking"),
+        "letter-spacing before font-size must resolve against author font-size: {findings:?}"
+    );
 }
