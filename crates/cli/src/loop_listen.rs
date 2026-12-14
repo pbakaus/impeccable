@@ -23,15 +23,17 @@ use ureq::rustls;
 use url::Url;
 
 const USAGE: &str = "\
-Usage: impeccable loop listen [--wake <url>] [--exec <cmd>] [--workspace <slug>] [--once]
+Usage: impeccable loop listen [--wake <url>] [--exec <cmd>] [--workspace <slug>] [--replay] [--once]
 
-Listens for answered Loop cards and wakes your local or remote agent harness.
+Listens for newly answered Loop cards and wakes your local or remote agent harness.
+Starts from now by default (never replays older deliveries unless --replay is passed).
 Without --wake or --exec, writes one JSON notice per line to stdout.
 
 Options:
   --wake <url>       POST each zero-content delivery notice as JSON to <url> (http or https)
   --exec <cmd>       Run <cmd> for each delivery (JSON on stdin, IMPECCABLE_* env vars)
   --workspace <slug> Watch only one workspace ('-' for personal, or an org slug)
+  --replay           Also deliver pending notices that existed before listen started
   --once             Drain pending deliveries once and exit
 ";
 
@@ -49,6 +51,7 @@ struct Options {
     wake: Option<Url>,
     exec: Option<String>,
     workspace: Option<String>,
+    replay: bool,
     once: bool,
     help: bool,
 }
@@ -302,6 +305,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         wake: None,
         exec: None,
         workspace: None,
+        replay: false,
         once: false,
         help: false,
     };
@@ -312,6 +316,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
                 opts.help = true;
                 return Ok(opts);
             }
+            "--replay" => opts.replay = true,
             "--once" => opts.once = true,
             "--wake" => {
                 if opts.wake.is_some() {
@@ -471,6 +476,58 @@ fn events_url(issuer: &str, listener: &str, workspace: Option<&str>) -> String {
         url.push_str(ws);
     }
     url
+}
+
+/// Advances `tracker` past all deliveries that already exist when `loop listen` boots,
+/// without dispatching any of them, so fresh container/VM boots never replay historical cards.
+fn seed_cursor(
+    account: &Account,
+    opts: &Options,
+    tracker: &mut DeliveryTracker,
+    max_pages: usize,
+) -> Result<usize, String> {
+    let mut session = Session::load_quietly(account).map_err(|e| format_session_error(e).0)?;
+    session.client = impeccable_account::http::Client::with_deadline(account, Duration::from_secs(15));
+    let mut skipped = 0usize;
+    let mut page_after = tracker.cursor.clone();
+    let mut pages = 0usize;
+
+    loop {
+        pages += 1;
+        let url = deliveries_url(&account.issuer, opts.workspace.as_deref(), page_after.as_deref());
+        let body = session
+            .call(|client, token| client.get_json(&url, Some(token)))
+            .map_err(|e| format_session_error(e).0)?;
+        let items = body
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for raw in &items {
+            let Some(notice) = Notice::from_json(raw) else {
+                continue;
+            };
+            if !tracker.is_seen(&notice.id) {
+                tracker.record_done(&notice.id);
+                skipped += 1;
+            } else {
+                tracker.advance_cursor_if_unblocked(&notice.id);
+            }
+        }
+        match body.get("next").and_then(Value::as_str) {
+            Some(next) if !next.is_empty() && page_after.as_deref() != Some(next) => {
+                tracker.advance_cursor_if_unblocked(next);
+                page_after = Some(next.to_string());
+                if pages >= max_pages {
+                    return Err(format!(
+                        "Initial delivery backlog exceeded {max_pages} pages while seeding cursor."
+                    ));
+                }
+            }
+            _ => break,
+        }
+    }
+    Ok(skipped)
 }
 
 fn drain_deliveries(
@@ -723,6 +780,7 @@ fn listen_loop(
     };
     let mut backoff = Duration::from_secs(1);
     let mut sessions = 0usize;
+    let mut seeded = opts.replay;
 
     loop {
         if let Some(ref p) = pool {
@@ -754,7 +812,23 @@ fn listen_loop(
         let started = Instant::now();
         match WsClient::connect(&ws_url, &token) {
             Ok(mut ws) => {
-                if let Err(e) = drain_deliveries(
+                if !seeded {
+                    match seed_cursor(account, opts, &mut tracker, MAX_DRAIN_PAGES) {
+                        Ok(_) => seeded = true,
+                        Err(e) => {
+                            io.err(&format!("loop listen: {e}\n"));
+                            // Retry seeding on reconnect instead of falling through and replaying history.
+                            if let Some(limit) = max_sessions {
+                                if sessions >= limit {
+                                    return Err(e);
+                                }
+                            }
+                            std::thread::sleep(backoff);
+                            backoff = (backoff * 2).min(Duration::from_secs(30));
+                            continue;
+                        }
+                    }
+                } else if let Err(e) = drain_deliveries(
                     account,
                     opts,
                     &mut tracker,
@@ -1535,6 +1609,8 @@ mod tests {
         assert_eq!(ok.wake.unwrap().as_str(), "http://127.0.0.1:3773/wake");
         assert_eq!(ok.workspace.as_deref(), Some("my-org"));
         assert!(ok.once);
+        assert!(!ok.replay);
+        assert!(parse_args(&s(&["--replay"])).unwrap().replay);
         assert!(parse_args(&s(&["--wake", "file:///etc/passwd"])).is_err());
         assert!(parse_args(&s(&["--workspace", "../bad"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
@@ -1613,6 +1689,8 @@ mod tests {
             login: 1,
             signed_out_at: 0,
             file_until_signed: false,
+            keychain_migration_attempted: false,
+            pending_file_cleanup: false,
         };
         let secret = impeccable_account::store::Secret {
             generation: 1,
@@ -1667,22 +1745,17 @@ mod tests {
 
         let wake_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
         let wake_bodies_srv = wake_bodies.clone();
-        let (wake1_tx, wake1_rx) = mpsc::channel::<()>();
         let wake_thread = std::thread::spawn(move || {
-            for idx in 0..2 {
-                let (mut s, _) = wake_listener.accept().unwrap();
-                let body = read_http_body(&mut s);
-                if let Ok(v) = serde_json::from_str::<Value>(&body) {
-                    wake_bodies_srv.lock().unwrap().push(v);
-                }
-                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok");
-                let _ = s.flush();
-                if idx == 0 {
-                    let _ = wake1_tx.send(());
-                }
+            let (mut s, _) = wake_listener.accept().unwrap();
+            let body = read_http_body(&mut s);
+            if let Ok(v) = serde_json::from_str::<Value>(&body) {
+                wake_bodies_srv.lock().unwrap().push(v);
             }
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok");
+            let _ = s.flush();
         });
 
+        let (seeded_tx, seeded_rx) = mpsc::channel::<()>();
         let api_thread = std::thread::spawn(move || {
             let mut delivery_calls = 0usize;
             let mut ws_handle = None;
@@ -1695,9 +1768,9 @@ mod tests {
                 if first_line.starts_with("GET /cli/v1/needs-you/events") {
                     assert!(req.contains("Authorization: Bearer cli-test-token"));
                     respond_ws_upgrade(&mut s, &req);
-                    let rx = wake1_rx;
+                    let rx = seeded_rx;
                     ws_handle = Some(std::thread::spawn(move || {
-                        // Wait until wake #1 finishes and the main loop records its completion.
+                        // Wait until initial cursor seed finishes, then push a live delivery refresh.
                         rx.recv_timeout(Duration::from_secs(5)).unwrap();
                         std::thread::sleep(Duration::from_millis(80));
                         write_server_frame(&mut s, 0x1, br#"{"refresh":"deliveries"}"#);
@@ -1716,6 +1789,7 @@ mod tests {
                 if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
                     delivery_calls += 1;
                     let body = if delivery_calls == 1 {
+                        // Pre-existing historical delivery: must seed cursor WITHOUT waking.
                         json!({
                             "items": [{
                                 "id": "01a26600-0000-7000-8000-000000000001",
@@ -1734,7 +1808,7 @@ mod tests {
                                 "id": "01a26600-0000-7000-8000-000000000002",
                                 "itemId": "01a26600-0000-7000-8000-0000000000bb",
                                 "workspace": "my-org",
-                                "state": "open",
+                                "state": "answered",
                                 "questionKey": "t3-thread-2",
                                 "session": "t3-agent"
                             }],
@@ -1748,6 +1822,9 @@ mod tests {
                         body
                     );
                     s.write_all(resp.as_bytes()).unwrap();
+                    if delivery_calls == 1 {
+                        let _ = seeded_tx.send(());
+                    }
                 }
             }
             if let Some(h) = ws_handle {
@@ -1763,6 +1840,7 @@ mod tests {
             wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
             exec: None,
             workspace: None,
+            replay: false,
             once: false,
             help: false,
         };
@@ -1773,11 +1851,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
 
         let received = wake_bodies.lock().unwrap();
-        assert_eq!(received.len(), 2);
-        assert_eq!(received[0]["itemId"], "01a26600-0000-7000-8000-0000000000aa");
-        assert_eq!(received[0]["questionKey"], "t3-thread-1");
-        assert_eq!(received[1]["itemId"], "01a26600-0000-7000-8000-0000000000bb");
-        assert_eq!(received[1]["workspace"], "my-org");
+        assert_eq!(received.len(), 1, "must skip pre-existing backlog and wake only for new delivery");
+        assert_eq!(received[0]["itemId"], "01a26600-0000-7000-8000-0000000000bb");
+        assert_eq!(received[0]["workspace"], "my-org");
     }
 
     #[test]
@@ -1858,6 +1934,7 @@ mod tests {
             wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
             exec: None,
             workspace: None,
+            replay: false,
             once: true,
             help: false,
         };
@@ -1938,6 +2015,7 @@ mod tests {
             wake: None,
             exec: None,
             workspace: None,
+            replay: false,
             once: true,
             help: false,
         };
@@ -2075,6 +2153,7 @@ mod tests {
             // 600ms command; WS Pong must return well before the command exits.
             exec: Some("sleep 0.6".into()),
             workspace: None,
+            replay: true,
             once: false,
             help: false,
         };
@@ -2290,6 +2369,7 @@ mod tests {
             wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
             exec: Some(format!("echo ran >> {}", exec_log.display())),
             workspace: None,
+            replay: false,
             once: true,
             help: false,
         };
@@ -2315,5 +2395,117 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         assert_eq!(runs.lines().count(), 1, "expected --exec to run exactly once, got: {runs:?}");
         assert_eq!(wake_attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn reconnect_after_initial_seed_drains_missed_deliveries() {
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        let wake_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let wake_addr = wake_listener.local_addr().unwrap();
+
+        let wake_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let wake_bodies_srv = wake_bodies.clone();
+        let wake_thread = std::thread::spawn(move || {
+            let (mut s, _) = wake_listener.accept().unwrap();
+            let body = read_http_body(&mut s);
+            if let Ok(v) = serde_json::from_str::<Value>(&body) {
+                wake_bodies_srv.lock().unwrap().push(v);
+            }
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok");
+            let _ = s.flush();
+        });
+
+        let api_thread = std::thread::spawn(move || {
+            let mut ws_sessions = 0usize;
+            let mut delivery_calls = 0usize;
+            let mut handles = Vec::new();
+            while ws_sessions < 2 || delivery_calls < 2 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    ws_sessions += 1;
+                    respond_ws_upgrade(&mut s, &req);
+                    let sess = ws_sessions;
+                    handles.push(std::thread::spawn(move || {
+                        let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+                        // Wait for client's initial text "ping" (sent after seed / reconnect drain).
+                        let _ = read_client_frame(&mut s);
+                        if sess == 1 {
+                            // Drop abruptly (1006/1011) so listen_loop reconnects for session 2.
+                            write_server_frame(&mut s, 0x8, &1011u16.to_be_bytes());
+                        } else {
+                            std::thread::sleep(Duration::from_millis(120));
+                            write_server_frame(&mut s, 0x8, &1000u16.to_be_bytes());
+                        }
+                    }));
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    let body = if delivery_calls == 1 {
+                        // Pre-boot historical delivery: skipped during seed_cursor.
+                        json!({
+                            "items": [{
+                                "id": "01a26600-0000-7000-8000-000000000601",
+                                "itemId": "card-old",
+                                "workspace": "-",
+                                "state": "answered",
+                                "questionKey": null,
+                                "session": null
+                            }],
+                            "next": null
+                        })
+                    } else {
+                        // Reconnect drain after seed: MUST ask with after=0601 and wake for 0602.
+                        assert!(first_line.contains("after=01a26600-0000-7000-8000-000000000601"));
+                        json!({
+                            "items": [{
+                                "id": "01a26600-0000-7000-8000-000000000602",
+                                "itemId": "card-missed-while-disconnected",
+                                "workspace": "-",
+                                "state": "answered",
+                                "questionKey": null,
+                                "session": null
+                            }],
+                            "next": null
+                        })
+                    }
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    s.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-reconn-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let issuer = format!("http://{api_addr}");
+        let account = seed_signed_in_account(&tmp, &issuer);
+        let opts = Options {
+            wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
+            exec: None,
+            workspace: None,
+            replay: false,
+            once: false,
+            help: false,
+        };
+        let (mut io, _captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        listen_loop(&account, &opts, &mut io, Some(2), RETRY_INTERVAL).unwrap();
+        api_thread.join().unwrap();
+        wake_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let received = wake_bodies.lock().unwrap();
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0]["itemId"], "card-missed-while-disconnected");
     }
 }
