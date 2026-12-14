@@ -138,6 +138,37 @@ function npmPublish(dir) {
   if (r.status !== 0) throw new Error(`npm publish failed in ${dir} (exit ${r.status})`);
 }
 
+/**
+ * Record engine-checksums.txt and verify the release, checksums, and npm
+ * platform packages agree. Immediately after `npm publish`, the registry can
+ * take a few minutes to index newly published versions; poll while only npm
+ * packages are missing until `timeoutMs` elapses. Any non-npm mismatch fails
+ * immediately.
+ */
+export async function recordAndVerifyChecksums(version, {
+  root = ROOT,
+  timeoutMs = 5 * 60_000,
+  intervalMs = 10_000,
+  record = recordEngineChecksums,
+  check = checkEngineRelease,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  now = Date.now,
+  log = console.log,
+} = {}) {
+  await record({ version, root });
+  const deadline = now() + timeoutMs;
+  for (;;) {
+    const result = await check({ version, root });
+    if (result.ok) return result;
+    const onlyNpm = result.missing.length > 0 && result.missing.every((m) => m.kind === 'npm');
+    if (!onlyNpm || now() >= deadline) {
+      throw new Error(`engine ${version} is incomplete after publishing: ${result.missing.map((m) => m.what).join('; ')}`);
+    }
+    log(`waiting for npm to index ${result.missing.map((m) => m.what).join(', ')}`);
+    await sleep(intervalMs);
+  }
+}
+
 async function main(argv) {
   const [command, ...rest] = argv;
   const value = (name) => {
@@ -162,9 +193,7 @@ async function main(argv) {
   } else if (command === 'checksums') {
     const version = need('--engine');
     const root = value('--root') ? path.resolve(value('--root')) : ROOT;
-    await recordEngineChecksums({ version, root });
-    const result = await checkEngineRelease({ version, root });
-    if (!result.ok) throw new Error(`engine ${version} is incomplete after publishing: ${result.missing.map((m) => m.what).join('; ')}`);
+    await recordAndVerifyChecksums(version, { root });
     console.log(`✓ engine ${version}: release, npm packages and engine-checksums.txt agree`);
   } else {
     throw new Error('usage: release-publish-engine.mjs <layout|reuse|npm|checksums> …');

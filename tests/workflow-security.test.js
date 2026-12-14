@@ -88,6 +88,17 @@ describe('workflow execution boundaries', () => {
     }
     const installStep = release.jobs['build-skill'].steps.find((st) => String(st.run ?? '').includes('bun install'));
     expect(installStep?.run).toContain('--frozen-lockfile');
+    // Tarball publish must use a leading ./ so npm does not parse dir/file.tgz as a GitHub repo shorthand,
+    // and publish-plan must dry-run that exact path so dry runs catch path regressions.
+    const npmShimStep = publish.steps.find((st) => String(st.run ?? '').includes('npm publish'));
+    expect(npmShimStep?.run).toContain('"./skill-dist/impeccable-${VERSION}.tgz"');
+    const dryRunTarballStep = release.jobs['publish-plan'].steps.find((st) => String(st.run ?? '').includes('npm publish'));
+    expect(dryRunTarballStep?.run).toContain('"./skill-dist/impeccable-${VERSION}.tgz"');
+    expect(dryRunTarballStep?.run).toContain('--dry-run');
+    // Resuming after skill-v<version> is already published must verify and hash the published bundle.
+    const verifyPublishedStep = publish.steps.find((st) => st.name === 'Verify the published skill bundle');
+    expect(verifyPublishedStep?.if).toContain("steps.skill.outputs.state == 'published'");
+    expect(verifyPublishedStep?.run).toContain('release-publish-skill.mjs verify');
   });
 
   // REN-2843: promotion moves stable only through the release environment,

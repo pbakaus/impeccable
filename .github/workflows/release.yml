@@ -52,6 +52,11 @@ on:
         required: true
         type: boolean
         default: true
+      resume:
+        description: Resume a partially published release at the exact same commit (allows existing tags only if they point at HEAD)
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -133,10 +138,12 @@ jobs:
           VERSION: ${{ inputs.version }}
           ENGINE: ${{ inputs.engine_version }}
           CHANNEL: ${{ inputs.channel }}
+          RESUME: ${{ inputs.resume }}
         run: |
           set -uo pipefail
           args=(--version "$VERSION" --channel "$CHANNEL" --root release-src --changelog changelog.html --json)
           [ -z "$ENGINE" ] || args+=(--engine-version "$ENGINE")
+          [ "$RESUME" != "true" ] || args+=(--allow-existing-tags-at-head)
           node scripts/release-gates.mjs "${args[@]}" > gates.json
           status=$?
           node -e '
@@ -284,6 +291,19 @@ jobs:
       SHA: ${{ needs.gates.outputs.sha }}
       RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: skill-unsigned
+          path: skill-dist
+      - name: Verify publish tarball paths (dry run)
+        run: |
+          set -euo pipefail
+          [ -f ./skill-dist/universal.zip ] || { echo "::error::missing ./skill-dist/universal.zip"; exit 1; }
+          [ -f "./skill-dist/impeccable-${VERSION}.tgz" ] || { echo "::error::missing ./skill-dist/impeccable-${VERSION}.tgz"; exit 1; }
+          npm publish "./skill-dist/impeccable-${VERSION}.tgz" --dry-run --access public --tag beta
       - name: What the approval would release, and each publish step's plan
         run: |
           set -euo pipefail
@@ -518,11 +538,23 @@ jobs:
             tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/skill-v${VERSION}" --jq .sha)"
             [ "$tagged" = "$SHA" ] || { echo "::error::tag skill-v${VERSION} points at ${tagged}, not this run's ${SHA}"; exit 1; }
           fi
+      # A rerun or fresh run after skill-v<version> is already published: verify
+      # the published bundle's signature and tag target, and hash those exact
+      # bytes for the beta pointer (rebuilt zips can differ in entry mtimes).
+      - name: Verify the published skill bundle
+        if: steps.skill.outputs.state == 'published'
+        run: |
+          set -euo pipefail
+          mkdir -p signed
+          gh release download "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --dir signed --pattern universal.zip --pattern universal.zip.sig.json
+          node scripts/release-publish-skill.mjs verify --version "$VERSION" --zip signed/universal.zip --sig signed/universal.zip.sig.json
+          tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/skill-v${VERSION}" --jq .sha)"
+          [ "$tagged" = "$SHA" ] || { echo "::error::tag skill-v${VERSION} points at ${tagged}, not this run's ${SHA}"; exit 1; }
       - name: Sign the bundle
         if: steps.skill.outputs.state == 'none'
         id: sign
         env:
-          # Only if Paul moves the key into this environment (his decision);
+          # Only if the signing key is configured in this environment;
           # without it the job stops here for local signing.
           SKILL_SIGNING_KEY: ${{ secrets.SKILL_SIGNING_KEY }}
         run: |
@@ -531,6 +563,10 @@ jobs:
           code=$?
           echo "needs_local=$([ "$code" = 3 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           [ "$code" = 0 ] || [ "$code" = 3 ] || exit "$code"
+          set -e
+          if [ "$code" = 0 ]; then
+            node scripts/release-publish-skill.mjs verify --version "$VERSION" --zip skill-dist/universal.zip --sig skill-dist/universal.zip.sig.json
+          fi
       - name: Hand the bundle over for local signing
         if: steps.sign.outputs.needs_local == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -546,7 +582,7 @@ jobs:
             echo
             echo "1. Download the \`universal-zip-to-sign\` artifact from this run."
             echo "2. \`node scripts/sign-bundle.mjs ${VERSION} universal.zip\` (1Password)."
-            echo "3. \`gh release create skill-v${VERSION} --draft --target ${SHA} universal.zip universal.zip.sig.json\`"
+            echo "3. \`gh release create skill-v${VERSION} --draft --target ${SHA} --title \"Skill ${VERSION} (beta)\" --notes \"Signed bundle for release workflow\" universal.zip universal.zip.sig.json\`"
             echo "4. Rerun this job: it checks the draft holds this run's bundle and a valid signature, then publishes."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::error::No signing key in the release environment; the summary lists the local signing steps."
@@ -575,9 +611,18 @@ jobs:
           if npm view "impeccable@${VERSION}" version > /dev/null 2>&1; then
             echo "impeccable@${VERSION} is on npm"
           else
-            npm publish "skill-dist/impeccable-${VERSION}.tgz" --access public --provenance --tag beta
+            # Leading ./ is required: npm parses "dir/file.tgz" without it as a GitHub owner/repo shorthand.
+            npm publish "./skill-dist/impeccable-${VERSION}.tgz" --access public --provenance --tag beta
           fi
-          beta="$(npm view impeccable@beta version)"
+          beta=""
+          i=0
+          while [ "$i" -lt 30 ]; do
+            beta="$(npm view impeccable@beta version 2>/dev/null || true)"
+            [ "$beta" = "$VERSION" ] && break
+            echo "waiting for npm beta tag to reflect ${VERSION} (got '${beta}')"
+            sleep 10
+            i=$((i + 1))
+          done
           [ "$beta" = "$VERSION" ] || { echo "::error::npm's beta tag names ${beta}, not ${VERSION}"; exit 1; }
           latest="$(npm view impeccable@latest version)"
           [ "$latest" != "$VERSION" ] || { echo "::error::npm latest moved to ${VERSION}; a beta release must not move it"; exit 1; }
