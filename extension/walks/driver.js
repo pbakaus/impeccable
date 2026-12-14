@@ -2534,7 +2534,8 @@ export const ops = {
     // No field in the top document: the same helper in its frames, where a rich-text editor keeps its own.
     if (req.helper === 'typeInto' && result.value == null && fences === at) result = (await typeInFrames(source, at)) ?? result;
     // The page helper that fills a field leaves it focused: its name is kept for the end, as typing's is (Greptile on #1960).
-    if (req.helper === 'typeInto' && result.value) await markTyped(at);
+    // A field it refused (`{ blocked: 'secret' }`) was never filled.
+    if (req.helper === 'typeInto' && typeof result.value?.typed === 'string') await markTyped(at);
     return result.unserializableValue ? { unserializable: result.unserializableValue } : { value: result.value };
   },
 

@@ -1769,7 +1769,7 @@ describe('walk worker', () => {
         assert.equal(world.document.adoptedStyleSheets.length, 0, 'nor once the film ends');
         field.value = 'kept';
         for (const [helper, args] of [['typeInto', ['Secret', 'hunter2', false]], ['typeInto', ['Secret', 'hunter2', true, false]], ['fieldReads', [{ x: 1, y: 1 }]], ['fieldReads', [null, false]]]) {
-          assert.equal((await ops.evaluate({ helper, args })).value, null, `${helper} ${JSON.stringify(attrs)}`);
+          assert.deepEqual((await ops.evaluate({ helper, args })).value, helper === 'typeInto' ? { blocked: 'secret' } : null, `${helper} ${JSON.stringify(attrs)}`);
         }
         assert.deepEqual([field.value, field.focused], ['kept', false]);
         // A screen reader's keys never go there either: the server asks first, by name.
@@ -3867,8 +3867,9 @@ describe('walk worker', () => {
   });
 
   // A field the page helper filled (typeInto, through evaluate) is said at the end too, by the name another element gives
-  // it (aria-labelledby) where it has no label of its own (Greptile on #1960). fieldName runs here as the page would run it.
-  it('says at its end a field the page helper filled, by the name another element gives it', async () => {
+  // it (aria-labelledby) where it has no label of its own (Greptile on #1960), and one it refused as a secret is not.
+  // fieldName runs here as the page would run it.
+  for (const [answer, left, more] of [[{ typed: 'tomorrow' }, ['Delivery date'], false], [{ blocked: 'secret' }, undefined, undefined]]) it(`says at its end a field the page helper ${answer.typed ? 'filled, by the name another element gives it' : 'refused, as none'}`, async () => {
     const { ops, current, rearm, dispatch, command } = await walked();
     await ops.close().catch(() => undefined);
     rearm();
@@ -3882,14 +3883,14 @@ describe('walk worker', () => {
     const field = { localName: 'input', shadowRoot: null, labels: [], getAttribute: (name) => (name === 'aria-labelledby' ? 'when' : null), ownerDocument: { getElementById: (id) => (id === 'when' ? label : null) } };
     answers['Runtime.evaluate'] = (params) => {
       if (/function fieldName/.test(params.expression)) return { result: { value: vm.runInNewContext(params.expression, { document: { activeElement: field, body: {} } }) } };
-      if (/typeInto/.test(params.expression)) return { result: { value: { typed: 'tomorrow' } } };
+      if (/typeInto/.test(params.expression)) return { result: { value: answer } };
       return was(params);
     };
     try {
       await ops.evaluate({ helper: 'typeInto', args: ['When', 'tomorrow', false] });
       await command('stop');
       await settle(20);
-      assert.deepEqual([current().state, current().left, current().leftMore], ['stopped', ['Delivery date'], false]);
+      assert.deepEqual([current().state, current().left, current().leftMore], ['stopped', left, more]);
     } finally {
       answers['Runtime.evaluate'] = was;
     }
