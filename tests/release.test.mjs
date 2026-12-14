@@ -476,16 +476,58 @@ describe('release.mjs guards', () => {
     git(workDir, 'push', '-q', 'origin', 'main');
   };
 
-  it('refuses release notes that name Pro or an account while sign-in is off', () => {
+  it('refuses release notes that name Pro or an account (free-only changelog gate)', () => {
     preLaunchEntry();
     const { code, stderr, stdout } = runRelease(workDir, 'cli');
     assert.equal(code, 1, stdout);
-    assert.match(stderr, /sign-in is not open yet/);
+    assert.match(stderr, /describe free features only/);
     assert.match(stderr, /"Pro"/);
     assert.match(stderr, /"sign in"/);
     assert.match(stderr, /"account"/);
+    assert.match(stderr, /changelog-free-ok/);
     assert.match(stderr, /--allow-prelaunch-copy/);
     assert.doesNotMatch(stdout, /Creating annotated tag/);
+  });
+
+  it('allows a genuinely free bullet via changelog-free-ok and strips the marker from notes and tweets', () => {
+    write('site/pages/changelog.astro', CHANGELOG.replace(
+      '<li><strong>New detect flags.</strong> Adds <code>--fast</code>.</li>',
+      '<li><!-- changelog-free-ok: explains <strong>offline account</strong> use --><strong>Offline detect.</strong> Runs locally without an account.</li>',
+    ));
+    git(workDir, 'commit', '-qam', 'free-ok marker');
+    git(workDir, 'push', '-q', 'origin', 'main');
+    const { code, stdout } = runRelease(workDir, 'cli');
+    assert.equal(code, 0, stdout);
+    assert.match(stdout, /allowed via changelog-free-ok/);
+    assert.doesNotMatch(stdout, /changelog-free-ok: explains/);
+    assert.doesNotMatch(stdout, /• offline account/);
+    assert.match(stdout, /• Offline detect/);
+  });
+
+  it('also enforces the free-only changelog gate on extension releases', () => {
+    const pristine = path.join(root, 'pristine-copy-gate');
+    const pristineOrigin = path.join(root, 'pristine-copy-gate-origin.git');
+    execFileSync('git', ['init', '--bare', pristineOrigin]);
+    fs.mkdirSync(path.join(pristine, 'src', 'outings'), { recursive: true });
+    git(pristine, 'init', '-b', 'main');
+    git(pristine, 'config', 'user.email', 'test@example.com');
+    git(pristine, 'config', 'user.name', 'Release Test');
+    fs.writeFileSync(path.join(pristine, 'src', 'outings', 'page-helpers.ts'), "export const PAGE_HELPERS_HASH = 'bbbb2222';\n");
+    git(pristine, 'add', '-A');
+    git(pristine, 'commit', '-m', 'helpers');
+    git(pristine, 'remote', 'add', 'origin', pristineOrigin);
+    git(pristine, 'push', '-u', 'origin', 'main');
+
+    write('site/pages/changelog.astro', `${CHANGELOG}<article>\n  <div class="changelog-version-header"><span class="cf-version">Extension v2.0.0</span></div>\n  <ul class="cf-items">\n    <li><strong>Account sync.</strong> Sign in to your Impeccable Pro account.</li>\n  </ul>\n</article>\n`);
+    write('extension/walks/page-helpers.js', "export const HASH = 'bbbb2222';\n");
+    git(workDir, 'add', '-A');
+    git(workDir, 'commit', '-m', 'extension pro copy');
+    git(workDir, 'push', '-q', 'origin', 'main');
+    const { code, stderr, stdout } = runReleaseWith({ PRISTINE_DIR: pristine }, workDir, 'extension');
+    assert.equal(code, 1, stdout);
+    assert.match(stderr, /describe free features only/);
+    assert.match(stderr, /"Pro"/);
+    assert.match(stderr, /"account"/);
   });
 
   it('catches a sign-in split across source lines, by a tag or by &nbsp;', () => {
@@ -502,11 +544,14 @@ describe('release.mjs guards', () => {
     assert.match(stderr, /item 3 "log in"/);
   });
 
-  it('ships pre-launch words with --allow-prelaunch-copy, and says so', () => {
+  it('ships Pro/account words with --allow-prelaunch-copy or --allow-pro-copy, and says so', () => {
     preLaunchEntry();
-    const { code, stdout } = runRelease(workDir, 'cli', '--allow-prelaunch-copy');
-    assert.equal(code, 0, stdout);
-    assert.match(stdout, /--allow-prelaunch-copy: shipping pre-launch words on purpose/);
+    const first = runRelease(workDir, 'cli', '--allow-prelaunch-copy');
+    assert.equal(first.code, 0, first.stdout);
+    assert.match(first.stdout, /--allow-pro-copy: shipping Pro\/account words on purpose/);
+    const second = runRelease(workDir, 'cli', '--allow-pro-copy');
+    assert.equal(second.code, 0, second.stdout);
+    assert.match(second.stdout, /--allow-pro-copy: shipping Pro\/account words on purpose/);
   });
 
   it('passes an entry with no pre-launch words', () => {
