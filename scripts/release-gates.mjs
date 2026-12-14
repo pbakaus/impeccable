@@ -166,16 +166,30 @@ function parseRemoteTags(output) {
   return byTag;
 }
 
+export const CHECKSUM_COPY_RE = /^(?:skill\/|(?:\.[a-z0-9-]+\/|plugin\/|cursor-plugin\/)skills\/impeccable\/|workspace\/custom-skills\/impeccable\/)scripts\/engine-checksums\.txt$/;
+
 export function tagsGate(root, version, { engineVersion, allowExistingTagsAtHead = false } = {}) {
   // Two-version mode tags the engine with its own number.
   const tags = [`engine-v${engineVersion ?? version}`, `skill-v${version}`, `cli-v${version}`];
   const head = allowExistingTagsAtHead ? git(root, ['rev-parse', 'HEAD']) : null;
+  const allowedTarget = (tag, target) => {
+    if (!allowExistingTagsAtHead) return false;
+    if (target === head) return true;
+    if (tag !== tags[0]) return false;
+    try {
+      git(root, ['merge-base', '--is-ancestor', target, head]);
+      const changed = git(root, ['diff', '--name-only', '--no-renames', `${target}..${head}`]);
+      return !!changed && changed.split('\n').every((file) => CHECKSUM_COPY_RE.test(file));
+    } catch {
+      return false;
+    }
+  };
   const taken = [];
   const resumed = [];
   for (const tag of tags) {
     try {
       const target = git(root, ['rev-parse', '-q', '--verify', `refs/tags/${tag}^{commit}`]);
-      if (allowExistingTagsAtHead && target === head) resumed.push(`${tag} (local)`);
+      if (allowedTarget(tag, target)) resumed.push(`${tag} (local)`);
       else taken.push(`${tag} (local${allowExistingTagsAtHead ? ` -> ${target.slice(0, 9)}` : ''})`);
     } catch {}
   }
@@ -189,11 +203,11 @@ export function tagsGate(root, version, { engineVersion, allowExistingTagsAtHead
   for (const tag of tags) {
     if (!remoteTags.has(tag)) continue;
     const target = remoteTags.get(tag);
-    if (allowExistingTagsAtHead && target === head) resumed.push(`${tag} (origin)`);
+    if (allowedTarget(tag, target)) resumed.push(`${tag} (origin)`);
     else taken.push(`${tag} (origin${allowExistingTagsAtHead ? ` -> ${target.slice(0, 9)}` : ''})`);
   }
   if (taken.length) return refuse(`already tagged: ${taken.join(', ')}`);
-  if (resumed.length) return pass(`resuming at HEAD ${head.slice(0, 9)}; existing tags match HEAD: ${resumed.join(', ')}`);
+  if (resumed.length) return pass(`resuming at HEAD ${head.slice(0, 9)}; existing tags match the approved release lineage: ${resumed.join(', ')}`);
   return pass(`${tags.join(', ')} are free`);
 }
 
