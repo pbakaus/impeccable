@@ -606,6 +606,16 @@ fn after_login_skips_loop_offer_in_own_impeccable_home() {
 #[cfg(unix)]
 #[test]
 fn portable_fixture_install_update_and_digest_refusal() {
+    // Keep process-global proxy/environment tests from changing fixture downloads mid-run.
+    if std::env::var("IMPECCABLE_LOOP_ARCHIVE_CHILD").as_deref() != Ok("1") {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "loop_install::tests::portable_fixture_install_update_and_digest_refusal", "--nocapture"])
+            .env_clear().env("PATH", "/usr/bin:/bin")
+            .env("IMPECCABLE_LOOP_ARCHIVE_CHILD", "1")
+            .output().unwrap();
+        assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
     use std::net::TcpListener;
     use std::thread;
     for os in ["linux", "windows"] {
@@ -851,7 +861,7 @@ fn unreleased_platform_install_and_update_name_mcp_only() {
         let (source, home) = offer_io(&format!("unreleased-{os}"), false);
         for verb in ["install", "update"] {
             let (mut io, cap) = Io::captured("", home.clone(), source.env.clone());
-            assert_eq!(run_on_inner(&[verb.into()], &mut io, os, PINS), 1);
+            assert_eq!(run_on_inner(&[verb.into()], &mut io, os, ""), 1);
             let err = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
             assert!(err.starts_with(&format!("Impeccable Loop for {} isn't released yet.\n", if os == "linux" { "Linux" } else { "Windows" })), "{err}");
             assert!(err.contains("npx impeccable loop connect --mcp-only"), "{err}");
