@@ -832,7 +832,7 @@ fn why_a_journey_stopped_partway_is_said_but_never_counted_as_an_issue() {
             "stop": { "step": 3, "page": "/signup", "what": "Left: It wanted an account." },
         });
         answer(&fake, "GET", ONE, 200, status("done", outcome));
-        let out = impeccable(&env, &["journeys", "add a todo", "--url", "http://localhost:5173/todos", "--repo", "acme/storefront", "--cloud"])
+        let out = impeccable(&env, &["journeys", "add a todo", "--url", "http://localhost:5173/todos", "--repo", "acme/storefront"])
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&out.stdout).to_string();
