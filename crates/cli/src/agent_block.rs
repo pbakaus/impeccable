@@ -499,7 +499,7 @@ pub(crate) fn listing(io: &impeccable_common::Io) -> String {
     if let Some(cursor) = cursor_personal_file(io) {
         files.push(("Grok Build", cursor, Some(format!("this repository's {CURSOR_RULE}"))));
     }
-    let claude = crate::switch_sync::claude_root(io);
+    let claude = crate::switch_sync::claude_root(io).filter(|r| r.is_dir());
     if files.is_empty() && claude.is_none() {
         return "No agent's user-level rule file found.\n".into();
     }
@@ -519,13 +519,28 @@ pub(crate) fn listing(io: &impeccable_common::Io) -> String {
     if let Some(root) = claude {
         let shown = show_path(&root.join("settings.json"));
         if crate::switch_sync::claude_user_hook_wired(io, &root) {
-            let mut active = Vec::new();
-            if crate::loop_connect::taste_enabled_for(io, "claude", &root) {
-                active.push("taste");
+            let mut ids: Vec<String> = impeccable_account::switches::cached_read(
+                io,
+                None,
+                std::time::Instant::now(),
+            )
+            .map(|r| impeccable_account::switches::in_force(r).1)
+            .unwrap_or_default();
+            if crate::loop_connect::taste_enabled_for(io, "claude", &root)
+                && !ids.iter().any(|i| i == "taste")
+            {
+                ids.push("taste".into());
             }
-            if crate::loop_connect::loop_enabled_for(io, "claude", &root) {
-                active.push("loop");
+            if crate::loop_connect::loop_enabled_for(io, "claude", &root)
+                && !ids.iter().any(|i| i == "loop")
+            {
+                ids.push("loop".into());
             }
+            let active: Vec<&str> = CATALOG
+                .iter()
+                .filter(|(id, _, _)| ids.iter().any(|i| i == id))
+                .map(|(id, _, _)| *id)
+                .collect();
             let summary = if active.is_empty() {
                 "wired".to_string()
             } else {
@@ -737,18 +752,24 @@ mod tests {
     fn listing_reports_claude_code_session_start_hook() {
         let dir = std::env::temp_dir().join(format!("agent-block-listing-claude-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
         let claude = dir.join(".claude");
         let codex = dir.join(".codex");
-        fs::create_dir_all(&claude).unwrap();
-        fs::create_dir_all(&codex).unwrap();
         let env = std::collections::HashMap::from([
             ("HOME".to_string(), dir.display().to_string()),
             ("USERPROFILE".to_string(), dir.display().to_string()),
+            ("IMPECCABLE_HOME".to_string(), dir.join(".impeccable").display().to_string()),
+            ("IMPECCABLE_ACCOUNT_URL".to_string(), "https://api.impeccable.style".to_string()),
             ("CLAUDE_CONFIG_DIR".to_string(), claude.display().to_string()),
             ("CODEX_HOME".to_string(), codex.display().to_string()),
         ]);
         let (io, _) = impeccable_common::Io::captured("", dir.clone(), env);
 
+        // When neither ~/.codex nor ~/.claude exists, Claude is NOT listed.
+        assert_eq!(listing(&io), "No agent's user-level rule file found.\n");
+
+        fs::create_dir_all(&claude).unwrap();
+        fs::create_dir_all(&codex).unwrap();
         let before = listing(&io);
         assert!(before.contains("Codex (~/.codex/AGENTS.md): none\n"), "{before}");
         assert!(
@@ -764,6 +785,27 @@ mod tests {
         assert!(
             wired.contains("Claude Code (SessionStart hook in ~/.claude/settings.json): wired\n"),
             "{wired}"
+        );
+
+        // Cached personal How we build switches appear on Claude's row in catalog order.
+        let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
+        impeccable_account::store::private_dir(&account.dir()).unwrap();
+        let cached = serde_json::json!({
+            "issuer": account.issuer,
+            "fetchedAt": impeccable_account::session::now(),
+            "remote": { "rev": 1, "me": ["a11y", "browser"], "team": [], "teamSet": false }
+        });
+        impeccable_account::store::write_private(
+            &account.dir().join("agent-lines-personal.json"),
+            cached.to_string().as_bytes(),
+        )
+        .unwrap();
+        let with_switches = listing(&io);
+        assert!(
+            with_switches.contains(
+                "Claude Code (SessionStart hook in ~/.claude/settings.json): browser, a11y\n"
+            ),
+            "{with_switches}"
         );
 
         let _ = fs::remove_dir_all(&dir);
