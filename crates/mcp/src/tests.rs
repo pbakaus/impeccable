@@ -725,7 +725,12 @@ fn presence_records_ok_and_auth_answers_at_stdio() {
             }
             std::fs::remove_file(account.dir().join("state.json")).unwrap();
             send(tool_call(5, TOOL));
-            assert_eq!(receive()["id"], 5);
+            loop {
+                let reply = receive();
+                if reply["method"] == "notifications/tools/list_changed" { continue; }
+                assert_eq!(reply["id"], 5);
+                break;
+            }
             status("signed_out");
             drop(requests);
         });
