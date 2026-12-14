@@ -184,8 +184,8 @@ fn taken(answer: &Value, sent: &Value) -> String {
         (true, _) if answer["chrome"]["grants"] == false => {
             "Allowed. This version of the extension still needs you to press Start on the journey's page.".into()
         }
-        (true, "always") => "Allowed from now on. Chrome starts it in a moment.".into(),
-        (true, _) => "Allowed for this journey. Chrome starts it in a moment.".into(),
+        (true, "always") => "Allowed from now on. Chrome starts it once it's free.".into(),
+        (true, _) => "Allowed for this journey. Chrome starts it once it's free.".into(),
         (false, _) if answer["chrome"]["grants"] == false => {
             "Noted, but this version of the extension takes answers only in Chrome: answer it there.".into()
         }
@@ -282,7 +282,8 @@ pub(super) fn gave_up_line(v: &Value) -> Option<&'static str> {
 }
 
 /// Whether Chrome starts this journey by itself: it is connected, acts on
-/// grants, and the journey waits on nobody (its site was allowed up front).
+/// grants, and the journey waits on nobody (its site was allowed). Chrome
+/// starts it once it isn't walking another journey.
 pub(super) fn starts_by_itself(v: &Value) -> bool {
     v["chrome"]["connected"] == true && v["chrome"]["grants"] == true && v.get("needs").is_none()
 }

@@ -520,7 +520,10 @@ fn what_a_journey_waits_on_is_answered_from_the_terminal() {
     ] {
         let out = run(&[&["journeys"][..], args, &["--json"]].concat());
         assert_eq!(out.status.code(), Some(0), "{args:?}");
+        // The service answered "once" each time: an allow taken promises Chrome's start for when it is free.
+        let allowed = body.get("allow").is_some();
         assert_eq!(fake.record.lock().unwrap().bodies.last().cloned(), Some((ANSWER.to_string(), body)), "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr).contains("once it's free"), allowed, "{args:?}");
     }
     for (status, code) in [(409, "nothing-needed"), (404, "no-outing"), (422, "own-site"), (400, "bad-request"), (503, "not-started")] {
         answer(&fake, "POST", ANSWER, status, json!({ "error": code }));
@@ -568,8 +571,11 @@ fn what_a_journey_waits_on_is_answered_from_the_terminal() {
         // The line above the page's link.
         String::from_utf8_lossy(&out.stderr).lines().nth(1).unwrap_or_default().to_string()
     };
-    assert_ne!(sent_to(true, true), sent_to(false, true));
+    let by_itself = sent_to(true, true);
+    assert_ne!(by_itself, sent_to(false, true));
     assert_eq!(sent_to(true, false), sent_to(false, true));
+    // Chrome may be walking another journey: the start is promised for when it is free, never at once.
+    assert!(by_itself.contains("once it's free"), "{by_itself}");
     // One of Impeccable's own pages: Impeccable's browser is offered only where it can reach the page, never for an
     // address on this machine or the sign-in consent page.
     answer(&fake, "POST", START, 422, json!({ "error": "own-site" }));
@@ -577,6 +583,12 @@ fn what_a_journey_waits_on_is_answered_from_the_terminal() {
         (&["--url", "http://app.localhost:3000/"][..], false),
         (&["--url", "http://127.0.0.1:5173/app/OAuth/authorize"], false),
         (&["--url", "https://shop.example/app/oauth/authorize?x=1"], false),
+        // The consent page as the service reads the path: decoded once, any case, repeated or trailing slashes.
+        (&["--url", "https://shop.example/App//OAuth/authorize/"], false),
+        (&["--url", "https://shop.example/app%2Foauth/authorize"], false),
+        // A path that won't decode is refused the same way.
+        (&["--url", "https://shop.example/%E0%A4%A"], false),
+        (&["--url", "https://shop.example/%C3%28"], false),
         (&["--url", "https://p-12.impeccable.reviews/"], true),
         (&["--pr", "12"], true),
     ] {
@@ -654,10 +666,10 @@ fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
 
     // The command's own wait for Chrome runs out: called off, and why is what the last read said of Chrome, never
     // "no Chrome is connected" for one that is.
-    let gave_up = |chrome: Value| {
+    let gave_up = |chrome: Value, needs: Value| {
         started(&fake);
-        let mut v = waiting(Value::Null);
-        v.as_object_mut().unwrap().remove("needs");
+        let mut v = waiting(needs);
+        v.as_object_mut().unwrap().retain(|k, n| k != "needs" || !n.is_null());
         v["chrome"] = chrome;
         // A service that never sends `chrome`.
         v.as_object_mut().unwrap().retain(|k, c| k != "chrome" || !c.is_null());
@@ -672,11 +684,34 @@ fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
         String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or_default().to_string()
     };
     answer(&fake, "POST", "/cli/v1/journeys/j1/cancel", 200, json!({ "id": "j1", "state": "cancelled" }));
-    let away = gave_up(json!({ "connected": false, "seenAt": null, "grants": true }));
-    assert_eq!(gave_up(Value::Null), away);
-    let chrome_only = gave_up(json!({ "connected": true, "seenAt": null, "grants": false }));
-    let had_it = gave_up(json!({ "connected": true, "seenAt": null, "grants": true }));
-    assert!(away != chrome_only && away != had_it && chrome_only != had_it, "{away}\n{chrome_only}\n{had_it}");
+    let acts = json!({ "connected": true, "seenAt": null, "grants": true });
+    let away = gave_up(json!({ "connected": false, "seenAt": null, "grants": true }), Value::Null);
+    assert_eq!(gave_up(Value::Null, Value::Null), away);
+    let chrome_only = gave_up(json!({ "connected": true, "seenAt": null, "grants": false }), Value::Null);
+    let not_allowed = gave_up(acts.clone(), json!({ "kind": "site", "origin": "https://shop.example", "since": "2999-01-01T00:00:00.000Z" }));
+    assert!(away != chrome_only && away != not_allowed && chrome_only != not_allowed, "{away}\n{chrome_only}\n{not_allowed}");
+
+    // Allowed, to a Chrome that acts on it: it waits there while Chrome walks another journey, so the command keeps
+    // following it, past its own wait and never calling it off, until the service's own wait ends it.
+    started(&fake);
+    let mut v = waiting(Value::Null);
+    v.as_object_mut().unwrap().remove("needs");
+    v["chrome"] = acts;
+    answer(&fake, "GET", ONE, 200, v);
+    let (cancels, read) = (fake.hits("/cli/v1/journeys/j1/cancel"), fake.hits(ONE));
+    let child = impeccable(&env, &["journeys", "add a todo", "--url", "https://shop.example", "--repo", "acme/storefront", "--json"])
+        .env("IMPECCABLE_TEST_BROWSER_WAIT_MS", "0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    fake.wait_for_hits(ONE, read + 2);
+    let mut v = status("failed", Value::Null);
+    (v["error"], v["why"], v["steps"]) = (json!("no-browser"), json!("not-picked-up"), json!([]));
+    answer(&fake, "GET", ONE, 200, v);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!((out.status.code(), &stdout_json(&out)["state"]), (Some(1), &json!("failed")));
+    assert_eq!(fake.hits("/cli/v1/journeys/j1/cancel"), cancels);
 }
 
 #[test]

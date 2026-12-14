@@ -3949,7 +3949,9 @@ Impeccable.
   (one of the service's own pages, its pull request previews included; its
   line says to run the journey with `--cloud`, except for an address on this
   machine (`localhost`, `*.localhost`, loopback) or a path of
-  `/app/oauth/authorize`, whose line says to start at another address, and
+  `/app/oauth/authorize` (read as the service reads it: decoded once, any
+  case, repeated slashes as one, no trailing slash; a path that won't decode
+  counts too), whose line says to start at another address, and
   `journeys allow`, which doesn't know the address and names `--cloud` for a
   pull request preview only), `bad-request`, and 503
   `not-started` (the answer couldn't be kept just now; its line says to try
@@ -3994,7 +3996,11 @@ runs out (error `no-browser`, the journey called off), its line comes from
 the last read: Chrome not connected, or no `chrome` sent, keeps the general
 line; connected with `grants` false says nobody pressed Start; connected
 otherwise says nobody allowed the site (a `site` need standing) or that
-Chrome had it but didn't start it, in the words of `why`.
+Chrome had it but didn't start it, in the words of `why`. That wait doesn't
+run while the last read says Chrome is connected and acts on grants with no
+`needs` (the journey is allowed and waits for Chrome to finish another
+one): the command follows it on, within the 20-minute limit, until it starts
+or the service's own wait ends it (`failed`, `no-browser`, with `why`).
 
 `--pr`: a start refused `no-preview` is asked again (after 2 s, then
 doubling to every 15 s) for up to 3 minutes, with progress on stderr;
@@ -4101,8 +4107,8 @@ someone is at the terminal: never under `CI`, with `--json`, or when stdout
 is not a terminal. `IMPECCABLE_NO_BROWSER=1` opens nothing either (`--help`
 says both). A start with `--allow-site` whose answer says Chrome is
 connected and acts on grants (`chrome.connected` and `chrome.grants` true,
-no `needs`) opens nothing: Chrome starts it with no page, and the line above
-the link says so. The link is printed either way, with a line saying the journey
+no `needs`) opens nothing: Chrome starts it with no page once it isn't
+walking another journey, and the line above the link says so. The link is printed either way, with a line saying the journey
 waits in Chrome for that page to be opened when it was not. Followed with
 `--json`, stderr carries the start line, the link and one line at the end
 saying how it ended. Text from the service is printed without its

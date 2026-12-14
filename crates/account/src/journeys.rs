@@ -237,11 +237,42 @@ fn own_site_line(c: &Ctx) -> &'static str {
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
     };
-    if local || u.path().to_ascii_lowercase().contains("/app/oauth/authorize") {
+    if local || consent_path(u.path()) {
         "That address reads as one of Impeccable's own pages, so it can't be opened in your Chrome. Start the journey at another address of your app."
     } else {
         cloud
     }
+}
+
+/// Whether a path is the sign-in consent page as the service reads it:
+/// decoded once, lower case, repeated slashes as one, no trailing slash. A
+/// path that won't decode counts too: the service refuses it the same way.
+fn consent_path(path: &str) -> bool {
+    const CONSENT: &str = "/app/oauth/authorize";
+    let (bytes, mut out, mut i) = (path.as_bytes(), Vec::new(), 0);
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = path
+                .get(i + 1..i + 3)
+                .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+                .and_then(|h| u8::from_str_radix(h, 16).ok());
+            let Some(b) = hex else { return true };
+            out.push(b);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let Ok(decoded) = String::from_utf8(out) else { return true };
+    let mut path = String::new();
+    for c in decoded.to_lowercase().chars() {
+        if !(c == '/' && path.ends_with('/')) {
+            path.push(c);
+        }
+    }
+    let path = path.trim_end_matches('/');
+    path == CONSENT || path.strip_prefix(CONSENT).is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Why a journey that started ended `failed`, by the journey's own code.
@@ -1041,7 +1072,7 @@ fn journey(
     let words = if !chrome {
         "Watch it here:"
     } else if a.allow_site.is_some() && approve::starts_by_itself(&started) {
-        "Chrome starts it by itself in a moment, no click needed. Follow along here:"
+        "Chrome starts it by itself once it's free, no click needed. Follow along here:"
     } else if open(io, a.json, &hand_off) {
         "It's in your Chrome now:"
     } else {
@@ -1370,8 +1401,15 @@ fn watch(
                 }
                 // Only the person's Chrome can fail to turn up; the cloud
                 // browser's wait counts towards the overall timeout. A question
-                // open here is the person's time, not Chrome's.
-                if status.state == "waiting_for_browser" && chrome && limit.is_none() && asking.is_none() {
+                // open here is the person's time, not Chrome's. A journey allowed
+                // to a Chrome that acts on it waits there while Chrome walks
+                // another one: the service's own wait ends it, with why.
+                if status.state == "waiting_for_browser"
+                    && chrome
+                    && limit.is_none()
+                    && asking.is_none()
+                    && !approve::starts_by_itself(&status.raw)
+                {
                     let since = *waiting_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= browser_wait(io) {
                         // Why, from what the last read said of Chrome: connected or not.
