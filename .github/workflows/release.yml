@@ -316,10 +316,9 @@ jobs:
             echo
             echo "### Publish plan"
             echo "1. publish-engine: sign the Windows binary; tag engine-v${ENGINE} at ${SHA}; publish the GitHub release with the five binaries and .sha256; publish @impeccable/cli-<os>-<arch>@${ENGINE} (npm trusted publishing); record engine-checksums.txt"
-            echo "2. publish-skill: build:release with the recorded checksums; sign universal.zip; tag skill-v${VERSION} and cli-v${VERSION} as prereleases (--latest=false); npm publish the shim to the beta dist-tag"
+            echo "2. publish-skill: record checksums across all tracked copies on ${BRANCH} before tagging skill-v${VERSION} and cli-v${VERSION}; patch and sign universal.zip; tag skill-v${VERSION} and cli-v${VERSION} as prereleases (--latest=false); npm publish the shim to the beta dist-tag"
             echo "3. beta-pointer: require npm view impeccable@beta version == ${VERSION}; site PR from skill:publish-pointer ${VERSION} --channel beta, auto-merged only if published-skill-beta.json is the whole diff; wait for /api/version beta == ${VERSION}"
-            echo "4. checksums: commit ${ENGINE}'s recorded engine-checksums.txt to ${BRANCH} (the promote PR brings it to main)"
-            echo "5. pro-dispatch: dispatch the Pro repo engine bump rev=<engine-v${ENGINE} sha> asynchronously (Pro build follows independently; stable promotion gates on it)"
+            echo "4. pro-dispatch: dispatch the Pro repo engine bump rev=<engine-v${ENGINE} sha> asynchronously (Pro build follows independently; stable promotion gates on it)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The real path, and the one approval: Paul approves this job's deployment
@@ -514,6 +513,12 @@ jobs:
           set -euo pipefail
           node scripts/release-publish-skill.mjs patch --checksums release-src/skill/scripts/engine-checksums.txt \
             --zip skill-dist/universal.zip --tgz "skill-dist/impeccable-${VERSION}.tgz"
+      - name: Record the engine checksums on the release branch
+        id: checksums
+        env:
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: node scripts/release-finish.mjs checksums --branch "$BRANCH" --file release-src/skill/scripts/engine-checksums.txt --base "$SHA"
       - name: Does skill-v${{ env.VERSION }} already exist?
         id: skill
         run: |
@@ -524,7 +529,10 @@ jobs:
       # publish exactly what was signed, after checking it is this run's bundle.
       - name: Verify the locally signed bundle
         if: steps.skill.outputs.state == 'draft'
+        env:
+          TAG_SHA: ${{ steps.checksums.outputs.tag_sha }}
         run: |
+          [ -n "$TAG_SHA" ] || { echo "::error::missing checksum commit"; exit 1; }
           set -euo pipefail
           mkdir -p signed
           gh release download "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --dir signed --pattern universal.zip --pattern universal.zip.sig.json
@@ -532,24 +540,27 @@ jobs:
             || { echo "::error::the draft's universal.zip is not this run's bundle"; exit 1; }
           node scripts/release-publish-skill.mjs verify --version "$VERSION" --zip signed/universal.zip --sig signed/universal.zip.sig.json
           # The draft's tag must be this run's commit, so the release's source is
-          # what built the download. An existing tag has to resolve to $SHA; a
-          # draft with no tag yet gets $SHA as its target when it is published.
+          # what built the download. An existing tag has to resolve to $TAG_SHA; a
+          # draft with no tag yet gets $TAG_SHA as its target when it is published.
           if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/skill-v${VERSION}" > /dev/null 2>&1; then
             tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/skill-v${VERSION}" --jq .sha)"
-            [ "$tagged" = "$SHA" ] || { echo "::error::tag skill-v${VERSION} points at ${tagged}, not this run's ${SHA}"; exit 1; }
+            [ "$tagged" = "$TAG_SHA" ] || { echo "::error::tag skill-v${VERSION} points at ${tagged}, not this run's ${TAG_SHA}"; exit 1; }
           fi
       # A rerun or fresh run after skill-v<version> is already published: verify
       # the published bundle's signature and tag target, and hash those exact
       # bytes for the beta pointer (rebuilt zips can differ in entry mtimes).
       - name: Verify the published skill bundle
         if: steps.skill.outputs.state == 'published'
+        env:
+          TAG_SHA: ${{ steps.checksums.outputs.tag_sha }}
         run: |
+          [ -n "$TAG_SHA" ] || { echo "::error::missing checksum commit"; exit 1; }
           set -euo pipefail
           mkdir -p signed
           gh release download "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --dir signed --pattern universal.zip --pattern universal.zip.sig.json
           node scripts/release-publish-skill.mjs verify --version "$VERSION" --zip signed/universal.zip --sig signed/universal.zip.sig.json
           tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/skill-v${VERSION}" --jq .sha)"
-          [ "$tagged" = "$SHA" ] || { echo "::error::tag skill-v${VERSION} points at ${tagged}, not this run's ${SHA}"; exit 1; }
+          [ "$tagged" = "$TAG_SHA" ] || { echo "::error::tag skill-v${VERSION} points at ${tagged}, not this run's ${TAG_SHA}"; exit 1; }
       - name: Sign the bundle
         if: steps.skill.outputs.state == 'none'
         id: sign
@@ -576,33 +587,42 @@ jobs:
           if-no-files-found: error
       - name: Stop for local signing
         if: steps.sign.outputs.needs_local == 'true'
+        env:
+          TAG_SHA: ${{ steps.checksums.outputs.tag_sha }}
         run: |
+          [ -n "$TAG_SHA" ] || { echo "::error::missing checksum commit"; exit 1; }
           {
             echo "## Sign ${VERSION} locally, then rerun this job"
             echo
             echo "1. Download the \`universal-zip-to-sign\` artifact from this run."
             echo "2. \`node scripts/sign-bundle.mjs ${VERSION} universal.zip\` (1Password)."
-            echo "3. \`gh release create skill-v${VERSION} --draft --target ${SHA} --title \"Skill ${VERSION} (beta)\" --notes \"Signed bundle for release workflow\" universal.zip universal.zip.sig.json\`"
+            echo "3. \`gh release create skill-v${VERSION} --draft --target ${TAG_SHA} --title \"Skill ${VERSION} (beta)\" --notes \"Signed bundle for release workflow\" universal.zip universal.zip.sig.json\`"
             echo "4. Rerun this job: it checks the draft holds this run's bundle and a valid signature, then publishes."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::error::No signing key in the release environment; the summary lists the local signing steps."
           exit 1
       - name: Publish skill-v${{ env.VERSION }} as a prerelease
         if: steps.skill.outputs.state != 'published'
+        env:
+          TAG_SHA: ${{ steps.checksums.outputs.tag_sha }}
         run: |
+          [ -n "$TAG_SHA" ] || { echo "::error::missing checksum commit"; exit 1; }
           set -euo pipefail
           notes="Impeccable ${VERSION} (beta). What's new: https://impeccable.style/changelog/#v${VERSION}. Beta users: npx impeccable@beta update --channel beta"
           if [ "${{ steps.skill.outputs.state }}" = draft ]; then
-            gh release edit "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "Skill ${VERSION} (beta)" --notes "$notes" --prerelease --latest=false --draft=false
+            gh release edit "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$TAG_SHA" --title "Skill ${VERSION} (beta)" --notes "$notes" --prerelease --latest=false --draft=false
           else
-            gh release create "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "Skill ${VERSION} (beta)" \
+            gh release create "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$TAG_SHA" --title "Skill ${VERSION} (beta)" \
               --notes "$notes" --prerelease --latest=false skill-dist/universal.zip skill-dist/universal.zip.sig.json
           fi
       - name: Publish cli-v${{ env.VERSION }} as a prerelease
+        env:
+          TAG_SHA: ${{ steps.checksums.outputs.tag_sha }}
         run: |
+          [ -n "$TAG_SHA" ] || { echo "::error::missing checksum commit"; exit 1; }
           set -euo pipefail
           if gh release view "cli-v${VERSION}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "cli-v${VERSION} exists"; exit 0; fi
-          gh release create "cli-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "CLI ${VERSION} (beta)" \
+          gh release create "cli-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$TAG_SHA" --title "CLI ${VERSION} (beta)" \
             --notes "Impeccable CLI ${VERSION} (beta): npx impeccable@beta. What's new: https://impeccable.style/changelog/#cli-v${VERSION}" \
             --prerelease --latest=false
       - name: Publish the npm shim to the beta tag
@@ -627,9 +647,9 @@ jobs:
           latest="$(npm view impeccable@latest version)"
           [ "$latest" != "$VERSION" ] || { echo "::error::npm latest moved to ${VERSION}; a beta release must not move it"; exit 1; }
 
-      # beta-pointer and checksums finish first so a beta release completes in
-      # minutes without blocking on the Pro repo's merge queue. The Pro build
-      # follows asynchronously and stable promotion verifies it is live.
+      # beta-pointer finishes first so a beta release completes in minutes
+      # without blocking on the Pro repo's merge queue. The Pro build follows
+      # asynchronously and stable promotion verifies it is live.
       - name: Move the beta pointer
         env:
           RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
@@ -643,22 +663,17 @@ jobs:
           sum="$(node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$zip")"
           node scripts/release-finish.mjs beta-pointer --version "$VERSION" --sha256 "$sum" --ticket "$TICKET"
 
-      # checksums: onto the release branch, which merges only at promotion;
-      # main keeps the checksums for the engine it pins.
-      - name: Record the engine checksums on the release branch
-        env:
-          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
-          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-        run: node scripts/release-finish.mjs checksums --branch "$BRANCH" --file release-src/skill/scripts/engine-checksums.txt
-
       # Dispatch the Pro engine bump asynchronously so this run does not wait
       # on the Pro repo's merge queue. Stable promotion checks Pro readiness.
       - name: Dispatch the Pro engine bump
         env:
           RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
           RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-        run: node scripts/release-pro.mjs --dispatch-only --engine "$ENGINE" --sha "$SHA" --ticket "$TICKET"
-
+        run: |
+          set -euo pipefail
+          engine_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${ENGINE}" --jq .sha)"
+          [ -n "$engine_sha" ] || { echo "::error::missing engine-v${ENGINE} tag commit"; exit 1; }
+          node scripts/release-pro.mjs --dispatch-only --engine "$ENGINE" --sha "$engine_sha" --ticket "$TICKET"
       - name: Released to beta
         run: |
           {

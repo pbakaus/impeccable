@@ -25,6 +25,8 @@
  *               serves it as beta. Anything else stops for a person.
  */
 
+import { createHash } from 'node:crypto';
+import { checkRecorded } from './release-publish-skill.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
@@ -48,24 +50,50 @@ async function fileAt(api, repo, file, ref) {
   }
 }
 
-/** Commits `text` as skill/scripts/engine-checksums.txt on `branch`; a no-op when it already says so. */
-export async function checksumsToReleaseBranch(api, { branch, text, log = console.log }) {
-  if (!branch.startsWith('release/')) throw new Error(`refusing to write checksums to ${branch}: only a release/… branch, never main`);
-  const file = 'skill/scripts/engine-checksums.txt';
-  const current = await fileAt(api, IMPECCABLE, file, branch);
-  if (current?.text === text) {
-    log(`✓ ${branch} already carries these checksums`);
-    return false;
+export const CHECKSUM_COPY_RE = /^(?:skill\/|(?:\.[a-z0-9-]+\/|plugin\/|cursor-plugin\/)skills\/impeccable\/|workspace\/custom-skills\/impeccable\/)scripts\/engine-checksums\.txt$/;
+
+/** Atomically records verified checksums across every tracked distribution copy. */
+export async function checksumsToReleaseBranch(api, { branch, text, expectedBase, log = console.log }) {
+  if (!/^release\/[A-Za-z0-9._/-]+$/.test(branch) || branch.includes('..')) {
+    throw new Error(`refusing to write checksums to ${branch}: only a release/… branch, never main`);
   }
-  const engine = text.split('\n').find((l) => l && !l.startsWith('#'))?.split(' ')[0];
-  await api('PUT', `/repos/${IMPECCABLE}/contents/${file}`, {
-    message: `Record engine ${engine} checksums from the release run`,
-    content: b64(text),
-    branch,
-    ...(current ? { sha: current.sha } : {}),
+  const engine = checkRecorded(text);
+  const buf = Buffer.from(text);
+  const wantBlobSha = createHash('sha1').update(Buffer.concat([Buffer.from(`blob ${buf.length}\0`), buf])).digest('hex');
+  const base = `/repos/${IMPECCABLE}`;
+  const ref = await api('GET', `${base}/git/ref/heads/${branch}`);
+  const branchSha = ref.object.sha;
+  if (expectedBase && branchSha !== expectedBase) {
+    const cmp = await api('GET', `${base}/compare/${expectedBase}...${branchSha}`);
+    if (cmp.status !== 'ahead' || !Array.isArray(cmp.files) || !cmp.files.length || cmp.files.length > 50 ||
+        !cmp.files.every((f) => f.status === 'modified' && CHECKSUM_COPY_RE.test(f.filename) && !f.previous_filename)) {
+      throw new Error(`refusing to commit/tag: ${branch} moved past the verified base commit with unexpected changes`);
+    }
+  }
+  const commit = await api('GET', `${base}/git/commits/${branchSha}`);
+  const treeSha = commit.tree.sha;
+  const tree = await api('GET', `${base}/git/trees/${treeSha}?recursive=1`);
+  if (tree.truncated) throw new Error('refusing truncated checksum tree');
+  const copies = tree.tree.filter((e) => e.type === 'blob' && CHECKSUM_COPY_RE.test(e.path));
+  for (const required of ['skill/scripts/engine-checksums.txt', 'plugin/skills/impeccable/scripts/engine-checksums.txt']) {
+    if (!copies.some((e) => e.path === required)) throw new Error(`missing required checksum copy: ${required}`);
+  }
+  const stale = copies.filter((e) => e.sha !== wantBlobSha);
+  if (!stale.length) {
+    log(`✓ ${branch} already carries engine ${engine} checksums across all ${copies.length} copies (${branchSha.slice(0, 7)})`);
+    return { changed: false, sha: branchSha, updated: 0, total: copies.length };
+  }
+  const blob = await api('POST', `${base}/git/blobs`, { content: b64(text), encoding: 'base64' });
+  const newTree = await api('POST', `${base}/git/trees`, {
+    base_tree: treeSha,
+    tree: stale.map((e) => ({ path: e.path, mode: e.mode || '100644', type: 'blob', sha: blob.sha })),
   });
-  log(`✓ committed engine ${engine} checksums to ${branch}`);
-  return true;
+  const newCommit = await api('POST', `${base}/git/commits`, {
+    message: `Record engine ${engine} checksums from the release run`, tree: newTree.sha, parents: [branchSha],
+  });
+  await api('PATCH', `${base}/git/refs/heads/${branch}`, { sha: newCommit.sha, force: false });
+  log(`✓ committed engine ${engine} checksums to ${branch} (${stale.length}/${copies.length} copies, ${newCommit.sha.slice(0, 7)})`);
+  return { changed: true, sha: newCommit.sha, updated: stale.length, total: copies.length };
 }
 
 /** The pointer JSON exactly as the site's skill:publish-pointer writes it (`--quiet` adds quiet). */
@@ -167,7 +195,10 @@ async function main(argv) {
   };
   if (command === 'checksums') {
     const api = github(releaseToken(IMPECCABLE, { contents: 'write' }));
-    await checksumsToReleaseBranch(api, { branch: value('--branch') ?? '', text: fs.readFileSync(value('--file'), 'utf8') });
+    const branch = value('--branch') ?? '';
+    const text = fs.readFileSync(value('--file'), 'utf8');
+    const result = await checksumsToReleaseBranch(api, { branch, text, expectedBase: value('--base') });
+    if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `tag_sha=${result.sha}\n`);
   } else if (command === 'beta-pointer') {
     const api = github(releaseToken(SITE, { contents: 'write', pull_requests: 'write', checks: 'read' }));
     const version = value('--version');
