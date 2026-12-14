@@ -4096,6 +4096,56 @@ fn status_and_on_recognize_enabled_hermes_plugins() {
     }
 }
 
+#[test]
+fn status_and_on_recognize_enabled_claude_plugin_and_recent_hook_cache() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    let home = t.0.join("home").to_string_lossy().into_owned();
+    let plugin_hooks = r#"{"hooks":{"PostToolUse":[{"matcher":"Edit|Write","hooks":[{"type":"command","command":"sh \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" hook"}]}]}}"#;
+    t.write("home/.claude/plugins/cache/impeccable/impeccable/4.13.8/hooks/hooks.json", plugin_hooks);
+    t.write(".claude/settings.json", r#"{"enabledPlugins":{"impeccable@impeccable":true}}"#);
+    // Even if a project skill dir exists, hooks on must not double-wire .claude/settings.local.json.
+    std::fs::create_dir_all(t.0.join(".claude/skills/impeccable")).unwrap();
+
+    let e = env(&[("HOME", &home), ("USERPROFILE", &home)]);
+    let r = rt_with(&cwd, e.clone());
+    // Without the plugin launcher script on disk, the plugin must NOT count as active.
+    let (missing_launcher_status, _, _) = admin_run(&r, &["status"]);
+    assert!(missing_launcher_status.contains("not wired in any harness"), "{missing_launcher_status}");
+
+    t.write("home/.claude/plugins/cache/impeccable/impeccable/4.13.8/skills/impeccable/scripts/impeccable", "#!/bin/sh\n");
+    let (status, _, code) = admin_run(&r, &["status"]);
+    assert_eq!(code, 0);
+    assert!(status.contains("wiring .claude: wired (enabled plugin)"), "{status}");
+    assert!(!status.contains("not wired in any harness"), "{status}");
+    assert!(!status.contains("impeccable hooks on"), "{status}");
+
+    let (on_out, _, on_code) = admin_run(&r, &["on"]);
+    assert_eq!(on_code, 0);
+    assert!(on_out.contains("Claude Code design hook plugin is already enabled"), "{on_out}");
+    assert!(!on_out.contains("No design harness is wired"), "{on_out}");
+    assert!(!t.exists(".claude/settings.local.json"), "must not double-wire settings.local.json when plugin is active");
+
+    // Disabling the plugin in settings.local.json makes status report not wired unless recent cache evidence exists.
+    t.write(".claude/settings.local.json", r#"{"enabledPlugins":{"impeccable@impeccable":false}}"#);
+    let (disabled_status, _, _) = admin_run(&r, &["status"]);
+    assert!(disabled_status.contains("not wired in any harness"), "{disabled_status}");
+
+    // Fresh hook.cache.json evidence suppresses the "not wired / hooks on" advice in hooks status (#2137).
+    let fresh = now_ms();
+    t.write(".impeccable/hook.cache.json", &format!(r#"{{"version":1,"sessions":{{"s":{{"updatedAt":{fresh},"files":{{}}}}}}}}"#));
+    let (cached_status, _, _) = admin_run(&r, &["status"]);
+    assert!(cached_status.contains("wiring plugin: active (recent hook activity in hook.cache.json)"), "{cached_status}");
+    assert!(!cached_status.contains("not wired in any harness"), "{cached_status}");
+    assert!(!cached_status.contains("impeccable hooks on"), "{cached_status}");
+
+    // Stale (>7d) cache no longer suppresses the missing-wiring notice.
+    let stale = fresh.saturating_sub(8 * 24 * 60 * 60 * 1000);
+    t.write(".impeccable/hook.cache.json", &format!(r#"{{"version":1,"sessions":{{"s":{{"updatedAt":{stale},"files":{{}}}}}}}}"#));
+    let (stale_status, _, _) = admin_run(&r, &["status"]);
+    assert!(stale_status.contains("not wired in any harness"), "{stale_status}");
+}
+
 // Shell writes (D6): Codex reaches PostToolUse only through apply_patch, and
 // Claude only through Edit/Write, so a file written by a shell command never
 // enters the per-edit cache. Stop finds UI files modified since the session
