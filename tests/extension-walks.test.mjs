@@ -2772,13 +2772,13 @@ describe('walk worker', () => {
       await settle(20);
       const asked = current().ask;
       if (asked) await command(answer);
-      return { asked: asked ? [asked.kind, asked.what.includes('"')] : null, told: told.slice(heard).filter((m) => m.event === 'asking').map((m) => m.kind), done: await deed, pressed: pressed(from) > 0 };
+      return { asked: asked ? [asked.kind, asked.what.includes('"')] : null, told: told.slice(heard).filter((m) => m.event === 'asking').map((m) => [m.kind, m.what === asked?.what]), done: await deed, pressed: pressed(from) > 0 };
     };
     const NOT_ASKED = { asked: null, told: [], done: true, pressed: true };
     try {
       await reopen(true);
-      assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1 }), { asked: ['send', true], told: ['send'], done: 'Declined', pressed: false }, 'a basket add, No');
-      assert.deepEqual(await tried('mouse', { action: 'click', x: 5, y: 1 }, 'yes'), { asked: ['send', true], told: ['send'], done: true, pressed: true }, 'a form post, Yes');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1 }), { asked: ['send', true], told: [['send', true]], done: 'Declined', pressed: false }, 'a basket add, No');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 5, y: 1 }, 'yes'), { asked: ['send', true], told: [['send', true]], done: true, pressed: true }, 'a form post, Yes');
       // The Yes opened the deed's writes; the server closes them as it settles.
       await ops.writes({ open: false });
       for (const [label, op, req] of [['a search', 'mouse', { action: 'click', x: 2, y: 1 }], ['a GET form', 'mouse', { action: 'click', x: 3, y: 1 }], ['a plain link', 'mouse', { action: 'click', x: 4, y: 1 }]]) assert.deepEqual(await tried(op, req), NOT_ASKED, label);

@@ -249,8 +249,9 @@ for (const [name, run] of Object.entries(ops)) {
         if (!agreed) {
           // Another site the person let the walk go to is only looked at: no deed is asked for there.
           if (lookOnly()) throw fail('NotAllowed', 'on another site a journey only looks');
-          // The server stops the deed's clock while the person decides: it did not arm this ask, so it is told.
-          if (!askOf(name, req)) say({ event: 'asking', kind: 'send' });
+          // The server stops the deed's clock while the person decides: it did not arm this ask, so it is told, with
+          // the question as the person sees it, so an answer given where the journey was started matches it.
+          if (!askOf(name, req)) say({ event: 'asking', kind: 'send', what: ask.what });
           const asked = writesNow();
           const said = await consent(ask);
           if (said === 'no') throw fail('Declined', 'the person said no');
