@@ -87,8 +87,13 @@ const personaOf = (p) => ({
 /** A face sheet's small copy, as the server's face door answers it: a picture of at most this many bytes. */
 const FACE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const FACE_BYTES = 256 * 1024;
-/** A grant the person gave where a journey was started, as the check-in reads it: `{ allow, origin }`, or null. */
-const journeyGrant = (grant) => (grant && (grant.allow === 'once' || grant.allow === 'always') && typeof grant.origin === 'string' && grant.origin.length <= 2048 ? { allow: grant.allow, origin: grant.origin } : null);
+/** A grant the person gave where a journey was started, as the check-in reads it: `{ allow, origin }` for the start `url`'s own origin, or null. */
+const journeyGrant = (grant, url) => {
+  if (!grant || (grant.allow !== 'once' && grant.allow !== 'always') || typeof grant.origin !== 'string') return null;
+  try { return new URL(url).origin === grant.origin ? { allow: grant.allow, origin: grant.origin } : null; } catch { return null; }
+};
+/** The most waiting journeys a check-in reads: the oldest three, and journeys allowed where they were started after them. */
+const WAITING_MOST = 10;
 /** A waiting journey's id: an outing's, as the hand-off takes it (walks/handoff.js `ID`). */
 const WAITING_ID = /^[A-Za-z0-9_-]{1,80}$/;
 /** How a journey in History ended, as the server says it. */
@@ -493,8 +498,11 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       const list = await read(issuer(), auto ? '/waiting?auto=1&grants=1' : '/waiting');
       // Short enough for one line of a notice.
       const text = (value, max) => (typeof value !== 'string' ? '' : value.length > max ? `${value.slice(0, max - 1)}…` : value);
-      return rowsOf(list, 'journeys', (j) => typeof j?.id === 'string' && WAITING_ID.test(j.id) && typeof j.page === 'string' && j.page.length <= 2048, 'waiting')?.slice(0, 3)
-        .map((j) => ({ id: j.id, page: j.page, persona: text(j.persona, 40), site: text(j.site, 60), task: text(j.task, 120), ...(typeof j.url === 'string' && j.url.length <= 2048 ? { url: j.url } : {}), ...(journeyGrant(j.grant) ? { grant: journeyGrant(j.grant) } : {}) })) ?? null;
+      // The oldest three, then any later one the person already allowed for its own start: it starts with no notice, so
+      // it never waits behind three it can't overtake. Never more than a few.
+      return rowsOf(list, 'journeys', (j) => typeof j?.id === 'string' && WAITING_ID.test(j.id) && typeof j.page === 'string' && j.page.length <= 2048, 'waiting')
+        ?.map((j) => ({ id: j.id, page: j.page, persona: text(j.persona, 40), site: text(j.site, 60), task: text(j.task, 120), ...(typeof j.url === 'string' && j.url.length <= 2048 ? { url: j.url } : {}), ...(journeyGrant(j.grant, j.url) ? { grant: journeyGrant(j.grant, j.url) } : {}) }))
+        .filter((j, at) => at < 3 || j.grant).slice(0, WAITING_MOST) ?? null;
     },
 
     /**

@@ -250,6 +250,10 @@ describe('account session', () => {
       row('o7', { allow: 'once', origin: 'https://shop.example.com', from: 'chat', by: 'u1', at: '2026-12-14T11:00:00Z' }),
       row('o8', { allow: 'forever', origin: 'https://shop.example.com' }),
       row('o9', { allow: 'always' }),
+      // Past the oldest three: only one allowed for its own start is read.
+      row('o10', null),
+      row('o11', { allow: 'always', origin: 'https://shop.example.com', from: 'terminal' }),
+      row('o12', { allow: 'once', origin: 'https://elsewhere.example.com' }),
     ] });
     const answers = [
       json(200, { answer: { step: 4, ask: 'send', question: 'Submit "Continue"', value: 'yes', from: 'chat', at: '2026-12-14T11:01:00Z' } }),
@@ -259,7 +263,7 @@ describe('account session', () => {
     server[`${ISSUER}/extension/v1/journeys/o7/answer`] = () => answers.shift();
     const ask = async (call) => { const answer = call(); for (let i = 0; i < 4; i++) { await settle(); open(); } return answer; };
     const listed = await ask(() => session.waiting({ auto: true }));
-    assert.deepEqual(listed.map((j) => [j.id, j.grant ?? null]), [['o7', { allow: 'once', origin: 'https://shop.example.com' }], ['o8', null], ['o9', null]]);
+    assert.deepEqual(listed.map((j) => [j.id, j.grant ?? null]), [['o7', { allow: 'once', origin: 'https://shop.example.com' }], ['o8', null], ['o9', null], ['o11', { allow: 'always', origin: 'https://shop.example.com' }]]);
     assert.deepEqual([await ask(() => session.answer('o7')), await ask(() => session.answer('o7')), await ask(() => session.answer('o7'))], [
       { ok: true, answer: { ask: 'send', question: 'Submit "Continue"', value: 'yes' } },
       { ok: true, answer: null },
@@ -1342,6 +1346,15 @@ describe('agent journeys that start on their own', async () => {
       assert.deepEqual([h.notices.length, h.panel.length, h.tabs], [0, 0, []]);
     });
   }
+
+  // Four waiting, the fourth allowed where it was started: it starts, and the three before it are shown as ever.
+  it('starts a granted journey listed after three it has to show, and shows those three as before', async () => {
+    const h = harness();
+    const one = (n, grant) => ({ ...journey(`http://localhost:3000/${n}`), id: `01a25300-0000-7000-8000-00000000001${n}`, ...(grant ? { grant } : {}) });
+    h.listed.splice(0, 1, one(1), one(2), one(3), one(4, { allow: 'once', origin: SITE }));
+    await h.agent.checkIn();
+    assert.deepEqual([h.notices.map((n) => n.id), h.starts.map(([id]) => id), h.onces], [[1, 2, 3].map((n) => `journey:${one(n).id}`), [one(4).id], [SITE]]);
+  });
 
   it('acts on no grant for another site or for our own app: the notice asks as before', async () => {
     for (const [url, origin] of [['http://localhost:3000/book', 'http://localhost:4000'], ['https://app.impeccable.style/app/acme', 'https://app.impeccable.style']]) {
