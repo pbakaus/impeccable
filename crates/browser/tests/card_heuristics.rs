@@ -30,6 +30,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use impeccable_browser::BrowserEngine;
 use impeccable_detect::engines::{ScanOptions, UrlEngine};
@@ -82,9 +83,12 @@ fn scan(fixture: &str) -> Option<Vec<(String, String, String)>> {
         return None;
     }
     let engine = BrowserEngine::new(env);
-    let port = serve();
+    static PORT: OnceLock<u16> = OnceLock::new();
+    let port = *PORT.get_or_init(serve);
     let url = format!("http://127.0.0.1:{port}/{fixture}");
-    let findings = engine.detect_url(&url, &ScanOptions::default()).expect("scan");
+    let findings = engine
+        .detect_url(&url, &ScanOptions::default())
+        .expect("scan");
     Some(
         findings
             .iter()
@@ -113,13 +117,16 @@ fn assert_marks(findings: &[(String, String, String)], rule: &str, flag: &[&str]
     let hits = of_rule(findings, rule);
     for want in flag {
         assert!(
-            hits.iter().any(|(s, sel)| s.contains(want) || sel.contains(want)),
+            hits.iter()
+                .any(|(s, sel)| s.contains(want) || sel.contains(want)),
             "{rule}: expected {want} to flag, got {hits:?}"
         );
     }
     for unwanted in pass {
         assert!(
-            !hits.iter().any(|(s, sel)| s.contains(unwanted) || sel.contains(unwanted)),
+            !hits
+                .iter()
+                .any(|(s, sel)| s.contains(unwanted) || sel.contains(unwanted)),
             "{rule}: {unwanted} flagged in {hits:?}"
         );
     }
@@ -185,7 +192,12 @@ fn nested_cards_skip_the_page_frame() {
     let Some(findings) = scan("nested-cards-page-frame.html") else {
         return;
     };
-    assert_marks(&findings, "nested-cards", &["#flag-panel-card"], &["#pass-frame-card"]);
+    assert_marks(
+        &findings,
+        "nested-cards",
+        &["#flag-panel-card"],
+        &["#pass-frame-card"],
+    );
 }
 
 #[test]
@@ -196,8 +208,19 @@ fn clipped_overflow_reads_track_words_past_bem_and_camel_case() {
     assert_marks(
         &findings,
         "clipped-overflow-container",
-        &["flag-bem-tooltip", "flag-overflow-hidden", "flag-native-dialog"],
-        &["pass-bem-marquee", "hotStuffBox", "pass-camel-host", "pass-nested-deck", "pass-closed-dialog", "pass-modal-dialog"],
+        &[
+            "flag-bem-tooltip",
+            "flag-overflow-hidden",
+            "flag-native-dialog",
+        ],
+        &[
+            "pass-bem-marquee",
+            "hotStuffBox",
+            "pass-camel-host",
+            "pass-nested-deck",
+            "pass-closed-dialog",
+            "pass-modal-dialog",
+        ],
     );
 }
 
@@ -228,8 +251,18 @@ fn gray_on_color_scales_its_bar_with_luminance() {
     assert_marks(
         &findings,
         "gray-on-color",
-        &["#flag-gray-on-navy", "#flag-gray-on-teal", "#flag-gray-on-dark-navy", "#flag-tailwind-classes"],
-        &["#pass-gray-on-near-black-navy", "#pass-off-white-on-navy", "#pass-off-white-on-teal", "#pass-hover-variant"],
+        &[
+            "#flag-gray-on-navy",
+            "#flag-gray-on-teal",
+            "#flag-gray-on-dark-navy",
+            "#flag-tailwind-classes",
+        ],
+        &[
+            "#pass-gray-on-near-black-navy",
+            "#pass-off-white-on-navy",
+            "#pass-off-white-on-teal",
+            "#pass-hover-variant",
+        ],
     );
 }
 
@@ -246,44 +279,99 @@ fn undersized_ui_text_skips_links_inside_markers() {
     );
 }
 
-#[test]
-fn page_level_misreads_stay_silent() {
-    for (fixture, rule) in [
-        ("flat-type-hierarchy-h1-tie.html", "flat-type-hierarchy"),
-        ("flat-type-hierarchy-dropped-role.html", "flat-type-hierarchy"),
-        ("flat-type-hierarchy-h1-label.html", "flat-type-hierarchy"),
-        ("oversized-h1-rendered.html", "oversized-h1"),
-        ("first-viewport-column-overflow-outline.html", "first-viewport-column-overflow"),
-        ("first-viewport-column-overflow-tabs.html", "first-viewport-column-overflow"),
-        ("first-viewport-column-overflow-clipped.html", "first-viewport-column-overflow"),
-        ("em-dash-pricing-matrix.html", "em-dash-overuse"),
-        ("em-dash-list-separators.html", "em-dash-overuse"),
-        ("em-dash-paired-dash.html", "em-dash-overuse"),
-        ("skipped-heading-hidden-panel.html", "skipped-heading"),
-    ] {
+fn assert_rule_silent(fixtures: &[&str], rule: &str) {
+    for fixture in fixtures {
         let Some(findings) = scan(fixture) else {
             return;
         };
         let hits = of_rule(&findings, rule);
         assert!(hits.is_empty(), "{fixture}: {rule} reported {hits:?}");
     }
-    // The twins still report.
-    for (fixture, rule) in [
-        ("flat-type-hierarchy.html", "flat-type-hierarchy"),
-        ("flat-type-hierarchy-dropped-flat.html", "flat-type-hierarchy"),
-        ("oversized-h1-browser.html", "oversized-h1"),
-        ("first-viewport-column-overflow.html", "first-viewport-column-overflow"),
-        ("em-dash-prose-with-matrix.html", "em-dash-overuse"),
-        ("em-dash-prose-list.html", "em-dash-overuse"),
-        ("em-dash-prose-bullets.html", "em-dash-overuse"),
-        ("skipped-heading-sr-only.html", "skipped-heading"),
-    ] {
+}
+
+fn assert_rule_reports(fixtures: &[&str], rule: &str) {
+    for fixture in fixtures {
         let Some(findings) = scan(fixture) else {
             return;
         };
         let hits = of_rule(&findings, rule);
-        assert!(!hits.is_empty(), "{fixture}: expected {rule}, got {findings:?}");
+        assert!(
+            !hits.is_empty(),
+            "{fixture}: expected {rule}, got {findings:?}"
+        );
     }
+}
+
+#[test]
+fn page_level_flat_type_hierarchy_misreads() {
+    assert_rule_silent(
+        &[
+            "flat-type-hierarchy-h1-tie.html",
+            "flat-type-hierarchy-dropped-role.html",
+            "flat-type-hierarchy-h1-label.html",
+        ],
+        "flat-type-hierarchy",
+    );
+    // The twins still report.
+    assert_rule_reports(
+        &[
+            "flat-type-hierarchy.html",
+            "flat-type-hierarchy-dropped-flat.html",
+        ],
+        "flat-type-hierarchy",
+    );
+}
+
+#[test]
+fn page_level_oversized_h1_misreads() {
+    assert_rule_silent(&["oversized-h1-rendered.html"], "oversized-h1");
+    // The twins still report.
+    assert_rule_reports(&["oversized-h1-browser.html"], "oversized-h1");
+}
+
+#[test]
+fn page_level_first_viewport_column_overflow_misreads() {
+    assert_rule_silent(
+        &[
+            "first-viewport-column-overflow-outline.html",
+            "first-viewport-column-overflow-tabs.html",
+            "first-viewport-column-overflow-clipped.html",
+        ],
+        "first-viewport-column-overflow",
+    );
+    // The twins still report.
+    assert_rule_reports(
+        &["first-viewport-column-overflow.html"],
+        "first-viewport-column-overflow",
+    );
+}
+
+#[test]
+fn page_level_em_dash_overuse_misreads() {
+    assert_rule_silent(
+        &[
+            "em-dash-pricing-matrix.html",
+            "em-dash-list-separators.html",
+            "em-dash-paired-dash.html",
+        ],
+        "em-dash-overuse",
+    );
+    // The twins still report.
+    assert_rule_reports(
+        &[
+            "em-dash-prose-with-matrix.html",
+            "em-dash-prose-list.html",
+            "em-dash-prose-bullets.html",
+        ],
+        "em-dash-overuse",
+    );
+}
+
+#[test]
+fn page_level_skipped_heading_misreads() {
+    assert_rule_silent(&["skipped-heading-hidden-panel.html"], "skipped-heading");
+    // The twins still report.
+    assert_rule_reports(&["skipped-heading-sr-only.html"], "skipped-heading");
 }
 
 #[test]
@@ -295,7 +383,12 @@ fn gpt_border_shadow_measures_spread_and_visibility() {
         &findings,
         "gpt-thin-border-wide-shadow",
         &["flag-row-first", "flag-offset-second"],
-        &["pass-spread-first", "pass-spread-third", "pass-dark-first", "pass-dark-third"],
+        &[
+            "pass-spread-first",
+            "pass-spread-third",
+            "pass-dark-first",
+            "pass-dark-third",
+        ],
     );
     // The per-article panels carry no id or unique class, so their selectors
     // are paths; the three of the flag column report at the halo's own blur.
@@ -304,11 +397,14 @@ fn gpt_border_shadow_measures_spread_and_visibility() {
         .filter(|(_, sel)| sel.contains("figure.card.panel"))
         .collect();
     assert_eq!(panels.len(), 3, "{panels:?}");
-    assert!(panels.iter().all(|(s, _)| s.contains("60px shadow blur")), "{panels:?}");
+    assert!(
+        panels.iter().all(|(s, _)| s.contains("60px shadow blur")),
+        "{panels:?}"
+    );
 }
 
 #[test]
-fn label_collectors_climb_and_scale() {
+fn label_collectors_icon_tile_stack() {
     let Some(findings) = scan("icon-tile-stack.html") else {
         return;
     };
@@ -323,9 +419,18 @@ fn label_collectors_climb_and_scale() {
             "Contents Wrapped Tile",
             "Emoji In A Span",
         ],
-        &["Far From The Tile", "Sarah Chen", "Inline Side By Side", "Word In A Span", "Hidden Emoji In A Span"],
+        &[
+            "Far From The Tile",
+            "Sarah Chen",
+            "Inline Side By Side",
+            "Word In A Span",
+            "Hidden Emoji In A Span",
+        ],
     );
+}
 
+#[test]
+fn label_collectors_kicker_above_heading() {
     let Some(findings) = scan("kicker-above-heading.html") else {
         return;
     };
@@ -349,14 +454,32 @@ fn label_collectors_climb_and_scale() {
             "Badge On A Pricing Card",
         ],
     );
+}
 
+#[test]
+fn label_collectors_numbered_section_labels() {
     let Some(findings) = scan("numbered-section-labels.html") else {
         return;
     };
     assert_marks(
         &findings,
         "numbered-section-labels",
-        &["Alpha ships first", "Instant deployment", "Omega grows larger", "Xi connects", "Omicron remembers"],
-        &["Nu sits too close in size", "Epsilon reads large", "Lambda sits in a card", "Pi keeps its card", "Rho sits in a linked card", "Sigma sits in a drawn wrapper", "Tau ranks first", "Upsilon ranks second"],
+        &[
+            "Alpha ships first",
+            "Instant deployment",
+            "Omega grows larger",
+            "Xi connects",
+            "Omicron remembers",
+        ],
+        &[
+            "Nu sits too close in size",
+            "Epsilon reads large",
+            "Lambda sits in a card",
+            "Pi keeps its card",
+            "Rho sits in a linked card",
+            "Sigma sits in a drawn wrapper",
+            "Tau ranks first",
+            "Upsilon ranks second",
+        ],
     );
 }
