@@ -779,10 +779,10 @@ describe('new-work-e2e: serve-question decision page', () => {
       ],
     };
     const { url, out: startOut } = await startDaemon(cwd, payload, key);
-    assert.match(startOut, /SKETCH STALE: [^\n]*assigned\.html/, '--start warns immediately about a pre-existing stale sketch');
-    assert.doesNotMatch(startOut, /phone\.html/, '--start does not warn about a sketch not yet on disk');
     const context = await browser.newContext({ viewport: WIDE });
     try {
+      assert.match(startOut, /SKETCH STALE: [^\n]*assigned\.html/, '--start warns immediately about a pre-existing stale sketch');
+      assert.doesNotMatch(startOut, /phone\.html/, '--start does not warn about a sketch not yet on disk');
       const page = await context.newPage();
       await page.goto(url, { waitUntil: 'load' });
       assert.equal(await page.$$eval('.pic.html', (els) => els.length), 2, 'both cards carry a sketch');
