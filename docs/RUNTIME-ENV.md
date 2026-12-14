@@ -196,8 +196,20 @@ lowers it, and both refresh and dispatch refuse a revision below it. It is raise
 **Dispatch** (every scan, offline), cheapest checks first: signed in; no
 "not entitled"; an installed manifest for this sign-in that verifies for
 this engine and target, at or above the floor; a lease that verifies (key,
-digest, `iat`, `exp`); and only then the artifact's digest. Any failure runs
-the open engine with one line on stderr saying why. The one exception is an account without Pro ("this account doesn't include them", followed by "See impeccable.style/pricing", which `whoami` also prints). That line comes on every scan a person runs (`detect` or its path shorthand), but never from the edit hooks and never with `--json`, `--github` or `--quiet`, whose output a program reads (`say` in `crates/account/src/pro/mod.rs`, Paul's choice on REN-1553).
+digest, `iat`, `exp`); and only then the artifact's digest. When a signed-in
+Pro account hits an engine whose Pro build isn't published yet (missing
+install or manifest for another engine), dispatch first looks for the newest
+compatible previous Pro build (same `major.minor`, strictly older patch,
+same sign-in and platform) that passes every check — pinned-key signature for
+its engine, that engine's revision floor, unexpired lease, and artifact
+SHA-256 — and runs it while starting a background refresh for the current
+engine. If no verified compatible previous Pro build is installed, dispatch
+never silently falls back to the open rules: it starts a background refresh,
+prints a plain message to stderr (including with `--json`, `--github`, and
+`--quiet`) pointing to `IMPECCABLE_PRO=off`, and exits 1 on `detect`/scans
+(or skips with exit 0 on `hook`/`hook-before-edit` so edits are not blocked).
+Signed-out users, non-entitled accounts, and explicit `IMPECCABLE_PRO=off`
+runs continue to use the open engine unchanged.
 
 **What this protects, and what it does not.** Dispatch runs a Pro build only
 when the release key signed it, the service leased it to this sign-in, and
