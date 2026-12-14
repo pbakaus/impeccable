@@ -894,8 +894,8 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
                         }
                     }
                     for extra in other_claude_mcp_agents(io, &home, &agent) {
-                        // A sibling account with its own non-Impeccable `impeccable` server stays untouched.
-                        if matches!(read_entry(&extra), Entry::Other(_)) {
+                        // A sibling account with its own custom `impeccable` server stays untouched.
+                        if !sibling_replaceable(&extra, io) {
                             continue;
                         }
                         match ensure_mcp(&extra, false, &io.env) {
@@ -1704,8 +1704,8 @@ pub(crate) fn connect_mcp(io: &Io, only: Option<&str>) -> (Result<String>, Value
                     let mut extra_failures = Vec::new();
                     if harness == "claude" {
                         for extra in other_claude_mcp_agents(io, &home, &agent) {
-                            // A sibling account with its own non-Impeccable `impeccable` server stays untouched.
-                            if matches!(read_entry(&extra), Entry::Other(_)) {
+                            // A sibling account with its own custom `impeccable` server stays untouched.
+                            if !sibling_replaceable(&extra, io) {
                                 continue;
                             }
                             match ensure_mcp(&extra, true, &io.env) {
@@ -3320,15 +3320,55 @@ fn register_browser_host(io: &Io, user_home: &Path) -> Vec<String> {
     impeccable_mcp::host_setup::register(user_home, &imp_home, config_home.as_deref())
 }
 
-/// Other existing Claude Code account folders on this machine (`~/.claude` and sibling `~/.claude*`
-/// directories that hold `settings.json`, `.claude.json` or `CLAUDE.md`) so every Claude Code
-/// session gets the local stdio `impeccable` MCP server with zero hand wiring.
-/// Returns nothing under an isolated `IMPECCABLE_HOME`.
+/// Whether a sibling Claude Code account's `impeccable` entry may be wired or upgraded
+/// automatically: absent, already exact (a no-op), or unmistakably written by Impeccable itself
+/// (one of `WEB_MCP`, our launcher, an engine under `<IMPECCABLE_HOME>/bin`, or `npx`/`bunx`
+/// running `impeccable mcp`). Custom wrappers whose binary merely starts with `impeccable`
+/// (e.g. `/opt/impeccable-proxy`) are left untouched in sibling accounts.
+fn sibling_replaceable(extra: &Agent, io: &Io) -> bool {
+    match read_entry(extra) {
+        Entry::Absent | Entry::Exact => true,
+        Entry::Other(_) | Entry::Invalid { .. } => false,
+        Entry::Ours(entry) => {
+            if entry["url"].as_str().is_some_and(|u| WEB_MCP.contains(&u)) {
+                return true;
+            }
+            let (command, args): (Option<&str>, Vec<&str>) = match &entry["command"] {
+                Value::String(c) => (Some(c), entry["args"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()),
+                Value::Array(a) => (a.first().and_then(Value::as_str), a.iter().skip(1).filter_map(Value::as_str).collect()),
+                _ => (None, vec![]),
+            };
+            let Some(command) = command else { return false };
+            if args.last() != Some(&"mcp") {
+                return false;
+            }
+            if command == target().command {
+                return true;
+            }
+            let cmd_path = Path::new(command);
+            if let Some(imp_bin) = impeccable_account::config::impeccable_home(&io.env).map(|h| h.join("bin")) {
+                if cmd_path.starts_with(&imp_bin) {
+                    return true;
+                }
+            }
+            let exe_name = cmd_path.file_name().and_then(|n| n.to_str()).unwrap_or(command);
+            matches!(exe_name, "npx" | "bunx")
+                && args.iter().any(|a| *a == "impeccable" || a.starts_with("impeccable@"))
+        }
+    }
+}
+
+/// Other existing Claude Code account folders inside `$HOME` (`~/.claude` and sibling `~/.claude*`
+/// directories that hold `settings.json` or `.claude.json`) so every Claude Code session gets the
+/// local stdio `impeccable` MCP server with zero hand wiring. Skipped under `CI` or an isolated
+/// `IMPECCABLE_HOME`, never follows symlinks outside `$HOME`, and deduplicates by canonical MCP
+/// target file (so `CLAUDE_CONFIG_DIR=$HOME/.claude` still wires `$HOME/.claude.json`).
 fn other_claude_mcp_agents(io: &Io, home: &Path, primary: &Agent) -> Vec<Agent> {
-    if crate::install_sign_in::own_home(&io.env) {
+    if io.env("CI").is_some_and(|v| !v.is_empty()) || crate::install_sign_in::own_home(&io.env) {
         return Vec::new();
     }
-    let mut candidates = vec![home.join(primary.description.root)];
+    let home_canon = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let mut candidates: Vec<(PathBuf, bool)> = vec![(home.join(primary.description.root), true)];
     if let Ok(entries) = fs::read_dir(home) {
         let mut siblings: Vec<PathBuf> = entries
             .flatten()
@@ -3340,35 +3380,34 @@ fn other_claude_mcp_agents(io: &Io, home: &Path, primary: &Agent) -> Vec<Agent> 
             })
             .collect();
         siblings.sort();
-        candidates.extend(siblings);
+        candidates.extend(siblings.into_iter().map(|p| (p, false)));
     }
-    let default_root = home.join(primary.description.root);
-    let default_canon = fs::canonicalize(&default_root).unwrap_or(default_root);
-    let primary_canon = fs::canonicalize(&primary.root).unwrap_or_else(|_| primary.root.clone());
-    let mut seen = vec![primary_canon];
+    let mut seen_mcp = vec![canonical_target(&primary.mcp_file)];
     let mut out = Vec::new();
-    for root in candidates {
+    for (root, is_default) in candidates {
         if !root.is_dir() {
             continue;
         }
         let canon = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
-        if seen.contains(&canon) {
+        // Never follow a symlink pointing outside the user's HOME directory.
+        if !canon.starts_with(&home_canon) {
             continue;
         }
-        let is_default = canon == default_canon;
         let mcp_file = if is_default {
             home.join(primary.description.mcp_file)
         } else {
             root.join(primary.description.mcp_file)
         };
-        let has_account = root.join("settings.json").is_file()
-            || mcp_file.is_file()
-            || root.join("CLAUDE.md").is_file();
+        let mcp_canon = canonical_target(&mcp_file);
+        if !mcp_canon.starts_with(&home_canon) || seen_mcp.contains(&mcp_canon) {
+            continue;
+        }
+        let has_account = mcp_file.is_file() || root.join("settings.json").is_file();
         if !has_account {
             continue;
         }
         test_guard(io, &[&root, &mcp_file]);
-        seen.push(canon);
+        seen_mcp.push(mcp_canon);
         out.push(Agent {
             description: primary.description,
             harness: primary.harness,

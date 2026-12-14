@@ -462,6 +462,28 @@ fn desktop_with_chrome_lists_browser_tools_and_explains_why_bridge_is_unreachabl
     assert_eq!(unregistered[1]["result"]["isError"].as_bool(), Some(true));
     assert_eq!(unregistered[1]["result"]["content"][0]["text"], NOT_REGISTERED);
 
+    // A manifest pointing at a different IMPECCABLE_HOME isn't overwritten by install: name it plainly.
+    let hosts_dir = chrome.join("NativeMessagingHosts");
+    let conflict_manifest = hosts_dir.join(format!("{}.json", host_setup::HOST_NAME));
+    std::fs::create_dir_all(&hosts_dir).unwrap();
+    std::fs::write(
+        &conflict_manifest,
+        json!({
+            "name": host_setup::HOST_NAME,
+            "path": "/other/impeccable/browser/host",
+            "type": "stdio",
+            "allowed_origins": ["chrome-extension://bdkgmiklpdmaojlpflclinlofgjfpabf/"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let conflicted = session_with_env(Some(&socket), &env, &home, &[open.clone()]);
+    assert_eq!(conflicted[0]["result"]["isError"].as_bool(), Some(true));
+    let conflict_text = conflicted[0]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(conflict_text.contains(&conflict_manifest.display().to_string()), "{conflict_text}");
+    assert!(conflict_text.contains("Remove it"), "{conflict_text}");
+    std::fs::remove_file(&conflict_manifest).unwrap();
+
     // Register a verified engine + host manifest, keep Chrome disconnected: calling explains to open Chrome.
     let eng_dir = imp.join("bin").join("0.1.49");
     std::fs::create_dir_all(&eng_dir).unwrap();

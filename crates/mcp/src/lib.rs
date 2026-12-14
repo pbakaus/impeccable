@@ -372,7 +372,8 @@ pub fn serve_limited(
                         && request.pointer("/params/name").and_then(Value::as_str).is_some_and(browser::is_browser_tool);
                     if let (true, Some(id)) = (browser_tool, request.get("id").cloned()) {
                         let Some(socket) = socket else {
-                            frame(out, &said(&id, &request, browser_unreachable(None, browser_env.as_ref())));
+                            let reason = browser_unreachable(None, browser_env.as_ref());
+                            frame(out, &said(&id, &request, &reason));
                             continue;
                         };
                         let key = id.to_string();
@@ -650,29 +651,35 @@ impl BrowserEnv {
 }
 
 /// One plain line naming why the local browser bridge isn't reachable, with the one fix.
-fn browser_unreachable(socket: Option<&std::path::Path>, browser_env: Option<&BrowserEnv>) -> &'static str {
+fn browser_unreachable(socket: Option<&std::path::Path>, browser_env: Option<&BrowserEnv>) -> String {
     if !cfg!(unix) {
-        return browser::UNSUPPORTED_OS;
+        return browser::UNSUPPORTED_OS.to_string();
     }
     let Some(socket) = socket else {
-        return browser::PATH_TOO_LONG;
+        return browser::PATH_TOO_LONG.to_string();
     };
     if let Some(env) = browser_env {
         if host_setup::registered(&env.user_home, &env.impeccable_home, env.config_home.as_deref()) {
-            return browser::NOT_CONNECTED;
+            return browser::NOT_CONNECTED.to_string();
+        }
+        if let Some(conflict) = host_setup::conflicting_manifest(&env.user_home, &env.impeccable_home, env.config_home.as_deref()) {
+            return format!(
+                "Chrome's Impeccable browser host at {} points at another Impeccable home. Remove it, run `npx impeccable install`, then restart Chrome.",
+                conflict.display()
+            );
         }
         if host_setup::has_browser(&env.user_home, env.config_home.as_deref()) {
-            return browser::NOT_REGISTERED;
+            return browser::NOT_REGISTERED.to_string();
         }
         if host_setup::has_sandboxed_browser(&env.user_home) {
-            return browser::SANDBOXED_CHROME;
+            return browser::SANDBOXED_CHROME.to_string();
         }
-        return browser::NO_CHROME;
+        return browser::NO_CHROME.to_string();
     }
     if socket.parent().is_some_and(|dir| dir.join("host").is_file()) {
-        browser::NOT_CONNECTED
+        browser::NOT_CONNECTED.to_string()
     } else {
-        browser::NOT_REGISTERED
+        browser::NOT_REGISTERED.to_string()
     }
 }
 
@@ -1110,7 +1117,7 @@ fn browsed(
         *link = browser::Link::connect(socket, agent);
     }
     let answer = match link.as_mut() {
-        None => Err(browser_unreachable(Some(socket), browser_env).to_string()),
+        None => Err(browser_unreachable(Some(socket), browser_env)),
         Some(l) => l.call(name, &args),
     };
     Some(match answer {

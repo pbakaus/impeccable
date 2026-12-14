@@ -249,6 +249,30 @@ pub fn registered(_: &Path, _: &Path, _: Option<&Path>) -> bool {
     false
 }
 
+/// Whether a present Chromium browser already has a `style.impeccable.browser.json` manifest
+/// pointing at a different launcher path (for example an earlier `IMPECCABLE_HOME`), which
+/// `register` intentionally leaves untouched. Returns the conflicting manifest's path.
+#[cfg(unix)]
+pub fn conflicting_manifest(user_home: &Path, impeccable_home: &Path, config_home: Option<&Path>) -> Option<PathBuf> {
+    let expected_path = impeccable_home.join("browser").join("host");
+    let expected_str = expected_path.to_string_lossy();
+    browsers(user_home, config_home).into_iter().find_map(|(_, root)| {
+        if !root.is_dir() {
+            return None;
+        }
+        let path = root.join("NativeMessagingHosts").join(format!("{HOST_NAME}.json"));
+        let raw = std::fs::read_to_string(&path).ok()?;
+        let v = serde_json::from_str::<Value>(&raw).ok()?;
+        let existing = v["path"].as_str()?;
+        (existing != expected_str.as_ref()).then_some(path)
+    })
+}
+
+#[cfg(not(unix))]
+pub fn conflicting_manifest(_: &Path, _: &Path, _: Option<&Path>) -> Option<std::path::PathBuf> {
+    None
+}
+
 #[cfg(not(unix))]
 pub fn register(_: &Path, _: &Path, _: Option<&Path>) -> Vec<String> {
     Vec::new()

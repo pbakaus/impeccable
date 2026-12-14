@@ -2577,12 +2577,13 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   `https://api.impeccable-staging.style/mcp`, or a command whose last argument is `mcp` run
   through the launcher, an `impeccable` binary or `impeccable` in its arguments) is replaced; a
   CLI replacement that fails puts the earlier entry back. Any other entry of that name is left
-  alone and is an error naming the file. For Claude Code (outside an isolated `IMPECCABLE_HOME`),
-  `loop connect`, `loop connect --mcp-only` and `login` wire the local server into the selected
-  account (`$CLAUDE_CONFIG_DIR` or `~/.claude`) and every other existing Claude Code account folder
-  under `$HOME` (`~/.claude` and sibling `~/.claude*` folders holding `settings.json`,
-  `.claude.json` or `CLAUDE.md`), leaving other servers such as `impeccable-staging` untouched;
-  they also register Chrome's native-messaging host when a verified engine is cached. `loop status`
+  alone and is an error naming the file. For Claude Code (outside `CI` or an isolated
+  `IMPECCABLE_HOME`), `loop connect`, `loop connect --mcp-only` and `login` wire the local server
+  into the selected account (`$CLAUDE_CONFIG_DIR` or `~/.claude`) and every other existing Claude
+  Code account folder inside `$HOME` (`~/.claude` and sibling `~/.claude*` folders holding
+  `settings.json` or `.claude.json`, never following symlinks out of `$HOME`, deduplicated by MCP
+  file), leaving other servers such as `impeccable-staging` and custom non-Impeccable entries
+  untouched; they also register Chrome's native-messaging host when a verified engine is cached. `loop status`
   reports an entry that isn't exactly the local server for today's account as `different`, so Loop
   shows the agent as not connected, and adds `account` and `signedIn` to its object.
 - **Loop is full or nothing** (REN-3045): it is offered only where its whole lifecycle works, Claude Code, Codex and
@@ -3707,8 +3708,10 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   its MCP result. When the bridge isn't reachable, the tool returns one plain
   line naming the cause and the one fix: another agent driving returns
   `Another agent is using the browser. Try again when it has finished.`; an
-  unregistered Chrome native-messaging host returns
-  ``Chrome isn't registered for Impeccable's browser bridge. Run `npx impeccable install`, then restart Chrome.``;
+  an unregistered Chrome native-messaging host returns
+  ``Chrome isn't registered for Impeccable's browser bridge. Run `npx impeccable install`, then restart Chrome.``
+  (or names the conflicting `style.impeccable.browser.json` path when one already points at another
+  `IMPECCABLE_HOME`);
   a registered host with no connected extension returns
   `The Impeccable Chrome extension isn't connected. Open Chrome, check that the Impeccable extension is enabled and signed in, then try again.`;
   an `IMPECCABLE_HOME` path too long for a unix socket returns

@@ -5017,10 +5017,25 @@ fn loop_connect_mcp_only_wires_every_claude_account_and_registers_browser_host()
     let claude_b = b.home().join(".claude-b");
     let claude_c = b.home().join(".claude-c");
     let claude_empty = b.home().join(".claude-empty");
+    let claude_notes = b.home().join(".claude-notes");
+    let claude_custom = b.home().join(".claude-custom");
     fs::create_dir_all(&default_claude).unwrap();
     fs::create_dir_all(&claude_b).unwrap();
     fs::create_dir_all(&claude_c).unwrap();
     fs::create_dir_all(&claude_empty).unwrap();
+    fs::create_dir_all(&claude_notes).unwrap();
+    fs::create_dir_all(&claude_custom).unwrap();
+    // A folder holding only CLAUDE.md isn't an account; leave it alone.
+    fs::write(claude_notes.join("CLAUDE.md"), "# notes only\n").unwrap();
+    // A sibling holding a custom wrapper whose binary starts with `impeccable` stays untouched.
+    let custom_wrapper = r#"{"mcpServers":{"impeccable":{"type":"stdio","command":"/opt/impeccable-proxy","args":["mcp"]}}}"#;
+    fs::write(claude_custom.join(".claude.json"), custom_wrapper).unwrap();
+    // A symlink pointing outside HOME must never be written.
+    let outside = b.root.join("outside-claude");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("settings.json"), "{}\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, b.home().join(".claude-link")).unwrap();
 
     fs::write(
         b.home().join(".claude.json"),
@@ -5081,8 +5096,11 @@ fn loop_connect_mcp_only_wires_every_claude_account_and_registers_browser_host()
         top_b["mcpServers"]["impeccable-staging"]["url"],
         "https://api.impeccable-staging.style/mcp"
     );
-    // An unrelated empty ~/.claude-* directory is not touched.
+    // Unrelated empty, CLAUDE.md-only, outside-HOME symlink, and custom-wrapper siblings stay untouched.
     assert!(!claude_empty.join(".claude.json").exists());
+    assert!(!claude_notes.join(".claude.json").exists());
+    assert!(!outside.join(".claude.json").exists());
+    assert_eq!(read(&claude_custom.join(".claude.json")), custom_wrapper);
     // Chrome's native-messaging host manifest is registered alongside MCP setup.
     #[cfg(unix)]
     {
@@ -5090,17 +5108,28 @@ fn loop_connect_mcp_only_wires_every_claude_account_and_registers_browser_host()
         assert!(chrome.join("NativeMessagingHosts/style.impeccable.browser.json").is_file());
     }
 
-    // Running from a secondary CLAUDE_CONFIG_DIR still updates the default account too.
+    // Running with CLAUDE_CONFIG_DIR=$HOME/.claude writes BOTH $HOME/.claude/.claude.json AND $HOME/.claude.json.
     fs::write(
         b.home().join(".claude.json"),
         r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.impeccable.style/mcp"}}}"#,
     )
     .unwrap();
-    b.env.insert("CLAUDE_CONFIG_DIR".into(), claude_b.display().to_string());
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), default_claude.display().to_string());
     let out2 = b.run(&["loop", "connect", "--mcp-only", "--agent", "claude"]);
     assert!(out2.status.success(), "{}", text(&out2));
-    let replaced: serde_json::Value = serde_json::from_str(&read(&b.home().join(".claude.json"))).unwrap();
-    assert_eq!(replaced["mcpServers"]["impeccable"]["type"], "stdio");
+    let replaced_default: serde_json::Value = serde_json::from_str(&read(&b.home().join(".claude.json"))).unwrap();
+    assert_eq!(replaced_default["mcpServers"]["impeccable"]["type"], "stdio");
+    let replaced_dir: serde_json::Value = serde_json::from_str(&read(&default_claude.join(".claude.json"))).unwrap();
+    assert_eq!(replaced_dir["mcpServers"]["impeccable"]["type"], "stdio");
+
+    // Under CI, sibling accounts are not rewritten.
+    let remote_only = r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.impeccable.style/mcp"}}}"#;
+    fs::write(claude_b.join(".claude.json"), remote_only).unwrap();
+    b.env.insert("CI".into(), "true".into());
+    b.env.remove("CLAUDE_CONFIG_DIR");
+    let out3 = b.run(&["loop", "connect", "--mcp-only", "--agent", "claude"]);
+    assert!(out3.status.success(), "{}", text(&out3));
+    assert_eq!(read(&claude_b.join(".claude.json")), remote_only);
 }
 
 #[test]
