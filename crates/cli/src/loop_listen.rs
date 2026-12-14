@@ -912,21 +912,13 @@ mod exec_reaper {
         }
     }
 
-    pub(super) fn kill_group(pgid: i32) {
+    fn kill_group(pgid: i32) {
         if pgid > 0 {
             // SAFETY: kill(2) is async-signal-safe; negative pgid signals the whole group.
             unsafe {
                 libc::kill(-pgid, libc::SIGKILL);
             }
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn is_registered(pid: u32) -> bool {
-        let pgid = pid as i32;
-        ACTIVE_PGIDS
-            .iter()
-            .any(|slot| slot.load(Ordering::SeqCst) == pgid)
     }
 
     extern "C" fn on_signal(sig: libc::c_int) {
@@ -3565,19 +3557,45 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn exec_reaper_kills_registered_process_group_on_interrupt() {
+        use std::os::unix::process::ExitStatusExt;
+
+        if let Ok(pid_file) = std::env::var("IMPECCABLE_TEST_REAPER_PID_FILE") {
+            // Ensure SIGINT starts at SIG_DFL even if a CI harness inherited SIG_IGN.
+            unsafe {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+            }
+            let notice = Notice {
+                id: "01a26600-0000-7000-8000-000000000999".into(),
+                item_id: "card-reaper".into(),
+                workspace: "-".into(),
+                state: "answered".into(),
+                question_key: None,
+                session: None,
+            };
+            let cmd = format!("sleep 10 & echo $! > '{pid_file}'; wait");
+            let _ = run_exec(&cmd, &notice, "{}", None);
+            return;
+        }
+
         let tmp = std::env::temp_dir().join(format!("loop-listen-reaper-{}", random_uuid_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
         let pid_file = tmp.join("grandchild.pid");
-        let cmd_str = format!("sleep 10 & echo $! > '{}'; wait", pid_file.display());
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", &cmd_str]).stdin(Stdio::null());
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = command.spawn().unwrap();
-        let guard = exec_reaper::register(child.id());
+        let exe = std::env::current_exe().unwrap();
+        let mut child = Command::new(exe)
+            .args([
+                "--exact",
+                "loop_listen::tests::exec_reaper_kills_registered_process_group_on_interrupt",
+            ])
+            .env("IMPECCABLE_TEST_REAPER_PID_FILE", &pid_file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
 
-        // Wait until the grandchild writes its PID.
+        // Wait until the grandchild inside run_exec(..., None) writes its PID.
         let mut grandchild_pid = None;
-        for _ in 0..40 {
+        for _ in 0..100 {
             if let Ok(s) = std::fs::read_to_string(&pid_file) {
                 if let Ok(pid) = s.trim().parse::<i32>() {
                     grandchild_pid = Some(pid);
@@ -3588,13 +3606,17 @@ mod tests {
         }
         let grandchild_pid = grandchild_pid.expect("grandchild pid not written");
 
-        let child_pid = child.id();
-        assert!(exec_reaper::is_registered(child_pid));
-
-        exec_reaper::kill_group(child_pid as i32);
-        let _ = child.wait();
-        drop(guard);
-        assert!(!exec_reaper::is_registered(child_pid));
+        // Send a real SIGINT to the child process and verify on_signal kills the exec group
+        // and terminates the child with SIGINT.
+        unsafe {
+            libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+        }
+        let status = child.wait().unwrap();
+        assert_eq!(
+            status.signal(),
+            Some(libc::SIGINT),
+            "expected child to exit via re-raised SIGINT, got {status:?}"
+        );
 
         let mut running = true;
         for _ in 0..20 {
@@ -3632,7 +3654,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         assert!(
             !running,
-            "grandchild process {grandchild_pid} survived interrupt reaper"
+            "grandchild process {grandchild_pid} survived SIGINT"
         );
     }
 }
