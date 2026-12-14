@@ -39,7 +39,8 @@ pub fn for_session(io: &mut Io, harness: &str) {
             };
             if should_print {
                 let with_loop = crate::loop_connect::loop_enabled_for(io, "claude", &root);
-                let with_taste = crate::loop_connect::taste_enabled_for(io, "claude", &root);
+                let with_taste = !impeccable_account::sign_in_lacks_taste_read(io)
+                    && crate::loop_connect::taste_enabled_for(io, "claude", &root);
                 print(io, false, false, with_loop, with_taste);
             }
         }
@@ -52,7 +53,8 @@ pub fn for_session(io: &mut Io, harness: &str) {
                 return;
             }
             let with_loop = crate::loop_connect::loop_enabled_for(io, "codex", &root);
-            let with_taste = crate::loop_connect::taste_enabled_for(io, "codex", &root);
+            let with_taste = !impeccable_account::sign_in_lacks_taste_read(io)
+                && crate::loop_connect::taste_enabled_for(io, "codex", &root);
             print(io, false, false, with_loop, with_taste);
         }
         _ => {}
@@ -108,7 +110,9 @@ fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool, with_taste: bo
     };
     let rev = remote.rev;
     let (from, mut ids) = impeccable_account::switches::in_force(remote);
-    if with_taste && !ids.iter().any(|i| i == "taste") {
+    if !json && impeccable_account::sign_in_lacks_taste_read(io) {
+        ids.retain(|i| i != "taste");
+    } else if with_taste && !ids.iter().any(|i| i == "taste") {
         ids.push("taste".into());
     }
     if with_loop && !ids.iter().any(|i| i == "loop") {
@@ -496,6 +500,81 @@ mod tests {
             codex_entries[0].starts_with("codex-session-") && codex_entries[0].ends_with(".stamp"),
             "expected only codex-session-*.stamp, got: {codex_entries:?}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn session_start_skips_taste_line_when_sign_in_lacks_taste_read() {
+        let root = std::env::temp_dir().join(format!("agent-lines-taste-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, project) = (root.join("home"), root.join("project"));
+        let claude = home.join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let bin = home.join(".impeccable/bin/mcp");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        crate::claude_session::set(&claude, Some(&crate::claude_session::command(&bin))).unwrap();
+
+        let support = home.join("Library/Application Support/Impeccable Reviews/Loop");
+        std::fs::create_dir_all(&support).unwrap();
+        let canon = std::fs::canonicalize(&claude).unwrap_or_else(|_| claude.clone());
+        let note = serde_json::json!({
+            "tasteHooks": { format!("claude:{}", canon.display()): "on" }
+        });
+        std::fs::write(support.join("connect.json"), note.to_string()).unwrap();
+
+        let (mut io, _) = io_at(&home);
+        io.cwd = project.clone();
+        let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
+        impeccable_account::store::private_dir(&account.dir()).unwrap();
+        let entry = serde_json::json!({"issuer": account.issuer, "login": 1, "fetchedAt": impeccable_account::session::now(),
+            "remote": {"rev": 1, "me": ["taste", "a11y"], "team": [], "teamSet": false}});
+        impeccable_account::store::write_private(
+            &account.dir().join("agent-lines-personal.json"),
+            entry.to_string().as_bytes(),
+        )
+        .unwrap();
+
+        // Active sign-in WITHOUT taste:read -> taste.get line is suppressed on SessionStart.
+        let write_state = |taste: bool, scopes: Vec<&str>| {
+            let st = serde_json::json!({
+                "taste": taste,
+                "schema": 1,
+                "scopes": scopes,
+                "issuer": account.issuer,
+                "generation": 1,
+                "signed_in": true,
+                "backend": "file",
+                "token_endpoint": format!("{}/oauth/token", account.issuer),
+                "login": 1,
+                "signed_out_at": 0
+            });
+            impeccable_account::store::write_private(
+                &account.dir().join("state.json"),
+                st.to_string().as_bytes(),
+            )
+            .unwrap();
+        };
+        write_state(false, vec!["account:read", "rules:read"]);
+        let (mut run, out) = io_at(&home);
+        run.cwd = project.clone();
+        run.env.insert("IMPECCABLE_HOOK_HARNESS".into(), "claude".into());
+        for_session(&mut run, "claude");
+        drop(run);
+        let without_scope = String::from_utf8(out.stdout.borrow().clone()).unwrap();
+        assert!(!without_scope.contains(crate::agent_block::TASTE), "{without_scope}");
+        assert!(without_scope.contains("WCAG 2.2 AA"), "{without_scope}");
+
+        // Active sign-in WITH taste:read -> taste.get line is emitted.
+        write_state(true, vec!["account:read", "taste:read"]);
+        let (mut run, out) = io_at(&home);
+        run.cwd = project.clone();
+        run.env.insert("IMPECCABLE_HOOK_HARNESS".into(), "claude".into());
+        for_session(&mut run, "claude");
+        drop(run);
+        let with_scope = String::from_utf8(out.stdout.borrow().clone()).unwrap();
+        assert!(with_scope.contains(crate::agent_block::TASTE), "{with_scope}");
 
         let _ = std::fs::remove_dir_all(&root);
     }

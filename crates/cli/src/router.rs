@@ -164,7 +164,15 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 .iter()
                 .all(|a| matches!(a.as_str(), "--no-browser" | "--force" | "--auth-only"));
             if valid && !auth_only && !impeccable_skills::commands::installed(io) {
-                let install = vec!["install".to_string(), "-y".to_string()];
+                // Login is a machine-level setup step, so its initial skill install targets
+                // user scope (`--user`): skills work across repos and Codex hooks land in
+                // `$CODEX_HOME/hooks.json` (`~/.codex/hooks.json`) instead of an untrusted
+                // project `.codex/hooks.json`.
+                let install = vec![
+                    "install".to_string(),
+                    "-y".to_string(),
+                    "--user".to_string(),
+                ];
                 if !impeccable_account::sign_in_offered(io) {
                     let code = impeccable_skills::run(&install, io);
                     if code == 0 {

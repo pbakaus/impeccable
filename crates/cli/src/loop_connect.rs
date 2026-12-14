@@ -540,17 +540,17 @@ pub(crate) fn loop_harnesses() -> Vec<LoopHarness> {
         .collect()
 }
 
-/// The harnesses Loop works in end to end, post, wait and wake (Paul's full or nothing, REN-3045). Loop is offered
+/// The harnesses Loop works in end to end with non-blocking wake (post, wait and wake). Loop is offered
 /// nowhere else: connect writes none of its hooks, line or record there and says why, refresh takes out what an
 /// earlier connect wrote (`drop_unoffered`), status names it unsupported, login's offer leaves it out, and the
-/// MCP proxy hides Loop's tools from it. Their descriptions stay, for when one passes its lifecycle walk:
-/// - GitHub Copilot CLI and opencode: no lifecycle walk has passed.
+/// MCP proxy hides Loop's tools from it unless `IMPECCABLE_LOOP_WAKE=1` is set. Their descriptions stay, for when
+/// one passes its lifecycle walk:
+/// - GitHub Copilot CLI: no non-blocking lifecycle walk has passed.
 ///
-/// Antigravity is back (REN-3139, Loop answer 01a24f0a): its Stop no longer holds the TUI, because Loop's helper
-/// waits in the background and wakes agy through its own permission prompt (the `permit` hook).
-/// Cursor is back (REN-2916, so Live works in Cursor): its `stop` hook holds while Loop waits and wakes the open
-/// conversation with Cursor's `followup_message`.
-const FULL_LIFECYCLE: &[&str] = &["claude", "codex", "antigravity", "cursor"];
+/// Antigravity wakes non-blocking through a background wait and its own `permit` hook.
+/// Grok Build (Cursor) wakes via its `stop` hook and background shell completion.
+/// opencode wakes non-blocking via `plugin/impeccable-loop.ts` (`client.session.promptAsync` on `session.idle`).
+const FULL_LIFECYCLE: &[&str] = &["claude", "codex", "antigravity", "cursor", "opencode"];
 
 /// Whether Loop is offered for `harness` (see `FULL_LIFECYCLE`).
 pub(crate) fn offered(harness: &str) -> bool {
@@ -1298,7 +1298,8 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
             crate::switch_sync::claude_user_hook_wired(io, &agent.root)
         } else {
             agent_block::present(&rule_file(harness, &agent.root), "loop")
-                || fs::read_to_string(rule_file(harness, &agent.root)).is_ok_and(|t| t.contains(agent_block::LOOP))
+                || fs::read_to_string(rule_file(harness, &agent.root))
+                    .is_ok_and(|t| t.contains(agent_block::LOOP) || t.contains(agent_block::LOOP_PLAIN))
         };
         // The wake record is shared per agent; it speaks for this folder only when it names it.
         let connected = record_enabled(&support, d, &agent.root);
@@ -1442,11 +1443,17 @@ pub(crate) fn status_text(v: &Value, env: &std::collections::HashMap<String, Str
         } else if agent_connected(a) {
             out.push_str(&format!("{label}: connected.\n"));
         } else {
+            let instr_state = if a["instruction"] == true { "present" } else { "missing" };
+            let instr_detail = if a["agent"] == "claude" {
+                format!("{instr_state} (SessionStart hook)")
+            } else {
+                instr_state.to_string()
+            };
             out.push_str(&format!(
                 "{label}: not connected (MCP server {}, hooks {}, instruction {}). Run {connect_cmd}.\n",
                 a["mcp"].as_str().unwrap_or("absent"),
                 if a["hooks"] == true { "present" } else { "missing" },
-                if a["instruction"] == true { "present" } else { "missing" },
+                instr_detail,
             ));
         }
         if let Some(step) = a["update"].as_str().filter(|_| a["detected"] == true) { out.push_str(&format!("  {step}\n")); }
@@ -4295,6 +4302,11 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
     if targets.is_empty() && hook_targets.is_empty() {
         return (out, rows);
     }
+    let lacks_taste_scope = impeccable_account::sign_in_lacks_taste_read(io);
+    if lacks_taste_scope && choice == Taste::Ask {
+        // Don't prompt or advertise Taste when the active sign-in lacks `taste:read`.
+        return (out, rows);
+    }
     let note = read_json(&support.join(TARGETS)).unwrap_or_else(|| json!({}));
     let answered = |f: &Path| note[TASTE_KEY][f.display().to_string()].is_string();
     let hook_answered = |h: &str, r: &Path| taste_hook_answer(&note, h, r).is_some();
@@ -4483,6 +4495,11 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
                 }
             }
         }
+    }
+    if lacks_taste_scope && choice == Taste::Yes {
+        out.push_str(
+            "Taste: warning: your current sign-in does not include Taste yet, so session hooks will skip taste.get until Taste is enabled on your sign-in.\n",
+        );
     }
     if yes.is_none() && (!ask.is_empty() || !ask_hooks.is_empty()) {
         out.push_str(&format!(
