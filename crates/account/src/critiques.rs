@@ -252,6 +252,70 @@ pub(crate) fn ready(io: &Io, root: Option<&std::path::Path>) -> Result<(Account,
     }
 }
 
+/// OAuth metadata boolean controlling whether CLI critique and critique-frame uploads are enabled.
+/// Missing, false, offline, or unreadable metadata all fail closed (local-only, silent).
+pub(crate) const CRITIQUE_UPLOADS_FIELD: &str = "impeccable_critique_uploads";
+const UPLOADS_OFFERED_FILE: &str = "critique-uploads-offered";
+/// Cache valid metadata answers for 5 minutes so flipping the flag takes effect promptly without a release.
+const UPLOADS_OFFERED_TTL: u64 = 300;
+/// Cache failed/timed-out reads for 1 minute so offline saves stay fast while recovering quickly.
+const UPLOADS_OFFERED_FAILED_TTL: u64 = 60;
+const UPLOADS_OFFERED_DEADLINE: Duration = Duration::from_secs(2);
+
+pub(crate) fn keep_uploads_offered(account: &Account, offered: bool, ok: bool) {
+    let dir = account.dir();
+    if crate::store::private_dir(&dir).is_ok() {
+        let ttl = if ok { UPLOADS_OFFERED_TTL } else { UPLOADS_OFFERED_FAILED_TTL };
+        let until = crate::session::now().saturating_add(ttl);
+        let line = format!("{} {until}\n", u8::from(offered));
+        let _ = crate::store::write_private(&dir.join(UPLOADS_OFFERED_FILE), line.as_bytes());
+    }
+}
+
+fn cached_uploads_offered(account: &Account) -> Option<bool> {
+    let bytes = crate::store::read_private(&account.dir().join(UPLOADS_OFFERED_FILE)).ok()??;
+    let s = std::str::from_utf8(&bytes).ok()?;
+    let (flag, until) = s.trim().split_once(' ')?;
+    let until = until.parse::<u64>().ok()?;
+    let now = crate::session::now();
+    // Guard against far-future corrupt timestamps as well as expired entries.
+    if now >= until || until.saturating_sub(now) > UPLOADS_OFFERED_TTL.saturating_add(60) {
+        return None;
+    }
+    match flag {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether the account service currently enables CLI critique (and critique-frame) uploads via
+/// `impeccable_critique_uploads: true` in `/.well-known/oauth-authorization-server`.
+/// Cached per issuer for 5 minutes; missing, false, wrong issuer, offline, or error fails closed.
+pub fn uploads_offered_for(account: &Account) -> bool {
+    if let Some(offered) = cached_uploads_offered(account) {
+        return offered;
+    }
+    let worker_account = account.clone();
+    let url = format!("{}/.well-known/oauth-authorization-server", account.issuer);
+    let fetched = crate::session::read_within(UPLOADS_OFFERED_DEADLINE, move || {
+        Client::with_deadline(&worker_account, UPLOADS_OFFERED_DEADLINE)
+            .get_json(&url, None)
+            .ok()
+    })
+    .flatten();
+    let (offered, ok) = match fetched {
+        Some(doc) => {
+            let valid = doc.get("issuer").and_then(Value::as_str) == Some(account.issuer.as_str())
+                && doc.get(CRITIQUE_UPLOADS_FIELD) == Some(&Value::Bool(true));
+            (valid, true)
+        }
+        None => (false, false),
+    };
+    keep_uploads_offered(account, offered, ok);
+    offered
+}
+
 /// Total time budget for uploading one saved critique report (including up to one retry on a
 /// transient timeout or 5xx answer).
 const UPLOAD_BUDGET: Duration = Duration::from_secs(10);
@@ -418,6 +482,11 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
         Err(Stop::OptOut) if !quiet => return opt_out_nudge(io, root.unwrap_or(&io.cwd)),
         Err(stop) => return stopped(stop),
     };
+    // Server-controlled kill switch: when `impeccable_critique_uploads` is off, missing, or
+    // unreachable, keep the critique local silently with zero upload/sync requests and no prompts.
+    if !uploads_offered_for(&signed_in.0) {
+        return None;
+    }
     // Sync Settings non-interactively; never prompt on stdin (coding agents run in a PTY
     // where reading stdin hangs indefinitely). When uploads are off, keep the local report
     // and report one plain honest line on stdout.
@@ -677,6 +746,40 @@ mod preference_tests {
     }
 
     #[test]
+    fn uploads_offered_cache_honors_ttl_and_rejects_corrupt_entries() {
+        let home = std::env::temp_dir().join(format!(
+            "impeccable-critique-flag-cache-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let account = Account {
+            issuer: "https://api.impeccable.style".into(),
+            home: home.clone(),
+        };
+        assert_eq!(cached_uploads_offered(&account), None);
+        keep_uploads_offered(&account, true, true);
+        assert_eq!(cached_uploads_offered(&account), Some(true));
+        keep_uploads_offered(&account, false, true);
+        assert_eq!(cached_uploads_offered(&account), Some(false));
+        // Expired timestamp reads as cache miss.
+        crate::store::write_private(
+            &account.dir().join(UPLOADS_OFFERED_FILE),
+            b"1 1\n",
+        )
+        .unwrap();
+        assert_eq!(cached_uploads_offered(&account), None);
+        // Far-future corrupt timestamp (> TTL + 60s) reads as cache miss.
+        let far_future = crate::session::now() + 999_999;
+        crate::store::write_private(
+            &account.dir().join(UPLOADS_OFFERED_FILE),
+            format!("1 {far_future}\n").as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(cached_uploads_offered(&account), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn critique_default_is_on_and_explicit_off_wins() {
         let home =
             std::env::temp_dir().join(format!("critique-default-{}", crate::oauth::random_b64(12)));
@@ -808,6 +911,9 @@ mod preference_tests {
 /// renewal or prompt: an expired or switched session simply drops frames.
 pub fn frame_session(io: &Io, login: u64, wait: Duration) -> Option<Session> {
     let (account, state) = ready(io, Some(&io.cwd)).ok()?;
+    if !uploads_offered_for(&account) {
+        return None;
+    }
     let session = Session::load_for_upload(&account, wait)?;
     if !session.matches_upload(&state)
         || session.state.login != login

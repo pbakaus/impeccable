@@ -87,8 +87,12 @@ pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> 
     // `impeccable_taste_beta: false` (GA). Missing or malformed metadata fails
     // closed so older or unknown servers never receive unsolicited Taste scope requests.
     let taste_beta = doc.get("impeccable_taste_beta") != Some(&serde_json::Value::Bool(false));
+    let critique_uploads =
+        doc.get(crate::critiques::CRITIQUE_UPLOADS_FIELD) == Some(&serde_json::Value::Bool(true));
     match (authorization_endpoint, token_endpoint) {
-        (Some(authorization_endpoint), Some(token_endpoint)) => Ok(Metadata {
+        (Some(authorization_endpoint), Some(token_endpoint)) => {
+            crate::critiques::keep_uploads_offered(account, critique_uploads, true);
+            Ok(Metadata {
             authorization_endpoint,
             token_endpoint,
             revocation_endpoint,
@@ -132,7 +136,8 @@ pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> 
             } else {
                 Vec::new()
             },
-        }),
+            })
+        }
         _ => Err("the account service's sign-in settings are incomplete".into()),
     }
 }
