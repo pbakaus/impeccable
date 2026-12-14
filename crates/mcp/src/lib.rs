@@ -1665,7 +1665,7 @@ impl Upstream for Service {
             // in again could actually grant the missing scope and we have not already seen it stay
             // ungranted on this login (e.g. Taste while `impeccable_taste_beta` is on).
             Err(SessionError::Api(ApiError::Status { status: 401, .. })) => Err(Failure::Auth),
-            Err(SessionError::Api(ApiError::Status { status: 403, code })) if code.as_deref() == Some("insufficient_scope") => {
+            Err(SessionError::Api(ApiError::Status { status: 403, code, .. })) if code.as_deref() == Some("insufficient_scope") => {
                 let login = session.state.login;
                 if let Some(taste_scope) = required_taste_scope(request) {
                     if self.is_ungranted(login, taste_scope) {
@@ -1690,7 +1690,7 @@ impl Upstream for Service {
                 }
                 Err(Failure::InsufficientScope(Some(login)))
             }
-            Err(SessionError::Api(ApiError::Status { status: 403, code })) => Err(Failure::Other(match code {
+            Err(SessionError::Api(ApiError::Status { status: 403, code, .. })) => Err(Failure::Other(match code {
                 Some(code) => format!("Impeccable refused that ({code}). Check your plan and workspace access."),
                 None => "Impeccable refused that. Check your plan and workspace access.".into(),
             })),
@@ -1816,7 +1816,7 @@ impl claims::Door for ClaimsDoor {
             Err(SessionError::Api(ApiError::Status { status: 404, .. })) => Err(lease::Answer::Missing),
             // No workspace to claim in, or a field the server won't take: the same body won't do better.
             Err(SessionError::Api(ApiError::Status { status: 400, .. })) => Err(lease::Answer::Rejected),
-            Err(SessionError::Api(ApiError::Status { status: 409, code })) if code.as_deref() == Some("conflict") => Err(lease::Answer::Conflict),
+            Err(SessionError::Api(ApiError::Status { status: 409, code, .. })) if code.as_deref() == Some("conflict") => Err(lease::Answer::Conflict),
             Err(SessionError::Api(ApiError::Status { status: 409, .. })) => Err(lease::Answer::Lapsed),
             Err(_) => Err(lease::Answer::Failed),
         }

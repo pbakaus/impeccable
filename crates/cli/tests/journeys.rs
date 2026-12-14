@@ -138,7 +138,9 @@ fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
         (403, json!({ "error": "not-pro" }), "not-pro", 2),
         (403, json!({ "error": "insufficient_scope" }), "not-signed-in", 4),
         (500, json!({}), "unreachable", 2),
-        (418, json!({ "error": "a-new-code" }), "unknown", 2),
+        (418, json!({ "error": "a-new-code" }), "a-new-code", 2),
+        (418, json!({}), "unknown", 2),
+        (418, json!({ "error": "" }), "unknown", 2),
         (200, json!({ "id": "j1", "state": "queued", "page": "https://elsewhere.example/j1" }), "outdated", 2),
     ] {
         let sent = if body.is_null() { String::new() } else { body.to_string() };
@@ -152,6 +154,42 @@ fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
         assert!(!line.contains("Pro") && !line.contains("pricing"), "{status}: {line}");
     }
     assert_eq!(fake.hits(ONE), 0);
+}
+
+#[test]
+fn a_refused_pull_request_start_names_the_pull_request_and_each_code_has_its_own_line() {
+    // Catches: `--pr` refused as bad-url printing a blank where the address goes, and a code the service sends today
+    // (an untrusted preview, credits, seats, plan) read as one this version doesn't know and told to update.
+    let (fake, env) = signed_in("journeys-pr-refused");
+    let refused = |body: Value| {
+        answer(&fake, "POST", START, 409, body);
+        let out = impeccable(&env, &["journeys", "add a todo", "--pr", "12732", "--repo", "acme/storefront", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        (stdout_json(&out)["error"].clone(), String::from_utf8_lossy(&out.stderr).trim().to_string())
+    };
+    let (_, unknown) = refused(json!({ "error": "a-new-code" }));
+    for (code, names_pr) in [
+        ("bad-url", true),
+        ("needs-plan", true),
+        ("no-preview", true),
+        ("not-team", false),
+        ("errands-full", false),
+        ("screen-reader", false),
+        ("spent", false),
+        ("no-credits", false),
+        ("wallet-frozen", false),
+        ("seat-held", false),
+        ("seats-full", false),
+    ] {
+        let (error, line) = refused(json!({ "error": code }));
+        assert_eq!(error, code);
+        assert_ne!(line, unknown, "{code}");
+        assert!(!line.is_empty() && !line.contains("  "), "{code}: {line}");
+        assert_eq!(line.contains("#12732"), names_pr, "{code}: {line}");
+        assert!(!line.contains("Pro") && !line.contains("pricing"), "{code}: {line}");
+    }
 }
 
 #[test]
@@ -249,4 +287,58 @@ fn a_cancelled_or_failed_journey_still_names_who_took_it() {
         let text = format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
         assert!(text.contains(said), "{state}: {text}");
     }
+}
+
+#[test]
+fn the_personas_answer_is_printed_cleaned_and_bounded_when_there_is_one() {
+    // Catches: a goal that asked a question ending without the persona's reply in plain output (only --json had it),
+    // an escape sequence or line break in the reply reaching the terminal, and a huge reply flooding it.
+    let (fake, env) = signed_in("journeys-answer");
+    started(&fake);
+    let long = "quote ".repeat(1000);
+    let said = |reply: Option<&str>| {
+        let mut outcome = json!({ "finished": true, "steps": 1, "ms": 16000, "replayUrl": null, "doneWhen": [], "issues": [] });
+        if let Some(a) = reply {
+            outcome["answer"] = json!(a);
+        }
+        let mut end = status("done", outcome);
+        end["persona"] = json!({ "slug": "maya", "name": "Maya", "role": null });
+        answer(&fake, "GET", ONE, 200, end);
+        let watched = impeccable(&env, &["journeys", "who wrote the first quote?", "--url", "http://localhost:5173", "--repo", "acme/storefront"])
+            .output()
+            .unwrap();
+        let status = impeccable(&env, &["journeys", "status", "j1"]).output().unwrap();
+        [watched, status].map(|out| {
+            assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).to_string()
+        })
+    };
+    let without = said(None);
+    for (answer, shown) in [
+        (Some("It was written by Albert Einstein."), Some("It was written by Albert Einstein.")),
+        (Some("Albert\x1b[2J\n\n Einstein\x07"), Some("Albert[2J Einstein")),
+        (Some(long.as_str()), Some("quote quote")),
+        (Some(""), None),
+        (Some(" \n\t"), None),
+    ] {
+        for (out, plain) in said(answer).iter().zip(&without) {
+            assert!(!out.contains('\x1b') && !out.contains('\x07'), "{answer:?}: {out}");
+            match shown {
+                // One line more than without an answer, carrying the answer within its 600-character bound,
+                // with an ellipsis only when it was cut.
+                Some(text) => {
+                    let extra: Vec<&str> = out.lines().filter(|l| !plain.lines().any(|p| p == *l)).collect();
+                    assert_eq!(extra.len(), 1, "{answer:?}: {out}");
+                    let at = extra[0].find(text).unwrap_or_else(|| panic!("{answer:?}: {}", extra[0]));
+                    let printed = &extra[0][at..];
+                    assert!(printed.chars().count() <= 600, "{answer:?}: {printed}");
+                    assert_eq!(printed.ends_with('…'), answer.unwrap().chars().count() > 600, "{answer:?}: {printed}");
+                }
+                None => assert_eq!(out, plain, "{answer:?}"),
+            }
+        }
+    }
+    // --json passes the service's answer on as it came.
+    let out = impeccable(&env, &["journeys", "status", "j1", "--json"]).output().unwrap();
+    assert_eq!(stdout_json(&out)["answer"], json!(" \n\t"));
 }

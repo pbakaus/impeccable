@@ -7,6 +7,7 @@
 // pill. Without Loop, or when it refuses, nothing here reaches the pill: it behaves exactly as without this file.
 import { isLoopLiveOrigin } from '../../walks/guard.js';
 import { PRODUCTION, STAGING } from '../flow.js';
+import { ABSENT_SEEN } from './worker.js';
 
 const PROTO = 1;
 export const LEASE_MS = 3000;
@@ -93,8 +94,9 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
    */
   let conn = null;
   let n = 0;
-  /** While the account is changing (sign-in, sign-out, server), nothing connects or owns. */
+  /** While the account is changing (sign-in, sign-out, server), nothing connects or owns; `accountGen` fences in-flight checks. */
   let suspended = 0;
+  let accountGen = 0;
   let quietUntil = 0;
   /** The focused window's local tab: { windowId, tabId, bounds }, or null; `focusGen` moves on every focus event. */
   let focus = null;
@@ -181,8 +183,8 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
 
   function connect() {
     if (conn || suspended) return;
-    // Within the back-off, only a reason on show brings Loop a knock, at most once per RETRY_MS.
-    if (now() < quietUntil && !(why?.loop && now() - tried >= RETRY_MS)) return;
+    // Within the back-off, only an active recoverable reason brings Loop a knock, at most once per RETRY_MS.
+    if (now() < quietUntil && !(why?.loop && (why.loop !== 'absent' || why.found) && now() - tried >= RETRY_MS)) return;
     tried = now();
     let port;
     const at = issuer();
@@ -209,12 +211,40 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     post({ type: 'hello', protoMin: PROTO, protoMax: PROTO, capabilities: ['keepEcho', 'pickHashV2'] });
   }
 
-  /** No Loop for server `at`: said, with the Loop that is installed when this build may switch to its server. */
+  /** Cached platform check: Loop is macOS-only, so non-macOS browsers never suggest installing it. */
+  let platform = null;
+  async function nonMac() {
+    if (platform !== null) return platform !== 'mac';
+    if (typeof chrome.runtime?.getPlatformInfo !== 'function') return false;
+    try {
+      const info = await new Promise((resolve) => {
+        let settled = false;
+        const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+        const maybe = chrome.runtime.getPlatformInfo(done);
+        if (maybe && typeof maybe.then === 'function') maybe.then(done, () => done(null));
+      });
+      if (typeof info?.os === 'string') platform = info.os;
+      return platform !== null && platform !== 'mac';
+    } catch {
+      return false;
+    }
+  }
+  const absentSeen = async () => Boolean((await chrome.storage?.local?.get(ABSENT_SEEN).catch(() => ({})))?.[ABSENT_SEEN]);
+
+  /** No Loop for server `at`: said only when confirmed absent on macOS and not already shown, or when another server's Loop is found. */
   async function absent(at) {
+    const gen = accountGen;
+    const stale = () => Boolean(conn || suspended || accountGen !== gen || issuer() !== at);
     if (probe && probed?.at !== at) probed = { at, found: await installed(hostFor(at)) };
-    if (conn || suspended || issuer() !== at) return;
+    if (stale()) return;
     const found = probe ? probed?.found : null;
-    say({ loop: 'absent', ...(found ? { found } : {}) });
+    if (found) { say({ loop: 'absent', found }); return; }
+    if (await nonMac() || await absentSeen()) return;
+    if (stale()) return;
+    const hasLoop = typeof session.loopInstalled === 'function' ? await session.loopInstalled().catch(() => null) : null;
+    if (stale()) return;
+    if (hasLoop !== false) { if (why?.loop === 'absent' && !why.found) say(null); return; }
+    say({ loop: 'absent' });
   }
 
   /**
@@ -734,6 +764,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     /** Before the account changes: the channel goes, and nothing connects until the returned `done()`. */
     accountChanging() {
       suspended++;
+      accountGen++;
       focusGen++;
       close();
       snap = null;

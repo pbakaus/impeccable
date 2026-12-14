@@ -974,7 +974,8 @@ mod receipt_tests {
             assert!(output.get("savedTo").is_none());
             assert!(cap.stderr.borrow().is_empty());
         }
-        assert_eq!(fake.hits("/cli/v1/critiques"), before + 2);
+        // Each 500 triggers one transient retry, so two saves produce four POST attempts.
+        assert_eq!(fake.hits("/cli/v1/critiques"), before + 4);
         std::fs::remove_dir_all(root).unwrap();
     }
 
