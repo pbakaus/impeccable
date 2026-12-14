@@ -185,9 +185,17 @@ jobs:
         shell: bash
         run: rustup show && rustup target add ${{ matrix.target }}
       - if: runner.os == 'Linux'
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        with:
+          cache: rust
+      - if: runner.os != 'Linux'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release-engine-${{ matrix.target }}
+      - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - if: matrix.cross
-        run: cargo install cross --locked
+        run: command -v cross > /dev/null 2>&1 || cargo install cross --locked
       - name: Build, locked
         shell: bash
         env: { IMPECCABLE_RELEASE_BUILD: "1" }
