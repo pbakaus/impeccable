@@ -522,12 +522,23 @@ fn what_a_journey_waits_on_is_answered_from_the_terminal() {
         assert_eq!(out.status.code(), Some(0), "{args:?}");
         assert_eq!(fake.record.lock().unwrap().bodies.last().cloned(), Some((ANSWER.to_string(), body)), "{args:?}");
     }
-    for (status, code) in [(409, "nothing-needed"), (404, "no-outing"), (422, "own-site"), (400, "bad-request")] {
+    for (status, code) in [(409, "nothing-needed"), (404, "no-outing"), (422, "own-site"), (400, "bad-request"), (503, "not-started")] {
         answer(&fake, "POST", ANSWER, status, json!({ "error": code }));
         let out = run(&["journeys", "answer", "j1", "yes", "--json"]);
         assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!(code)));
-        assert!(!String::from_utf8_lossy(&out.stderr).contains("Update"), "{code}");
+        // An answer that couldn't be kept is about the answer, never the app's personas.
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(!said.contains("Update") && !said.contains("personas"), "{code}: {said}");
     }
+    // An extension that takes answers only in Chrome: the answer is kept, but the line can't say the journey goes on.
+    let said = |grants: bool| {
+        let chrome = json!({ "connected": true, "seenAt": null, "grants": grants });
+        answer(&fake, "POST", ANSWER, 200, json!({ "id": "j1", "state": "walking", "answered": { "kind": "answer", "value": "yes" }, "chrome": chrome }));
+        let out = run(&["journeys", "answer", "j1", "yes", "--json"]);
+        assert_eq!(out.status.code(), Some(0), "grants={grants}");
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+    assert_ne!(said(true), said(false));
     // A service without the route: the journey reads, so it is "not yet", never "journeys aren't on".
     fake.route("POST", ANSWER, 404, vec![], "");
     answer(&fake, "GET", ONE, 200, waiting(json!({ "kind": "site", "origin": "https://shop.example", "since": "2026-12-14T11:31:00.000Z" })));
@@ -545,6 +556,20 @@ fn what_a_journey_waits_on_is_answered_from_the_terminal() {
     assert_eq!(out.status.code(), Some(0));
     let sent = fake.record.lock().unwrap().bodies.last().cloned().unwrap().1;
     assert_eq!((&sent["allow"], &sent["persona"]), (&json!("always"), &json!("default:dana")));
+    // Allowed up front, to a Chrome that acts on it: it starts by itself, so the person isn't sent to the page to press
+    // a second Start. An extension that takes it only in Chrome still needs that page.
+    let page = format!("{}/app/acme/journeys/j1", fake.url);
+    let sent_to = |allow: bool, grants: bool| {
+        let chrome = json!({ "connected": true, "seenAt": null, "grants": grants });
+        answer(&fake, "POST", START, 200, json!({ "id": "j1", "state": "queued", "device": "mobile", "page": page, "chrome": chrome }));
+        let allow = if allow { &["--allow-site"][..] } else { &[] };
+        let out = run(&[&["journeys", "add a todo", "--url", "https://shop.example", "--repo", "acme/storefront", "--detach", "--json"][..], allow].concat());
+        assert_eq!(out.status.code(), Some(0));
+        // The line above the page's link.
+        String::from_utf8_lossy(&out.stderr).lines().nth(1).unwrap_or_default().to_string()
+    };
+    assert_ne!(sent_to(true, true), sent_to(false, true));
+    assert_eq!(sent_to(true, false), sent_to(false, true));
 }
 
 #[test]
@@ -561,19 +586,21 @@ fn a_script_is_never_asked_and_stops_only_once_the_journey_is_held_on_it() {
             .unwrap()
     };
     let long_ago = "2020-01-01T00:00:00.000Z";
-    for needs in [
-        json!({ "kind": "answer", "step": 4, "ask": "send", "question": "Submit \"Continue\"", "since": long_ago }),
-        json!({ "kind": "site", "origin": "https://shop.example", "asked": true, "since": "2999-01-01T00:00:00.000Z" }),
-        json!({ "kind": "site", "origin": "https://shop.example", "since": long_ago }),
-    ] {
-        answer(&fake, "GET", ONE, 200, waiting(needs.clone()));
+    let question = json!({ "kind": "answer", "step": 4, "ask": "send", "question": "Submit \"Continue\"", "since": long_ago });
+    let asked = json!({ "kind": "site", "origin": "https://shop.example", "asked": true, "since": "2999-01-01T00:00:00.000Z" });
+    let standing = json!({ "kind": "site", "origin": "https://shop.example", "since": long_ago });
+    // An extension that takes answers only in Chrome (grants false) is answered there: no command it would ignore.
+    for (needs, grants) in [(&question, true), (&asked, true), (&standing, true), (&question, false), (&asked, false)] {
+        let mut v = waiting(needs.clone());
+        v["chrome"]["grants"] = json!(grants);
+        answer(&fake, "GET", ONE, 200, v);
         let out = start(&fake).wait_with_output().unwrap();
         assert_eq!(out.status.code(), Some(3), "{needs}");
         let v = stdout_json(&out);
-        assert_eq!((&v["needs"], &v["chrome"]["connected"]), (&needs, &json!(true)));
+        assert_eq!((&v["needs"], &v["chrome"]["connected"]), (needs, &json!(true)));
         let said = String::from_utf8_lossy(&out.stderr).to_string();
         let what = if needs["kind"] == "site" { "journeys allow j1" } else { "journeys answer j1 yes" };
-        assert!(said.contains(what), "{said}");
+        assert_eq!(said.contains(what), grants, "{needs} grants={grants}: {said}");
     }
     assert_eq!(fake.hits("/cli/v1/journeys/j1/cancel"), 0);
     // A site need Chrome hasn't asked about yet, and fresh: the journey is followed on, to its end.
@@ -610,6 +637,32 @@ fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
         assert_ne!(said, &lost, "{i}");
         assert!(whys.iter().filter(|w| *w == said).count() == 1, "{i}");
     }
+
+    // The command's own wait for Chrome runs out: called off, and why is what the last read said of Chrome, never
+    // "no Chrome is connected" for one that is.
+    let gave_up = |chrome: Value| {
+        started(&fake);
+        let mut v = waiting(Value::Null);
+        v.as_object_mut().unwrap().remove("needs");
+        v["chrome"] = chrome;
+        // A service that never sends `chrome`.
+        v.as_object_mut().unwrap().retain(|k, c| k != "chrome" || !c.is_null());
+        answer(&fake, "GET", ONE, 200, v);
+        let cancels = fake.hits("/cli/v1/journeys/j1/cancel");
+        let out = impeccable(&env, &["journeys", "add a todo", "--url", "https://shop.example", "--repo", "acme/storefront", "--json"])
+            .env("IMPECCABLE_TEST_BROWSER_WAIT_MS", "0")
+            .output()
+            .unwrap();
+        assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("no-browser")));
+        assert_eq!(fake.hits("/cli/v1/journeys/j1/cancel"), cancels + 1);
+        String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or_default().to_string()
+    };
+    answer(&fake, "POST", "/cli/v1/journeys/j1/cancel", 200, json!({ "id": "j1", "state": "cancelled" }));
+    let away = gave_up(json!({ "connected": false, "seenAt": null, "grants": true }));
+    assert_eq!(gave_up(Value::Null), away);
+    let chrome_only = gave_up(json!({ "connected": true, "seenAt": null, "grants": false }));
+    let had_it = gave_up(json!({ "connected": true, "seenAt": null, "grants": true }));
+    assert!(away != chrome_only && away != had_it && chrome_only != had_it, "{away}\n{chrome_only}\n{had_it}");
 }
 
 #[test]

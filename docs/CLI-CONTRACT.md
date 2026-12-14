@@ -3947,8 +3947,11 @@ Impeccable.
   answer is taken. Refusals: `nothing-needed` (it isn't waiting on the
   person: started, ended, or answered already), `no-outing`, `own-site`
   (one of the service's own hosts, its pull request previews included; its
-  line says to run the journey with `--cloud`), `bad-request`, each with its
-  own line, exit 2.
+  line says to run the journey with `--cloud`), `bad-request`, and 503
+  `not-started` (the answer couldn't be kept just now; its line says to try
+  again in a minute), each with its own line, exit 2. When the answer's
+  `chrome.grants` is false (an extension that takes answers only in Chrome),
+  a taken Yes or No says it was noted but must be given in Chrome.
 
 Waiting on the person. While a journey is followed (a start, or `status
 --wait`), an answer carrying `needs` says what it waits for (plain `status`
@@ -3966,7 +3969,11 @@ asks: a `needs` of kind `answer`, or `site` with `asked: true` or standing
 that Chrome may start it by itself on a site the person always allows),
 ends the command with exit 3, the journey left waiting, never called off.
 Text prints what it waits for and the commands that answer it; `--json`
-puts `needs` in the object and that line on stderr. `--allow-site` (or
+puts `needs` in the object and that line on stderr. When the last read's
+`chrome.grants` is false, the extension takes answers only in Chrome: no
+command is offered and the line says to press Start on the journey's page
+(`site`) or answer in Chrome (`answer`), and a person at the terminal is not
+asked a Yes or No, only told once to answer it in Chrome. `--allow-site` (or
 `--allow-site=always`) on a start allows the site up front; it is refused
 with `--cloud` before anything is sent. `--yes` is deliberately missing:
 each risky step (send, delete, pay) gets its own answer.
@@ -3978,7 +3985,12 @@ connected (open Chrome and sign in to the extension), or connected but on an
 extension version that needs Start pressed. A journey that failed
 `no-browser` with `why` (`no-extension`, `extension-offline`,
 `site-not-allowed`, `not-picked-up`) prints why Chrome never took it in
-place of the general line.
+place of the general line. When the command's own 2-minute wait for Chrome
+runs out (error `no-browser`, the journey called off), its line comes from
+the last read: Chrome not connected, or no `chrome` sent, keeps the general
+line; connected with `grants` false says nobody pressed Start; connected
+otherwise says nobody allowed the site (a `site` need standing) or that
+Chrome had it but didn't start it, in the words of `why`.
 
 `--pr`: a start refused `no-preview` is asked again (after 2 s, then
 doubling to every 15 s) for up to 3 minutes, with progress on stderr;
@@ -4053,7 +4065,7 @@ Requests, all on the account service with the CLI grant:
 - `POST /cli/v1/journeys/<id>/answer` with `{allow: once | always | no}` or
   `{answer: yes | no}` answers `{id, state, answered: {kind, value},
   chrome}`; refusals 400 `bad-request`, 404 `no-outing`, 409
-  `nothing-needed`, 422 `own-site`. A bare 404 where the journey itself
+  `nothing-needed`, 422 `own-site`, 503 `not-started`. A bare 404 where the journey itself
   reads is `not-built` (a service without the route), never "update the
   CLI".
 - `GET /cli/v1/journeys/lookup?link=<link>` answers `{id}` for the person's
@@ -4083,7 +4095,10 @@ For a journey in Chrome that the command is following, it opens the page with
 `from=terminal` added to the query, and the replay at the end, only when
 someone is at the terminal: never under `CI`, with `--json`, or when stdout
 is not a terminal. `IMPECCABLE_NO_BROWSER=1` opens nothing either (`--help`
-says both). The link is printed either way, with a line saying the journey
+says both). A start with `--allow-site` whose answer says Chrome is
+connected and acts on grants (`chrome.connected` and `chrome.grants` true,
+no `needs`) opens nothing: Chrome starts it with no page, and the line above
+the link says so. The link is printed either way, with a line saying the journey
 waits in Chrome for that page to be opened when it was not. Followed with
 `--json`, stderr carries the start line, the link and one line at the end
 saying how it ended. Text from the service is printed without its

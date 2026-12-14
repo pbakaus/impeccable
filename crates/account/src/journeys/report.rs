@@ -228,7 +228,7 @@ pub(super) fn print(
     }
     if let Some(failure) = failure {
         // Chrome never taking it says why, when the service knows.
-        let why = (failure == "no-browser").then(|| super::approve::why_line(&raw["why"])).flatten();
+        let why = raw["why"].as_str().filter(|_| failure == "no-browser").and_then(super::approve::why_line);
         match stopped_line(failure).or(why) {
             Some(line) => say.out(io, line),
             None => say.out(io, &super::failure_line(failure, ctx)),

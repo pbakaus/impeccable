@@ -55,11 +55,27 @@ pub(super) fn holds(v: &Value, seen: Duration) -> bool {
     Duration::from_secs(age).max(seen) >= SITE_GRACE
 }
 
+/// Whether the person's extension, at its last check-in, said it can't act
+/// on answers given outside Chrome (`chrome.grants: false`): every release
+/// before grants. Absent is not false: an older service never says.
+pub(super) fn chrome_only(v: &Value) -> bool {
+    v["chrome"]["grants"] == false
+}
+
 /// The lines that say what the journey waits for and the commands that
-/// answer it, for when nobody is at this terminal to ask.
-pub(super) fn waiting_lines(need: &Need, id: &str, io: &Io) -> Vec<String> {
+/// answer it, for when nobody is at this terminal to ask. An extension that
+/// takes answers only in Chrome ([`chrome_only`]) is answered there.
+pub(super) fn waiting_lines(need: &Need, id: &str, chrome_only: bool, io: &Io) -> Vec<String> {
     let cmd = |rest: &str| crate::next_step::command(&io.env, &format!("journeys {rest}"));
     match need {
+        Need::Site { origin } if chrome_only => vec![
+            format!("Waiting for you: Chrome needs your OK to open {origin}."),
+            "This version of the extension takes it only in Chrome: press Start on the journey's page there.".into(),
+        ],
+        Need::Answer { question } if chrome_only => vec![
+            format!("Waiting for you: Chrome asks “{question}”."),
+            "This version of the extension takes the answer only in Chrome: answer it there.".into(),
+        ],
         Need::Site { origin } => vec![
             format!("Waiting for you: Chrome needs your OK to open {origin}."),
             format!(
@@ -170,6 +186,9 @@ fn taken(answer: &Value, sent: &Value) -> String {
         }
         (true, "always") => "Allowed from now on. Chrome starts it in a moment.".into(),
         (true, _) => "Allowed for this journey. Chrome starts it in a moment.".into(),
+        (false, _) if answer["chrome"]["grants"] == false => {
+            "Noted, but this version of the extension takes answers only in Chrome: answer it there.".into()
+        }
         (false, "yes") => "Said yes. The journey goes on.".into(),
         (false, _) => "Said no. The journey goes on without it.".into(),
     }
@@ -185,6 +204,10 @@ fn send(door: &mut Door, id: &str, body: &Value) -> Result<Value, Stop> {
     let code = match sent {
         Ok(v) => return Ok(v),
         Err(SessionError::Api(ApiError::Status { status: 400 | 404 | 409 | 422, code: Some(code) })) => code,
+        // The answer couldn't be kept just now: nothing to do with personas, and worth one more go.
+        Err(SessionError::Api(ApiError::Status { status: 503, code: Some(code) })) if code == "not-started" => {
+            return Err(Stop::Said("not-started", "That didn't go through. Try again in a minute.".into()));
+        }
         Err(SessionError::Api(ApiError::Status { status: 404, code: None })) => {
             return match door.session.get(&format!("{JOURNEYS}/{id}")) {
                 Ok(_) => Err(Stop::Said(
@@ -233,14 +256,35 @@ pub(super) fn chrome_line(v: &Value) -> Option<String> {
 }
 
 /// Why Chrome never took a journey that failed `no-browser`, from `why`.
-pub(super) fn why_line(why: &Value) -> Option<&'static str> {
-    Some(match why.as_str()? {
+pub(super) fn why_line(why: &str) -> Option<&'static str> {
+    Some(match why {
         "no-extension" => "Chrome never took the journey: no Impeccable extension was signed in. Sign in to it in Chrome, then run the journey again.",
         "extension-offline" => "Chrome never took the journey: the Impeccable extension didn't check in. Open Chrome, then run the journey again.",
         "site-not-allowed" => "Chrome never took the journey: nobody allowed the site. Run it again with --allow-site, or allow it when asked.",
         "not-picked-up" => "Chrome had the journey but didn't start it. It may have been busy with another one, or the extension needs an update. Run it again.",
         _ => return None,
     })
+}
+
+/// Why Chrome never took a journey this command stopped waiting for, from
+/// the last read's `chrome` and `needs`, in [`why_line`]'s words. `None`
+/// when no Chrome was connected, or the service didn't say: the general
+/// line says that.
+pub(super) fn gave_up_line(v: &Value) -> Option<&'static str> {
+    let chrome = v.get("chrome").filter(|c| c.is_object())?;
+    if chrome["connected"] != true {
+        return None;
+    }
+    if chrome["grants"] == false {
+        return Some("Chrome never took the journey: this version of the extension needs Start pressed on the journey's page, and nobody pressed it. Run it again and press Start there, or add --cloud.");
+    }
+    why_line(if v["needs"]["kind"] == "site" { "site-not-allowed" } else { "not-picked-up" })
+}
+
+/// Whether Chrome starts this journey by itself: it is connected, acts on
+/// grants, and the journey waits on nobody (its site was allowed up front).
+pub(super) fn starts_by_itself(v: &Value) -> bool {
+    v["chrome"]["connected"] == true && v["chrome"]["grants"] == true && v.get("needs").is_none()
 }
 
 /// "20s ago", "3m ago", "2h ago", "4d ago" from an ISO time in UTC.

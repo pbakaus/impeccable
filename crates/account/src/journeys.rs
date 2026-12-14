@@ -54,6 +54,15 @@ const POLL: Duration = Duration::from_secs(1);
 const JOURNEY_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 /// How long a journey may wait for the person's Chrome.
 const BROWSER_WAIT: Duration = Duration::from_secs(2 * 60);
+
+/// [`BROWSER_WAIT`], unless a test shortens it with
+/// `IMPECCABLE_TEST_BROWSER_WAIT_MS`.
+fn browser_wait(io: &Io) -> Duration {
+    io.env("IMPECCABLE_TEST_BROWSER_WAIT_MS")
+        .and_then(|ms| ms.parse().ok())
+        .map_or(BROWSER_WAIT, Duration::from_millis)
+}
+
 /// Polls in a row that may go unanswered before the command gives up.
 const MISSES: u32 = 5;
 /// How long `--pr` waits for a preview that isn't there yet.
@@ -1001,8 +1010,12 @@ fn journey(
     } else {
         page.clone()
     };
+    // Allowed up front, to a Chrome that acts on it: Chrome starts it with no
+    // page, so none is opened here to put a second Start in front of the person.
     let words = if !chrome {
         "Watch it here:"
+    } else if a.allow_site.is_some() && approve::starts_by_itself(&started) {
+        "Chrome starts it by itself in a moment, no click needed. Follow along here:"
     } else if open(io, a.json, &hand_off) {
         "It's in your Chrome now:"
     } else {
@@ -1047,9 +1060,7 @@ fn journey(
         Err(stop) => {
             // Stopped watching while it is under way (Ctrl-C, the timeout,
             // no Chrome turning up): it is called off, best effort.
-            if matches!(stop, Stop::Stopped | Stop::Timeout)
-                || matches!(&stop, Stop::Refusal(code) if code == "no-browser")
-            {
+            if matches!(stop, Stop::Stopped | Stop::Timeout) || stop.code() == "no-browser" {
                 door.within(Duration::from_secs(3));
                 ctx.cancelled = door
                     .post(&format!("{JOURNEYS}/{id}/cancel"), json!({}))
@@ -1298,9 +1309,16 @@ fn watch(
                     if say.ask && !one_look {
                         // Someone is here while it is followed: asked once, the journey followed meanwhile.
                         if asked.as_ref() != Some(&key) {
-                            approve::open(&need, io);
                             asked = Some(key.clone());
-                            asking = Some((need, key));
+                            if matches!(need, approve::Need::Answer { .. }) && approve::chrome_only(&status.raw) {
+                                // An extension that takes answers only in Chrome: said once, not asked here.
+                                for line in approve::waiting_lines(&need, id, true, io) {
+                                    say.out(io, &line);
+                                }
+                            } else {
+                                approve::open(&need, io);
+                                asking = Some((need, key));
+                            }
                         }
                     } else if !one_look && approve::holds(&status.raw, seen) {
                         // Nobody to ask: what it waits for and how to answer, exit 3.
@@ -1329,8 +1347,12 @@ fn watch(
                 // open here is the person's time, not Chrome's.
                 if status.state == "waiting_for_browser" && chrome && limit.is_none() && asking.is_none() {
                     let since = *waiting_since.get_or_insert_with(Instant::now);
-                    if since.elapsed() >= BROWSER_WAIT {
-                        return Err(Stop::Refusal("no-browser".into()));
+                    if since.elapsed() >= browser_wait(io) {
+                        // Why, from what the last read said of Chrome: connected or not.
+                        return Err(match approve::gave_up_line(&status.raw) {
+                            Some(line) => Stop::Said("no-browser", line.into()),
+                            None => Stop::Refusal("no-browser".into()),
+                        });
                     }
                 } else {
                     waiting_since = None;
@@ -1439,7 +1461,8 @@ fn going(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
             json[key] = v.clone();
         }
     }
-    let need = approve::need_of(&status.raw).map(|(need, _)| approve::waiting_lines(&need, &status.id, io));
+    let chrome_only = approve::chrome_only(&status.raw);
+    let need = approve::need_of(&status.raw).map(|(need, _)| approve::waiting_lines(&need, &status.id, chrome_only, io));
     let done = Done {
         code: 3,
         json,
@@ -1465,7 +1488,8 @@ fn going(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
         _ => "Not started yet.".into(),
     };
     say.out(io, &say.bold(&headline));
-    if let Some(line) = approve::chrome_line(&status.raw).filter(|_| status.state != "walking") {
+    // Said once: the waiting lines already send an extension that takes it only in Chrome there.
+    if let Some(line) = approve::chrome_line(&status.raw).filter(|_| status.state != "walking" && !(chrome_only && need.is_some())) {
         say.out(io, &line);
     }
     for line in need.iter().flatten() {
