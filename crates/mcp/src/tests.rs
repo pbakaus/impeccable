@@ -608,113 +608,129 @@ fn presence_records_ok_and_auth_answers_at_stdio() {
     }
     use impeccable_account::store::{Secret, State, Store};
     use std::io::Read;
-    let root = std::env::temp_dir().join(format!("mcp-presence-{}", std::process::id()));
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let issuer = format!("http://{}", listener.local_addr().unwrap());
-    let env = HashMap::from([
-        ("IMPECCABLE_HOME".into(), root.display().to_string()),
-        ("IMPECCABLE_ACCOUNT_URL".into(), issuer.clone()),
-    ]);
-    let account = Account::from_env(&env).unwrap();
-    let state: State = serde_json::from_value(json!({ "schema": 1, "issuer": issuer, "generation": 1, "login": 1, "signed_in": true, "backend": "file", "token_endpoint": format!("{issuer}/token") })).unwrap();
-    let store = Store::new(&account);
-    let lock = store.lock().unwrap();
-    store
-        .save(
-            &lock,
-            &state,
-            &Secret {
-                generation: 1,
-                refresh_token: "fixture-refresh".into(),
-                access_token: "fixture-access".into(),
-                access_expires_at: u64::MAX,
-            },
-        )
-        .unwrap();
-    drop(lock);
-    let server = std::thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut bytes = Vec::new();
-        loop {
-            let mut buf = [0; 4096];
-            let n = socket.read(&mut buf).unwrap();
-            assert!(n > 0);
-            bytes.extend_from_slice(&buf[..n]);
-            if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                let header = String::from_utf8_lossy(&bytes[..end]);
-                let len: usize = header
-                    .lines()
-                    .find_map(|l| {
-                        l.to_ascii_lowercase()
-                            .strip_prefix("content-length:")
-                            .map(|s| s.trim().parse().unwrap())
-                    })
-                    .unwrap();
-                if bytes.len() >= end + 4 + len {
-                    break;
-                }
+    use std::sync::mpsc;
+
+    struct Input(mpsc::Receiver<Vec<u8>>);
+    impl Read for Input {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.recv() {
+                Ok(line) => { bytes[..line.len()].copy_from_slice(&line); Ok(line.len()) }
+                Err(_) => Ok(0),
             }
         }
-        let body = json!({ "jsonrpc": "2.0", "id": 1, "result": {} }).to_string();
-        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
-    });
-    struct Inspect {
-        record: PathBuf,
-        state: PathBuf,
-        buffer: Vec<u8>,
-        seen: Vec<Value>,
     }
-    impl Write for Inspect {
+    struct Output(Vec<u8>, mpsc::Sender<Value>);
+    impl Write for Output {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.buffer.extend_from_slice(bytes);
+            self.0.extend_from_slice(bytes);
             Ok(bytes.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
-            let frame: Value = serde_json::from_slice(&self.buffer).unwrap();
-            self.buffer.clear();
-            assert!(frame.get("result").is_some(), "{frame}");
-            self.seen
-                .push(serde_json::from_slice(&std::fs::read(&self.record).unwrap()).unwrap());
-            if self.seen.len() == 1 {
-                std::fs::remove_file(&self.state).unwrap();
-            }
+            self.1.send(serde_json::from_slice(&self.0).unwrap()).unwrap();
+            self.0.clear();
             Ok(())
         }
     }
-    let record = root.join(format!("running/{}.json", std::process::id()));
-    let mut out = Inspect {
-        record: record.clone(),
-        state: account.dir().join("state.json"),
-        buffer: Vec::new(),
-        seen: Vec::new(),
-    };
-    let input = format!(
-        "{}\n{}\n",
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }),
-        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })
-    );
-    serve_session(
-        input.as_bytes(),
-        &mut out,
-        &mut Vec::new(),
-        Arc::new(service(
-            env.clone(),
-            false,
-            Box::new(|_| panic!("opened browser")),
-        )),
-        None,
-        Some((&env, &root)),
-    );
-    server.join().unwrap();
-    assert_eq!(out.seen.len(), 2);
-    for (r, status) in out.seen.iter().zip(["signed_in", "signed_out"]) {
-        assert_eq!(r["tools"], status);
-        assert!(r["tools_at"].as_u64().unwrap() > 0);
-        assert!(r.get("login").is_none());
+    for kept in [false, true] {
+        let root = std::env::temp_dir().join(format!("mcp-presence-{}-{kept}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let env = HashMap::from([
+            ("IMPECCABLE_HOME".into(), root.display().to_string()),
+            ("IMPECCABLE_ACCOUNT_URL".into(), issuer.clone()),
+        ]);
+        let account = Account::from_env(&env).unwrap();
+        std::fs::create_dir_all(account.dir()).unwrap();
+        let schemas = json!({ "tools": [{ "name": TOOL, "inputSchema": { "type": "object" } }] });
+        if kept {
+            std::fs::write(account.dir().join("mcp-tools-list.json"), json!({ "login": 41, "result": schemas }).to_string()).unwrap();
+        }
+        let server = std::thread::spawn(move || {
+            // Refresh, then (only for the client initially given no tools) a call and a re-list.
+            for _ in 0..if kept { 1 } else { 3 } {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut bytes = Vec::new();
+                let request: Value = loop {
+                    let mut buf = [0; 4096];
+                    let n = socket.read(&mut buf).unwrap();
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&buf[..n]);
+                    if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let header = String::from_utf8_lossy(&bytes[..end]);
+                        let len: usize = header.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|s| s.trim().parse().unwrap())).unwrap();
+                        if bytes.len() >= end + 4 + len {
+                            break serde_json::from_slice(&bytes[end + 4..end + 4 + len]).unwrap();
+                        }
+                    }
+                };
+                let result = if request["method"] == "tools/list" { schemas.clone() } else { json!({ "content": [] }) };
+                let body = json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }).to_string();
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            }
+        });
+        let (requests, input) = mpsc::channel();
+        let (output, replies) = mpsc::channel();
+        let record = root.join(format!("running/{}.json", std::process::id()));
+        std::thread::scope(|scope| {
+            let env_ref = &env;
+            let root_ref = &root;
+            scope.spawn(move || {
+                serve_session(std::io::BufReader::new(Input(input)), &mut Output(Vec::new(), output), &mut Vec::new(),
+                    Arc::new(service(env_ref.clone(), false, Box::new(|_| panic!("opened browser")))), None, Some((env_ref, root_ref)));
+            });
+            let send = |request: Value| requests.send(format!("{request}\n").into_bytes()).unwrap();
+            let receive = || replies.recv_timeout(Duration::from_secs(10)).expect("stdio reply");
+            let status = |expected: &str| {
+                let until = Instant::now() + Duration::from_secs(2);
+                loop {
+                    let r: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+                    if r["tools"] == expected {
+                        assert!(r["tools_at"].as_u64().unwrap() > 0);
+                        assert!(r.get("login").is_none());
+                        break;
+                    }
+                    assert!(Instant::now() < until, "expected {expected}, got {r}");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
+            send(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }));
+            assert_eq!(receive()["id"], 1);
+            send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }));
+            let list = receive();
+            assert_eq!(list["result"]["tools"].as_array().unwrap().len(), if kept { 2 } else { 1 });
+            status("signed_out");
+
+            // The CLI's sign-in changes on disk without any request from the agent.
+            let state: State = serde_json::from_value(json!({ "schema": 1, "issuer": issuer, "generation": 1, "login": 42, "signed_in": true, "backend": "file", "token_endpoint": format!("{issuer}/token") })).unwrap();
+            let store = Store::new(&account);
+            let lock = store.lock().unwrap();
+            store.save(&lock, &state, &Secret { generation: 1, refresh_token: "fixture-refresh".into(), access_token: "fixture-access".into(), access_expires_at: u64::MAX }).unwrap();
+            drop(lock);
+            assert_eq!(receive()["method"], "notifications/tools/list_changed");
+            status(if kept { "signed_in" } else { "signed_out" });
+            let cached: Value = serde_json::from_slice(&std::fs::read(account.dir().join("mcp-tools-list.json")).unwrap()).unwrap();
+            assert_eq!(cached["login"], 42);
+            assert_eq!(cached["result"]["tools"][0]["name"], TOOL);
+            assert!(replies.recv_timeout(Duration::from_millis(3200)).is_err(), "only one change notice");
+            if !kept {
+                // Even an OK call from another path cannot fix a sign-in-only served list.
+                send(tool_call(3, TOOL));
+                assert_eq!(receive()["id"], 3);
+                status("signed_out");
+                send(json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" }));
+                assert_eq!(receive()["result"]["tools"][0]["name"], TOOL);
+                status("signed_in");
+            }
+            std::fs::remove_file(account.dir().join("state.json")).unwrap();
+            send(tool_call(5, TOOL));
+            assert_eq!(receive()["id"], 5);
+            status("signed_out");
+            drop(requests);
+        });
+        server.join().unwrap();
+        assert!(!record.exists(), "presence ends with the session");
+        std::fs::remove_dir_all(root).unwrap();
     }
-    assert!(!record.exists(), "presence ends with the session");
-    std::fs::remove_dir_all(root).unwrap();
 }

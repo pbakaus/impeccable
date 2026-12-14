@@ -257,6 +257,8 @@ pub fn dir(env: &HashMap<String, String>) -> Option<PathBuf> {
 pub struct Presence {
     file: PathBuf,
     record: Value,
+    served_tools: bool,
+    authenticated: Option<bool>,
 }
 
 impl Presence {
@@ -278,7 +280,7 @@ impl Presence {
             "since": now(),
         });
         let dir = dir(env)?;
-        let presence = Presence { file: dir.join(format!("{}.json", me.pid)), record };
+        let presence = Presence { file: dir.join(format!("{}.json", me.pid)), record, served_tools: false, authenticated: None };
         presence.save(&dir).then_some(presence)
     }
 
@@ -294,9 +296,20 @@ impl Presence {
         }
     }
 
-    /// Last answer from the service, with no sign-in or account details.
-    pub fn tools(&mut self, status: &str) {
-        self.record["tools"] = json!(status);
+    /// A service answer alone cannot give tools to a client that never re-lists.
+    pub fn tools(&mut self, authenticated: bool) {
+        self.authenticated = Some(authenticated);
+        self.save_tools();
+    }
+
+    /// Only lists actually answered to this agent count; a background refresh is not a served list.
+    pub fn served_tools(&mut self, service_tools: bool) {
+        self.served_tools = service_tools;
+        self.save_tools();
+    }
+
+    fn save_tools(&mut self) {
+        self.record["tools"] = json!(if self.served_tools && self.authenticated == Some(true) { "signed_in" } else { "signed_out" });
         self.record["tools_at"] = json!(now());
         if let Some(dir) = self.file.parent() {
             self.save(dir);

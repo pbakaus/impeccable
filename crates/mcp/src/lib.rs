@@ -273,12 +273,17 @@ pub fn serve_limited(
             }
             let now = Instant::now();
             if now >= check_login_at {
-                if listed_login.is_some_and(|by| by != upstream.signed_in_as()) {
-                    frame(
-                        out,
-                        &json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }),
-                    );
-                    listed_login = None;
+                let login = upstream.signed_in_as();
+                if listed_login.is_some_and(|by| by != login) {
+                    listed_login = Some(login);
+                    let upstream = upstream.clone();
+                    let changed = tx.clone();
+                    std::thread::spawn(move || {
+                        let request = json!({ "jsonrpc": "2.0", "id": "login-refresh", "method": "tools/list" });
+                        // Refresh schemas and authentication without holding up stdin or opening a browser.
+                        let _ = call_and_keep(upstream.as_ref(), &request, "tools/list");
+                        let _ = changed.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })));
+                    });
                 }
                 check_login_at = now + Duration::from_secs(3);
             }
@@ -319,7 +324,7 @@ pub fn serve_limited(
                             if let Some(flag) = has_tool(&reply, asset::NAME) {
                                 artifact_asset = flag;
                             }
-                            frame(out, &named_for(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed));
+                            sent_list(out, &named_for(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed), presence.as_ref());
                         }
                     }
                 }
@@ -345,7 +350,7 @@ pub fn serve_limited(
                                 if let Some(flag) = has_tool(&reply, asset::NAME) {
                                     artifact_asset = flag;
                                 }
-                                frame(out, &named_for(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed));
+                                sent_list(out, &named_for(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed), presence.as_ref());
                             }
                         }
                     }
@@ -450,7 +455,7 @@ pub fn serve_limited(
                             if let Some(flag) = has_tool(&reply, asset::NAME) {
                                 artifact_asset = flag;
                             }
-                            frame(out, &named_for(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed));
+                            sent_list(out, &named_for(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed), presence.as_ref());
                         }
                         _ => {
                             let key = id.to_string();
@@ -594,22 +599,10 @@ fn within(upstream: &Arc<dyn Upstream>, request: &Value, wait: Duration, kind: &
     let late = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (upstream, request, flag) = (upstream.clone(), request.clone(), late.clone());
     std::thread::spawn(move || {
-        let by = upstream.signed_in_as();
-        let got = upstream.call(&request);
-        // What a late answer leaves the agent with: the service's result, or, signed out, the sign-in tool.
-        let kept = match &got {
-            Ok(reply) => reply.get("result").cloned(),
-            Err(Failure::Auth) if kind == "tools/list" => Some(signed_out_tools(upstream.as_ref())),
-            Err(_) => None,
-        };
-        if let Some(result) = kept {
-            // The sign-in list too: a late "sign in first" is what the next list must offer, not an older list
-            // (REN-2878). `keep` holds it only for the sign-in that fetched it, while that sign-in is current.
-            upstream.keep(kind, &result, by);
-            if flag.load(std::sync::atomic::Ordering::SeqCst) {
-                if let Some(tx) = changed {
-                    let _ = tx.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })));
-                }
+        let got = call_and_keep(upstream.as_ref(), &request, kind);
+        if (got.as_ref().ok().is_some_and(|reply| reply.get("result").is_some()) || (got == Err(Failure::Auth) && kind == "tools/list")) && flag.load(std::sync::atomic::Ordering::SeqCst) {
+            if let Some(tx) = changed {
+                let _ = tx.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })));
             }
         }
         let _ = done.send(got);
@@ -621,6 +614,22 @@ fn within(upstream: &Arc<dyn Upstream>, request: &Value, wait: Duration, kind: &
             None
         }
     }
+}
+
+/// One non-interactive call and its kept startup schemas, shared by bounded startup and login refreshes.
+fn call_and_keep(upstream: &dyn Upstream, request: &Value, kind: &str) -> Result<Value, Failure> {
+    let by = upstream.signed_in_as();
+    let got = upstream.call(request);
+    let kept = match &got {
+        Ok(reply) => reply.get("result").cloned(),
+        Err(Failure::Auth) if kind == "tools/list" => Some(signed_out_tools(upstream)),
+        Err(_) => None,
+    };
+    if let Some(result) = kept {
+        // REN-2878: late Auth must retain the sign-in tool as well as any older service schemas.
+        upstream.keep(kind, &result, by);
+    }
+    got
 }
 
 /// Whether the service's `tools/list` reply advertises `_meta.latePictures: true` on `loop.post` (None when the reply
@@ -1454,6 +1463,16 @@ fn frame(out: &mut dyn Write, v: &Value) {
     sent(out, v);
 }
 
+/// Count only service schemas the agent actually received, excluding the engine's local browser tools.
+fn sent_list(out: &mut dyn Write, reply: &Value, presence: Option<&Arc<Mutex<presence::Presence>>>) {
+    if sent(out, reply) {
+        if let (Some(p), Some(list)) = (presence, reply.pointer("/result/tools").and_then(Value::as_array)) {
+            let service_tools = list.iter().any(|t| t["name"].as_str().is_some_and(|n| n != SIGN_IN_TOOL && !browser::is_browser_tool(n)));
+            p.lock().unwrap_or_else(|e| e.into_inner()).served_tools(service_tools);
+        }
+    }
+}
+
 /// Write one frame; whether it reached the agent's pipe.
 fn sent(out: &mut dyn Write, v: &Value) -> bool {
     writeln!(out, "{v}").is_ok() && out.flush().is_ok()
@@ -1640,8 +1659,8 @@ impl Upstream for Service {
     fn call(&self, request: &Value) -> Result<Value, Failure> {
         let result = self.call_inner(request);
         let status = match &result {
-            Ok(_) => Some("signed_in"),
-            Err(Failure::Auth) => Some("signed_out"),
+            Ok(_) => Some(true),
+            Err(Failure::Auth) => Some(false),
             _ => None,
         };
         if let Some(status) = status {
