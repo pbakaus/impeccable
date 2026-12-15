@@ -39,7 +39,8 @@ pub fn for_session(io: &mut Io, harness: &str) {
             };
             if should_print {
                 let with_loop = crate::loop_connect::loop_enabled_for(io, "claude", &root);
-                let with_taste = crate::loop_connect::taste_enabled_for(io, "claude", &root);
+                let with_taste = !impeccable_account::sign_in_lacks_taste_read(io)
+                    && crate::loop_connect::taste_enabled_for(io, "claude", &root);
                 print(io, false, false, with_loop, with_taste, Some("claude"));
             }
         }
@@ -52,7 +53,8 @@ pub fn for_session(io: &mut Io, harness: &str) {
                 return;
             }
             let with_loop = crate::loop_connect::loop_enabled_for(io, "codex", &root);
-            let with_taste = crate::loop_connect::taste_enabled_for(io, "codex", &root);
+            let with_taste = !impeccable_account::sign_in_lacks_taste_read(io)
+                && crate::loop_connect::taste_enabled_for(io, "codex", &root);
             print(io, false, false, with_loop, with_taste, Some("codex"));
         }
         _ => {}
@@ -74,11 +76,21 @@ fn run_from_the_project(io: &Io) -> bool {
 }
 
 fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool, with_taste: bool, harness: Option<&str>) {
-    // One budget for the whole read, the repository lookup included (an agent's session waits on it).
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-    let cwd = io.cwd.to_string_lossy().into_owned();
-    let key = impeccable_account::repo::repo_key(&cwd, &io.env).map(|(k, _)| k);
-    let remote = impeccable_account::switches::cached_read(io, key.as_deref(), deadline);
+    // Skip repo lookup and account lock/read when no account folder exists on disk: neither a
+    // sign-in nor a cached switch set can be present, and SessionStart must stay write-free.
+    let has_account_dir = impeccable_account::config::Account::from_env(&io.env)
+        .ok()
+        .is_some_and(|a| a.dir().is_dir());
+    let (key, remote) = if has_account_dir {
+        // One budget for the whole read, the repository lookup included (an agent's session waits on it).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        let cwd = io.cwd.to_string_lossy().into_owned();
+        let key = impeccable_account::repo::repo_key(&cwd, &io.env).map(|(k, _)| k);
+        let remote = impeccable_account::switches::cached_read(io, key.as_deref(), deadline);
+        (key, remote)
+    } else {
+        (None, None)
+    };
     let Some(remote) = remote else {
         if json {
             io.out(&format!("{}\n", json!({ "lines": [], "from": null })));
@@ -99,7 +111,9 @@ fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool, with_taste: bo
     };
     let rev = remote.rev;
     let (from, mut ids) = impeccable_account::switches::in_force(remote);
-    if with_taste && !ids.iter().any(|i| i == "taste") {
+    if !json && impeccable_account::sign_in_lacks_taste_read(io) {
+        ids.retain(|i| i != "taste");
+    } else if with_taste && !ids.iter().any(|i| i == "taste") {
         ids.push("taste".into());
     }
     if with_loop && !ids.iter().any(|i| i == "loop") {
@@ -443,6 +457,173 @@ mod tests {
         let a11y = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "a11y").unwrap().2;
         assert_eq!(printed.lines().collect::<Vec<_>>(), vec![crate::agent_block::LOOP, a11y]);
         assert!(!printed.contains("designer --wait"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn non_ui_repo_cli_hook_session_start_has_no_unexpected_writes() {
+        let root = std::env::temp_dir().join(format!(
+            "impeccable-cli-non-ui-hook-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let home = root.join("home");
+        let project = root.join("docs-repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(project.join(".git/info")).unwrap();
+        std::fs::write(project.join(".git/info/exclude"), "# exclude\n").unwrap();
+        let readme = project.join("README.md");
+        std::fs::write(&readme, "# Docs\n").unwrap();
+
+        let run_cli_hook = |stdin: &str, extra_env: &[(&str, &str)]| -> String {
+            let mut env_map = std::collections::HashMap::from([
+                ("HOME".to_string(), home.display().to_string()),
+                ("USERPROFILE".to_string(), home.display().to_string()),
+            ]);
+            for (k, v) in extra_env {
+                env_map.insert((*k).to_string(), (*v).to_string());
+            }
+            let (mut io, cap) = Io::captured(stdin, project.clone(), env_map);
+            let args = vec!["hook".to_string()];
+            assert_eq!(crate::run(&args, &mut io, crate::InstalledPack::NONE), 0);
+            drop(io);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            out
+        };
+
+        // Claude Code: SessionStart + PostToolUse (README.md) + Stop via the real CLI router
+        // (including agent_lines::for_session) emit nothing and leave both repo and HOME untouched.
+        let cwd_str = project.display().to_string();
+        assert_eq!(
+            run_cli_hook(
+                &serde_json::json!({"hook_event_name": "SessionStart", "session_id": "cli-non-ui", "cwd": cwd_str}).to_string(),
+                &[],
+            ),
+            ""
+        );
+        assert_eq!(
+            run_cli_hook(
+                &serde_json::json!({
+                    "hook_event_name": "PostToolUse",
+                    "session_id": "cli-non-ui",
+                    "tool_use_id": "toolu_doc",
+                    "cwd": cwd_str,
+                    "tool_name": "Edit",
+                    "tool_input": { "file_path": readme.display().to_string() }
+                })
+                .to_string(),
+                &[],
+            ),
+            ""
+        );
+        assert_eq!(
+            run_cli_hook(
+                &serde_json::json!({"hook_event_name": "Stop", "session_id": "cli-non-ui", "cwd": cwd_str}).to_string(),
+                &[],
+            ),
+            ""
+        );
+        assert!(!project.join(".impeccable").exists());
+        assert_eq!(std::fs::read_to_string(project.join(".git/info/exclude")).unwrap(), "# exclude\n");
+        let home_entries: Vec<_> = std::fs::read_dir(&home).unwrap().collect();
+        assert!(home_entries.is_empty(), "Claude SessionStart/PostToolUse/Stop wrote to HOME: {home_entries:?}");
+
+        // Codex SessionStart intentionally stamps only its own codex-session-<hash>.stamp marker
+        // under ~/.impeccable (used to drop the AGENTS.md block once the hook runs), never account
+        // locks, design-hook claims/sessions, or repo .impeccable/ state.
+        assert_eq!(
+            run_cli_hook(
+                &serde_json::json!({"hook_event_name": "SessionStart", "session_id": "cx-non-ui", "cwd": cwd_str}).to_string(),
+                &[("IMPECCABLE_HOOK_HARNESS", "codex")],
+            ),
+            ""
+        );
+        assert!(!project.join(".impeccable").exists());
+        let codex_entries: Vec<String> = std::fs::read_dir(home.join(".impeccable"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(codex_entries.len(), 1, "unexpected files under ~/.impeccable: {codex_entries:?}");
+        assert!(
+            codex_entries[0].starts_with("codex-session-") && codex_entries[0].ends_with(".stamp"),
+            "expected only codex-session-*.stamp, got: {codex_entries:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn session_start_skips_taste_line_when_sign_in_lacks_taste_read() {
+        let root = std::env::temp_dir().join(format!("agent-lines-taste-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, project) = (root.join("home"), root.join("project"));
+        let claude = home.join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let bin = home.join(".impeccable/bin/mcp");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        crate::claude_session::set(&claude, Some(&crate::claude_session::command(&bin))).unwrap();
+
+        let support = home.join("Library/Application Support/Impeccable Reviews/Loop");
+        std::fs::create_dir_all(&support).unwrap();
+        let canon = std::fs::canonicalize(&claude).unwrap_or_else(|_| claude.clone());
+        let note = serde_json::json!({
+            "tasteHooks": { format!("claude:{}", canon.display()): "on" }
+        });
+        std::fs::write(support.join("connect.json"), note.to_string()).unwrap();
+
+        let (mut io, _) = io_at(&home);
+        io.cwd = project.clone();
+        let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
+        impeccable_account::store::private_dir(&account.dir()).unwrap();
+        let entry = serde_json::json!({"issuer": account.issuer, "login": 1, "fetchedAt": impeccable_account::session::now(),
+            "remote": {"rev": 1, "me": ["taste", "a11y"], "team": [], "teamSet": false}});
+        impeccable_account::store::write_private(
+            &account.dir().join("agent-lines-personal.json"),
+            entry.to_string().as_bytes(),
+        )
+        .unwrap();
+
+        // Active sign-in WITHOUT taste:read -> taste.get line is suppressed on SessionStart.
+        let write_state = |taste: bool, scopes: Vec<&str>| {
+            let st = serde_json::json!({
+                "taste": taste,
+                "schema": 1,
+                "scopes": scopes,
+                "issuer": account.issuer,
+                "generation": 1,
+                "signed_in": true,
+                "backend": "file",
+                "token_endpoint": format!("{}/oauth/token", account.issuer),
+                "login": 1,
+                "signed_out_at": 0
+            });
+            impeccable_account::store::write_private(
+                &account.dir().join("state.json"),
+                st.to_string().as_bytes(),
+            )
+            .unwrap();
+        };
+        write_state(false, vec!["account:read", "rules:read"]);
+        let (mut run, out) = io_at(&home);
+        run.cwd = project.clone();
+        run.env.insert("IMPECCABLE_HOOK_HARNESS".into(), "claude".into());
+        for_session(&mut run, "claude");
+        drop(run);
+        let without_scope = String::from_utf8(out.stdout.borrow().clone()).unwrap();
+        assert!(!without_scope.contains(crate::agent_block::TASTE), "{without_scope}");
+        assert!(without_scope.contains("WCAG 2.2 AA"), "{without_scope}");
+
+        // Active sign-in WITH taste:read -> taste.get line is emitted.
+        write_state(true, vec!["account:read", "taste:read"]);
+        let (mut run, out) = io_at(&home);
+        run.cwd = project.clone();
+        run.env.insert("IMPECCABLE_HOOK_HARNESS".into(), "claude".into());
+        for_session(&mut run, "claude");
+        drop(run);
+        let with_scope = String::from_utf8(out.stdout.borrow().clone()).unwrap();
+        assert!(with_scope.contains(crate::agent_block::TASTE), "{with_scope}");
 
         let _ = std::fs::remove_dir_all(&root);
     }

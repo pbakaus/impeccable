@@ -14,13 +14,14 @@ const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
 const NONCE = 'n'.repeat(32);
 
 /** A stubbed Chrome with one focused window whose active tab is `url`, and Loop as `loop` says (absent or there). */
-function world({ url = 'http://localhost:5173/', loop = 'there', installed = null } = {}) {
+function world({ url = 'http://localhost:5173/', loop = 'there', installed = null, loopInstalled = false, os = 'mac', local = {} } = {}) {
   const heard = { focus: [], bounds: [], activated: [], updated: [], message: [] };
   const toPill = [];
   const started = [];
   const toLoop = [];
   const assertions = [];
   const ports = [];
+  let setupCalls = 0;
   const pill = { answer: (m) => (m.cmd ? { outcome: 'done', ...(m.cmd.drawId ? { drawId: m.cmd.drawId } : {}) } : m.report ? { state: {} } : m.own || m.renew ? { ok: true } : {}) };
   let fromLoop = null;
   let disconnect = null;
@@ -32,6 +33,7 @@ function world({ url = 'http://localhost:5173/', loop = 'there', installed = nul
   globalThis.chrome = {
     runtime: {
       id: 'ext', lastError: undefined,
+      ...(os !== null ? { async getPlatformInfo() { return { os }; } } : {}),
       onMessage: { addListener: (f) => heard.message.push(f) },
       connectNative(name) {
         const port = {
@@ -45,6 +47,10 @@ function world({ url = 'http://localhost:5173/', loop = 'there', installed = nul
         return port;
       },
     },
+    storage: { local: {
+      async get(key) { return { [key]: local[key] }; },
+      async set(values) { Object.assign(local, values); },
+    } },
     windows: { WINDOW_ID_NONE: -1, onFocusChanged: { addListener: (f) => heard.focus.push(f) }, onBoundsChanged: { addListener: (f) => heard.bounds.push(f) }, async getLastFocused() { return { ...win }; } },
     tabs: {
       onActivated: { addListener: (f) => heard.activated.push(f) }, onUpdated: { addListener: (f) => heard.updated.push(f) },
@@ -55,7 +61,10 @@ function world({ url = 'http://localhost:5173/', loop = 'there', installed = nul
     },
     webNavigation: { async getFrame({ tabId }) { return { url: tab.url, documentId: `doc-${tabId}` }; } },
   };
-  const session = { async live(path, body) { assertions.push([path, body]); return new Response(JSON.stringify({ assertion: 'asrt-1' }), { status: 200 }); } };
+  const session = {
+    async live(path, body) { assertions.push([path, body]); return new Response(JSON.stringify({ assertion: 'asrt-1' }), { status: 200 }); },
+    async loopInstalled() { setupCalls++; return typeof loopInstalled === 'function' ? loopInstalled() : loopInstalled; },
+  };
   const say = async (m) => { fromLoop?.(m); await tick(); };
   /** A message from the pill in tab 7's document, as Chrome would hand it to the worker. */
   const fromPill = async (liveLoop, sender = {}) => {
@@ -66,7 +75,7 @@ function world({ url = 'http://localhost:5173/', loop = 'there', installed = nul
   };
   const focusTo = async (windowId = 1) => { for (const f of heard.focus) f(windowId); await tick(80); };
   const lastState = () => toLoop.filter((m) => m.type === 'state').at(-1);
-  return { crops: [], whys: [], notices: [], heard, toPill, started, toLoop, assertions, say, fromPill, clock, session, win, tab, pill, focusTo, lastState, setReady: (v) => { ready = v; }, live: async () => (ready === true ? 'ready' : ready || null), port: () => ports.at(-1), ports };
+  return { crops: [], whys: [], notices: [], heard, toPill, started, toLoop, assertions, say, fromPill, clock, session, win, tab, pill, focusTo, lastState, setReady: (v) => { ready = v; }, live: async () => (ready === true ? 'ready' : ready || null), port: () => ports.at(-1), ports, local, setupCalls: () => setupCalls };
 }
 
 async function serve(w, issuer = () => 'https://api.impeccable-staging.style', { probe = false } = {}) {
@@ -156,6 +165,66 @@ describe('Live via Loop: the extension’s end', () => {
     await back.focusTo();
     await welcomed(back);
     assert.deepEqual(back.whys, [{ loop: 'update' }, null]);
+  });
+
+  it('Loop installed, Live off: no notice (and quiet on unknown setup, non-macOS, or after already shown once)', async () => {
+    // Loop is installed for this account, but Live is off so the native host manifest is absent: say nothing.
+    const liveOff = world({ loop: 'absent', loopInstalled: true });
+    await serve(liveOff);
+    liveOff.clock.pass(6_000);
+    await liveOff.focusTo();
+    assert.deepEqual([liveOff.whys, liveOff.setupCalls(), liveOff.toLoop.length], [[], 1, 1], 'Loop installed with Live off emits no notice and stays on 30s backoff');
+
+    // Setup unreadable or unavailable: fail quiet rather than asking to install Loop.
+    const unknown = world({ loop: 'absent', loopInstalled: null });
+    await serve(unknown);
+    assert.deepEqual(unknown.whys, [], 'unknown setup emits no notice');
+
+    // Non-macOS platform: Loop is macOS-only, so skip /setup and emit no notice.
+    const windows = world({ loop: 'absent', loopInstalled: false, os: 'win' });
+    await serve(windows);
+    assert.deepEqual([windows.whys, windows.setupCalls()], [[], 0], 'non-macOS emits no notice and skips setup check');
+
+    // Missing getPlatformInfo API (older stub): still falls through cleanly.
+    const noPlatform = world({ loop: 'absent', loopInstalled: false, os: null });
+    await serve(noPlatform);
+    assert.deepEqual(noPlatform.whys, [{ loop: 'absent' }]);
+
+    // Once the install notice has been shown, future launches short-circuit before /setup and stay quiet.
+    const seen = world({ loop: 'absent', loopInstalled: false, local: { liveLoopAbsentSeen: true } });
+    await serve(seen);
+    seen.clock.pass(6_000);
+    await seen.focusTo();
+    assert.deepEqual([seen.whys, seen.setupCalls(), seen.toLoop.length], [[], 0, 1], 'already shown once: no notice, no /setup call, no 5s retry');
+
+    // Pure absent notice itself also stays on the 30s backoff instead of retrying every 5s.
+    const first = world({ loop: 'absent', loopInstalled: false });
+    await serve(first);
+    first.clock.pass(6_000);
+    await first.focusTo();
+    assert.deepEqual([first.whys, first.toLoop.length], [[{ loop: 'absent' }], 1]);
+
+    // Dev build server mismatch (`found`) still reports which Loop is installed even if setup says Loop is on.
+    const mismatch = world({ installed: ['style.impeccable.loop_live_staging'], loopInstalled: true });
+    await serve(mismatch, () => 'https://api.impeccable.style', { probe: true });
+    await tick(400);
+    assert.deepEqual(mismatch.whys, [{ loop: 'absent', found: 'staging' }]);
+
+    // Account A's in-flight /setup answer (`false`) is dropped if the account switches to B (Loop installed) on the same issuer.
+    let resolveA;
+    let calls = 0;
+    const switched = world({
+      loop: 'absent',
+      loopInstalled: () => (++calls === 1 ? new Promise((resolve) => { resolveA = resolve; }) : true),
+    });
+    const served = await serve(switched);
+    assert.equal(calls, 1, 'account A setup read is in flight');
+    const done = served.accountChanging();
+    done();
+    await tick(80);
+    resolveA(false);
+    await tick(20);
+    assert.deepEqual(switched.whys, [], 'stale account A setup answer never triggers an absent notice for account B');
   });
 
   it('says a sign-in away in the page in front without asking Loop, again in another page, and lets it go once signed in', async () => {

@@ -7,7 +7,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, createVerify } from 'node:crypto';
-import { releasePro, pinEngine, proRelease, github, NeedsPerson, BUMP_FILES } from '../scripts/release-pro.mjs';
+import { releasePro, pinEngine, proRelease, dispatchPro, verifyProReady, github, NeedsPerson, BUMP_FILES } from '../scripts/release-pro.mjs';
 import { appTokenSource } from '../scripts/lib/app-token.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -189,5 +189,95 @@ describe('release pro step', () => {
   it('the bump file pattern matches what engine:bump writes, and nothing else', () => {
     for (const f of ['rules/Cargo.toml', 'rules/pro-cli/Cargo.lock', 'src/engine/pkg/impeccable_bg.wasm', 'src/engine/BUILD-INFO.json', 'src/assets/antipatterns.json', 'src/agents/harnesses.json', 'src/agents/harnesses.rev', 'test/engine-workerd.spec.ts']) assert.ok(BUMP_FILES.test(f), f);
     for (const f of ['src/engine/pkg/sub/x.js', 'rules/src/lib.rs', 'package.json', 'src/assets/other.json', 'src/agents/other.json']) assert.ok(!BUMP_FILES.test(f), f);
+  });
+
+  it('pinEngine fails fast within one poll when engine-bump.yml fails instead of polling to timeout', async () => {
+    let clock = 0;
+    const sleeps = [];
+    let polls = 0;
+    const api = async (method, route, body) => {
+      if (method === 'GET' && route.includes('/contents/')) return manifest(OLD);
+      if (method === 'POST' && route.endsWith('/engine-bump.yml/dispatches')) {
+        assert.equal(body.return_run_details, true);
+        return { workflow_run_id: 777, html_url: 'https://github.com/example/runs/777' };
+      }
+      if (method === 'GET' && route.includes('/pulls?')) return [];
+      if (method === 'GET' && route.endsWith('/actions/runs/777')) {
+        polls++;
+        return polls < 2
+          ? { status: 'in_progress', conclusion: null, html_url: 'https://github.com/example/runs/777' }
+          : { status: 'completed', conclusion: 'failure', html_url: 'https://github.com/example/runs/777' };
+      }
+      throw new Error(`unexpected ${method} ${route}`);
+    };
+    await assert.rejects(
+      pinEngine(api, SHA, { log: () => {}, now: () => clock, sleep: async (ms) => { sleeps.push(ms); clock += ms; } }),
+      (e) => e instanceof NeedsPerson && /engine-bump\.yml failed \(failure\): https:\/\/github\.com\/example\/runs\/777/.test(e.message),
+    );
+    assert.deepEqual(sleeps, [30_000]);
+  });
+
+  it('dispatchPro kicks off engine-bump or staging Pro build without waiting', async () => {
+    const f1 = fakePristine({ mainPins: OLD });
+    const r1 = await dispatchPro(f1.api, { engine: '0.1.50', sha: SHA, ticket: 'TICKET-1', log: () => {} });
+    assert.equal(r1.action, 'dispatched-bump');
+    assert.deepEqual(f1.state.bumpInputs, { rev: SHA, ticket: 'TICKET-1' });
+    assert.equal(f1.state.merged, undefined);
+
+    const f2 = fakePristine({ mainPins: SHA });
+    const r2 = await dispatchPro(f2.api, { engine: '0.1.50', sha: SHA, log: () => {} });
+    assert.equal(r2.action, 'dispatched-staging');
+    assert.equal(f2.state.runs.length, 1);
+    assert.equal(f2.state.runs[0].target, 'staging');
+  });
+
+  it('verifyProReady requires main pin and an exact production Pro build with successful publish job', async () => {
+    const makeApi = ({ main = SHA, runs = [], publish = 'success' } = {}) => async (method, route) => {
+      if (method === 'GET' && route.includes('/contents/')) return manifest(main);
+      if (method === 'GET' && route.includes('/cli-pro-release.yml/runs')) return { workflow_runs: runs };
+      if (method === 'GET' && route.includes('/jobs')) return { jobs: [{ name: 'publish', conclusion: publish }] };
+      throw new Error(`unexpected ${method} ${route}`);
+    };
+    // Unpinned main refuses.
+    await assert.rejects(verifyProReady(makeApi({ main: OLD }), { engine: '0.1.5', sha: SHA, log: () => {} }), NeedsPerson);
+    // Staging-only or prefix-only (0.1.50 when looking for 0.1.5) refuses.
+    await assert.rejects(
+      verifyProReady(makeApi({
+        runs: [
+          { id: 1, conclusion: 'success', display_title: 'Pro CLI release (release staging 0.1.5)' },
+          { id: 2, conclusion: 'success', display_title: 'Pro CLI release (release production 0.1.50)' },
+        ],
+      }), { engine: '0.1.5', sha: SHA, log: () => {} }),
+      NeedsPerson,
+    );
+    // Failed publish job refuses.
+    await assert.rejects(
+      verifyProReady(makeApi({
+        runs: [{ id: 3, conclusion: 'success', display_title: 'Pro CLI release (release production 0.1.5)' }],
+        publish: 'skipped',
+      }), { engine: '0.1.5', sha: SHA, log: () => {} }),
+      NeedsPerson,
+    );
+    // Exact production run with successful publish job passes.
+    const ok = await verifyProReady(makeApi({
+      runs: [{ id: 4, conclusion: 'success', display_title: 'Pro CLI release (release production 0.1.5)', html_url: 'https://example/run/4' }],
+      publish: 'success',
+    }), { engine: '0.1.5', sha: SHA, log: () => {} });
+    assert.equal(ok.id, 4);
+
+    // Paginates past a full first page of staging runs to find a production run on page 2.
+    const pagedApi = async (method, route) => {
+      if (method === 'GET' && route.includes('/contents/')) return manifest(SHA);
+      if (method === 'GET' && route.includes('&page=1')) {
+        return { workflow_runs: Array.from({ length: 100 }, (_, i) => ({ id: 100 + i, conclusion: 'success', display_title: 'Pro CLI release (release staging 0.1.5)' })) };
+      }
+      if (method === 'GET' && route.includes('&page=2')) {
+        return { workflow_runs: [{ id: 250, conclusion: 'success', display_title: 'Pro CLI release (release production 0.1.5)', html_url: 'https://example/run/250' }] };
+      }
+      if (method === 'GET' && route.includes('/jobs')) return { jobs: [{ name: 'publish', conclusion: 'success' }] };
+      throw new Error(`unexpected ${method} ${route}`);
+    };
+    const paged = await verifyProReady(pagedApi, { engine: '0.1.5', sha: SHA, log: () => {} });
+    assert.equal(paged.id, 250);
   });
 });

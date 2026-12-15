@@ -1,0 +1,7 @@
+{
+  "stdout": "",
+  "stderr": "Invalid --item id: bad id\n",
+  "exit": 1,
+  "signal": null,
+  "files": {}
+}

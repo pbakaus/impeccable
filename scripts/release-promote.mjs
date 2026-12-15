@@ -45,14 +45,17 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { github, until, NeedsPerson, mergeOrEnqueue } from './release-pro.mjs';
+import { github, until, NeedsPerson, mergeOrEnqueue, verifyProReady, PRISTINE, PRISTINE_READ_PERMISSIONS } from './release-pro.mjs';
 import { movePointer, cmp, IMPECCABLE, SITE } from './release-finish.mjs';
 import { verifyEnvelope } from './release-publish-skill.mjs';
 import { releaseToken } from './lib/app-token.mjs';
 import { checkReleaseEnvironment } from './check-release-environment.mjs';
+import { ENGINE_TARGETS } from './fetch-engine.mjs';
 
 const VERSION = /^\d+\.\d+\.\d+$/;
 const CHECKSUMS = 'skill/scripts/engine-checksums.txt';
+const ENGINE_PACKAGES = ENGINE_TARGETS.map((t) => `@impeccable/cli-${t}`);
+const SRI_SHA512 = /^sha512-[A-Za-z0-9+/]{86}==$/;
 export const defaultBranch = (version) => `release/skill-${version}`;
 
 /** GENERATED_PATHS from sync-generated-output.yml: the copies the sync commits. */
@@ -65,7 +68,7 @@ export function generatedPaths(root) {
 
 /** Whether `file` is bookkeeping the branch may gain after the tag. */
 export function bookkeeping(file, generated) {
-  return file === CHECKSUMS || file === 'package.json' || generated.some((g) => file === g || file.startsWith(`${g}/`));
+  return file === CHECKSUMS || file === 'package.json' || file === 'bun.lock' || generated.some((g) => file === g || file.startsWith(`${g}/`));
 }
 
 /** package.json may differ from the tagged one only by dropping publishConfig. */
@@ -74,6 +77,77 @@ export function packageDiffOk(tagged, head) {
   const b = JSON.parse(head);
   delete a.publishConfig;
   delete b.publishConfig;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** Parse Bun's JSONC lockfile (trailing commas only; comments rejected). */
+function parseBunLock(text) {
+  if (typeof text !== 'string') return null;
+  let out = '';
+  let inString = false;
+  let escape = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) return null;
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      if (text[j] === '}' || text[j] === ']') continue;
+    }
+    out += ch;
+  }
+  try {
+    const doc = JSON.parse(out);
+    return doc && typeof doc === 'object' && !Array.isArray(doc) ? doc : null;
+  } catch {
+    return null;
+  }
+}
+
+const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * bun.lock may differ from the tagged one only by updating the five
+ * @impeccable/cli-<target> optionalDependencies and packages entries to `engine`.
+ */
+export function bunLockDiffOk(tagged, head, engine) {
+  if (!VERSION.test(engine ?? '')) return false;
+  const a = parseBunLock(tagged);
+  const b = parseBunLock(head);
+  if (!a || !b) return false;
+  const optA = a.workspaces?.['']?.optionalDependencies;
+  const optB = b.workspaces?.['']?.optionalDependencies;
+  if (!isPlainObject(optA) || !isPlainObject(optB) || !isPlainObject(a.packages) || !isPlainObject(b.packages)) {
+    return false;
+  }
+  for (const pkg of ENGINE_PACKAGES) {
+    if (!Object.hasOwn(optA, pkg) || !Object.hasOwn(optB, pkg)) return false;
+    if (optB[pkg] !== engine) return false;
+    const entryA = a.packages[pkg];
+    const entryB = b.packages[pkg];
+    if (!Array.isArray(entryA) || entryA.length !== 4) return false;
+    if (!Array.isArray(entryB) || entryB.length !== 4) return false;
+    if (entryB[0] !== `${pkg}@${engine}`) return false;
+    if (entryA[1] !== '' || entryB[1] !== '') return false;
+    if (JSON.stringify(entryA[2]) !== JSON.stringify(entryB[2])) return false;
+    if (typeof entryB[3] !== 'string' || !SRI_SHA512.test(entryB[3])) return false;
+    optA[pkg] = '<ENGINE>';
+    optB[pkg] = '<ENGINE>';
+    a.packages[pkg] = ['<ENGINE>', '', entryA[2], '<SHA512>'];
+    b.packages[pkg] = ['<ENGINE>', '', entryB[2], '<SHA512>'];
+  }
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
@@ -151,6 +225,7 @@ export async function gates({ version, deps }) {
     }
     return `${tag} is ${tagSha}`;
   });
+  const engine = deps.engineVersion();
   await gate('branch-diff', () => {
     if (!tagSha) throw new Error('no tag to compare with');
     const files = deps.git('diff', '--name-only', tagSha, 'HEAD').split('\n').filter(Boolean);
@@ -160,9 +235,11 @@ export async function gates({ version, deps }) {
     if (files.includes('package.json') && !packageDiffOk(deps.git('show', `${tagSha}:package.json`), deps.git('show', 'HEAD:package.json'))) {
       throw new Error(`package.json changed beyond publishConfig since ${tag}`);
     }
+    if (files.includes('bun.lock') && !bunLockDiffOk(deps.git('show', `${tagSha}:bun.lock`), deps.git('show', 'HEAD:bun.lock'), engine)) {
+      throw new Error(`bun.lock changed beyond @impeccable/cli-*@${engine} since ${tag}`);
+    }
     return files.length ? `since ${tag}: ${files.length} bookkeeping files` : `the branch is ${tag}`;
   });
-  const engine = deps.engineVersion();
   await gate('engine', async () => {
     const r = await deps.checkEngine(engine);
     if (!r.ok) throw new Error(`engine ${engine}: ${r.missing.map((m) => m.what).join('; ')}`);
@@ -223,7 +300,7 @@ async function fileAt(api, file, ref) {
 }
 
 /** Step 1: the promote PR, release/… -> main, merged only clean and green. */
-export async function promotePr(api, { version, branch, tagSha, pinnedSha, generated, ticket, log = console.log, ...time }) {
+export async function promotePr(api, { version, engine, branch, tagSha, pinnedSha, generated, ticket, log = console.log, ...time }) {
   if (!branch.startsWith('release/')) throw new Error(`${branch} is not a release/… branch`);
   if (!/^[0-9a-f]{40}$/.test(pinnedSha ?? '')) throw new Error('promotePr needs the commit the gates checked');
   const merged = async () => ['identical', 'behind'].includes((await api('GET', `/repos/${IMPECCABLE}/compare/main...${encodeURIComponent(branch)}`)).status);
@@ -271,8 +348,15 @@ export async function promotePr(api, { version, branch, tagSha, pinnedSha, gener
   const [tagged, merging] = await Promise.all([fileAt(api, 'package.json', tagSha), fileAt(api, 'package.json', pr.head.sha)]);
   if (!packageDiffOk(tagged.text, merging.text)) throw new NeedsPerson(`package.json at ${pr.head.sha} differs from skill-v${version}'s beyond publishConfig`);
   const diff = await api('GET', `/repos/${IMPECCABLE}/compare/${tagSha}...${pr.head.sha}`);
-  const other = (diff.files ?? []).map((f) => f.filename).filter((f) => !bookkeeping(f, generated));
+  const diffFiles = (diff.files ?? []).map((f) => f.filename);
+  const other = diffFiles.filter((f) => !bookkeeping(f, generated));
   if (other.length) throw new NeedsPerson(`${branch} changed more than bookkeeping since skill-v${version}: ${other.join(', ')}`);
+  if (diffFiles.includes('bun.lock')) {
+    const [taggedLock, mergingLock] = await Promise.all([fileAt(api, 'bun.lock', tagSha), fileAt(api, 'bun.lock', pr.head.sha)]);
+    if (!taggedLock || !mergingLock || !bunLockDiffOk(taggedLock.text, mergingLock.text, engine)) {
+      throw new NeedsPerson(`bun.lock at ${pr.head.sha} differs from skill-v${version}'s beyond @impeccable/cli-*@${engine}`);
+    }
+  }
   const state = await until(`#${pr.number}'s checks`, async () => {
     const { check_runs: runs } = await api('GET', `/repos/${IMPECCABLE}/commits/${pr.head.sha}/check-runs?per_page=100`);
     if (!runs.length || runs.some((r) => r.status !== 'completed')) return null;
@@ -320,8 +404,9 @@ export async function fullReleases(api, { version, engine, log = console.log }) 
   }
 }
 
-export async function runPromotion({ version, branch, notify, ticket, sha256, engine, tagSha, pinnedSha, generated, impeccable, site, npm, log = console.log, ...time }) {
-  await promotePr(impeccable, { version, branch, tagSha, pinnedSha, generated, ticket, log, ...time });
+export async function runPromotion({ version, branch, notify, ticket, sha256, engine, engineSha, tagSha, pinnedSha, generated, impeccable, site, proRepo, npm, log = console.log, ...time }) {
+  if (proRepo) await verifyProReady(proRepo, { engine, sha: engineSha ?? tagSha, log });
+  await promotePr(impeccable, { version, engine, branch, tagSha, pinnedSha, generated, ticket, log, ...time });
   npmTags(version, { ...(npm ?? {}), log });
   await fullReleases(impeccable, { version, engine, log });
   await movePointer(site, { channel: 'stable', version, sha256, quiet: !notify, ticket, log, ...time });
@@ -365,6 +450,8 @@ async function main(argv) {
   if (!['true', 'false'].includes(notify ?? '')) throw new Error('--notify true|false');
   const ticket = value('--ticket');
   if (!/^REN-\d+$/.test(ticket ?? '')) throw new Error('--ticket REN-N');
+  let engineSha = result.tagSha;
+  try { engineSha = deps.git('rev-parse', `engine-v${result.engine}^{commit}`); } catch {}
   await runPromotion({
     version,
     branch,
@@ -372,11 +459,13 @@ async function main(argv) {
     ticket,
     sha256: result.sha256,
     engine: result.engine,
+    engineSha,
     tagSha: result.tagSha,
     pinnedSha: pinned,
     generated: generatedPaths(trusted),
     impeccable: github(releaseToken(IMPECCABLE, { contents: 'write', pull_requests: 'write', checks: 'read' })),
     site: github(releaseToken(SITE, { contents: 'write', pull_requests: 'write', checks: 'read' })),
+    proRepo: github(releaseToken(PRISTINE, PRISTINE_READ_PERMISSIONS)),
   });
   return 0;
 }

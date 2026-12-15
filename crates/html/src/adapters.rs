@@ -2343,6 +2343,25 @@ pub fn check_element_glow(
     })
 }
 
+fn in_inert_broken_image_ancestor(el: &StaticElement<'_>) -> bool {
+    let mut cur = el.parent_element();
+    while let Some(parent) = cur {
+        let tag = parent.tag_lower();
+        if tag == "template" {
+            return true;
+        }
+        if tag == "dialog"
+            && !parent
+                .attributes()
+                .any(|(name, _)| impeccable_detect::regex_matchers::is_dialog_open_attr(name))
+        {
+            return true;
+        }
+        cur = parent.parent_element();
+    }
+    false
+}
+
 /// JS: detect-html.mjs#checkElementBrokenImage(el)
 pub fn check_element_broken_image(el: &StaticElement<'_>) -> Vec<RuleHit> {
     // A usable source is `src`, `srcset` (HTML Standard: an img needs either)
@@ -2353,6 +2372,12 @@ pub fn check_element_broken_image(el: &StaticElement<'_>) -> Vec<RuleHit> {
             && !value.is_empty()
             && value != "#"
     }) {
+        return Vec::new();
+    }
+    let has_hash_placeholder = el.attributes().any(|(name, value)| {
+        impeccable_detect::regex_matchers::names_image_source(name) && js::trim(value) == "#"
+    });
+    if !has_hash_placeholder && in_inert_broken_image_ancestor(el) {
         return Vec::new();
     }
     let Some(src) = el.get_attribute("src") else {

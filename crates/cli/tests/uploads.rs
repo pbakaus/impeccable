@@ -150,6 +150,7 @@ fn every_path(env: &HashMap<String, String>, root: &Path) -> String {
         .env("IMPECCABLE_CRITIQUE_META", META)
         .output()
         .unwrap();
+    said.push_str(&String::from_utf8_lossy(&out.stdout));
     said.push_str(&String::from_utf8_lossy(&out.stderr));
     accept_variant(env, root, "ab12cd34");
     run(env, root, &["setup-report"]);
@@ -170,20 +171,20 @@ fn uploads_command_is_removed_and_nothing_leaves_before_explicit_consent() {
     );
 
     // Nothing leaves a signed-in machine without explicit consent, and non-terminal runs never
-    // mention `impeccable uploads` (they point once per sign-in to Settings).
+    // mention `impeccable uploads` (critique saves print one honest stdout line).
     let said = every_path(&env, &root);
     assert_eq!(uploads(&fake), Vec::<String>::new(), "the service saw uploads");
     assert!(!said.contains("impeccable uploads"), "{said}");
     assert_eq!(
-        said.matches("Not sent to Impeccable: critique uploads is off.").count(),
+        said.matches("Not saved to Impeccable: critique uploads are off; the report is saved locally.").count(),
         1,
         "{said}"
     );
     assert!(said.contains("Settings"), "{said}");
-    // Second pass stays quiet (Settings hint emitted once per sign-in) and still sends nothing.
+    // Second pass still sends nothing and keeps reporting honestly on stdout.
     let second = every_path(&env, &root);
     assert_eq!(uploads(&fake), Vec::<String>::new());
-    assert!(!second.contains("Not sent to Impeccable: critique uploads is off."), "{second}");
+    assert!(second.contains("Not saved to Impeccable: critique uploads are off; the report is saved locally."), "{second}");
 }
 
 #[test]
@@ -411,18 +412,18 @@ fn non_terminal_uploads_sync_settings_on_and_off_without_terminal_status() {
     let (fake, env, root) = signed_in("uploads-non-terminal-sync");
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
 
-    // (a) Non-terminal critique-storage write starts off: emits Settings hint once and sends nothing.
+    // (a) Non-terminal critique-storage write starts off: prints an honest stdout line and sends nothing.
     let first = impeccable(&env, &root, &["critique-storage", "write", "pricing", "report.md"])
         .env("IMPECCABLE_CRITIQUE_META", META)
         .output()
         .unwrap();
     assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
-    let first_err = String::from_utf8_lossy(&first.stderr);
+    let first_out = String::from_utf8_lossy(&first.stdout);
     assert!(
-        first_err.contains("Not sent to Impeccable: critique uploads is off."),
-        "expected one Settings hint, got: {first_err}"
+        first_out.contains("Not saved to Impeccable: critique uploads are off; the report is saved locally."),
+        "expected honest stdout line when off, got: {first_out}"
     );
-    assert!(first_err.contains("Settings"), "{first_err}");
+    assert!(first_out.contains("Settings"), "{first_out}");
     assert_eq!(fake.hits("/cli/v1/critiques"), 0);
 
     // Person toggles Critiques and Design ON in account Settings in their browser.
