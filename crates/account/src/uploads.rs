@@ -435,23 +435,28 @@ pub fn clear(account: &Account) {
     clear_locked(account);
 }
 
-/// Clear local upload consent and sharing hints on sign-in unless `uploads.json` is already
-/// explicitly bound to `next_subject` and the previous active sign-in (if any) had the same
-/// subject. When `next_subject` is absent (older server), when switching accounts, or when
-/// `uploads.json` has no recorded subject (legacy file), everything clears under the uploads lock.
+/// Clear local upload consent and sharing hints on sign-in when `next_subject` is a verified
+/// subject (`Some(next)`) that differs from either the previous sign-in's subject or the subject
+/// recorded in `uploads.json` (including legacy files with no `"subject"`).
+///
+/// When `next_subject` is `None` (unknown subject from an older server), leave `uploads.json`
+/// untouched: `read_for_subject` already fails closed while `subject` is absent, and keeping the
+/// file prevents a subjectless re-login from deleting a pending refusal before a later refresh
+/// supplies the same person's `sub`.
 pub fn clear_unless_same_subject(
     account: &Account,
     previous_subject: Option<&str>,
     next_subject: Option<&str>,
 ) {
+    let Some(next) = next_subject.filter(|s| is_valid_subject(s)) else {
+        return;
+    };
     let _lock = Store::uploads_lock_for(&account.home, Duration::from_secs(3));
-    let keep = next_subject.is_some_and(|next| {
-        previous_subject.is_none_or(|prev| prev == next)
-            && read_raw(account)
-                .and_then(|s| s.subject)
-                .as_deref()
-                == Some(next)
-    });
+    let keep = previous_subject.is_none_or(|prev| prev == next)
+        && read_raw(account)
+            .and_then(|s| s.subject)
+            .as_deref()
+            == Some(next);
     if keep {
         return;
     }
@@ -1598,15 +1603,28 @@ mod tests {
         assert!(!on(&account).contains(&Kind::Critiques));
         assert!(!stored_b.pending_push.contains(&Kind::Critiques));
 
-        // Without a server subject (older server), nothing is read, persisted, or allowed.
+        // Without a server subject (older server), nothing is read, persisted, or allowed,
+        // and clear_unless_same_subject keeps the existing subject-bound file intact on disk
+        // (unreadable while sub is absent) so a later refresh supplying the same sub preserves
+        // any pending refusal while a different sub clears it.
         seed_signed_in_as(&account, 4, None);
+        clear_unless_same_subject(&account, Some("user-b"), None);
+        assert!(
+            path(&account).exists(),
+            "unknown next subject must not delete an existing subject-bound uploads.json"
+        );
         assert!(on(&account).is_empty());
         assert!(!allowed(&io, Kind::Setup, None));
         assert!(!allowed_for_identity(&io, Kind::Setup, None, 4, None));
         assert!(set_choice(&account, Kind::Critiques, true).is_err());
         assert!(!ask_in_place_with(&mut io, Kind::Critiques, None, false, true, &mut |_, _| Some(true)));
-        clear_unless_same_subject(&account, Some("user-b"), None);
-        assert!(!path(&account).exists(), "missing subject must clear and never persist uploads.json");
+        // Once sub = "user-b" returns (e.g. via refresh), user-b's choices are readable again.
+        seed_signed_in_as(&account, 4, Some("user-b"));
+        clear_unless_same_subject(&account, None, Some("user-b"));
+        assert_eq!(on(&account), vec![Kind::Setup]);
+        // A different verified subject ("user-c") clears user-b's file.
+        clear_unless_same_subject(&account, None, Some("user-c"));
+        assert!(!path(&account).exists(), "a different verified subject must clear uploads.json");
 
         // Signing out makes subject-bound consent fail closed even if uploads.json remains on disk.
         seed_signed_in_as(&account, 5, Some("user-b"));

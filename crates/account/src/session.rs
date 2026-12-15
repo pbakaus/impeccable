@@ -1046,6 +1046,7 @@ impl Session {
                 if !tokens.taste {
                     self.store.clear_taste(lock);
                 }
+                let had_subject = state.subject.is_some();
                 let generation = state.generation + 1;
                 let subject = state.subject.clone().or(tokens.subject);
                 let next_state = State {
@@ -1071,6 +1072,11 @@ impl Session {
                     Backend::Keychain if noninteractive => SessionError::CredentialStore(e),
                     _ => SessionError::Local(e),
                 })?;
+                if !had_subject {
+                    if let Some(sub) = next_state.subject.as_deref() {
+                        crate::uploads::clear_unless_same_subject(self.account(), None, Some(sub));
+                    }
+                }
                 self.state = next_state;
                 self.secret = next_secret;
                 Ok(())

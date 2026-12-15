@@ -619,21 +619,34 @@ fn forced_account_switch_clears_consent_while_same_person_relogin_keeps_pending_
         "legacy unbound pendingPush must be dropped, never POSTed to /cli/v1/sharing"
     );
 
-    // 4. Older server omitting `sub` clears consent on login and never persists, syncs, or uploads.
-    impeccable_account::uploads::seed(&account, &[impeccable_account::uploads::Kind::Design]);
-    assert!(!impeccable_account::uploads::on(&account).is_empty());
+    // 4. Subjectless re-login keeps A/B's subject-bound pending refusal intact on disk (unreadable
+    // while sub is absent, never syncing/uploading), so when a later token refresh first supplies
+    // sub = "user-2", the pending refusal STILL beats the server's older `design: true`.
+    impeccable_account::store::write_private(
+        &account.dir().join("uploads.json"),
+        br#"{"subject":"user-2","on":["critiques"],"declined":["design"],"pendingPush":["design"],"localRev":1,"healthMigrated":true}"#,
+    )
+    .unwrap();
+    fake.route("POST", "/cli/v1/sharing", 500, vec![], "unavailable");
+    fake.route(
+        "GET",
+        "/cli/v1/sharing",
+        200,
+        vec![],
+        r#"{"version":1,"rev":2,"updatedAt":"2026-12-15T02:00:00Z","sharing":{"design":true,"critiques":true}}"#,
+    );
     fake.knobs.lock().unwrap().omit_token_sub = true;
     relogin(&env, &root);
     assert!(
         impeccable_account::uploads::on(&account).is_empty(),
-        "server omitting sub must fail closed and clear consent on login"
+        "while sub is absent, uploads must fail closed"
+    );
+    assert!(
+        account.dir().join("uploads.json").exists(),
+        "re-login without sub must not delete an existing subject-bound pending refusal"
     );
     let sharing_hits_before = fake.hits("/cli/v1/sharing");
     assert!(run(&env, &root, &["critiques", "on"]).status.success());
-    assert!(
-        !account.dir().join("uploads.json").exists(),
-        "without sub, uploads.json must never be persisted"
-    );
     let det_nosub = run(&env, &root, &["detect", "."]);
     assert!(matches!(det_nosub.status.code(), Some(0 | 2)));
     assert_eq!(fake.hits("/cli/v1/design"), 0, "without sub, nothing may upload");
@@ -641,5 +654,22 @@ fn forced_account_switch_clears_consent_while_same_person_relogin_keeps_pending_
         fake.hits("/cli/v1/sharing"),
         sharing_hits_before,
         "without sub, /cli/v1/sharing must not be pulled or pushed"
+    );
+
+    // Token refresh now supplies sub = "user-2": the pending refusal survives and blocks the server's older yes.
+    fake.knobs.lock().unwrap().omit_token_sub = false;
+    let mut session = impeccable_account::session::Session::load(&account).unwrap();
+    session.refresh().unwrap();
+    assert_eq!(session.state.subject.as_deref(), Some("user-2"));
+    assert!(
+        impeccable_account::uploads::is_declined(&account, impeccable_account::uploads::Kind::Design),
+        "pending refusal must survive subjectless re-login once refresh restores sub"
+    );
+    let det_after_refresh = run(&env, &root, &["detect", "."]);
+    assert!(matches!(det_after_refresh.status.code(), Some(0 | 2)));
+    assert_eq!(
+        fake.hits("/cli/v1/design"),
+        0,
+        "pending refusal kept across subjectless re-login + refresh must beat stale server design:true"
     );
 }
