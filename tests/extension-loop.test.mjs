@@ -1128,7 +1128,7 @@ describe('Live via Loop: the worker and the pill together', () => {
         return { onMessage: { addListener: (f) => heard.push(f) }, onDisconnect: { addListener() {} }, disconnect() {},
           postMessage(m) {
             const say = (x, ms = 5) => setTimeout(() => heard.forEach((f) => f(x)), ms);
-            if (m.snap) say({ snap: window.__snapData });
+            if (m.snap) say({ snap: window.__snapData, snapId: m.snap?.id });
             if (m.draw) {
               window.__asks.push(m.draw.ask);
               window.__draws.push({ action: m.draw.action, ask: m.draw.ask });

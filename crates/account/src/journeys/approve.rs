@@ -1,0 +1,622 @@
+//! What a journey waits for the person to say, answered from the terminal
+//! (`journeys answer`): a Yes or No Chrome stands on before a risky step, a
+//! sign-in the person does themselves in the journey's tab, or a plan with
+//! steps that can't be undone. Also whether Chrome is there at all. Asking
+//! for a journey on an address is the yes for that address: no site is ever
+//! asked about here.
+//!
+//! The service sends `needs` while a journey waits on the person, `chrome`
+//! for a Chrome journey, and `allowed` while Chrome starts it by itself once
+//! free; all are optional, so an older service simply never asks. Answers go
+//! to `POST /cli/v1/journeys/<id>/answer`. A Yes or No names the question it
+//! answers by the `q` the service sent with it, when it sent one.
+use super::{one_line, plain, Ctx, Door, Say, Stop, JOURNEYS};
+use crate::http::ApiError;
+use crate::session::SessionError;
+use impeccable_common::Io;
+use serde_json::{json, Value};
+use std::io::BufRead;
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// What a journey waits for, from the answer's `needs`.
+pub(super) enum Need {
+    /// The exact Yes or No question Chrome stands on, at `step`, and what the
+    /// step does (`ask`: delete, pay, send or go). `q`: the service's name
+    /// for this question, sent back with the answer (none from an older one).
+    Answer { question: String, step: Option<u64>, ask: String, q: Option<String> },
+    /// Paused at a sign-in on `host`, which the person does themselves in the
+    /// journey's tab. `remote`: a continue from here goes on; else this
+    /// extension version needs Continue pressed in Chrome.
+    SignIn { host: String, remote: bool },
+    /// A plan with steps that can't be undone, held for its yes, and its `q`.
+    Plan { steps: Vec<PlanStep>, q: Option<String> },
+    /// One this version doesn't know (an older service's site question
+    /// among them): it waits on the person in Chrome.
+    Elsewhere,
+}
+
+/// A step of a journey's plan: a few plain words, whether it can't be undone,
+/// and what such a step does.
+pub(super) struct PlanStep {
+    pub text: String,
+    pub risky: bool,
+    pub kind: Option<String>,
+}
+
+/// A plan's steps as the service sends them (`[{text, risky, kind?}]`);
+/// `None` for none, or one this version can't read.
+pub(super) fn plan_steps(v: &Value) -> Option<Vec<PlanStep>> {
+    let steps = v
+        .as_array()?
+        .iter()
+        .map(|s| {
+            Some(PlanStep {
+                text: one_line(s["text"].as_str()?, 120),
+                risky: s["risky"] == true,
+                kind: s["kind"].as_str().filter(|k| matches!(*k, "delete" | "pay" | "send")).map(str::to_string),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!steps.is_empty()).then_some(steps)
+}
+
+/// The need the answer carries, with a key that tells one need from the
+/// next; `None` when there is none.
+pub(super) fn need_of(v: &Value) -> Option<(Need, String)> {
+    let n = v.get("needs").filter(|n| n.is_object())?;
+    let key = format!("{}|{}|{}|{}|{}", n["kind"], n["since"], n["step"], n["question"], n["q"]);
+    let q = n["q"].as_str().filter(|q| !q.is_empty()).map(str::to_string);
+    let need = match n["kind"].as_str() {
+        Some("answer") => match n["question"].as_str() {
+            Some(text) => Need::Answer {
+                question: one_line(text, 200),
+                step: n["step"].as_u64(),
+                ask: n["ask"].as_str().unwrap_or("").to_string(),
+                q,
+            },
+            None => Need::Elsewhere,
+        },
+        Some("sign-in") => match n["origin"].as_str().and_then(|o| url::Url::parse(o).ok()) {
+            Some(origin) => Need::SignIn {
+                host: plain(origin.host_str().unwrap_or("")),
+                remote: n["remote"] == true,
+            },
+            None => Need::Elsewhere,
+        },
+        Some("plan") => match plan_steps(&n["plan"]) {
+            Some(steps) => Need::Plan { steps, q },
+            None => Need::Elsewhere,
+        },
+        _ => Need::Elsewhere,
+    };
+    Some((need, key))
+}
+
+/// Whether a need holds the journey until the person answers it from here.
+/// One that waits in Chrome doesn't: Chrome may still go on.
+pub(super) fn holds(need: &Need) -> bool {
+    !matches!(need, Need::Elsewhere)
+}
+
+/// A Yes or No the service gave no `q`: it can be answered only in Chrome's
+/// side panel, so it is never asked here and no answer to it is sent.
+const IN_CHROME: &str = "This question can't be answered from here. Answer it in the Impeccable side panel in Chrome.";
+
+/// Whether the person's extension, at its last check-in, said it can't act
+/// on answers given outside Chrome (`chrome.grants: false`): every release
+/// before grants. Absent is not false: an older service never says.
+pub(super) fn chrome_only(v: &Value) -> bool {
+    v["chrome"]["grants"] == false
+}
+
+/// "Ana", or "The persona" when the service named no one.
+fn who(name: Option<&str>) -> &str {
+    name.unwrap_or("The persona")
+}
+
+/// What a step that can't be undone does, after a comma: ", which pays".
+fn does(kind: &str) -> &'static str {
+    match kind {
+        "delete" => ", which deletes something",
+        "pay" => ", which pays",
+        "send" => ", which sends something",
+        _ => "",
+    }
+}
+
+/// The plan, one short line a step, the ones that can't be undone marked.
+pub(super) fn plan_lines(steps: &[PlanStep], say: &Say) -> Vec<String> {
+    steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let n = say.dim(&format!("{:>2}", i + 1));
+            let mark = if s.risky {
+                let what = match s.kind.as_deref() {
+                    Some("delete") => ": it deletes something",
+                    Some("pay") => ": it pays",
+                    Some("send") => ": it sends something",
+                    _ => "",
+                };
+                format!("  {}", say.yellow(&format!("(can't be undone{what})")))
+            } else {
+                String::new()
+            };
+            format!("  {n}  {}{mark}", s.text)
+        })
+        .collect()
+}
+
+/// The question a Yes or No puts: who wants to press what, and what it does.
+fn question_line(name: Option<&str>, question: &str, step: Option<u64>, ask: &str) -> String {
+    let at = step.map_or(String::new(), |n| format!(" at step {n}"));
+    format!("{} wants to press “{question}”{at}{}.", who(name), does(ask))
+}
+
+/// The line for a sign-in, without its end: the person signs in themselves, never here.
+fn sign_in_line(name: Option<&str>, host: &str) -> String {
+    format!("{} is at the sign-in on {host}. Sign in yourself in that Chrome tab", who(name))
+}
+
+/// The lines that say what the journey waits for and the commands that
+/// answer it, for when nobody is at this terminal to ask. An extension that
+/// takes answers only in Chrome ([`chrome_only`]) is answered there.
+pub(super) fn waiting_lines(need: &Need, id: &str, name: Option<&str>, chrome_only: bool, say: &Say, io: &Io) -> Vec<String> {
+    let cmd = |rest: &str| crate::next_step::command(&io.env, &format!("journeys answer {id} {rest}"));
+    match need {
+        Need::Answer { question, step, ask, .. } if chrome_only => vec![
+            format!("Waiting for you: {}", question_line(name, question, *step, ask)),
+            super::OLD_EXTENSION.into(),
+        ],
+        Need::Answer { question, step, ask, q: None } => vec![
+            format!("Waiting for you: {}", question_line(name, question, *step, ask)),
+            IN_CHROME.into(),
+        ],
+        Need::Answer { question, step, ask, .. } => vec![
+            format!("Waiting for you: {}", question_line(name, question, *step, ask)),
+            format!("Answer with `{}` or `{}`.", cmd("yes"), cmd("no")),
+        ],
+        Need::SignIn { host, remote: true } => vec![
+            format!("Waiting for you: {}.", sign_in_line(name, host)),
+            format!("Then go on with `{}`.", cmd("continue")),
+        ],
+        // An extension that can't go on from here: one too old for this journey.
+        Need::SignIn { host, remote: false } => vec![
+            format!("Waiting for you: {}.", sign_in_line(name, host)),
+            super::OLD_EXTENSION.into(),
+        ],
+        Need::Plan { steps, .. } => {
+            let mut lines = vec![format!("Waiting for you: {} will do this, and some of it can't be undone:", who(name))];
+            lines.extend(plan_lines(steps, say));
+            lines.push(format!("Start it with `{}`, or call it off with `{}`.", cmd("yes"), cmd("no")));
+            lines
+        }
+        Need::Elsewhere => vec!["It's waiting on you in Chrome, on the journey's page.".into()],
+    }
+}
+
+/// The answer a reply at the prompt gives, `None` for no answer (left for
+/// later). A question or a plan takes yes or no; a sign-in goes on with
+/// Enter, whatever was typed (never kept or sent).
+fn reply(need: &Need, typed: &str) -> Option<Value> {
+    if matches!(need, Need::SignIn { .. }) {
+        return Some(json!({ "answer": "continue" }));
+    }
+    yes_or_no(typed).map(|yes| with_q(json!({ "answer": if yes { "yes" } else { "no" } }), need))
+}
+
+/// The service's `q` for the Yes or No a need stands on, if it sent one.
+fn q_of(need: &Need) -> Option<&str> {
+    match need {
+        Need::Answer { q, .. } | Need::Plan { q, .. } => q.as_deref(),
+        _ => None,
+    }
+}
+
+/// A yes or no, naming the question it answers by its `q` when there is one.
+fn with_q(mut body: Value, need: &Need) -> Value {
+    if let Some(q) = q_of(need).filter(|_| matches!(body["answer"].as_str(), Some("yes" | "no"))) {
+        body["q"] = q.into();
+    }
+    body
+}
+
+/// `Some(true)` for y or yes, `Some(false)` for n or no, else `None`.
+pub(super) fn yes_or_no(typed: &str) -> Option<bool> {
+    match typed.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" => Some(true),
+        "n" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// What the person types at this terminal, read on a thread of its own so
+/// the journey is still followed while a question is open.
+fn lines() -> &'static Mutex<mpsc::Receiver<String>> {
+    static LINES: OnceLock<Mutex<mpsc::Receiver<String>>> = OnceLock::new();
+    LINES.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Mutex::new(rx)
+    })
+}
+
+/// A line typed since the last look, if any.
+pub(super) fn typed() -> Option<String> {
+    lines().lock().ok()?.try_recv().ok()
+}
+
+/// The next line typed, waited for; `None` once input is closed (Ctrl-D) or
+/// on Ctrl-C, which never read as a yes.
+pub(super) fn next_line(ctrl_c: fn() -> bool) -> Option<String> {
+    let rx = lines().lock().ok()?;
+    loop {
+        if ctrl_c() {
+            return None;
+        }
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) => return Some(line),
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
+/// Drops whatever was typed for a question that is no longer open, a reply
+/// typed in part included, so it can't answer the next one.
+pub(super) fn forget() {
+    #[cfg(unix)]
+    // SAFETY: tcflush on stdin only discards unread terminal input.
+    unsafe {
+        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+    while typed().is_some() {}
+}
+
+/// Whether a need is asked at this terminal: one that waits in Chrome, a
+/// sign-in only Chrome can go on from, or a question an extension takes only
+/// in Chrome is said instead ([`waiting_lines`]).
+pub(super) fn asked_here(need: &Need, chrome_only: bool) -> bool {
+    match need {
+        Need::Answer { q, .. } => !chrome_only && q.is_some(),
+        Need::SignIn { remote, .. } => *remote,
+        Need::Plan { .. } => true,
+        Need::Elsewhere => false,
+    }
+}
+
+/// Puts the question to the person at this terminal; their reply is read
+/// with [`typed`] while the journey is still followed. Anything typed
+/// before the question is dropped.
+pub(super) fn open(need: &Need, name: Option<&str>, say: &Say, io: &mut Io) {
+    forget();
+    let question = match need {
+        Need::Answer { question, step, ask, .. } => format!("{} Allow? [y/n]: ", question_line(name, question, *step, ask)),
+        Need::SignIn { host, .. } => format!("{}, then press Enter here. ", sign_in_line(name, host)),
+        Need::Plan { steps, .. } => {
+            say.out(io, &format!("{} will do this, and some of it can't be undone:", who(name)));
+            for line in plan_lines(steps, say) {
+                say.out(io, &line);
+            }
+            "Start it? [y/n]: ".into()
+        }
+        Need::Elsewhere => return,
+    };
+    io.out(&question);
+    let _ = std::io::Write::flush(&mut io.stdout);
+}
+
+/// Sends what the person typed, within `left` of the watch. Nothing (or
+/// anything else) leaves it for later: Chrome can still be answered. An
+/// answer the service won't take is said and the journey followed on; only a
+/// sign-in it won't take ends it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn settle(
+    need: &Need,
+    typed: &str,
+    left: Duration,
+    id: &str,
+    door: &mut Door,
+    ctx: &Ctx,
+    say: &Say,
+    io: &mut Io,
+) -> Result<(), Stop> {
+    let Some(body) = reply(need, typed) else {
+        let cmd = |rest: &str| crate::next_step::command(&io.env, &format!("journeys answer {id} {rest}"));
+        say.out(io, &format!("Left for now. Answer later with `{}` or `{}`.", cmd("yes"), cmd("no")));
+        return Ok(());
+    };
+    match send(door, id, &body, left) {
+        Ok(answer) => say.out(io, &taken(&answer, &body)),
+        Err(Stop::Said("nothing-needed", _)) => say.out(io, "Already answered."),
+        // Chrome moved on to another question: the one open now is asked at the next read.
+        Err(Stop::Said("question-changed", _)) => say.out(io, "That question changed before the answer got there."),
+        Err(Stop::Said("not-started", _)) => say.out(io, "That didn't go through. Answer again when it asks."),
+        Err(stop @ Stop::SignIn(_)) => return Err(stop),
+        Err(stop) => say.out(io, &stop.line(ctx)),
+    }
+    Ok(())
+}
+
+/// `journeys answer`: reads what the journey stands on first, says which
+/// question the answer is for and names it by its `q`, then sends the answer
+/// and says it was taken. A read that fails sends it as before. If the
+/// question changed meanwhile, the one open now is said, with the commands
+/// that answer it, exit 3.
+pub(super) fn command(id: &str, body: Value, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> {
+    door.within(SEND);
+    let read = door.session.get(&format!("{JOURNEYS}/{id}")).ok();
+    let body = match read.as_ref().and_then(need_of) {
+        // A Yes or No with no `q` is answered in Chrome only: nothing is sent.
+        Some((Need::Answer { q: None, .. }, _)) if matches!(body["answer"].as_str(), Some("yes" | "no")) => {
+            return Err(Stop::Said("answer-in-chrome", IN_CHROME.into()));
+        }
+        Some((need, _)) => {
+            let name = read.as_ref().and_then(super::persona_of).map(|(n, _)| n);
+            if let Some(line) = answering_line(&need, name.as_deref()) {
+                say.info(io, &line);
+            }
+            with_q(body, &need)
+        }
+        None => body,
+    };
+    let answer = match send(door, id, &body, SEND) {
+        Err(Stop::Said("question-changed", line)) => return changed(id, line, door, say, io),
+        sent => sent?,
+    };
+    if say.json {
+        say.out(io, &answer.to_string());
+    }
+    say.info(io, &taken(&answer, &body));
+    Ok(0)
+}
+
+/// The question an answer from `journeys answer` is for.
+fn answering_line(need: &Need, name: Option<&str>) -> Option<String> {
+    match need {
+        Need::Answer { question, step, ask, .. } => Some(format!("Answering: {}", question_line(name, question, *step, ask))),
+        Need::Plan { .. } => Some(match name {
+            Some(name) => format!("Answering whether {name}'s plan starts."),
+            None => "Answering whether the plan starts.".into(),
+        }),
+        _ => None,
+    }
+}
+
+/// `journeys answer` to a question that changed: the one open now and the
+/// commands that answer it, exit 3, as a journey waiting on the person.
+fn changed(id: &str, line: String, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> {
+    door.within(SEND);
+    let now = door.session.get(&format!("{JOURNEYS}/{id}")).map_err(|e| super::stop_of(e, &door.env))?;
+    let needs = now.get("needs").cloned().unwrap_or(Value::Null);
+    if say.json {
+        say.out(io, &json!({ "id": id, "state": now["state"], "error": "question-changed", "needs": needs }).to_string());
+    }
+    say.info(io, &line);
+    if let Some((need, _)) = need_of(&now) {
+        let name = super::persona_of(&now).map(|(n, _)| n);
+        for line in waiting_lines(&need, id, name.as_deref(), chrome_only(&now), say, io) {
+            say.info(io, &line);
+        }
+    }
+    Ok(3)
+}
+
+/// What was taken, from the service's `answered` (else what was sent).
+fn taken(answer: &Value, sent: &Value) -> String {
+    let value = answer["answered"]["value"].as_str().or_else(|| sent["answer"].as_str()).unwrap_or("");
+    match (answer["answered"]["kind"].as_str().unwrap_or(""), value) {
+        (_, _) if answer["chrome"]["grants"] == false => format!("Noted, but your extension can't take answers from here. {}", super::OLD_EXTENSION),
+        // The question was answered before: what was kept, which may not be what was sent now.
+        (_, "yes" | "no") if answer["answered"]["already"] == true => format!("Already answered: {value}."),
+        ("plan", "yes") => "Said yes. It starts now.".into(),
+        ("plan", _) => "Said no. Nothing ran.".into(),
+        (_, "continue") => "Going on.".into(),
+        (_, "yes") => "Said yes. The journey goes on.".into(),
+        _ => "Said no. The journey goes on without it.".into(),
+    }
+}
+
+/// Says yes to a plan held for it, which the person already said yes to;
+/// one answered meanwhile (on their Loop) is taken as it stands.
+pub(super) fn confirm_plan(door: &mut Door, id: &str, q: Option<&str>) -> Result<(), Stop> {
+    let mut body = json!({ "answer": "yes" });
+    if let Some(q) = q {
+        body["q"] = q.into();
+    }
+    match send(door, id, &body, SEND) {
+        Ok(_) | Err(Stop::Said("nothing-needed", _)) => Ok(()),
+        Err(stop) => Err(stop),
+    }
+}
+
+/// The most an answer, and the read after a bare 404, may take together.
+const SEND: Duration = Duration::from_secs(10);
+
+/// `POST /cli/v1/journeys/<id>/answer`, each refusal with its own line, all
+/// within `left` (at most [`SEND`]). A bare 404 is journeys being off, or a
+/// service without this route: the journey's own read tells which.
+fn send(door: &mut Door, id: &str, body: &Value, left: Duration) -> Result<Value, Stop> {
+    let by = Instant::now() + left.min(SEND);
+    door.within(by.saturating_duration_since(Instant::now()));
+    let url = format!("{}{JOURNEYS}/{id}/answer", door.account.issuer);
+    let sent = door.session.call(|client, token| client.post_json(&url, token, body.clone()));
+    let code = match sent {
+        Ok(v) => return Ok(v),
+        Err(SessionError::Api(ApiError::Status { status: 400 | 404 | 409 | 412 | 422, code: Some(code), .. })) => code,
+        // The answer couldn't be kept just now: nothing to do with personas, and worth one more go.
+        Err(SessionError::Api(ApiError::Status { status: 503, code: Some(code), .. })) if code == "not-started" => {
+            return Err(Stop::Said("not-started", "That didn't go through. Try again in a minute.".into()));
+        }
+        Err(SessionError::Api(ApiError::Status { status: 404, code: None, .. })) => {
+            door.within(by.saturating_duration_since(Instant::now()));
+            return match door.session.get(&format!("{JOURNEYS}/{id}")) {
+                Ok(_) => Err(Stop::Said(
+                    "not-built",
+                    "Impeccable can't take answers from the terminal yet. Answer in Chrome, on the journey's page.".into(),
+                )),
+                Err(e) => Err(super::stop_of(e, &door.env)),
+            };
+        }
+        Err(e) => return Err(super::stop_of(e, &door.env)),
+    };
+    let status_cmd = crate::next_step::command(&door.env, &format!("journeys status {id}"));
+    Err(match code.as_str() {
+        "nothing-needed" => Stop::Said(
+            "nothing-needed",
+            format!("That journey isn't waiting on you: it has started, ended, or was answered already. See where it stands with `{status_cmd}`."),
+        ),
+        "no-outing" => Stop::Said("no-outing", super::NO_OUTING.into()),
+        "bad-request" => Stop::Said("bad-request", "Impeccable couldn't take that answer. Check the command and try again.".into()),
+        "question-changed" => Stop::Said("question-changed", "The journey moved on to another question, so that answer wasn't used.".into()),
+        "answer-in-chrome" => Stop::Said("answer-in-chrome", IN_CHROME.into()),
+        _ => Stop::Unknown,
+    })
+}
+
+/// One line on whether the person's Chrome is there, from `chrome` (or the
+/// start answer's older `extension`); `None` when the service sent neither.
+/// Not connected and never seen is no extension set up; seen before, Chrome
+/// is closed.
+pub(super) fn chrome_line(v: &Value) -> Option<String> {
+    let (connected, seen, grants) = match v.get("chrome").filter(|c| c.is_object()) {
+        Some(c) => (c["connected"].as_bool()?, c["seenAt"].as_str(), c["grants"].as_bool()),
+        None => {
+            let e = v.get("extension").filter(|e| e.is_object())?;
+            (e["signedIn"] == true && e["online"] == true, e["seenAt"].as_str(), None)
+        }
+    };
+    let missing = no_extension(v);
+    let seen = seen.and_then(ago).map_or(String::new(), |ago| format!("last seen {ago}"));
+    Some(match (connected, grants) {
+        (true, Some(false)) => super::OLD_EXTENSION.into(),
+        (true, _) if seen.is_empty() => "Chrome is connected.".into(),
+        (true, _) => format!("Chrome is connected, {seen}."),
+        (false, _) if missing => super::NO_EXTENSION.into(),
+        (false, _) => "Your Chrome isn't open, so the journey can't begin. Open Chrome and it begins on its own. This waits five minutes.".into(),
+    })
+}
+
+/// Whether no Impeccable extension has ever checked in for this account: not
+/// connected and never seen (the service keeps when it was last seen), or,
+/// from an older service, not signed in.
+pub(super) fn no_extension(v: &Value) -> bool {
+    match v.get("chrome").filter(|c| c.is_object()) {
+        Some(c) => c["connected"] == false && !c["seenAt"].is_string(),
+        None => v.get("extension").is_some_and(|e| e.is_object() && e["signedIn"] != true),
+    }
+}
+
+/// Why Chrome never took a journey that failed `no-browser`, from `why`.
+pub(super) fn why_line(why: &str) -> Option<String> {
+    Some(match why {
+        "no-extension" => super::NO_EXTENSION,
+        "extension-offline" => super::CHROME_CLOSED,
+        // An extension that asks about the site in Chrome: one too old for a journey asked for from here.
+        "site-not-allowed" => super::OLD_EXTENSION,
+        "not-picked-up" => HAD_IT,
+        _ => return None,
+    }.into())
+}
+
+/// Chrome was connected and had the journey, but never began it.
+const HAD_IT: &str = "Your Chrome had the journey but didn't begin it within five minutes, so it ended. Check it isn't busy with another journey, then run this again.";
+
+/// Why Chrome never took a journey this command stopped waiting for, from
+/// the last read's `chrome`, in [`why_line`]'s words. `None` when the
+/// service didn't say: the general line says that.
+pub(super) fn gave_up_line(v: &Value) -> Option<String> {
+    let chrome = v.get("chrome").filter(|c| c.is_object())?;
+    Some(match (chrome["connected"] == true, chrome["grants"] == false) {
+        (true, true) => super::OLD_EXTENSION,
+        (true, false) => HAD_IT,
+        (false, _) if chrome["seenAt"].is_string() => super::CHROME_CLOSED,
+        (false, _) => super::NO_EXTENSION,
+    }.into())
+}
+
+/// Whether Chrome starts this journey by itself once it isn't walking
+/// another one: the service says the journey carries the person's allow
+/// (`allowed: true`), to a Chrome that is connected and acts on grants, and
+/// it waits on nobody. Without `allowed` (an older service, or a journey
+/// Chrome won't start by itself) it is `false`: the two can't be told apart.
+pub(super) fn starts_by_itself(v: &Value) -> bool {
+    v["allowed"] == true
+        && v["chrome"]["connected"] == true
+        && v["chrome"]["grants"] == true
+        && v.get("needs").is_none()
+}
+
+/// "20s ago", "3m ago", "2h ago", "4d ago" from an ISO time in UTC.
+fn ago(iso: &str) -> Option<String> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+    let s = (now - unix(iso)?).max(0);
+    Some(match s {
+        0..=59 => format!("{s}s ago"),
+        60..=3599 => format!("{}m ago", s / 60),
+        3600..=86399 => format!("{}h ago", s / 3600),
+        _ => format!("{}d ago", s / 86400),
+    })
+}
+
+/// Seconds since 1970 for `YYYY-MM-DDTHH:MM:SS[.fff]Z`.
+fn unix(iso: &str) -> Option<i64> {
+    let n = |r: std::ops::Range<usize>| iso.get(r)?.parse::<i64>().ok();
+    if !iso.ends_with('Z') || iso.get(4..5)? != "-" || iso.get(10..11)? != "T" {
+        return None;
+    }
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + (153 * m + 2) / 5 + d - 1;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + n(11..13)? * 3600 + n(14..16)? * 60 + n(17..19)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_yes_or_no_with_no_q_is_never_asked_at_the_terminal() {
+        // Catches: the follow prompt opening for a question the service can take only from Chrome's side panel.
+        let with = |q: Option<&str>| Need::Answer { question: "Send".into(), step: Some(2), ask: "send".into(), q: q.map(str::to_string) };
+        assert_eq!([asked_here(&with(Some("q-send-0001")), false), asked_here(&with(None), false)], [true, false]);
+    }
+
+    #[test]
+    fn a_reply_at_the_prompt_is_an_answer_only_when_it_says_one() {
+        // Catches: Enter (or a typo) saying yes to a risky step or a plan, or what was typed at a sign-in being sent.
+        let question = Need::Answer { question: "Submit \"Pay\"".into(), step: Some(4), ask: "pay".into(), q: None };
+        let plan = Need::Plan { steps: vec![], q: None };
+        let sign_in = Need::SignIn { host: "shop.example".into(), remote: true };
+        assert_eq!(reply(&question, "yes"), Some(json!({ "answer": "yes" })));
+        assert_eq!(reply(&plan, "N\n"), Some(json!({ "answer": "no" })));
+        for typed in ["", "\n", "sure", "always"] {
+            assert_eq!(reply(&question, typed), None, "{typed:?}");
+            assert_eq!(reply(&plan, typed), None, "{typed:?}");
+        }
+        assert_eq!(reply(&sign_in, "hunter2"), Some(json!({ "answer": "continue" })));
+        // A yes or no names its question by the service's `q`, when it sent one.
+        let named = Need::Answer { question: "Submit \"Pay\"".into(), step: Some(4), ask: "pay".into(), q: Some("q1".into()) };
+        let plan_q = Need::Plan { steps: vec![], q: Some("q2".into()) };
+        assert_eq!(reply(&named, "n"), Some(json!({ "answer": "no", "q": "q1" })));
+        assert_eq!(reply(&plan_q, "y"), Some(json!({ "answer": "yes", "q": "q2" })));
+    }
+
+    #[test]
+    fn a_time_from_the_service_reads_as_seconds_since_1970() {
+        // Catches: "last seen" counting from the wrong day, which would call a live Chrome stale.
+        assert_eq!(unix("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(unix("2026-12-14T11:31:32.000Z"), Some(1_797_247_892));
+        assert_eq!(unix("2026-12-14 11:31"), None);
+    }
+}

@@ -125,23 +125,32 @@ fn an_agent_starts_one_detached_reads_where_it_stands_and_calls_it_off() {
 
 #[test]
 fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
-    // Catches: a refusal read as "unreachable" (an agent would retry it forever), a missing journeys scope not sending the person to sign in, an account without Pro told about Pro or its pricing before Pro is on sale, and a page on another site being accepted.
+    // Catches: a refusal read as "unreachable" (an agent would retry it forever), a missing journeys scope not sending the person to sign in, an account without Pro told about Pro or its pricing before Pro is on sale, a page on another site being accepted, Impeccable's own missing piece blamed on the person's extension, a password in the address printed back, and a refusal losing the persona, address or command it names.
     let (fake, env) = signed_in("journeys-refused");
     let run = || {
-        impeccable(&env, &["journeys", "add a todo", "--url", "http://localhost:5173", "--repo", "acme/storefront", "--json"])
+        impeccable(&env, &["journeys", "add a todo", "--url", "http://ana:hunter2@localhost:5173", "--repo", "acme/storefront", "--as", "mira", "--json"])
             .output()
             .unwrap()
     };
-    for (status, body, error, exit) in [
-        (404, Value::Null, "not-enabled", 2),
-        (409, json!({ "error": "no-cast" }), "no-cast", 2),
-        (403, json!({ "error": "not-pro" }), "not-pro", 2),
-        (403, json!({ "error": "insufficient_scope" }), "not-signed-in", 4),
-        (500, json!({}), "unreachable", 2),
-        (418, json!({ "error": "a-new-code" }), "a-new-code", 2),
-        (418, json!({}), "unknown", 2),
-        (418, json!({ "error": "" }), "unknown", 2),
-        (200, json!({ "id": "j1", "state": "queued", "page": "https://elsewhere.example/j1" }), "outdated", 2),
+    let mut unknown = String::new();
+    for (status, body, error, exit, carries) in [
+        (418, json!({ "error": "a-new-code" }), "a-new-code", 2, ""),
+        (404, Value::Null, "not-enabled", 2, ""),
+        (409, json!({ "error": "no-cast" }), "no-cast", 2, ""),
+        (409, json!({ "error": "no-browser" }), "no-browser", 2, ""),
+        (403, json!({ "error": "not-pro" }), "not-pro", 2, ""),
+        (403, json!({ "error": "insufficient_scope" }), "not-signed-in", 4, "login"),
+        (500, json!({}), "unreachable", 2, ""),
+        (418, json!({}), "unknown", 2, ""),
+        (418, json!({ "error": "" }), "unknown", 2, ""),
+        (200, json!({ "id": "j1", "state": "queued", "page": "https://elsewhere.example/j1" }), "outdated", 2, ""),
+        // The codes a newer service sends in place of bad-url, no-terms, bad-request and no-access.
+        (400, json!({ "error": "private-url" }), "private-url", 2, "localhost:5173"),
+        (403, json!({ "error": "no-own-terms" }), "no-own-terms", 2, ""),
+        (409, json!({ "error": "ambiguous-persona", "message": "Two of your personas are called mira." }), "ambiguous-persona", 2, "mira"),
+        (403, json!({ "error": "no-github" }), "no-github", 2, "login"),
+        (409, json!({ "error": "screen-reader" }), "screen-reader", 2, "mira"),
+        (409, json!({ "error": "no-persona" }), "no-persona", 2, "journeys personas --repo acme/storefront"),
     ] {
         let sent = if body.is_null() { String::new() } else { body.to_string() };
         fake.route("POST", START, status, vec![], sent);
@@ -149,10 +158,26 @@ fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
         assert_eq!(stdout_json(&out)["error"], error, "{status}");
         assert_eq!(out.status.code(), Some(exit), "{status}");
         assert!(!out.stderr.is_empty(), "{status}: no line saying what to do");
+        let line = String::from_utf8_lossy(&out.stderr).to_string();
+        if error == "a-new-code" {
+            unknown = line.clone();
+        } else if body["error"].as_str().is_some_and(|c| c.contains('-')) {
+            assert_ne!(line, unknown, "{error}: read as a code this version doesn't know");
+        }
+        assert!(line.contains(carries), "{error}: {line}");
         // Pro isn't on sale yet: no refusal names Pro or its pricing.
-        let line = String::from_utf8_lossy(&out.stderr);
         assert!(!line.contains("Pro") && !line.contains("pricing"), "{status}: {line}");
+        // A refused start is never the person's extension: that is checked once the journey waits for Chrome.
+        assert!(!line.contains("chromewebstore.google.com"), "{status}: {line}");
+        assert!(!line.contains("--cloud") && !line.contains("hunter2"), "{status}: {line}");
     }
+    // An address that doesn't parse is never printed back either.
+    fake.route("POST", START, 400, vec![], json!({ "error": "private-url" }).to_string());
+    let out = impeccable(&env, &["journeys", "add a todo", "--url", "http://ana:hunter2@localhost:bad", "--repo", "acme/storefront", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(stdout_json(&out)["error"], "private-url");
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("hunter2"));
     assert_eq!(fake.hits(ONE), 0);
 }
 
@@ -163,7 +188,7 @@ fn a_refused_pull_request_start_names_the_pull_request_and_each_code_has_its_own
     let (fake, env) = signed_in("journeys-pr-refused");
     let refused = |body: Value| {
         answer(&fake, "POST", START, 409, body);
-        let out = impeccable(&env, &["journeys", "add a todo", "--pr", "12732", "--repo", "acme/storefront", "--json"])
+        let out = impeccable(&env, &["journeys", "add a todo", "--pr", "12732", "--repo", "acme/storefront", "--no-wait-preview", "--json"])
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(2));
@@ -271,7 +296,8 @@ fn personas_and_saved_journeys_are_listed_in_journey_words() {
 
 #[test]
 fn a_cancelled_or_failed_journey_still_names_who_took_it() {
-    // Catches (#1815 review): a failed or cancelled journey reporting "The journey" though the service named Mira.
+    // Catches (#1815 review): a failed or cancelled journey reporting "The journey" though the service named Mira, and a
+    // cancelled one with no replay leaving no way to see how far it got.
     for (state, said) in [("cancelled", "Mira's journey on a phone was cancelled after 1 step."), ("failed", "Mira's journey on a phone stopped partway")] {
         let (fake, env) = signed_in(&format!("journeys-{state}"));
         started(&fake);
@@ -286,6 +312,10 @@ fn a_cancelled_or_failed_journey_still_names_who_took_it() {
             .unwrap();
         let text = format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
         assert!(text.contains(said), "{state}: {text}");
+        // Called off with no replay: the result still says where to see how far it got.
+        let page = format!("{}/app/acme/journeys/j1", fake.url);
+        let result = &text[text.find(said).unwrap()..];
+        assert_eq!(result.contains(&page), state == "cancelled", "{state}: {result}");
     }
 }
 
@@ -341,4 +371,629 @@ fn the_personas_answer_is_printed_cleaned_and_bounded_when_there_is_one() {
     // --json passes the service's answer on as it came.
     let out = impeccable(&env, &["journeys", "status", "j1", "--json"]).output().unwrap();
     assert_eq!(stdout_json(&out)["answer"], json!(" \n\t"));
+}
+
+/// An ended journey as the service answers it once the review is in: two steps with what Mira said, the review's
+/// findings (the worse one second), the task, her recap, and a field this version has never heard of.
+fn reviewed(fake: &Fake) -> Value {
+    let page = format!("{}/app/acme/outings/j1", fake.url);
+    json!({
+        "id": "j1", "state": "done", "device": "desktop", "error": null, "page": page,
+        "persona": { "slug": "mira", "name": "Mira", "role": "an office manager" },
+        "steps": [
+            { "n": 1, "did": "Opened /cart", "said": "Here is the cart." },
+            { "n": 2, "did": "Clicked Pay", "said": "The total jumped to fifteen." },
+        ],
+        "outcome": {
+            "finished": true, "steps": 2, "ms": 2000, "replayUrl": null, "doneWhen": [],
+            "issues": [{ "step": 2, "page": "/cart", "what": "The total jumped" }],
+        },
+        "task": "Buy the blue mug",
+        "findings": [
+            { "severity": "P2", "title": "The Pay button is low on the page", "by": "Mira", "step": 2, "still": null },
+            { "severity": "P1", "title": "Pay changes the total without saying why", "by": "Critique", "step": 2, "fix": "Show the shipping cost before Pay.", "still": null },
+        ],
+        "debrief": { "recap": "Bought it, but the total jumped.", "liked": ["Quick checkout"], "friction": [], "judged": null },
+        "scores": { "success": { "value": 100, "parts": {} } },
+    })
+}
+
+#[test]
+fn a_journey_read_after_the_fact_leads_with_what_to_fix_and_the_rest_is_a_flag_away() {
+    // Catches: `status` on an ended journey replaying every step before the result, the review's findings (worst first,
+    // with their fix) not reaching the terminal, --steps not printing what the persona said, and --json dropping the
+    // steps, the persona, the page or any field the service sends that this version doesn't know.
+    let (fake, env) = signed_in("journeys-levels");
+    answer(&fake, "GET", ONE, 200, reviewed(&fake));
+    let run = |extra: &[&str]| {
+        let out = impeccable(&env, &[&["journeys", "status", "j1"], extra].concat()).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        out
+    };
+    let default = String::from_utf8_lossy(&run(&[]).stdout).to_string();
+    let worst = default.find("Pay changes the total").unwrap_or_else(|| panic!("{default}"));
+    let lesser = default.find("The Pay button is low").unwrap_or_else(|| panic!("{default}"));
+    assert!(worst < lesser, "{default}");
+    for shown in ["Buy the blue mug", "Show the shipping cost before Pay.", "P1", "j1"] {
+        assert!(default.contains(shown), "{shown}: {default}");
+    }
+    for hidden in ["Opened /cart", "The total jumped to fifteen.", "Bought it, but"] {
+        assert!(!default.contains(hidden), "{hidden}: {default}");
+    }
+    let steps = String::from_utf8_lossy(&run(&["--steps"]).stdout).to_string();
+    for shown in ["Opened /cart", "The total jumped to fifteen.", "Bought it, but the total jumped.", "Quick checkout", "Pay changes the total"] {
+        assert!(steps.contains(shown), "{shown}: {steps}");
+    }
+    // How it ended is the service's call (its verdict, else the outcome's issues), never the review's findings.
+    let first = |findings: Value| {
+        let mut v = reviewed(&fake);
+        v["outcome"]["issues"] = json!([]);
+        v["findings"] = findings;
+        answer(&fake, "GET", ONE, 200, v);
+        String::from_utf8_lossy(&run(&[]).stdout).lines().next().unwrap_or_default().to_string()
+    };
+    assert_eq!(first(reviewed(&fake)["findings"].clone()), first(json!([])));
+    answer(&fake, "GET", ONE, 200, reviewed(&fake));
+    let v = stdout_json(&run(&["--json"]));
+    assert_eq!((&v["steps"], &v["transcript"][1]["said"]), (&json!(2), &json!("The total jumped to fifteen.")));
+    assert_eq!((&v["persona"]["name"], &v["page"]), (&json!("Mira"), &json!(format!("{}/app/acme/outings/j1", fake.url))));
+    assert_eq!((&v["findings"][1]["fix"], &v["task"], &v["scores"]["success"]["value"]), (&json!("Show the shipping cost before Pay."), &json!("Buy the blue mug"), &json!(100)));
+}
+
+#[test]
+fn the_whole_replay_reads_from_the_terminal_with_steps_or_json() {
+    // Catches: --steps or --json not asking for everything the replay shows, its pictures or map not printed, a
+    // picture on another host printed as a link to open, and a score the replay doesn't have printed as a number.
+    let (fake, env) = signed_in("journeys-whole");
+    answer(&fake, "GET", ONE, 200, reviewed(&fake));
+    let mut whole = reviewed(&fake);
+    let still = |n: u32| format!("{}/app/acme/outings/j1/stills/{n}.webp", fake.url);
+    whole["steps"][0]["still"] = json!(still(1));
+    whole["steps"][1]["still"] = json!(still(2));
+    whole["steps"][1]["afterStill"] = json!(still(3));
+    whole["findings"][1]["detail"] = json!("Shipping is added only after Pay is pressed.");
+    whole["findings"][1]["still"] = json!("https://elsewhere.example/still.webp");
+    whole["scores"]["delight"] = json!({ "value": null, "parts": {} });
+    whole["map"] = json!({
+        "screens": [{ "n": 1, "name": "Cart", "page": "/cart", "steps": [1, 2], "visits": 1 }, { "n": 2, "name": "Receipt", "page": "/done", "steps": [], "visits": 0 }],
+        "moves": [{ "from": 1, "to": 2, "steps": [2], "back": false, "label": "Pay" }],
+        "findings": [],
+    });
+    answer(&fake, "GET", "/cli/v1/journeys/j1?detail=1", 200, whole);
+    let run = |extra: &[&str]| {
+        let out = impeccable(&env, &[&["journeys", "status", "j1"], extra].concat()).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        out
+    };
+    let steps = String::from_utf8_lossy(&run(&["--steps"]).stdout).to_string();
+    for shown in [still(1), still(3), "Shipping is added only after Pay is pressed.".into(), "Receipt".into(), "success 100".into()] {
+        assert!(steps.contains(&shown), "{shown}: {steps}");
+    }
+    for hidden in ["elsewhere.example", "delight"] {
+        assert!(!steps.contains(hidden), "{hidden}: {steps}");
+    }
+    // The default read stays short: no pictures, so no read of everything.
+    assert!(!String::from_utf8_lossy(&run(&[]).stdout).contains("stills/"));
+    let v = stdout_json(&run(&["--json"]));
+    assert_eq!((&v["transcript"][1]["afterStill"], &v["map"]["moves"][0]["label"]), (&json!(still(3)), &json!("Pay")));
+}
+
+#[test]
+fn a_risky_plan_starts_only_once_it_is_said_yes_to() {
+    // Catches: a script left hanging on a plan, a risky plan started with nobody's yes, the plan's id not reaching the
+    // rerun that starts it, a plan the service sends back read as a start, and a yes given with --plan asked again of
+    // the person's Loop.
+    let (fake, env) = signed_in("journeys-plan");
+    let run = |extra: &[&str]| {
+        impeccable(&env, &[&["journeys", "buy a mug", "--url", "https://shop.example", "--repo", "acme/storefront"][..], extra].concat())
+            .output()
+            .unwrap()
+    };
+    let steps = json!([{ "text": "Open the shop", "risky": false }, { "text": "Pay for the mug", "risky": true, "kind": "pay" }]);
+    let held = json!({ "state": "needs_confirm", "plan": { "id": "plan-7", "steps": steps, "risky": true } });
+    answer(&fake, "POST", START, 200, held.clone());
+    let posts = fake.hits(START);
+    let out = run(&["--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let v = stdout_json(&out);
+    assert_eq!((&v["state"], &v["plan"]["id"]), (&json!("needs_confirm"), &json!("plan-7")));
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(said.contains("Pay for the mug") && said.contains("--plan plan-7"), "{said}");
+    // Asked once, nothing started, nothing read or called off.
+    assert_eq!((fake.hits(START), fake.hits(ONE)), (posts + 1, 0));
+    // A plan sent back to a run that gave one is one the service wouldn't take.
+    let out = run(&["--plan", "plan-7", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-plan")));
+    // A plan starts one journey: several devices would hand the next one a plan already used.
+    let out = run(&["--plan", "plan-7", "--device", "phone,tablet", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-usage")));
+    answer(&fake, "POST", START, 409, json!({ "error": "bad-plan" }));
+    let out = run(&["--plan", "plan-7", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-plan")));
+
+    // The rerun with its id starts it; held on the person's Loop meanwhile, the yes it carries is sent for it.
+    let page = format!("{}/app/acme/journeys/j1", fake.url);
+    const ANSWER: &str = "/cli/v1/journeys/j1/answer";
+    answer(&fake, "POST", ANSWER, 200, json!({ "id": "j1", "state": "queued", "answered": { "kind": "plan", "value": "yes" } }));
+    for (loop_open, yes) in [(false, 0), (true, 1)] {
+        let mut v = json!({ "id": "j1", "state": "queued", "device": "desktop", "page": page, "plan": { "steps": steps } });
+        if loop_open {
+            v["needs"] = json!({ "kind": "plan", "plan": steps, "since": "2026-12-15T10:00:00.000Z" });
+        }
+        answer(&fake, "POST", START, 200, v);
+        let answers = fake.hits(ANSWER);
+        let out = run(&["--plan", "plan-7", "--detach", "--json"]);
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        let sent = fake.record.lock().unwrap().bodies.iter().rev().find(|(p, _)| p == START).cloned().unwrap().1;
+        assert_eq!(sent["plan"], json!("plan-7"));
+        assert_eq!(fake.hits(ANSWER), answers + yes, "loop open: {loop_open}");
+    }
+    // A safe plan is shown and started at once.
+    answer(&fake, "POST", START, 200, json!({ "id": "j1", "state": "queued", "device": "desktop", "page": page, "plan": { "steps": [{ "text": "Open the shop", "risky": false }] } }));
+    let out = run(&["--detach"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Open the shop"));
+}
+
+#[test]
+fn an_answer_from_todays_service_still_reads_whole() {
+    // Catches: a check the verdict never judged (`met: null`) refusing the whole status as outdated, the reason a
+    // journey stopped counted as one of its issues, and a journey stopped by the page or the tab blamed on Impeccable.
+    let (fake, env) = signed_in("journeys-old-shape");
+    let outcome = json!({
+        "finished": false, "steps": 3, "ms": 9000, "replayUrl": null,
+        "doneWhen": [{ "text": "A mug is in the cart", "met": null }],
+        "issues": [
+            { "step": 3, "page": "/signup", "what": "Left: It wanted an account first." },
+            { "step": 2, "page": "/cart", "what": "The total jumped" },
+        ],
+    });
+    answer(&fake, "GET", ONE, 200, status("done", outcome.clone()));
+    let out = impeccable(&env, &["journeys", "status", "j1"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(out.status.code(), Some(1), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    for shown in ["A mug is in the cart", "It wanted an account first.", "The total jumped", "1 issue"] {
+        assert!(said.contains(shown), "{shown}: {said}");
+    }
+    let line = |error: &str| {
+        let mut failed = status("failed", outcome.clone());
+        failed["error"] = json!(error);
+        answer(&fake, "GET", ONE, 200, failed);
+        let out = impeccable(&env, &["journeys", "status", "j1"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).lines().nth(1).unwrap_or_default().to_string()
+    };
+    let unknown = line("a-new-failure");
+    for error in ["left-site", "tab-closed", "browser-gone"] {
+        assert_ne!(line(error), unknown, "{error}");
+    }
+}
+
+#[test]
+fn a_past_journey_is_found_by_the_list_or_by_any_of_its_links() {
+    // Catches: no way back to a journey whose id was never printed, a page link refused though it carries the id, a
+    // replay or share link not asked about, and a service without these routes read as journeys being off or as an
+    // old CLI.
+    let (fake, env) = signed_in("journeys-find");
+    let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
+    // Today's service: no list, and `lookup` read as a journey's id.
+    fake.route("GET", START, 404, vec![], "");
+    answer(&fake, "GET", "/cli/v1/journeys/lookup", 404, json!({ "error": "no-outing" }));
+    for args in [&["journeys", "list", "--json"][..], &["journeys", "status", "https://app.example/app/acme/runs/r1/personas/mira", "--json"]] {
+        let out = run(args);
+        assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("not-built")), "{args:?}");
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("Update"), "{args:?}");
+    }
+    let listed = json!({ "journeys": [{ "id": "j1", "persona": "Mira", "task": "Buy the blue mug", "state": "done",
+        "verdict": { "outcome": "friction", "words": "With friction" }, "startedAt": "2026-12-14T10:02:11.000Z" }], "more": 0 });
+    answer(&fake, "GET", START, 200, listed.clone());
+    let out = run(&["journeys", "list"]);
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(said.contains("j1") && said.contains("Buy the blue mug") && said.contains("Mira"), "{said}");
+    assert_eq!(stdout_json(&run(&["journeys", "list", "--json"])), listed);
+    // With the list there, the same answer is a journey that isn't the person's.
+    let out = run(&["journeys", "status", "https://app.example/app/acme/runs/r1/personas/mira", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("no-outing")));
+
+    answer(&fake, "GET", ONE, 200, reviewed(&fake));
+    let out = run(&["journeys", "status", &format!("{}/app/acme/outings/j1", fake.url), "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["id"]), (Some(0), &json!("j1")));
+    assert_eq!(fake.hits("/cli/v1/journeys/lookup"), 2);
+    answer(&fake, "GET", "/cli/v1/journeys/lookup", 200, json!({ "id": "j1" }));
+    let out = run(&["journeys", "status", "https://app.example/app/acme/runs/r1/personas/mira", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["id"]), (Some(0), &json!("j1")));
+    let shared = json!({ "persona": "Mira", "task": "Buy the blue mug", "findings": [], "steps": [], "replay": "https://app.example/s/abc" });
+    answer(&fake, "GET", "/cli/v1/journeys/lookup", 200, json!({ "shared": shared }));
+    let out = run(&["journeys", "status", "https://app.example/s/abc", "--json"]);
+    assert_eq!((out.status.code(), stdout_json(&out)), (Some(0), json!({ "shared": shared })));
+}
+
+#[test]
+fn a_single_read_that_goes_unanswered_is_tried_once_more() {
+    // Catches: `journeys status <id>` with no --wait giving up on one slow or failed read, which told a script the
+    // journey couldn't be read (exit 2) about one time in twenty.
+    let (fake, env) = signed_in("journeys-retry");
+    answer(&fake, "GET", ONE, 500, json!({}));
+    let gate = fake.hold(ONE);
+    let child = impeccable(&env, &["journeys", "status", "j1", "--json"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    fake.wait_for_hits(ONE, 1);
+    answer(&fake, "GET", ONE, 200, reviewed(&fake));
+    gate.open();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!((out.status.code(), &stdout_json(&out)["state"]), (Some(0), &json!("done")), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fake.hits(ONE), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_is_opened_when_nobody_is_at_the_terminal() {
+    // Catches: a journey run from a script, an agent or CI (stdout a pipe) opening a browser on that machine and then
+    // waiting in silence, with no link to the journey's page to open by hand.
+    use std::os::unix::fs::PermissionsExt;
+    let (fake, env) = signed_in("journeys-no-open");
+    started(&fake);
+    answer(&fake, "GET", ONE, 200, reviewed(&fake));
+    // An opener that always starts, so a run that tried to open the page would say it did.
+    let bin = std::path::Path::new(&env["HOME"]).join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in ["open", "xdg-open"] {
+        let script = bin.join(name);
+        std::fs::write(&script, "#!/bin/sh
+exit 0
+").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let run = |switched_off: bool| {
+        let mut cmd = impeccable(&env, &["journeys", "add a todo", "--url", "http://localhost:5173/todos", "--repo", "acme/storefront"]);
+        cmd.env("PATH", &path);
+        if !switched_off {
+            cmd.env_remove("IMPECCABLE_NO_BROWSER");
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let piped = run(false);
+    assert_eq!(piped, run(true));
+    assert!(piped.contains(&format!("{}/app/acme/journeys/j1", fake.url)), "{piped}");
+}
+
+/// A journey in Chrome that hasn't started, waiting on the person for `needs`, with Chrome's state.
+fn waiting(needs: Value) -> Value {
+    json!({
+        "id": "j1", "state": "waiting_for_browser", "device": "desktop", "error": null, "outcome": null, "steps": [],
+        "needs": needs, "chrome": { "connected": true, "seenAt": "2026-12-14T11:31:32.000Z", "grants": true },
+    })
+}
+
+#[test]
+fn what_a_journey_waits_on_is_answered_from_the_terminal() {
+    // Catches: an answer sending the wrong body, a refusal read as a CLI to update, a service without the answer
+    // route read as journeys being off, a start still sending a site's allow, and the person sent to press Start
+    // in Chrome by a service whose Chrome starts the journey by itself.
+    let (fake, env) = signed_in("journeys-waits");
+    let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
+    const ANSWER: &str = "/cli/v1/journeys/j1/answer";
+    answer(&fake, "POST", ANSWER, 200, json!({ "id": "j1", "state": "walking", "answered": { "kind": "answer", "value": "yes" } }));
+    for word in ["yes", "no", "continue"] {
+        let out = run(&["journeys", "answer", "j1", word, "--json"]);
+        assert_eq!(out.status.code(), Some(0), "{word}");
+        assert_eq!(fake.record.lock().unwrap().bodies.last().cloned(), Some((ANSWER.to_string(), json!({ "answer": word }))), "{word}");
+    }
+    for (status, code) in [(409, "nothing-needed"), (404, "no-outing"), (400, "bad-request"), (409, "answer-in-chrome"), (503, "not-started")] {
+        answer(&fake, "POST", ANSWER, status, json!({ "error": code }));
+        let out = run(&["journeys", "answer", "j1", "yes", "--json"]);
+        assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!(code)));
+        // An answer that couldn't be kept is about the answer, never the app's personas.
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(!said.contains("Update") && !said.contains("personas"), "{code}: {said}");
+    }
+    // A yes or no names the question it answers by the `q` the read carried; a continue, or a need from an older
+    // service with no `q`, is sent as before.
+    let question = |q: Option<&str>| {
+        let mut n = json!({ "kind": "answer", "step": 2, "ask": "send", "question": "Send", "since": "2026-12-14T11:31:00.000Z" });
+        if let Some(q) = q {
+            n["q"] = json!(q);
+        }
+        n
+    };
+    answer(&fake, "POST", ANSWER, 200, json!({ "id": "j1", "state": "walking", "answered": { "kind": "answer", "value": "yes" } }));
+    for (needs, word, sent) in [
+        (question(Some("q1")), "no", json!({ "answer": "no", "q": "q1" })),
+        (json!({ "kind": "sign-in", "origin": "https://shop.example", "since": "2026-12-14T11:31:00.000Z", "remote": true, "q": "q1" }), "continue", json!({ "answer": "continue" })),
+    ] {
+        answer(&fake, "GET", ONE, 200, waiting(needs.clone()));
+        let out = run(&["journeys", "answer", "j1", word, "--json"]);
+        assert_eq!(out.status.code(), Some(0), "{needs}");
+        assert_eq!(fake.record.lock().unwrap().bodies.last().cloned(), Some((ANSWER.to_string(), sent)), "{needs}");
+    }
+    // A Yes or No with no `q` is answered only in Chrome: nothing is sent, exit 2.
+    answer(&fake, "GET", ONE, 200, waiting(question(None)));
+    let posted = fake.hits(ANSWER);
+    let out = run(&["journeys", "answer", "j1", "yes", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"], fake.hits(ANSWER)), (Some(2), &json!("answer-in-chrome"), posted));
+    // The question changed before the answer got there: the one open now, exit 3, as a journey waiting on the person.
+    answer(&fake, "GET", ONE, 200, waiting(question(Some("q2"))));
+    answer(&fake, "POST", ANSWER, 409, json!({ "error": "question-changed", "needs": question(Some("q2")) }));
+    let out = run(&["journeys", "answer", "j1", "yes", "--json"]);
+    let v = stdout_json(&out);
+    assert_eq!((out.status.code(), &v["error"], &v["needs"]["q"]), (Some(3), &json!("question-changed"), &json!("q2")));
+    // An extension that takes answers only in Chrome: the answer is kept, but the line can't say the journey goes on.
+    let said = |grants: bool| {
+        let chrome = json!({ "connected": true, "seenAt": null, "grants": grants });
+        answer(&fake, "POST", ANSWER, 200, json!({ "id": "j1", "state": "walking", "answered": { "kind": "answer", "value": "yes" }, "chrome": chrome }));
+        let out = run(&["journeys", "answer", "j1", "yes", "--json"]);
+        assert_eq!(out.status.code(), Some(0), "grants={grants}");
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+    assert_ne!(said(true), said(false));
+    // A service without the route: the journey reads, so it is "not yet", never "journeys aren't on".
+    fake.route("POST", ANSWER, 404, vec![], "");
+    answer(&fake, "GET", ONE, 200, waiting(question(Some("q1"))));
+    let out = run(&["journeys", "answer", "j1", "yes", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("not-built")));
+
+    let before = fake.record.lock().unwrap().bodies.len();
+    for args in [&["answer", "j1", "maybe"][..], &["answer", "j1"], &["answer", "j1", "yes", "--plan", "p1"]] {
+        let out = run(&[&["journeys"][..], args, &["--repo", "acme/storefront", "--json"]].concat());
+        assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-usage")), "{args:?}");
+    }
+    assert_eq!(fake.record.lock().unwrap().bodies.len(), before);
+    started(&fake);
+    let out = run(&["journeys", "add a todo", "--url", "https://shop.example", "--repo", "acme/storefront", "--as", "default:dana", "--detach", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let sent = fake.record.lock().unwrap().bodies.last().cloned().unwrap().1;
+    assert_eq!((sent.get("allow"), &sent["persona"]), (None, &json!("default:dana")));
+    // Press Start only where Chrome can't start it by itself: an extension that takes it only in Chrome, or a service
+    // that says nothing of Chrome (today's). Said once, never twice.
+    let page = format!("{}/app/acme/journeys/j1", fake.url);
+    let start_said = |chrome: Option<Value>, allowed: bool| {
+        let mut v = json!({ "id": "j1", "state": "queued", "device": "mobile", "page": page });
+        if let Some(chrome) = chrome {
+            v["chrome"] = chrome;
+        }
+        if allowed {
+            v["allowed"] = json!(true);
+        }
+        answer(&fake, "POST", START, 200, v);
+        let out = run(&["journeys", "add a todo", "--url", "https://shop.example", "--repo", "acme/storefront", "--detach", "--json"]);
+        assert_eq!(out.status.code(), Some(0));
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        said.matches("Start").count() + said.matches("open this page there").count()
+    };
+    let acts = json!({ "connected": true, "seenAt": null, "grants": true });
+    assert_eq!(start_said(Some(acts.clone()), true), 0);
+    assert_eq!(start_said(Some(acts), false), 0);
+    assert_eq!(start_said(Some(json!({ "connected": true, "seenAt": null, "grants": false })), false), 1);
+    assert_eq!(start_said(None, false), 1);
+}
+
+#[test]
+fn a_script_is_never_asked_and_stops_only_once_the_journey_is_held_on_it() {
+    // Catches: a script hanging on a question it can't answer, a journey called off because nobody answered, a need
+    // that waits in Chrome (an older service's site question) read as one to answer here, and no command named.
+    let (fake, env) = signed_in("journeys-needs");
+    let start = |fake: &Fake| {
+        started(fake);
+        impeccable(&env, &["journeys", "add a todo", "--url", "https://shop.example", "--repo", "acme/storefront", "--json"])
+            // The command's own wait for Chrome runs out at once: a need that waits on the person never ends it.
+            .env("IMPECCABLE_TEST_BROWSER_WAIT_MS", "0")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let long_ago = "2020-01-01T00:00:00.000Z";
+    let question = json!({ "kind": "answer", "step": 4, "ask": "send", "question": "Submit \"Continue\"", "since": long_ago, "q": "q-continue-1" });
+    let no_q = json!({ "kind": "answer", "step": 4, "ask": "send", "question": "Submit \"Continue\"", "since": long_ago });
+    let sign_in = json!({ "kind": "sign-in", "origin": "https://shop.example", "since": long_ago, "remote": true });
+    let plan = json!({ "kind": "plan", "plan": [{ "text": "Open pricing", "risky": false }, { "text": "Submit order", "risky": true, "kind": "send" }], "since": long_ago });
+    // An extension that takes answers only in Chrome (grants false) is answered there: no command it would ignore.
+    // So is a Yes or No the service gave no `q`.
+    for (needs, grants, what, named) in [
+        (&question, true, "journeys answer j1 yes", true),
+        (&sign_in, true, "journeys answer j1 continue", true),
+        (&plan, true, "journeys answer j1 yes", true),
+        (&question, false, "journeys answer j1", false),
+        (&no_q, true, "journeys answer j1", false),
+    ] {
+        let mut v = waiting(needs.clone());
+        v["chrome"]["grants"] = json!(grants);
+        answer(&fake, "GET", ONE, 200, v);
+        let out = start(&fake).wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(3), "{needs}");
+        let v = stdout_json(&out);
+        assert_eq!((&v["needs"], &v["chrome"]["connected"]), (needs, &json!(true)));
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(said.contains(what), named, "{needs} grants={grants}: {said}");
+        // Never a site to allow.
+        assert!(!said.contains("journeys allow"), "{said}");
+    }
+    assert_eq!(fake.hits("/cli/v1/journeys/j1/cancel"), 0);
+    // One this version doesn't know (an older service's site question): it waits in Chrome, followed on to its end,
+    // never called off as Chrome not turning up.
+    answer(&fake, "GET", ONE, 200, waiting(json!({ "kind": "site", "origin": "https://shop.example", "since": long_ago, "asked": true })));
+    let read = fake.hits(ONE);
+    let child = start(&fake);
+    fake.wait_for_hits(ONE, read + 2);
+    answer(&fake, "GET", ONE, 200, status("done", json!({ "finished": true, "steps": 1, "ms": 1000, "replayUrl": null, "doneWhen": [], "issues": [] })));
+    assert_eq!(child.wait_with_output().unwrap().status.code(), Some(0));
+    assert_eq!(fake.hits("/cli/v1/journeys/j1/cancel"), 0);
+}
+
+#[test]
+fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
+    // Catches: `chrome` not reaching a script, a journey Chrome never took read like Chrome dropping it partway, and a
+    // start no extension can take waited on for minutes, or said to have ended when it couldn't be called off.
+    let (fake, env) = signed_in("journeys-chrome");
+    let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
+    let mut v = waiting(Value::Null);
+    v.as_object_mut().unwrap().remove("needs");
+    answer(&fake, "GET", ONE, 200, v);
+    let out = run(&["journeys", "status", "j1", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["chrome"]["connected"]), (Some(3), &json!(true)));
+    let failed = |why: Option<&str>| {
+        let mut v = status("failed", Value::Null);
+        v["error"] = json!("no-browser");
+        if let Some(why) = why {
+            v["why"] = json!(why);
+        }
+        answer(&fake, "GET", ONE, 200, v);
+        String::from_utf8_lossy(&run(&["journeys", "status", "j1"]).stdout).to_string()
+    };
+    let lost = failed(None);
+    const STORE: &str = "chromewebstore.google.com/detail/impeccable/";
+    // A missing or too-old extension gives the store link; Chrome closed or busy doesn't.
+    let whys = [("no-extension", true), ("extension-offline", false), ("site-not-allowed", true), ("not-picked-up", false)].map(|(w, store)| (failed(Some(w)), store));
+    for (i, (said, store)) in whys.iter().enumerate() {
+        assert_ne!(said, &lost, "{i}");
+        assert!(whys.iter().filter(|(w, _)| w == said).count() == 1, "{i}");
+        assert_eq!(said.contains(STORE), *store, "{i}: {said}");
+    }
+
+    // The command's own wait for Chrome runs out: called off, and why is what the last read said of Chrome, never
+    // "no Chrome is connected" for one that is.
+    let gave_up = |chrome: Value, needs: Value| {
+        started(&fake);
+        let mut v = waiting(needs);
+        v.as_object_mut().unwrap().retain(|k, n| k != "needs" || !n.is_null());
+        v["chrome"] = chrome;
+        // A service that never sends `chrome`.
+        v.as_object_mut().unwrap().retain(|k, c| k != "chrome" || !c.is_null());
+        answer(&fake, "GET", ONE, 200, v);
+        let cancels = fake.hits("/cli/v1/journeys/j1/cancel");
+        let out = impeccable(&env, &["journeys", "add a todo", "--url", "https://shop.example", "--repo", "acme/storefront", "--json"])
+            .env("IMPECCABLE_TEST_BROWSER_WAIT_MS", "0")
+            .output()
+            .unwrap();
+        assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("no-browser")));
+        assert_eq!(fake.hits("/cli/v1/journeys/j1/cancel"), cancels + 1);
+        String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or_default().to_string()
+    };
+    answer(&fake, "POST", "/cli/v1/journeys/j1/cancel", 200, json!({ "id": "j1", "state": "cancelled" }));
+    let acts = json!({ "connected": true, "seenAt": null, "grants": true });
+    let away = gave_up(json!({ "connected": false, "seenAt": null, "grants": true }), Value::Null);
+    // A service that never sends `chrome` can't say which it is: a line true of a Chrome there or not.
+    let unsaid = gave_up(Value::Null, Value::Null);
+    let chrome_only = gave_up(json!({ "connected": true, "seenAt": null, "grants": false }), Value::Null);
+    // Chrome there and acting on grants, nothing needed, but the service doesn't say the journey is allowed: it may be
+    // one Chrome never starts, so the command's own wait still ends it.
+    let had_it = gave_up(acts.clone(), Value::Null);
+    // Not connected, and never seen: no extension set up.
+    let lines = [(&away, true), (&unsaid, false), (&chrome_only, true), (&had_it, false)];
+    for (i, (line, store)) in lines.iter().enumerate() {
+        assert!(lines.iter().filter(|(l, _)| l == line).count() == 1, "{i}: {lines:?}");
+        assert_eq!(line.contains(STORE), *store, "{i}: {line}");
+    }
+    // A journey the command couldn't call off isn't said to have ended: it may still wait, at its page.
+    answer(&fake, "POST", "/cli/v1/journeys/j1/cancel", 500, json!({}));
+    let kept = gave_up(acts.clone(), Value::Null);
+    assert!(kept != had_it && kept.contains("/app/acme/journeys/j1"), "{kept}");
+    answer(&fake, "POST", "/cli/v1/journeys/j1/cancel", 200, json!({ "id": "j1", "state": "cancelled" }));
+
+    // No extension has ever checked in for the account: called off at once with the install steps, never waited on.
+    let page = format!("{}/app/acme/journeys/j1", fake.url);
+    answer(&fake, "POST", START, 200, json!({ "id": "j1", "state": "queued", "device": "mobile", "page": page, "chrome": { "connected": false, "seenAt": null, "grants": null } }));
+    let (cancels, read) = (fake.hits("/cli/v1/journeys/j1/cancel"), fake.hits(ONE));
+    let out = run(&["journeys", "add a todo", "--url", "https://shop.example", "--repo", "acme/storefront", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("no-browser")));
+    assert_eq!((fake.hits("/cli/v1/journeys/j1/cancel"), fake.hits(ONE)), (cancels + 1, read));
+    assert!(String::from_utf8_lossy(&out.stderr).contains(STORE));
+
+    // Allowed, by the service's word, to a Chrome that acts on it: it waits there while Chrome walks another journey,
+    // so the command keeps following it, past its own wait and never calling it off, until the service's own wait ends
+    // it. A long wait is said once, in text only: stdout stays one JSON object with --json.
+    let follow = |json: bool, note_ms: Option<&str>| {
+        started(&fake);
+        let mut v = waiting(Value::Null);
+        v.as_object_mut().unwrap().remove("needs");
+        (v["chrome"], v["allowed"]) = (acts.clone(), json!(true));
+        answer(&fake, "GET", ONE, 200, v);
+        let (cancels, read) = (fake.hits("/cli/v1/journeys/j1/cancel"), fake.hits(ONE));
+        let json = if json { &["--json"][..] } else { &[] };
+        let mut cmd = impeccable(&env, &[&["journeys", "add a todo", "--url", "https://shop.example", "--repo", "acme/storefront"][..], json].concat());
+        cmd.env("IMPECCABLE_TEST_BROWSER_WAIT_MS", "0");
+        if let Some(ms) = note_ms {
+            cmd.env("IMPECCABLE_TEST_BUSY_NOTE_MS", ms);
+        }
+        let child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        fake.wait_for_hits(ONE, read + 2);
+        let mut v = status("failed", Value::Null);
+        (v["error"], v["why"], v["steps"]) = (json!("no-browser"), json!("not-picked-up"), json!([]));
+        answer(&fake, "GET", ONE, 200, v);
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(fake.hits("/cli/v1/journeys/j1/cancel"), cancels);
+        out
+    };
+    let out = follow(true, Some("0"));
+    assert_eq!(stdout_json(&out)["state"], json!("failed"));
+    let text = |note_ms| String::from_utf8_lossy(&follow(false, note_ms).stdout).lines().count();
+    assert_eq!(text(Some("0")), text(None) + 1);
+}
+
+#[test]
+fn a_list_reads_on_past_a_short_page_and_a_pr_waits_for_its_preview() {
+    // Catches: a short or empty page that says there are older journeys ending the list, --limit not sent, a pull
+    // request's journeys not asked for or a run id refused, and a start on a pull request whose preview is a minute
+    // away failing at once.
+    let (fake, env) = signed_in("journeys-paging");
+    let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
+    let row = |id: &str| json!({ "id": id, "persona": "Mira", "task": "Buy the blue mug", "state": "done", "createdAt": "2026-12-14T10:02:11.000Z" });
+    let older = "2026-12-14T08:00:00.000Z";
+    answer(&fake, "GET", "/cli/v1/journeys?limit=2", 200, json!({ "journeys": [], "older": older }));
+    answer(&fake, "GET", &format!("/cli/v1/journeys?limit=2&before={}", older.replace(':', "%3A")), 200, json!({ "journeys": [row("j7"), row("j8")] }));
+    let v = stdout_json(&run(&["journeys", "list", "--limit", "2", "--json"]));
+    assert_eq!(v["journeys"].as_array().map(|l| l.iter().map(|j| j["id"].clone()).collect::<Vec<_>>()), Some(vec![json!("j7"), json!("j8")]));
+    assert_eq!(v.get("older"), None);
+
+    // A pull request's journeys, from every push, and one read by the run id the check links.
+    let pr_rows = json!({ "journeys": [{ "id": "j1", "persona": "Talia", "task": "Try /leave", "state": "done", "head": "1d33504abc", "findings": null }] });
+    answer(&fake, "GET", "/cli/v1/journeys?repo=acme%2Fstorefront&pr=12", 200, pr_rows.clone());
+    assert_eq!(stdout_json(&run(&["journeys", "list", "--repo", "acme/storefront", "--pr", "12", "--json"])), pr_rows);
+    answer(&fake, "GET", "/cli/v1/journeys/i181003016-1072c26b", 200, status("done", json!({ "finished": true, "steps": 1, "ms": 1000, "replayUrl": null, "doneWhen": [], "issues": [] })));
+    let out = run(&["journeys", "status", "i181003016-1072c26b", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["id"]), (Some(0), &json!("j1")));
+
+    // The list's reads share the start's path.
+    let base = fake.hits(START);
+    answer(&fake, "POST", START, 422, json!({ "error": "no-preview" }));
+    let out = run(&["journeys", "add-a-todo", "--pr", "12", "--repo", "acme/storefront", "--no-wait-preview", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("no-preview")));
+    assert_eq!(fake.hits(START), base + 1);
+    let child = impeccable(&env, &["journeys", "add-a-todo", "--pr", "12", "--repo", "acme/storefront", "--detach", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Asked twice with no preview, it is still waiting: then the preview is there.
+    fake.wait_for_hits(START, base + 3);
+    started(&fake);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!((out.status.code(), &stdout_json(&out)["id"]), (Some(0), &json!("j1")));
+}
+
+#[test]
+fn why_a_journey_stopped_partway_is_said_but_never_counted_as_an_issue() {
+    // Catches: the terminal counting the reason a journey ended partway as one of its issues, or dropping that reason
+    // once the service sends it apart from them.
+    let fix = json!([
+        { "step": 1, "page": "/todos", "what": "The Add button does nothing" },
+        { "step": 2, "page": "/todos", "what": "No way to save" },
+    ]);
+    for (issues, count) in [(fix, "2 issues"), (json!([]), "No issues.")] {
+        let (fake, env) = signed_in(&format!("journeys-stop-{}", issues.as_array().unwrap().len()));
+        started(&fake);
+        let outcome = json!({
+            "finished": false, "steps": 3, "ms": 9000, "replayUrl": null, "doneWhen": [], "issues": issues,
+            "stop": { "step": 3, "page": "/signup", "what": "Left: It wanted an account." },
+        });
+        answer(&fake, "GET", ONE, 200, status("done", outcome));
+        let out = impeccable(&env, &["journeys", "add a todo", "--url", "http://localhost:5173/todos", "--repo", "acme/storefront"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(said.contains(count) && said.contains("step 3 on /signup") && said.contains("It wanted an account."), "{said}");
+        assert!(!said.contains("3 issues") && !said.contains("1 issue\n"), "{said}");
+    }
 }

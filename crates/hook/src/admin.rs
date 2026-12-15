@@ -373,6 +373,12 @@ fn hermes_hook_is_wired(rt: &Runtime) -> bool {
     impeccable_context::hermes::plugin_enabled(&home)
 }
 
+/// The Pi extension with its launcher, in this project or in Pi's agent dir.
+fn pi_hook_is_wired(rt: &Runtime, cwd: &str) -> bool {
+    use impeccable_context::pi;
+    pi::hook_ready(&jsp::join(&[cwd, ".pi", "skills"])) || pi::hook_ready(&pi::global_skills_dir(&rt.homedir()))
+}
+
 fn claude_plugin_hook_is_wired(rt: &Runtime, cwd: &str) -> bool {
     let roots = impeccable_context::context_cli::hook_search_roots_for_dir(cwd, &rt.env);
     let skill_dir = impeccable_context::provider::detect(&rt.env, &rt.proc_cwd).skill_dir;
@@ -484,8 +490,9 @@ fn status_report(rt: &Runtime, cwd: &str) -> String {
         ),
     ];
     let hermes_wired = hermes_hook_is_wired(rt);
+    let pi_wired = pi_hook_is_wired(rt, cwd);
     let claude_plugin_wired = claude_plugin_hook_is_wired(rt, cwd);
-    let mut any = hermes_wired || claude_plugin_wired;
+    let mut any = hermes_wired || pi_wired || claude_plugin_wired;
     for target in HOOK_MANIFEST_TARGETS {
         let wired = target_is_wired(rt, cwd, target);
         if target.provider != ".gemini" { any |= wired; }
@@ -500,6 +507,9 @@ fn status_report(rt: &Runtime, cwd: &str) -> String {
     }
     if hermes_wired {
         lines.push("  wiring .hermes: wired (enabled plugin)".to_string());
+    }
+    if pi_wired {
+        lines.push("  wiring .pi: wired (extension)".to_string());
     }
     if !any && recent_hook_cache_active(rt, cwd) {
         any = true;
@@ -551,6 +561,7 @@ fn set_enabled(rt: &Runtime, cwd: &str, value: bool) -> Result<String, String> {
     let local_target = write_hook_config(rt, cwd, &consent, true)?;
     let repaired = repair_hook_manifests(rt, cwd, false)?;
     let hermes_wired = hermes_hook_is_wired(rt);
+    let pi_wired = pi_hook_is_wired(rt, cwd);
     let claude_plugin_wired = claude_plugin_hook_is_wired(rt, cwd);
     let mut parts = vec![
         format!(
@@ -576,6 +587,8 @@ fn set_enabled(rt: &Runtime, cwd: &str, value: bool) -> Result<String, String> {
         parts.push("Claude Code design hook plugin is already enabled.".to_string());
     } else if hermes_wired {
         parts.push("Hermes design hook plugin is already enabled.".to_string());
+    } else if pi_wired {
+        parts.push("Pi design hook extension is already installed.".to_string());
     } else if repaired.skipped.is_empty() {
         parts.push("No installed provider skill folders found to repair.".to_string());
     }
@@ -597,6 +610,7 @@ fn set_enabled(rt: &Runtime, cwd: &str, value: bool) -> Result<String, String> {
         ));
     }
     if !hermes_wired
+        && !pi_wired
         && !claude_plugin_wired
         && !HOOK_MANIFEST_TARGETS.iter().any(|target| target.provider != ".gemini" && target_is_wired(rt, cwd, target))
     {
