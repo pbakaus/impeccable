@@ -1,13 +1,15 @@
-//! What a journey waits for the person to say, answered from the terminal:
-//! a site Chrome may open (`journeys allow`) or a Yes or No Chrome stands on
-//! before a risky step (`journeys answer`), and whether Chrome is there at
-//! all. A terminal start has no plan to confirm: each risky step is asked.
+//! What a journey waits for the person to say, answered from the terminal
+//! (`journeys answer`): a Yes or No Chrome stands on before a risky step, a
+//! sign-in the person does themselves in the journey's tab, or a plan with
+//! steps that can't be undone. Also whether Chrome is there at all. Asking
+//! for a journey on an address is the yes for that address: no site is ever
+//! asked about here.
 //!
 //! The service sends `needs` while a journey waits on the person, `chrome`
 //! for a Chrome journey, and `allowed` while Chrome starts it by itself once
 //! free; all are optional, so an older service simply never asks. Answers go
 //! to `POST /cli/v1/journeys/<id>/answer`.
-use super::{plain, Ctx, Door, Say, Stop, JOURNEYS};
+use super::{one_line, plain, Ctx, Door, Say, Stop, JOURNEYS};
 use crate::http::ApiError;
 use crate::session::SessionError;
 use impeccable_common::Io;
@@ -18,42 +20,79 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// What a journey waits for, from the answer's `needs`.
 pub(super) enum Need {
-    /// Chrome may not open `origin` until the person says so.
-    Site { origin: String },
-    /// The exact Yes or No question Chrome stands on.
-    Answer { question: String },
+    /// The exact Yes or No question Chrome stands on, at `step`, and what the
+    /// step does (`ask`: delete, pay, send or go).
+    Answer { question: String, step: Option<u64>, ask: String },
+    /// Paused at a sign-in on `host`, which the person does themselves in the
+    /// journey's tab. `remote`: a continue from here goes on; else this
+    /// extension version needs Continue pressed in Chrome.
+    SignIn { host: String, remote: bool },
+    /// A plan with steps that can't be undone, held for its yes.
+    Plan { steps: Vec<PlanStep> },
+    /// One this version doesn't know (an older service's site question
+    /// among them): it waits on the person in Chrome.
+    Elsewhere,
+}
+
+/// A step of a journey's plan: a few plain words, whether it can't be undone,
+/// and what such a step does.
+pub(super) struct PlanStep {
+    pub text: String,
+    pub risky: bool,
+    pub kind: Option<String>,
+}
+
+/// A plan's steps as the service sends them (`[{text, risky, kind?}]`);
+/// `None` for none, or one this version can't read.
+pub(super) fn plan_steps(v: &Value) -> Option<Vec<PlanStep>> {
+    let steps = v
+        .as_array()?
+        .iter()
+        .map(|s| {
+            Some(PlanStep {
+                text: one_line(s["text"].as_str()?, 120),
+                risky: s["risky"] == true,
+                kind: s["kind"].as_str().filter(|k| matches!(*k, "delete" | "pay" | "send")).map(str::to_string),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!steps.is_empty()).then_some(steps)
 }
 
 /// The need the answer carries, with a key that tells one need from the
-/// next; `None` when there is none, or one this version can't read.
+/// next; `None` when there is none.
 pub(super) fn need_of(v: &Value) -> Option<(Need, String)> {
-    let n = v.get("needs")?;
+    let n = v.get("needs").filter(|n| n.is_object())?;
     let key = format!("{}|{}|{}|{}", n["kind"], n["since"], n["step"], n["question"]);
-    let need = match n["kind"].as_str()? {
-"site" => Need::Site { origin: plain(n["origin"].as_str()?) },
-        "answer" => Need::Answer { question: plain(n["question"].as_str()?) },
-        _ => return None,
+    let need = match n["kind"].as_str() {
+        Some("answer") => match n["question"].as_str() {
+            Some(q) => Need::Answer {
+                question: one_line(q, 200),
+                step: n["step"].as_u64(),
+                ask: n["ask"].as_str().unwrap_or("").to_string(),
+            },
+            None => Need::Elsewhere,
+        },
+        Some("sign-in") => match n["origin"].as_str().and_then(|o| url::Url::parse(o).ok()) {
+            Some(origin) => Need::SignIn {
+                host: plain(origin.host_str().unwrap_or("")),
+                remote: n["remote"] == true,
+            },
+            None => Need::Elsewhere,
+        },
+        Some("plan") => match plan_steps(&n["plan"]) {
+            Some(steps) => Need::Plan { steps },
+            None => Need::Elsewhere,
+        },
+        _ => Need::Elsewhere,
     };
     Some((need, key))
 }
 
-/// How long a site need may stand before a script stops waiting for it:
-/// until then Chrome may start the journey by itself, on a site the person
-/// always allows.
-const SITE_GRACE: Duration = Duration::from_secs(45);
-
-/// Whether a need holds the journey until the person answers. A Yes or No
-/// always does; a site only once Chrome is asking (`asked`), or after
-/// [`SITE_GRACE`] (by the need's `since`, else by `seen`, how long this
-/// command has seen it).
-pub(super) fn holds(v: &Value, seen: Duration) -> bool {
-    let n = &v["needs"];
-    if n["kind"] != "site" || n["asked"] == true {
-        return true;
-    }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let age = n["since"].as_str().and_then(unix).map_or(0, |t| (now - t).max(0) as u64);
-    Duration::from_secs(age).max(seen) >= SITE_GRACE
+/// Whether a need holds the journey until the person answers it from here.
+/// One that waits in Chrome doesn't: Chrome may still go on.
+pub(super) fn holds(need: &Need) -> bool {
+    !matches!(need, Need::Elsewhere)
 }
 
 /// Whether the person's extension, at its last check-in, said it can't act
@@ -63,48 +102,103 @@ pub(super) fn chrome_only(v: &Value) -> bool {
     v["chrome"]["grants"] == false
 }
 
+/// "Ana", or "The persona" when the service named no one.
+fn who(name: Option<&str>) -> &str {
+    name.unwrap_or("The persona")
+}
+
+/// What a step that can't be undone does, after a comma: ", which pays".
+fn does(kind: &str) -> &'static str {
+    match kind {
+        "delete" => ", which deletes something",
+        "pay" => ", which pays",
+        "send" => ", which sends something",
+        _ => "",
+    }
+}
+
+/// The plan, one short line a step, the ones that can't be undone marked.
+pub(super) fn plan_lines(steps: &[PlanStep], say: &Say) -> Vec<String> {
+    steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let n = say.dim(&format!("{:>2}", i + 1));
+            let mark = if s.risky {
+                let what = match s.kind.as_deref() {
+                    Some("delete") => ": it deletes something",
+                    Some("pay") => ": it pays",
+                    Some("send") => ": it sends something",
+                    _ => "",
+                };
+                format!("  {}", say.yellow(&format!("(can't be undone{what})")))
+            } else {
+                String::new()
+            };
+            format!("  {n}  {}{mark}", s.text)
+        })
+        .collect()
+}
+
+/// The question a Yes or No puts: who wants to press what, and what it does.
+fn question_line(name: Option<&str>, question: &str, step: Option<u64>, ask: &str) -> String {
+    let at = step.map_or(String::new(), |n| format!(" at step {n}"));
+    format!("{} wants to press “{question}”{at}{}.", who(name), does(ask))
+}
+
+/// The line for a sign-in: the person signs in themselves, never here.
+fn sign_in_line(name: Option<&str>, host: &str) -> String {
+    format!("{} is at a sign-in on {host}. Sign in there yourself, in the journey's Chrome tab.", who(name))
+}
+
 /// The lines that say what the journey waits for and the commands that
 /// answer it, for when nobody is at this terminal to ask. An extension that
 /// takes answers only in Chrome ([`chrome_only`]) is answered there.
-pub(super) fn waiting_lines(need: &Need, id: &str, chrome_only: bool, io: &Io) -> Vec<String> {
-    let cmd = |rest: &str| crate::next_step::command(&io.env, &format!("journeys {rest}"));
+pub(super) fn waiting_lines(need: &Need, id: &str, name: Option<&str>, chrome_only: bool, say: &Say, io: &Io) -> Vec<String> {
+    let cmd = |rest: &str| crate::next_step::command(&io.env, &format!("journeys answer {id} {rest}"));
     match need {
-        Need::Site { origin } if chrome_only => vec![
-            format!("Waiting for you: Chrome needs your OK to open {origin}."),
-            "This version of the extension takes it only in Chrome: press Start on the journey's page there.".into(),
-        ],
-        Need::Answer { question } if chrome_only => vec![
-            format!("Waiting for you: Chrome asks “{question}”."),
+        Need::Answer { question, step, ask } if chrome_only => vec![
+            format!("Waiting for you: {}", question_line(name, question, *step, ask)),
             "This version of the extension takes the answer only in Chrome: answer it there.".into(),
         ],
-        Need::Site { origin } => vec![
-            format!("Waiting for you: Chrome needs your OK to open {origin}."),
-            format!(
-                "Allow it with `{}` (or `{}` for every journey there), or call it off with `{}`.",
-                cmd(&format!("allow {id}")),
-                cmd(&format!("allow {id} --always")),
-                cmd(&format!("allow {id} --no")),
-            ),
+        Need::Answer { question, step, ask } => vec![
+            format!("Waiting for you: {}", question_line(name, question, *step, ask)),
+            format!("Answer with `{}` or `{}`.", cmd("yes"), cmd("no")),
         ],
-        Need::Answer { question } => vec![
-            format!("Waiting for you: Chrome asks “{question}”."),
-            format!("Answer with `{}` or `{}`.", cmd(&format!("answer {id} yes")), cmd(&format!("answer {id} no"))),
+        Need::SignIn { host, remote: true } => vec![
+            format!("Waiting for you: {}", sign_in_line(name, host)),
+            format!("Then go on with `{}`.", cmd("continue")),
         ],
+        Need::SignIn { host, remote: false } => vec![
+            format!("Waiting for you: {}", sign_in_line(name, host)),
+            "Then press Continue in the Impeccable side panel.".into(),
+        ],
+        Need::Plan { steps } => {
+            let mut lines = vec![format!("Waiting for you: {} will do this, and some of it can't be undone:", who(name))];
+            lines.extend(plan_lines(steps, say));
+            lines.push(format!("Start it with `{}`, or call it off with `{}`.", cmd("yes"), cmd("no")));
+            lines
+        }
+        Need::Elsewhere => vec!["It's waiting on you in Chrome, on the journey's page.".into()],
     }
 }
 
 /// The answer a reply at the prompt gives, `None` for no answer (left for
-/// later). A site takes once, always or no; a question yes or no.
+/// later). A question or a plan takes yes or no; a sign-in goes on with
+/// Enter, whatever was typed (never kept or sent).
 fn reply(need: &Need, typed: &str) -> Option<Value> {
-    let typed = typed.trim().to_ascii_lowercase();
-    match (need, typed.as_str()) {
-        (Need::Site { .. }, "y" | "yes" | "once") => Some(json!({ "allow": "once" })),
-        (Need::Site { .. }, "a" | "always") => Some(json!({ "allow": "always" })),
-        (Need::Site { .. }, "n" | "no") => Some(json!({ "allow": "no" })),
-        (Need::Site { .. }, _) => None,
-        (Need::Answer { .. }, "y" | "yes") => Some(json!({ "answer": "yes" })),
-        (Need::Answer { .. }, "n" | "no") => Some(json!({ "answer": "no" })),
-        (Need::Answer { .. }, _) => None,
+    if matches!(need, Need::SignIn { .. }) {
+        return Some(json!({ "answer": "continue" }));
+    }
+    yes_or_no(typed).map(|yes| json!({ "answer": if yes { "yes" } else { "no" } }))
+}
+
+/// `Some(true)` for y or yes, `Some(false)` for n or no, else `None`.
+pub(super) fn yes_or_no(typed: &str) -> Option<bool> {
+    match typed.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" => Some(true),
+        "n" | "no" => Some(false),
+        _ => None,
     }
 }
 
@@ -130,6 +224,22 @@ pub(super) fn typed() -> Option<String> {
     lines().lock().ok()?.try_recv().ok()
 }
 
+/// The next line typed, waited for; `None` once input is closed (Ctrl-D) or
+/// on Ctrl-C, which never read as a yes.
+pub(super) fn next_line(ctrl_c: fn() -> bool) -> Option<String> {
+    let rx = lines().lock().ok()?;
+    loop {
+        if ctrl_c() {
+            return None;
+        }
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) => return Some(line),
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
 /// Drops whatever was typed for a question that is no longer open, a reply
 /// typed in part included, so it can't answer the next one.
 pub(super) fn forget() {
@@ -141,14 +251,34 @@ pub(super) fn forget() {
     while typed().is_some() {}
 }
 
+/// Whether a need is asked at this terminal: one that waits in Chrome, a
+/// sign-in only Chrome can go on from, or a question an extension takes only
+/// in Chrome is said instead ([`waiting_lines`]).
+pub(super) fn asked_here(need: &Need, chrome_only: bool) -> bool {
+    match need {
+        Need::Answer { .. } => !chrome_only,
+        Need::SignIn { remote, .. } => *remote,
+        Need::Plan { .. } => true,
+        Need::Elsewhere => false,
+    }
+}
+
 /// Puts the question to the person at this terminal; their reply is read
 /// with [`typed`] while the journey is still followed. Anything typed
 /// before the question is dropped.
-pub(super) fn open(need: &Need, io: &mut Io) {
+pub(super) fn open(need: &Need, name: Option<&str>, say: &Say, io: &mut Io) {
     forget();
     let question = match need {
-        Need::Site { origin } => format!("Let Chrome open {origin} for this journey? [y] once / [a] always / [n] no: "),
-        Need::Answer { question } => format!("Chrome asks “{question}”. Yes? [y/n]: "),
+        Need::Answer { question, step, ask } => format!("{} Allow? [y/n]: ", question_line(name, question, *step, ask)),
+        Need::SignIn { host, .. } => format!("{} Then press Enter here. ", sign_in_line(name, host)),
+        Need::Plan { steps } => {
+            say.out(io, &format!("{} will do this, and some of it can't be undone:", who(name)));
+            for line in plan_lines(steps, say) {
+                say.out(io, &line);
+            }
+            "Start it? [y/n]: ".into()
+        }
+        Need::Elsewhere => return,
     };
     io.out(&question);
     let _ = std::io::Write::flush(&mut io.stdout);
@@ -170,24 +300,21 @@ pub(super) fn settle(
     io: &mut Io,
 ) -> Result<(), Stop> {
     let Some(body) = reply(need, typed) else {
-        let cmd = |rest: String| crate::next_step::command(&io.env, &format!("journeys {rest}"));
-        let later = match need {
-            Need::Site { .. } => format!("`{}`", cmd(format!("allow {id}"))),
-            Need::Answer { .. } => format!("`{}` or `{}`", cmd(format!("answer {id} yes")), cmd(format!("answer {id} no"))),
-        };
-        say.out(io, &format!("Left for now. Answer later with {later}, or in Chrome."));
+        let cmd = |rest: &str| crate::next_step::command(&io.env, &format!("journeys answer {id} {rest}"));
+        say.out(io, &format!("Left for now. Answer later with `{}` or `{}`.", cmd("yes"), cmd("no")));
         return Ok(());
     };
     match send(door, id, &body, left) {
         Ok(answer) => say.out(io, &taken(&answer, &body)),
         Err(Stop::Said("nothing-needed", _)) => say.out(io, "Already answered."),
+        Err(Stop::Said("not-started", _)) => say.out(io, "That didn't go through. Answer again when it asks."),
         Err(stop @ Stop::SignIn(_)) => return Err(stop),
         Err(stop) => say.out(io, &stop.line(ctx)),
     }
     Ok(())
 }
 
-/// `journeys allow` and `journeys answer`: sends the answer, says it was taken.
+/// `journeys answer`: sends the answer, says it was taken.
 pub(super) fn command(id: &str, body: Value, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> {
     let answer = send(door, id, &body, SEND)?;
     if say.json {
@@ -199,24 +326,25 @@ pub(super) fn command(id: &str, body: Value, door: &mut Door, say: &Say, io: &mu
 
 /// What was taken, from the service's `answered` (else what was sent).
 fn taken(answer: &Value, sent: &Value) -> String {
-    let value = answer["answered"]["value"]
-        .as_str()
-        .or_else(|| sent["allow"].as_str())
-        .or_else(|| sent["answer"].as_str())
-        .unwrap_or("");
-    let site = sent.get("allow").is_some();
-    match (site, value) {
-        (true, "no") => "Called off.".into(),
-        (true, _) if answer["chrome"]["grants"] == false => {
-            "Allowed. This version of the extension still needs you to press Start on the journey's page.".into()
-        }
-        (true, "always") => "Allowed from now on. Chrome starts it once it's free.".into(),
-        (true, _) => "Allowed for this journey. Chrome starts it once it's free.".into(),
-        (false, _) if answer["chrome"]["grants"] == false => {
+    let value = answer["answered"]["value"].as_str().or_else(|| sent["answer"].as_str()).unwrap_or("");
+    match (answer["answered"]["kind"].as_str().unwrap_or(""), value) {
+        (_, _) if answer["chrome"]["grants"] == false => {
             "Noted, but this version of the extension takes answers only in Chrome: answer it there.".into()
         }
-        (false, "yes") => "Said yes. The journey goes on.".into(),
-        (false, _) => "Said no. The journey goes on without it.".into(),
+        ("plan", "yes") => "Said yes. It starts now.".into(),
+        ("plan", _) => "Said no. Nothing ran.".into(),
+        (_, "continue") => "Going on.".into(),
+        (_, "yes") => "Said yes. The journey goes on.".into(),
+        _ => "Said no. The journey goes on without it.".into(),
+    }
+}
+
+/// Says yes to a plan held for it, which the person already said yes to;
+/// one answered meanwhile (on their Loop) is taken as it stands.
+pub(super) fn confirm_plan(door: &mut Door, id: &str) -> Result<(), Stop> {
+    match send(door, id, &json!({ "answer": "yes" }), SEND) {
+        Ok(_) | Err(Stop::Said("nothing-needed", _)) => Ok(()),
+        Err(stop) => Err(stop),
     }
 }
 
@@ -257,7 +385,6 @@ fn send(door: &mut Door, id: &str, body: &Value, left: Duration) -> Result<Value
             format!("That journey isn't waiting on you: it has started, ended, or was answered already. See where it stands with `{status_cmd}`."),
         ),
         "no-outing" => Stop::Said("no-outing", "Impeccable can't find one of your journeys with that id.".into()),
-        "own-site" => Stop::Refusal("own-site".into()),
         "bad-request" => Stop::Said("bad-request", "Impeccable couldn't take that answer. Check the command and try again.".into()),
         _ => Stop::Unknown,
     })
@@ -281,35 +408,35 @@ pub(super) fn chrome_line(v: &Value) -> Option<String> {
         ),
         (true, _) if seen.is_empty() => "Chrome is connected.".into(),
         (true, _) => format!("Chrome is connected, {seen}."),
-        (false, _) if seen.is_empty() => "Chrome isn't connected: open Chrome and sign in to the Impeccable extension.".into(),
-        (false, _) => format!("Chrome isn't connected ({seen}): open Chrome and sign in to the Impeccable extension."),
+        (false, _) if seen.is_empty() => format!("Chrome isn't connected. {}", super::INSTALL_STEPS),
+        (false, _) => format!("Chrome isn't connected ({seen}). {}", super::INSTALL_STEPS),
     })
 }
 
 /// Why Chrome never took a journey that failed `no-browser`, from `why`.
-pub(super) fn why_line(why: &str) -> Option<&'static str> {
+pub(super) fn why_line(why: &str) -> Option<String> {
     Some(match why {
-        "no-extension" => "Chrome never took the journey: no Impeccable extension was signed in. Sign in to it in Chrome, then run the journey again.",
+        "no-extension" => return Some(format!("Chrome never took the journey: no Impeccable extension was signed in. {}", super::INSTALL_STEPS)),
         "extension-offline" => "Chrome never took the journey: the Impeccable extension didn't check in. Open Chrome, then run the journey again.",
-        "site-not-allowed" => "Chrome never took the journey: nobody allowed the site. Run it again with --allow-site, or allow it when asked.",
+        "site-not-allowed" => "Chrome never took the journey: this version of the extension asks about the site in Chrome, and nobody answered there. Update the extension, then run it again.",
         "not-picked-up" => "Chrome had the journey but didn't start it. It may have been busy with another one, or the extension needs an update. Run it again.",
         _ => return None,
-    })
+    }.into())
 }
 
 /// Why Chrome never took a journey this command stopped waiting for, from
 /// the last read's `chrome` and `needs`, in [`why_line`]'s words. `None`
 /// when no Chrome was connected, or the service didn't say: the general
 /// line says that.
-pub(super) fn gave_up_line(v: &Value) -> Option<&'static str> {
+pub(super) fn gave_up_line(v: &Value) -> Option<String> {
     let chrome = v.get("chrome").filter(|c| c.is_object())?;
     if chrome["connected"] != true {
         return None;
     }
     if chrome["grants"] == false {
-        return Some("Chrome never took the journey: this version of the extension needs Start pressed on the journey's page, and nobody pressed it. Run it again and press Start there.");
+        return Some("Chrome never took the journey: this version of the extension needs Start pressed on the journey's page, and nobody pressed it. Run it again and press Start there.".into());
     }
-    why_line(if v["needs"]["kind"] == "site" { "site-not-allowed" } else { "not-picked-up" })
+    why_line("not-picked-up")
 }
 
 /// Whether Chrome starts this journey by itself once it isn't walking
@@ -357,16 +484,17 @@ mod tests {
 
     #[test]
     fn a_reply_at_the_prompt_is_an_answer_only_when_it_says_one() {
-        // Catches: Enter (or a typo) allowing a site or saying yes to a risky step.
-        let site = Need::Site { origin: "https://shop.example".into() };
-        let question = Need::Answer { question: "Submit \"Pay\"".into() };
-        assert_eq!(reply(&site, "a\n"), Some(json!({ "allow": "always" })));
-        assert_eq!(reply(&site, "N"), Some(json!({ "allow": "no" })));
+        // Catches: Enter (or a typo) saying yes to a risky step or a plan, or what was typed at a sign-in being sent.
+        let question = Need::Answer { question: "Submit \"Pay\"".into(), step: Some(4), ask: "pay".into() };
+        let plan = Need::Plan { steps: vec![] };
+        let sign_in = Need::SignIn { host: "shop.example".into(), remote: true };
         assert_eq!(reply(&question, "yes"), Some(json!({ "answer": "yes" })));
+        assert_eq!(reply(&plan, "N\n"), Some(json!({ "answer": "no" })));
         for typed in ["", "\n", "sure", "always"] {
             assert_eq!(reply(&question, typed), None, "{typed:?}");
+            assert_eq!(reply(&plan, typed), None, "{typed:?}");
         }
-        assert_eq!(reply(&site, ""), None);
+        assert_eq!(reply(&sign_in, "hunter2"), Some(json!({ "answer": "continue" })));
     }
 
     #[test]

@@ -1,10 +1,12 @@
 //! A journey that has ended, as the terminal and `--json` report it.
 //!
-//! By default the result leads: how it ended, the task, the persona's answer,
-//! the things to fix worst first with each one's fix, why it stopped, the
-//! replay and the journey's id. `--steps` adds every step with what the
-//! persona said, then their recap, liked and friction lines. `--json` is
-//! everything the service sent, as one object.
+//! By default the result leads: how it ended, the task, its scores, the
+//! persona's answer, the things to fix worst first with each one's fix, why
+//! it stopped, the replay and the journey's id. `--steps` adds every step
+//! with what the persona said and its pictures, each thing to fix's detail
+//! and picture, then their recap, liked and friction lines and the map of
+//! where they went. `--json` is everything the service sent, as one object.
+//! Pictures are links on the app's own host: printed, never fetched.
 //!
 //! What a newer service adds (`task`, `findings`, `debrief`, `outcome.stop`)
 //! is read when it is there and never needed: without `findings` the things
@@ -24,6 +26,11 @@ pub(super) fn step(say: &Say, io: &mut Io, step: &Step) {
         let said = one_line(step.said.as_deref().unwrap_or(""), MAX_ANSWER);
         if !said.is_empty() {
             say.out(io, &format!("      “{said}”"));
+        }
+        for (label, link) in [("Picture:", &step.still), ("After it:", &step.after_still)] {
+            if let Some(link) = link {
+                say.out(io, &format!("      {} {link}", say.dim(label)));
+            }
         }
     }
     if let Some(issue) = &step.issue {
@@ -71,13 +78,15 @@ struct Finding {
     severity: String,
     title: String,
     fix: String,
+    detail: String,
+    still: Option<String>,
     step: Option<u64>,
 }
 
 /// The journey review's findings, worst first (P1 before P2), when the
 /// service sends them; `None` from one that doesn't. A finding without a
 /// title is skipped, never the whole read.
-fn findings(raw: &Value, outcome: &Map<String, Value>) -> Option<Vec<Finding>> {
+fn findings(raw: &Value, outcome: &Map<String, Value>, issuer: Option<&str>) -> Option<Vec<Finding>> {
     let list = raw.get("findings").or_else(|| outcome.get("findings"))?.as_array()?;
     let text = |f: &Value, k: &str, max: usize| one_line(f[k].as_str().unwrap_or(""), max);
     let mut found: Vec<Finding> = list
@@ -86,6 +95,8 @@ fn findings(raw: &Value, outcome: &Map<String, Value>) -> Option<Vec<Finding>> {
             severity: text(f, "severity", 8),
             title: text(f, "title", MAX_ANSWER),
             fix: text(f, "fix", MAX_ANSWER),
+            detail: text(f, "detail", MAX_ANSWER),
+            still: issuer.zip(f["still"].as_str()).and_then(|(i, u)| super::own_page(i, u)),
             step: f["step"].as_u64(),
         })
         .filter(|f| !f.title.is_empty())
@@ -125,7 +136,7 @@ fn issues_and_stop(outcome: &Map<String, Value>) -> (Vec<Value>, Option<Value>) 
 /// counts them: the findings when the service sends them, else the issues.
 pub(super) fn to_fix(result: &Value) -> Option<String> {
     let outcome = result.as_object()?;
-    match findings(result, outcome) {
+    match findings(result, outcome, None) {
         Some(list) if list.is_empty() => Some("nothing to fix".into()),
         Some(list) => Some(things(list.len())),
         None => {
@@ -226,11 +237,14 @@ pub(super) fn print(
     if !task.is_empty() {
         say.out(io, &format!("Task: {task}"));
     }
+    if let Some(line) = scores(raw) {
+        say.out(io, &line);
+    }
     if let Some(failure) = failure {
         // Chrome never taking it says why, when the service knows.
         let why = raw["why"].as_str().filter(|_| failure == "no-browser").and_then(super::approve::why_line);
-        match stopped_line(failure).or(why) {
-            Some(line) => say.out(io, line),
+        match stopped_line(failure).map(str::to_string).or(why) {
+            Some(line) => say.out(io, &line),
             None => say.out(io, &super::failure_line(failure, ctx)),
         }
     }
@@ -249,7 +263,10 @@ pub(super) fn print(
         };
         say.out(io, &format!("  {mark} {}", plain(d["text"].as_str().unwrap_or(""))));
     }
-    things_to_fix(raw, outcome, say, io);
+    things_to_fix(raw, outcome, Some(&status.issuer), say, io);
+    if say.steps {
+        map(raw, say, io);
+    }
     if let Some(stop) = &stop {
         let what = plain(stop["what"].as_str().unwrap_or(""));
         let line = match (what.strip_prefix("Left: "), who) {
@@ -275,9 +292,9 @@ pub(super) fn print(
 /// The things to fix, worst first with each one's fix, when the service
 /// sends the review's findings; else the outcome's issues. Why the journey
 /// stopped is not among them.
-pub(super) fn things_to_fix(raw: &Value, outcome: &Map<String, Value>, say: &Say, io: &mut Io) {
+pub(super) fn things_to_fix(raw: &Value, outcome: &Map<String, Value>, issuer: Option<&str>, say: &Say, io: &mut Io) {
     let (issues, _) = issues_and_stop(outcome);
-    match findings(raw, outcome) {
+    match findings(raw, outcome, issuer) {
         Some(list) if list.is_empty() => say.out(io, "Nothing to fix."),
         Some(list) => {
             say.out(io, &say.bold(&say.yellow(&things(list.len()))));
@@ -294,8 +311,14 @@ pub(super) fn things_to_fix(raw: &Value, outcome: &Map<String, Value>, say: &Say
                     None => String::new(),
                 };
                 say.out(io, &format!("  {lead}{step}{}", f.title));
+                if say.steps && !f.detail.is_empty() {
+                    say.out(io, &format!("      {}", f.detail));
+                }
                 if !f.fix.is_empty() {
                     say.out(io, &format!("      Fix: {}", f.fix));
+                }
+                if let Some(still) = f.still.as_ref().filter(|_| say.steps) {
+                    say.out(io, &format!("      {} {still}", say.dim("Picture:")));
                 }
             }
         }
@@ -330,7 +353,13 @@ fn debrief(raw: &Value, say: &Say, io: &mut Io) {
         list.iter().map(|l| one_line(l, MAX_ANSWER)).filter(|l| !l.is_empty()).collect()
     };
     let (recap, liked, friction) = (lines("recap"), lines("liked"), lines("friction"));
-    if recap.is_empty() && liked.is_empty() && friction.is_empty() {
+    // How they felt about it, when the replay says: their satisfaction (never a 0 made up from none), and
+    // whether they'd come back.
+    let satisfaction = raw["satisfaction"].as_f64().filter(|n| *n > 0.0).map(|n| format!("Satisfaction: {n}"));
+    let back = Some(one_line(raw["wouldReturn"].as_str().unwrap_or(""), MAX_ANSWER))
+        .filter(|w| !w.is_empty())
+        .map(|w| format!("Would come back: {w}"));
+    if recap.is_empty() && liked.is_empty() && friction.is_empty() && satisfaction.is_none() && back.is_none() {
         return;
     }
     say.out(io, "");
@@ -345,5 +374,58 @@ fn debrief(raw: &Value, say: &Say, io: &mut Io) {
         for l in list {
             say.out(io, &format!("  · {l}"));
         }
+    }
+    for line in [satisfaction, back].into_iter().flatten() {
+        say.out(io, &line);
+    }
+}
+
+/// The journey's scores out of 100, the ones the replay has: "Scores:
+/// success 82, delight 64". `None` when it has none.
+fn scores(raw: &Value) -> Option<String> {
+    let parts: Vec<String> = ["success", "delight"]
+        .iter()
+        .filter_map(|k| raw["scores"][k]["value"].as_f64().map(|v| format!("{k} {}", v.round())))
+        .collect();
+    (!parts.is_empty()).then(|| format!("Scores: {}", parts.join(", ")))
+}
+
+/// The map of where the persona went (with `?detail=1`): each screen with
+/// the steps on it, then each move between screens.
+fn map(raw: &Value, say: &Say, io: &mut Io) {
+    const MOST: usize = 40;
+    let screens = raw["map"]["screens"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if screens.is_empty() {
+        return;
+    }
+    let name_of = |n: &Value| {
+        screens
+            .iter()
+            .find(|s| s["n"] == *n)
+            .map(|s| one_line(s["name"].as_str().unwrap_or(""), 60))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("screen {n}"))
+    };
+    let steps = |v: &Value| {
+        let list: Vec<String> = v.as_array().into_iter().flatten().filter_map(Value::as_u64).map(|n| n.to_string()).collect();
+        match list.len() {
+            0 => String::new(),
+            1 => format!("  step {}", list[0]),
+            _ => format!("  steps {}", list.join(", ")),
+        }
+    };
+    say.out(io, "");
+    say.out(io, &say.bold("Map:"));
+    for s in screens.iter().take(MOST) {
+        let page = one_line(s["page"].as_str().unwrap_or(""), 80);
+        let page = if page.is_empty() { page } else { format!("  {}", say.dim(&page)) };
+        say.out(io, &format!("  {}{page}{}", name_of(&s["n"]), say.dim(&steps(&s["steps"]))));
+    }
+    for m in raw["map"]["moves"].as_array().into_iter().flatten().take(MOST) {
+        let back = if m["back"] == true { ", back" } else { "" };
+        let label = one_line(m["label"].as_str().unwrap_or(""), 60);
+        let label = if label.is_empty() { label } else { format!(" ({label}{back})") };
+        let label = if label.is_empty() && !back.is_empty() { " (back)".to_string() } else { label };
+        say.out(io, &format!("  {} → {}{label}{}", name_of(&m["from"]), name_of(&m["to"]), say.dim(&steps(&m["steps"]))));
     }
 }

@@ -79,6 +79,13 @@ const MISSES: u32 = 5;
 /// How long `--pr` waits for a preview that isn't there yet.
 const PREVIEW_WAIT: Duration = Duration::from_secs(3 * 60);
 
+/// What to do when no Chrome with the extension is there, in order.
+const INSTALL_STEPS: &str = "Install the Impeccable extension from https://chromewebstore.google.com/detail/impeccable/bdkgmiklpdmaojlpflclinlofgjfpabf, sign in to it, then run this again.";
+
+/// How long a sign-in answered from here may stand before it is asked again:
+/// the person may have pressed Enter before they had finished.
+const SIGN_IN_AGAIN: Duration = Duration::from_secs(10);
+
 const USAGE: &str = "Usage:
   impeccable journeys <saved journey | \"a goal in plain words\"> (--url <address> | --pr <n>) [options]
       one of your app's personas takes the saved journey, or the goal,
@@ -93,14 +100,13 @@ const USAGE: &str = "Usage:
       --pr, everyone's journeys Impeccable ran on that pull request
   impeccable journeys status <id | run id | link> [--wait <seconds>] [--steps] [--json]
       how a journey went, or where it stands: the result and the things to
-      fix; with --wait, follow it for at most that long first
+      fix; with --steps or --json, everything its replay shows; with --wait,
+      follow it for at most that long first
   impeccable journeys stop <id> [--json]
       call a journey off
-  impeccable journeys allow <id> [--always | --no] [--json]
-      let Chrome open the journey's site, for this journey or from now on
-      (--always), or call the journey off (--no)
-  impeccable journeys answer <id> yes|no [--json]
-      answer the Yes or No question a journey is waiting on
+  impeccable journeys answer <id> yes|no|continue [--json]
+      answer what a journey is waiting on: its plan, a Yes or No, or
+      continue once you have signed in yourself
 
 Options:
   --url <address>      where the journey starts, such as http://localhost:5173/todos
@@ -110,10 +116,8 @@ Options:
   --device <size>      phone, tablet or desktop (default: the persona's own
                        device); several, such as phone,tablet, run one after
                        another
-  --cloud              run it in Impeccable's browser instead of your Chrome
-  --allow-site[=always]
-                       let Chrome open the journey's site without asking, for
-                       this journey (or from now on)
+  --plan <id>          start the plan an earlier run printed, steps that
+                       can't be undone included (within 30 minutes)
   --no-wait-preview    with --pr, stop at once if the preview isn't ready
                        (default: wait up to 3 minutes for it)
   --save <name>        save the goal as a journey called <name>, then run it
@@ -121,8 +125,8 @@ Options:
                        page; it goes on, and `journeys status <id>` says how it went
   --wait <seconds>     journeys status: follow the journey for at most that long
                        (default: read it once)
-  --steps              also print every step with what the persona said, and
-                       their recap
+  --steps              also print every step with what the persona said, its
+                       pictures, their recap and the map of where they went
   --limit <n>          journeys list: how many (default 20, at most 50)
   --before <time>      journeys list: only ones asked for before this time,
                        such as the one it printed for older journeys
@@ -138,24 +142,30 @@ The journey's page opens in your browser only when someone is at this
 terminal: not under CI, with --json, or when output goes to a pipe or a
 file. IMPECCABLE_NO_BROWSER=1 never opens it. The link is printed either way.
 
-When a journey it follows waits on you (a site for Chrome to open, a Yes
-or No it stands on), the command asks right here if someone is at this
-terminal.
-Otherwise it never asks: it prints what the journey waits for and the
-command that answers it, and exits 3.
+Asking for a journey on an address is your yes for Chrome to open it. A
+journey started with --url and a goal shows its plan first. If a step
+can't be undone (it deletes, pays or sends), it starts only after your yes.
+When a journey it follows waits on you (that yes, a Yes or No before a
+risky step, a sign-in you do yourself in the journey's tab), the command
+asks right here if someone is at this terminal. It never asks for a
+password.
+Otherwise (CI, --json, --detach, or input or output not a terminal) it
+never asks: it prints what the journey waits for and the command that
+answers it, and exits 3. A plan that needs a yes then doesn't start: run
+the same command again with --plan <id> to start it.
 
 Exit codes:
   0  the journey reached its goal
   1  it ended without getting there, or stopped partway
   2  it couldn't start (a refusal, bad usage), or the command stopped
      watching before the end (timeout, Ctrl-C)
-  3  it is waiting on you (see above); for journeys status, also that it
-     is still going
+  3  it is waiting on you (see above), or a plan waits for your yes; for
+     journeys status, also that it is still going
   4  not signed in: run `impeccable login`, then try again
   With several devices: 2 if any couldn't start, else 1 if any didn't get
   there, else 0. --detach exits 0 once the journey has started, journeys
-  stop 0 once it is called off (or had already ended), and journeys allow
-  and answer 0 once the answer is taken.";
+  stop 0 once it is called off (or had already ended), and journeys answer
+  0 once the answer is taken.";
 
 /// What the command was run on, for the lines that name it.
 #[derive(Default, Clone)]
@@ -174,6 +184,8 @@ struct Ctx {
     device: Option<String>,
     /// Whether the journey was called off when the command stopped watching it.
     cancelled: bool,
+    /// Whether a read asks for everything the replay shows (`?detail=1`).
+    detail: bool,
 }
 
 /// Why the command stopped short.
@@ -223,7 +235,8 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         ),
         "no-errand" => format!("{app} has no saved journey called {}. Run `npx impeccable journeys saved` to see them.", or(&c.workflow)),
         "slug-taken" => format!("{app} already has a saved journey called {}. Save this one under another name.", or(&c.save)),
-        "no-browser" => "No Chrome with the Impeccable extension is connected. Open Chrome with the extension, or add --cloud to run the journey in Impeccable's browser.".into(),
+        "no-browser" => format!("No Chrome with the Impeccable extension is connected. {INSTALL_STEPS}"),
+        "bad-plan" => "That plan ran out or was used already. Run the journey again without --plan for a new one.".into(),
         "bad-url" => format!("Impeccable can't open {} for a journey. Check the address and try again.", or(&c.url)),
         "no-preview" => format!("Pull request #{} has no preview yet. Wait for it, or give --url.", c.pr.unwrap_or(0)),
         "no-outing" => "Impeccable can't find this journey anymore. Start it again.".into(),
@@ -244,7 +257,7 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
             }
         ),
         "errands-full" => format!("{app} has as many saved journeys as it can hold. Archive one in Impeccable, then save this one again."),
-        "screen-reader" => "This persona hears pages through a screen reader, which a journey in your Chrome can't do. Pick another persona with --as.".into(),
+        "screen-reader" => "This persona hears pages through a screen reader, which a journey can't do yet. Pick another persona with --as.".into(),
         "spent" => "Journeys are paused in this workspace. They start again within 24 hours.".into(),
         "no-credits" => "This month's journey credits are used up. Buy more on the Plan page in Impeccable, then try again.".into(),
         "wallet-frozen" => "Journeys are paused because of a payment hold on this account. Email support@impeccable.style to sort it out.".into(),
@@ -266,8 +279,8 @@ fn failure_line(code: &str, c: &Ctx) -> String {
             "The journey couldn't reach {}. Check the address, and that the site is up, then try again.",
             c.url.as_deref().unwrap_or("its start page")
         ),
-        "no-browser" => "The journey lost your Chrome before the end. Keep Chrome open with the Impeccable extension, or add --cloud.".into(),
-        "session-failed" => "The browser the journey ran in stopped partway. Run it again.".into(),
+        "no-browser" => "The journey lost your Chrome before the end. Keep Chrome open with the Impeccable extension, then run it again.".into(),
+        "session-failed" => "The journey's tab stopped partway. Run it again.".into(),
         "job-lost" => "Impeccable lost track of the journey partway. Run it again.".into(),
         "switched-off" => "Journeys were switched off for this workspace, so this one stopped. Nothing after that was run.".into(),
         "not-built" => "Impeccable can't finish this kind of journey yet. Try again after an update.".into(),
@@ -616,6 +629,10 @@ struct Step {
     did: String,
     /// What the persona said at this step.
     said: Option<String>,
+    /// The step's picture, and the one once its action settled, each a link
+    /// this CLI may show.
+    still: Option<String>,
+    after_still: Option<String>,
     issue: Option<String>,
     /// The person said No to this step, or to one before it.
     said_no: bool,
@@ -635,6 +652,8 @@ struct Status {
     persona: Option<(String, Option<String>)>,
     /// The whole answer, which `--json` passes on.
     raw: Value,
+    /// Who answered it, for the links this CLI may show.
+    issuer: String,
 }
 
 /// A journey answer's persona, `{slug, name, role}`: name, and role when it
@@ -684,6 +703,8 @@ impl Status {
                 n: s["n"].as_u64()?,
                 did: s["did"].as_str()?.to_string(),
                 said: s["said"].as_str().map(str::to_string),
+                still: s["still"].as_str().and_then(|u| own_page(issuer, u)),
+                after_still: s["afterStill"].as_str().and_then(|u| own_page(issuer, u)),
                 issue,
                 said_no: s["refused"] == "no",
             });
@@ -711,6 +732,7 @@ impl Status {
             page: v["page"].as_str().and_then(|p| own_page(issuer, p)),
             persona: persona_of(v),
             raw: v.clone(),
+            issuer: issuer.to_string(),
         })
     }
 
@@ -840,14 +862,13 @@ struct Args {
     repo: Option<String>,
     app: Option<String>,
     devices: Vec<String>,
-    /// `--allow-site`: `once`, or `always`.
-    allow_site: Option<String>,
+    /// `--plan`: the id of a plan an earlier run printed, to start it.
+    plan: Option<String>,
     limit: Option<String>,
     before: Option<String>,
     new: bool,
-    always: bool,
-    no: bool,
     no_wait_preview: bool,
+    /// `--cloud`, kept so scripts that pass it still run; not in --help.
     cloud: bool,
     detach: bool,
     json: bool,
@@ -871,20 +892,10 @@ fn parse_args(args: &[String]) -> Option<Args> {
             "--detach" => Some(&mut a.detach),
             "--json" => Some(&mut a.json),
             "--steps" => Some(&mut a.steps),
-            "--always" => Some(&mut a.always),
-            "--no" => Some(&mut a.no),
             "--no-wait-preview" => Some(&mut a.no_wait_preview),
             "--help" | "-h" => Some(&mut a.help),
             _ => None,
         };
-        if name == "--allow-site" {
-            a.allow_site = match inline.as_deref() {
-                None | Some("once") => Some("once".into()),
-                Some("always") => Some("always".into()),
-                _ => return None,
-            };
-            continue;
-        }
         if let Some(flag) = flag {
             if inline.is_some() {
                 return None;
@@ -908,6 +919,7 @@ fn parse_args(args: &[String]) -> Option<Args> {
             "--device" => a.devices.push(value),
             "--limit" => a.limit = Some(value),
             "--before" => a.before = Some(value),
+            "--plan" => a.plan = Some(value),
             _ => return None,
         }
     }
@@ -973,7 +985,7 @@ fn goal_of(
 }
 
 /// One journey, at `device` or the persona's own: started, opened in Chrome
-/// unless `--cloud`, watched to its end (or left going with `--detach`).
+/// when Chrome needs the page, watched to its end (or left going with `--detach`).
 fn journey(
     goal: &Value,
     device: Option<&str>,
@@ -1002,10 +1014,57 @@ fn journey(
     if let Some(device) = device {
         body["device"] = device.into();
     }
-    if let Some(allow) = a.allow_site.as_ref().filter(|_| chrome) {
-        body["allow"] = allow.clone().into();
+    // The plan an earlier run printed: the service starts it only if it is this journey's.
+    if let Some(plan) = &a.plan {
+        body["plan"] = plan.clone().into();
     }
-    let started = start(door, &body, ctx.pr.filter(|_| !a.no_wait_preview), io)?;
+    let mut started = start(door, &body, ctx.pr.filter(|_| !a.no_wait_preview), io)?;
+    // Said yes to, here or with --plan: a plan the service still holds for its yes is answered at once.
+    let mut approved = a.plan.is_some();
+    // Shown already, so not shown again once it starts.
+    let mut plan_shown = false;
+    if started["state"] == "needs_confirm" {
+        // Nothing started: a plan with steps that can't be undone waits for a yes. A plan sent back is one the
+        // service wouldn't take.
+        let plan = started["plan"].clone();
+        let plan_id = plan["id"]
+            .as_str()
+            .filter(|p| (1..=128).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+            .ok_or(Stop::Outdated)?
+            .to_string();
+        let steps = approve::plan_steps(&plan["steps"]).ok_or(Stop::Outdated)?;
+        if a.plan.is_some() {
+            return Err(Stop::Refusal("bad-plan".into()));
+        }
+        say.info(io, "Here's the plan. Some of it can't be undone:");
+        for line in approve::plan_lines(&steps, say) {
+            say.info(io, &line);
+        }
+        if !say.ask || a.detach {
+            // Nobody to ask: it doesn't start, and the plan is kept for a run that starts it.
+            say.info(io, &format!("Nothing started. To start it, run the same command again with --plan {plan_id} within 30 minutes."));
+            let mut json = json!({ "state": "needs_confirm", "plan": plan });
+            if let Some(device) = device {
+                json["device"] = device.into();
+            }
+            return Ok(Done { code: 3, json, device: device.map(str::to_string) });
+        }
+        io.out("Start it? [y/n]: ");
+        let _ = io.stdout.flush();
+        let reply = approve::next_line(ctrl_c);
+        if ctrl_c() {
+            return Err(Stop::Stopped);
+        }
+        if reply.as_deref().and_then(approve::yes_or_no) != Some(true) {
+            return Err(Stop::Said("declined", "OK, nothing ran.".into()));
+        }
+        body["plan"] = plan_id.into();
+        started = start(door, &body, None, io)?;
+        if started["state"] == "needs_confirm" {
+            return Err(Stop::Refusal("bad-plan".into()));
+        }
+        (approved, plan_shown) = (true, true);
+    }
     let id = started["id"]
         .as_str()
         .filter(|id| id_shape(id))
@@ -1057,6 +1116,18 @@ fn journey(
             say.bold(&what)
         ),
     );
+    // The plan it walks by, unless it waits for its yes (asked below) or was shown already.
+    if let Some(steps) = approve::plan_steps(&started["plan"]["steps"]).filter(|_| !plan_shown && started["needs"]["kind"] != "plan") {
+        let name = persona_of(&started).map_or("They".to_string(), |(n, _)| n);
+        say.info(io, &format!("{name} will:"));
+        for line in approve::plan_lines(&steps, say) {
+            say.info(io, &line);
+        }
+    }
+    // Said yes to already: the plan held on the person's Loop is answered from here too, and the first answer wins.
+    if approved && started["needs"]["kind"] == "plan" {
+        approve::confirm_plan(door, &id)?;
+    }
     // Watched from here, the page says so, which lets the extension close
     // that page once the journey's tab is open, and that tab at the end.
     let hand_off = if chrome && !a.detach {
@@ -1068,23 +1139,36 @@ fn journey(
     };
     // Allowed, by the service's word, to a Chrome that acts on it: Chrome starts
     // it with no page, so none is opened here to put a second Start in front of
-    // the person.
+    // the person. So too for any Chrome the service says acts on it: only an
+    // older service or extension still needs the page and its Start.
+    let older = !started["chrome"].is_object() || approve::chrome_only(&started);
     let words = if !chrome {
         "Watch it here:"
     } else if approve::starts_by_itself(&started) {
         "Chrome starts it by itself once it's free, no click needed. Follow along here:"
+    } else if !older {
+        "It starts in your Chrome with the Impeccable extension, no click needed. Follow along here:"
     } else if open(io, a.json, &hand_off) {
         "It's in your Chrome now:"
     } else {
         "It's waiting in Chrome: open this page there, with the Impeccable extension, to start it."
     };
     say.link(io, words, &page);
-    if let Some(line) = approve::chrome_line(&started).filter(|_| chrome) {
+    // An extension that needs Start pressed hears it once: the line above already sends them to the page unopened.
+    let said_start = words.starts_with("It's waiting in Chrome");
+    if let Some(line) = approve::chrome_line(&started).filter(|_| chrome && !(said_start && approve::chrome_only(&started))) {
         say.info(io, &line);
     }
     if a.detach {
         let status_cmd = crate::next_step::command(&io.env, &format!("journeys status {id}"));
         let stop_cmd = crate::next_step::command(&io.env, &format!("journeys stop {id}"));
+        // Waiting on the person from the start (a plan held for its yes): what, and the command that answers it.
+        if let Some((need, _)) = approve::need_of(&started).filter(|_| !approved) {
+            let name = persona_of(&started).map(|(n, _)| n);
+            for line in approve::waiting_lines(&need, &id, name.as_deref(), approve::chrome_only(&started), say, io) {
+                say.info(io, &line);
+            }
+        }
         say.info(io, &format!("It goes on without this. See how it's going with `{status_cmd}`, or stop it with `{stop_cmd}`."));
         let mut json = json!({ "id": id, "state": state, "page": page });
         if let Some(device) = &ctx.device {
@@ -1169,6 +1253,10 @@ fn start(door: &mut Door, body: &Value, pr: Option<u64>, io: &mut Io) -> Result<
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 pause = (pause * 2).min(Duration::from_secs(15));
+            }
+            // On a start it may also be the plan's check that couldn't be made: a line true of both.
+            (Err(Stop::Refusal(code)), _) if code == "not-started" => {
+                return Err(Stop::Said("not-started", "Impeccable couldn't get the journey ready just now. Try again in a minute.".into()));
             }
             (answer, _) => return answer,
         }
@@ -1299,7 +1387,7 @@ fn watch(
 ) -> Result<Done, Stop> {
     let started = Instant::now();
     let total = limit.unwrap_or(JOURNEY_TIMEOUT);
-    let path = format!("{JOURNEYS}/{id}");
+    let path = format!("{JOURNEYS}/{id}{}", if ctx.detail { "?detail=1" } else { "" });
     let mut last: Option<Status> = None;
     let mut shown = 0;
     let mut misses = 0;
@@ -1319,8 +1407,8 @@ fn watch(
     // The need last asked about here, so it is asked once, and the question open now.
     let mut asked: Option<String> = None;
     let mut asking: Option<(approve::Need, String)> = None;
-    // Since when this command has seen the journey wait on the person.
-    let mut need_seen: Option<Instant> = None;
+    // When the last answer from here was sent: a sign-in still standing a while after is asked again.
+    let mut answered_at: Option<Instant> = None;
     loop {
         if ctrl_c() {
             return Err(Stop::Stopped);
@@ -1375,33 +1463,40 @@ fn watch(
                     }
                     shown = step.n;
                 }
-                if need.is_none() {
-                    need_seen = None;
-                }
-                if let Some((need, key)) = need {
-                    let seen = need_seen.get_or_insert_with(Instant::now).elapsed();
-                    if say.ask && !one_look {
+                if let Some((need, key)) = need.filter(|_| !one_look) {
+                    let name = status.persona.as_ref().map(|(n, _)| n.as_str());
+                    let chrome_only = approve::chrome_only(&status.raw);
+                    let sign_in = matches!(need, approve::Need::SignIn { .. });
+                    if sign_in && asking.is_none() && asked.as_ref() == Some(&key) && answered_at.is_some_and(|t| t.elapsed() >= SIGN_IN_AGAIN) {
+                        // Enter was pressed, and the sign-in still stands: asked again.
+                        asked = None;
+                    }
+                    if say.ask && approve::asked_here(&need, chrome_only) {
                         // Someone is here while it is followed: asked once, the journey followed meanwhile.
                         if asked.as_ref() != Some(&key) {
                             asked = Some(key.clone());
-                            if matches!(need, approve::Need::Answer { .. }) && approve::chrome_only(&status.raw) {
-                                // An extension that takes answers only in Chrome: said once, not asked here.
-                                for line in approve::waiting_lines(&need, id, true, io) {
-                                    say.out(io, &line);
-                                }
-                            } else {
-                                approve::open(&need, io);
-                                asking = Some((need, key));
-                            }
+                            answered_at = None;
+                            approve::open(&need, name, say, io);
+                            asking = Some((need, key));
                         }
-                    } else if !one_look && approve::holds(&status.raw, seen) {
+                    } else if !say.ask && approve::holds(&need) {
                         // Nobody to ask: what it waits for and how to answer, exit 3.
                         return Ok(going(&status, ctx, say, io));
+                    } else if asked.as_ref() != Some(&key) {
+                        // Answered in Chrome only, or waiting there: said once, and followed on.
+                        asked = Some(key.clone());
+                        for line in approve::waiting_lines(&need, id, name, chrome_only, say, io) {
+                            say.info(io, &line);
+                        }
+                        if let (approve::Need::Elsewhere, Some(page)) = (&need, &ctx.page) {
+                            say.info(io, page);
+                        }
                     }
                 }
                 if let Some(line) = asking.as_ref().and_then(|_| approve::typed()) {
                     if let Some((need, _)) = asking.take() {
                         approve::settle(&need, &line, total.saturating_sub(started.elapsed()), id, door, ctx, say, io)?;
+                        answered_at = Some(Instant::now());
                     }
                     bound = None;
                     waiting_since = None;
@@ -1433,8 +1528,8 @@ fn watch(
                     busy_said = true;
                     say.out(io, "Chrome is still busy with another journey. This one starts when it's free.");
                 }
-                // Only the person's Chrome can fail to turn up; the cloud
-                // browser's wait counts towards the overall timeout. A question
+                // Only the person's Chrome can fail to turn up; any other wait
+                // counts towards the overall timeout. A question
                 // open here is the person's time, not Chrome's. An allowed
                 // journey waiting for a busy Chrome is ended by the service's own
                 // wait, with why.
@@ -1444,7 +1539,9 @@ fn watch(
                     && asking.is_none()
                     && !busy
                 {
-                    if !told_start {
+                    // Only a service that says nothing of Chrome may still need Start pressed; one whose extension
+                    // needs it said so at the start.
+                    if !told_start && !status.raw["chrome"].is_object() {
                         told_start = true;
                         say.info(io, "If it doesn't start on its own, press Start on that page in Chrome.");
                     }
@@ -1453,7 +1550,7 @@ fn watch(
                         // Why, from what the last read said of Chrome: connected
                         // or not. A read that doesn't say gets the line true of both.
                         return Err(match approve::gave_up_line(&status.raw) {
-                            Some(line) => Stop::Said("no-browser", line.into()),
+                            Some(line) => Stop::Said("no-browser", line),
                             None if status.raw["chrome"].is_object() => Stop::Refusal("no-browser".into()),
                             None => Stop::NotStarted,
                         });
@@ -1566,7 +1663,8 @@ fn going(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
         }
     }
     let chrome_only = approve::chrome_only(&status.raw);
-    let need = approve::need_of(&status.raw).map(|(need, _)| approve::waiting_lines(&need, &status.id, chrome_only, io));
+    let name = status.persona.as_ref().map(|(n, _)| n.as_str());
+    let need = approve::need_of(&status.raw).map(|(need, _)| approve::waiting_lines(&need, &status.id, name, chrome_only, say, io));
     let done = Done {
         code: 3,
         json,
@@ -1723,7 +1821,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     // A workflow may be called `status` too: with somewhere to start, it is
     // that workflow.
     let sub = match a.words.first().map(String::as_str) {
-        Some(s @ ("status" | "stop" | "saved" | "personas" | "list" | "allow" | "answer"))
+        Some(s @ ("status" | "stop" | "saved" | "personas" | "list" | "answer"))
             if a.url.is_none() && (a.pr.is_none() || s == "list") =>
         {
             Some(s)
@@ -1771,35 +1869,27 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
         || !a.devices.is_empty()
         || a.persona.is_some()
         || a.new
-        || a.allow_site.is_some()
+        || a.plan.is_some()
         || a.no_wait_preview
         || a.cloud;
-    if (a.always || a.no) && sub != Some("allow") {
-        return Err(usage("--always and --no go with `journeys allow <id>`.".into()));
-    }
-    if a.always && a.no {
-        return Err(usage("Give one of --always or --no.".into()));
-    }
     if (a.limit.is_some() || a.before.is_some()) && sub != Some("list") {
         return Err(usage("--limit and --before go with `journeys list`.".into()));
     }
     let mut devices = Vec::new();
     match sub {
-        Some(sub @ ("allow" | "answer")) => {
+        Some("answer") => {
             let word = a.words.get(1);
             let id = word.and_then(|w| if id_shape(w) { Some(w.clone()) } else { id_in_link(w) });
-            let body = match (sub, a.words.get(2).map(String::as_str), a.words.len()) {
-                ("allow", None, 2) => Some(json!({ "allow": if a.no { "no" } else if a.always { "always" } else { "once" } })),
-                ("answer", Some(v @ ("yes" | "no")), 3) => Some(json!({ "answer": v })),
+            let body = match (a.words.get(2).map(String::as_str), a.words.len()) {
+                (Some(v @ ("yes" | "no" | "continue")), 3) => Some(json!({ "answer": v })),
                 _ => None,
             };
             let (Some(id), Some(body)) = (id, body) else {
-                let example = if sub == "allow" { "allow <id> [--always | --no]" } else { "answer <id> yes" };
-                let example_cmd = crate::next_step::command(&io.env, &format!("journeys {example}"));
-                return Err(usage(format!("Name the journey by the id it printed, such as `{example_cmd}`.")));
+                let example_cmd = crate::next_step::command(&io.env, "journeys answer <id> yes");
+                return Err(usage(format!("Name the journey by the id it printed, and the answer: yes, no or continue, such as `{example_cmd}`.")));
             };
             if starts || a.wait.is_some() {
-                return Err(usage(format!("journeys {sub} takes only the journey's id, the answer and --json.")));
+                return Err(usage("journeys answer takes only the journey's id, the answer and --json.".into()));
             }
             let mut door = Door::open(io)?;
             ctx.id = Some(id.clone());
@@ -1845,6 +1935,8 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
                 return stop(&id, &mut door, say, io);
             }
             watch_ctrl_c();
+            // Read whole: everything the replay shows, which a service without it answers as without.
+            ctx.detail = a.steps || a.json;
             let done = watch(&id, true, Some(Duration::from_secs(wait.into())), &mut door, ctx, say, io)?;
             if a.json {
                 say.out(io, &done.json.to_string());
