@@ -3,9 +3,9 @@
 // every skill feature works without Loop, never drops locally created content, and prints one plain honest
 // fallback line whenever Loop or the online server is unavailable, signed out, off, or mismatched.
 //
-// Scope: exercises the real `impeccable` CLI, `impeccable mcp` protocol with Claude Code & Codex client
-// profiles, and each agent's Loop wiring config surface in per-cell isolated throwaway homes against a
-// local fake account server.
+// Scope: exercises the real `impeccable` CLI (storage, detect, loop status) and `impeccable mcp` protocol
+// with Claude Code & Codex client profiles in per-cell isolated throwaway homes against a local fake
+// account server. Full `loop connect` settings/hook wiring is covered by `crates/cli/tests/loop_connect.rs`.
 //
 // Dimensions:
 //   8 features: critique, audit, polish, live, artifacts, journeys, asks, taste
@@ -721,30 +721,58 @@ function runMcpCalls(binary, cwd, env, agent, calls, timeoutMs = 10_000) {
         capabilities: {},
         clientInfo: { name: clientName, version: '1.0.0' },
       });
-      const initInstructions = String(init?.result?.instructions ?? '');
-      safeWrite(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })}\n`);
+      const initResult = init?.result;
+      const initValid = Boolean(
+        init
+        && !init.error
+        && initResult
+        && typeof initResult.serverInfo?.name === 'string'
+        && initResult.serverInfo.name.length > 0
+        && initResult.capabilities
+        && typeof initResult.capabilities === 'object',
+      );
+      const initInstructions = String(initResult?.instructions ?? '');
       const results = [];
-      for (const c of calls) {
-        const reply = await rpc('tools/call', c);
-        if (!reply) {
-          results.push({ ok: false, timedOut: true, text: 'timed out', isError: true });
-          continue;
-        }
-        const err = reply.error;
-        if (err) {
+      if (!initValid) {
+        const initMsg = !init
+          ? 'initialize timed out'
+          : init.error
+            ? `initialize failed: ${String(init.error.message ?? 'rpc error')}`
+            : 'initialize reply missing required serverInfo/capabilities';
+        for (let i = 0; i < calls.length; i += 1) {
           results.push({
             ok: false,
-            timedOut: false,
-            ...(reply.__crashed ? { crashed: true } : {}),
-            text: String(err.message ?? 'rpc error'),
+            timedOut: !init,
+            ...(init?.__crashed ? { crashed: true } : {}),
+            text: initMsg,
             isError: true,
-            rpcError: String(err.message ?? ''),
+            rpcError: initMsg,
           });
-          continue;
         }
-        const r = reply.result;
-        const text = r?.content?.[0]?.text ?? '';
-        results.push({ ok: !r?.isError, timedOut: false, text, isError: Boolean(r?.isError), initInstructions });
+      } else {
+        safeWrite(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })}\n`);
+        for (const c of calls) {
+          const reply = await rpc('tools/call', c);
+          if (!reply) {
+            results.push({ ok: false, timedOut: true, text: 'timed out', isError: true });
+            continue;
+          }
+          const err = reply.error;
+          if (err) {
+            results.push({
+              ok: false,
+              timedOut: false,
+              ...(reply.__crashed ? { crashed: true } : {}),
+              text: String(err.message ?? 'rpc error'),
+              isError: true,
+              rpcError: String(err.message ?? ''),
+            });
+            continue;
+          }
+          const r = reply.result;
+          const text = r?.content?.[0]?.text ?? '';
+          results.push({ ok: !r?.isError, timedOut: false, text, isError: Boolean(r?.isError), initInstructions });
+        }
       }
       if (!exited && child.stdin.writable) {
         try { child.stdin.end(); } catch { /* ignore */ }
@@ -764,38 +792,66 @@ function runMcpCalls(binary, cwd, env, agent, calls, timeoutMs = 10_000) {
   });
 }
 
-export function findImpeccableBinary(explicit) {
+function probeEngineVersion(binary) {
+  const probe = spawnSync(binary, ['engine-probe'], { encoding: 'utf8', timeout: 5_000 });
+  if (probe.status !== 0) return null;
+  const match = /^impeccable-engine\s+(\S+)$/.exec((probe.stdout || '').trim());
+  return match ? match[1] : null;
+}
+
+export function findImpeccableBinary(explicit, expectedVersion) {
   const exe = process.platform === 'win32' ? 'impeccable.exe' : 'impeccable';
+  const osName = process.platform === 'win32' ? 'windows' : process.platform;
+  const verify = (candidate, source) => {
+    if (!expectedVersion) return candidate;
+    const actual = probeEngineVersion(candidate);
+    if (actual !== expectedVersion) {
+      throw new Error(
+        `${source} (${candidate}) reports engine version ${actual ?? '(unknown)'}, expected ${expectedVersion}.`,
+      );
+    }
+    return candidate;
+  };
   if (explicit) {
     const p = resolve(explicit);
     if (!existsSync(p)) throw new Error(`--impeccable binary not found: ${p}`);
-    return p;
+    return verify(p, '--impeccable binary');
   }
   const fromEnv = process.env.IMPECCABLE_BIN?.trim();
   if (fromEnv) {
     const p = resolve(fromEnv);
     if (!existsSync(p)) throw new Error(`IMPECCABLE_BIN binary not found: ${p}`);
-    return p;
+    return verify(p, 'IMPECCABLE_BIN');
   }
-  const localCandidates = [
+  const candidates = [
     join(REPO_ROOT, 'target', 'release', exe),
-    join(REPO_ROOT, 'skill', 'scripts', 'bin', `${process.platform}-${process.arch}`, exe),
+    join(REPO_ROOT, 'skill', 'scripts', 'bin', `${osName}-${process.arch}`, exe),
   ];
-  for (const candidate of localCandidates) {
-    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
-  }
   const binRoot = join(homedir(), '.impeccable', 'bin');
   if (existsSync(binRoot)) {
+    if (expectedVersion) {
+      candidates.push(join(binRoot, expectedVersion, exe));
+    }
     const versions = readdirSync(binRoot)
       .filter((d) => /^\d+\.\d+\.\d+$/.test(d))
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
     for (let i = versions.length - 1; i >= 0; i -= 1) {
-      const candidate = join(binRoot, versions[i], exe);
-      if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+      candidates.push(join(binRoot, versions[i], exe));
     }
   }
+  const seen = new Set();
+  let mismatchNote = '';
+  for (const candidate of candidates) {
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    if (!existsSync(candidate) || !statSync(candidate).isFile()) continue;
+    if (!expectedVersion) return candidate;
+    const actual = probeEngineVersion(candidate);
+    if (actual === expectedVersion) return candidate;
+    if (!mismatchNote) mismatchNote = ` (found ${candidate} at ${actual ?? 'unknown'}, need ${expectedVersion})`;
+  }
   throw new Error(
-    'No impeccable engine binary found; pass --impeccable <path>, set IMPECCABLE_BIN, or build with `cargo build --release -p impeccable`.',
+    `No impeccable engine binary found${mismatchNote}; pass --impeccable <path>, set IMPECCABLE_BIN, or build with \`cargo build --release -p impeccable\`.`,
   );
 }
 
@@ -1019,7 +1075,10 @@ async function evaluateSetup(binary, setup, features, agents, requireSystemApp) 
             const det = await runCli(binary, ['detect', '--json', 'index.html'], work, env);
             let parsed = null;
             try { parsed = JSON.parse(det.stdout || ''); } catch { parsed = null; }
-            const hasFindings = (det.status === 0 || det.status === 2) && parsed !== null;
+            const hasFindings =
+              det.status === 2
+              && Array.isArray(parsed)
+              && parsed.some((f) => f && f.antipattern === 'low-contrast' && typeof f.file === 'string');
             results.push({
               feature,
               setup,
@@ -1028,8 +1087,8 @@ async function evaluateSetup(binary, setup, features, agents, requireSystemApp) 
               contentPreserved: hasFindings,
               honestFallback: true,
               detail: hasFindings
-                ? `local detect returned valid JSON (exit ${det.status})`
-                : `detect failed (exit ${det.status}): ${(det.stderr || det.stdout).slice(0, 140)}`,
+                ? `local detect returned structured findings (${parsed.length}, exit ${det.status})`
+                : `detect missing expected low-contrast finding (exit ${det.status}): ${(det.stderr || det.stdout).slice(0, 140)}`,
               ...(hasFindings ? {} : { owner: 'cli' }),
             });
             continue;
@@ -1046,17 +1105,32 @@ async function evaluateSetup(binary, setup, features, agents, requireSystemApp) 
             let detail = '';
             let owner;
 
+            const isSignInFallback = (res) =>
+              Boolean(res && !res.timedOut && !res.crashed && res.isError && !res.rpcError && /Sign in|impeccable login/i.test(res.text));
+
             if (assetRes?.timedOut || createRes?.timedOut) {
               honest = false;
               detail = 'artifact MCP call timed out / hung';
               owner = 'cli';
             } else if (setup === 'no-account' || setup === 'mcp-signed-out') {
-              honest = Boolean(assetRes?.isError && !assetRes.rpcError && /Sign in|impeccable login/i.test(assetRes.text) && fake.uploads.assets === 0);
-              detail = honest ? 'local asset intact + plain sign-in line' : `unexpected signed-out answer: ${assetRes?.text.slice(0, 140)}`;
+              honest =
+                isSignInFallback(assetRes)
+                && isSignInFallback(createRes)
+                && fake.uploads.assets === 0
+                && fake.uploads.artifacts === 0;
+              detail = honest
+                ? 'local asset intact + plain sign-in line on both asset and create'
+                : `unexpected signed-out answer: asset=${assetRes?.text.slice(0, 80)} create=${createRes?.text.slice(0, 80)}`;
               if (!honest) owner = 'cli';
             } else if (setup === 'server-down') {
-              honest = isHonestOfflineFallback(assetRes) && fake.uploads.assets === 0;
-              detail = honest ? 'local asset intact + plain offline/error line' : `missing offline error line (or subprocess crash): ${assetRes?.text}`;
+              honest =
+                isHonestOfflineFallback(assetRes)
+                && isHonestOfflineFallback(createRes)
+                && fake.uploads.assets === 0
+                && fake.uploads.artifacts === 0;
+              detail = honest
+                ? 'local asset intact + plain offline/error line on both asset and create'
+                : `missing offline error line (or subprocess crash): asset=${assetRes?.text.slice(0, 80)} create=${createRes?.text.slice(0, 80)}`;
               if (!honest) owner = 'cli';
             } else {
               const uploadedPng = fake.storedAssets.get(SAMPLE_PNG_SHA);
@@ -1095,16 +1169,22 @@ async function evaluateSetup(binary, setup, features, agents, requireSystemApp) 
             let honest = true;
             let detail = '';
             let owner;
+            const isSignInFallback = (res) =>
+              Boolean(res && !res.timedOut && !res.crashed && res.isError && !res.rpcError && /Sign in|impeccable login/i.test(res.text));
             if (listRes?.timedOut || startRes?.timedOut) {
               honest = false;
               detail = 'journey MCP call timed out';
               owner = 'studio';
             } else if (setup === 'no-account' || setup === 'mcp-signed-out') {
-              honest = Boolean(startRes?.isError && !startRes.rpcError && /Sign in|impeccable login/i.test(startRes.text));
-              detail = honest ? 'plain sign-in guidance returned' : `unexpected answer: ${startRes?.text.slice(0, 140)}`;
+              honest = isSignInFallback(listRes) && isSignInFallback(startRes);
+              detail = honest
+                ? 'plain sign-in guidance returned on both persona.list and journey.start'
+                : `unexpected answer: list=${listRes?.text.slice(0, 80)} start=${startRes?.text.slice(0, 80)}`;
             } else if (setup === 'server-down') {
-              honest = isHonestOfflineFallback(startRes);
-              detail = honest ? 'plain server-down error returned' : `missing error line (or subprocess crash): ${startRes?.text}`;
+              honest = isHonestOfflineFallback(listRes) && isHonestOfflineFallback(startRes);
+              detail = honest
+                ? 'plain server-down error returned on both persona.list and journey.start'
+                : `missing error line (or subprocess crash): list=${listRes?.text.slice(0, 80)} start=${startRes?.text.slice(0, 80)}`;
             } else if (setup === 'pro-loop-running') {
               honest = Boolean(listRes?.ok && startRes?.ok);
               detail = honest ? 'persona.list + journey.start succeeded' : `failed: list=${listRes?.text.slice(0, 80)} start=${startRes?.text.slice(0, 80)}`;
@@ -1282,7 +1362,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (sArg && !SETUPS.includes(sArg)) { console.error(`Unknown --setup: ${sArg}`); process.exit(2); }
   if (aArg && !AGENTS.includes(aArg)) { console.error(`Unknown --agent: ${aArg}`); process.exit(2); }
 
-  const binary = findImpeccableBinary(flag('--impeccable'));
+  const binary = findImpeccableBinary(flag('--impeccable'), flag('--expected-version'));
   const summary = await runMatrix({
     binary,
     requireSystemApp,

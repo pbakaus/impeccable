@@ -99,8 +99,8 @@ jobs:
         run: |
           set -uo pipefail
           chmod +x engine-bin/impeccable
-          node scripts/loop-fallback-matrix.mjs --impeccable engine-bin/impeccable > matrix.txt
-          status=$?
+          status=0
+          node scripts/loop-fallback-matrix.mjs --impeccable engine-bin/impeccable > matrix.txt || status=$?
           cat matrix.txt
           {
             echo "## Loop & fallback release gate (128 cells)"

@@ -668,6 +668,9 @@ function runLoopFallbackMatrixGate(label, version) {
   if (process.env.IMPECCABLE_BIN) {
     matrixArgs.push('--impeccable', process.env.IMPECCABLE_BIN);
   }
+  if (existsSync(path.join(repoRoot, 'ENGINE_VERSION'))) {
+    matrixArgs.push('--expected-version', readEngineVersion(repoRoot));
+  }
   try {
     const out = execFileSync(process.execPath, matrixArgs, {
       cwd: repoRoot,
