@@ -1127,6 +1127,538 @@ fn stale_sketches(cwd: &str, hand: Option<&Map<String, Value>>) -> Vec<String> {
     declared.into_iter().filter(|p| exists(&jsp::resolve(cwd, &[p.as_str()])) && !sketch_is_this_hands(cwd, p, hand)).collect()
 }
 
+fn is_allowed_sketch_image_ref(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.starts_with('#') {
+        return true;
+    }
+    let b = s.as_bytes();
+    (b.len() >= 5 && b[..5].eq_ignore_ascii_case(b"data:"))
+        || (b.len() >= 5 && b[..5].eq_ignore_ascii_case(b"blob:"))
+}
+
+fn sanitize_sketch_ref(raw: &str) -> String {
+    let mut cleaned = String::new();
+    let mut prev_ws = false;
+    for ch in raw.trim().chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !prev_ws && !cleaned.is_empty() {
+                cleaned.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            cleaned.push(ch);
+            prev_ws = false;
+        }
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() > 120 {
+        let mut out: String = trimmed.chars().take(117).collect();
+        out.push_str("...");
+        out
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn push_unique_ref(out: &mut Vec<String>, raw: &str) {
+    let cleaned = sanitize_sketch_ref(raw);
+    if !cleaned.is_empty() && !out.contains(&cleaned) {
+        out.push(cleaned);
+    }
+}
+
+fn is_css_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn scan_css_for_blocked_image_urls(css: &str, out: &mut Vec<String>) {
+    let bytes = css.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    let mut brace_depth = 0usize;
+    let mut pending_font_face = false;
+    let mut font_face_depth: Option<usize> = None;
+    let mut in_import = false;
+    let mut paren_depth = 0usize;
+    let mut image_set_depth: Option<usize> = None;
+
+    while i < n {
+        // CSS comments `/* ... */`
+        if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = if i + 1 < n { i + 2 } else { n };
+            continue;
+        }
+
+        // At-rule tracking (`@font-face` uses font-src, `@import` uses style-src).
+        if bytes[i] == b'@' {
+            let rest = &bytes[i + 1..];
+            if rest.len() >= 9
+                && rest[..9].eq_ignore_ascii_case(b"font-face")
+                && rest.get(9).is_none_or(|b| !is_css_ident_byte(*b))
+            {
+                pending_font_face = true;
+                i += 10;
+                continue;
+            }
+            if rest.len() >= 6
+                && rest[..6].eq_ignore_ascii_case(b"import")
+                && rest.get(6).is_none_or(|b| !is_css_ident_byte(*b))
+            {
+                in_import = true;
+                i += 7;
+                continue;
+            }
+        }
+
+        // Quoted CSS strings (outside `url(...)`): skip, except bare string
+        // image candidates directly inside `image-set(...)`.
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let quote = bytes[i];
+            let start = i + 1;
+            i += 1;
+            while i < n {
+                if bytes[i] == b'\\' && i + 1 < n {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    break;
+                }
+                i += 1;
+            }
+            let inner = &css[start..i];
+            if i < n {
+                i += 1;
+            }
+            if !in_import
+                && font_face_depth.is_none()
+                && image_set_depth.is_some_and(|d| d == paren_depth)
+                && !is_allowed_sketch_image_ref(inner)
+            {
+                push_unique_ref(out, inner);
+            }
+            continue;
+        }
+
+        // `image-set(` / `-webkit-image-set(`
+        let image_set_len = if n - i >= 10
+            && bytes[i..i + 10].eq_ignore_ascii_case(b"image-set(")
+            && (i == 0 || !is_css_ident_byte(bytes[i - 1]))
+        {
+            Some(10)
+        } else if n - i >= 18
+            && bytes[i..i + 18].eq_ignore_ascii_case(b"-webkit-image-set(")
+            && (i == 0 || !is_css_ident_byte(bytes[i - 1]))
+        {
+            Some(18)
+        } else {
+            None
+        };
+        if let Some(len) = image_set_len {
+            paren_depth += 1;
+            if image_set_depth.is_none() {
+                image_set_depth = Some(paren_depth);
+            }
+            i += len;
+            continue;
+        }
+
+        // `url(...)`
+        if n - i >= 4
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"url(")
+            && (i == 0 || !is_css_ident_byte(bytes[i - 1]))
+        {
+            i += 4;
+            while i < n && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let url_slice = if i < n && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let quote = bytes[i];
+                i += 1;
+                let start = i;
+                while i < n {
+                    if bytes[i] == b'\\' && i + 1 < n {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == quote {
+                        break;
+                    }
+                    i += 1;
+                }
+                let s = &css[start..i];
+                if i < n {
+                    i += 1;
+                }
+                while i < n && bytes[i] != b')' {
+                    i += 1;
+                }
+                if i < n {
+                    i += 1;
+                }
+                s
+            } else {
+                let start = i;
+                while i < n && bytes[i] != b')' && !bytes[i].is_ascii_whitespace() {
+                    if bytes[i] == b'\\' && i + 1 < n {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                }
+                let s = &css[start..i];
+                while i < n && bytes[i] != b')' {
+                    i += 1;
+                }
+                if i < n {
+                    i += 1;
+                }
+                s
+            };
+            if !in_import && font_face_depth.is_none() && !is_allowed_sketch_image_ref(url_slice) {
+                push_unique_ref(out, url_slice);
+            }
+            continue;
+        }
+
+        match bytes[i] {
+            b'{' => {
+                brace_depth += 1;
+                if pending_font_face {
+                    font_face_depth = Some(brace_depth);
+                    pending_font_face = false;
+                }
+                in_import = false;
+            }
+            b'}' => {
+                if font_face_depth == Some(brace_depth) {
+                    font_face_depth = None;
+                }
+                brace_depth = brace_depth.saturating_sub(1);
+                pending_font_face = false;
+                in_import = false;
+            }
+            b';' => {
+                pending_font_face = false;
+                in_import = false;
+            }
+            b'(' => paren_depth += 1,
+            b')' => {
+                paren_depth = paren_depth.saturating_sub(1);
+                if image_set_depth.is_some_and(|d| paren_depth < d) {
+                    image_set_depth = None;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+fn scan_srcset(value: &str, out: &mut Vec<String>) {
+    let bytes = value.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    while i < n {
+        while i < n && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+            i += 1;
+        }
+        if i >= n {
+            break;
+        }
+        let start = i;
+        let is_data = n - i >= 5 && bytes[i..i + 5].eq_ignore_ascii_case(b"data:");
+        while i < n && !bytes[i].is_ascii_whitespace() {
+            if !is_data && bytes[i] == b',' {
+                break;
+            }
+            i += 1;
+        }
+        let raw_token = &value[start..i];
+        let had_trailing_comma = raw_token.ends_with(',');
+        let url = raw_token.trim_end_matches(',');
+        if !is_allowed_sketch_image_ref(url) {
+            push_unique_ref(out, url);
+        }
+        if !had_trailing_comma {
+            while i < n && bytes[i] != b',' {
+                i += 1;
+            }
+            if i < n && bytes[i] == b',' {
+                i += 1;
+            }
+        }
+    }
+}
+
+fn decode_style_attr_quotes(raw: &str) -> std::borrow::Cow<'_, str> {
+    if !raw.contains('&') {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let decoded = raw
+        .replace("&quot;", "\"")
+        .replace("&#34;", "\"")
+        .replace("&#x22;", "\"")
+        .replace("&#X22;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&#X27;", "'");
+    std::borrow::Cow::Owned(decoded)
+}
+
+fn find_closing_raw_tag(html: &str, from: usize, tag: &str) -> Option<(usize, usize)> {
+    let bytes = html.as_bytes();
+    let tag_bytes = tag.as_bytes();
+    let n = bytes.len();
+    let mut i = from;
+    while i + 2 + tag_bytes.len() <= n {
+        if bytes[i] == b'<'
+            && bytes[i + 1] == b'/'
+            && bytes[i + 2..i + 2 + tag_bytes.len()].eq_ignore_ascii_case(tag_bytes)
+        {
+            let after = i + 2 + tag_bytes.len();
+            if after < n && (bytes[after] == b'>' || bytes[after].is_ascii_whitespace() || bytes[after] == b'/') {
+                let mut end = after;
+                while end < n && bytes[end] != b'>' {
+                    end += 1;
+                }
+                let next = if end < n { end + 1 } else { n };
+                return Some((i, next));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Image URLs in an HTML sketch that the sketch route's `img-src data: blob:`
+/// CSP blocks (relative paths, `http(s)://`, etc.). Returns deduplicated
+/// references in first-seen order.
+fn sketch_blocked_image_refs(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = html.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+
+    while i < n {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        // HTML comment `<!-- ... -->`
+        if n - i >= 4 && &bytes[i..i + 4] == b"<!--" {
+            i += 4;
+            while i + 2 < n && &bytes[i..i + 3] != b"-->" {
+                i += 1;
+            }
+            i = if i + 2 < n { i + 3 } else { n };
+            continue;
+        }
+        // Closing tag, doctype, CDATA, processing instruction
+        if i + 1 >= n || !bytes[i + 1].is_ascii_alphabetic() {
+            i += 1;
+            while i < n && bytes[i] != b'>' {
+                i += 1;
+            }
+            if i < n {
+                i += 1;
+            }
+            continue;
+        }
+
+        // Opening tag name
+        let tag_start = i + 1;
+        i = tag_start;
+        while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b':') {
+            i += 1;
+        }
+        let tag = html[tag_start..i].to_ascii_lowercase();
+        let mut is_image_input = false;
+        let mut input_src: Option<&str> = None;
+
+        // Attributes until `>`
+        while i < n {
+            while i < n && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+                i += 1;
+            }
+            if i >= n || bytes[i] == b'>' {
+                if i < n {
+                    i += 1;
+                }
+                break;
+            }
+            let attr_start = i;
+            while i < n && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'>' && bytes[i] != b'/' {
+                i += 1;
+            }
+            let attr = html[attr_start..i].to_ascii_lowercase();
+            while i < n && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let val: Option<&str> = if i < n && bytes[i] == b'=' {
+                i += 1;
+                while i < n && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i < n && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                    let quote = bytes[i];
+                    i += 1;
+                    let vstart = i;
+                    while i < n && bytes[i] != quote {
+                        i += 1;
+                    }
+                    let v = &html[vstart..i];
+                    if i < n {
+                        i += 1;
+                    }
+                    Some(v)
+                } else {
+                    let vstart = i;
+                    while i < n && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                        i += 1;
+                    }
+                    Some(&html[vstart..i])
+                }
+            } else {
+                None
+            };
+
+            let Some(val) = val else { continue };
+            if attr == "style" {
+                let decoded = decode_style_attr_quotes(val);
+                scan_css_for_blocked_image_urls(&decoded, &mut out);
+            }
+            match tag.as_str() {
+                "img" => {
+                    if attr == "src" && !is_allowed_sketch_image_ref(val) {
+                        push_unique_ref(&mut out, val);
+                    } else if attr == "srcset" {
+                        scan_srcset(val, &mut out);
+                    }
+                }
+                "source" => {
+                    if attr == "srcset" {
+                        scan_srcset(val, &mut out);
+                    }
+                }
+                "image" => {
+                    if (attr == "href" || attr == "xlink:href") && !is_allowed_sketch_image_ref(val) {
+                        push_unique_ref(&mut out, val);
+                    }
+                }
+                "video" => {
+                    if attr == "poster" && !is_allowed_sketch_image_ref(val) {
+                        push_unique_ref(&mut out, val);
+                    }
+                }
+                "input" => {
+                    if attr == "type" && val.trim().eq_ignore_ascii_case("image") {
+                        is_image_input = true;
+                    } else if attr == "src" {
+                        input_src = Some(val);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if tag == "input" && is_image_input {
+            if let Some(src) = input_src {
+                if !is_allowed_sketch_image_ref(src) {
+                    push_unique_ref(&mut out, src);
+                }
+            }
+        }
+
+        if tag == "style" {
+            let content_start = i;
+            if let Some((close_start, after_close)) = find_closing_raw_tag(html, content_start, "style") {
+                scan_css_for_blocked_image_urls(&html[content_start..close_start], &mut out);
+                i = after_close;
+            } else {
+                scan_css_for_blocked_image_urls(&html[content_start..], &mut out);
+                i = n;
+            }
+        } else if matches!(tag.as_str(), "script" | "textarea" | "title") {
+            if let Some((_, after_close)) = find_closing_raw_tag(html, i, &tag) {
+                i = after_close;
+            } else {
+                i = n;
+            }
+        }
+    }
+
+    out
+}
+
+/// Declared HTML sketches on disk that contain image URLs blocked by the sketch
+/// route's `img-src data: blob:` CSP.
+fn blocked_sketch_images(
+    cwd: &str,
+    sketches: &[String],
+    hand: Option<&Map<String, Value>>,
+    only_this_hands: bool,
+) -> Vec<(String, Vec<String>)> {
+    let mut found = Vec::new();
+    for rel in sketches {
+        let abs = jsp::resolve(cwd, &[rel.as_str()]);
+        if is_dir(&abs) {
+            continue;
+        }
+        if only_this_hands && !sketch_is_this_hands(cwd, rel, hand) {
+            continue;
+        }
+        let Some(text) = safe_read(&abs) else { continue };
+        let refs = sketch_blocked_image_refs(&text);
+        if !refs.is_empty() {
+            found.push((rel.clone(), refs));
+        }
+    }
+    found
+}
+
+fn blocked_sketch_images_for_hand(cwd: &str, hand: Option<&Map<String, Value>>) -> Vec<(String, Vec<String>)> {
+    let Some(h) = hand else { return vec![] };
+    let declared: Vec<String> = h
+        .get("sketches")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    blocked_sketch_images(cwd, &declared, hand, true)
+}
+
+/// Warning line for declared HTML sketches that reference images outside their
+/// own file; the sketch CSP (`img-src data: blob:`) blocks relative and
+/// external image URLs silently unless inlined.
+fn sketch_blocked_images_line(blocked: &[(String, Vec<String>)]) -> String {
+    const MAX_SHOWN: usize = 5;
+    let summary: Vec<String> = blocked
+        .iter()
+        .map(|(path, refs)| {
+            if refs.len() <= MAX_SHOWN {
+                format!("{} ({})", path, refs.join(", "))
+            } else {
+                format!(
+                    "{} ({}, +{} more)",
+                    path,
+                    refs[..MAX_SHOWN].join(", "),
+                    refs.len() - MAX_SHOWN
+                )
+            }
+        })
+        .collect();
+    format!(
+        "SKETCH IMAGE BLOCKED: these sketch files reference images outside the file, which the sketch CSP (img-src data: blob:) blocks: {}. Inline each picture as a data: URL (or inline SVG) and rewrite the sketch now.\n",
+        summary.join("; ")
+    )
+}
+
 /// Declared comps whose file is still the one an earlier round left.
 fn stale_comps(cwd: &str, comps: &[String], hand: Option<&Map<String, Value>>) -> Vec<String> {
     comps.iter().filter(|c| exists(&jsp::resolve(cwd, &[c.as_str()])) && !comp_is_this_hands(cwd, c, hand)).cloned().collect()
@@ -1421,6 +1953,10 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
             if !stale_sketch.is_empty() {
                 io.out(&stale_sketches_line(&stale_sketch));
             }
+            let blocked_sketch_imgs = blocked_sketch_images_for_hand(&cwd, hand.as_ref());
+            if !blocked_sketch_imgs.is_empty() {
+                io.out(&sketch_blocked_images_line(&blocked_sketch_imgs));
+            }
             if landed && render_check_due(&qdir, &key, hand.as_ref()) {
                 io.out(&render_check_line(&env, &cwd));
             }
@@ -1522,6 +2058,10 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
         let stale_sketch = stale_sketches(&cwd, Some(&hand));
         if !stale_sketch.is_empty() {
             io.out(&stale_sketches_line(&stale_sketch));
+        }
+        let blocked_sketch_imgs = blocked_sketch_images(&cwd, &declared_html(&next_round), Some(&hand), false);
+        if !blocked_sketch_imgs.is_empty() {
+            io.out(&sketch_blocked_images_line(&blocked_sketch_imgs));
         }
         return 0;
     }
@@ -1633,6 +2173,10 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
         let stale_sketch = stale_sketches(&cwd, Some(&hand));
         if !stale_sketch.is_empty() {
             io.out(&stale_sketches_line(&stale_sketch));
+        }
+        let blocked_sketch_imgs = blocked_sketch_images(&cwd, &declared_html(&start_payload), Some(&hand), false);
+        if !blocked_sketch_imgs.is_empty() {
+            io.out(&sketch_blocked_images_line(&blocked_sketch_imgs));
         }
         io.out(&format!("Then collect the answer with: {} --wait --key {}\n", crate::provider::detect(&env, &cwd).verb_cmd("serve-question"), key));
         return 0;
@@ -3923,6 +4467,102 @@ mod tests {
         std::fs::write(dir.join("round.json"), json!({ "options": [{ "id": "a", "comp": ".impeccable/mocks/comp-a.png" }] }).to_string()).unwrap();
         let (_, out) = run_captured(&dir, &["--update", "--key", "k1", "--payload", "round.json"]);
         assert_eq!(out, "next round delivered; the page reloads itself\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sketch_blocked_image_refs_catches_relative_and_external_media_without_false_positives() {
+        let html = r##"<!doctype html>
+<html>
+<head>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">
+  <style>
+    @import url("https://fonts.googleapis.com/css2?family=Newsreader");
+    @font-face { font-family: Custom; src: url("https://fonts.gstatic.com/s/inter.woff2"); }
+    /* background: url(commented.png); */
+    .hero { background: url(bg.png) no-repeat; background-image: url("dir/a(1).webp"); }
+    .ret { background-image: image-set("set.png" 1x, "data:image/png;base64,AA==" 2x, type("image/png")); }
+    .svg { filter: url(#grain); content: "see url(copy.png)"; }
+    .ok { background: url(data:image/svg+xml,<svg/>), url(blob:https://example.test/1); }
+  </style>
+</head>
+<body>
+  <!-- <img src="ignored-comment.png"> -->
+  <p>Docs: background: url(body-text.png)</p>
+  <script>const x = '<img src="in-script.png">';</script>
+  <img src="photo.png" srcset="data:image/png;base64,iVBOR, data:image/png;base64,AAAA 2x, hi.png 3x">
+  <img src="DATA:image/png;base64,AAAA">
+  <img src="blob:http://127.0.0.1/abc">
+  <picture><source srcset="https://cdn.example.com/hero.jpg 1x"><img src="https://cdn.example.com/hero.jpg"></picture>
+  <svg><image href="mark.png" /><image xlink:href="legacy.png" /><image href="#inline-sym" /></svg>
+  <video poster="poster.jpg"></video>
+  <input src="btn.png" type="image">
+  <input src="not-image.png" type="text">
+  <div style="background-image: url(&quot;inline.png&quot;); fill: url(#grad)"></div>
+</body>
+</html>"##;
+        let refs = sketch_blocked_image_refs(html);
+        assert_eq!(
+            refs,
+            vec![
+                "bg.png",
+                "dir/a(1).webp",
+                "set.png",
+                "photo.png",
+                "hi.png",
+                "https://cdn.example.com/hero.jpg",
+                "mark.png",
+                "legacy.png",
+                "poster.jpg",
+                "btn.png",
+                "inline.png",
+            ]
+        );
+
+        let line = sketch_blocked_images_line(&[(".impeccable/mocks/decision/a.html".into(), refs)]);
+        assert!(line.starts_with("SKETCH IMAGE BLOCKED:"), "{line}");
+        assert!(line.contains(".impeccable/mocks/decision/a.html (bg.png, dir/a(1).webp, set.png, photo.png, hi.png, +6 more)"), "{line}");
+        assert!(line.contains("img-src data: blob:"), "{line}");
+    }
+
+    #[test]
+    fn update_and_wait_warn_when_declared_sketch_references_blocked_images() {
+        let dir = temp_project("sketch-blocked-media");
+        let state = json!({ "pid": std::process::id(), "port": 1, "url": "http://127.0.0.1:1/" });
+        std::fs::write(dir.join(".impeccable/questions/k1.state.json"), state.to_string()).unwrap();
+        let slot = ".impeccable/mocks/decision/a.html";
+        let payload = json!({
+            "options": [
+                { "id": "a", "html": slot }
+            ]
+        });
+        std::fs::write(dir.join("sketches.json"), payload.to_string()).unwrap();
+
+        // Missing sketch file -> --update stays quiet.
+        let (code, out) = run_captured(&dir, &["--update", "--key", "k1", "--payload", "sketches.json"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(!out.contains("SKETCH IMAGE BLOCKED"), "{out}");
+
+        // Sketch written after --update with a relative image -> --wait warns with file and ref.
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        write_file(&dir.join(slot), b"<!doctype html><html><body><img src=\"pic.png\"></body></html>");
+        let (code, out) = run_captured(&dir, &["--wait", "--key", "k1", "--poll", "1"]);
+        assert_eq!(code, 3, "{out}");
+        assert!(out.contains("SKETCH IMAGE BLOCKED:"), "{out}");
+        assert!(out.contains(".impeccable/mocks/decision/a.html (pic.png)"), "{out}");
+
+        // Pre-existing broken sketch on --update warns immediately.
+        let (code, out) = run_captured(&dir, &["--update", "--key", "k1", "--payload", "sketches.json"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("SKETCH IMAGE BLOCKED:"), "{out}");
+        assert!(out.contains(".impeccable/mocks/decision/a.html (pic.png)"), "{out}");
+
+        // Rewriting with an inline data: URL clears the warning on --wait.
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        write_file(&dir.join(slot), b"<!doctype html><html><body><img src=\"data:image/png;base64,AAAA\"></body></html>");
+        let (code, out) = run_captured(&dir, &["--wait", "--key", "k1", "--poll", "1"]);
+        assert_eq!(code, 3, "{out}");
+        assert!(!out.contains("SKETCH IMAGE BLOCKED"), "{out}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

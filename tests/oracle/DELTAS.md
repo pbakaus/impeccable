@@ -7755,3 +7755,7 @@ Added four new oracle cases (`loop-listen-help`, `loop-listen-once-wait-one`, `l
 ## Recorded 2026-12-14: opencode joins offered Loop harnesses; blocking-only MCP clients re-gated
 
 opencode's `plugin/impeccable-loop.ts` (`client.session.promptAsync` on `session.idle`) passed live non-blocking wake verification, so `opencode` is now in `FULL_LIFECYCLE` alongside Claude Code, Codex, Antigravity, and Grok Build, and `impeccable mcp` re-gates Loop tools to harnesses with proven non-blocking wake (or explicit `IMPECCABLE_LOOP_WAKE=1` alongside `impeccable loop listen`). Re-recorded `harnesses-catalog` from the binary and reviewed by hand: only `opencode.loop.offered` changed from `false` to `true`; nothing else moved.
+
+## Recorded 2026-12-14: `loop listen` adds `--wake-codex` and `--codex-thread`
+
+Added `--wake-codex` and `--codex-thread <id>` to `impeccable loop listen` so remote or off-Mac Codex CLI sessions can be woken non-blocking via `codex queue --thread <id> --message ...`. Re-recorded `loop-listen-help` (adds the two options to usage output) and added two new oracle cases (`loop-listen-wake-codex-missing-thread`, `loop-listen-bad-codex-thread`); all goldens were reviewed by hand and no other goldens changed.

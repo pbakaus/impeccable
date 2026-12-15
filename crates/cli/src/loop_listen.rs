@@ -13,7 +13,7 @@ use impeccable_account::http::ApiError;
 use impeccable_account::session::{Session, SessionError};
 use impeccable_common::Io;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::process::{Command, Stdio};
@@ -23,24 +23,29 @@ use ureq::rustls;
 use url::Url;
 
 const USAGE: &str = "\
-Usage: impeccable loop listen [--wake <url>] [--exec <cmd>] [--workspace <slug>] [--item <id>] [--session <name>] [--wait-one] [--timeout <sec>] [--replay] [--once]
+Usage: impeccable loop listen [--wake <url>] [--exec <cmd>] [--wake-codex] [--codex-thread <id>] [--workspace <slug>] [--item <id>] [--session <name>] [--wait-one] [--timeout <sec>] [--replay] [--once]
 
 Listens for newly answered Loop cards and wakes your local or remote agent harness.
 Starts from now by default (never replays older deliveries unless --replay is passed;
 passing --item <id> also delivers an already-pending notice for that specific card).
-Without --wake or --exec, writes one JSON notice per line to stdout.
+Without --wake, --exec, or --wake-codex, writes one JSON notice per line to stdout.
 
 Options:
-  --wake <url>       POST each zero-content delivery notice as JSON to <url> (http or https)
-  --exec <cmd>       Run <cmd> for each delivery (JSON on stdin, IMPECCABLE_* env vars)
-  --workspace <slug> Watch only one workspace ('-' for personal, or an org slug)
-  --item <id>        Watch only one Loop card id (also catches fast answers before connect)
-  --session <name>   Watch only deliveries for one session name (`from`)
-  --wait-one         Exit 0 after dispatching the first matching delivery (for background tasks)
-  --timeout <sec>    Stop waiting and exit 124 after <sec> seconds (1..=86400)
-  --replay           Also deliver pending notices that existed before listen started
-  --once             Drain pending deliveries once and exit
+  --wake <url>          POST each zero-content delivery notice as JSON to <url> (http or https)
+  --exec <cmd>          Run <cmd> for each delivery (JSON on stdin, IMPECCABLE_* env vars)
+  --wake-codex          Wake a Codex CLI session via `codex queue` (uses --codex-thread or CODEX_THREAD_ID)
+  --codex-thread <id>   Codex thread UUID or session name to wake (implies --wake-codex)
+  --workspace <slug>    Watch only one workspace ('-' for personal, or an org slug)
+  --item <id>           Watch only one Loop card id (also catches fast answers before connect)
+  --session <name>      Watch only deliveries for one session name (`from`)
+  --wait-one            Exit 0 after dispatching the first matching delivery (for background tasks)
+  --timeout <sec>       Stop waiting and exit 124 after <sec> seconds (1..=86400)
+  --replay              Also deliver pending notices that existed before listen started
+  --once                Drain pending deliveries once and exit
 ";
+
+const CODEX_WAKE_MESSAGE: &str = "An answer or reply is ready. Call loop.answer.";
+const CODEX_WAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 const PING_INTERVAL: Duration = Duration::from_secs(10);
 const PONG_TIMEOUT: Duration = Duration::from_secs(30);
@@ -53,10 +58,19 @@ const SEEN_CAP: usize = 4_096;
 const WORKER_COUNT: usize = 4;
 const DISPATCH_QUEUE_CAP: usize = 128;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CodexWake {
+    bin: String,
+    thread: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Options {
     wake: Option<Url>,
     exec: Option<String>,
+    wake_codex: bool,
+    codex_thread: Option<String>,
+    codex_wake: Option<CodexWake>,
     workspace: Option<String>,
     item: Option<String>,
     session: Option<String>,
@@ -131,6 +145,7 @@ impl Notice {
 struct TargetMask {
     wake: bool,
     exec: bool,
+    codex: bool,
 }
 
 impl TargetMask {
@@ -138,11 +153,12 @@ impl TargetMask {
         Self {
             wake: opts.wake.is_some(),
             exec: opts.exec.is_some(),
+            codex: opts.codex_wake.is_some(),
         }
     }
 
     fn is_empty(self) -> bool {
-        !self.wake && !self.exec
+        !self.wake && !self.exec && !self.codex
     }
 }
 
@@ -261,7 +277,12 @@ struct DispatchPool {
 }
 
 impl DispatchPool {
-    fn new(wake: Option<Url>, exec: Option<String>, deadline: Option<Instant>) -> Self {
+    fn new(
+        wake: Option<Url>,
+        exec: Option<String>,
+        codex_wake: Option<CodexWake>,
+        deadline: Option<Instant>,
+    ) -> Self {
         let (job_tx, job_rx) = mpsc::sync_channel::<(Notice, TargetMask)>(DISPATCH_QUEUE_CAP);
         let shared_rx = Arc::new(Mutex::new(job_rx));
         let (res_tx, res_rx) = mpsc::channel::<(String, TargetMask, Option<String>)>();
@@ -271,6 +292,7 @@ impl DispatchPool {
             let tx = res_tx.clone();
             let wake_opt = wake.clone();
             let exec_opt = exec.clone();
+            let codex_opt = codex_wake.clone();
             workers.push(std::thread::spawn(move || loop {
                 let (notice, targets) = {
                     let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
@@ -284,6 +306,7 @@ impl DispatchPool {
                     targets,
                     wake_opt.as_ref(),
                     exec_opt.as_deref(),
+                    codex_opt.as_ref(),
                     deadline,
                 );
                 let _ = tx.send((notice.id, remaining, err));
@@ -354,6 +377,21 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             "--replay" => opts.replay = true,
             "--once" => opts.once = true,
             "--wait-one" => opts.wait_one = true,
+            "--wake-codex" => opts.wake_codex = true,
+            "--codex-thread" => {
+                if opts.codex_thread.is_some() {
+                    return Err("--codex-thread may be given only once.".into());
+                }
+                let raw = iter
+                    .next()
+                    .ok_or("--codex-thread requires a thread id or name.")?
+                    .trim();
+                if !valid_codex_thread(raw) {
+                    return Err(format!("Invalid --codex-thread value: {raw}"));
+                }
+                opts.codex_thread = Some(raw.to_string());
+                opts.wake_codex = true;
+            }
             "--wake" => {
                 if opts.wake.is_some() {
                     return Err("--wake may be given only once.".into());
@@ -454,8 +492,66 @@ fn valid_workspace(s: &str) -> bool {
         && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
 }
 
+fn valid_codex_thread(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().count() <= 80
+        && !s.starts_with('-')
+        && !s.chars().any(char::is_control)
+}
+
+fn resolve_codex_bin(env: &HashMap<String, String>) -> String {
+    if let Some(bin) = env.get("IMPECCABLE_CODEX_BIN").map(|v| v.trim()).filter(|v| !v.is_empty()) {
+        return bin.to_string();
+    }
+    #[cfg(windows)]
+    if let Some(path) = env.get("PATH") {
+        for dir in std::env::split_paths(path).filter(|d| d.is_absolute()) {
+            for ext in [".exe", ".cmd", ".bat"] {
+                let candidate = dir.join(format!("codex{ext}"));
+                if candidate.is_file() {
+                    return candidate.to_string_lossy().into_owned();
+                }
+            }
+        }
+    }
+    "codex".to_string()
+}
+
+fn resolve_codex_wake(
+    opts: &Options,
+    env: &HashMap<String, String>,
+) -> Result<Option<CodexWake>, String> {
+    if !opts.wake_codex {
+        return Ok(None);
+    }
+    let thread = match &opts.codex_thread {
+        Some(id) => id.clone(),
+        None => {
+            let raw = env
+                .get("CODEX_THREAD_ID")
+                .map(String::as_str)
+                .unwrap_or("")
+                .trim();
+            if raw.is_empty() {
+                return Err(
+                    "--wake-codex requires --codex-thread <id> or a CODEX_THREAD_ID environment variable."
+                        .into(),
+                );
+            }
+            if !valid_codex_thread(raw) {
+                return Err(format!("Invalid CODEX_THREAD_ID: {raw}"));
+            }
+            raw.to_string()
+        }
+    };
+    Ok(Some(CodexWake {
+        bin: resolve_codex_bin(env),
+        thread,
+    }))
+}
+
 pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
-    let opts = match parse_args(args) {
+    let mut opts = match parse_args(args) {
         Ok(o) => o,
         Err(e) => {
             io.err(&format!("{e}\n"));
@@ -466,6 +562,13 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
         io.out(USAGE);
         return 0;
     }
+    opts.codex_wake = match resolve_codex_wake(&opts, &io.env) {
+        Ok(w) => w,
+        Err(e) => {
+            io.err(&format!("{e}\n"));
+            return 1;
+        }
+    };
     let account = match Account::from_env(&io.env) {
         Ok(a) => a,
         Err(e) => {
@@ -797,7 +900,7 @@ fn dispatch_notice_sync(
     }
     let payload = notice.to_json();
     let line = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
-    if opts.wake.is_none() && opts.exec.is_none() {
+    if opts.wake.is_none() && opts.exec.is_none() && opts.codex_wake.is_none() {
         io.out(&format!("{line}\n"));
         return (TargetMask::default(), None);
     }
@@ -806,6 +909,7 @@ fn dispatch_notice_sync(
         targets,
         opts.wake.as_ref(),
         opts.exec.as_deref(),
+        opts.codex_wake.as_ref(),
         deadline,
     )
 }
@@ -815,6 +919,7 @@ fn dispatch_background(
     targets: TargetMask,
     wake: Option<&Url>,
     exec: Option<&str>,
+    codex_wake: Option<&CodexWake>,
     deadline: Option<Instant>,
 ) -> (TargetMask, Option<String>) {
     let payload = notice.to_json();
@@ -834,6 +939,14 @@ fn dispatch_background(
             if let Err(e) = run_exec(cmd, notice, &line, deadline) {
                 remaining.exec = true;
                 errs.push(format!("--exec failed: {e}"));
+            }
+        }
+    }
+    if targets.codex {
+        if let Some(codex) = codex_wake {
+            if let Err(e) = run_codex_wake(codex, notice, deadline) {
+                remaining.codex = true;
+                errs.push(format!("--wake-codex failed: {e}"));
             }
         }
     }
@@ -1058,6 +1171,66 @@ fn run_exec(
     }
 }
 
+fn run_codex_wake(
+    codex: &CodexWake,
+    notice: &Notice,
+    deadline: Option<Instant>,
+) -> Result<(), String> {
+    if deadline_expired(deadline) {
+        return Err("timed out".into());
+    }
+    let cap_deadline = Instant::now() + CODEX_WAKE_TIMEOUT;
+    let child_deadline = deadline.map_or(cap_deadline, |d| d.min(cap_deadline));
+    let mut command = Command::new(&codex.bin);
+    command
+        .args([
+            "queue",
+            "--thread",
+            &codex.thread,
+            "--message",
+            CODEX_WAKE_MESSAGE,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .env("IMPECCABLE_DELIVERY_ID", &notice.id)
+        .env("IMPECCABLE_CARD_ID", &notice.item_id)
+        .env("IMPECCABLE_WORKSPACE", &notice.workspace)
+        .env("IMPECCABLE_STATE", &notice.state)
+        .env(
+            "IMPECCABLE_QUESTION_KEY",
+            notice.question_key.as_deref().unwrap_or(""),
+        )
+        .env("IMPECCABLE_SESSION", notice.session.as_deref().unwrap_or(""));
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    impeccable_common::proc::hide_window(&mut command);
+
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    let _reap_guard = exec_reaper::register(child.id());
+    let status = loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(s) => break s,
+            None => {
+                let Some(rem) = child_deadline.checked_duration_since(Instant::now()) else {
+                    kill_exec_tree(&mut child);
+                    if deadline_expired(deadline) {
+                        return Err("timed out".into());
+                    }
+                    return Err("codex queue timed out".into());
+                };
+                std::thread::sleep(rem.min(Duration::from_millis(25)));
+            }
+        }
+    };
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("exit status {status}"))
+    }
+}
+
 fn fresh_bearer(account: &Account, deadline: Option<Instant>) -> Result<Option<String>, (String, bool)> {
     let Ok(budget) = remaining_budget(deadline, Duration::from_secs(15)) else {
         return Ok(None);
@@ -1114,10 +1287,13 @@ fn listen_loop(
     let mut tracker = DeliveryTracker::default();
     let deadline = opts.timeout.map(|d| Instant::now() + d);
     // `--wait-one` dispatches synchronously so it exits immediately once the single matching wake succeeds.
-    let pool = if !opts.wait_one && (opts.wake.is_some() || opts.exec.is_some()) {
+    let pool = if !opts.wait_one
+        && (opts.wake.is_some() || opts.exec.is_some() || opts.codex_wake.is_some())
+    {
         Some(DispatchPool::new(
             opts.wake.clone(),
             opts.exec.clone(),
+            opts.codex_wake.clone(),
             deadline,
         ))
     } else {
@@ -2814,7 +2990,7 @@ mod tests {
     #[test]
     fn done_slots_above_blocked_cursor_stay_seen_past_seen_cap() {
         let mut tracker = DeliveryTracker::default();
-        tracker.record_failed("01a26600-0000-7000-8000-000000000000", TargetMask { wake: true, exec: false });
+        tracker.record_failed("01a26600-0000-7000-8000-000000000000", TargetMask { wake: true, exec: false, codex: false });
         for i in 1..=(SEEN_CAP + 10) {
             tracker.record_done(&format!("01a26600-0000-7000-8000-{i:012}"));
         }
@@ -2890,7 +3066,7 @@ mod tests {
         assert!(drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, None, &mut io).is_err());
         assert_eq!(
             tracker.targets_for("01a26600-0000-7000-8000-000000000501", TargetMask::from_opts(&opts)),
-            TargetMask { wake: true, exec: false }
+            TargetMask { wake: true, exec: false, codex: false }
         );
 
         // Drain 2: retries ONLY --wake; --exec must NOT run a second time.
@@ -3668,6 +3844,335 @@ mod tests {
         assert!(
             !running,
             "grandchild process {grandchild_pid} survived SIGINT"
+        );
+    }
+
+    fn write_fake_codex(dir: &std::path::Path, name: &str, unix_body: &str, win_body: &str) -> String {
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = win_body;
+            let p = dir.join(format!("{name}.sh"));
+            std::fs::write(&p, format!("#!/bin/sh\n{unix_body}\n")).unwrap();
+            let mut perms = std::fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&p, perms).unwrap();
+            p.to_string_lossy().into_owned()
+        }
+        #[cfg(windows)]
+        {
+            let _ = unix_body;
+            let p = dir.join(format!("{name}.cmd"));
+            std::fs::write(&p, format!("@echo off\r\n{win_body}\r\n")).unwrap();
+            p.to_string_lossy().into_owned()
+        }
+    }
+
+    #[test]
+    fn parse_and_resolve_wake_codex_options() {
+        let opts = parse_args(&["--wake-codex".into()]).unwrap();
+        assert!(opts.wake_codex);
+        assert_eq!(opts.codex_thread, None);
+
+        // Without --codex-thread or CODEX_THREAD_ID, resolve fails cleanly.
+        let empty_env = HashMap::new();
+        assert!(resolve_codex_wake(&opts, &empty_env).is_err());
+
+        // run() surfaces the missing-thread error with exit 1 and no network.
+        let (mut io, cap) = Io::captured("", std::env::temp_dir(), HashMap::new());
+        assert_eq!(run(&["--wake-codex".into()], &mut io), 1);
+        assert!(String::from_utf8_lossy(&cap.stderr.borrow()).contains("CODEX_THREAD_ID"));
+
+        // Env fallback reads CODEX_THREAD_ID and IMPECCABLE_CODEX_BIN.
+        let mut env = HashMap::new();
+        env.insert("CODEX_THREAD_ID".into(), "019d8f4a-1234-7000-8000-000000000001".into());
+        env.insert("IMPECCABLE_CODEX_BIN".into(), "/custom/codex".into());
+        let resolved = resolve_codex_wake(&opts, &env).unwrap().unwrap();
+        assert_eq!(resolved.thread, "019d8f4a-1234-7000-8000-000000000001");
+        assert_eq!(resolved.bin, "/custom/codex");
+
+        // --codex-thread implies --wake-codex and overrides CODEX_THREAD_ID.
+        let opts2 = parse_args(&["--codex-thread".into(), "explicit-thread".into()]).unwrap();
+        assert!(opts2.wake_codex);
+        let resolved2 = resolve_codex_wake(&opts2, &env).unwrap().unwrap();
+        assert_eq!(resolved2.thread, "explicit-thread");
+
+        // Rejects bad values and duplicates.
+        assert!(parse_args(&["--codex-thread".into(), "--remote".into()]).is_err());
+        assert!(parse_args(&["--codex-thread".into(), "".into()]).is_err());
+        assert!(parse_args(&["--codex-thread".into(), "bad\nthread".into()]).is_err());
+        assert!(parse_args(&["--codex-thread".into(), "a".repeat(81)]).is_err());
+        assert!(parse_args(&[
+            "--codex-thread".into(),
+            "one".into(),
+            "--codex-thread".into(),
+            "two".into(),
+        ])
+        .is_err());
+
+        let mut bad_env = HashMap::new();
+        bad_env.insert("CODEX_THREAD_ID".into(), "--bad".into());
+        assert!(resolve_codex_wake(&opts, &bad_env).is_err());
+    }
+
+    #[test]
+    fn wait_one_wake_codex_invokes_codex_queue_with_env_thread_id() {
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            while delivery_calls < 1 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    let body = json!({
+                        "items": [{
+                            "id": "01a26600-0000-7000-8000-000000000971",
+                            "itemId": "card-codex-1",
+                            "workspace": "-",
+                            "state": "answered",
+                            "questionKey": null,
+                            "session": null
+                        }],
+                        "next": null
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-codex-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let log_file = tmp.join("codex-args.log");
+        let fake_codex = write_fake_codex(
+            &tmp,
+            "fake-codex",
+            &format!(
+                "printf '%s|%s|%s|%s|%s|%s\\n' \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$IMPECCABLE_CARD_ID\" >> '{}'",
+                log_file.display()
+            ),
+            &format!(
+                "echo %~1^|%~2^|%~3^|%~4^|%~5^|%IMPECCABLE_CARD_ID%>>\"{}\"",
+                log_file.display()
+            ),
+        );
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let mut env = HashMap::new();
+        env.insert("CODEX_THREAD_ID".into(), "019d8f4a-1234-7000-8000-000000000042".into());
+        env.insert("IMPECCABLE_CODEX_BIN".into(), fake_codex);
+
+        let mut opts = parse_args(&[
+            "--wait-one".into(),
+            "--item".into(),
+            "card-codex-1".into(),
+            "--wake-codex".into(),
+        ])
+        .unwrap();
+        opts.codex_wake = resolve_codex_wake(&opts, &env).unwrap();
+
+        let (mut io, captured) = Io::captured("", tmp.clone(), env);
+        let outcome = listen_loop(&account, &opts, &mut io, None, RETRY_INTERVAL).unwrap();
+        api_thread.join().unwrap();
+
+        let logged = std::fs::read_to_string(&log_file).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::Done);
+        assert!(
+            captured.stdout.borrow().is_empty(),
+            "stdout must stay empty when --wake-codex is configured"
+        );
+        assert_eq!(
+            logged.trim(),
+            format!("queue|--thread|019d8f4a-1234-7000-8000-000000000042|--message|{CODEX_WAKE_MESSAGE}|card-codex-1")
+        );
+    }
+
+    #[test]
+    fn wake_codex_partial_failure_retries_only_codex() {
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        let wake_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let wake_addr = wake_listener.local_addr().unwrap();
+
+        let wake_calls = Arc::new(AtomicUsize::new(0));
+        let wake_calls_srv = wake_calls.clone();
+        let wake_thread = std::thread::spawn(move || {
+            let (mut s, _) = wake_listener.accept().unwrap();
+            let _ = read_http_body(&mut s);
+            wake_calls_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok");
+        });
+
+        let api_thread = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf).unwrap();
+                let body = json!({
+                    "items": [{
+                        "id": "01a26600-0000-7000-8000-000000000972",
+                        "itemId": "card-codex-partial",
+                        "workspace": "-",
+                        "state": "answered",
+                        "questionKey": null,
+                        "session": null
+                    }],
+                    "next": null
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                s.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-codex-partial-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let marker = tmp.join("failed-once");
+        let log_file = tmp.join("codex-retry.log");
+        let fake_codex = write_fake_codex(
+            &tmp,
+            "fake-codex-flaky",
+            &format!(
+                "if [ -f '{}' ]; then echo \"$3\" >> '{}'; exit 0; fi\ntouch '{}'\nexit 1",
+                marker.display(),
+                log_file.display(),
+                marker.display()
+            ),
+            &format!(
+                "if exist \"{}\" (\r\n  echo %~3>>\"{}\"\r\n  exit /b 0\r\n)\r\necho 1>\"{}\"\r\nexit /b 1",
+                marker.display(),
+                log_file.display(),
+                marker.display()
+            ),
+        );
+
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let opts = Options {
+            wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
+            wake_codex: true,
+            codex_thread: Some("thread-retry".into()),
+            codex_wake: Some(CodexWake {
+                bin: fake_codex,
+                thread: "thread-retry".into(),
+            }),
+            once: true,
+            ..Options::default()
+        };
+        let mut tracker = DeliveryTracker::default();
+        let (mut io, _) = Io::captured("", tmp.clone(), HashMap::new());
+
+        // Drain 1: --wake succeeds, --wake-codex fails. Only codex remains pending.
+        assert!(drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, None, &mut io).is_err());
+        assert_eq!(
+            tracker.targets_for("01a26600-0000-7000-8000-000000000972", TargetMask::from_opts(&opts)),
+            TargetMask { wake: false, exec: false, codex: true }
+        );
+
+        // Drain 2: retries ONLY --wake-codex; --wake is NOT called again.
+        assert_eq!(
+            drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, None, &mut io).unwrap(),
+            1
+        );
+        api_thread.join().unwrap();
+        wake_thread.join().unwrap();
+
+        let logged = std::fs::read_to_string(&log_file).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(wake_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(logged.trim(), "thread-retry");
+        assert_eq!(tracker.cursor.as_deref(), Some("01a26600-0000-7000-8000-000000000972"));
+    }
+
+    #[test]
+    fn wait_one_timeout_kills_slow_codex_wake_and_returns_timed_out() {
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            while delivery_calls < 1 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    let body = json!({
+                        "items": [{
+                            "id": "01a26600-0000-7000-8000-000000000973",
+                            "itemId": "card-codex-slow",
+                            "workspace": "-",
+                            "state": "answered",
+                            "questionKey": null,
+                            "session": null
+                        }],
+                        "next": null
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-codex-slow-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let fake_codex = write_fake_codex(
+            &tmp,
+            "fake-codex-slow",
+            "sleep 10",
+            "ping -n 11 127.0.0.1 >nul",
+        );
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let opts = Options {
+            item: Some("card-codex-slow".into()),
+            wake_codex: true,
+            codex_thread: Some("thread-slow".into()),
+            codex_wake: Some(CodexWake {
+                bin: fake_codex,
+                thread: "thread-slow".into(),
+            }),
+            wait_one: true,
+            timeout: Some(Duration::from_secs(1)),
+            ..Options::default()
+        };
+        let (mut io, _) = Io::captured("", tmp.clone(), HashMap::new());
+        let start = Instant::now();
+        let outcome = listen_loop(&account, &opts, &mut io, None, RETRY_INTERVAL).unwrap();
+        let elapsed = start.elapsed();
+        api_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::TimedOut);
+        assert!(
+            elapsed < Duration::from_millis(1600),
+            "slow --wake-codex outlasted --timeout: {elapsed:?}"
         );
     }
 }
