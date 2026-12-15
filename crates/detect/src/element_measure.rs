@@ -58,12 +58,8 @@ impl ElementBox {
         Self { x: r(x), y: r(y), width: r(width), height: r(height) }
     }
 
-    pub fn meets_24px(&self) -> bool {
-        self.width >= 24.0 && self.height >= 24.0
-    }
-
-    pub fn meets_44px(&self) -> bool {
-        self.width >= 44.0 && self.height >= 44.0
+    pub fn meets_px(raw_width: f64, raw_height: f64, min_px: f64) -> bool {
+        raw_width >= min_px && raw_height >= min_px
     }
 }
 
@@ -102,6 +98,8 @@ pub struct InteractiveChild {
 pub struct ContrastReport {
     pub run_count: usize,
     pub failing_count: usize,
+    #[serde(skip_serializing_if = "is_zero", default)]
+    pub unmeasured_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_ratio: Option<f64>,
     pub runs: Vec<ContrastRun>,
@@ -114,16 +112,23 @@ pub struct ContrastReport {
 pub struct ContrastRun {
     pub text: String,
     pub selector: String,
-    pub ratio: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f64>,
     pub fg: String,
-    pub bg: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg: Option<String>,
     pub font_size_px: f64,
     pub font_weight: u16,
     pub large_text: bool,
     pub aa_threshold: f64,
-    pub passes_aa: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passes_aa: Option<bool>,
     #[serde(skip_serializing_if = "is_false", default)]
     pub has_background_image: bool,
+    #[serde(skip_serializing_if = "is_false", default)]
+    pub unmeasured: bool,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub unmeasured_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -202,6 +207,10 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
@@ -224,6 +233,11 @@ fn blend_group(over: &Rgba, under: &Rgba, alpha: f64) -> Rgba {
 /// Composite outermost-to-innermost ancestor layers (honoring CSS group
 /// `opacity` on each ancestor stacking context) over a white browser canvas,
 /// then score WCAG 2.1 contrast between the painted foreground and background.
+///
+/// When `has_background_image` is true, CSS `backgroundColor` alone cannot
+/// prove the painted backdrop behind the text (e.g. a dark gradient on a white
+/// page), so the run is reported as `unmeasured` with `ratio: None` and
+/// `passes_aa: None` instead of emitting a false pass or fail.
 pub fn compute_contrast_run(raw: &RawContrastRun) -> Option<ContrastRun> {
     let fg = parse_any_color(Some(&raw.fg_color))?;
     if raw.layers.iter().any(|l| l.opacity <= 0.0) {
@@ -254,23 +268,45 @@ pub fn compute_contrast_run(raw: &RawContrastRun) -> Option<ContrastRun> {
     let canvas = Rgba::new(255.0, 255.0, 255.0, 1.0);
     let (painted_bg, painted_fg) = eval_layers(&raw.layers, &fg, &canvas);
 
-    let ratio = round2(contrast_ratio(&painted_fg, &painted_bg));
     // WCAG 2.1 large text: >= 18pt (24px) regular, or >= 14pt (~18.66px) bold (>= 700).
+    // Compare unrounded font size and contrast ratio against thresholds; round only for display.
     let large_text = raw.font_size_px >= 24.0
         || (raw.font_size_px >= 18.66 && raw.font_weight >= 700);
     let aa_threshold = if large_text { 3.0 } else { 4.5 };
+
+    if raw.has_background_image {
+        return Some(ContrastRun {
+            text: raw.text.clone(),
+            selector: raw.selector.clone(),
+            ratio: None,
+            fg: color_to_hex(Some(&painted_fg)),
+            bg: None,
+            font_size_px: round1(raw.font_size_px),
+            font_weight: raw.font_weight,
+            large_text,
+            aa_threshold,
+            passes_aa: None,
+            has_background_image: true,
+            unmeasured: true,
+            unmeasured_reason: Some("over background-image or gradient".to_string()),
+        });
+    }
+
+    let raw_ratio = contrast_ratio(&painted_fg, &painted_bg);
     Some(ContrastRun {
         text: raw.text.clone(),
         selector: raw.selector.clone(),
-        ratio,
+        ratio: Some(round2(raw_ratio)),
         fg: color_to_hex(Some(&painted_fg)),
-        bg: color_to_hex(Some(&painted_bg)),
+        bg: Some(color_to_hex(Some(&painted_bg))),
         font_size_px: round1(raw.font_size_px),
         font_weight: raw.font_weight,
         large_text,
         aa_threshold,
-        passes_aa: ratio >= aa_threshold,
-        has_background_image: raw.has_background_image,
+        passes_aa: Some(raw_ratio >= aa_threshold),
+        has_background_image: false,
+        unmeasured: false,
+        unmeasured_reason: None,
     })
 }
 
@@ -319,6 +355,28 @@ fn format_outline(s: &FocusStyleSnapshot) -> String {
     }
 }
 
+/// True only when a computed border shorthand (`"<width> <style> <color>"`)
+/// can actually paint pixels (non-empty/non-none/non-hidden style, width > 0,
+/// and color alpha > 0).
+fn is_visible_border(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let mut parts = trimmed.splitn(3, ' ');
+    let (Some(w), Some(style), Some(color)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let st = style.trim().to_ascii_lowercase();
+    if st.is_empty() || st == "none" || st == "hidden" {
+        return false;
+    }
+    if parse_px(w) <= 0.0 {
+        return false;
+    }
+    match parse_any_color(Some(color.trim())) {
+        Some(c) => c.a.unwrap_or(1.0) > 0.0,
+        None => true,
+    }
+}
+
 fn format_border_side(raw: &str) -> String {
     let trimmed = raw.trim();
     let mut parts = trimmed.splitn(3, ' ');
@@ -332,9 +390,106 @@ fn format_border_side(raw: &str) -> String {
     format!("{w} {style} {hex}")
 }
 
+/// Split a CSS `box-shadow` value into top-level comma-separated shadow layers
+/// without splitting inside `rgb(...)` / `rgba(...)` / `color(...)` parentheses.
+fn split_shadow_layers(s: &str) -> Vec<&str> {
+    let mut layers = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                layers.push(s[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = s[start..].trim();
+    if !tail.is_empty() {
+        layers.push(tail);
+    }
+    layers
+}
+
+/// True only when at least one shadow layer paints visible pixels (non-zero
+/// alpha color AND at least one non-zero offset, blur, or spread length).
 fn is_visible_shadow(s: &str) -> bool {
     let t = s.trim();
-    !t.is_empty() && !t.eq_ignore_ascii_case("none")
+    if t.is_empty() || t.eq_ignore_ascii_case("none") {
+        return false;
+    }
+    for layer in split_shadow_layers(t) {
+        if layer.is_empty() || layer.eq_ignore_ascii_case("none") {
+            continue;
+        }
+        // Extract computed color token (Chrome serializes color first or last,
+        // e.g. `rgba(0, 0, 0, 0) 0px 0px 0px 3px`).
+        let mut color_alpha_ok = true;
+        if let Some(open) = layer.find('(') {
+            if let Some(close_rel) = layer[open..].find(')') {
+                let fn_start = layer[..open]
+                    .rfind(|c: char| c.is_whitespace())
+                    .map(|i| i + 1)
+                    .unwrap_or(0);
+                let color_token = &layer[fn_start..=open + close_rel];
+                if let Some(c) = parse_any_color(Some(color_token)) {
+                    color_alpha_ok = c.a.unwrap_or(1.0) > 0.0;
+                }
+            }
+        } else {
+            for tok in layer.split_whitespace() {
+                if tok.eq_ignore_ascii_case("transparent") {
+                    color_alpha_ok = false;
+                } else if let Some(c) = parse_any_color(Some(tok)) {
+                    color_alpha_ok = c.a.unwrap_or(1.0) > 0.0;
+                }
+            }
+        }
+        if !color_alpha_ok {
+            continue;
+        }
+        // Strip parenthesized color expressions before checking pixel lengths.
+        let mut stripped = String::with_capacity(layer.len());
+        let mut depth = 0usize;
+        for ch in layer.chars() {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                _ if depth == 0 => stripped.push(ch),
+                _ => {}
+            }
+        }
+        let has_nonzero_len = stripped
+            .split_whitespace()
+            .any(|tok| tok.ends_with("px") && parse_px(tok).abs() > 0.01);
+        if has_nonzero_len {
+            return true;
+        }
+    }
+    false
+}
+
+fn colors_visually_differ(a: &str, b: &str) -> bool {
+    let ta = a.trim();
+    let tb = b.trim();
+    if ta == tb {
+        return false;
+    }
+    if let (Some(ca), Some(cb)) = (parse_any_color(Some(ta)), parse_any_color(Some(tb))) {
+        let aa = ca.a.unwrap_or(1.0);
+        let ab = cb.a.unwrap_or(1.0);
+        if aa <= 0.0 && ab <= 0.0 {
+            return false;
+        }
+        return (ca.r - cb.r).abs() > 0.5
+            || (ca.g - cb.g).abs() > 0.5
+            || (ca.b - cb.b).abs() > 0.5
+            || (aa - ab).abs() > 0.01;
+    }
+    true
 }
 
 fn diff_state_indicators(rest: &FocusStyleSnapshot, focused: &FocusStyleSnapshot) -> Vec<String> {
@@ -358,7 +513,7 @@ fn diff_state_indicators(rest: &FocusStyleSnapshot, focused: &FocusStyleSnapshot
     ];
     let changed_sides: Vec<(&str, &str)> = sides
         .iter()
-        .filter(|(_, r, f)| r != f)
+        .filter(|(_, r, f)| r != f && is_visible_border(f))
         .map(|(name, _, f)| (*name, *f))
         .collect();
     if !changed_sides.is_empty() {
@@ -373,7 +528,7 @@ fn diff_state_indicators(rest: &FocusStyleSnapshot, focused: &FocusStyleSnapshot
         }
     }
 
-    if focused.background_color.trim() != rest.background_color.trim() {
+    if colors_visually_differ(&rest.background_color, &focused.background_color) {
         let bg = parse_any_color(Some(&focused.background_color))
             .map(|c| color_to_hex(Some(&c)))
             .filter(|h| !h.is_empty())
@@ -381,7 +536,7 @@ fn diff_state_indicators(rest: &FocusStyleSnapshot, focused: &FocusStyleSnapshot
         indicators.push(format!("background: {bg}"));
     }
 
-    if focused.color.trim() != rest.color.trim() {
+    if colors_visually_differ(&rest.color, &focused.color) {
         let fg = parse_any_color(Some(&focused.color))
             .map(|c| color_to_hex(Some(&c)))
             .filter(|h| !h.is_empty())
@@ -442,15 +597,16 @@ pub fn diff_focus_styles(
     }
 }
 
-/// Record a focusable control whose pseudo-state could not be queried via CDP
-/// (e.g. detached mid-probe or inside an unreachable shadow root) without
-/// fabricating a missing-focus failure.
+/// Record a focusable control whose pseudo-state could not be cleanly compared
+/// (e.g. already focused on an attached page, detached mid-probe, or inside an
+/// unreachable shadow root) without fabricating a missing-focus failure.
 pub fn unmeasured_focus_entry(
     selector: String,
     tag: String,
     role: Option<String>,
     label: Option<String>,
     rest: &FocusStyleSnapshot,
+    reason: &str,
 ) -> FocusEntry {
     FocusEntry {
         selector,
@@ -460,7 +616,7 @@ pub fn unmeasured_focus_entry(
         focus_visible_changed: false,
         focus_changed: false,
         outline_suppressed: false,
-        indicators: vec!["unmeasured".to_string()],
+        indicators: vec![format!("unmeasured ({reason})")],
         outline: format_outline(rest),
         box_shadow: if is_visible_shadow(&rest.box_shadow) {
             rest.box_shadow.trim().to_string()
@@ -521,30 +677,51 @@ pub fn format_element_measure_text(m: &ElementMeasure) -> String {
             if c.meets_44px { "pass" } else { "fail" },
         ));
     }
+    if m.target_size.truncated {
+        out.push_str("  (truncated: interactive children cap reached; later controls were not checked)\n");
+    }
 
+    let unmeasured_part = if m.contrast.unmeasured_count > 0 {
+        format!(", {} unmeasured", m.contrast.unmeasured_count)
+    } else {
+        String::new()
+    };
     out.push_str(&format!(
-        "\nContrast ({} runs, {} failing AA{}):\n",
+        "\nContrast ({} runs, {} failing AA{}{}):\n",
         m.contrast.run_count,
         m.contrast.failing_count,
+        unmeasured_part,
         m.contrast
             .min_ratio
             .map(|r| format!(", min {:.2}:1", r))
             .unwrap_or_default(),
     ));
     for r in &m.contrast.runs {
-        let img_note = if r.has_background_image { " [over background-image]" } else { "" };
-        out.push_str(&format!(
-            "  {:.2}:1 (need {:.1}:1 {}) {} on {} ({:.1}px/{}) \"{}\"{}\n",
-            r.ratio,
-            r.aa_threshold,
-            if r.passes_aa { "pass" } else { "FAIL" },
-            r.fg,
-            r.bg,
-            r.font_size_px,
-            r.font_weight,
-            r.text,
-            img_note,
-        ));
+        if r.unmeasured {
+            let reason = r
+                .unmeasured_reason
+                .as_deref()
+                .unwrap_or("background cannot be determined from background-color");
+            out.push_str(&format!(
+                "  unmeasured ({reason}) fg {} ({:.1}px/{}) \"{}\"\n",
+                r.fg, r.font_size_px, r.font_weight, r.text,
+            ));
+        } else {
+            out.push_str(&format!(
+                "  {:.2}:1 (need {:.1}:1 {}) {} on {} ({:.1}px/{}) \"{}\"\n",
+                r.ratio.unwrap_or(0.0),
+                r.aa_threshold,
+                if r.passes_aa == Some(true) { "pass" } else { "FAIL" },
+                r.fg,
+                r.bg.as_deref().unwrap_or("?"),
+                r.font_size_px,
+                r.font_weight,
+                r.text,
+            ));
+        }
+    }
+    if m.contrast.truncated {
+        out.push_str("  (truncated: text run cap reached; remaining text was not checked)\n");
     }
 
     out.push_str(&format!(
@@ -572,6 +749,9 @@ pub fn format_element_measure_text(m: &ElementMeasure) -> String {
             e.indicators.join("; "),
         ));
     }
+    if m.focus.truncated {
+        out.push_str("  (truncated: focus target cap reached; remaining controls were not checked)\n");
+    }
     for n in &m.notes {
         out.push_str(&format!("\nNote: {n}\n"));
     }
@@ -597,16 +777,13 @@ mod tests {
             has_background_image: false,
         })
         .expect("valid colors");
-        assert!((run.ratio - 1.61).abs() < 0.05, "got {}", run.ratio);
+        assert!((run.ratio.unwrap() - 1.61).abs() < 0.05, "got {:?}", run.ratio);
         assert!(!run.large_text);
         assert_eq!(run.aa_threshold, 4.5);
-        assert!(!run.passes_aa);
+        assert_eq!(run.passes_aa, Some(false));
         assert_eq!(run.fg, "#cccccc");
-        assert_eq!(run.bg, "#ffffff");
+        assert_eq!(run.bg.as_deref(), Some("#ffffff"));
 
-        // Group opacity on an ancestor (#000 bg + #fff text inside opacity: 0.5 on #fff):
-        // bg becomes #808080 and fg stays #ffffff (50% white over 50% white = #ffffff),
-        // giving ~3.95:1 rather than mis-compositing 50% fg onto opaque #000.
         let grouped = compute_contrast_run(&RawContrastRun {
             text: "Faded pill".into(),
             selector: "span".into(),
@@ -621,12 +798,11 @@ mod tests {
             has_background_image: false,
         })
         .expect("valid grouped opacity");
-        assert_eq!(grouped.bg, "#808080");
+        assert_eq!(grouped.bg.as_deref(), Some("#808080"));
         assert_eq!(grouped.fg, "#ffffff");
-        assert!((grouped.ratio - 3.95).abs() < 0.08, "got {}", grouped.ratio);
-        assert!(!grouped.passes_aa);
+        assert!((grouped.ratio.unwrap() - 3.95).abs() < 0.08, "got {:?}", grouped.ratio);
+        assert_eq!(grouped.passes_aa, Some(false));
 
-        // Zero ancestor opacity yields None (invisible text).
         assert!(compute_contrast_run(&RawContrastRun {
             text: "Hidden".into(),
             selector: "span".into(),
@@ -637,6 +813,49 @@ mod tests {
             has_background_image: false,
         })
         .is_none());
+    }
+
+    #[test]
+    fn contrast_marks_background_image_unmeasured_and_compares_unrounded_thresholds() {
+        // Black text over linear-gradient(black, black) on white canvas must NOT pass AA.
+        let over_grad = compute_contrast_run(&RawContrastRun {
+            text: "Hero title".into(),
+            selector: "h1".into(),
+            fg_color: "rgb(0, 0, 0)".into(),
+            layers: vec![AncestorLayer {
+                background_color: Some("rgb(255, 255, 255)".into()),
+                opacity: 1.0,
+            }],
+            font_size_px: 20.0,
+            font_weight: 400,
+            has_background_image: true,
+        })
+        .expect("unmeasured run");
+        assert!(over_grad.unmeasured);
+        assert_eq!(over_grad.passes_aa, None);
+        assert_eq!(over_grad.ratio, None);
+        assert_eq!(over_grad.bg, None);
+
+        // #767776 on #ffffff has raw contrast ~4.4962 (< 4.5) even though round2() is 4.50.
+        let borderline = compute_contrast_run(&RawContrastRun {
+            text: "Borderline".into(),
+            selector: "p".into(),
+            fg_color: "rgb(118, 119, 118)".into(),
+            layers: vec![AncestorLayer {
+                background_color: Some("rgb(255, 255, 255)".into()),
+                opacity: 1.0,
+            }],
+            font_size_px: 14.0,
+            font_weight: 400,
+            has_background_image: false,
+        })
+        .expect("valid borderline");
+        assert_eq!(borderline.ratio, Some(4.5));
+        assert_eq!(borderline.passes_aa, Some(false));
+
+        // 23.96px rounds to 24.0px for display but fails the raw 24px target-size threshold.
+        assert!(!ElementBox::meets_px(23.96, 24.0, 24.0));
+        assert!(ElementBox::meets_px(24.0, 24.0, 24.0));
     }
 
     #[test]
@@ -656,21 +875,21 @@ mod tests {
         .expect("valid colors");
         assert!(run.large_text);
         assert_eq!(run.aa_threshold, 3.0);
-        assert!(run.passes_aa);
+        assert_eq!(run.passes_aa, Some(true));
     }
 
     #[test]
-    fn focus_detects_outline_box_shadow_single_border_side_and_suppressed() {
+    fn focus_detects_visible_indicators_and_rejects_invisible_borders_and_shadows() {
         let rest = FocusStyleSnapshot {
             outline_style: "none".into(),
             outline_width: "0px".into(),
             outline_color: "rgb(0, 0, 0)".into(),
             outline_offset: "0px".into(),
             box_shadow: "rgba(0, 0, 0, 0.1) 0px 1px 2px 0px".into(),
-            border_top: "0px none rgb(0, 0, 0)".into(),
-            border_right: "0px none rgb(0, 0, 0)".into(),
+            border_top: "0px solid rgba(0, 0, 0, 0)".into(),
+            border_right: "0px solid rgba(0, 0, 0, 0)".into(),
             border_bottom: "1px solid rgb(200, 200, 200)".into(),
-            border_left: "0px none rgb(0, 0, 0)".into(),
+            border_left: "0px solid rgba(0, 0, 0, 0)".into(),
             background_color: "rgb(255, 255, 255)".into(),
             color: "rgb(20, 20, 20)".into(),
             text_decoration_line: "none".into(),
@@ -703,10 +922,73 @@ mod tests {
         assert!(e3.focus_visible_changed);
         assert_eq!(e3.indicators, vec!["border-bottom: 2px solid #0b5fff"]);
 
-        // Case 4: outline: none with unchanged rest box-shadow -> missing!
-        let e4 = diff_focus_styles("button.bad".into(), "button".into(), None, None, &rest, &rest, &rest);
-        assert!(!e4.focus_visible_changed);
+        // Case 4: invisible 0px border-color change + transparent/zero-size shadow must NOT pass!
+        let mut invisible = rest.clone();
+        invisible.border_top = "0px solid rgb(11, 95, 255)".into();
+        invisible.box_shadow = "rgba(11, 95, 255, 0) 0px 0px 0px 3px, rgb(11, 95, 255) 0px 0px 0px 0px".into();
+        let e4 = diff_focus_styles("button.ghost".into(), "button".into(), None, None, &rest, &invisible, &invisible);
+        assert!(!e4.focus_visible_changed, "{:?}", e4.indicators);
         assert!(e4.outline_suppressed);
         assert_eq!(e4.indicators, vec!["none"]);
+    }
+
+    #[test]
+    fn text_output_warns_when_sections_are_truncated_or_unmeasured() {
+        let m = ElementMeasure {
+            url: "http://localhost:5173".into(),
+            selector: ".card".into(),
+            matched_count: 1,
+            viewport: ViewportSize { width: 1280, height: 800 },
+            element: ElementIdentity {
+                tag: "section".into(),
+                role: None,
+                label: None,
+                selector: "section.card".into(),
+                rect: ElementBox { x: 0.0, y: 0.0, width: 400.0, height: 200.0 },
+            },
+            target_size: TargetSizeReport {
+                rect: ElementBox { x: 0.0, y: 0.0, width: 400.0, height: 200.0 },
+                interactive: false,
+                meets_24px: true,
+                meets_44px: true,
+                interactive_children: Vec::new(),
+                truncated: true,
+            },
+            contrast: ContrastReport {
+                run_count: 1,
+                failing_count: 0,
+                unmeasured_count: 1,
+                min_ratio: None,
+                runs: vec![ContrastRun {
+                    text: "Hero".into(),
+                    selector: "h1".into(),
+                    ratio: None,
+                    fg: "#000000".into(),
+                    bg: None,
+                    font_size_px: 32.0,
+                    font_weight: 700,
+                    large_text: true,
+                    aa_threshold: 3.0,
+                    passes_aa: None,
+                    has_background_image: true,
+                    unmeasured: true,
+                    unmeasured_reason: Some("over background-image or gradient".into()),
+                }],
+                truncated: true,
+            },
+            focus: FocusReport {
+                focusable_count: 0,
+                missing_visible_focus_count: 0,
+                entries: Vec::new(),
+                truncated: true,
+                note: None,
+            },
+            notes: Vec::new(),
+        };
+        let text = format_element_measure_text(&m);
+        assert!(text.contains("interactive children cap reached"), "{text}");
+        assert!(text.contains("text run cap reached"), "{text}");
+        assert!(text.contains("focus target cap reached"), "{text}");
+        assert!(text.contains("unmeasured (over background-image or gradient)"), "{text}");
     }
 }

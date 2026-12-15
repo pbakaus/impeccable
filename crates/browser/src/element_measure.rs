@@ -24,11 +24,12 @@ use crate::{split_scan_url, BrowserEngine};
 
 const NAV_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_VIEWPORT: Viewport = Viewport { width: 1280, height: 800 };
+const NO_TRANSITIONS: &str = "*,*::before,*::after{transition:none!important}";
 
 /// JS probe run once against the target selector to collect element identity,
-/// bounding box, interactive children, visible text runs (with ancestor
-/// background stack & opacity), and rest focus styles + unique selectors for
-/// CDP pseudo-state forcing.
+/// bounding box, interactive children, visible text runs (including form
+/// control values/placeholders, with ancestor background & opacity layers),
+/// and rest focus styles + unique selectors for CDP pseudo-state forcing.
 const MEASURE_JS: &str = r#"((selector) => {
   const INTERACTIVE_SEL = [
     'a[href]', 'button', 'input:not([type="hidden"])', 'select', 'textarea',
@@ -36,6 +37,12 @@ const MEASURE_JS: &str = r#"((selector) => {
     '[role="link"]', '[role="checkbox"]', '[role="radio"]', '[role="switch"]',
     '[role="tab"]', '[role="menuitem"]', '[role="option"]', '[role="combobox"]',
     '[role="slider"]', '[contenteditable]:not([contenteditable="false"])'
+  ].join(',');
+
+  const FORM_TEXT_SEL = [
+    'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="image"])',
+    'textarea',
+    'select'
   ].join(',');
 
   const SKIP_TEXT_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG']);
@@ -160,6 +167,9 @@ const MEASURE_JS: &str = r#"((selector) => {
 
   const isInertOrDisabled = (el) => {
     if (Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true') return true;
+    try {
+      if (el.matches(':disabled')) return true;
+    } catch {}
     if (typeof el.closest === 'function' && el.closest('[inert]')) return true;
     return false;
   };
@@ -167,7 +177,6 @@ const MEASURE_JS: &str = r#"((selector) => {
   const isInteractive = (el) => {
     try {
       if (!el.matches(INTERACTIVE_SEL)) return false;
-      // Exclude elements whose only interactive signal is a negative tabindex (e.g. tabindex="-1" or "-2").
       const ti = el.getAttribute('tabindex');
       if (ti !== null && parseInt(ti, 10) < 0) {
         const nativeOrRole = el.matches(
@@ -179,6 +188,14 @@ const MEASURE_JS: &str = r#"((selector) => {
     } catch {
       return false;
     }
+  };
+
+  const isAlreadyFocused = (el) => {
+    if (document.activeElement === el) return true;
+    try {
+      if (el.matches(':focus') || el.matches(':focus-visible')) return true;
+    } catch {}
+    return false;
   };
 
   const readFocusStyle = (el) => {
@@ -197,6 +214,29 @@ const MEASURE_JS: &str = r#"((selector) => {
       color: cs.color || '',
       textDecorationLine: cs.textDecorationLine || 'none'
     };
+  };
+
+  const collectLayers = (owner, ownerCs) => {
+    const layers = [];
+    let hasBackgroundImage = false;
+    let cur = owner;
+    while (cur && cur.nodeType === 1) {
+      const ccs = cur === owner ? ownerCs : getComputedStyle(cur);
+      const rawOp = parseFloat(ccs.opacity);
+      const opacity = Number.isNaN(rawOp) ? 1.0 : Math.max(0, Math.min(1, rawOp));
+      const bg =
+        ccs.backgroundColor &&
+        ccs.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+        ccs.backgroundColor !== 'transparent'
+          ? ccs.backgroundColor
+          : null;
+      layers.unshift({ backgroundColor: bg, opacity });
+      if (ccs.backgroundImage && ccs.backgroundImage !== 'none') {
+        hasBackgroundImage = true;
+      }
+      cur = cur.parentElement;
+    }
+    return { layers, hasBackgroundImage };
   };
 
   const rectObj = (el) => {
@@ -225,7 +265,7 @@ const MEASURE_JS: &str = r#"((selector) => {
     };
   });
 
-  // 2. Visible text contrast runs (grouped per owning element)
+  // 2. Visible text contrast runs (DOM text nodes + rendered form control text)
   const MAX_RUNS = 80;
   const runMap = new Map();
   let runsTruncated = false;
@@ -253,25 +293,7 @@ const MEASURE_JS: &str = r#"((selector) => {
     }
 
     const cs = getComputedStyle(owner);
-    const layers = [];
-    let hasBackgroundImage = false;
-    let cur = owner;
-    while (cur && cur.nodeType === 1) {
-      const ccs = cur === owner ? cs : getComputedStyle(cur);
-      const rawOp = parseFloat(ccs.opacity);
-      const opacity = Number.isNaN(rawOp) ? 1.0 : Math.max(0, Math.min(1, rawOp));
-      const bg =
-        ccs.backgroundColor &&
-        ccs.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
-        ccs.backgroundColor !== 'transparent'
-          ? ccs.backgroundColor
-          : null;
-      layers.unshift({ backgroundColor: bg, opacity });
-      if (ccs.backgroundImage && ccs.backgroundImage !== 'none') {
-        hasBackgroundImage = true;
-      }
-      cur = cur.parentElement;
-    }
+    const { layers, hasBackgroundImage } = collectLayers(owner, cs);
     runMap.set(owner, {
       text: trimText(txt, 80),
       selector: shortSel(owner),
@@ -279,6 +301,66 @@ const MEASURE_JS: &str = r#"((selector) => {
       layers,
       fontSizePx: parseFloat(cs.fontSize) || 16,
       fontWeight: parseInt(cs.fontWeight, 10) || 400,
+      hasBackgroundImage
+    });
+  }
+
+  // Also measure displayed value / placeholder / selected-option text on form controls.
+  const formControls = [];
+  try {
+    if (root.matches(FORM_TEXT_SEL)) formControls.push(root);
+    for (const el of root.querySelectorAll(FORM_TEXT_SEL)) {
+      if (!formControls.includes(el)) formControls.push(el);
+    }
+  } catch {}
+  for (const el of formControls) {
+    if (runMap.has(el) || !isVisible(el)) continue;
+    const tag = el.tagName.toLowerCase();
+    let displayText = '';
+    let isPlaceholder = false;
+    if (tag === 'select') {
+      const opt = el.selectedOptions && el.selectedOptions[0];
+      displayText = trimText(opt ? opt.textContent || '' : '', 80);
+    } else {
+      const rawVal = typeof el.value === 'string' ? el.value : '';
+      const ty = (el.getAttribute('type') || 'text').toLowerCase();
+      if (rawVal.trim()) {
+        displayText = ty === 'password' ? '•'.repeat(Math.min(rawVal.length, 8)) : trimText(rawVal, 80);
+      } else {
+        const ph = el.getAttribute('placeholder') || '';
+        if (ph.trim()) {
+          displayText = trimText(ph, 80);
+          isPlaceholder = true;
+        }
+      }
+    }
+    if (!displayText) continue;
+    if (runMap.size >= MAX_RUNS) {
+      runsTruncated = true;
+      break;
+    }
+    const cs = getComputedStyle(el);
+    const { layers, hasBackgroundImage } = collectLayers(el, cs);
+    let fgColor = cs.color || 'rgb(0, 0, 0)';
+    let fontSizePx = parseFloat(cs.fontSize) || 16;
+    let fontWeight = parseInt(cs.fontWeight, 10) || 400;
+    if (isPlaceholder) {
+      const pcs = getComputedStyle(el, '::placeholder');
+      if (pcs && pcs.color) fgColor = pcs.color;
+      if (pcs && parseFloat(pcs.fontSize)) fontSizePx = parseFloat(pcs.fontSize);
+      if (pcs && parseInt(pcs.fontWeight, 10)) fontWeight = parseInt(pcs.fontWeight, 10);
+      const pop = pcs ? parseFloat(pcs.opacity) : 1;
+      if (!Number.isNaN(pop) && pop < 1) {
+        layers.push({ backgroundColor: null, opacity: Math.max(0, Math.min(1, pop)) });
+      }
+    }
+    runMap.set(el, {
+      text: displayText,
+      selector: shortSel(el),
+      fgColor,
+      layers,
+      fontSizePx,
+      fontWeight,
       hasBackgroundImage
     });
   }
@@ -299,6 +381,7 @@ const MEASURE_JS: &str = r#"((selector) => {
     tag: el.tagName.toLowerCase(),
     role: implicitRole(el),
     label: labelOf(el),
+    alreadyFocused: isAlreadyFocused(el),
     rest: readFocusStyle(el)
   }));
 
@@ -459,8 +542,8 @@ fn measure_on_page(
         height: raw["viewport"]["height"].as_u64().unwrap_or(800) as u32,
     };
 
-    let parse_box = |v: &Value| {
-        ElementBox::rounded(
+    let raw_box = |v: &Value| {
+        (
             v["x"].as_f64().unwrap_or(0.0),
             v["y"].as_f64().unwrap_or(0.0),
             v["width"].as_f64().unwrap_or(0.0),
@@ -469,7 +552,8 @@ fn measure_on_page(
     };
     let opt_str = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
 
-    let root_rect = parse_box(&raw["element"]["box"]);
+    let (rx, ry, rw, rh) = raw_box(&raw["element"]["box"]);
+    let root_rect = ElementBox::rounded(rx, ry, rw, rh);
     let element = ElementIdentity {
         tag: raw["element"]["tag"].as_str().unwrap_or("").to_string(),
         role: opt_str(&raw["element"]["role"]),
@@ -483,7 +567,8 @@ fn measure_on_page(
         .map(|arr| {
             arr.iter()
                 .map(|c| {
-                    let b = parse_box(c);
+                    let (cx, cy, cw, ch) = raw_box(c);
+                    let b = ElementBox::rounded(cx, cy, cw, ch);
                     InteractiveChild {
                         selector: c["selector"].as_str().unwrap_or("").to_string(),
                         tag: c["tag"].as_str().unwrap_or("").to_string(),
@@ -493,8 +578,9 @@ fn measure_on_page(
                         height: b.height,
                         x: b.x,
                         y: b.y,
-                        meets_24px: b.meets_24px(),
-                        meets_44px: b.meets_44px(),
+                        // Compare unrounded dimensions against WCAG target-size thresholds.
+                        meets_24px: ElementBox::meets_px(cw, ch, 24.0),
+                        meets_44px: ElementBox::meets_px(cw, ch, 44.0),
                     }
                 })
                 .collect()
@@ -504,8 +590,8 @@ fn measure_on_page(
     let target_size = TargetSizeReport {
         rect: root_rect,
         interactive: raw["rootInteractive"].as_bool().unwrap_or(false),
-        meets_24px: root_rect.meets_24px(),
-        meets_44px: root_rect.meets_44px(),
+        meets_24px: ElementBox::meets_px(rw, rh, 24.0),
+        meets_44px: ElementBox::meets_px(rw, rh, 44.0),
         interactive_children,
         truncated: raw["childrenTruncated"].as_bool().unwrap_or(false),
     };
@@ -542,11 +628,13 @@ fn measure_on_page(
             }
         }
     }
-    let min_ratio = runs.iter().map(|r| r.ratio).reduce(f64::min);
-    let failing_count = runs.iter().filter(|r| !r.passes_aa).count();
+    let min_ratio = runs.iter().filter_map(|r| r.ratio).reduce(f64::min);
+    let failing_count = runs.iter().filter(|r| r.passes_aa == Some(false)).count();
+    let unmeasured_count = runs.iter().filter(|r| r.unmeasured).count();
     let contrast = ContrastReport {
         run_count: runs.len(),
         failing_count,
+        unmeasured_count,
         min_ratio,
         runs,
         truncated: raw["runsTruncated"].as_bool().unwrap_or(false),
@@ -585,19 +673,39 @@ fn measure_focus_targets(
         });
     }
 
-    page.element_focus_command("DOM.enable", json!({}))
+    page.state_command("DOM.enable", json!({}))
         .map_err(|e| EngineError::new(e.message))?;
-    let css_enabled = page.element_focus_command("CSS.enable", json!({}));
-    if let Err(e) = css_enabled {
-        let _ = page.element_focus_command("DOM.disable", json!({}));
+    if let Err(e) = page.state_command("CSS.enable", json!({})) {
+        let _ = page.state_command("DOM.disable", json!({}));
         return Err(EngineError::new(e.message));
+    }
+
+    // Disable CSS transitions temporarily via an inspector stylesheet (never a
+    // page-authored DOM element) so delayed or animated focus rings settle
+    // immediately before computed styles are read.
+    let sheet_id = page
+        .state_command("CSS.createStyleSheet", json!({}))
+        .ok()
+        .and_then(|v| v["styleSheetId"].as_str().map(str::to_string));
+    if let Some(ref id) = sheet_id {
+        let _ = page.state_command(
+            "CSS.setStyleSheetText",
+            json!({ "styleSheetId": id, "text": NO_TRANSITIONS }),
+        );
     }
 
     let result = measure_focus_targets_inner(page, targets, truncated);
 
-    // Always disable CSS/DOM inspector domains so attached --cdp pages stay clean.
-    let _ = page.element_focus_command("CSS.disable", json!({}));
-    let _ = page.element_focus_command("DOM.disable", json!({}));
+    // Always restore transitions and disable CSS/DOM inspector domains so
+    // attached --cdp pages stay untouched.
+    if let Some(ref id) = sheet_id {
+        let _ = page.state_command(
+            "CSS.setStyleSheetText",
+            json!({ "styleSheetId": id, "text": "" }),
+        );
+    }
+    let _ = page.state_command("CSS.disable", json!({}));
+    let _ = page.state_command("DOM.disable", json!({}));
     result
 }
 
@@ -607,7 +715,7 @@ fn measure_focus_targets_inner(
     truncated: bool,
 ) -> Result<FocusReport, EngineError> {
     let doc = page
-        .element_focus_command("DOM.getDocument", json!({ "depth": 0 }))
+        .state_command("DOM.getDocument", json!({ "depth": 0 }))
         .map_err(|e| EngineError::new(e.message))?;
     let root_node_id = doc["root"]["nodeId"]
         .as_i64()
@@ -622,11 +730,24 @@ fn measure_focus_targets_inner(
         let tag = t["tag"].as_str().unwrap_or("").to_string();
         let role = opt_str(&t["role"]);
         let label = opt_str(&t["label"]);
+        let already_focused = t["alreadyFocused"].as_bool().unwrap_or(false);
         let rest: FocusStyleSnapshot =
             serde_json::from_value(t["rest"].clone()).unwrap_or_default();
 
+        if already_focused {
+            entries.push(unmeasured_focus_entry(
+                selector,
+                tag,
+                role,
+                label,
+                &rest,
+                "already focused at capture",
+            ));
+            continue;
+        }
+
         let node_id = page
-            .element_focus_command(
+            .state_command(
                 "DOM.querySelector",
                 json!({ "nodeId": root_node_id, "selector": unique_path }),
             )
@@ -635,7 +756,14 @@ fn measure_focus_targets_inner(
             .filter(|&id| id > 0);
 
         let Some(node_id) = node_id else {
-            entries.push(unmeasured_focus_entry(selector, tag, role, label, &rest));
+            entries.push(unmeasured_focus_entry(
+                selector,
+                tag,
+                role,
+                label,
+                &rest,
+                "node not reachable via DOM.querySelector",
+            ));
             continue;
         };
 
@@ -643,7 +771,7 @@ fn measure_focus_targets_inner(
         let read_expr = format!("{READ_FOCUS_STYLE_JS}({path_json})");
 
         let fv = (|| -> Option<FocusStyleSnapshot> {
-            page.element_focus_command(
+            page.state_command(
                 "CSS.forcePseudoState",
                 json!({ "nodeId": node_id, "forcedPseudoClasses": ["focus-visible", "focus"] }),
             )
@@ -653,7 +781,7 @@ fn measure_focus_targets_inner(
         })();
 
         let f_only = (|| -> Option<FocusStyleSnapshot> {
-            page.element_focus_command(
+            page.state_command(
                 "CSS.forcePseudoState",
                 json!({ "nodeId": node_id, "forcedPseudoClasses": ["focus"] }),
             )
@@ -663,7 +791,7 @@ fn measure_focus_targets_inner(
         })();
 
         // Always restore forced pseudo-state so attached pages stay untouched.
-        let _ = page.element_focus_command(
+        let _ = page.state_command(
             "CSS.forcePseudoState",
             json!({ "nodeId": node_id, "forcedPseudoClasses": [] }),
         );
@@ -673,7 +801,14 @@ fn measure_focus_targets_inner(
                 entries.push(diff_focus_styles(selector, tag, role, label, &rest, &fv, &f_only));
             }
             _ => {
-                entries.push(unmeasured_focus_entry(selector, tag, role, label, &rest));
+                entries.push(unmeasured_focus_entry(
+                    selector,
+                    tag,
+                    role,
+                    label,
+                    &rest,
+                    "pseudo-state style probe failed",
+                ));
             }
         }
     }
@@ -685,7 +820,7 @@ fn measure_focus_targets_inner(
         .count();
     let note = if unmeasured_count > 0 {
         Some(format!(
-            "{unmeasured_count} focusable control(s) could not be probed for pseudo-states"
+            "{unmeasured_count} focusable control(s) could not be compared cleanly against an unfocused baseline"
         ))
     } else {
         None
