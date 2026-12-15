@@ -99,6 +99,17 @@ async function readJsonWithSignal(res, signal) {
   });
 }
 
+/** Creates an AbortController with a ref'd timer so Node 22 and Node 24 both honor deadlines even on synthetic streams. */
+function withTimeoutSignal(ms) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    const err = new Error(`request timed out after ${ms}ms`);
+    err.name = 'TimeoutError';
+    controller.abort(err);
+  }, Math.max(1, ms));
+  return { signal: controller.signal, clear: () => clearTimeout(timer) };
+}
+
 /**
  * Checks whether impeccable@<version> is already on npm without warming the
  * 300s Cloudflare cache on /impeccable (the per-version route is dynamic).
@@ -112,19 +123,23 @@ export async function npmVersionPublished(version, {
   if (!VERSION_RE.test(version ?? '')) throw new Error(`invalid version: ${version}`);
   const base = registry.replace(/\/$/, '');
   const url = `${base}/impeccable/${encodeURIComponent(version)}`;
-  const signal = AbortSignal.timeout(Math.max(1, timeoutMs));
-  const res = await fetchImpl(url, {
-    redirect: 'error',
-    signal,
-    headers: { accept: 'application/json', 'cache-control': 'no-cache' },
-  });
-  if (res.status === 404) return false;
-  if (!res.ok) throw new Error(`registry probe failed for impeccable@${version}: HTTP ${res.status}`);
-  const doc = await readJsonWithSignal(res, signal);
-  if (doc?.name !== 'impeccable' || doc?.version !== version) {
-    throw new Error(`unexpected registry payload for impeccable@${version}: got ${doc?.name}@${doc?.version}`);
+  const { signal, clear } = withTimeoutSignal(timeoutMs);
+  try {
+    const res = await fetchImpl(url, {
+      redirect: 'error',
+      signal,
+      headers: { accept: 'application/json', 'cache-control': 'no-cache' },
+    });
+    if (res.status === 404) return false;
+    if (!res.ok) throw new Error(`registry probe failed for impeccable@${version}: HTTP ${res.status}`);
+    const doc = await readJsonWithSignal(res, signal);
+    if (doc?.name !== 'impeccable' || doc?.version !== version) {
+      throw new Error(`unexpected registry payload for impeccable@${version}: got ${doc?.name}@${doc?.version}`);
+    }
+    return true;
+  } finally {
+    clear();
   }
-  return true;
 }
 
 /**
@@ -155,7 +170,7 @@ export async function waitForNpmBetaTag(version, {
     }
     attempt += 1;
     const url = `${base}/impeccable?t=${now()}-${attempt}`;
-    const signal = AbortSignal.timeout(Math.max(1, Math.min(requestTimeoutMs, remaining > 0 ? remaining : 1)));
+    const { signal, clear } = withTimeoutSignal(Math.min(requestTimeoutMs, remaining > 0 ? remaining : 1));
     let doc = null;
     try {
       const res = await fetchImpl(url, {
@@ -173,6 +188,8 @@ export async function waitForNpmBetaTag(version, {
         throw err;
       }
       if (now() >= deadline) throw err;
+    } finally {
+      clear();
     }
     if (doc !== null) {
       const tags = doc?.['dist-tags'];
