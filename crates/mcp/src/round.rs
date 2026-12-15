@@ -4,6 +4,7 @@
 //!
 //! [`interaction`] is the one place that knows the card's shape: the service's `looks` kind, which carries what a pick
 //! carries, one variant per look, lettered in the order drawn.
+use crate::confined::{clean_relative, clean_relative_dir, ConfinedDir, FileId, OpenError};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
@@ -222,21 +223,51 @@ pub fn read(cwd: &Path, path: &str, late: bool) -> Result<Round, String> {
 /// Like [`read`], skipping optional HTML sketch reads entirely when `sketches` is false (e.g. when the session does
 /// not advertise `artifact.create`).
 pub fn read_with_sketches(cwd: &Path, path: &str, late: bool, sketches: bool) -> Result<Round, String> {
-    let file = cwd.join(path);
-    // A round belongs to the project the agent works in: a payload elsewhere (`~/round.json`) would make every
-    // picture beside it uploadable.
-    // Named relative to the working folder, with no way up, and still inside it once links are followed.
-    let named = Path::new(path);
-    let plain = !named.is_absolute() && named.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
-    let within = cwd.canonicalize().ok().zip(file.canonicalize().ok()).is_some_and(|(root, real)| real.starts_with(root));
-    if !plain || (file.exists() && !within) {
+    if path.starts_with('/') || path.starts_with('\\') || clean_relative(Path::new(path)).is_none() {
         return Err(format!("{path} is outside your working folder. A round's payload sits in the project."));
     }
-    let bytes = plain_file(&file, path, MAX_PAYLOAD, "a payload is at most 512 KB")?;
-    let since = std::fs::metadata(&file).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+    let cwd_dir = ConfinedDir::open_root(cwd).map_err(|_| format!("There's no file at {path}."))?;
+    read_pinned_in(&cwd_dir, path, late, sketches).map(|(round, _)| round)
+}
+
+/// Like [`read_with_sketches`], using an already-pinned session working-directory handle and returning the pinned
+/// payload-folder handle so background watchers stay anchored to the exact same directory inode.
+pub(crate) fn read_pinned_in(
+    cwd_dir: &ConfinedDir,
+    path: &str,
+    late: bool,
+    sketches: bool,
+) -> Result<(Round, std::sync::Arc<ConfinedDir>), String> {
+    // A round belongs to the project the agent works in: a payload elsewhere (`~/round.json`) would make every
+    // picture beside it uploadable. Every open below runs through the pinned directory handle with no symlink traversal.
+    let outside_cwd = || format!("{path} is outside your working folder. A round's payload sits in the project.");
+    if path.starts_with('/') || path.starts_with('\\') {
+        return Err(outside_cwd());
+    }
+    let Some(clean_payload) = clean_relative(Path::new(path)) else {
+        return Err(outside_cwd());
+    };
+    let payload_dir = clean_payload.parent().and_then(clean_relative_dir).unwrap_or_default();
+    let Some(payload_name) = clean_payload.file_name() else {
+        return Err(outside_cwd());
+    };
+    let folder_dir = match cwd_dir.open_dir(&payload_dir) {
+        Ok(d) => d,
+        Err(OpenError::Symlink) => return Err(outside_cwd()),
+        Err(OpenError::NotFound | OpenError::NotDirectory) => return Err(format!("There's no file at {path}.")),
+        Err(OpenError::NotRegularFile) => return Err(format!("{path} isn't a plain file (a symlink or folder can't be sent).")),
+        Err(OpenError::Io(e)) => return Err(format!("Couldn't read {path}: {e}.")),
+    };
+    let opened_payload = match folder_dir.open_file(Path::new(payload_name)) {
+        Ok(f) => f,
+        Err(OpenError::NotFound | OpenError::NotDirectory) => return Err(format!("There's no file at {path}.")),
+        Err(OpenError::Symlink) => return Err(format!("{path} is outside your working folder (a symlink can't be sent).")),
+        Err(OpenError::NotRegularFile) => return Err(format!("{path} isn't a plain file (a symlink or folder can't be sent).")),
+        Err(OpenError::Io(e)) => return Err(format!("Couldn't read {path}: {e}.")),
+    };
+    let since = opened_payload.modified().unwrap_or(std::time::UNIX_EPOCH);
+    let bytes = opened_payload.read_bytes(path, MAX_PAYLOAD, "a payload is at most 512 KB")?;
     let payload: Value = serde_json::from_slice(&bytes).map_err(|_| format!("{path} isn't JSON."))?;
-    // Pictures come only from the payload's own folder: resolved, so `..`, an absolute path or a link out is seen.
-    let folder = file.parent().and_then(|p| p.canonicalize().ok()).ok_or_else(|| format!("There's no file at {path}."))?;
     let mut cards: Vec<(String, &Value)> = Vec::new();
     for option in payload["options"].as_array().map(Vec::as_slice).unwrap_or_default() {
         // A declined card is never drawn.
@@ -263,10 +294,10 @@ pub fn read_with_sketches(cwd: &Path, path: &str, late: bool, sketches: bool) ->
         let Some(named) = card["picture"].as_str().filter(|p| !p.trim().is_empty()) else {
             return Err(format!("{path}: look {id} needs a picture, a png or webp in the payload's folder."));
         };
-        let picture = picture(cwd, &folder, named, path, since, late)?;
+        let picture = picture(cwd_dir, &folder_dir, &payload_dir, named, path, since, late)?;
         let sketch = if sketches {
             match card["html"].as_str().map(str::trim).filter(|p| !p.is_empty()) {
-                Some(html_path) => read_sketch(cwd, &folder, html_path, path, since, late, &mut asset_budget)?,
+                Some(html_path) => read_sketch(cwd_dir, &folder_dir, &payload_dir, html_path, since, late, &mut asset_budget)?,
                 None => None,
             }
         } else {
@@ -283,22 +314,59 @@ pub fn read_with_sketches(cwd: &Path, path: &str, late: bool, sketches: bool) ->
         }
         sketch_assets.clear();
     }
-    Ok(Round { title, looks, sketch_assets })
+    Ok((Round { title, looks, sketch_assets }, std::sync::Arc::new(folder_dir)))
+}
+
+/// Resolve a payload-referenced path to a clean relative path beneath the payload's folder, refusing paths
+/// that escape or point to an existing entry in the working folder outside the payload's folder.
+fn resolve_in_folder(
+    cwd_dir: &ConfinedDir,
+    folder_dir: &ConfinedDir,
+    payload_dir: &Path,
+    named: &str,
+    outside: &dyn Fn() -> String,
+) -> Result<std::path::PathBuf, String> {
+    if has_url_scheme(named) || named.starts_with('/') || named.starts_with('\\') {
+        return Err(outside());
+    }
+    let Some(clean_named) = clean_relative(Path::new(named)) else {
+        return Err(outside());
+    };
+    if !payload_dir.as_os_str().is_empty() {
+        if let Ok(stripped) = clean_named.strip_prefix(payload_dir) {
+            if !stripped.as_os_str().is_empty() {
+                // Prefer the working-folder-relative path (`round/a.png` -> `a.png` in `round/`),
+                // falling back to the nested folder-relative file (`round/round/a.png`) when only it exists.
+                if folder_dir.entry_exists(stripped) || !folder_dir.entry_exists(&clean_named) {
+                    return Ok(stripped.to_path_buf());
+                }
+                return Ok(clean_named);
+            }
+        }
+        if cwd_dir.entry_exists(&clean_named) {
+            return Err(outside());
+        }
+    }
+    Ok(clean_named)
 }
 
 /// One look's picture: a plain png or webp that sits inside the payload's folder, within the service's cap.
-fn picture(cwd: &Path, folder: &Path, named: &str, path: &str, since: std::time::SystemTime, late: bool) -> Result<Shot, String> {
-    // Named from the working folder, as the payload's other files are, or from the payload's own folder, where
-    // agents put a shot's path first (walked): either way it must resolve inside that folder.
-    let file = Some(cwd.join(named)).filter(|f| std::fs::symlink_metadata(f).is_ok()).unwrap_or_else(|| folder.join(named));
-    let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+fn picture(
+    cwd_dir: &ConfinedDir,
+    folder_dir: &ConfinedDir,
+    payload_dir: &Path,
+    named: &str,
+    path: &str,
+    since: std::time::SystemTime,
+    late: bool,
+) -> Result<Shot, String> {
+    let ext = Path::new(named).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     let (format, content_type) = match ext.as_str() {
         "png" => ("png", "image/png"),
         "webp" => ("webp", "image/webp"),
         _ => return Err(format!("{named} isn't a png or webp.")),
     };
     let outside = || format!("{named} is outside the payload's folder. A round's pictures sit beside its payload.");
-    let inside = |file: &Path| file.canonicalize().is_ok_and(|real| real.parent().is_some_and(|p| p.starts_with(folder)));
     let display = |rel: &Path| -> String {
         let joined = match Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
             Some(parent) => parent.join(rel),
@@ -306,106 +374,75 @@ fn picture(cwd: &Path, folder: &Path, named: &str, path: &str, since: std::time:
         };
         joined.to_string_lossy().replace('\\', "/")
     };
-    match std::fs::symlink_metadata(&file) {
-        Err(_) => {
-            // Not shot yet: the card posts now and this look lands once its shot does. Named with no way up, from the
-            // payload's folder (or from the working folder through it), so it can only land inside that folder.
-            let clean = |p: &Path| -> Option<std::path::PathBuf> {
-                if p.is_absolute() {
-                    return None;
-                }
-                let mut out = std::path::PathBuf::new();
-                for c in p.components() {
-                    match c {
-                        std::path::Component::Normal(part) => out.push(part),
-                        std::path::Component::CurDir => {}
-                        _ => return None,
-                    }
-                }
-                (!out.as_os_str().is_empty()).then_some(out)
-            };
-            let Some(clean_named) = clean(Path::new(named)) else {
-                return Err(outside());
-            };
-            let payload_dir = Path::new(path).parent().and_then(clean).unwrap_or_default();
-            let rel = clean_named
-                .strip_prefix(&payload_dir)
-                .ok()
-                .filter(|r| !r.as_os_str().is_empty())
-                .unwrap_or(clean_named.as_path());
-            return Ok(Shot::Later { file: folder.join(rel), named: display(rel), root: folder.to_path_buf(), since });
+    let rel = resolve_in_folder(cwd_dir, folder_dir, payload_dir, named, &outside)?;
+    let opened = match folder_dir.open_file(&rel) {
+        Ok(f) => f,
+        Err(OpenError::NotFound | OpenError::NotDirectory) => {
+            return Ok(Shot::Later {
+                file: folder_dir.root_path().join(&rel),
+                named: display(&rel),
+                root: folder_dir.root_path().to_path_buf(),
+                since,
+            });
         }
-        Ok(lmeta) => {
-            if !inside(&file) {
-                return Err(outside());
-            }
-            if !lmeta.file_type().is_file() {
-                return Err(format!("{named} isn't a plain file (a symlink or folder can't be sent)."));
-            }
-            // In post-first mode, a file older than the payload is an earlier round's (the same card id, `canon` above
-            // all, shoots to the same path): this round's shot is still to come.
-            if late && lmeta.modified().is_ok_and(|at| at < since) {
-                let real = file.canonicalize().map_err(|_| outside())?;
-                let shown = display(real.strip_prefix(folder).map_err(|_| outside())?);
-                return Ok(Shot::Later { file: real, named: shown, root: folder.to_path_buf(), since });
-            }
+        Err(OpenError::Symlink) => {
+            return Err(format!("{named} isn't a plain file inside the payload's folder (a symlink outside the payload's folder can't be sent)."));
         }
+        Err(OpenError::NotRegularFile) => {
+            return Err(format!("{named} isn't a plain file (a symlink or folder can't be sent)."));
+        }
+        Err(OpenError::Io(e)) => return Err(format!("Couldn't read {named}: {e}.")),
+    };
+    // In post-first mode, a file older than the payload is an earlier round's (the same card id, `canon` above
+    // all, shoots to the same path): this round's shot is still to come.
+    if late && opened.modified().is_some_and(|at| at < since) {
+        return Ok(Shot::Later {
+            file: folder_dir.root_path().join(&rel),
+            named: display(&rel),
+            root: folder_dir.root_path().to_path_buf(),
+            since,
+        });
     }
-    let bytes = plain_file(&file, named, MAX_SOURCE, "a round's picture is at most 20 MB")?;
-    // Looked at again once read: a folder on the way swapped for a link out, between the check and the read, is caught.
-    if !inside(&file) {
-        return Err(outside());
-    }
+    let bytes = opened.read_bytes(named, MAX_SOURCE, "a round's picture is at most 20 MB")?;
     if bytes.len() as u64 <= MAX_PICTURE && !over_box(&bytes) {
         return Ok(Shot::Ready(Picture { bytes, format, content_type }));
     }
-    // A generated picture is two or three megabytes (REN-3203), and a Retina shot of a 1440-wide page is 2880 x 1800,
+    // A generated picture is two or three megabytes, and a Retina shot of a 1440-wide page is 2880 x 1800,
     // past the card's 2560 x 1600: either is sent smaller, whole, never cut.
     let bytes = fitted(&bytes).ok_or_else(|| format!("{named} can't be made small enough for a card (2560 x 1600, 1.5 MB), so {}.", page(path)))?;
     Ok(Shot::Ready(Picture { bytes, format: "webp", content_type: "image/webp" }))
 }
 
-/// Clean relative path (no leading root, no `..`, no prefix); None when it escapes or is empty.
-fn clean_relative(p: &Path) -> Option<std::path::PathBuf> {
-    if p.is_absolute() {
-        return None;
-    }
-    let mut out = std::path::PathBuf::new();
-    for c in p.components() {
-        match c {
-            std::path::Component::Normal(part) => out.push(part),
-            std::path::Component::CurDir => {}
-            _ => return None,
-        }
-    }
-    (!out.as_os_str().is_empty()).then_some(out)
-}
-
-/// Whether `file` resolves canonically inside `folder` (catches symlinked files and symlinked parent folders).
-fn inside_folder(folder: &Path, file: &Path) -> bool {
-    file.canonicalize().is_ok_and(|real| real.parent().is_some_and(|p| p.starts_with(folder)))
+/// Deduplication key for local assets beneath the pinned round folder: real OS file identity when available,
+/// falling back to the clean relative path beneath the payload folder.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum SeenAssetKey {
+    Id(FileId),
+    Rel(std::path::PathBuf),
 }
 
 /// Round-wide deduplication and byte/count budget for local assets referenced by HTML sketches.
-/// Deduplicates by canonical path BEFORE reading so repeated references in a sketch never re-read or re-hash a file.
+/// Deduplicates by file identity BEFORE reading bytes so repeated references never re-read or re-hash a file.
+/// Holds up to `MAX_ROUND_ASSETS` open handles while the round is read so the OS cannot reuse a cached file ID.
 #[derive(Default)]
 struct RoundAssetBudget {
-    seen_paths: std::collections::HashMap<std::path::PathBuf, String>,
+    seen: std::collections::HashMap<SeenAssetKey, String>,
+    pinned_handles: Vec<std::fs::File>,
     assets: Vec<SketchAsset>,
     total_bytes: u64,
     overflowed: bool,
 }
 
-/// One look's optional local HTML sketch: confined to the payload's folder with the same plain-file, no-symlink, and
-/// TOCTOU guards as pictures. Fails closed on any path traversal, symlink, escape, or non-HTML path; returns
-/// `Ok(None)` (skipping Studio publication without refusing the Loop card) when a valid in-folder sketch has not been
+/// One look's optional local HTML sketch: opened through the pinned payload-folder handle with no symlink
+/// traversal. Fails closed on any path traversal, symlink, escape, or non-HTML path; returns `Ok(None)`
+/// (skipping Studio publication without refusing the Loop card) when a valid in-folder sketch has not been
 /// written yet, predates the payload in late mode, exceeds Studio's size/UTF-8 limits, or references an unresolved,
 /// unsupported, or over-budget local asset (whole-or-nothing Studio publishing).
 fn read_sketch(
-    cwd: &Path,
-    folder: &Path,
+    cwd_dir: &ConfinedDir,
+    folder_dir: &ConfinedDir,
+    payload_dir: &Path,
     named: &str,
-    path: &str,
     since: std::time::SystemTime,
     late: bool,
     budget: &mut RoundAssetBudget,
@@ -421,52 +458,38 @@ fn read_sketch(
     if !matches!(ext.as_str(), "html" | "htm") {
         return Err(format!("{named} isn't an HTML file."));
     }
-    let file = Some(cwd.join(&clean_named))
-        .filter(|f| std::fs::symlink_metadata(f).is_ok())
-        .unwrap_or_else(|| {
-            let payload_dir = Path::new(path).parent().and_then(clean_relative).unwrap_or_default();
-            let rel = clean_named
-                .strip_prefix(&payload_dir)
-                .ok()
-                .filter(|r| !r.as_os_str().is_empty())
-                .unwrap_or(clean_named.as_path());
-            folder.join(rel)
-        });
-    let lmeta = match std::fs::symlink_metadata(&file) {
-        Err(_) => return Ok(None),
-        Ok(m) => m,
+    let rel = resolve_in_folder(cwd_dir, folder_dir, payload_dir, named, &outside)?;
+    let opened = match folder_dir.open_file(&rel) {
+        Ok(f) => f,
+        Err(OpenError::NotFound | OpenError::NotDirectory) => return Ok(None),
+        Err(OpenError::Symlink) => {
+            return Err(format!("{named} isn't a plain file inside the payload's folder (a symlink outside the payload's folder can't be sent)."));
+        }
+        Err(OpenError::NotRegularFile) => {
+            return Err(format!("{named} isn't a plain file (a symlink or folder can't be sent)."));
+        }
+        Err(OpenError::Io(e)) => return Err(format!("Couldn't read {named}: {e}.")),
     };
-    if !inside_folder(folder, &file) {
-        return Err(outside());
-    }
-    if !lmeta.file_type().is_file() {
-        return Err(format!("{named} isn't a plain file (a symlink or folder can't be sent)."));
-    }
     // In post-first mode, an HTML sketch older than the payload belongs to an earlier round: skip Studio publish
     // rather than publishing stale markup (security checks above still ran first).
-    if late && lmeta.modified().is_ok_and(|at| at < since) {
+    if late && opened.modified().is_some_and(|at| at < since) {
         return Ok(None);
     }
     // Studio-only size limits skip optional Studio publication instead of blocking the Loop card.
-    if lmeta.len() == 0 || lmeta.len() > MAX_SKETCH {
+    if opened.len() == 0 || opened.len() > MAX_SKETCH {
         return Ok(None);
     }
-    let bytes = match plain_file(&file, named, MAX_SKETCH, "a sketch is at most 512 KB") {
+    let bytes = match opened.read_bytes(named, MAX_SKETCH, "a sketch is at most 512 KB") {
         Ok(b) => b,
         Err(msg) if msg.contains("a sketch is at most 512 KB") => return Ok(None),
         Err(e) => return Err(e),
     };
-    if !inside_folder(folder, &file) {
-        return Err(outside());
-    }
     let Ok(html) = String::from_utf8(bytes) else {
         return Ok(None);
     };
-    let sketch_dir = file.parent().and_then(|p| p.canonicalize().ok()).ok_or_else(outside)?;
-    if !sketch_dir.starts_with(folder) {
-        return Err(outside());
-    }
-    scan_and_rewrite_html(&html, &sketch_dir, folder, budget)
+    let sketch_parent = rel.parent().and_then(clean_relative_dir).unwrap_or_default();
+    let sketch_dir = folder_dir.open_dir(&sketch_parent).map_err(|_| outside())?;
+    scan_and_rewrite_html(&html, &sketch_dir, &sketch_parent, budget)
 }
 
 fn has_url_scheme(s: &str) -> bool {
@@ -497,8 +520,8 @@ fn is_external_or_virtual_ref(raw: &str) -> bool {
 /// blocking the Loop card).
 fn scan_and_rewrite_html(
     html: &str,
-    sketch_dir: &Path,
-    folder: &Path,
+    sketch_dir: &ConfinedDir,
+    sketch_parent: &Path,
     budget: &mut RoundAssetBudget,
 ) -> Result<Option<Sketch>, String> {
     let mut spans = collect_html_and_css_refs(html);
@@ -531,48 +554,49 @@ fn scan_and_rewrite_html(
         let Some(clean) = clean_relative(Path::new(raw_path)) else {
             return Err(outside());
         };
-        let candidate = sketch_dir.join(&clean);
-        let lmeta = match std::fs::symlink_metadata(&candidate) {
-            Err(_) => {
+        let opened = match sketch_dir.open_file(&clean) {
+            Ok(f) => f,
+            Err(OpenError::NotFound | OpenError::NotDirectory) => {
                 // Keep scanning remaining refs so any later traversal/escape still fails closed,
                 // then skip Studio publish instead of publishing a partial preview.
                 unresolved = true;
                 continue;
             }
-            Ok(m) => m,
+            Err(OpenError::Symlink) => {
+                return Err(format!("{raw_path} isn't a plain file inside the payload's folder (a symlink outside the payload's folder can't be sent)."));
+            }
+            Err(OpenError::NotRegularFile) => {
+                return Err(format!("{raw_path} isn't a plain file (a symlink or folder can't be sent)."));
+            }
+            Err(OpenError::Io(e)) => return Err(format!("Couldn't read {raw_path}: {e}.")),
         };
-        let canonical = candidate.canonicalize().map_err(|_| outside())?;
-        if !canonical.parent().is_some_and(|p| p.starts_with(folder)) {
-            return Err(outside());
-        }
-        if !lmeta.file_type().is_file() {
-            return Err(format!("{raw_path} isn't a plain file (a symlink or folder can't be sent)."));
-        }
         // Studio-only content-type and size/count limits skip optional Studio publication rather than blocking Loop,
         // while continuing to scan remaining refs so any later traversal/symlink still fails closed.
-        if crate::asset::content_type_for(&candidate).is_none()
-            || lmeta.len() == 0
-            || lmeta.len() > crate::asset::MAX_BYTES
-        {
+        let len = opened.len();
+        if crate::asset::content_type_for(&clean).is_none() || len == 0 || len > crate::asset::MAX_BYTES {
             unresolved = true;
             continue;
         }
-        // Deduplicate by canonical path BEFORE opening/reading/hashing the file.
-        let sha256 = if let Some(cached) = budget.seen_paths.get(&canonical) {
+        // Deduplicate by file identity BEFORE reading/hashing the file.
+        let seen_key = opened
+            .file_id()
+            .map(SeenAssetKey::Id)
+            .unwrap_or_else(|| SeenAssetKey::Rel(sketch_parent.join(&clean)));
+        let sha256 = if let Some(cached) = budget.seen.get(&seen_key) {
             cached.clone()
         } else {
             if budget.overflowed
                 || budget.assets.len() >= MAX_ROUND_ASSETS
-                || budget.total_bytes.saturating_add(lmeta.len()) > MAX_ROUND_ASSET_BYTES
+                || budget.seen.len() >= MAX_ROUND_ASSETS
+                || budget.pinned_handles.len() >= MAX_ROUND_ASSETS
+                || budget.total_bytes.saturating_add(len) > MAX_ROUND_ASSET_BYTES
             {
                 budget.overflowed = true;
                 unresolved = true;
                 continue;
             }
-            let local = crate::asset::read_path(&candidate, raw_path)?;
-            if !inside_folder(folder, &candidate) {
-                return Err(outside());
-            }
+            let pinned_handle = opened.pin_handle();
+            let local = crate::asset::read_opened(opened, &clean, raw_path)?;
             let sha = local.sha256.clone();
             if !budget.assets.iter().any(|a| a.sha256 == sha) {
                 let next_total = budget.total_bytes.saturating_add(local.bytes.len() as u64);
@@ -588,7 +612,10 @@ fn scan_and_rewrite_html(
                     bytes: local.bytes,
                 });
             }
-            budget.seen_paths.insert(canonical, sha.clone());
+            if let Some(h) = pinned_handle {
+                budget.pinned_handles.push(h);
+            }
+            budget.seen.insert(seen_key, sha.clone());
             sha
         };
         if !asset_keys.iter().any(|k| k == &sha256) {
@@ -907,26 +934,39 @@ pub fn with_studio_link(args: &mut Map<String, Value>, url: &str) {
     args.insert("notes".into(), json!(next));
 }
 
-/// A later look's shot, once it has landed: still a plain file inside the payload's folder, read whole and sent as a
-/// webp within the card's box and cap. Err while it isn't there or can't be read as a whole picture yet (a shot
-/// still being written), or when it can never be sent.
-pub fn landed(file: &Path, named: &str, root: &Path, since: std::time::SystemTime) -> Result<Picture, String> {
-    let meta = std::fs::symlink_metadata(file).map_err(|_| format!("There's no file at {named}."))?;
-    if !meta.file_type().is_file() {
-        return Err(format!("{named} isn't a plain file (a symlink or folder can't be sent)."));
-    }
-    if !meta.modified().is_ok_and(|at| at >= since) {
+/// Read a late shot strictly beneath an already-pinned payload-folder handle: still a plain file inside the
+/// payload's folder, read whole and sent as a webp within the card's box and cap.
+#[cfg(test)]
+fn landed_in(
+    dir: &ConfinedDir,
+    rel: &Path,
+    named: &str,
+    since: std::time::SystemTime,
+) -> Result<Picture, String> {
+    let opened = match dir.open_file(rel) {
+        Ok(f) => f,
+        Err(OpenError::NotFound | OpenError::NotDirectory) => return Err(format!("There's no file at {named}.")),
+        Err(OpenError::Symlink) => {
+            return Err(format!("{named} isn't a plain file inside the payload's folder (a symlink outside the payload's folder can't be sent)."));
+        }
+        Err(OpenError::NotRegularFile) => {
+            return Err(format!("{named} isn't a plain file (a symlink or folder can't be sent)."));
+        }
+        Err(OpenError::Io(e)) => return Err(format!("Couldn't read {named}: {e}.")),
+    };
+    landed_opened(opened, named, since)
+}
+
+/// Read and fit an already-opened confined handle for a late shot.
+pub(crate) fn landed_opened(
+    opened: crate::confined::OpenedFile,
+    named: &str,
+    since: std::time::SystemTime,
+) -> Result<Picture, String> {
+    if !opened.modified().is_some_and(|at| at >= since) {
         return Err(format!("{named} isn't this round's shot yet."));
     }
-    // The folders on its way may not have existed at post time; now that they do, it must still resolve inside the
-    // payload's folder (a folder swapped for a link out is caught), and be a plain file read through one handle.
-    if !file.canonicalize().is_ok_and(|real| real.parent().is_some_and(|p| p.starts_with(root))) {
-        return Err(format!("{named} is outside the payload's folder."));
-    }
-    let bytes = plain_file(file, named, MAX_SOURCE, "a round's picture is at most 20 MB")?;
-    if !file.canonicalize().is_ok_and(|real| real.parent().is_some_and(|p| p.starts_with(root))) {
-        return Err(format!("{named} is outside the payload's folder."));
-    }
+    let bytes = opened.read_bytes(named, MAX_SOURCE, "a round's picture is at most 20 MB")?;
     let bytes = fitted(&bytes).ok_or_else(|| format!("{named} isn't a whole picture yet."))?;
     Ok(Picture { bytes, format: "webp", content_type: "image/webp" })
 }
@@ -966,27 +1006,6 @@ fn fitted(bytes: &[u8]) -> Option<Vec<u8>> {
     own.or_else(|| {
         BOXES.iter().filter(|(bw, bh)| w > *bw || h > *bh).find_map(|(bw, bh)| encoded(&picture.resize(*bw, *bh, image::imageops::FilterType::Lanczos3)))
     })
-}
-
-/// A regular file's bytes (never a symlink, which could point anywhere), read through one handle checked to be the
-/// file just looked at, within `max`.
-fn plain_file(file: &Path, named: &str, max: u64, cap: &str) -> Result<Vec<u8>, String> {
-    let meta = std::fs::symlink_metadata(file).map_err(|_| format!("There's no file at {named}."))?;
-    if !meta.file_type().is_file() {
-        return Err(format!("{named} isn't a plain file (a symlink or folder can't be sent)."));
-    }
-    if meta.len() == 0 || meta.len() > max {
-        return Err(format!("{named} is {} bytes; {cap}.", meta.len()));
-    }
-    let mut handle = std::fs::File::open(file).map_err(|e| format!("Couldn't read {named}: {e}."))?;
-    let opened = handle.metadata().map_err(|e| format!("Couldn't read {named}: {e}."))?;
-    let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::Read::take(&mut handle, max + 1), &mut bytes).map_err(|e| format!("Couldn't read {named}: {e}."))?;
-    // The handle is the file just looked at: a symlink swapped in between is refused, as is a file that changed size.
-    if !opened.is_file() || !crate::asset::same_file(&meta, &opened) || bytes.len() as u64 != meta.len() {
-        return Err(format!("{named} changed while it was read. Try again."));
-    }
-    Ok(bytes)
 }
 
 /// `text` trimmed, on one line, at most `max` characters.
@@ -1072,7 +1091,8 @@ pub enum WatchState {
 }
 
 struct WatchedLook {
-    file: std::path::PathBuf,
+    dir: std::sync::Arc<ConfinedDir>,
+    rel: std::path::PathBuf,
     named: String,
     since: std::time::SystemTime,
     state: WatchState,
@@ -1080,10 +1100,11 @@ struct WatchedLook {
 
 impl WatchedLook {
     fn has_fresh_file(&self) -> bool {
-        std::fs::symlink_metadata(&self.file)
+        self.dir
+            .open_file(&self.rel)
             .ok()
-            .filter(|m| m.file_type().is_file() && m.len() > 0)
-            .and_then(|m| m.modified().ok())
+            .filter(|opened| opened.len() > 0)
+            .and_then(|opened| opened.modified())
             .is_some_and(|at| at >= self.since)
     }
 }
@@ -1138,11 +1159,12 @@ impl Watching {
 
     /// Record a posted round whose late looks are now being watched. Replaces any earlier entry for the same card id
     /// or question key and returns the token this watcher updates under.
-    pub fn register(
+    pub(crate) fn register(
         &self,
         card_id: Option<String>,
         question_key: Option<String>,
         payload: String,
+        dir: std::sync::Arc<ConfinedDir>,
         looks: Vec<(std::path::PathBuf, String, std::time::SystemTime)>,
     ) -> u64 {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -1153,7 +1175,10 @@ impl Watching {
         });
         inner.next += 1;
         let token = inner.next;
-        let looks = looks.into_iter().map(|(file, named, since)| WatchedLook { file, named, since, state: WatchState::Drawing }).collect();
+        let looks = looks
+            .into_iter()
+            .map(|(rel, named, since)| WatchedLook { dir: std::sync::Arc::clone(&dir), rel, named, since, state: WatchState::Drawing })
+            .collect();
         inner.rounds.push(Tracked { token, card_id, question_key, payload, looks, reported_unscoped: false });
         self.changed.notify_all();
         token
@@ -1383,10 +1408,12 @@ mod tests {
         assert_eq!(card["attachments"][1], json!({ "id": "look-b", "format": "webp", "bytes": MAX_PICTURE }));
         // Its shot lands later: a Retina capture, sent as a webp inside the box.
         let Shot::Later { file, named, root, since } = &round.looks[1].picture else { unreachable!() };
-        assert!(landed(file, named, root, *since).is_err(), "nothing there yet");
+        let pinned = ConfinedDir::open_exact(root).unwrap();
+        let rel = file.strip_prefix(root).unwrap();
+        assert!(landed_in(&pinned, rel, named, *since).is_err(), "nothing there yet");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         image::RgbImage::from_pixel(2880, 1800, image::Rgb([240, 236, 228])).save(file).unwrap();
-        let sent = landed(file, named, root, *since).unwrap();
+        let sent = landed_in(&pinned, rel, named, *since).unwrap();
         let seen = image::load_from_memory(&sent.bytes).unwrap();
         assert_eq!((sent.format, seen.width(), seen.height()), ("webp", 2560, 1600));
         assert!(sent.bytes.len() as u64 <= MAX_PICTURE);
@@ -1406,7 +1433,9 @@ mod tests {
             let round = read(&dir, "round/payload.json", true).unwrap();
             std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("round/d")).unwrap();
             let Shot::Later { file, named, root, since } = &round.looks[1].picture else { unreachable!() };
-            assert!(landed(file, named, root, *since).unwrap_err().contains("outside"));
+            let pinned = ConfinedDir::open_exact(root).unwrap();
+            let rel = file.strip_prefix(root).unwrap();
+            assert!(landed_in(&pinned, rel, named, *since).unwrap_err().contains("outside"));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1428,13 +1457,15 @@ mod tests {
         let shoot_first = read(&dir, "round/payload.json", false).unwrap();
         assert!(!shoot_first.drawing());
 
-        // Post-first mode (`late == true`): older file is treated as Later and landed() refuses until overwritten.
+        // Post-first mode (`late == true`): older file is treated as Later and landed_in() refuses until overwritten.
         let post_first = read(&dir, "round/payload.json", true).unwrap();
         assert!(post_first.drawing());
         let Shot::Later { file, named, root, since } = &post_first.looks[0].picture else { panic!("expected stale shot to be Later") };
-        assert!(landed(file, named, root, *since).unwrap_err().contains("this round's shot yet"));
+        let pinned = ConfinedDir::open_exact(root).unwrap();
+        let rel = file.strip_prefix(root).unwrap();
+        assert!(landed_in(&pinned, rel, named, *since).unwrap_err().contains("this round's shot yet"));
         image::RgbImage::from_pixel(80, 50, image::Rgb([200, 100, 50])).save(file).unwrap();
-        let fresh = landed(file, named, root, *since).unwrap();
+        let fresh = landed_in(&pinned, rel, named, *since).unwrap();
         let seen = image::load_from_memory(&fresh.bytes).unwrap();
         assert_eq!((seen.width(), seen.height()), (80, 50));
 
@@ -1699,12 +1730,15 @@ mod tests {
         // Catches (walked): an agent naming the shot beside its payload and being told there is no such file.
         let dir = folder("beside");
         std::fs::create_dir_all(dir.join("round/a")).unwrap();
-        for name in ["a/1440x900.png", "b.png"] {
+        std::fs::create_dir_all(dir.join("round/round")).unwrap();
+        for name in ["a/1440x900.png", "b.png", "round/nested.png"] {
             std::fs::write(dir.join("round").join(name), b"picture").unwrap();
         }
         let look = |picture: &str| json!({ "id": picture, "label": "n", "picture": picture });
-        payload(&dir, json!({ "options": [look("a/1440x900.png"), look("round/b.png")] }));
-        assert_eq!(read(&dir, "round/payload.json", true).unwrap().looks.len(), 2);
+        payload(&dir, json!({ "options": [look("a/1440x900.png"), look("round/b.png"), look("round/nested.png")] }));
+        let round = read(&dir, "round/payload.json", true).unwrap();
+        assert_eq!(round.looks.len(), 3);
+        assert!(!round.drawing(), "nested folder-relative picture round/round/nested.png should load as Ready");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1718,13 +1752,15 @@ mod tests {
         std::fs::write(&b, b"png-b").unwrap();
 
         let watch = Watching::default();
+        let round_dir = std::sync::Arc::new(ConfinedDir::open_root(&dir.join("round")).unwrap());
         let token = watch.register(
             Some("c1".into()),
             Some("qk1".into()),
             "round/payload.json".into(),
+            round_dir,
             vec![
-                (a.clone(), "round/a.png".into(), since),
-                (b.clone(), "round/b.png".into(), since),
+                (std::path::PathBuf::from("a.png"), "round/a.png".into(), since),
+                (std::path::PathBuf::from("b.png"), "round/b.png".into(), since),
             ],
         );
         watch.mark(token, 0, WatchState::Sent);
@@ -1899,6 +1935,86 @@ mod tests {
         // With sketches disabled (`artifact.create` unavailable), oversized sketches are never even read.
         let skipped = read_with_sketches(&dir, "round/payload.json", false, false).unwrap();
         assert!(!skipped.has_all_sketches());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn swapped_folders_and_root_symlinks_are_refused_for_round_reads_and_late_shots() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+
+        let dir = folder("swapped-dir");
+        std::fs::create_dir_all(dir.join("round/sub")).unwrap();
+        std::fs::create_dir_all(dir.join("outside")).unwrap();
+        std::fs::write(dir.join("round/a.png"), b"a").unwrap();
+        std::fs::write(dir.join("round/b.png"), b"b").unwrap();
+        std::fs::write(dir.join("round/b.html"), "<!doctype html><body>B</body>").unwrap();
+        std::fs::write(dir.join("outside/secret.html"), "<!doctype html><body>OUTSIDE</body>").unwrap();
+        image::RgbImage::from_pixel(16, 16, image::Rgb([1, 2, 3])).save(dir.join("outside/late.png")).unwrap();
+
+        // Swapping a sketch's parent folder for a symlink is refused.
+        std::fs::remove_dir_all(dir.join("round/sub")).unwrap();
+        symlink(dir.join("outside"), dir.join("round/sub")).unwrap();
+        payload(&dir, json!({ "options": [
+            { "id": "a", "label": "A", "picture": "a.png", "html": "sub/secret.html" },
+            { "id": "b", "label": "B", "picture": "b.png", "html": "b.html" }
+        ] }));
+        let err = read(&dir, "round/payload.json", false).unwrap_err();
+        assert!(err.contains("symlink") && err.contains("outside the payload's folder"), "{err}");
+
+        // Replacing the payload root folder itself with a symlink after pinning cannot redirect `landed_in`,
+        // and swapping a descendant directory inside the pinned folder for a symlink is refused.
+        let root_real = dir.join("round").canonicalize().unwrap();
+        let pinned = ConfinedDir::open_exact(&root_real).unwrap();
+        let since = std::time::UNIX_EPOCH;
+        std::fs::rename(&root_real, dir.join("round-moved")).unwrap();
+        symlink(dir.join("outside"), &root_real).unwrap();
+        assert!(landed_in(&pinned, Path::new("late.png"), "round/late.png", since).unwrap_err().contains("no file"));
+        assert!(landed_in(&pinned, Path::new("sub/late.png"), "round/sub/late.png", since).unwrap_err().contains("outside"));
+        std::fs::remove_file(&root_real).unwrap();
+        std::fs::rename(dir.join("round-moved"), &root_real).unwrap();
+
+        // A FIFO named as a picture is refused without blocking.
+        let fifo = dir.join("round/pipe.png");
+        let c_fifo = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c_fifo` is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        payload(&dir, json!({ "options": [
+            { "id": "a", "label": "A", "picture": "a.png" },
+            { "id": "b", "label": "B", "picture": "pipe.png" }
+        ] }));
+        assert!(read(&dir, "round/payload.json", false).unwrap_err().contains("plain file"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_content_assets_respect_retained_handle_bound() {
+        let dir = folder("duplicate-handle-bound");
+        std::fs::create_dir_all(dir.join("round/assets")).unwrap();
+        std::fs::write(dir.join("round/a.png"), b"a").unwrap();
+        std::fs::write(dir.join("round/b.png"), b"b").unwrap();
+        std::fs::write(dir.join("round/b.html"), "<!doctype html><body>B</body>").unwrap();
+
+        // MAX_ROUND_ASSETS + 1 distinct files with identical content: content deduplication keeps
+        // `assets.len() == 1`, so retained file identities/handles must still hit the bound and
+        // skip optional Studio publication rather than growing open handles without limit.
+        let mut imgs = String::new();
+        for i in 0..=MAX_ROUND_ASSETS {
+            let name = format!("assets/copy-{i}.png");
+            std::fs::write(dir.join("round").join(&name), b"same-bytes").unwrap();
+            imgs.push_str(&format!("<img src=\"{name}\">"));
+        }
+        std::fs::write(dir.join("round/a.html"), format!("<!doctype html><body>{imgs}</body>")).unwrap();
+        payload(&dir, json!({ "options": [
+            { "id": "a", "label": "A", "picture": "a.png", "html": "a.html" },
+            { "id": "b", "label": "B", "picture": "b.png", "html": "b.html" }
+        ] }));
+        let round = read(&dir, "round/payload.json", false).unwrap();
+        assert!(!round.has_all_sketches(), "exceeding retained file-identity cap must skip Studio publication");
+        assert!(round.sketch_assets.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
