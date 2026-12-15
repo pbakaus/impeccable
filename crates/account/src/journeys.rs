@@ -20,6 +20,9 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod find;
+mod report;
+
 const JOURNEYS: &str = "/cli/v1/journeys";
 const WORKFLOWS: &str = "/cli/v1/workflows";
 const PERSONAS: &str = "/cli/v1/personas";
@@ -62,8 +65,11 @@ const USAGE: &str = "Usage:
       list the app's saved journeys
   impeccable journeys personas [--repo <owner/name>] [--app <key>] [--json]
       list the app's personas: who can take a journey, by name and role
-  impeccable journeys status <id> [--wait <seconds>] [--json]
-      where a journey stands; with --wait, follow it for at most that long first
+  impeccable journeys list [--repo <owner/name>] [--json]
+      your journeys, newest first, with the id to read each one by
+  impeccable journeys status <id | link> [--wait <seconds>] [--steps] [--json]
+      how a journey went, or where it stands: the result and the things to
+      fix; with --wait, follow it for at most that long first
   impeccable journeys stop <id> [--json]
       call a journey off
 
@@ -81,12 +87,19 @@ Options:
                        page; it goes on, and `journeys status <id>` says how it went
   --wait <seconds>     journeys status: follow the journey for at most that long
                        (default: read it once)
+  --steps              also print every step with what the persona said, and
+                       their recap
   --repo <owner/name>  the repository (default: this checkout's origin)
   --app <key>          the app (default main)
-  --json               print only the result, as one JSON object
+  --json               print only the result, as one JSON object with
+                       everything Impeccable sent, every step included
   -h, --help           show this help
 
 Journeys need your Impeccable account: run `impeccable login` once.
+
+The journey's page opens in your browser only when someone is at this
+terminal: not under CI, with --json, or when output goes to a pipe or a
+file. IMPECCABLE_NO_BROWSER=1 never opens it. The link is printed either way.
 
 Exit codes:
   0  the journey reached its goal
@@ -136,6 +149,8 @@ enum Stop {
     Usage(String),
     /// No sign-in this command can use, and the line that says what to do.
     SignIn(String),
+    /// A code, and the line the command that met it gives it.
+    Said(&'static str, String),
 }
 
 /// One line for each refusal code the service's contract lists.
@@ -240,6 +255,7 @@ impl Stop {
             Stop::Unknown => "unknown",
             Stop::NoRepo | Stop::Usage(_) => "bad-usage",
             Stop::SignIn(_) => "not-signed-in",
+            Stop::Said(code, _) => code,
         }
     }
 
@@ -269,7 +285,7 @@ impl Stop {
             Stop::Outdated => "Impeccable answered in a way this version doesn't understand. Update the Impeccable CLI and try again.".into(),
             Stop::Unknown => "Impeccable turned this down for a reason this version doesn't know. Update the Impeccable CLI and try again.".into(),
             Stop::NoRepo => "Run this in a checkout of your GitHub repository, or name it with --repo owner/name.".into(),
-            Stop::Usage(line) | Stop::SignIn(line) => line.clone(),
+            Stop::Usage(line) | Stop::SignIn(line) | Stop::Said(_, line) => line.clone(),
         }
     }
 
@@ -326,6 +342,8 @@ fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
 struct Say {
     json: bool,
     color: bool,
+    /// `--steps`: every step with what the persona said, and their recap.
+    steps: bool,
 }
 
 impl Say {
@@ -465,6 +483,19 @@ fn id_shape(v: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// The journey a link to its page names (`…/outings/<id>`), by the id in it.
+fn id_in_link(link: &str) -> Option<String> {
+    let page = url::Url::parse(link).ok()?;
+    if !matches!(page.scheme(), "http" | "https") {
+        return None;
+    }
+    let path: Vec<&str> = page.path_segments()?.collect();
+    path.windows(2)
+        .find(|w| w[0] == "outings")
+        .map(|w| w[1].to_string())
+        .filter(|id| id_shape(id))
+}
+
 /// The devices `--device` names, in the order given, each once; `None` when
 /// one is no device. `phone` is `mobile` by its everyday name.
 fn parse_devices(given: &[String]) -> Option<Vec<String>> {
@@ -520,6 +551,8 @@ fn own_page(issuer: &str, raw: &str) -> Option<String> {
 struct Step {
     n: u64,
     did: String,
+    /// What the persona said at this step.
+    said: Option<String>,
     issue: Option<String>,
     /// The person said No to this step, or to one before it.
     said_no: bool,
@@ -537,6 +570,8 @@ struct Status {
     page: Option<String>,
     /// Who is taking it: name, and role when the persona has one.
     persona: Option<(String, Option<String>)>,
+    /// The whole answer, which `--json` passes on.
+    raw: Value,
 }
 
 /// A journey answer's persona, `{slug, name, role}`: name, and role when it
@@ -563,7 +598,7 @@ fn outcome_shape(v: &Value) -> bool {
     v.get("finished").is_some_and(Value::is_boolean)
         && v.get("steps").is_some_and(Value::is_u64)
         && v.get("ms").is_some_and(Value::is_u64)
-        && list("doneWhen", &|d| d["text"].is_string() && d["met"].is_boolean())
+        && list("doneWhen", &|d| d["text"].is_string() && (d["met"].is_boolean() || d["met"].is_null()))
         && list("issues", &|i| i["step"].is_u64() && i["what"].is_string())
         && v.get("replayUrl")
             .is_some_and(|u| u.is_null() || u.is_string())
@@ -572,7 +607,8 @@ fn outcome_shape(v: &Value) -> bool {
 impl Status {
     fn read(v: &Value, id: &str, issuer: &str) -> Option<Status> {
         let state = v["state"].as_str().filter(|s| STATES.contains(s))?;
-        if v["id"].as_str() != Some(id) {
+        // A journey's id is a UUID, which the service spells in lower case.
+        if !v["id"].as_str().is_some_and(|got| got.eq_ignore_ascii_case(id)) {
             return None;
         }
         let mut steps = Vec::new();
@@ -584,6 +620,7 @@ impl Status {
             steps.push(Step {
                 n: s["n"].as_u64()?,
                 did: s["did"].as_str()?.to_string(),
+                said: s["said"].as_str().map(str::to_string),
                 issue,
                 said_no: s["refused"] == "no",
             });
@@ -602,7 +639,7 @@ impl Status {
             Some(d) => Some(device_of(d)?),
         };
         Some(Status {
-            id: id.to_string(),
+            id: v["id"].as_str()?.to_string(),
             state: state.to_string(),
             steps,
             outcome,
@@ -610,6 +647,7 @@ impl Status {
             device,
             page: v["page"].as_str().and_then(|p| own_page(issuer, p)),
             persona: persona_of(v),
+            raw: v.clone(),
         })
     }
 
@@ -711,10 +749,13 @@ fn ctrl_c() -> bool {
     CTRL_C.load(Ordering::SeqCst)
 }
 
-/// Opens `url` in the system browser unless `IMPECCABLE_NO_BROWSER` is set,
-/// as `impeccable login` reads it; the link is printed either way.
-fn open(io: &Io, url: &str) -> bool {
-    !io.env_truthy("IMPECCABLE_NO_BROWSER") && crate::open_browser(url)
+/// Opens `url` in the system browser, unless nobody is at this terminal to
+/// see it (`CI`, `--json`, stdout not a terminal) or `IMPECCABLE_NO_BROWSER`
+/// is set, as `impeccable login` reads it. The link is printed either way.
+fn open(io: &Io, json: bool, url: &str) -> bool {
+    use std::io::IsTerminal;
+    let someone = !json && std::io::stdout().is_terminal() && !io.env_truthy("CI");
+    someone && !io.env_truthy("IMPECCABLE_NO_BROWSER") && crate::open_browser(url)
 }
 
 /* ------------------------------- commands ------------------------------- */
@@ -733,6 +774,7 @@ struct Args {
     cloud: bool,
     detach: bool,
     json: bool,
+    steps: bool,
     help: bool,
     words: Vec<String>,
 }
@@ -751,6 +793,7 @@ fn parse_args(args: &[String]) -> Option<Args> {
             "--cloud" => Some(&mut a.cloud),
             "--detach" => Some(&mut a.detach),
             "--json" => Some(&mut a.json),
+            "--steps" => Some(&mut a.steps),
             "--help" | "-h" => Some(&mut a.help),
             _ => None,
         };
@@ -932,10 +975,10 @@ fn journey(
     };
     let words = if !chrome {
         "Watch it here:"
-    } else if open(io, &hand_off) {
+    } else if open(io, a.json, &hand_off) {
         "It's in your Chrome now:"
     } else {
-        "Open it in Chrome with the Impeccable extension:"
+        "It's waiting in Chrome: open this page there, with the Impeccable extension, to start it."
     };
     say.link(io, words, &page);
     if a.detach {
@@ -961,7 +1004,7 @@ fn journey(
                 .filter(|_| chrome)
                 .and_then(|u| own_page(&door.account.issuer, u))
             {
-                open(io, &replay);
+                open(io, a.json, &replay);
             }
             Ok(done)
         }
@@ -1070,11 +1113,7 @@ fn journeys(
             } else {
                 "stopped partway".into()
             };
-            let issues = match r.json["issues"].as_array() {
-                Some(list) if list.is_empty() => ", no issues".to_string(),
-                Some(list) => format!(", {}", plural(list.len() as u64, "issue")),
-                None => String::new(),
-            };
+            let issues = report::to_fix(&r.json).map_or(String::new(), |n| format!(", {n}"));
             say.out(io, &format!("  {:width$}  {how}{issues}", word(r)));
         }
     }
@@ -1109,13 +1148,18 @@ fn watch(
     // The Start line is said once, however often the journey waits.
     let mut told_start = false;
     let mut first = true;
+    // `journeys status` with no --wait: one look, tried once more if it goes unanswered.
+    let one_look = limit == Some(Duration::ZERO);
+    // Whether any step was printed, so the result is set apart from them.
+    let mut printed = false;
     // The deadline the client was last built with.
     let mut bound: Option<Duration> = None;
     loop {
         if ctrl_c() {
             return Err(Stop::Stopped);
         }
-        let Some(budget) = read_budget(total.saturating_sub(started.elapsed()), first) else {
+        let again = one_look && last.is_none() && misses < 2;
+        let Some(budget) = read_budget(total.saturating_sub(started.elapsed()), first, again) else {
             if limit.is_none() {
                 return Err(Stop::Timeout);
             }
@@ -1147,19 +1191,24 @@ fn watch(
                 }
                 status.steps.sort_by_key(|s| s.n);
                 let from = shown;
+                // A journey `status` finds already ended leads with its result: its steps only with --steps.
+                let after = limit.is_some() && last.is_none() && from == 0 && ENDED.contains(&status.state.as_str());
                 for step in status.steps.iter().filter(|s| s.n > from) {
-                    if !say.json {
-                        let n = say.dim(&format!("{:>2}", step.n));
-                        say.out(io, &format!("  {n}  {}", plain(&step.did)));
-                        if let Some(issue) = &step.issue {
-                            let issue = say.yellow(&format!("⚠ {}", plain(issue)));
-                            say.out(io, &format!("      {issue}"));
-                        }
+                    if !say.json && (say.steps || !after) {
+                        report::step(say, io, step);
+                        printed = true;
                     }
                     shown = step.n;
                 }
                 if ENDED.contains(&status.state.as_str()) {
-                    return Ok(result(&status, ctx, say, io));
+                    let done = result(&status, ctx, printed, say, io);
+                    // Followed with --json: one line at the end on stderr, as at the start.
+                    if say.json && limit.is_none() {
+                        let outcome = status.outcome();
+                        let (line, _) = report::headline(&status, &outcome, done.code, done.device.as_deref());
+                        say.info(io, &line);
+                    }
+                    return Ok(done);
                 }
                 // Only the person's Chrome can fail to turn up; the cloud
                 // browser's wait counts towards the overall timeout.
@@ -1178,18 +1227,24 @@ fn watch(
                 last = Some(status);
             }
         }
-        let wake = Instant::now() + POLL.min(total.saturating_sub(started.elapsed()));
+        // The one look's second try waits the poll; else nothing waits past the time given.
+        let pause = if again { POLL } else { POLL.min(total.saturating_sub(started.elapsed())) };
+        let wake = Instant::now() + pause;
         while Instant::now() < wake && !ctrl_c() {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
 }
 
-/// How long the next read may take with `left` of the watch to go. The first
-/// always runs (`journeys status` without `--wait` is one look); after it,
-/// none starts once the time is up and none runs past it.
-fn read_budget(left: Duration, first: bool) -> Option<Duration> {
+/// How long the next read may take with `left` of the watch to go. `journeys
+/// status` without `--wait` is one look with the whole deadline, tried `again`
+/// once if it goes unanswered. Otherwise the first read always runs; after
+/// it, none starts once the time is up and none runs past it.
+fn read_budget(left: Duration, first: bool, again: bool) -> Option<Duration> {
     let most = Duration::from_secs(10);
+    if again {
+        return Some(most);
+    }
     if first {
         return Some(left.clamp(Duration::from_secs(2), most));
     }
@@ -1197,7 +1252,7 @@ fn read_budget(left: Duration, first: bool) -> Option<Duration> {
 }
 
 /// A journey that has ended: exit 0 when it reached its goal, else 1.
-fn result(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
+fn result(status: &Status, ctx: &Ctx, printed: bool, say: &Say, io: &mut Io) -> Done {
     let outcome = status.outcome();
     let finished = outcome["finished"] == true;
     let code = if status.state == "done" && finished { 0 } else { 1 };
@@ -1218,7 +1273,7 @@ fn result(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
             .to_string()
     });
     let device = status.device.clone().or_else(|| ctx.device.clone());
-    let mut json = Value::Object(outcome.clone());
+    let mut json = report::json(status, &outcome, ctx.page.as_deref());
     json["id"] = status.id.clone().into();
     json["state"] = status.state.clone().into();
     if let Some(device) = &device {
@@ -1227,67 +1282,16 @@ fn result(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
     if let Some(failure) = &failure {
         json["error"] = failure.clone().into();
     }
-    let done = Done { code, json, device };
-    if say.json {
-        return done;
-    }
-    let on = on_device(done.device.as_deref());
-    let steps = plural(outcome["steps"].as_u64().unwrap_or(0), "step");
-    let took = match outcome["ms"].as_u64() {
-        Some(ms) => format!("{steps} in {}", duration(ms)),
-        None => steps.clone(),
-    };
-    // The first step the person said No to, as the journey's page names it.
-    let said_no = status.steps.iter().find(|s| s.said_no).map(|s| s.n);
-    let issues = outcome["issues"].as_array().cloned().unwrap_or_default();
-    let who = status.persona.as_ref().map(|(name, _)| name.as_str());
-    say.out(io, "");
-    let headline = match (code, status.state.as_str(), said_no) {
-        // The web's words for how a journey ended (walk-outcome.ts), after the name of who took it.
-        (0, _, _) if issues.is_empty() => say.green(&ended(who, "Got through", &format!("{on}: {took}."))),
-        (0, _, _) => ended(who, "With friction", &format!("{on}: {took}.")),
-        (_, "done", Some(n)) => ended(who, "Got partway", &format!("{on}: you said No at step {n}. {took}.")),
-        (_, "done", None) => ended(who, "Got partway", &format!("{on}: {took}.")),
-        // Called off or failed is the run's ending, not the persona's: the web keeps those apart from its four words,
-        // so these name who took it and say what happened to the run.
-        (_, "cancelled", _) => format!("{}{on} was cancelled after {steps}.", journey_of(who)),
-        _ => format!("{}{on} stopped partway: {took}.", journey_of(who)),
-    };
-    say.out(io, &say.bold(&headline));
-    if let Some(failure) = &failure {
-        say.out(io, &failure_line(failure, ctx));
-    }
-    // What the persona answered, when the goal asked a question.
-    let answer = one_line(outcome.get("answer").and_then(Value::as_str).unwrap_or(""), MAX_ANSWER);
-    if !answer.is_empty() {
-        let whose = who.map_or("Answer".into(), |name| format!("{name}'s answer"));
-        say.out(io, &format!("{whose}: {answer}"));
-    }
-    for d in outcome["doneWhen"].as_array().into_iter().flatten() {
-        let mark = if d["met"] == true {
-            say.green("✓")
-        } else {
-            say.red("✗")
+    if !say.json {
+        let end = report::Ending {
+            code,
+            failure: failure.as_deref(),
+            device: device.as_deref(),
+            gap: printed || say.steps,
         };
-        say.out(io, &format!("  {mark} {}", plain(d["text"].as_str().unwrap_or(""))));
+        report::print(status, &outcome, end, ctx, say, io);
     }
-    if issues.is_empty() {
-        say.out(io, "No issues.");
-    } else {
-        say.out(io, &say.bold(&say.yellow(&plural(issues.len() as u64, "issue"))));
-    }
-    for i in &issues {
-        let page = match i["page"].as_str().filter(|p| !p.is_empty()) {
-            Some(page) => format!(" on {}", plain(page)),
-            None => String::new(),
-        };
-        let at = say.dim(&format!("step {}{page}", i["step"]));
-        say.out(io, &format!("  {at}  {}", plain(i["what"].as_str().unwrap_or(""))));
-    }
-    if let Some(replay) = outcome["replayUrl"].as_str() {
-        say.out(io, &format!("Watch it again: {}", plain(replay)));
-    }
-    done
+    Done { code, json, device }
 }
 
 /// "Mira's journey", or "The journey" when the service named no one.
@@ -1311,6 +1315,7 @@ fn going(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
     let device = status.device.clone().or_else(|| ctx.device.clone());
     let mut json = json!({
         "id": status.id, "state": status.state, "steps": status.steps.len(), "issues": status.issues(),
+        "transcript": status.raw.get("steps").cloned().unwrap_or_else(|| json!([])),
     });
     if let Some(device) = &device {
         json["device"] = device.clone().into();
@@ -1463,7 +1468,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     // A workflow may be called `status` too: with somewhere to start, it is
     // that workflow.
     let sub = match a.words.first().map(String::as_str) {
-        Some(s @ ("status" | "stop" | "saved" | "personas"))
+        Some(s @ ("status" | "stop" | "saved" | "personas" | "list"))
             if a.url.is_none() && a.pr.is_none() =>
         {
             Some(s)
@@ -1473,6 +1478,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     let say = Say {
         json: a.json,
         color: !a.json && color(io),
+        steps: a.steps && !a.json,
     };
     let mut ctx = Ctx {
         repo: a.repo.clone().unwrap_or_default(),
@@ -1513,13 +1519,21 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
     let mut devices = Vec::new();
     match sub {
         Some(sub @ ("status" | "stop")) => {
-            let id = a.words.get(1).filter(|id| a.words.len() == 2 && id_shape(id));
-            let Some(id) = id else {
+            let word = a.words.get(1).filter(|_| a.words.len() == 2);
+            // The id, or a link to the journey's page, which carries it; `status` asks Impeccable about any other link.
+            let id = word.and_then(|w| if id_shape(w) { Some(w.clone()) } else { id_in_link(w) });
+            let link = word.filter(|w| {
+                id.is_none()
+                    && sub == "status"
+                    && w.len() <= MAX_URL
+                    && url::Url::parse(w).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+            });
+            if id.is_none() && link.is_none() {
                 let example_cmd = crate::next_step::command(&io.env, &format!("journeys {sub} <id>"));
                 return Err(usage(format!("Name the journey by the id it printed, such as `{example_cmd}`.")));
-            };
+            }
             if starts {
-                let wait = if sub == "status" { ", --wait" } else { "" };
+                let wait = if sub == "status" { ", --wait, --steps" } else { "" };
                 return Err(usage(format!("journeys {sub} takes only the journey's id{wait} and --json.")));
             }
             let wait = match (&a.wait, sub) {
@@ -1532,17 +1546,33 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
                     .ok_or_else(|| usage("--wait needs a number of seconds, such as --wait 60.".into()))?,
             };
             let mut door = Door::open(io)?;
+            let id = match (id, link) {
+                (Some(id), _) => id,
+                (None, link) => match find::lookup(&mut door, link.map_or("", String::as_str))? {
+                    find::Found::Shared(read) => return Ok(find::shared(&read, say, io)),
+                    find::Found::Id(id) => id,
+                },
+            };
             ctx.id = Some(id.clone());
             if sub == "stop" {
-                return stop(id, &mut door, say, io);
+                return stop(&id, &mut door, say, io);
             }
             watch_ctrl_c();
-            let limit = Some(Duration::from_secs(wait.into()));
-            let done = watch(id, true, limit, &mut door, ctx, say, io)?;
+            let done = watch(&id, true, Some(Duration::from_secs(wait.into())), &mut door, ctx, say, io)?;
             if a.json {
                 say.out(io, &done.json.to_string());
             }
             return Ok(done.code);
+        }
+        Some("list") => {
+            if a.words.len() != 1 || starts || a.wait.is_some() || a.app.is_some() {
+                return Err(usage("journeys list takes only --repo and --json.".into()));
+            }
+            if a.repo.as_deref().is_some_and(|r| !repo_shape(r)) {
+                return Err(Stop::Usage("--repo needs a repository as owner/name, such as acme/storefront.".into()));
+            }
+            let mut door = Door::open(io)?;
+            return find::list(&mut door, a.repo.as_deref(), say, io);
         }
         Some(_) => {
             if a.words.len() != 1 || starts || a.wait.is_some() {
@@ -1658,14 +1688,16 @@ mod tests {
     fn a_watch_reads_once_then_never_past_its_time() {
         // Catches: `status --wait` starting a read after its time is up or allowing one longer than what is left, or plain `status` skipping its one look.
         let s = Duration::from_secs;
-        for (left, first, budget) in [
-            (s(0), true, Some(s(2))),
-            (s(60), true, Some(s(10))),
-            (s(3), false, Some(s(3))),
-            (s(60), false, Some(s(10))),
-            (s(0), false, None),
+        for (left, first, again, budget) in [
+            (s(0), true, true, Some(s(10))),
+            (s(0), false, true, Some(s(10))),
+            (s(1), true, false, Some(s(2))),
+            (s(60), true, false, Some(s(10))),
+            (s(3), false, false, Some(s(3))),
+            (s(60), false, false, Some(s(10))),
+            (s(0), false, false, None),
         ] {
-            assert_eq!(read_budget(left, first), budget, "{left:?} first={first}");
+            assert_eq!(read_budget(left, first, again), budget, "{left:?} first={first} again={again}");
         }
     }
 

@@ -4008,10 +4008,37 @@ asks something), a line under that prints it after the persona's name
 ("Mira's answer: …"): one line, whitespace runs as one space, control characters
 dropped, at most 600 characters.
 
+The result leads with how it ended, then the task (`task`), a failed
+journey's line, the answer, the done-when checks (`met: null`, not judged,
+shows as `?`), then the things to fix: the review's `findings` when the
+service sends them, worst first (P0 before P1 before P2), each with its
+severity, step, title and its `fix` on the line under it; else the outcome's
+`issues`. Why the journey stopped is a line of its own and never counted:
+`outcome.stop` when the service sends it, else a first issue of a journey that
+didn't get there saying the persona left or ran out of time. `reviewing:
+true` adds a line that the review is still running. Then the replay link and
+the journey's id, with the `journeys status <id> --steps` command. The first
+line is "Got through" or "With friction" by the service's `verdict` when it
+sends one, else by whether the outcome has issues. Steps
+print as they land only while a journey is followed: `status` on a journey
+that has already ended prints none. `--steps` prints every step with what the
+persona said (`said`), then their recap, liked and friction lines (`debrief`).
+A failed journey whose code is the page's, the tab's or the person's
+(`left-site`, `tab-closed`, `browser-gone`, `hub-closed`, `held-too-long`,
+`unanswered`, `walk-paused`) gets a line saying so, never one blaming
+Impeccable.
+
 - `journeys personas` lists the app's personas by slug, name and role.
 - `journeys saved` lists the app's saved journeys.
-- `journeys status <id> [--wait <seconds>]` reads where a journey stands,
-  following it for at most that long first.
+- `journeys list [--repo <owner/name>]` lists the person's own journeys,
+  newest first: id, when it started, who took it, how it ended and the task.
+- `journeys status <id | link> [--wait <seconds>] [--steps]` reads how a
+  journey went or where it stands, following it for at most that long first.
+  A link to the journey's page (`…/outings/<id>`) is read by the id in it;
+  any other link (a replay or a share link) is looked up. The id may be in
+  any case. Without `--wait` it is one read with a 10-second deadline, tried
+  once more if it goes unanswered; with `--wait`, no read starts after that
+  time and none runs past it (the first gets at least 2 seconds).
 - `journeys stop <id>` calls one off.
 
 The repository is `--repo <owner/name>`, else the checkout's GitHub `origin`;
@@ -4027,13 +4054,21 @@ start, else 1 if any didn't get there, else 0. `--detach` exits 0 once the
 journey has started.
 
 With `--json`, stdout carries exactly one JSON object and every line goes to
-stderr: the result (`finished`, `steps`, `ms`, `doneWhen`, `issues`,
-`replayUrl`, `id`, `state`, `device`, and `error` for a failed journey);
-`{id, state, device, page}` for `--detach`; `{id, state, steps, issues,
-device, page}` for a journey still going; `{journeys: [...]}` for several
-devices; `{error, device?, id?}` for anything that stopped the command, where
-`error` is the service's refusal code or one of `bad-usage`, `not-signed-in`,
-`timeout`, `stopped`, `unreachable`, `outdated`, `unknown`, `not-run`.
+stderr: the result (the outcome's fields: `finished`, `steps` (a count), `ms`,
+`doneWhen`, `issues`, `replayUrl`, and `answer`, `stoppedEarly`, `stop` when
+sent; then `id`, `state`, `device`, `error` for a failed journey, `page`, and
+`transcript`, the service's steps as sent (`[{n, did, said, issue?,
+refused?, ...}]`); then every other field of the status answer under its own
+name, such as `persona`, `task`, `findings`, `debrief`, so a field a newer
+service adds reaches a script without a new CLI); `{id, state, device, page}`
+for `--detach`; `{id, state, steps, issues, transcript, device, page}` for a
+journey still going; `{journeys: [...]}` for several devices; the service's
+answer as sent for `journeys list`; `{shared}` for a share link;
+`{error, device?, id?}` for anything that stopped the command, where `error`
+is the service's refusal code or one of `bad-usage`, `not-signed-in`,
+`timeout`, `stopped`, `unreachable`, `outdated`, `unknown`, `not-run`,
+`not-built` (the service has no list or link lookup yet), `no-share` (no
+journey at that link).
 
 Sign-in is `impeccable login`. It requests `journeys:start` only when the
 service lists it in `scopes_supported`. The command never starts a sign-in:
@@ -4056,6 +4091,20 @@ Requests, all on the account service with the CLI grant:
 - `GET /cli/v1/journeys/<id>` answers `{id, state, steps, outcome, error,
   device, page?}`. `state` is one of `queued`, `waiting_for_browser`,
   `walking`, `done`, `failed`, `cancelled`; `outcome` is null until it ends.
+  Each step is `{n, did, said, issue?, refused?}`. Read when present, never
+  needed: `task`, `findings: [{severity, title, by, step, detail?, fix?,
+  still}]`, `debrief: {recap, liked, friction}`, `reviewing`,
+  `outcome.stop: {step, page, what}`.
+- `GET /cli/v1/journeys?repo=<owner/name>` (`repo` optional) answers
+  `{journeys: [{id, persona, task, url, device, state, verdict, error?,
+  createdAt, startedAt, finishedAt, page}], more}`.
+- `GET /cli/v1/journeys/lookup?link=<link>` answers `{id}` for the person's
+  own journey or `{shared}` (the shared read) for a share link; refusals
+  `no-outing` (not theirs, gone) and `no-share` (404). On a service without
+  the list, a bare 404 is `not-built` with a line saying it can't do that
+  yet, never "journeys aren't on" or "update the CLI". A service without the
+  lookup reads `lookup` as a journey's id and answers `no-outing`; the CLI
+  then asks for the list, and a bare 404 there makes it `not-built` too.
 - `POST /cli/v1/journeys/<id>/cancel` with `{}` answers `{id, state}`.
 - `GET /cli/v1/workflows?repo=&app=` answers `{errands: [...]}`;
   `POST /cli/v1/workflows` saves one for `--save` and answers `{errand}`.
@@ -4075,8 +4124,13 @@ service names, and only when that is https (http between a loopback service
 and a loopback page), carries no credentials, and is on the service's own
 host or the site above it. A start answer without such a page is `outdated`.
 For a journey in Chrome that the command is following, it opens the page with
-`from=terminal` added to the query. `IMPECCABLE_NO_BROWSER=1` opens nothing;
-the link is printed either way. Text from the service is printed without its
+`from=terminal` added to the query, and the replay at the end, only when
+someone is at the terminal: never under `CI`, with `--json`, or when stdout
+is not a terminal. `IMPECCABLE_NO_BROWSER=1` opens nothing either (`--help`
+says both). The link is printed either way, with a line saying the journey
+waits in Chrome for that page to be opened when it was not. Followed with
+`--json`, stderr carries the start line, the link and one line at the end
+saying how it ended. Text from the service is printed without its
 control characters.
 
 Ctrl-C, the 20-minute limit and a journey not started in Chrome within 2

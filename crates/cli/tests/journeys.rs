@@ -342,3 +342,193 @@ fn the_personas_answer_is_printed_cleaned_and_bounded_when_there_is_one() {
     let out = impeccable(&env, &["journeys", "status", "j1", "--json"]).output().unwrap();
     assert_eq!(stdout_json(&out)["answer"], json!(" \n\t"));
 }
+
+/// An ended journey as the service answers it once the review is in: two steps with what Mira said, the review's
+/// findings (the worse one second), the task, her recap, and a field this version has never heard of.
+fn reviewed(fake: &Fake) -> Value {
+    let page = format!("{}/app/acme/outings/j1", fake.url);
+    json!({
+        "id": "j1", "state": "done", "device": "desktop", "error": null, "page": page,
+        "persona": { "slug": "mira", "name": "Mira", "role": "an office manager" },
+        "steps": [
+            { "n": 1, "did": "Opened /cart", "said": "Here is the cart." },
+            { "n": 2, "did": "Clicked Pay", "said": "The total jumped to fifteen." },
+        ],
+        "outcome": {
+            "finished": true, "steps": 2, "ms": 2000, "replayUrl": null, "doneWhen": [],
+            "issues": [{ "step": 2, "page": "/cart", "what": "The total jumped" }],
+        },
+        "task": "Buy the blue mug",
+        "findings": [
+            { "severity": "P2", "title": "The Pay button is low on the page", "by": "Mira", "step": 2, "still": null },
+            { "severity": "P1", "title": "Pay changes the total without saying why", "by": "Critique", "step": 2, "fix": "Show the shipping cost before Pay.", "still": null },
+        ],
+        "debrief": { "recap": "Bought it, but the total jumped.", "liked": ["Quick checkout"], "friction": [], "judged": null },
+        "scores": { "success": { "value": 100, "parts": {} } },
+    })
+}
+
+#[test]
+fn a_journey_read_after_the_fact_leads_with_what_to_fix_and_the_rest_is_a_flag_away() {
+    // Catches: `status` on an ended journey replaying every step before the result, the review's findings (worst first,
+    // with their fix) not reaching the terminal, --steps not printing what the persona said, and --json dropping the
+    // steps, the persona, the page or any field the service sends that this version doesn't know.
+    let (fake, env) = signed_in("journeys-levels");
+    answer(&fake, "GET", ONE, 200, reviewed(&fake));
+    let run = |extra: &[&str]| {
+        let out = impeccable(&env, &[&["journeys", "status", "j1"], extra].concat()).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        out
+    };
+    let default = String::from_utf8_lossy(&run(&[]).stdout).to_string();
+    let worst = default.find("Pay changes the total").unwrap_or_else(|| panic!("{default}"));
+    let lesser = default.find("The Pay button is low").unwrap_or_else(|| panic!("{default}"));
+    assert!(worst < lesser, "{default}");
+    for shown in ["Buy the blue mug", "Show the shipping cost before Pay.", "P1", "j1"] {
+        assert!(default.contains(shown), "{shown}: {default}");
+    }
+    for hidden in ["Opened /cart", "The total jumped to fifteen.", "Bought it, but"] {
+        assert!(!default.contains(hidden), "{hidden}: {default}");
+    }
+    let steps = String::from_utf8_lossy(&run(&["--steps"]).stdout).to_string();
+    for shown in ["Opened /cart", "The total jumped to fifteen.", "Bought it, but the total jumped.", "Quick checkout", "Pay changes the total"] {
+        assert!(steps.contains(shown), "{shown}: {steps}");
+    }
+    // How it ended is the service's call (its verdict, else the outcome's issues), never the review's findings.
+    let first = |findings: Value| {
+        let mut v = reviewed(&fake);
+        v["outcome"]["issues"] = json!([]);
+        v["findings"] = findings;
+        answer(&fake, "GET", ONE, 200, v);
+        String::from_utf8_lossy(&run(&[]).stdout).lines().next().unwrap_or_default().to_string()
+    };
+    assert_eq!(first(reviewed(&fake)["findings"].clone()), first(json!([])));
+    answer(&fake, "GET", ONE, 200, reviewed(&fake));
+    let v = stdout_json(&run(&["--json"]));
+    assert_eq!((&v["steps"], &v["transcript"][1]["said"]), (&json!(2), &json!("The total jumped to fifteen.")));
+    assert_eq!((&v["persona"]["name"], &v["page"]), (&json!("Mira"), &json!(format!("{}/app/acme/outings/j1", fake.url))));
+    assert_eq!((&v["findings"][1]["fix"], &v["task"], &v["scores"]["success"]["value"]), (&json!("Show the shipping cost before Pay."), &json!("Buy the blue mug"), &json!(100)));
+}
+
+#[test]
+fn an_answer_from_todays_service_still_reads_whole() {
+    // Catches: a check the verdict never judged (`met: null`) refusing the whole status as outdated, the reason a
+    // journey stopped counted as one of its issues, and a journey stopped by the page or the tab blamed on Impeccable.
+    let (fake, env) = signed_in("journeys-old-shape");
+    let outcome = json!({
+        "finished": false, "steps": 3, "ms": 9000, "replayUrl": null,
+        "doneWhen": [{ "text": "A mug is in the cart", "met": null }],
+        "issues": [
+            { "step": 3, "page": "/signup", "what": "Left: It wanted an account first." },
+            { "step": 2, "page": "/cart", "what": "The total jumped" },
+        ],
+    });
+    answer(&fake, "GET", ONE, 200, status("done", outcome.clone()));
+    let out = impeccable(&env, &["journeys", "status", "j1"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(out.status.code(), Some(1), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    for shown in ["A mug is in the cart", "It wanted an account first.", "The total jumped", "1 issue"] {
+        assert!(said.contains(shown), "{shown}: {said}");
+    }
+    let line = |error: &str| {
+        let mut failed = status("failed", outcome.clone());
+        failed["error"] = json!(error);
+        answer(&fake, "GET", ONE, 200, failed);
+        let out = impeccable(&env, &["journeys", "status", "j1"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).lines().nth(1).unwrap_or_default().to_string()
+    };
+    let unknown = line("a-new-failure");
+    for error in ["left-site", "tab-closed", "browser-gone"] {
+        assert_ne!(line(error), unknown, "{error}");
+    }
+}
+
+#[test]
+fn a_past_journey_is_found_by_the_list_or_by_any_of_its_links() {
+    // Catches: no way back to a journey whose id was never printed, a page link refused though it carries the id, a
+    // replay or share link not asked about, and a service without these routes read as journeys being off or as an
+    // old CLI.
+    let (fake, env) = signed_in("journeys-find");
+    let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
+    // Today's service: no list, and `lookup` read as a journey's id.
+    fake.route("GET", START, 404, vec![], "");
+    answer(&fake, "GET", "/cli/v1/journeys/lookup", 404, json!({ "error": "no-outing" }));
+    for args in [&["journeys", "list", "--json"][..], &["journeys", "status", "https://app.example/app/acme/runs/r1/personas/mira", "--json"]] {
+        let out = run(args);
+        assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("not-built")), "{args:?}");
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("Update"), "{args:?}");
+    }
+    let listed = json!({ "journeys": [{ "id": "j1", "persona": "Mira", "task": "Buy the blue mug", "state": "done",
+        "verdict": { "outcome": "friction", "words": "With friction" }, "startedAt": "2026-12-14T10:02:11.000Z" }], "more": 0 });
+    answer(&fake, "GET", START, 200, listed.clone());
+    let out = run(&["journeys", "list"]);
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(said.contains("j1") && said.contains("Buy the blue mug") && said.contains("Mira"), "{said}");
+    assert_eq!(stdout_json(&run(&["journeys", "list", "--json"])), listed);
+    // With the list there, the same answer is a journey that isn't the person's.
+    let out = run(&["journeys", "status", "https://app.example/app/acme/runs/r1/personas/mira", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("no-outing")));
+
+    answer(&fake, "GET", ONE, 200, reviewed(&fake));
+    let out = run(&["journeys", "status", &format!("{}/app/acme/outings/j1", fake.url), "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["id"]), (Some(0), &json!("j1")));
+    assert_eq!(fake.hits("/cli/v1/journeys/lookup"), 2);
+    answer(&fake, "GET", "/cli/v1/journeys/lookup", 200, json!({ "id": "j1" }));
+    let out = run(&["journeys", "status", "https://app.example/app/acme/runs/r1/personas/mira", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["id"]), (Some(0), &json!("j1")));
+    let shared = json!({ "persona": "Mira", "task": "Buy the blue mug", "findings": [], "steps": [], "replay": "https://app.example/s/abc" });
+    answer(&fake, "GET", "/cli/v1/journeys/lookup", 200, json!({ "shared": shared }));
+    let out = run(&["journeys", "status", "https://app.example/s/abc", "--json"]);
+    assert_eq!((out.status.code(), stdout_json(&out)), (Some(0), json!({ "shared": shared })));
+}
+
+#[test]
+fn a_single_read_that_goes_unanswered_is_tried_once_more() {
+    // Catches: `journeys status <id>` with no --wait giving up on one slow or failed read, which told a script the
+    // journey couldn't be read (exit 2) about one time in twenty.
+    let (fake, env) = signed_in("journeys-retry");
+    answer(&fake, "GET", ONE, 500, json!({}));
+    let gate = fake.hold(ONE);
+    let child = impeccable(&env, &["journeys", "status", "j1", "--json"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    fake.wait_for_hits(ONE, 1);
+    answer(&fake, "GET", ONE, 200, reviewed(&fake));
+    gate.open();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!((out.status.code(), &stdout_json(&out)["state"]), (Some(0), &json!("done")), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fake.hits(ONE), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_is_opened_when_nobody_is_at_the_terminal() {
+    // Catches: a journey run from a script, an agent or CI (stdout a pipe) opening a browser on that machine and then
+    // waiting in silence, with no link to the journey's page to open by hand.
+    use std::os::unix::fs::PermissionsExt;
+    let (fake, env) = signed_in("journeys-no-open");
+    started(&fake);
+    answer(&fake, "GET", ONE, 200, reviewed(&fake));
+    // An opener that always starts, so a run that tried to open the page would say it did.
+    let bin = std::path::Path::new(&env["HOME"]).join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in ["open", "xdg-open"] {
+        let script = bin.join(name);
+        std::fs::write(&script, "#!/bin/sh
+exit 0
+").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let run = |switched_off: bool| {
+        let mut cmd = impeccable(&env, &["journeys", "add a todo", "--url", "http://localhost:5173/todos", "--repo", "acme/storefront"]);
+        cmd.env("PATH", &path);
+        if !switched_off {
+            cmd.env_remove("IMPECCABLE_NO_BROWSER");
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let piped = run(false);
+    assert_eq!(piped, run(true));
+    assert!(piped.contains(&format!("{}/app/acme/journeys/j1", fake.url)), "{piped}");
+}
