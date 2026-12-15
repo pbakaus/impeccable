@@ -58,6 +58,14 @@ pub fn read(cwd: &Path, path: &str) -> Result<Local, String> {
         return Err("There's no file at .".into());
     }
     let root = ConfinedDir::open_root(cwd).map_err(|_| format!("There's no file at {path}."))?;
+    read_in(&root, cwd, path)
+}
+
+/// Read the file the agent named strictly beneath an already-pinned working-directory handle.
+pub(crate) fn read_in(root: &ConfinedDir, cwd: &Path, path: &str) -> Result<Local, String> {
+    if path.is_empty() {
+        return Err("There's no file at .".into());
+    }
     let rel = relative_to_root(cwd, root.root_path(), path)
         .ok_or_else(|| format!("{path} is outside your working folder. Assets must sit inside your working folder."))?;
     let opened = match root.open_file(&rel) {

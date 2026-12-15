@@ -133,6 +133,12 @@ impl OpenedFile {
         handle_file_id(&self.file, &self.meta)
     }
 
+    /// Duplicate the underlying OS handle so the caller can keep the file's identity pinned
+    /// (preventing OS inode/FileId reuse) for the duration of a multi-file round read.
+    pub(crate) fn pin_handle(&self) -> Option<File> {
+        self.file.try_clone().ok()
+    }
+
     /// Read the file whole from this pinned handle, enforcing `1..=max` bytes and refusing size changes mid-read.
     pub(crate) fn read_bytes(mut self, named: &str, max: u64, cap: &str) -> Result<Vec<u8>, String> {
         let expected = self.meta.len();

@@ -345,6 +345,87 @@ fn a_held_upload_keeps_its_own_time() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn session_pins_working_directory_across_ancestor_symlink_swap() {
+    use std::io::Write;
+    use std::os::unix::fs::symlink;
+
+    struct CaptureUpload {
+        uploaded: Mutex<Vec<Vec<u8>>>,
+    }
+    impl Upstream for CaptureUpload {
+        fn call(&self, request: &Value) -> Result<Value, Failure> {
+            let key = request.pointer("/params/arguments/sha256").and_then(Value::as_str).unwrap_or("k");
+            let text = json!({ "key": key, "exists": false, "upload": { "url": "https://upload.example/put" } }).to_string();
+            Ok(json!({ "jsonrpc": "2.0", "id": request["id"], "result": { "content": [{ "type": "text", "text": text }] } }))
+        }
+        fn sign_in(&self) -> Result<(), String> { Ok(()) }
+        fn upload(&self, _: &str, _: &str, bytes: &[u8]) -> Result<(), String> {
+            self.uploaded.lock().unwrap().push(bytes.to_vec());
+            Ok(())
+        }
+    }
+
+    let base = std::env::temp_dir().join(format!("impeccable-session-pin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let project = base.join("wrap/project");
+    let outside = base.join("outside/project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(project.join("hero.webp"), b"original-project-bytes").unwrap();
+    std::fs::write(outside.join("hero.webp"), b"outside-secret-bytes").unwrap();
+
+    // Feed two requests through a live pipe so we can swap the ancestor directory between them
+    // while the MCP session is already running with its pinned working-directory handle.
+    let (mut req_tx, req_rx) = pipe_channel();
+    let up = Arc::new(CaptureUpload { uploaded: Mutex::new(Vec::new()) });
+    let up_serve = Arc::clone(&up);
+    let env = HashMap::new();
+    let project_serve = project.clone();
+    let handle = std::thread::spawn(move || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let limits = Limits { call: Duration::from_secs(2), upload: Duration::from_secs(2), ..Limits::default() };
+        serve_limited(std::io::BufReader::new(req_rx), &mut out, &mut err, up_serve, None, Some((&env, &project_serve)), limits);
+        String::from_utf8(out).unwrap()
+    });
+
+    let ask1 = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": asset::NAME, "arguments": { "path": "hero.webp" } } });
+    writeln!(req_tx, "{ask1}").unwrap();
+    req_tx.flush().unwrap();
+    // Wait until the first upload completes so we know the session has pinned its handle.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while up.uploaded.lock().unwrap().is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(up.uploaded.lock().unwrap().len(), 1);
+
+    // Swap the ancestor `wrap` directory for a symlink pointing at `outside`.
+    std::fs::rename(base.join("wrap"), base.join("wrap-moved")).unwrap();
+    symlink(base.join("outside"), base.join("wrap")).unwrap();
+
+    let ask2 = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": asset::NAME, "arguments": { "path": "hero.webp" } } });
+    writeln!(req_tx, "{ask2}").unwrap();
+    drop(req_tx);
+
+    let out = handle.join().unwrap();
+    let uploaded = up.uploaded.lock().unwrap();
+    assert_eq!(uploaded.len(), 2, "expected two uploads; stdout={out}");
+    assert_eq!(uploaded[0], b"original-project-bytes");
+    assert_eq!(uploaded[1], b"original-project-bytes", "ancestor swap must not redirect session reads to outside/");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+fn pipe_channel() -> (std::fs::File, std::fs::File) {
+    use std::os::fd::FromRawFd;
+    let mut fds = [0i32; 2];
+    // SAFETY: `fds` is a valid 2-element array for pipe(2).
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    // SAFETY: pipe(2) returned two newly owned file descriptors.
+    unsafe { (std::fs::File::from_raw_fd(fds[1]), std::fs::File::from_raw_fd(fds[0])) }
+}
+
 // Catches (review, Greptile) a slow start handing this client another client's protocol version from what was kept:
 // a client that speaks only 2025-03-26 would refuse the connection.
 #[test]
