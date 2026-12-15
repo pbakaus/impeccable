@@ -2,9 +2,10 @@
 //! gets back its content key; the bytes go straight from here to Impeccable, uploaded once per workspace, and never
 //! pass through the model. The service's own `artifact.asset` (which reserves an upload by digest) is hidden from the
 //! agent's list and called from here.
+use crate::confined::{clean_relative, ConfinedDir, OpenError, OpenedFile};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const NAME: &str = "artifact.asset";
 /// The service's cap on one asset.
@@ -34,9 +35,9 @@ const TYPES: &[(&str, &str)] = &[
 pub fn tool() -> Value {
     json!({
         "name": NAME,
-        "description": "Upload a file from this machine for an artifact to use, once: returns its key for artifact.create and artifact.update's assets. Images, video, audio, fonts, CSS, JS or JSON, up to 50 MB.",
+        "description": "Upload a file from your working folder for an artifact to use, once: returns its key for artifact.create and artifact.update's assets. Images, video, audio, fonts, CSS, JS or JSON, up to 50 MB.",
         "inputSchema": { "type": "object", "properties": {
-            "path": { "type": "string", "description": "The file, absolute or relative to your working folder." },
+            "path": { "type": "string", "description": "The file inside your working folder (relative to it, or its full path inside it)." },
             "workspace": { "type": "string" }
         }, "required": ["path"] }
     })
@@ -50,10 +51,51 @@ pub struct Local {
     pub content_type: &'static str,
 }
 
-/// Read the file the agent named: a regular file (never a symlink, which could point anywhere), of a type the service
-/// stores, within the size cap.
+/// Read the file the agent named: a plain regular file confined beneath `cwd` (never escaping the working folder
+/// and never following symlinks or junctions at any component), of a type the service stores, within the size cap.
 pub fn read(cwd: &Path, path: &str) -> Result<Local, String> {
-    read_path(&cwd.join(path), path)
+    if path.is_empty() {
+        return Err("There's no file at .".into());
+    }
+    let root = ConfinedDir::open_root(cwd).map_err(|_| format!("There's no file at {path}."))?;
+    let rel = relative_to_root(cwd, root.root_path(), path)
+        .ok_or_else(|| format!("{path} is outside your working folder. Assets must sit inside your working folder."))?;
+    let opened = match root.open_file(&rel) {
+        Ok(f) => f,
+        Err(OpenError::NotFound | OpenError::NotDirectory) => return Err(format!("There's no file at {path}.")),
+        Err(OpenError::Symlink | OpenError::NotRegularFile) => {
+            return Err(format!("{path} isn't a plain file (a symlink or folder can't be uploaded)."));
+        }
+        Err(OpenError::Io(e)) => return Err(format!("Couldn't read {path}: {e}.")),
+    };
+    read_opened(opened, &rel, path)
+}
+
+/// Resolve `path` lexically to a clean relative path beneath `cwd` / `canonical_root`, without following symlinks.
+fn relative_to_root(cwd: &Path, canonical_root: &Path, path: &str) -> Option<PathBuf> {
+    let raw = Path::new(path);
+    if raw.is_absolute() {
+        let stripped = raw
+            .strip_prefix(cwd)
+            .ok()
+            .or_else(|| raw.strip_prefix(canonical_root).ok())
+            .or_else(|| strip_verbatim_prefix(canonical_root).and_then(|plain| raw.strip_prefix(plain).ok()))?;
+        return clean_relative(stripped);
+    }
+    if path.starts_with('/') || path.starts_with('\\') {
+        return None;
+    }
+    clean_relative(raw)
+}
+
+#[cfg(windows)]
+fn strip_verbatim_prefix(p: &Path) -> Option<&Path> {
+    p.to_str().and_then(|s| s.strip_prefix(r"\\?\")).map(Path::new)
+}
+
+#[cfg(not(windows))]
+fn strip_verbatim_prefix(_p: &Path) -> Option<&Path> {
+    None
 }
 
 /// Return the MIME content type for a supported Studio artifact asset extension, if any.
@@ -62,49 +104,23 @@ pub(crate) fn content_type_for(file: &Path) -> Option<&'static str> {
     TYPES.iter().find(|(e, _)| *e == ext).map(|(_, ct)| *ct)
 }
 
-/// Read an already-resolved path as an artifact asset, using `named` in any error message.
-pub(crate) fn read_path(file: &Path, named: &str) -> Result<Local, String> {
-    let meta = std::fs::symlink_metadata(file).map_err(|_| format!("There's no file at {named}."))?;
-    if !meta.file_type().is_file() {
-        return Err(format!("{named} isn't a plain file (a symlink or folder can't be uploaded)."));
+/// Read an already-opened confined file handle as an artifact asset, using `named` in any error message.
+pub(crate) fn read_opened(opened: OpenedFile, rel: &Path, named: &str) -> Result<Local, String> {
+    let len = opened.len();
+    if len == 0 || len > MAX_BYTES {
+        return Err(format!("{named} is {len} bytes; an asset is 1 byte to 50 MB."));
     }
-    if meta.len() == 0 || meta.len() > MAX_BYTES {
-        return Err(format!("{named} is {} bytes; an asset is 1 byte to 50 MB.", meta.len()));
-    }
-    let Some(content_type) = content_type_for(file) else {
+    let Some(content_type) = content_type_for(rel) else {
         let known: Vec<&str> = TYPES.iter().map(|(e, _)| *e).collect();
         return Err(format!("{named} isn't a type an artifact can use. Use one of: {}.", known.join(", ")));
     };
-    // Read through one handle, checked to be the file just looked at: a symlink swapped in between is refused, and
-    // a file that grows can't be read past the cap.
-    let mut handle = std::fs::File::open(file).map_err(|e| format!("Couldn't read {named}: {e}."))?;
-    let opened = handle.metadata().map_err(|e| format!("Couldn't read {named}: {e}."))?;
-    if !opened.is_file() || !same_file(&meta, &opened) {
-        return Err(format!("{named} changed while it was read. Try again."));
-    }
-    let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::Read::take(&mut handle, MAX_BYTES + 1), &mut bytes)
-        .map_err(|e| format!("Couldn't read {named}: {e}."))?;
-    if bytes.len() as u64 != meta.len() {
-        return Err(format!("{named} changed while it was read. Try again."));
-    }
+    let bytes = opened.read_bytes(named, MAX_BYTES, "an asset is 1 byte to 50 MB")?;
     let sha256 = hash_bytes(&bytes);
     Ok(Local { bytes, sha256, content_type })
 }
 
 pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-#[cfg(unix)]
-pub(crate) fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    (a.dev(), a.ino()) == (b.dev(), b.ino())
-}
-
-#[cfg(not(unix))]
-pub(crate) fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
-    a.len() == b.len() && a.modified().ok() == b.modified().ok()
 }
 
 /// The service's reservation answer, from its tool result: the key, and the upload address when the bytes are new.
@@ -145,11 +161,26 @@ mod tests {
         std::fs::write(dir.join("notes.txt"), b"x").unwrap();
         assert!(read(&dir, "notes.txt").unwrap_err().contains("isn't a type"));
         assert!(read(&dir, "missing.png").unwrap_err().contains("no file"));
+
+        // Absolute path inside working folder succeeds; paths outside working folder are refused.
+        let abs_inside = dir.join("hero.PNG");
+        assert_eq!(read(&dir, abs_inside.to_str().unwrap()).unwrap().bytes, b"png bytes");
+        let outside = std::env::temp_dir().join(format!("impeccable-asset-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.png"), b"secret").unwrap();
+        assert!(read(&dir, "../secret.png").unwrap_err().contains("outside your working folder"));
+        assert!(read(&dir, outside.join("secret.png").to_str().unwrap()).unwrap_err().contains("outside your working folder"));
+        assert!(read(&dir, &format!("{}/../secret.png", dir.display())).unwrap_err().contains("outside your working folder"));
+
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(dir.join("hero.PNG"), dir.join("link.png")).unwrap();
             assert!(read(&dir, "link.png").unwrap_err().contains("symlink"));
+            std::os::unix::fs::symlink(&outside, dir.join("linked")).unwrap();
+            assert!(read(&dir, "linked/secret.png").unwrap_err().contains("symlink"));
         }
+        let _ = std::fs::remove_dir_all(&outside);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

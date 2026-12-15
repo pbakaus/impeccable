@@ -15,6 +15,7 @@
 pub mod asset;
 pub mod browser;
 pub mod claims;
+pub(crate) mod confined;
 pub mod host_setup;
 pub mod lease;
 pub mod page_agent;
@@ -1054,7 +1055,7 @@ fn rounded(
         return said(&id, request, "Pass round: the path of the round's payload file.");
     };
     let here = cwd.map(std::path::Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-    let looks = match round::read_with_sketches(&here, &path, late_pictures, artifact_create) {
+    let (looks, folder_dir) = match round::read_pinned(&here, &path, late_pictures, artifact_create) {
         Ok(r) => r,
         Err(line) => return said(&id, request, &line),
     };
@@ -1119,7 +1120,8 @@ fn rounded(
         for (at, (file, named, root, since, url)) in later.into_iter().enumerate() {
             let upstream = Arc::clone(shared);
             let watching = Arc::clone(watching);
-            std::thread::spawn(move || land_one(file, named, root, since, url, upstream.as_ref(), late_budget, &watching, token, at));
+            let dir = Arc::clone(&folder_dir);
+            std::thread::spawn(move || land_one(dir, file, named, root, since, url, upstream.as_ref(), late_budget, &watching, token, at));
         }
     } else {
         watching.clear(card_id.as_deref(), question_key.as_deref());
@@ -1283,6 +1285,7 @@ fn publish_studio_artifact(
 /// tried three times in all; any look that fails or never lands within `budget` is recorded in `watching` so
 /// `loop.answer` reaches the agent with the fix.
 fn land_one(
+    folder_dir: Arc<confined::ConfinedDir>,
     file: std::path::PathBuf,
     named: String,
     root: std::path::PathBuf,
@@ -1294,6 +1297,10 @@ fn land_one(
     token: u64,
     at: usize,
 ) {
+    let Some(rel) = file.strip_prefix(&root).ok().and_then(confined::clean_relative) else {
+        watching.mark(token, at, round::WatchState::Failed("couldn't read picture"));
+        return;
+    };
     let until = std::time::Instant::now() + budget;
     let poll = std::time::Duration::from_millis(400);
     let mut last: Option<(u64, std::time::SystemTime)> = None;
@@ -1313,15 +1320,19 @@ fn land_one(
         if !watching.is_active(token) {
             return;
         }
-        let Ok(meta) = std::fs::symlink_metadata(&file) else { continue };
-        if !meta.file_type().is_file() {
-            continue;
-        }
-        let Ok(modified) = meta.modified() else { continue };
+        let opened = match folder_dir.open_file(&rel) {
+            Ok(f) => f,
+            Err(confined::OpenError::NotFound | confined::OpenError::NotDirectory) => continue,
+            Err(_) => {
+                watching.mark(token, at, round::WatchState::Failed("couldn't read picture"));
+                return;
+            }
+        };
+        let Some(modified) = opened.modified() else { continue };
         if modified < since {
             continue;
         }
-        let size = meta.len();
+        let size = opened.len();
         if size == 0 {
             last = None;
             read_tries = 0;
@@ -1333,7 +1344,7 @@ fn land_one(
             read_tries = 0;
             continue;
         }
-        let picture = match round::landed(&file, &named, &root, since) {
+        let picture = match round::landed_opened(opened, &named, since) {
             Ok(p) => p,
             Err(_) if read_tries >= 2 => {
                 watching.mark(token, at, round::WatchState::Failed("couldn't read picture"));
