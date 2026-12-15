@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 /// `None` for a bare one), else the read's stop.
 fn read(door: &mut Door, path: &str) -> Result<Value, Result<Option<String>, Stop>> {
     door.session.get(path).map_err(|e| match e {
-        SessionError::Api(ApiError::Status { status: 404, code }) => Ok(code),
+        SessionError::Api(ApiError::Status { status: 404, code, .. }) => Ok(code),
         e => Err(super::stop_of(e, &door.env)),
     })
 }
@@ -170,7 +170,7 @@ fn when(iso: &str) -> String {
 
 /// A 404 with a code the route has no line of its own for, as any read's.
 fn not_found(code: String) -> SessionError {
-    SessionError::Api(ApiError::Status { status: 404, code: Some(code) })
+    SessionError::Api(ApiError::Status { status: 404, code: Some(code), field: None })
 }
 
 /// What a link names: the id of the person's own journey, or a shared read.

@@ -16,7 +16,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         return 1;
     }
     // Someone at a terminal gets told why nothing printed; an agent reading stdout doesn't.
-    print(io, json, !json && impeccable_common::prompt::stdout_is_tty(), false, false);
+    print(io, json, !json && impeccable_common::prompt::stdout_is_tty(), false, false, None);
     0
 }
 
@@ -39,8 +39,9 @@ pub fn for_session(io: &mut Io, harness: &str) {
             };
             if should_print {
                 let with_loop = crate::loop_connect::loop_enabled_for(io, "claude", &root);
-                let with_taste = crate::loop_connect::taste_enabled_for(io, "claude", &root);
-                print(io, false, false, with_loop, with_taste);
+                let with_taste = !impeccable_account::sign_in_lacks_taste_read(io)
+                    && crate::loop_connect::taste_enabled_for(io, "claude", &root);
+                print(io, false, false, with_loop, with_taste, Some("claude"));
             }
         }
         // Codex: the hook ran, so say so for the refresh; then print only while no block in Codex's
@@ -52,8 +53,9 @@ pub fn for_session(io: &mut Io, harness: &str) {
                 return;
             }
             let with_loop = crate::loop_connect::loop_enabled_for(io, "codex", &root);
-            let with_taste = crate::loop_connect::taste_enabled_for(io, "codex", &root);
-            print(io, false, false, with_loop, with_taste);
+            let with_taste = !impeccable_account::sign_in_lacks_taste_read(io)
+                && crate::loop_connect::taste_enabled_for(io, "codex", &root);
+            print(io, false, false, with_loop, with_taste, Some("codex"));
         }
         _ => {}
     }
@@ -73,12 +75,22 @@ fn run_from_the_project(io: &Io) -> bool {
         .is_some_and(|dir| canon(std::path::Path::new(dir)) == canon(&project.join(".claude/skills/impeccable")))
 }
 
-fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool, with_taste: bool) {
-    // One budget for the whole read, the repository lookup included (an agent's session waits on it).
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-    let cwd = io.cwd.to_string_lossy().into_owned();
-    let key = impeccable_account::repo::repo_key(&cwd, &io.env).map(|(k, _)| k);
-    let remote = impeccable_account::switches::cached_read(io, key.as_deref(), deadline);
+fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool, with_taste: bool, harness: Option<&str>) {
+    // Skip repo lookup and account lock/read when no account folder exists on disk: neither a
+    // sign-in nor a cached switch set can be present, and SessionStart must stay write-free.
+    let has_account_dir = impeccable_account::config::Account::from_env(&io.env)
+        .ok()
+        .is_some_and(|a| a.dir().is_dir());
+    let (key, remote) = if has_account_dir {
+        // One budget for the whole read, the repository lookup included (an agent's session waits on it).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        let cwd = io.cwd.to_string_lossy().into_owned();
+        let key = impeccable_account::repo::repo_key(&cwd, &io.env).map(|(k, _)| k);
+        let remote = impeccable_account::switches::cached_read(io, key.as_deref(), deadline);
+        (key, remote)
+    } else {
+        (None, None)
+    };
     let Some(remote) = remote else {
         if json {
             io.out(&format!("{}\n", json!({ "lines": [], "from": null })));
@@ -91,14 +103,17 @@ fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool, with_taste: bo
                 io.out(&format!("{}\n", crate::agent_block::TASTE));
             }
             if with_loop {
-                io.out(&format!("{}\n", crate::agent_block::LOOP));
+                let loop_line = crate::agent_block::line_for("loop", harness).unwrap_or(crate::agent_block::LOOP);
+                io.out(&format!("{loop_line}\n"));
             }
         }
         return;
     };
     let rev = remote.rev;
     let (from, mut ids) = impeccable_account::switches::in_force(remote);
-    if with_taste && !ids.iter().any(|i| i == "taste") {
+    if !json && impeccable_account::sign_in_lacks_taste_read(io) {
+        ids.retain(|i| i != "taste");
+    } else if with_taste && !ids.iter().any(|i| i == "taste") {
         ids.push("taste".into());
     }
     if with_loop && !ids.iter().any(|i| i == "loop") {
@@ -107,7 +122,7 @@ fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool, with_taste: bo
     let on: Vec<(&str, &str)> = crate::agent_block::CATALOG
         .iter()
         .filter(|(id, _, _)| ids.iter().any(|i| i == id))
-        .map(|(id, _, line)| (*id, *line))
+        .map(|(id, _, default)| (*id, crate::agent_block::line_for(id, harness).unwrap_or(default)))
         .collect();
     if json {
         let v = json!({
@@ -179,14 +194,14 @@ mod tests {
         };
         offer(true);
         let (mut io, out) = io_at(&dir);
-        print(&mut io, false, true, false, false);
+        print(&mut io, false, true, false, false, None);
         drop(io);
         assert_eq!(text(&out.stdout), "");
         assert_eq!(text(&out.stderr), "Not signed in to Impeccable (api.staging.impeccable.style): run npx impeccable login\n");
         // Before launch: no word about signing in.
         offer(false);
         let (mut io, out) = io_at(&dir);
-        print(&mut io, false, true, false, false);
+        print(&mut io, false, true, false, false, None);
         drop(io);
         assert_eq!((text(&out.stdout), text(&out.stderr)), (String::new(), String::new()));
 
@@ -212,11 +227,11 @@ mod tests {
         impeccable_account::store::write_private(&account.dir().join("agent-lines-personal.json"), entry.to_string().as_bytes()).unwrap();
         let a11y = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "a11y").unwrap().2;
         let (mut io, out) = io_at(&dir);
-        print(&mut io, false, false, false, false);
+        print(&mut io, false, false, false, false, None);
         drop(io);
         assert_eq!(String::from_utf8(out.stdout.borrow().clone()).unwrap(), format!("{a11y}\n"));
         let (mut io, out) = io_at(&dir);
-        print(&mut io, true, false, false, false);
+        print(&mut io, true, false, false, false, None);
         drop(io);
         let v: serde_json::Value = serde_json::from_slice(&out.stdout.borrow()).unwrap();
         assert_eq!(v["ids"], serde_json::json!(["a11y"]));
@@ -231,7 +246,7 @@ mod tests {
         use crate::switch_sync::{Source, file_set, source};
         use impeccable_context::hook_wiring::{HOOK_MANIFEST_TARGETS, claude_manifest_for_command};
         let line = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "a11y").unwrap().2;
-        let loop_line = crate::agent_block::LOOP;
+        let loop_line = crate::agent_block::LOOP_DESIGNER;
         #[derive(Default)]
         struct State { standalone: bool, user_skill: bool, project: bool, loop_on: bool }
         let states: Vec<(&str, State)> = vec![
@@ -344,7 +359,7 @@ mod tests {
         // The refresh: writes the block exactly as the decision says.
         let refresh = |io: &Io| {
             let on = file_set(&["a11y"], source(io, "codex", &codex) == Source::Hook, false);
-            crate::agent_block::write_switches(&agents_md, &on).unwrap();
+            crate::agent_block::write_switches_for(&agents_md, &on, Some("codex")).unwrap();
         };
         // A Codex session starting: what its session hook prints, if it is wired to run.
         let session = |io: &Io| -> Vec<String> {
@@ -395,6 +410,221 @@ mod tests {
         let _ = session(&io);
         refresh(&io);
         assert_eq!(source(&io, "codex", &codex), Source::Block);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn codex_session_hook_loop_line_omits_designer_wait() {
+        let root = std::env::temp_dir().join(format!("codex-loop-line-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, project) = (root.join("home"), root.join("project"));
+        let codex = home.join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let launcher = home.join(".impeccable/bin/mcp");
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        std::fs::write(&launcher, "").unwrap();
+        crate::codex_session::set(&codex, Some(&crate::codex_session::command(&launcher))).unwrap();
+        std::fs::write(codex.join("config.toml"), "[hooks]\n").unwrap();
+        let support = home.join("Library/Application Support/Impeccable Reviews/Loop");
+        std::fs::create_dir_all(&support).unwrap();
+        let record = serde_json::json!({"enabled": true, "configDir": codex.display().to_string()});
+        std::fs::write(support.join("codex-install.json"), record.to_string()).unwrap();
+
+        // Offline / uncached branch
+        let (mut io, out) = io_at(&home);
+        io.cwd = project.clone();
+        io.env.insert("CODEX_HOME".into(), codex.display().to_string());
+        for_session(&mut io, "codex");
+        drop(io);
+        let printed = String::from_utf8(out.stdout.borrow().clone()).unwrap();
+        assert_eq!(printed.trim(), crate::agent_block::LOOP);
+        assert!(!printed.contains("designer --wait"));
+
+        // Cached remote branch
+        let (io, _) = io_at(&home);
+        let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
+        impeccable_account::store::private_dir(&account.dir()).unwrap();
+        let entry = serde_json::json!({"issuer": account.issuer, "fetchedAt": impeccable_account::session::now(),
+            "remote": {"rev": 1, "me": ["a11y"], "team": [], "teamSet": false}});
+        impeccable_account::store::write_private(&account.dir().join("agent-lines-personal.json"), entry.to_string().as_bytes()).unwrap();
+        let (mut io, out) = io_at(&home);
+        io.cwd = project.clone();
+        io.env.insert("CODEX_HOME".into(), codex.display().to_string());
+        for_session(&mut io, "codex");
+        drop(io);
+        let printed = String::from_utf8(out.stdout.borrow().clone()).unwrap();
+        let a11y = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "a11y").unwrap().2;
+        assert_eq!(printed.lines().collect::<Vec<_>>(), vec![crate::agent_block::LOOP, a11y]);
+        assert!(!printed.contains("designer --wait"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn non_ui_repo_cli_hook_session_start_has_no_unexpected_writes() {
+        let root = std::env::temp_dir().join(format!(
+            "impeccable-cli-non-ui-hook-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let home = root.join("home");
+        let project = root.join("docs-repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(project.join(".git/info")).unwrap();
+        std::fs::write(project.join(".git/info/exclude"), "# exclude\n").unwrap();
+        let readme = project.join("README.md");
+        std::fs::write(&readme, "# Docs\n").unwrap();
+
+        let run_cli_hook = |stdin: &str, extra_env: &[(&str, &str)]| -> String {
+            let mut env_map = std::collections::HashMap::from([
+                ("HOME".to_string(), home.display().to_string()),
+                ("USERPROFILE".to_string(), home.display().to_string()),
+            ]);
+            for (k, v) in extra_env {
+                env_map.insert((*k).to_string(), (*v).to_string());
+            }
+            let (mut io, cap) = Io::captured(stdin, project.clone(), env_map);
+            let args = vec!["hook".to_string()];
+            assert_eq!(crate::run(&args, &mut io, crate::InstalledPack::NONE), 0);
+            drop(io);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            out
+        };
+
+        // Claude Code: SessionStart + PostToolUse (README.md) + Stop via the real CLI router
+        // (including agent_lines::for_session) emit nothing and leave both repo and HOME untouched.
+        let cwd_str = project.display().to_string();
+        assert_eq!(
+            run_cli_hook(
+                &serde_json::json!({"hook_event_name": "SessionStart", "session_id": "cli-non-ui", "cwd": cwd_str}).to_string(),
+                &[],
+            ),
+            ""
+        );
+        assert_eq!(
+            run_cli_hook(
+                &serde_json::json!({
+                    "hook_event_name": "PostToolUse",
+                    "session_id": "cli-non-ui",
+                    "tool_use_id": "toolu_doc",
+                    "cwd": cwd_str,
+                    "tool_name": "Edit",
+                    "tool_input": { "file_path": readme.display().to_string() }
+                })
+                .to_string(),
+                &[],
+            ),
+            ""
+        );
+        assert_eq!(
+            run_cli_hook(
+                &serde_json::json!({"hook_event_name": "Stop", "session_id": "cli-non-ui", "cwd": cwd_str}).to_string(),
+                &[],
+            ),
+            ""
+        );
+        assert!(!project.join(".impeccable").exists());
+        assert_eq!(std::fs::read_to_string(project.join(".git/info/exclude")).unwrap(), "# exclude\n");
+        let home_entries: Vec<_> = std::fs::read_dir(&home).unwrap().collect();
+        assert!(home_entries.is_empty(), "Claude SessionStart/PostToolUse/Stop wrote to HOME: {home_entries:?}");
+
+        // Codex SessionStart intentionally stamps only its own codex-session-<hash>.stamp marker
+        // under ~/.impeccable (used to drop the AGENTS.md block once the hook runs), never account
+        // locks, design-hook claims/sessions, or repo .impeccable/ state.
+        assert_eq!(
+            run_cli_hook(
+                &serde_json::json!({"hook_event_name": "SessionStart", "session_id": "cx-non-ui", "cwd": cwd_str}).to_string(),
+                &[("IMPECCABLE_HOOK_HARNESS", "codex")],
+            ),
+            ""
+        );
+        assert!(!project.join(".impeccable").exists());
+        let codex_entries: Vec<String> = std::fs::read_dir(home.join(".impeccable"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(codex_entries.len(), 1, "unexpected files under ~/.impeccable: {codex_entries:?}");
+        assert!(
+            codex_entries[0].starts_with("codex-session-") && codex_entries[0].ends_with(".stamp"),
+            "expected only codex-session-*.stamp, got: {codex_entries:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn session_start_skips_taste_line_when_sign_in_lacks_taste_read() {
+        let root = std::env::temp_dir().join(format!("agent-lines-taste-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, project) = (root.join("home"), root.join("project"));
+        let claude = home.join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let bin = home.join(".impeccable/bin/mcp");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        crate::claude_session::set(&claude, Some(&crate::claude_session::command(&bin))).unwrap();
+
+        let support = home.join("Library/Application Support/Impeccable Reviews/Loop");
+        std::fs::create_dir_all(&support).unwrap();
+        let canon = std::fs::canonicalize(&claude).unwrap_or_else(|_| claude.clone());
+        let note = serde_json::json!({
+            "tasteHooks": { format!("claude:{}", canon.display()): "on" }
+        });
+        std::fs::write(support.join("connect.json"), note.to_string()).unwrap();
+
+        let (mut io, _) = io_at(&home);
+        io.cwd = project.clone();
+        let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
+        impeccable_account::store::private_dir(&account.dir()).unwrap();
+        let entry = serde_json::json!({"issuer": account.issuer, "login": 1, "fetchedAt": impeccable_account::session::now(),
+            "remote": {"rev": 1, "me": ["taste", "a11y"], "team": [], "teamSet": false}});
+        impeccable_account::store::write_private(
+            &account.dir().join("agent-lines-personal.json"),
+            entry.to_string().as_bytes(),
+        )
+        .unwrap();
+
+        // Active sign-in WITHOUT taste:read -> taste.get line is suppressed on SessionStart.
+        let write_state = |taste: bool, scopes: Vec<&str>| {
+            let st = serde_json::json!({
+                "taste": taste,
+                "schema": 1,
+                "scopes": scopes,
+                "issuer": account.issuer,
+                "generation": 1,
+                "signed_in": true,
+                "backend": "file",
+                "token_endpoint": format!("{}/oauth/token", account.issuer),
+                "login": 1,
+                "signed_out_at": 0
+            });
+            impeccable_account::store::write_private(
+                &account.dir().join("state.json"),
+                st.to_string().as_bytes(),
+            )
+            .unwrap();
+        };
+        write_state(false, vec!["account:read", "rules:read"]);
+        let (mut run, out) = io_at(&home);
+        run.cwd = project.clone();
+        run.env.insert("IMPECCABLE_HOOK_HARNESS".into(), "claude".into());
+        for_session(&mut run, "claude");
+        drop(run);
+        let without_scope = String::from_utf8(out.stdout.borrow().clone()).unwrap();
+        assert!(!without_scope.contains(crate::agent_block::TASTE), "{without_scope}");
+        assert!(without_scope.contains("WCAG 2.2 AA"), "{without_scope}");
+
+        // Active sign-in WITH taste:read -> taste.get line is emitted.
+        write_state(true, vec!["account:read", "taste:read"]);
+        let (mut run, out) = io_at(&home);
+        run.cwd = project.clone();
+        run.env.insert("IMPECCABLE_HOOK_HARNESS".into(), "claude".into());
+        for_session(&mut run, "claude");
+        drop(run);
+        let with_scope = String::from_utf8(out.stdout.borrow().clone()).unwrap();
+        assert!(with_scope.contains(crate::agent_block::TASTE), "{with_scope}");
+
         let _ = std::fs::remove_dir_all(&root);
     }
 

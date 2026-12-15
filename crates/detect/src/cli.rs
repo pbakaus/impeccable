@@ -1,7 +1,7 @@
 //! Port of `cli/engine/cli/main.mjs`: `detectCli()`, the text formatter, and
 //! stdin dispatch.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 
 use impeccable_common::Io;
@@ -10,8 +10,8 @@ use impeccable_core::registry::{all_antipatterns, filter_by_scopes, rule_scopes}
 use serde_json::Value;
 
 use crate::config::{
-    filter_detection_findings, normalize_ignore_rule, read_detection_config, should_ignore_detection_file,
-    DetectionConfig,
+    filter_detection_findings, find_config_root, normalize_ignore_rule, read_detection_config,
+    should_ignore_detection_file, DetectionConfig, ExtensionEntry,
 };
 use crate::design_system::{load_design_system_for_target, DesignSystemCache};
 use crate::detect_text::{detect_text, ext_from_file_path, TextOptions};
@@ -19,7 +19,7 @@ use crate::project_tokens::{may_need_tokens, ProjectTokens};
 use crate::engines::{EngineError, Engines, ScanOptions};
 use crate::file_system::{
     build_import_graph_reporting, detect_framework_config, is_port_listening, uses_html_engine,
-    walk_dir_reporting,
+    walk_dir_reporting_with_exts,
 };
 use crate::github_annotations::{
     format_github_annotations, is_advisory, GITHUB_JSON_CONFLICT, GITHUB_LIST_RULES_CONFLICT,
@@ -370,11 +370,14 @@ struct Ctx<'a> {
     cwd: String,
     home: String,
     config: DetectionConfig,
+    config_enabled: bool,
+    no_design_system: bool,
+    scopes: Vec<String>,
+    config_cache: HashMap<String, DetectionConfig>,
     json_mode: bool,
     quiet_mode: bool,
     github_mode: bool,
     sarif_mode: bool,
-    design_system_enabled: bool,
     base: ScanOptions,
     cache: DesignSystemCache,
     stdin_tty: bool,
@@ -415,24 +418,74 @@ impl<'a> Ctx<'a> {
         self.io.err(&format!("Error: cannot scan {target}: {message}\n"));
     }
 
-    fn scan_options_for(&mut self, local_path: Option<&str>) -> ScanOptions {
-        let (Some(local_path), true) = (local_path, self.design_system_enabled) else {
-            return self.base.clone();
+    fn config_for_file(&mut self, local_path: &str) -> (String, DetectionConfig) {
+        if !self.config_enabled {
+            return (self.cwd.clone(), DetectionConfig::raw());
+        }
+        let root = find_config_root(local_path, &self.cwd, &self.home);
+        if root == self.cwd {
+            return (root, self.config.clone());
+        }
+        let cfg = self
+            .config_cache
+            .entry(root.clone())
+            .or_insert_with(|| read_detection_config(&root))
+            .clone();
+        (root, cfg)
+    }
+
+    fn filter_findings_for_config(
+        &self,
+        findings: Vec<Finding>,
+        config: &DetectionConfig,
+    ) -> Vec<Finding> {
+        if self.report_unused_ignores {
+            let (rest, unused) = partition_unused_ignores(findings);
+            let mut filtered = filter_detection_findings(rest, config);
+            filtered.extend(unused);
+            filtered
+        } else {
+            filter_detection_findings(findings, config)
+        }
+    }
+
+    fn scan_options_for_config(
+        &mut self,
+        local_path: Option<&str>,
+        cfg_root: &str,
+        cfg: &DetectionConfig,
+    ) -> ScanOptions {
+        let mut opts = self.base.clone();
+        if cfg_root != self.cwd {
+            opts.unreported_rules = unreported_rules(&cfg.ignore_rules, &self.scopes);
+            let root = cfg_root.to_string();
+            let config = cfg.clone();
+            opts.ignored_linked_stylesheet = Some(std::rc::Rc::new(move |path: &str| {
+                should_ignore_detection_file(path, &root, &config)
+            }));
+        }
+        let ds_enabled =
+            self.config_enabled && !self.no_design_system && cfg.design_system_not_disabled();
+        let (Some(local_path), true) = (local_path, ds_enabled) else {
+            return opts;
         };
-        match load_design_system_for_target(
+        if let Some(ds) = load_design_system_for_target(
             local_path,
             Some(&mut self.cache),
             &self.cwd,
             &self.home,
         ) {
-            Some(ds) => {
-                ScanOptions {
-                    design_system: Some(ds),
-                    ..self.base.clone()
-                }
-            }
-            None => self.base.clone(),
+            opts.design_system = Some(ds);
         }
+        opts
+    }
+
+    fn scan_options_for(&mut self, local_path: Option<&str>) -> ScanOptions {
+        let (cfg_root, cfg) = match local_path {
+            Some(p) => self.config_for_file(p),
+            None => (self.cwd.clone(), self.config.clone()),
+        };
+        self.scan_options_for_config(local_path, &cfg_root, &cfg)
     }
 
     /// Record the note a design system owes for a target once its scan has
@@ -452,8 +505,9 @@ impl<'a> Ctx<'a> {
         &mut self,
         file_path: &str,
         options: &ScanOptions,
+        extensions: &[ExtensionEntry],
     ) -> Result<(Vec<Finding>, Option<String>), EngineError> {
-        if uses_html_engine(file_path, &self.config.extensions) {
+        if uses_html_engine(file_path, extensions) {
             return self
                 .engines
                 .html
@@ -497,8 +551,9 @@ impl<'a> Ctx<'a> {
         &mut self,
         file_path: &str,
         options: &ScanOptions,
+        extensions: &[ExtensionEntry],
     ) -> Result<Vec<Finding>, EngineError> {
-        let (findings, source) = self.detect_local_file(file_path, options)?;
+        let (findings, source) = self.detect_local_file(file_path, options, extensions)?;
         if !self.report_unused_ignores {
             return Ok(findings);
         }
@@ -543,10 +598,14 @@ impl<'a> Ctx<'a> {
                 .map(|s| s.to_string());
             if let Some(fp) = fp {
                 if !fp.is_empty() && exists(&fp) {
-                    let opts = self.scan_options_for(Some(&fp));
-                    let found = self.scan_local_file(&fp, &opts)?;
+                    let (cfg_root, cfg) = self.config_for_file(&fp);
+                    if should_ignore_detection_file(&fp, &cfg_root, &cfg) {
+                        return Ok(Vec::new());
+                    }
+                    let opts = self.scan_options_for_config(Some(&fp), &cfg_root, &cfg);
+                    let found = self.scan_local_file(&fp, &opts, &cfg.extensions)?;
                     self.note_scanned(&opts);
-                    return Ok(found);
+                    return Ok(self.filter_findings_for_config(found, &cfg));
                 }
             }
         }
@@ -562,16 +621,18 @@ impl<'a> Ctx<'a> {
                 tokens: None,
             },
         );
-        if self.report_unused_ignores {
-            return Ok(merge_unused_ignores(
+        let found = if self.report_unused_ignores {
+            merge_unused_ignores(
                 "<stdin>",
                 found,
                 &input,
                 ScanEngine::regex_for(&input, "<stdin>"),
                 opts.design_system.as_deref(),
-            ));
-        }
-        Ok(found)
+            )
+        } else {
+            found
+        };
+        Ok(self.filter_findings_for_config(found, &self.config))
     }
 }
 
@@ -849,9 +910,7 @@ fn detect_cli(
         io.err("Error: --viewport does not apply with --cdp: the attached window keeps its own size\n");
         return Err(Exit(1));
     }
-    let design_system_enabled = config_enabled
-        && !has(&args, "--no-design-system")
-        && detection_config.design_system_not_disabled();
+    let no_design_system = has(&args, "--no-design-system");
     let inline_ignores_enabled = config_enabled && !has(&args, "--no-inline-ignores");
     let report_unused_ignores = has(&args, "--report-unused-ignores");
     let base = ScanOptions {
@@ -990,11 +1049,14 @@ fn detect_cli(
         cwd: cwd.clone(),
         home,
         config: detection_config,
+        config_enabled,
+        no_design_system,
+        scopes: scopes.clone(),
+        config_cache: HashMap::new(),
         json_mode,
         quiet_mode,
         github_mode,
         sarif_mode,
-        design_system_enabled,
         base,
         cache: DesignSystemCache::new(),
         stdin_tty,
@@ -1027,7 +1089,7 @@ fn detect_cli(
         };
         match result {
             Ok(scan) => {
-                all.extend(scan.findings);
+                all.extend(ctx.filter_findings_for_config(scan.findings, &ctx.config));
                 for note in scan.notes {
                     // JSON mode prints no notes, but an attached scan's capture
                     // notes say which checks did not run (a hidden window skips
@@ -1097,9 +1159,8 @@ fn detect_cli(
         }
     }
 
-    // Hold unused-ignore findings out of the config and scope filters.
-    // They are not catalog rules, so `--scope` would drop every one, and
-    // the flag asked for them by name. Without the flag this is a no-op.
+    // Hold unused-ignore findings out of the scope filter. Each target's own
+    // nearest config filter already ran while scanning it.
     let unused_reports = if ctx.report_unused_ignores {
         let (rest, unused) = partition_unused_ignores(std::mem::take(&mut all));
         all = rest;
@@ -1107,7 +1168,6 @@ fn detect_cli(
     } else {
         Vec::new()
     };
-    all = filter_detection_findings(all, &ctx.config);
     let scope_refs: Vec<&str> = scopes.iter().map(|s| s.as_str()).collect();
     all = filter_by_scopes(all, &scope_refs, |f: &Finding| f.antipattern.as_str());
     if no_advisory {
@@ -1127,24 +1187,23 @@ fn detect_cli(
             Some(_) => None,
         };
         if let Some(root) = root.filter(|r| whole && std::path::Path::new(r).is_dir()) {
+            let (_, report_cfg) = ctx.config_for_file(&root);
             let mut ruleset: Vec<String> = impeccable_core::registry::all_antipatterns()
                 .map(|ap| ap.id.to_string())
-                .filter(|id| !ctx.config.ignore_rules.iter().any(|r| normalize_ignore_rule(r) == *id))
+                .filter(|id| !report_cfg.ignore_rules.iter().any(|r| normalize_ignore_rule(r) == *id))
                 .collect();
             ruleset.sort();
             ruleset.dedup();
-            let mut files = ctx.config.ignore_files.clone();
+            let mut files = report_cfg.ignore_files.clone();
             files.sort();
             // Only what decides a match: when or why a value was ignored doesn't.
-            let mut values: Vec<String> = ctx
-                .config
+            let mut values: Vec<String> = report_cfg
                 .ignore_values
                 .iter()
                 .map(|v| serde_json::json!([v.rule, v.value, v.files]).to_string())
                 .collect();
             values.sort();
-            let mut extensions: Vec<String> = ctx
-                .config
+            let mut extensions: Vec<String> = report_cfg
                 .extensions
                 .iter()
                 .map(|e| serde_json::json!([e.ext, e.engine]).to_string())
@@ -1178,9 +1237,12 @@ fn detect_cli(
             ruleset.extend([
                 format!("config={config_enabled}"),
                 format!("inline-ignores={inline_ignores_enabled}"),
-                format!("design-system={design_system_enabled}"),
+                format!(
+                    "design-system={}",
+                    config_enabled && !no_design_system && report_cfg.design_system_not_disabled()
+                ),
                 format!("no-advisory={no_advisory}"),
-                format!("advisory-rules={}", ctx.config.advisory_rules.as_deref().unwrap_or("")),
+                format!("advisory-rules={}", report_cfg.advisory_rules.as_deref().unwrap_or("")),
                 format!("ignore-files={}", serde_json::json!(files)),
                 format!("ignore-values={}", serde_json::json!(values)),
                 format!("extensions={}", serde_json::json!(extensions)),
@@ -1389,11 +1451,18 @@ fn scan_targets(
             if browser_setup_failed {
                 continue;
             }
-            let url_options = if FILE_URL_RE.is_match(target) {
+            let (url_options, url_cfg) = if FILE_URL_RE.is_match(target) {
                 let local = file_url_to_local_path(target);
-                ctx.scan_options_for(local.as_deref())
+                match local.as_deref() {
+                    Some(p) => {
+                        let (cfg_root, cfg) = ctx.config_for_file(p);
+                        let opts = ctx.scan_options_for_config(Some(p), &cfg_root, &cfg);
+                        (opts, cfg)
+                    }
+                    None => (ctx.base.clone(), ctx.config.clone()),
+                }
             } else {
-                ctx.base.clone()
+                (ctx.base.clone(), ctx.config.clone())
             };
             let result = match (shared, ctx.engines.url) {
                 (Some(s), _) => s.detect_url_scan(target, &url_options),
@@ -1407,7 +1476,7 @@ fn scan_targets(
             match result {
                 Ok(scan) => {
                     ctx.note_scanned(&url_options);
-                    all.extend(scan.findings);
+                    all.extend(ctx.filter_findings_for_config(scan.findings, &url_cfg));
                     for note in scan.notes {
                         if !ctx.design_notes.contains(&note) {
                             ctx.design_notes.push(note);
@@ -1456,23 +1525,33 @@ fn scan_targets(
                     ctx.io.err(&msg);
                 }
             }
-            let cwd = ctx.cwd.clone();
+            let (_, dir_cfg) = ctx.config_for_file(&resolved);
             // Unreadable directories and files are reported, not silently
             // skipped, and each one forces exit 1 (#711).
             let mut walk_failures: Vec<(String, String)> = Vec::new();
-            let files: Vec<String> = walk_dir_reporting(&resolved, &ctx.config.extensions, &mut |dir, err| {
-                walk_failures.push((dir.to_string(), node_scan_error(dir, err)));
-            })
-            .into_iter()
-            .filter(|f| !should_ignore_detection_file(f, &cwd, &ctx.config))
-            .collect();
+            let walked = walk_dir_reporting_with_exts(
+                &resolved,
+                &dir_cfg.extensions,
+                &mut |d| Some(ctx.config_for_file(d).1.extensions),
+                &mut |dir, err| {
+                    walk_failures.push((dir.to_string(), node_scan_error(dir, err)));
+                },
+            );
+            let mut files: Vec<String> = Vec::new();
+            let mut html_count = 0usize;
+            for f in walked {
+                let (cfg_root, cfg) = ctx.config_for_file(&f);
+                if should_ignore_detection_file(&f, &cfg_root, &cfg) {
+                    continue;
+                }
+                if uses_html_engine(&f, &cfg.extensions) {
+                    html_count += 1;
+                }
+                files.push(f);
+            }
             for (dir, message) in walk_failures {
                 ctx.report_local_scan_failure(&dir, &message);
             }
-            let html_count = files
-                .iter()
-                .filter(|f| uses_html_engine(f, &ctx.config.extensions))
-                .count();
             // Asked only when a scan will take a while: a few dozen files scan in seconds (Paul, 16 Nov: 52 files asked).
             if (files.len() > LARGE_SCAN_FILES || html_count > LARGE_SCAN_HTML) && ctx.stdin_tty && !ctx.json_mode && !ctx.quiet_mode && !ctx.github_mode && !ctx.sarif_mode {
                 // "in ." read as "in .." before its full stop: the working folder is named in words.
@@ -1514,12 +1593,13 @@ fn scan_targets(
                 if unreadable_files.contains(file) {
                     continue;
                 }
-                let opts = ctx.scan_options_for(Some(file));
-                let mut file_findings = match ctx.scan_local_file(file, &opts) {
+                let (cfg_root, cfg) = ctx.config_for_file(file);
+                let opts = ctx.scan_options_for_config(Some(file), &cfg_root, &cfg);
+                let mut file_findings = match ctx.scan_local_file(file, &opts, &cfg.extensions) {
                     Ok(f) => {
                         ctx.note_scanned(&opts);
                         ctx.files_scanned += 1;
-                        if uses_html_engine(file, &ctx.config.extensions) {
+                        if uses_html_engine(file, &cfg.extensions) {
                             ctx.html_files_scanned += 1;
                             ctx.ui_files_scanned += 1;
                         } else {
@@ -1551,18 +1631,18 @@ fn scan_targets(
                         }
                     }
                 }
-                all.extend(file_findings);
+                all.extend(ctx.filter_findings_for_config(file_findings, &cfg));
             }
         } else if stat.is_file() {
-            let cwd = ctx.cwd.clone();
-            if should_ignore_detection_file(&resolved, &cwd, &ctx.config) {
+            let (cfg_root, cfg) = ctx.config_for_file(&resolved);
+            if should_ignore_detection_file(&resolved, &cfg_root, &cfg) {
                 continue;
             }
-            let opts = ctx.scan_options_for(Some(&resolved));
-            match ctx.scan_local_file(&resolved, &opts) {
+            let opts = ctx.scan_options_for_config(Some(&resolved), &cfg_root, &cfg);
+            match ctx.scan_local_file(&resolved, &opts, &cfg.extensions) {
                 Ok(f) => {
                     ctx.note_scanned(&opts);
-                    all.extend(f)
+                    all.extend(ctx.filter_findings_for_config(f, &cfg))
                 }
                 Err(e) => {
                     let message = e.message.clone();
@@ -1667,5 +1747,155 @@ mod unreported_rules_tests {
         let scoped = unreported_rules(&[], &["type".to_string()]);
         assert!(scoped.iter().any(|r| r == "low-contrast"), "{scoped:?}");
         assert!(!scoped.iter().any(|r| r == "tiny-text"), "{scoped:?}");
+    }
+}
+
+#[cfg(test)]
+mod nearest_config_tests {
+    use super::*;
+    use crate::engines::MissingHtmlEngine;
+
+    fn run_detect_json(cwd: &std::path::Path, home: &std::path::Path, args: &[&str]) -> (i32, Vec<Value>) {
+        let mut env = std::collections::HashMap::new();
+        env.insert("HOME".into(), home.to_string_lossy().into_owned());
+        env.insert("USERPROFILE".into(), home.to_string_lossy().into_owned());
+        let (mut io, cap) = Io::captured("", cwd.to_path_buf(), env);
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let engines = Engines {
+            html: &MissingHtmlEngine,
+            url: None,
+        };
+        let code = run_detect(&argv, &mut io, &engines);
+        let stdout = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        let parsed: Vec<Value> = if stdout.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&stdout).expect("valid JSON findings")
+        };
+        (code, parsed)
+    }
+
+    #[test]
+    fn detect_uses_nearest_project_config_when_run_from_parent_folder() {
+        let root = std::env::temp_dir().join(format!(
+            "impeccable-nearest-cfg-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let workspace = root.join("workspace");
+        let repo_a = workspace.join("repo-a");
+        let repo_b = workspace.join("repo-b");
+        std::fs::create_dir_all(home.join(".impeccable")).unwrap();
+        std::fs::create_dir_all(repo_a.join(".git")).unwrap();
+        std::fs::create_dir_all(repo_a.join(".impeccable")).unwrap();
+        std::fs::create_dir_all(repo_a.join("src")).unwrap();
+        std::fs::create_dir_all(repo_b.join(".git")).unwrap();
+        std::fs::create_dir_all(repo_b.join("src")).unwrap();
+
+        // $HOME/.impeccable/config.json must never act as a project config.
+        std::fs::write(
+            home.join(".impeccable/config.json"),
+            r#"{"detector":{"ignoreRules":["overused-font","side-tab"]}}"#,
+        )
+        .unwrap();
+
+        let slop_css = "body { font-family: 'Inter', sans-serif; }\n.card { border-left: 4px solid #6366f1; border-radius: 8px; }\n";
+        std::fs::write(repo_a.join("src/app.css"), slop_css).unwrap();
+        std::fs::write(repo_a.join("src/ignored.css"), slop_css).unwrap();
+        std::fs::write(repo_b.join("src/app.css"), slop_css).unwrap();
+
+        // repo-a ignores overused-font, side-tab, and src/ignored.css.
+        std::fs::write(
+            repo_a.join(".impeccable/config.json"),
+            r#"{"detector":{"ignoreRules":["overused-font","side-tab"],"ignoreFiles":["src/ignored.css"]}}"#,
+        )
+        .unwrap();
+
+        // 1. Single-file detect from parent folder matches running inside repo-a: 0 findings.
+        let (code_a_inside, findings_a_inside) =
+            run_detect_json(&repo_a, &home, &["--json", "src/app.css"]);
+        let (code_a_parent, findings_a_parent) =
+            run_detect_json(&workspace, &home, &["--json", "repo-a/src/app.css"]);
+        assert_eq!(code_a_inside, 0, "{findings_a_inside:?}");
+        assert_eq!(code_a_parent, 0, "{findings_a_parent:?}");
+        assert!(findings_a_parent.is_empty(), "{findings_a_parent:?}");
+
+        // 2. Relative ignoreFiles in repo-a/.impeccable/config.json applies relative to repo-a.
+        let (code_ign, findings_ign) =
+            run_detect_json(&workspace, &home, &["--json", "repo-a/src/ignored.css"]);
+        assert_eq!(code_ign, 0, "{findings_ign:?}");
+        assert!(findings_ign.is_empty());
+
+        // 3. Directory detect of workspace from parent applies repo-a's config to repo-a only,
+        // while repo-b (no config) still reports its findings.
+        let (code_all, findings_all) = run_detect_json(&workspace, &home, &["--json", "."]);
+        assert_eq!(code_all, 2, "{findings_all:?}");
+        assert!(
+            findings_all
+                .iter()
+                .all(|f| f["file"].as_str().unwrap_or("").contains("repo-b")),
+            "expected only repo-b findings, got: {findings_all:?}"
+        );
+        assert!(!findings_all.is_empty());
+
+        // 4. Parent folder config applies only as fallback for repo-b (no closer config),
+        // while repo-a's closer config still wins over parent's config.
+        std::fs::create_dir_all(workspace.join(".impeccable")).unwrap();
+        std::fs::write(
+            workspace.join(".impeccable/config.json"),
+            r#"{"detector":{"ignoreRules":["overused-font"]}}"#,
+        )
+        .unwrap();
+        let (_, findings_fallback) = run_detect_json(&workspace, &home, &["--json", "."]);
+        assert!(
+            findings_fallback
+                .iter()
+                .all(|f| f["file"].as_str().unwrap_or("").contains("repo-b")),
+            "repo-a closer config must keep suppressing side-tab: {findings_fallback:?}"
+        );
+        assert!(
+            findings_fallback
+                .iter()
+                .all(|f| f["antipattern"].as_str() != Some("overused-font")),
+            "workspace fallback config must apply to repo-b: {findings_fallback:?}"
+        );
+        assert!(
+            findings_fallback
+                .iter()
+                .any(|f| f["antipattern"].as_str() == Some("side-tab")),
+            "repo-b should still report side-tab: {findings_fallback:?}"
+        );
+
+        // 5. --no-config disables both closer and fallback configs.
+        let (code_no_cfg, findings_no_cfg) =
+            run_detect_json(&workspace, &home, &["--json", "--no-config", "repo-a/src/app.css"]);
+        assert_eq!(code_no_cfg, 2);
+        assert!(!findings_no_cfg.is_empty());
+
+        // 6. Directory walk from parent picks up custom extensions declared only in a nested repo.
+        let repo_c = workspace.join("repo-c");
+        std::fs::create_dir_all(repo_c.join(".git")).unwrap();
+        std::fs::create_dir_all(repo_c.join(".impeccable")).unwrap();
+        std::fs::create_dir_all(repo_c.join("views")).unwrap();
+        std::fs::write(
+            repo_c.join(".impeccable/config.json"),
+            r#"{"detector":{"extensions":[{"ext":".html.erb","engine":"text"}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            repo_c.join("views/card.html.erb"),
+            "<style>.title { background: linear-gradient(90deg, #f472b6, #a78bfa); -webkit-background-clip: text; color: transparent; }</style><h1 class=\"title\">Hi</h1>\n",
+        )
+        .unwrap();
+        let (_, findings_ext) = run_detect_json(&workspace, &home, &["--json", "."]);
+        assert!(
+            findings_ext
+                .iter()
+                .any(|f| f["file"].as_str().unwrap_or("").contains("card.html.erb")),
+            "directory scan from parent must include nested custom extensions: {findings_ext:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

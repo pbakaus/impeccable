@@ -811,6 +811,21 @@ pub fn measure_regions(comp: &Image, regions_input: &Value, comp_path: &str) -> 
     Ok(Value::Object(spec))
 }
 
+/// Whether a comp spec describes a portrait (mobile-first) comp.
+/// Reads `orientation` when present and falls back to `compSize` dimensions.
+pub fn spec_is_portrait(spec: Option<&Value>) -> bool {
+    let Some(spec) = spec else { return false };
+    match spec.get("orientation").and_then(Value::as_str) {
+        Some("portrait") => true,
+        Some("landscape") => false,
+        _ => {
+            let w = spec.pointer("/compSize/width").and_then(Value::as_f64);
+            let h = spec.pointer("/compSize/height").and_then(Value::as_f64);
+            matches!((w, h), (Some(w), Some(h)) if w > 0. && h > 0. && h > w)
+        }
+    }
+}
+
 /// JS: autoRegions(comp).
 pub fn auto_regions(comp: &Image) -> Value {
     let bands: Vec<m::Band> = m::horizontal_bands(comp, 128, 0.02).into_iter().filter(|b| b.strength > 0.2).collect();

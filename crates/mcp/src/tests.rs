@@ -525,3 +525,282 @@ fn loop_tools_match_in_either_form() {
         assert!(!wants_underscores(client), "{client}");
     }
 }
+
+// REN-3956: a client that never re-lists can call the generic schemas after a CLI sign-in.
+#[test]
+fn signed_out_lists_schemas_from_an_earlier_login() {
+    let root = std::env::temp_dir().join(format!("mcp-kept-{}", std::process::id()));
+    let env = HashMap::from([("IMPECCABLE_HOME".into(), root.display().to_string())]);
+    let account = Account::from_env(&env).unwrap();
+    std::fs::create_dir_all(account.dir()).unwrap();
+    std::fs::write(account.dir().join("mcp-tools-list.json"), json!({ "login": 41, "result": { "tools": [{ "name": TOOL, "inputSchema": { "type": "object" } }] } }).to_string()).unwrap();
+    let up = Arc::new(service(
+        env,
+        false,
+        Box::new(|_| panic!("startup opened browser")),
+    ));
+    assert!(up.kept("tools/list").is_none());
+    let (frames, _) = talk_with(
+        &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })],
+        up,
+        Limits::default(),
+    );
+    let names: Vec<_> = frames[0]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].clone())
+        .collect();
+    assert_eq!(names, [json!(SIGN_IN_TOOL), json!(TOOL)]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+// The state file is changed by another participant while stdin stays open; no request triggers the notice.
+#[test]
+fn external_sign_in_changes_notify_once_until_the_next_list() {
+    let root = std::env::temp_dir().join(format!("mcp-login-watch-{}", std::process::id()));
+    let env = HashMap::from([("IMPECCABLE_HOME".into(), root.display().to_string())]);
+    let account = Account::from_env(&env).unwrap();
+    let path = account.dir().join("state.json");
+    std::fs::create_dir_all(account.dir()).unwrap();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        impeccable_account::store::write_private(&path, json!({ "schema": 1, "issuer": account.issuer, "generation": 1, "login": 42, "signed_in": true, "backend": "file", "token_endpoint": "http://127.0.0.1/token" }).to_string().as_bytes()).unwrap();
+    });
+    let lines = format!(
+        "{}\n",
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })
+    );
+    let input = std::io::BufReader::new(OpenFor(
+        std::io::Cursor::new(lines.into_bytes()),
+        Duration::from_secs(7),
+    ));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    serve(
+        input,
+        &mut out,
+        &mut err,
+        Arc::new(service(env, false, Box::new(|_| panic!("opened browser")))),
+    );
+    writer.join().unwrap();
+    let frames: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|f| f["method"] == "notifications/tools/list_changed")
+            .count(),
+        1,
+        "{frames:?}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn presence_records_ok_and_auth_answers_at_stdio() {
+    if presence::snapshot().is_empty() {
+        eprintln!("presence stdio test requires ps (denied in this sandbox)");
+        return;
+    }
+    use impeccable_account::store::{Secret, State, Store};
+    use std::io::Read;
+    use std::sync::mpsc;
+
+    struct Input(mpsc::Receiver<Vec<u8>>);
+    impl Read for Input {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.recv() {
+                Ok(line) => { bytes[..line.len()].copy_from_slice(&line); Ok(line.len()) }
+                Err(_) => Ok(0),
+            }
+        }
+    }
+    struct Output(Vec<u8>, mpsc::Sender<Value>);
+    impl Write for Output {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.1.send(serde_json::from_slice(&self.0).unwrap()).unwrap();
+            self.0.clear();
+            Ok(())
+        }
+    }
+    for kept in [false, true] {
+        let root = std::env::temp_dir().join(format!("mcp-presence-{}-{kept}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let env = HashMap::from([
+            ("IMPECCABLE_HOME".into(), root.display().to_string()),
+            ("IMPECCABLE_ACCOUNT_URL".into(), issuer.clone()),
+        ]);
+        let account = Account::from_env(&env).unwrap();
+        std::fs::create_dir_all(account.dir()).unwrap();
+        let sign_in = |login| {
+            let state: State = serde_json::from_value(json!({ "schema": 1, "issuer": issuer, "generation": 1, "login": login, "signed_in": true, "backend": "file", "token_endpoint": format!("{issuer}/token") })).unwrap();
+            let store = Store::new(&account);
+            let lock = store.lock().unwrap();
+            store.save(&lock, &state, &Secret { generation: 1, refresh_token: "fixture-refresh".into(), access_token: "fixture-access".into(), access_expires_at: u64::MAX }).unwrap();
+        };
+        // Start with credentials, but no authenticated service answer: initialize and the first list fail with 503.
+        sign_in(41);
+        let schemas = json!({ "tools": [{ "name": TOOL, "inputSchema": { "type": "object" } }] });
+        if kept {
+            std::fs::write(account.dir().join("mcp-tools-list.json"), json!({ "login": 41, "result": schemas }).to_string()).unwrap();
+        }
+        let (late_started, started) = mpsc::channel();
+        let (release_late, released) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            // Two offline answers, refresh, 401 + renewal + 401, recovery, then the held old-login call.
+            // The client initially given no schemas also makes an OK call and re-lists.
+            for _ in 0..if kept { 8 } else { 10 } {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut bytes = Vec::new();
+                let request: Value = loop {
+                    let mut buf = [0; 4096];
+                    let n = socket.read(&mut buf).unwrap();
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&buf[..n]);
+                    if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let header = String::from_utf8_lossy(&bytes[..end]);
+                        let len: usize = header.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|s| s.trim().parse().unwrap())).unwrap();
+                        if bytes.len() >= end + 4 + len {
+                            break if header.starts_with("POST /token ") {
+                                json!({ "method": "token" })
+                            } else {
+                                serde_json::from_slice(&bytes[end + 4..end + 4 + len]).unwrap()
+                            };
+                        }
+                    }
+                };
+                if request["id"] == 6 {
+                    late_started.send(()).unwrap();
+                    released.recv_timeout(Duration::from_secs(10)).unwrap();
+                }
+                let (code, body) = if request["method"] == "token" {
+                    (200, json!({ "access_token": "renewed-fixture", "refresh_token": "fixture-refresh", "token_type": "Bearer", "expires_in": 3600 }))
+                } else if request["id"] == 1 || request["id"] == 0 {
+                    (503, json!({ "error": "temporarily_unavailable" }))
+                } else if request["id"] == 7 {
+                    (401, json!({ "error": "not_signed_in" }))
+                } else {
+                    let result = if request["method"] == "tools/list" { schemas.clone() } else { json!({ "content": [] }) };
+                    (200, json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }))
+                };
+                let body = body.to_string();
+                write!(socket, "HTTP/1.1 {code} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            }
+        });
+        let (requests, input) = mpsc::channel();
+        let (output, replies) = mpsc::channel();
+        let record = root.join(format!("running/{}.json", std::process::id()));
+        std::thread::scope(|scope| {
+            // Close stdin on assertion failure too, so the scoped server cannot wait forever.
+            let requests = requests;
+            let env_ref = &env;
+            let root_ref = &root;
+            scope.spawn(move || {
+                serve_session(std::io::BufReader::new(Input(input)), &mut Output(Vec::new(), output), &mut Vec::new(),
+                    Arc::new(service(env_ref.clone(), false, Box::new(|_| panic!("opened browser")))), None, Some((env_ref, root_ref)));
+            });
+            let send = |request: Value| requests.send(format!("{request}\n").into_bytes()).unwrap();
+            let receive = || replies.recv_timeout(Duration::from_secs(10)).expect("stdio reply");
+            let status = |expected: &str| {
+                let until = Instant::now() + Duration::from_secs(2);
+                loop {
+                    let r: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+                    if r["tools"] == expected {
+                        assert!(r["tools_at"].as_u64().unwrap() > 0);
+                        assert_eq!(r["issuer"], account.issuer);
+                        assert!(r.get("login").is_none());
+                        break;
+                    }
+                    assert!(Instant::now() < until, "expected {expected}, got {r}");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
+            let unchecked = || {
+                let r: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+                assert_eq!(r["issuer"], account.issuer);
+                assert!(r.get("tools").is_none(), "no authenticated answer: {r}");
+                assert!(r.get("tools_at").is_none(), "no authenticated answer: {r}");
+            };
+            send(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }));
+            assert_eq!(receive()["id"], 1);
+            unchecked();
+            send(json!({ "jsonrpc": "2.0", "id": 0, "method": "tools/list" }));
+            let offline = receive();
+            assert_eq!(offline["id"], 0);
+            if kept { assert_eq!(offline["result"]["tools"][0]["name"], TOOL); }
+            // A ping is a writer barrier: the list's served_tools update has finished before checking absence.
+            send(json!({ "jsonrpc": "2.0", "id": 9, "method": "ping" }));
+            assert_eq!(receive()["id"], 9);
+            unchecked();
+            std::fs::remove_file(account.dir().join("state.json")).unwrap();
+            assert_eq!(receive()["method"], "notifications/tools/list_changed");
+            status("signed_out");
+            send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }));
+            let list = receive();
+            assert_eq!(list["result"]["tools"].as_array().unwrap().len(), if kept { 2 } else { 1 });
+            status("signed_out");
+
+            // The CLI's sign-in changes on disk without any request from the agent.
+            sign_in(42);
+            assert_eq!(receive()["method"], "notifications/tools/list_changed");
+            status(if kept { "signed_in" } else { "not_listed" });
+            let cached: Value = serde_json::from_slice(&std::fs::read(account.dir().join("mcp-tools-list.json")).unwrap()).unwrap();
+            assert_eq!(cached["login"], 42);
+            assert_eq!(cached["result"]["tools"][0]["name"], TOOL);
+            assert!(replies.recv_timeout(Duration::from_millis(3200)).is_err(), "only one change notice");
+            if !kept {
+                // Even an OK call from another path cannot fix a sign-in-only served list.
+                send(tool_call(3, TOOL));
+                assert_eq!(receive()["id"], 3);
+                status("not_listed");
+                send(json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" }));
+                assert_eq!(receive()["result"]["tools"][0]["name"], TOOL);
+                status("signed_in");
+            }
+            // A real 401 is retried after token renewal, then recorded as Auth without changing the login.
+            send(tool_call(7, TOOL));
+            let rejected = receive();
+            assert_eq!(rejected["id"], 7);
+            assert_eq!(rejected["result"]["isError"], true);
+            status("signed_out");
+            send(tool_call(8, TOOL));
+            assert_eq!(receive()["id"], 8);
+            status("signed_in");
+
+            // A successful old-login call is held until the watcher has recorded logout's Auth.
+            send(tool_call(6, TOOL));
+            started.recv_timeout(Duration::from_secs(10)).unwrap();
+            std::fs::remove_file(account.dir().join("state.json")).unwrap();
+            send(tool_call(5, TOOL));
+            let (mut auth_reply, mut logout_notice) = (false, false);
+            while !auth_reply || !logout_notice {
+                let reply = receive();
+                if reply["method"] == "notifications/tools/list_changed" {
+                    logout_notice = true;
+                } else {
+                    assert_eq!(reply["id"], 5);
+                    auth_reply = true;
+                }
+            }
+            status("signed_out");
+            release_late.send(()).unwrap();
+            assert_eq!(receive()["id"], 6);
+            status("signed_out");
+            drop(requests);
+        });
+        server.join().unwrap();
+        assert!(!record.exists(), "presence ends with the session");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
