@@ -118,9 +118,14 @@ pub fn settings_destination(account: &Account) -> String {
     }
 }
 
+fn is_valid_subject(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
 struct Stored {
     subject: Option<String>,
-    login: Option<u64>,
     on: Vec<Kind>,
     declined: Vec<Kind>,
     health_migrated: bool,
@@ -137,13 +142,8 @@ fn read_raw(account: &Account) -> Option<Stored> {
     let subject = v
         .get("subject")
         .and_then(Value::as_str)
-        .filter(|s| {
-            !s.is_empty()
-                && s.len() <= 128
-                && !s.chars().any(|c| c.is_control() || c.is_whitespace())
-        })
+        .filter(|s| is_valid_subject(s))
         .map(str::to_string);
-    let login = v.get("login").and_then(Value::as_u64);
     let read_kinds = |key: &str| -> Vec<Kind> {
         v[key]
             .as_array()
@@ -172,7 +172,6 @@ fn read_raw(account: &Account) -> Option<Stored> {
     let pending_push = read_kinds("pendingPush");
     Some(Stored {
         subject,
-        login,
         on,
         declined,
         health_migrated,
@@ -184,36 +183,48 @@ fn read_raw(account: &Account) -> Option<Stored> {
     })
 }
 
+/// Verified sign-in identity for subject-bound upload consent. Never constructed when `sub` is
+/// absent: without a server subject, consent is never read from disk, persisted, or pushed.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ActiveIdentity {
+struct SubjectIdentity {
     login: u64,
-    subject: Option<String>,
+    subject: String,
 }
 
-fn active_identity(account: &Account) -> Option<ActiveIdentity> {
+fn active_subject_identity(account: &Account) -> Option<SubjectIdentity> {
     let state = Store::new(account).state().filter(|s| s.signed_in)?;
-    Some(ActiveIdentity {
+    let subject = state.subject.filter(|s| is_valid_subject(s))?;
+    Some(SubjectIdentity {
         login: state.login,
-        subject: state.subject,
+        subject,
     })
 }
 
-fn matches_stored(active: &ActiveIdentity, stored: &Stored) -> bool {
-    match active.subject.as_deref() {
-        Some(sub) => stored.subject.as_deref() == Some(sub),
-        None => stored.subject.is_none() && stored.login == Some(active.login),
+/// Read `uploads.json` directly for `subject` without re-resolving current account state.
+/// Legacy files without `"subject"` and files belonging to another subject fail closed as absent.
+fn read_for_subject(account: &Account, subject: &str) -> Option<Stored> {
+    if !is_valid_subject(subject) {
+        return None;
     }
+    let stored = read_raw(account)?;
+    (stored.subject.as_deref() == Some(subject)).then_some(stored)
 }
 
-/// Read `uploads.json` only if the machine is signed in and the file matches the active account
-/// identity: matching immutable `subject` when the server returned one, or matching current
-/// sign-in `login` with no `subject` on older servers. Signed-out machines, mismatched subjects,
-/// earlier sign-ins without a subject, and legacy unbound files all fail closed as absent so
-/// consent and `pendingPush` can never carry across accounts.
-fn read_current(account: &Account) -> Option<Stored> {
-    let active = active_identity(account)?;
-    let stored = read_raw(account)?;
-    matches_stored(&active, &stored).then_some(stored)
+fn on_for_subject(account: &Account, subject: &str) -> Vec<Kind> {
+    let Some(stored) = read_for_subject(account, subject) else {
+        return Vec::new();
+    };
+    effective_on(account, stored)
+}
+
+fn is_declined_for_subject(account: &Account, subject: &str, kind: Kind) -> bool {
+    let Some(stored) = read_for_subject(account, subject) else {
+        return kind == Kind::Design && legacy_health_design_off(&account.home);
+    };
+    if stored.declined.contains(&kind) {
+        return true;
+    }
+    kind == Kind::Design && !stored.health_migrated && legacy_health_design_off(&account.home)
 }
 
 fn is_signed_in(account: &Account) -> bool {
@@ -269,25 +280,22 @@ fn effective_on(account: &Account, mut stored: Stored) -> Vec<Kind> {
     canonical(&stored.on)
 }
 
-/// The kinds switched on for this account service and active sign-in. Missing or unreadable: none.
-/// Pure read: never writes `uploads.json` and never turns any switch on.
+/// The kinds switched on for this account service and active subject. Missing, subjectless, or
+/// unreadable: none. Pure read: never writes `uploads.json` and never turns any switch on.
 pub fn on(account: &Account) -> Vec<Kind> {
-    let Some(stored) = read_current(account) else {
+    let Some(active) = active_subject_identity(account) else {
         return Vec::new();
     };
-    effective_on(account, stored)
+    on_for_subject(account, &active.subject)
 }
 
-/// Whether the person already declined (or turned off) `kind` for this account service and active sign-in.
+/// Whether the person already declined (or turned off) `kind` for this account service and active subject.
 /// Pure read: never writes `uploads.json`.
 pub fn is_declined(account: &Account, kind: Kind) -> bool {
-    let Some(stored) = read_current(account) else {
-        return kind == Kind::Design && legacy_health_design_off(&account.home);
-    };
-    if stored.declined.contains(&kind) {
-        return true;
+    match active_subject_identity(account) {
+        Some(active) => is_declined_for_subject(account, &active.subject, kind),
+        None => kind == Kind::Design && legacy_health_design_off(&account.home),
     }
-    kind == Kind::Design && !stored.health_migrated && legacy_health_design_off(&account.home)
 }
 
 /// Whether the one-time non-terminal Settings hint for `kind` was already shown on this sign-in.
@@ -310,20 +318,25 @@ pub fn is_undecided(account: &Account, kind: Kind) -> bool {
 
 #[derive(Clone, Default)]
 struct StoredMeta {
-    subject: Option<String>,
-    login: Option<u64>,
     local_rev: u64,
     server_rev: Option<u64>,
     server_updated_at: Option<String>,
     pending_push: Vec<Kind>,
 }
 
+/// Persist `uploads.json` stamped exclusively with the caller-supplied, already-verified `subject`.
+/// Never reads current account state, so a concurrent login can never re-stamp one person's consent
+/// with another person's subject.
 fn save_with_meta(
     account: &Account,
+    subject: &str,
     kinds: &[Kind],
     declined: &[Kind],
     meta: &StoredMeta,
 ) -> Result<(), String> {
+    if !is_valid_subject(subject) {
+        return Err("missing valid account subject".into());
+    }
     crate::store::private_dir(&account.dir())?;
     let ids: Vec<&str> = Kind::ALL
         .into_iter()
@@ -340,18 +353,11 @@ fn save_with_meta(
         .filter(|k| meta.pending_push.contains(k))
         .map(Kind::id)
         .collect();
-    let mut doc = json!({ "on": ids, "healthMigrated": true });
-    let active = active_identity(account);
-    if let Some(subject) = meta
-        .subject
-        .as_deref()
-        .or_else(|| active.as_ref().and_then(|a| a.subject.as_deref()))
-    {
-        doc["subject"] = json!(subject);
-    }
-    if let Some(login) = meta.login.or_else(|| active.as_ref().map(|a| a.login)) {
-        doc["login"] = json!(login);
-    }
+    let mut doc = json!({
+        "subject": subject,
+        "on": ids,
+        "healthMigrated": true,
+    });
     if !declined_ids.is_empty() {
         doc["declined"] = json!(declined_ids);
     }
@@ -370,12 +376,8 @@ fn save_with_meta(
     crate::store::write_private(&path(account), doc.to_string().as_bytes())
 }
 
-fn save(account: &Account, kinds: &[Kind]) -> Result<(), String> {
-    let meta = StoredMeta {
-        login: current_login(account),
-        ..StoredMeta::default()
-    };
-    save_with_meta(account, kinds, &[], &meta)
+fn save_for_subject(account: &Account, subject: &str, kinds: &[Kind]) -> Result<(), String> {
+    save_with_meta(account, subject, kinds, &[], &StoredMeta::default())
 }
 
 /// Whether this machine holds a sign-in (the stored state only: no Keychain prompt, no network).
@@ -399,7 +401,9 @@ pub fn still_off(io: &Io, kind: Kind) -> Option<String> {
 /// yes. No command reaches it.
 #[doc(hidden)]
 pub fn seed(account: &Account, kinds: &[Kind]) {
-    let mut now = on(account);
+    let active = active_subject_identity(account)
+        .expect("uploads::seed requires a signed-in state with a subject");
+    let mut now = on_for_subject(account, &active.subject);
     now.extend(
         kinds
             .iter()
@@ -407,7 +411,7 @@ pub fn seed(account: &Account, kinds: &[Kind]) {
             .copied()
             .collect::<Vec<_>>(),
     );
-    save(account, &now).expect("uploads.json");
+    save_for_subject(account, &active.subject, &now).expect("uploads.json");
 }
 
 fn clear_locked(account: &Account) {
@@ -514,8 +518,9 @@ pub fn allowed_for_identity(
     allowed_in_for_identity(&io.env, &io.cwd, kind, root, expected_login, expected_subject)
 }
 
-/// Like [`allowed_in`], additionally requiring that the active sign-in still matches
-/// `(expected_login, expected_subject)`.
+/// Like [`allowed_in`], verifying the request's sign-in `(expected_login, expected_subject)` is
+/// still active and evaluating stored consent directly against `expected_subject` with no second
+/// current-account lookup. Returns `false` when `expected_subject` is absent or invalid.
 pub fn allowed_in_for_identity(
     env: &HashMap<String, String>,
     cwd: &Path,
@@ -524,27 +529,44 @@ pub fn allowed_in_for_identity(
     expected_login: u64,
     expected_subject: Option<&str>,
 ) -> bool {
+    let Some(expected_subject) = expected_subject.filter(|s| is_valid_subject(s)) else {
+        return false;
+    };
+    if env.get("CI").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
     let Ok(account) = Account::from_env(env) else {
         return false;
     };
-    let Some(active) = active_identity(&account) else {
-        return false;
+    let opted_out = |dir: &Path| {
+        impeccable_context::telemetry::opt_out_reason(env, &dir.to_string_lossy()).is_some()
     };
-    if active.login != expected_login || active.subject.as_deref() != expected_subject {
+    if opted_out(cwd) || root.is_some_and(opted_out) {
         return false;
     }
-    allowed_in(env, cwd, kind, root)
+    let Some(active) = active_subject_identity(&account) else {
+        return false;
+    };
+    if active.login != expected_login || active.subject != expected_subject {
+        return false;
+    }
+    on_for_subject(&account, expected_subject).contains(&kind)
 }
 
-/// Change the switches under the uploads lock, bounded by an optional shared end-to-end deadline.
-/// Turning a kind off also waits for that kind's own upload lock (as `critiques off` does), so an
-/// upload already past its last check finishes first and none starts after `off` returns.
-fn change_within(
+/// Change the switches for `subject` under the uploads lock, bounded by an optional shared
+/// end-to-end deadline. Turning a kind off also waits for that kind's own upload lock (as
+/// `critiques off` does), so an upload already past its last check finishes first and none starts
+/// after `off` returns. Always reads and writes exclusively for `subject`.
+fn change_within_for_subject(
     account: &Account,
+    subject: &str,
     deadline: Option<Instant>,
     edit: impl FnOnce(Vec<Kind>, Vec<Kind>, StoredMeta) -> Result<Option<(Vec<Kind>, Vec<Kind>, StoredMeta)>, String>,
     turning_off: &[Kind],
 ) -> Result<(), String> {
+    if !is_valid_subject(subject) {
+        return Err("missing valid account subject".into());
+    }
     let lock_wait = || -> Result<Duration, String> {
         match deadline {
             Some(end) => remaining(end).ok_or_else(|| "timed out waiting for uploads lock".to_string()),
@@ -569,16 +591,10 @@ fn change_within(
         None
     };
     let _lock = Store::uploads_lock_for(&account.home, lock_wait()?)?;
-    let active = active_identity(account);
-    let (now, declined, meta) = match read_current(account) {
+    let (now, declined, meta) = match read_for_subject(account, subject) {
         Some(stored) => {
             let declined = stored.declined.clone();
             let meta = StoredMeta {
-                subject: stored
-                    .subject
-                    .clone()
-                    .or_else(|| active.as_ref().and_then(|a| a.subject.clone())),
-                login: active.as_ref().map(|a| a.login).or(stored.login),
                 local_rev: stored.local_rev,
                 server_rev: stored.server_rev,
                 server_updated_at: stored.server_updated_at.clone(),
@@ -586,46 +602,43 @@ fn change_within(
             };
             (effective_on(account, stored), declined, meta)
         }
-        None => (
-            Vec::new(),
-            Vec::new(),
-            StoredMeta {
-                subject: active.as_ref().and_then(|a| a.subject.clone()),
-                login: active.as_ref().map(|a| a.login),
-                ..StoredMeta::default()
-            },
-        ),
+        None => (Vec::new(), Vec::new(), StoredMeta::default()),
     };
     let Some((next_on, mut next_declined, next_meta)) = edit(now, declined, meta)? else {
         return Ok(());
     };
     next_declined.retain(|k| !next_on.contains(k));
-    save_with_meta(account, &next_on, &next_declined, &next_meta)
+    save_with_meta(account, subject, &next_on, &next_declined, &next_meta)
 }
 
 /// Record an explicit local choice (`on` or `declined`) for `kind` under the uploads lock and
-/// feature admission lock (when turning off).
+/// feature admission lock (when turning off). Requires an active sign-in with a verified subject.
 pub fn set_choice(account: &Account, kind: Kind, enabled: bool) -> Result<(), String> {
-    set_choice_inner(account, None, kind, enabled).map(|_| ())
+    let Some(expected) = active_subject_identity(account) else {
+        return Err("sign-in has no account subject".into());
+    };
+    set_choice_for_identity(account, &expected, kind, enabled).map(|_| ())
 }
 
-/// Apply an explicit CLI command choice (e.g. `impeccable critiques on|off`) when signed in.
-/// Never prompts on stdin, never modifies other upload kinds (such as `Screenshots`), leaves
-/// `uploads.json` untouched when `kind` is already in the requested state, and syncs the choice
-/// best-effort to `POST /cli/v1/sharing` (failing open locally when offline or unsupported).
+/// Apply an explicit CLI command choice (e.g. `impeccable critiques on|off`) when signed in with a
+/// verified subject. Never prompts on stdin, never modifies other upload kinds (such as
+/// `Screenshots`), leaves `uploads.json` untouched when `kind` is already in the requested state,
+/// and syncs the choice best-effort to `POST /cli/v1/sharing`.
 pub fn set_explicit_for_signed_in(io: &Io, kind: Kind, enabled: bool) -> Result<(), String> {
     let Ok(account) = Account::from_env(&io.env) else {
         return Ok(());
     };
-    let Some(expected) = active_identity(&account) else {
+    let Some(expected) = active_subject_identity(&account) else {
         return Ok(());
     };
     let already_matches = if enabled {
-        on(&account).contains(&kind) && !is_declined(&account, kind)
+        on_for_subject(&account, &expected.subject).contains(&kind)
+            && !is_declined_for_subject(&account, &expected.subject, kind)
     } else {
-        !on(&account).contains(&kind) && is_declined(&account, kind)
+        !on_for_subject(&account, &expected.subject).contains(&kind)
+            && is_declined_for_subject(&account, &expected.subject, kind)
     };
-    let mut pushed_rev = read_current(&account).map_or(0, |s| s.local_rev);
+    let mut pushed_rev = read_for_subject(&account, &expected.subject).map_or(0, |s| s.local_rev);
     if !already_matches {
         pushed_rev = set_choice_for_identity(&account, &expected, kind, enabled)?;
     }
@@ -635,35 +648,23 @@ pub fn set_explicit_for_signed_in(io: &Io, kind: Kind, enabled: bool) -> Result<
     Ok(())
 }
 
-/// Same as [`set_choice`], additionally verifying under the uploads lock that the active sign-in
-/// still matches `expected` (so a mid-prompt account switch or logout never writes to the new
-/// account). Returns the new `local_rev`.
+/// Record a choice for `expected`, verifying under the uploads lock that the active sign-in still
+/// matches `expected` and stamping exclusively `expected.subject`. Returns the new `local_rev`.
 fn set_choice_for_identity(
     account: &Account,
-    expected: &ActiveIdentity,
-    kind: Kind,
-    enabled: bool,
-) -> Result<u64, String> {
-    set_choice_inner(account, Some(expected), kind, enabled)
-}
-
-fn set_choice_inner(
-    account: &Account,
-    expected: Option<&ActiveIdentity>,
+    expected: &SubjectIdentity,
     kind: Kind,
     enabled: bool,
 ) -> Result<u64, String> {
     let turning_off = if enabled { &[][..] } else { &[kind][..] };
     let mut saved_rev = 0u64;
-    change_within(
+    change_within_for_subject(
         account,
+        &expected.subject,
         None,
         |mut now, mut declined, mut meta| {
-            let current = active_identity(account);
-            if let Some(exp) = expected {
-                if current.as_ref() != Some(exp) {
-                    return Err("sign-in changed while saving your choice".into());
-                }
+            if active_subject_identity(account).as_ref() != Some(expected) {
+                return Err("sign-in changed while saving your choice".into());
             }
             if enabled {
                 if !now.contains(&kind) {
@@ -676,14 +677,8 @@ fn set_choice_inner(
                     declined.push(kind);
                 }
             }
-            meta.subject = expected
-                .and_then(|e| e.subject.clone())
-                .or_else(|| current.as_ref().and_then(|a| a.subject.clone()));
-            meta.login = expected
-                .map(|e| e.login)
-                .or_else(|| current.as_ref().map(|a| a.login));
             meta.local_rev = meta.local_rev.saturating_add(1);
-            if expected.is_some() && !meta.pending_push.contains(&kind) {
+            if !meta.pending_push.contains(&kind) {
                 meta.pending_push.push(kind);
             }
             saved_rev = meta.local_rev;
@@ -780,17 +775,24 @@ fn ask_in_place_with_budget(
     let Ok(account) = Account::from_env(&io.env) else {
         return false;
     };
-    let Some(expected) = active_identity(&account) else {
+    let Some(expected) = active_subject_identity(&account) else {
         return false;
     };
     sync_from_server_for_upload(io, &account, root, max_sync_wait);
-    if active_identity(&account).as_ref() != Some(&expected) {
+    if active_subject_identity(&account).as_ref() != Some(&expected) {
         return false;
     }
-    if allowed(io, kind, root) {
+    if allowed_in_for_identity(
+        &io.env,
+        &io.cwd,
+        kind,
+        root,
+        expected.login,
+        Some(&expected.subject),
+    ) {
         return true;
     }
-    if quiet || is_declined(&account, kind) {
+    if quiet || is_declined_for_subject(&account, &expected.subject, kind) {
         return false;
     }
     if !terminal {
@@ -858,7 +860,7 @@ fn emit_settings_hint_once(io: &mut Io, account: &Account, login: u64, kind: Kin
 /// `kind` from `pendingPush` so subsequent `GET /cli/v1/sharing` syncs can accept newer server edits.
 fn push_choice_best_effort(
     account: &Account,
-    expected: &ActiveIdentity,
+    expected: &SubjectIdentity,
     kind: Kind,
     enabled: bool,
     pushed_local_rev: u64,
@@ -870,7 +872,9 @@ fn push_choice_best_effort(
     let Some(session) = Session::load_for_upload(account, wait) else {
         return;
     };
-    if session.state.login != expected.login || session.state.subject != expected.subject {
+    if session.state.login != expected.login
+        || session.state.subject.as_deref() != Some(expected.subject.as_str())
+    {
         return;
     }
     let Some(token) = session.existing_access_token() else {
@@ -881,7 +885,7 @@ fn push_choice_best_effort(
 
 fn push_kind_with_token(
     account: &Account,
-    expected: &ActiveIdentity,
+    expected: &SubjectIdentity,
     token: &str,
     kind: Kind,
     enabled: bool,
@@ -903,7 +907,7 @@ fn push_kind_with_token(
 
 fn mark_pushed(
     account: &Account,
-    expected: &ActiveIdentity,
+    expected: &SubjectIdentity,
     kind: Kind,
     pushed_local_rev: u64,
     deadline: Option<Instant>,
@@ -916,15 +920,16 @@ fn mark_pushed(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    change_within(
+    change_within_for_subject(
         account,
+        &expected.subject,
         deadline,
         |now, declined, mut meta| {
-            if active_identity(account).as_ref() != Some(expected) || meta.local_rev != pushed_local_rev {
+            if active_subject_identity(account).as_ref() != Some(expected)
+                || meta.local_rev != pushed_local_rev
+            {
                 return Ok(None);
             }
-            meta.subject = expected.subject.clone();
-            meta.login = Some(expected.login);
             if !meta.pending_push.contains(&kind) {
                 return Ok(None);
             }
@@ -984,7 +989,7 @@ pub fn sync_from_server_for_upload(
         || io.env.get("CI").is_some_and(|v| !v.is_empty())
         || opted_out(&io.cwd)
         || root.is_some_and(opted_out)
-        || !is_signed_in(account)
+        || active_subject_identity(account).is_none()
     {
         return;
     }
@@ -998,19 +1003,26 @@ pub fn sync_from_server_for_upload(
     let Some(token) = session.existing_access_token() else {
         return;
     };
-    let expected = ActiveIdentity {
+    let Some(subject) = session
+        .state
+        .subject
+        .clone()
+        .filter(|s| is_valid_subject(s))
+    else {
+        return;
+    };
+    let expected = SubjectIdentity {
         login: session.state.login,
-        subject: session.state.subject.clone(),
+        subject,
     };
     // Flush any local choices that were saved while offline before pulling server settings so
     // an older server snapshot cannot overwrite an unconfirmed local opt-in or opt-out.
-    if active_identity(account).as_ref() == Some(&expected) {
-        if let Some(stored) = read_current(account) {
-            if matches_stored(&expected, &stored) && !stored.pending_push.is_empty() {
+    if active_subject_identity(account).as_ref() == Some(&expected) {
+        if let Some(stored) = read_for_subject(account, &expected.subject) {
+            if !stored.pending_push.is_empty() {
                 let local_rev = stored.local_rev;
                 let on_now = effective_on(account, Stored {
                     subject: stored.subject,
-                    login: stored.login,
                     on: stored.on,
                     declined: stored.declined,
                     health_migrated: stored.health_migrated,
@@ -1034,7 +1046,7 @@ pub fn sync_from_server_for_upload(
             }
         }
     }
-    let start_local_rev = read_current(account).map_or(0, |s| s.local_rev);
+    let start_local_rev = read_for_subject(account, &expected.subject).map_or(0, |s| s.local_rev);
     let Some(wait) = remaining(deadline) else {
         return;
     };
@@ -1047,7 +1059,7 @@ pub fn sync_from_server_for_upload(
 
 fn apply_server_sharing(
     account: &Account,
-    expected: &ActiveIdentity,
+    expected: &SubjectIdentity,
     start_local_rev: u64,
     deadline: Option<Instant>,
     v: &Value,
@@ -1083,17 +1095,18 @@ fn apply_server_sharing(
         .iter()
         .filter_map(|&(k, enabled)| (!enabled).then_some(k))
         .collect();
-    change_within(
+    change_within_for_subject(
         account,
+        &expected.subject,
         deadline,
         |mut now, mut declined, mut meta| {
             // If the person signed out, switched accounts, or recorded a newer local choice while
             // the GET was in flight, never apply this reply.
-            if active_identity(account).as_ref() != Some(expected) || meta.local_rev != start_local_rev {
+            if active_subject_identity(account).as_ref() != Some(expected)
+                || meta.local_rev != start_local_rev
+            {
                 return Ok(None);
             }
-            meta.subject = expected.subject.clone();
-            meta.login = Some(expected.login);
             if let Some(rev) = incoming_rev {
                 if meta.server_rev.is_some_and(|prev| rev <= prev) {
                     return Ok(None);
@@ -1168,7 +1181,7 @@ mod tests {
     }
 
     fn seed_signed_in(account: &Account, login: u64) {
-        seed_signed_in_as(account, login, None);
+        seed_signed_in_as(account, login, Some("user-1"));
     }
 
     fn seed_signed_in_as(account: &Account, login: u64, subject: Option<&str>) {
@@ -1192,10 +1205,10 @@ mod tests {
         .unwrap();
     }
 
-    fn id(login: u64, subject: Option<&str>) -> ActiveIdentity {
-        ActiveIdentity {
+    fn id(login: u64, subject: &str) -> SubjectIdentity {
+        SubjectIdentity {
             login,
-            subject: subject.map(str::to_string),
+            subject: subject.to_string(),
         }
     }
 
@@ -1346,19 +1359,19 @@ mod tests {
         seed_signed_in(&account, 1);
         let file = path(&account);
 
-        // A legacy login-less uploads.json fails closed as absent without mutating on read.
-        let legacy = br#"{"on":["critiques"],"healthMigrated":true}"#;
+        // A legacy subject-less uploads.json (even with a matching login) fails closed without mutating on read.
+        let legacy = br#"{"login":1,"on":["critiques"],"healthMigrated":true}"#;
         crate::store::write_private(&file, legacy).unwrap();
-        assert!(on(&account).is_empty(), "login-less uploads.json must fail closed");
+        assert!(on(&account).is_empty(), "subject-less uploads.json must fail closed");
         assert_eq!(std::fs::read(&file).unwrap(), legacy);
 
-        let before = br#"{"login":1,"on":["critiques"],"healthMigrated":true}"#;
+        let before = br#"{"subject":"user-1","on":["critiques"],"healthMigrated":true}"#;
         crate::store::write_private(&file, before).unwrap();
         assert_eq!(on(&account), vec![Kind::Critiques]);
         assert_eq!(std::fs::read(&file).unwrap(), before);
 
         let migrated =
-            br#"{"login":1,"on":["critiques","screenshots"],"healthMigrated":true,"screenshotsMigrated":true}"#;
+            br#"{"subject":"user-1","on":["critiques","screenshots"],"healthMigrated":true,"screenshotsMigrated":true}"#;
         crate::store::write_private(&file, migrated).unwrap();
         assert_eq!(on(&account), vec![Kind::Critiques]);
         assert!(!on(&account).contains(&Kind::Screenshots));
@@ -1392,7 +1405,7 @@ mod tests {
         assert!(!path(&account).exists());
         assert!(is_declined(&account, Kind::Design));
 
-        let pre = br#"{"login":1,"on":["design","critiques"]}"#;
+        let pre = br#"{"subject":"user-1","on":["design","critiques"]}"#;
         crate::store::write_private(&path(&account), pre).unwrap();
         assert_eq!(on(&account), vec![Kind::Critiques]);
         assert_eq!(std::fs::read(path(&account)).unwrap(), pre);
@@ -1403,7 +1416,7 @@ mod tests {
     fn account_switch_mid_prompt_never_saves_to_the_new_account() {
         let (dir, env) = home();
         let account = Account::from_env(&env).unwrap();
-        seed_signed_in(&account, 10);
+        seed_signed_in_as(&account, 10, Some("user-a"));
         let (mut io, _) = Io::captured("", dir.clone(), env);
         let switched = ask_in_place_with(
             &mut io,
@@ -1412,8 +1425,8 @@ mod tests {
             false,
             true,
             &mut |_, _| {
-                // Another terminal signs in as account B (login 11) before the person hits y.
-                seed_signed_in(&account, 11);
+                // Another terminal signs in as account B before the person hits y.
+                seed_signed_in_as(&account, 11, Some("user-b"));
                 Some(true)
             },
         );
@@ -1430,14 +1443,14 @@ mod tests {
         seed(&account, &[Kind::Design]);
 
         // Unknown version or payload without rev/updatedAt is ignored fail-closed.
-        apply_server_sharing(&account, &id(5, None), 0, None, &json!({ "version": 99, "rev": 1, "sharing": { "critiques": true } })).unwrap();
-        apply_server_sharing(&account, &id(5, None), 0, None, &json!({ "version": 1, "sharing": { "critiques": true } })).unwrap();
+        apply_server_sharing(&account, &id(5, "user-1"), 0, None, &json!({ "version": 99, "rev": 1, "sharing": { "critiques": true } })).unwrap();
+        apply_server_sharing(&account, &id(5, "user-1"), 0, None, &json!({ "version": 1, "sharing": { "critiques": true } })).unwrap();
         assert_eq!(on(&account), vec![Kind::Design]);
 
         // Newer rev 2 applies cleanly.
         apply_server_sharing(
             &account,
-            &id(5, None),
+            &id(5, "user-1"),
             0,
             None,
             &json!({
@@ -1454,7 +1467,7 @@ mod tests {
         // Out-of-order older rev 1 or duplicate rev 2 cannot restore an earlier `true`.
         apply_server_sharing(
             &account,
-            &id(5, None),
+            &id(5, "user-1"),
             0,
             None,
             &json!({ "version": 1, "rev": 1, "sharing": { "design": true } }),
@@ -1467,7 +1480,7 @@ mod tests {
         set_choice(&account, Kind::Critiques, false).unwrap();
         apply_server_sharing(
             &account,
-            &id(5, None),
+            &id(5, "user-1"),
             before_local,
             None,
             &json!({ "version": 1, "rev": 3, "sharing": { "critiques": true } }),
@@ -1480,7 +1493,7 @@ mod tests {
         seed_signed_in(&account, 6);
         apply_server_sharing(
             &account,
-            &id(5, None),
+            &id(5, "user-1"),
             cur_local,
             None,
             &json!({ "version": 1, "rev": 4, "sharing": { "screenshots": true } }),
@@ -1497,7 +1510,7 @@ mod tests {
         seed_signed_in(&account, 7);
 
         // Save explicit local consent while offline (no serverRev yet, POST fails).
-        let pushed_rev = set_choice_for_identity(&account, &id(7, None), Kind::Critiques, true).unwrap();
+        let pushed_rev = set_choice_for_identity(&account, &id(7, "user-1"), Kind::Critiques, true).unwrap();
         assert!(on(&account).contains(&Kind::Critiques));
         assert!(read_raw(&account).unwrap().pending_push.contains(&Kind::Critiques));
 
@@ -1505,7 +1518,7 @@ mod tests {
         // local consent for Critiques MUST be preserved, while non-pending kinds still apply.
         apply_server_sharing(
             &account,
-            &id(7, None),
+            &id(7, "user-1"),
             pushed_rev,
             None,
             &json!({ "version": 1, "rev": 1, "sharing": { "critiques": false, "design": true } }),
@@ -1516,11 +1529,11 @@ mod tests {
         assert!(read_raw(&account).unwrap().pending_push.contains(&Kind::Critiques));
 
         // Once the POST confirms (rev 2), pendingPush clears and a later Settings opt-out (rev 3) applies.
-        mark_pushed(&account, &id(7, None), Kind::Critiques, pushed_rev, None, &json!({ "rev": 2 })).unwrap();
+        mark_pushed(&account, &id(7, "user-1"), Kind::Critiques, pushed_rev, None, &json!({ "rev": 2 })).unwrap();
         assert!(read_raw(&account).unwrap().pending_push.is_empty());
         apply_server_sharing(
             &account,
-            &id(7, None),
+            &id(7, "user-1"),
             pushed_rev,
             None,
             &json!({ "version": 1, "rev": 3, "sharing": { "critiques": false } }),
@@ -1534,12 +1547,12 @@ mod tests {
     fn consent_is_keyed_per_subject_and_fails_closed_across_switches_and_legacy_files() {
         let (dir, env) = home();
         let account = Account::from_env(&env).unwrap();
-        let (io, _) = Io::captured("", dir.clone(), env);
+        let (mut io, _) = Io::captured("", dir.clone(), env);
 
         // Account A (subject "user-a", login 1) opts into Critiques, declines Design (offline pendingPush).
         seed_signed_in_as(&account, 1, Some("user-a"));
-        let rev_a = set_choice_for_identity(&account, &id(1, Some("user-a")), Kind::Critiques, true).unwrap();
-        let _ = set_choice_for_identity(&account, &id(1, Some("user-a")), Kind::Design, false).unwrap();
+        let rev_a = set_choice_for_identity(&account, &id(1, "user-a"), Kind::Critiques, true).unwrap();
+        let _ = set_choice_for_identity(&account, &id(1, "user-a"), Kind::Design, false).unwrap();
         assert_eq!(read_raw(&account).unwrap().subject.as_deref(), Some("user-a"));
         assert!(on(&account).contains(&Kind::Critiques));
         assert!(allowed_for_identity(&io, Kind::Critiques, None, 1, Some("user-a")));
@@ -1578,19 +1591,31 @@ mod tests {
         assert!(on(&account).is_empty(), "subject-less file must fail closed when state has subject");
 
         // Recording Account B's own choice starts clean at subject "user-b" without carrying A's kinds.
-        let _ = set_choice_for_identity(&account, &id(3, Some("user-b")), Kind::Setup, true).unwrap();
+        let _ = set_choice_for_identity(&account, &id(3, "user-b"), Kind::Setup, true).unwrap();
         let stored_b = read_raw(&account).unwrap();
         assert_eq!(stored_b.subject.as_deref(), Some("user-b"));
         assert_eq!(on(&account), vec![Kind::Setup]);
         assert!(!on(&account).contains(&Kind::Critiques));
         assert!(!stored_b.pending_push.contains(&Kind::Critiques));
 
+        // Without a server subject (older server), nothing is read, persisted, or allowed.
+        seed_signed_in_as(&account, 4, None);
+        assert!(on(&account).is_empty());
+        assert!(!allowed(&io, Kind::Setup, None));
+        assert!(!allowed_for_identity(&io, Kind::Setup, None, 4, None));
+        assert!(set_choice(&account, Kind::Critiques, true).is_err());
+        assert!(!ask_in_place_with(&mut io, Kind::Critiques, None, false, true, &mut |_, _| Some(true)));
+        clear_unless_same_subject(&account, Some("user-b"), None);
+        assert!(!path(&account).exists(), "missing subject must clear and never persist uploads.json");
+
         // Signing out makes subject-bound consent fail closed even if uploads.json remains on disk.
+        seed_signed_in_as(&account, 5, Some("user-b"));
+        let _ = set_choice_for_identity(&account, &id(5, "user-b"), Kind::Setup, true).unwrap();
         let signed_out = json!({
             "schema": 1,
             "issuer": account.issuer,
             "backend": "file",
-            "generation": 4,
+            "generation": 6,
             "signed_in": false,
             "token_endpoint": format!("{}/oauth/token", account.issuer),
             "login": 0,

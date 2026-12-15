@@ -447,7 +447,7 @@ mod notice_regressions {
             token_endpoint: "http://127.0.0.1:1/oauth/token".into(),
             revocation_endpoint: None,
             login: 1,
-            subject: None,
+            subject: Some("user-1".into()),
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,

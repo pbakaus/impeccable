@@ -600,6 +600,7 @@ fn design_sync_names_the_repository_and_omits_missing_names() {
 fn design_setting_lock_wait_is_bounded_and_reports_a_plain_cause() {
     let fake = Fake::start();
     let env = fake.env("design-plain-lock-cause");
+    login(&env);
     let held = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
