@@ -712,6 +712,79 @@ pub fn contact_sheet(items: &[(&str, &Image)]) -> Image {
     sheet
 }
 
+/// Colour-blindness empathy view (deuteranopia, Machado et al. 2009 at severity
+/// 1.0, applied in linear sRGB light — matching `extension/walks/sight.js`).
+pub fn deuteranopia(img: &Image) -> Image {
+    let mut out = Image::new(img.width, img.height);
+    let srgb_to_lin = |v: u8| -> f64 {
+        let c = v as f64 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let lin_to_srgb = |c: f64| -> u8 {
+        let c = c.clamp(0.0, 1.0);
+        let s = if c <= 0.0031308 {
+            12.92 * c
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        };
+        (s * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    const M: [[f64; 3]; 3] = [
+        [0.367322, 0.860646, -0.227968],
+        [0.280085, 0.672501, 0.047413],
+        [-0.011820, 0.042940, 0.968881],
+    ];
+    for (src, dst) in img.data.chunks_exact(4).zip(out.data.chunks_exact_mut(4)) {
+        let r = srgb_to_lin(src[0]);
+        let g = srgb_to_lin(src[1]);
+        let b = srgb_to_lin(src[2]);
+        dst[0] = lin_to_srgb(M[0][0] * r + M[0][1] * g + M[0][2] * b);
+        dst[1] = lin_to_srgb(M[1][0] * r + M[1][1] * g + M[1][2] * b);
+        dst[2] = lin_to_srgb(M[2][0] * r + M[2][1] * g + M[2][2] * b);
+        dst[3] = src[3];
+    }
+    out
+}
+
+/// Older-eyes empathy view (presbyopia blur, reduced contrast sensitivity, and
+/// yellowed lens attenuation — matching `extension/walks/sight.js`).
+pub fn older_eyes(img: &Image) -> Image {
+    let w = img.width;
+    let h = img.height;
+    let channel = |idx: usize| -> Gray {
+        let mut data = Vec::with_capacity(w * h);
+        for px in img.data.chunks_exact(4) {
+            data.push(px[idx] as f32);
+        }
+        metrics::blur_gray(&Gray { width: w, height: h, data }, 2)
+    };
+    let rb = channel(0);
+    let gb = channel(1);
+    let bb = channel(2);
+    const GAIN: [f64; 3] = [0.94, 0.92, 0.80];
+    const CONTRAST: f64 = 0.74;
+    let add = [
+        GAIN[0] * (1.0 - CONTRAST) * 0.5,
+        GAIN[1] * (1.0 - CONTRAST) * 0.5,
+        GAIN[2] * (1.0 - CONTRAST) * 0.5,
+    ];
+    let mut out = Image::new(w, h);
+    for i in 0..(w * h) {
+        let o = i * 4;
+        let ch = [rb.data[i] as f64 / 255.0, gb.data[i] as f64 / 255.0, bb.data[i] as f64 / 255.0];
+        for c in 0..3 {
+            let v = GAIN[c] * CONTRAST * ch[c] + add[c];
+            out.data[o + c] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        out.data[o + 3] = img.data[o + 3];
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -798,6 +871,33 @@ mod tests {
             .count();
         assert!(off < 640 * 400 / 25, "{off} pixels differ");
         assert!(scores.data.contains(&255) && scores.data.iter().any(|&s| s < 20));
+    }
+
+    #[test]
+    fn deuteranopia_collapses_red_green_separation() {
+        let mut img = raster::create_image(4, 2, [0, 0, 0, 255]);
+        raster::fill_rect(&mut img, 0.0, 0.0, 2.0, 2.0, [220.0, 40.0, 40.0, 255.0]);
+        raster::fill_rect(&mut img, 2.0, 0.0, 2.0, 2.0, [40.0, 180.0, 60.0, 255.0]);
+        let d = deuteranopia(&img);
+        assert_eq!((d.width, d.height), (4, 2));
+        // Red vs green channel spread is dramatically smaller after deuteranopia.
+        let red_diff_before = (img.data[0] as i32 - img.data[8] as i32).abs();
+        let red_diff_after = (d.data[0] as i32 - d.data[8] as i32).abs();
+        assert!(red_diff_after < red_diff_before / 2, "before={red_diff_before} after={red_diff_after}");
+    }
+
+    #[test]
+    fn older_eyes_compresses_contrast_and_warms_white() {
+        let mut img = raster::create_image(16, 16, [255, 255, 255, 255]);
+        raster::fill_rect(&mut img, 0.0, 0.0, 8.0, 16.0, [0.0, 0.0, 0.0, 255.0]);
+        let oe = older_eyes(&img);
+        assert_eq!((oe.width, oe.height), (16, 16));
+        let white_px = (8 * 16 + 14) * 4;
+        let black_px = (8 * 16 + 1) * 4;
+        // Yellowed lens reduces blue relative to red on white.
+        assert!(oe.data[white_px] > oe.data[white_px + 2]);
+        // Contrast compression lifts pure black above 20.
+        assert!(oe.data[black_px] > 20);
     }
 
     #[test]
