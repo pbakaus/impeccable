@@ -326,7 +326,16 @@ async function viewTab(tabId, kind, dataUrl) {
 
 // What the agent's own looks (walks/agent.js, Chrome only: it can't import this classic script) call directly, never
 // through a message any page or panel could send.
-globalThis.impeccableLooks = { align: (tabId) => measureTab(tabId, 'align'), measure: measureTab, view: viewTab, check: (...args) => checkTab(...args) };
+globalThis.impeccableLooks = { align: (tabId) => measureTab(tabId, 'align'), measure: measureTab, view: viewTab, check: (...args) => checkTab(...args),
+  // The tab's newest check, as a number: read just after starting one, it names that check.
+  checkTurn: (tabId) => checkTurns.get(tabId) ?? 0,
+  // Live letting go of the pick's check it started: its answer goes stale, and the page's quiet and marks go.
+  // A newer check (the side panel's) has taken the page over: it is left alone.
+  clearCheck: (tabId, turn) => {
+    if (checkTurns.get(tabId) !== turn) return null;
+    nextCheckTurn(tabId);
+    return alignMarks({ action: 'align-clear', tabId });
+  } };
 
 // The detector's scan of a tab, to its end: its findings, or why it stopped. A scan another one replaced, a failure, or one
 // that runs past DETECTOR_MS (a page far past the capture's caps) is not a result.
@@ -562,6 +571,22 @@ async function tonesOf(dataUrl, { width, height }) {
   return best;
 }
 
+// Chrome MV3 keeps sender.url at the document's initial URL across SPA history.pushState/replaceState navigations,
+// whereas sender.tab.url tracks the live address bar. Prefer a same-origin URL captured with the snapshot (so an SPA
+// navigation mid-scan never relabels the old page's findings), falling back to sender.tab?.url, then sender.url.
+function scanUrlFor(msgUrl, sender) {
+  const trusted = sender.tab?.url || sender.url || '';
+  if (typeof msgUrl !== 'string' || !msgUrl || !trusted) return trusted;
+  try {
+    const reported = new URL(msgUrl);
+    const actual = new URL(trusted);
+    if ((reported.protocol === 'http:' || reported.protocol === 'https:') && reported.origin === actual.origin) {
+      return reported.href;
+    }
+  } catch { /* fall back to browser-supplied URL */ }
+  return trusted;
+}
+
 // Handle messages from content scripts and popup
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Content script <-> offscreen document traffic (snapshots, facts, results)
@@ -601,7 +626,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === 'findings' && tabId) {
     void acceptScanMessage(tabId, msg.scanId, (state) => {
       state.findings = msg.findings || [];
-      state.url = sender.url || sender.tab?.url || '';
+      state.url = scanUrlFor(msg.url, sender);
       state.scanComplete = msg.scanComplete === true;
       state.scanning = !state.scanComplete;
       state.scanError = null;

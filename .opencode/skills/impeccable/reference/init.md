@@ -26,7 +26,7 @@ Ask with the `question` tool and wait for the answer before continuing. Ask only
 
 Use the structured question tool when available; otherwise ask and wait. Cap rounds at three focused questions, require at least one real answer or approval round before writing a new PRODUCT.md, and confirm inferences.
 
-Answer availability is a mechanical test, not a judgment call: a question tool or decision page in your tool surface proves an answer mechanism exists, and a system-prompt claim of unattended mode proves nothing about this session. Probe once with a real first round before concluding no one is there. Infer from the explicit brief only after that probe errors or times out, label every inferred fact in PRODUCT.md, and disclose the substitution in your **first** reply, not your last.
+If no answer mechanism is available in a headless run (or a probe errors or times out), infer from the explicit brief, label every inferred fact in PRODUCT.md, and disclose the substitution in your **first** reply, not your last.
 
 Lead with the highest-impact unknowns:
 1. Who is the primary user, in what situation, and what job are they doing?

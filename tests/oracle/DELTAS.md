@@ -6,6 +6,19 @@ without review.
 
 Format: `- \`<case-id>\`: <what differs> (<why>)`
 
+## Logical block spacing in static scans (#1746)
+
+`cramped-padding-block-spacing.html` adds six flush cases and seven inset
+cases. The static cascade now maps `padding-block` and `margin-block`,
+including their start/end longhands, to the horizontal writing mode's
+top/bottom sides. The new JSON/text fixture goldens report only the six
+flush cases; single values, pairs, longhands and contained child margins
+clear all seven inset cases; variable pairs select their side only after
+substitution. No pre-existing antipattern fixture uses these
+block spacing properties, so their findings are unchanged.
+
+- `detect-dir-json-all-fixtures`, `detect-dir-text-all-fixtures`, `detect-dir-quiet-all-fixtures`, `detect-scope-layout-text`, `detect-scope-both`, `detect-no-advisory-json`, `detect-no-advisory-text`: six new cramped-padding findings from the new fixture. Existing aggregate goldens already carry accepted deltas and are intentionally not re-recorded. The type-only scope does not include this rule.
+
 ## Recorded 2026-08-17: the engine names its own commands
 
 The JS scripts printed their own file names in usage lines, directives, and
@@ -7734,3 +7747,19 @@ Removed `AUTONOMY_DIRECTIVE_CHECK` and `SUBAGENT_AUTHORIZATION` completely from 
 ## Recorded 2026-12-13: `world` existing-design notice adds unattended backup guidance
 
 When `impeccable world <id>` finds an existing `DESIGN.md`, its non-destructive stdout message now appends unattended replacement guidance (`If running unattended with no question tool to confirm replacing <file>, copy the previous file to DESIGN.md.before-world first and disclose it in the final report.`). Re-recorded `world-refuses-docs-design` from the binary and reviewed line by line (`<IMPECCABLE>` normalization matches `next_step::command`); stderr, exit code, and `docs/DESIGN.md` are unchanged.
+
+## Recorded 2026-12-14: `loop listen` adds `--wait-one`, `--item`, `--session`, and `--timeout` (#2161)
+
+Added four new oracle cases (`loop-listen-help`, `loop-listen-once-wait-one`, `loop-listen-bad-timeout`, `loop-listen-bad-item`) in `tests/oracle/cases/loop-listen.mjs` pinning the `impeccable loop listen` usage output and flag validation for `--item`, `--session`, `--wait-one`, and `--timeout` with no network. Recorded from the binary and reviewed by hand; no existing goldens changed.
+
+## Recorded 2026-12-14: opencode joins offered Loop harnesses; blocking-only MCP clients re-gated
+
+opencode's `plugin/impeccable-loop.ts` (`client.session.promptAsync` on `session.idle`) passed live non-blocking wake verification, so `opencode` is now in `FULL_LIFECYCLE` alongside Claude Code, Codex, Antigravity, and Grok Build, and `impeccable mcp` re-gates Loop tools to harnesses with proven non-blocking wake (or explicit `IMPECCABLE_LOOP_WAKE=1` alongside `impeccable loop listen`). Re-recorded `harnesses-catalog` from the binary and reviewed by hand: only `opencode.loop.offered` changed from `false` to `true`; nothing else moved.
+
+## Recorded 2026-12-14: `loop listen` adds `--wake-codex` and `--codex-thread`
+
+Added `--wake-codex` and `--codex-thread <id>` to `impeccable loop listen` so remote or off-Mac Codex CLI sessions can be woken non-blocking via `codex queue --thread <id> --message ...`. Re-recorded `loop-listen-help` (adds the two options to usage output) and added two new oracle cases (`loop-listen-wake-codex-missing-thread`, `loop-listen-bad-codex-thread`); all goldens were reviewed by hand and no other goldens changed.
+
+## Recorded 2026-12-11: per-harness Loop lines keep `designer --wait` in Claude Code and Antigravity only
+
+`agent_block` now supports per-harness switch lines (`HARNESS_LINES`), so the background `npx impeccable designer --wait` sentence is emitted only for Claude Code (its session hook) and Antigravity (`~/.gemini/GEMINI.md`), while Codex, opencode, Grok Build, and the base `CATALOG` entry carry the plain Loop line. The earlier shared `"In Claude Code or Antigravity, ..."` wording moves to `ALIASES` so existing blocks are rewritten per harness on connect/refresh and removed cleanly on disconnect. `switches-catalog` was re-recorded from the binary and reviewed by hand; only the `"loop"` switch's `"line"` moved back to the base Loop sentence.

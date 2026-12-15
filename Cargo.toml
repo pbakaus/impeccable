@@ -6,7 +6,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.42"
+version = "0.1.51"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
@@ -55,3 +55,11 @@ lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# Fast source builds for CI; shipped binaries retain the release profile.
+[profile.ci]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+strip = false

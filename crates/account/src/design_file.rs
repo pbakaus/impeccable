@@ -572,7 +572,7 @@ pub fn run_refresh(args: &[String], io: &mut Io) -> i32 {
             write_meta(&account, &mpath, &meta);
             remove_file_quiet(&cpath);
         }
-        Err(ApiError::Status { status: 403, ref code }) => {
+        Err(ApiError::Status { status: 403, ref code, .. }) => {
             remove_file_quiet(&mdpath);
             let state_label = if code.as_deref() == Some("not_entitled") {
                 "not_entitled"

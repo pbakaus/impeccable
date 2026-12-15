@@ -22,7 +22,7 @@
 // regenerated harness directories drift from what is committed.
 
 import { readFileSync, writeFileSync, unlinkSync, existsSync } from 'node:fs';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkEngineRelease } from './check-engine-release.mjs';
@@ -397,6 +397,8 @@ for (const artifact of cfg.artifacts) {
   ok(artifact);
 }
 
+runLoopFallbackMatrixGate(cfg.label, version);
+
 // Sign the final rebuilt bytes before any tag or upload. Dry runs do not
 // unlock 1Password or write a signature; they only show the publishing plan.
 if (component === 'skill') {
@@ -643,6 +645,8 @@ async function releaseEngine() {
   }
   ok('tag is free');
 
+  runLoopFallbackMatrixGate(cfg.label, version);
+
   step(`Creating annotated tag ${tag}`);
   runMutating(`git tag -a ${tag} -m "Engine ${version}"`);
   runMutating(`git push origin ${tag}`);
@@ -651,6 +655,35 @@ async function releaseEngine() {
   console.log(`\n→ Next step: watch the release-engine workflow (${REPO_URL}/actions/workflows/release-engine.yml).`);
   console.log(`  It publishes the five binaries + .sha256 as ${REPO_URL}/releases/tag/${tag}.`);
   console.log('  Then publish the five @impeccable/cli-<os>-<arch> npm platform packages with `bun run release:platform-packages`, then release the CLI/skill.');
+}
+
+function runLoopFallbackMatrixGate(label, version) {
+  if (process.env.IMPECCABLE_SKIP_LOOP_MATRIX === '1') {
+    step('Skipping Loop & fallback matrix gate (IMPECCABLE_SKIP_LOOP_MATRIX=1)');
+    return;
+  }
+  step('Running the 128-cell Loop & fallback release gate');
+  const matrixScript = path.join(repoRoot, 'scripts', 'loop-fallback-matrix.mjs');
+  const matrixArgs = [matrixScript];
+  if (process.env.IMPECCABLE_BIN) {
+    matrixArgs.push('--impeccable', process.env.IMPECCABLE_BIN);
+  }
+  if (existsSync(path.join(repoRoot, 'ENGINE_VERSION'))) {
+    matrixArgs.push('--expected-version', readEngineVersion(repoRoot));
+  }
+  try {
+    const out = execFileSync(process.execPath, matrixArgs, {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const firstLine = out.split('\n').map((l) => l.trim()).find(Boolean) || 'Loop & fallback matrix passed';
+    ok(firstLine);
+  } catch (error) {
+    const details = [error.stdout, error.stderr].filter(Boolean).join('\n').trim();
+    if (details) console.error(details);
+    fail(`Loop & fallback release gate failed for ${label} ${version}. Fix the failing matrix cell(s) before releasing.`);
+  }
 }
 
 // The walk helpers the extension carries (extension/walks/page-helpers.js) are generated from the web app's own

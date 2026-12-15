@@ -335,3 +335,84 @@ fn host_capture_service_keeps_one_receipt_per_raster_region() {
         captured.verify_current().unwrap();
     }
 }
+
+#[test]
+fn portrait_raster_comp_captures_desktop_reflow_and_mobile_without_box_overflow() {
+    if !browser_available() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "impeccable-portrait-entry-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(dir.join(".impeccable/build")).unwrap();
+    fs::create_dir_all(dir.join("assets")).unwrap();
+    // 160x320 portrait comp with raster "art" at y=64, h=160 (bottom 224; width-scaled to 1440
+    // would be 2016 > 900) and a second raster "badge" at y=240, h=40.
+    let comp = png_io::encode_png(&raster::create_image(160, 320, [242, 238, 228, 255]), &[]).unwrap();
+    let art = png_io::encode_png(&raster::create_image(64, 64, [185, 95, 45, 255]), &[]).unwrap();
+    let badge = png_io::encode_png(&raster::create_image(32, 32, [35, 110, 95, 255]), &[]).unwrap();
+    fs::write(dir.join("comp.png"), comp).unwrap();
+    fs::write(dir.join("assets/art.png"), art).unwrap();
+    fs::write(dir.join("assets/badge.png"), badge).unwrap();
+    fs::write(
+        dir.join(".impeccable/build/spec.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "comp": "comp.png",
+            "compSize": {"width": 160, "height": 320},
+            "orientation": "portrait",
+            "regions": [
+                {"id": "art", "kind": "plate", "medium": "raster", "plate": "assets/art.png",
+                 "px": {"x": 12, "y": 64, "w": 136, "h": 160}},
+                {"id": "badge", "kind": "plate", "medium": "raster", "plate": "assets/badge.png",
+                 "px": {"x": 20, "y": 240, "w": 120, "h": 40}}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("index.html"),
+        "<!doctype html><style>body{margin:0;background:#f2eee4;font-family:sans-serif}\
+         .wrap{display:grid;grid-template-columns:1fr 1fr;gap:24px;padding:24px}\
+         .wrap img{display:block;width:240px;height:180px;object-fit:cover}\
+         @media (max-width:500px){.wrap{display:block;padding:0}\
+         .art{position:fixed;left:7.5%;top:20%;width:85%;height:50%}\
+         .badge{position:fixed;left:12.5%;top:75%;width:75%;height:12.5%}}</style>\
+         <div class=wrap><img class=art src='assets/art.png'><img class=badge src='assets/badge.png'></div>",
+    )
+    .unwrap();
+
+    let req = EntryRequest {
+        root: dir.clone(),
+        artifact: "index.html".into(),
+        spec: ".impeccable/build/spec.json".into(),
+        reference: "comp.png".into(),
+        stage: EntryStage::Responsive,
+    };
+    let captured = CdpEntryRenderer.capture_entry(&req).unwrap();
+    let frames = &captured.evidence().frames;
+    assert_eq!(frames.len(), 2);
+    // Desktop reflow (1440x900): 1 receipt with in-bounds measurement box, no validation failure.
+    assert_eq!(frames[0].name, "desktop");
+    assert_eq!(frames[0].regions.len(), 1);
+    let dbox = &frames[0].regions[0].receipt["expectedBox"];
+    assert!(
+        dbox["y"].as_f64().unwrap() + dbox["h"].as_f64().unwrap() <= 900.0,
+        "desktop reflow expectedBox must fit 1440x900: {dbox}"
+    );
+    // Mobile scored frame (390x780): both raster regions measured at exact proportional comp scale.
+    assert_eq!(frames[1].name, "mobile");
+    let mobile_ids: Vec<_> = frames[1].regions.iter().map(|r| r.receipt["regionId"].as_str().unwrap()).collect();
+    assert_eq!(mobile_ids, ["art", "badge"]);
+    let mbox = &frames[1].regions[0].receipt["expectedBox"];
+    let scale = 390.0 / 160.0;
+    assert!((mbox["y"].as_f64().unwrap() - 64.0 * scale).abs() < 1e-6, "{mbox}");
+    assert!((mbox["h"].as_f64().unwrap() - 160.0 * scale).abs() < 1e-6, "{mbox}");
+    captured.verify_current().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
