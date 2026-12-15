@@ -847,12 +847,52 @@ fn handle_connection(shared: Shared, mut stream: TcpStream, mut ticket: Ticket) 
             response.insert("present".into(), json!(true));
             response.insert("hasMd".into(), json!(md_stat.is_some()));
             response.insert("hasSidecar".into(), json!(json_stat.is_some()));
-            response.insert(
-                "mdNewerThanJson".into(),
-                json!(matches!((md_stat, json_stat), (Some(m), Some(j)) if m > j + 1000.0)),
-            );
-            if md_stat.is_some() {
-                let md = md_path.as_deref().and_then(safe_read).unwrap_or_default();
+            // Read DESIGN.md and sidecar once so parsing and freshness checks
+            // inspect the exact same snapshot.
+            let md_bytes = if md_stat.is_some() {
+                md_path.as_deref().and_then(|p| std::fs::read(p).ok())
+            } else {
+                None
+            };
+            let sidecar_parsed = if json_stat.is_some() {
+                let raw = safe_read(&json_path).unwrap_or_default();
+                match serde_json::from_str::<Value>(&raw) {
+                    Ok(v) => Some(Ok(v)),
+                    Err(_) => {
+                        let msg = json_parse_error(&raw)
+                            .unwrap_or_else(|| "Unexpected token".to_string());
+                        Some(Err(format!(
+                            "Failed to parse .impeccable/design.json: {}",
+                            msg
+                        )))
+                    }
+                }
+            } else {
+                None
+            };
+            let sidecar_val = sidecar_parsed.as_ref().and_then(|r| r.as_ref().ok());
+            let sidecar_status = if json_stat.is_none() {
+                "missing"
+            } else {
+                match md_bytes.as_deref().and_then(|bytes| {
+                    impeccable_context::design_sidecar::matches_source(
+                        sidecar_val.and_then(|v| v.get("designMdFingerprint")),
+                        bytes,
+                    )
+                }) {
+                    Some(true) => "current",
+                    Some(false) => "stale",
+                    None if matches!((md_stat, json_stat), (Some(m), Some(j)) if m > j + 1000.0) => {
+                        "stale"
+                    }
+                    None => "current",
+                }
+            };
+            response.insert("sidecarStatus".into(), json!(sidecar_status));
+            // Retain compatibility key alongside sidecarStatus.
+            response.insert("mdNewerThanJson".into(), json!(sidecar_status == "stale"));
+            if let Some(bytes) = md_bytes.as_deref() {
+                let md = String::from_utf8_lossy(bytes);
                 match crate::design_md::parse_design_md(&md) {
                     Ok(v) => {
                         response.insert("parsed".into(), v);
@@ -861,20 +901,23 @@ fn handle_connection(shared: Shared, mut stream: TcpStream, mut ticket: Ticket) 
                         response.insert("parseError".into(), json!(e));
                     }
                 }
+            } else if md_stat.is_some() {
+                match crate::design_md::parse_design_md("") {
+                    Ok(v) => {
+                        response.insert("parsed".into(), v);
+                    }
+                    Err(e) => {
+                        response.insert("parseError".into(), json!(e));
+                    }
+                }
             }
-            if json_stat.is_some() {
-                let raw = safe_read(&json_path).unwrap_or_default();
-                match serde_json::from_str::<Value>(&raw) {
+            if let Some(parsed) = sidecar_parsed {
+                match parsed {
                     Ok(v) => {
                         response.insert("sidecar".into(), v);
                     }
-                    Err(_) => {
-                        let msg = json_parse_error(&raw)
-                            .unwrap_or_else(|| "Unexpected token".to_string());
-                        response.insert(
-                            "sidecarError".into(),
-                            json!(format!("Failed to parse .impeccable/design.json: {}", msg)),
-                        );
+                    Err(msg) => {
+                        response.insert("sidecarError".into(), json!(msg));
                     }
                 }
             }

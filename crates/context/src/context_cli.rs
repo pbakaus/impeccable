@@ -2433,6 +2433,7 @@ mod user_scope_hook_tests {
             product_path: None,
             has_design: false,
             design: None,
+            design_bytes: None,
             design_path: None,
             design_from_account: false,
             context_dir: project.clone(),

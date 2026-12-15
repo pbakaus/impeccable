@@ -87,6 +87,9 @@ pub struct Ctx {
     pub product_path: Option<String>,
     pub has_design: bool,
     pub design: Option<String>,
+    /// Original raw bytes from the local `DESIGN.md` read so sidecar
+    /// fingerprints reuse the exact same read (and preserve non-UTF-8 bytes).
+    pub design_bytes: Option<Vec<u8>>,
     pub design_path: Option<String>,
     /// True when `design` came from the signed-in Impeccable account rather than
     /// a local repository file (`design_path` stays `None`).
@@ -174,7 +177,10 @@ pub fn load_context(cwd: &str, options: &TargetOptions, env: &Env) -> Ctx {
     let resolved = resolve_context(cwd, options, env);
     let abs_cwd = jsp::resolve(cwd, &[]);
     let product = resolved.product_path.as_deref().and_then(safe_read);
-    let local_design = resolved.design_path.as_deref().and_then(safe_read);
+    let design_bytes = resolved.design_path.as_deref().and_then(|p| std::fs::read(p).ok());
+    let local_design = design_bytes
+        .as_deref()
+        .map(|bytes| String::from_utf8_lossy(bytes).into_owned());
     let mut design_from_account = false;
     let design = match local_design {
         Some(d) => Some(d),
@@ -251,6 +257,7 @@ pub fn load_context(cwd: &str, options: &TargetOptions, env: &Env) -> Ctx {
         is_monorepo: resolved.is_monorepo,
         product,
         design,
+        design_bytes,
     }
 }
 

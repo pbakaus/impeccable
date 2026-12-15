@@ -428,6 +428,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         }
         "embed-prompt" => impeccable_context::run_embed_prompt(rest, io),
         "signals" | "context-signals" => impeccable_context::run_signals(rest, io),
+        "design-sidecar" => impeccable_context::design_sidecar::run(rest, io),
         "doctor" => {
             let stale: Vec<(String, String)> = if rest.iter().any(|a| a == "--help" || a == "-h") {
                 Vec::new()
@@ -770,6 +771,7 @@ const KNOWN_VERBS: &[&str] = &[
     "embed-prompt",
     "signals",
     "context-signals",
+    "design-sidecar",
     "doctor",
     "design-compact",
     "design-lookup",
