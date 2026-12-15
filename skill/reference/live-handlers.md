@@ -6,9 +6,9 @@ Loaded on demand from [live.md](live.md) when one of these specific events or pr
 
 Applies when `impeccable live-wrap` (or `live-insert`) returns `previewMode: "svelte-component"`:
 
-- `file` is `node_modules/.impeccable-live/<id>/manifest.json`, `componentDir` holds `v1.svelte`.., and `sourceFile` is the route.
+- `file` is `node_modules/.impeccable-live/<id>/manifest.json`, `componentDir` holds `v1.svelte`, `v2.svelte`, etc., and `sourceFile` is the route.
 - The AST scaffold keeps `{#each}`/`{#if}`, passes free collections as one `collection` prop, and writes `componentStubMarkup` into each stub (do not read stubs back).
-- Edit `v1.svelte`.. in place (never delete and recreate, keep control flow and `propContract` names, never flatten loops).
+- Edit `v1.svelte`, `v2.svelte`, etc. in place (never delete and recreate, keep control flow and `propContract` names, never flatten loops).
 - Omitted seeded `<style>` rules drop from source on accept. Use semantic classes (no `@scope`, no `data-impeccable-*`).
 - Put params in `componentDir/params.json` keyed by variant number (never a Svelte attribute), use `var(--p-<id>, default)` in CSS values and `:global([data-p-<id>="..."])` in selectors.
 - Reply `--file` with the manifest path; accept merges mechanically. On `previewFallback`, use the returned source-preview wrapper.

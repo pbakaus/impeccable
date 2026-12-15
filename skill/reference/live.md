@@ -131,7 +131,7 @@ Multiple matches or `reason: "shared_line"` exit `element_ambiguous` (`fallback:
 
 Output carries `file`, `insertLine`, `commentSyntax`, `styleMode`, `styleTag`, `cssSelectorPrefixExamples`, and `cssAuthoring`. Treat it as a detected capability mode, not a framework guess: `scoped` uses `@scope ([data-impeccable-variant="N"])`, and `astro-global-prefixed` uses explicit `[data-impeccable-variant="N"]` prefixes with the exact returned `styleTag`. Use `cssAuthoring` as the source of truth for the current file, with no framework-specific exception unless it says so.
 
-**Svelte (`previewMode: "svelte-component"`)**: load [live-handlers.md](live-handlers.md) (Svelte component preview) before editing `v1.svelte`.. stubs or `params.json`.
+**Svelte (`previewMode: "svelte-component"`)**: load [live-handlers.md](live-handlers.md) (Svelte component preview) before editing `v1.svelte` stubs or `params.json`.
 
 **Fallback errors**: `file_is_generated`, `element_not_in_source` (`generatedMatch`), and `element_not_found` return `fallback: "agent-driven"` (see **Handle fallback**).
 
