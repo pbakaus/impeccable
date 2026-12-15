@@ -16,7 +16,6 @@
     "downloads",
     "identity",
     "alarms",
-    "notifications",
     "declarativeNetRequestWithHostAccess",
     "nativeMessaging"
   ],

@@ -1,32 +1,25 @@
 // The check-in: while signed in with Impeccable Pro, every half minute (a Chrome alarm, which outlives the
 // worker), once when the worker starts and once right after sign-in, the server is asked which journeys an agent asked
-// for. The asking is the check-in: it is how the server knows Chrome is open. Each new journey is shown once, as a
-// Chrome notice with Start and Not now. Start opens the journey's page, and only one of our app's outing pages
-// (walks/handoff.js): the hand-off runs from there as it does for any journey. Not now tells the server, which tells
-// the agent; so does a journey that can't be shown, so no agent is left waiting on a notice nobody saw.
+// for. The asking is the check-in: it is how the server knows Chrome is open. Chrome raises no notification for any of
+// them.
 //
-// Started on its own (REN-3189, Paul): in a build that may (`auto`), a journey whose start is a site the person always
-// allows (`agentSites`, the list they keep in Options) starts walking with no notice and no press, in a tab of its own,
-// its pill on the page and Stop always there. On a site not allowed yet the notice offers "Always allow <site> and
-// start": that press allows it, and the next journey there starts on its own. The server hears either way. While
-// Chrome walks another journey, one on a site they always allow waits its turn and starts once Chrome is free.
+// Most need no answer in Chrome at all: a journey the person allowed where they started it (chat or the terminal) is
+// listed with their `grant`, and starts with no question and no page, in a tab of its own, its pill on the page and Stop
+// always there. Always allow there adds its site to their list; Allow once starts that journey alone. So does a journey
+// on a site the person always allows (`agentSites`, the list they keep in Options), in a build that may (`auto`). While
+// Chrome walks another journey, either waits its turn and starts once Chrome is free.
 //
-// The side panel asks it too, with its own site question (Allow once, Always allow, Not now), for a person whose notices
-// are hidden or off: one journey at a time, asked again at the next check-in while it still waits. Always allow is the
-// notice's own press; Allow once is its Start, which opens the journey's page; Not now is its Not now.
-//
-// Or nobody in Chrome need answer at all: a journey the person allowed where they started it (chat or the terminal) is
-// listed with their `grant`, and starts with no notice, no question and no page. Always allow there adds its site to
-// their list, as the press does; Allow once starts that journey alone. One answered or stopped there leaves the list,
-// and its notice and question go.
+// One with neither (from a service that keeps no grant) is asked about in the side panel, with its own site question
+// (Allow once, Always allow, Not now): one journey at a time, asked again at the next check-in while it still waits.
+// Allow once opens the journey's page; Not now tells the server, which tells the agent. One the side panel can't ask
+// about (no site of its own, or our own app's) is left to its page, where Start still starts it, and to the server's
+// own wait. One answered or stopped where it was started leaves the list, and its question goes.
 import { isOutingPage } from '../walks/handoff.js';
 import { isOwnPage } from '../walks/guard.js';
-import { COPY } from '../walks/panel/copy.js';
 
 export const ALARM = 'check-in';
 /** Chrome's shortest alarm: a journey waits only minutes for its browser. */
 const PERIOD = 0.5;
-const NOTICE = 'journey:';
 /**
  * The journeys shown, for the server they came from: `{ server, journeys: { [id]: { page, decline? } } }`, the last
  * few. `page` is for a Start that lands on a worker started again; `decline` marks a Not now the server has yet to hear.
@@ -107,7 +100,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
   let ran = false;
   /** Moves on with every `forget`: a check-in still under way from before one shows and keeps nothing. */
   let generation = 0;
-  /** How many `forget`s are under way: a press then does nothing. */
+  /** How many `forget`s are under way: a check-in then does nothing. */
   let forgetting = 0;
   const shown = async () => {
     const kept = (await chrome.storage.session.get(SHOWN).catch(() => ({})))[SHOWN];
@@ -158,7 +151,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     if (isOutingPage(journey.page)) await chrome.tabs.create({ url: journey.page, active: true });
   };
   /**
-   * Marks journey `id` answered, once: true for the first answer alone (the panel's or a notice press), so two answers
+   * Marks journey `id` answered, once: true for the first answer alone, so two answers
    * moments apart never both start it.
    */
   const answer = (id, still) => edit((journeys) => {
@@ -175,15 +168,14 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     return origin && journey.grant?.origin === origin ? journey.grant : null;
   };
   /**
-   * Starts `journey` on its grant, once answered (`answer`): Always allow first adds its site to the person's list, as
-   * the notice's press does; once starts this journey alone and keeps nothing. Never its page. Asked for only while
+   * Starts `journey` on its grant, once answered (`answer`): Always allow first adds its site to the person's list;
+   * once starts this journey alone and keeps nothing. Never its page. Asked for only while
    * Chrome is free (`busy`); one this browser still can't take (a walk taken on meanwhile) is called off, so the agent
    * hears now and not at the end of its wait; one the server didn't
    * answer is tried again at once, then at the next check-in while it is still listed.
    */
   const granted = async (journey, grant, still) => {
     if (asking === journey.id) auto.withdraw();
-    await chrome.notifications.clear(`${NOTICE}${journey.id}`).catch(() => undefined);
     if (!still()) return;
     if (grant.allow === 'always') { await auto.allow(grant.origin); if (!still()) return; }
     const once = grant.allow === 'once' ? grant.origin : null;
@@ -209,9 +201,8 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     void auto.ask(originOf(journey.url)).then(async (said) => {
       if (asking === id) asking = null;
       if (!still() || !['once', 'always', 'no'].includes(said)) return;
-      // Answered: never asked again, and its notice goes. Only the first answer starts it.
+      // Answered: never asked again. Only the first answer starts it.
       if (!(await answer(id, still)) && said !== 'no') return;
-      await chrome.notifications.clear(`${NOTICE}${id}`).catch(() => undefined);
       if (!still()) return;
       if (said === 'no') await decline(id);
       else await begin(id, journey, still, said === 'always');
@@ -219,8 +210,8 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
   };
 
   async function once() {
-    // No notice to show (a build without the permission): no check-in, so no agent waits on one.
-    if (!chrome.notifications) return;
+    // Nothing here could start or ask about one: no check-in, so no agent waits on this browser.
+    if (!auto) return;
     // The server asked, and this sign-in: an answer that comes after a sign-out or a switch is the old one's.
     if (forgetting > 0) return;
     const server = issuer();
@@ -230,13 +221,13 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     if (!journeys || !live()) return;
     // Not nows the server has yet to hear.
     for (const [id, journey] of Object.entries(await shown())) if (journey.decline && live()) await decline(id);
-    // Kept before the notice: a worker ended between the two never shows it a second time.
+    // Kept before it starts or is asked about: a worker ended between the two never takes it a second time.
     const fresh = await edit((kept) => journeys.filter((journey) => !Object.hasOwn(kept, journey.id)).map((journey) => { kept[journey.id] = { page: journey.page, ...(journey.url ? { url: journey.url } : {}) }; return journey; }), live) ?? [];
     /** Whether this check-in started one: one walk at a time, so any other waits for the next check-in. */
     let begun = false;
     for (const journey of fresh) {
       if (!live()) return;
-      // Already allowed where it was started: no notice and no press.
+      // Already allowed where it was started: no question and no press.
       const grant = grantOf(journey);
       if (grant) { if (!begun && !(await busy()) && await answer(journey.id, live)) { begun = true; await granted(journey, grant, live); } continue; }
       const origin = auto ? originOf(journey.url) : null;
@@ -249,39 +240,28 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
         if (started.ok) begun = true;
         // Handed over but not walked here: called off, and called off again until the server hears. Only to the server
         // and sign-in it came from: after a switch it is that server's to end, as its wait runs out.
-        if (started.why === 'refused') { if (live()) await decline(journey.id); continue; }
-        // Started, or no longer waiting (another browser took it, or it ended): nothing to show.
-        if (started.ok || started.why === 'gone' || !live()) continue;
+        if (started.why === 'refused' && live()) await decline(journey.id);
+        // Otherwise started, no longer waiting (another browser took it, or it ended), or the server didn't answer: then
+        // a later check-in tries it once more.
+        continue;
       }
-      const notice = `${NOTICE}${journey.id}`;
-      // Not a site they always allow yet: the press allows it and starts, and the server says so to the agent.
-      const allowing = Boolean(origin);
-      if (allowing) void session.askWaiting(journey.id, new URL(origin).host).catch(() => undefined);
-      const made = isOutingPage(journey.page) && await chrome.notifications.create(notice, {
-        type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon-128.png'), requireInteraction: true,
-        title: COPY.agent.title, message: COPY.agent.line(journey),
-        ...(allowing ? { contextMessage: COPY.agent.allowNote(new URL(origin).host) } : {}),
-        buttons: [{ title: allowing ? COPY.agent.allowStart(new URL(origin).host) : COPY.agent.start }, { title: COPY.agent.later }],
-      }).then(() => true, () => false);
-      // Signed out or switched while it was made: it goes with the rest.
-      if (!live()) { if (made) await chrome.notifications.clear(notice).catch(() => undefined); return; }
-      if (!made) await decline(journey.id);
+      // Not a site they always allow yet: the side panel asks (below), and the server says so to the agent. One it
+      // can't ask about waits for Start on its page, or the server's own wait.
+      if (origin && auto.ask && !isOwnPage(journey.url) && isOutingPage(journey.page)) void session.askWaiting(journey.id, new URL(origin).host).catch(() => undefined);
     }
     if (!auto || !live()) return;
     let kept = await shown();
-    // No longer listed: answered or stopped where it was started, or over. Its notice and the side panel's question go.
+    // No longer listed: answered or stopped where it was started, or over. The side panel's question goes.
     const listed = new Set(journeys.map((journey) => journey.id));
     if (asking !== null && !listed.has(asking)) auto.withdraw();
     const unlisted = Object.keys(kept).filter((id) => !listed.has(id) && !kept[id].unlisted);
-    if (unlisted.length && await edit((journeys) => { for (const id of unlisted) if (journeys[id]) journeys[id].unlisted = true; return true; }, live)) {
-      await Promise.all(unlisted.map((id) => chrome.notifications.clear(`${NOTICE}${id}`).catch(() => undefined)));
-    }
-    // Allowed where it was started since it was shown: the first such starts now, its notice and question gone.
+    if (unlisted.length) await edit((journeys) => { for (const id of unlisted) if (journeys[id]) journeys[id].unlisted = true; }, live);
+    // Allowed where it was started since it was taken in: the first such starts now, its question gone.
     const given = journeys.find((journey) => { const one = kept[journey.id]; return one && !one.declined && !one.answered && !fresh.includes(journey) && grantOf(journey); });
     if (given && !begun && !(await busy()) && await answer(given.id, live)) { await granted(given, grantOf(given), live); return; }
     let always = await auto.sites();
     // Shown at an earlier check-in, still waiting and unanswered, on a site always allowed since (an Always allow the
-    // person gave their agent, or another journey's): the first such starts now, as the notice's press starts it. Tried
+    // person gave their agent, or another journey's): the first such starts now. Tried
     // once; never one the person said Not now to, nor one allowed where it was started, which waits for its grant's start.
     const now = journeys.find((journey) => {
       const one = kept[journey.id];
@@ -289,8 +269,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     });
     if (now && !begun && !(await busy()) && await edit((journeys) => { if (!journeys[now.id]) return false; journeys[now.id].tried = true; return true; }, live)) {
       const started = await auto.start(now, live).catch(() => ({ ok: false, why: 'failed' }));
-      if (started.why === 'refused') { if (live()) await decline(now.id); }
-      else if (started.ok) await chrome.notifications.clear(`${NOTICE}${now.id}`).catch(() => undefined);
+      if (started.why === 'refused' && live()) await decline(now.id);
     }
     // The side panel asks about one at a time: the first the server still lists, shown and not answered, on a site not
     // always allowed yet. Asked again at a later check-in when nobody answered, or a worker started again lost it.
@@ -324,46 +303,20 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
       if ((await chrome.alarms.get(ALARM))?.periodInMinutes !== PERIOD) await chrome.alarms.create(ALARM, { periodInMinutes: PERIOD });
     },
 
-    /** Signed out, or another server: its notices go, and its list with them. */
+    /** Signed out, or another server: its list goes, and the side panel's question with it. */
     async forget(until) {
       generation += 1;
       auto?.withdraw();
-      // Its list goes first, and no press or check-in does anything until the sign-out or switch `until` names has
-      // finished (cross-model read): one that starts meanwhile starts nothing under the sign-in that's going.
+      // Its list goes first, and no check-in does anything until the sign-out or switch `until` names has finished: one
+      // that starts meanwhile starts nothing under the sign-in that's going.
       forgetting += 1;
       const clearing = (async () => {
         writes = writes.then(() => chrome.storage.session.remove(SHOWN)).catch(() => undefined);
-        const open = await Promise.resolve().then(() => chrome.notifications?.getAll()).catch(() => ({}));
-        await Promise.all(Object.keys(open ?? {}).filter((notice) => notice.startsWith(NOTICE)).map((notice) => chrome.notifications.clear(notice).catch(() => undefined)));
         await writes;
       })();
       void Promise.all([clearing.catch(() => undefined), Promise.resolve(until).catch(() => undefined)]).finally(() => { forgetting -= 1; });
       await clearing;
     },
 
-    /**
-     * A press on a notice of ours: `button` 0 is Start (or Always allow and start), 1 is Not now, and none (the notice
-     * itself) opens the journey's page: a look is never a grant.
-     */
-    async pressed(notice, button) {
-      if (typeof notice !== 'string' || !notice.startsWith(NOTICE)) return;
-      const id = notice.slice(NOTICE.length);
-      // As a check-in's: the sign-in and server the press was made under, held through every await from the press
-      // itself, so a sign-out or switch meanwhile does nothing more for it (cross-model read).
-      if (forgetting > 0) return;
-      const at = generation;
-      const server = issuer();
-      const still = () => at === generation && server === issuer() && forgetting === 0;
-      // The side panel's question gives way to a press that may start a journey, and to any press on its own.
-      if (button !== 1 || asking === id) auto?.withdraw();
-      await chrome.notifications.clear(notice).catch(() => undefined);
-      const journey = (await shown())[id];
-      if (!journey || !still()) return;
-      // Only the first answer starts it: a Not now is told whenever it comes.
-      if (!(await answer(id, still)) && button !== 1) return;
-      if (button === 1) { await decline(id); return; }
-      // Always allow and start, pressed as such: the site joins the person's list, and the journey starts with no page.
-      await begin(id, journey, still, button === 0);
-    },
   };
 }
