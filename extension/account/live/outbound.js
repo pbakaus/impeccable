@@ -241,5 +241,5 @@
     return sha256(buf);
   }
 
-  (globalThis.ImpeccableLive ??= {}).outbound = { html, css, element, isSecret, hash };
+  (globalThis.ImpeccableLive ??= {}).outbound = { html, css, element, isSecret, hash, unescape };
 })();

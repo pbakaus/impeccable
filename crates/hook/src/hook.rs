@@ -140,7 +140,6 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
     let project_cwd =
         resolve_cache_cwd(rt, primary_files.first().map(String::as_str), &session_cwd);
     audit.insert("cwd".into(), Value::String(project_cwd.clone()));
-    let mut target_files = expand_scan_targets(rt, &primary_files, &project_cwd);
     let session_value = session_id_of(&event);
     audit.insert(
         "session".into(),
@@ -150,7 +149,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
         audit.insert("tool".into(), tool.clone());
     }
 
-    if target_files.is_empty() {
+    if primary_files.is_empty() {
         return result(
             &audit,
             vec![
@@ -168,7 +167,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
         config.limits.max_chars = config.limits.max_chars.min(CURSOR_ADDITIONAL_CONTEXT_MAX_CHARS);
     }
     if !config.enabled {
-        let any_nested_enabled = target_files.iter().any(|f| {
+        let any_nested_enabled = primary_files.iter().any(|f| {
             let root =
                 impeccable_detect::config::find_config_root(f, &project_cwd, &rt.homedir());
             root != project_cwd && read_config(&root).enabled
@@ -184,13 +183,86 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
         }
     }
 
+    // Fast exit for non-UI files (docs, migrations, configs, backend code, or
+    // plain scripts outside Impeccable projects) BEFORE expanding targets,
+    // resolving platform, creating a hook claim file, or touching any cache (#2003).
+    let mut eligible_primaries: Vec<String> = Vec::with_capacity(primary_files.len());
+    let mut pre_skip = "no-scannable-file";
+    for file_path in &primary_files {
+        if has_path_traversal(file_path) || is_sensitive_path(file_path) {
+            audit.insert("file".into(), Value::String(file_path.clone()));
+            pre_skip = "sensitive";
+            continue;
+        }
+        if is_generated_path(file_path) {
+            audit.insert("file".into(), Value::String(file_path.clone()));
+            pre_skip = "generated";
+            continue;
+        }
+        let file_root =
+            impeccable_detect::config::find_config_root(file_path, &project_cwd, &rt.homedir());
+        let file_cfg = if file_root != project_cwd {
+            Some(read_config(&file_root))
+        } else {
+            None
+        };
+        let active_cfg = file_cfg.as_ref().unwrap_or(&config);
+        let ext = js::to_lower_case(&jsp::extname(file_path));
+        let configured = match_configured_extension(file_path, &active_cfg.extensions);
+        let ext_label = configured
+            .map(|c| c.ext.clone())
+            .unwrap_or_else(|| ext.clone());
+        if !ALLOWED_EXTS.contains(&ext.as_str()) && configured.is_none() {
+            audit.insert("file".into(), Value::String(file_path.clone()));
+            audit.insert("ext".into(), Value::String(ext_label));
+            pre_skip = "extension";
+            continue;
+        }
+        if plain_script_out_of_scope(&ext, configured.is_some(), &file_root, &rt.env) {
+            audit.insert("file".into(), Value::String(file_path.clone()));
+            audit.insert("ext".into(), Value::String(ext_label));
+            pre_skip = "plain-script";
+            continue;
+        }
+        if is_ignored_file(&rt.proc_cwd, file_path, &file_root, &active_cfg.ignore_files) {
+            audit.insert("file".into(), Value::String(file_path.clone()));
+            audit.insert("ext".into(), Value::String(ext_label));
+            pre_skip = "config-ignore-file";
+            continue;
+        }
+        if !exists(file_path) {
+            audit.insert("file".into(), Value::String(file_path.clone()));
+            audit.insert("ext".into(), Value::String(ext_label));
+            pre_skip = "file-missing";
+            continue;
+        }
+        if !is_scan_target_inside_project(rt, file_path, &project_cwd) {
+            audit.insert("file".into(), Value::String(file_path.clone()));
+            audit.insert("ext".into(), Value::String(ext_label));
+            pre_skip = "outside-project";
+            continue;
+        }
+        eligible_primaries.push(file_path.clone());
+    }
+    if eligible_primaries.is_empty() {
+        return result(
+            &audit,
+            vec![
+                ("skipped", Value::from(pre_skip)),
+                ("durationMs", ms_since(started)),
+            ],
+        );
+    }
+
     // Native source in a native project is left alone; its web code is
     // scanned with the stylesheets it pulls in, as a web project's is (#1644).
     let project = resolve_project_platform(rt, &project_cwd);
-    if project.is_native() {
-        let kept: Vec<String> = primary_files.iter().filter(|file| !project.skips(file)).cloned().collect();
-        target_files = if kept.is_empty() { Vec::new() } else { expand_scan_targets(rt, &kept, &project_cwd) };
-    }
+    let target_files = if project.is_native() {
+        let kept: Vec<String> = eligible_primaries.iter().filter(|file| !project.skips(file)).cloned().collect();
+        if kept.is_empty() { Vec::new() } else { expand_scan_targets(rt, &kept, &project_cwd) }
+    } else {
+        expand_scan_targets(rt, &eligible_primaries, &project_cwd)
+    };
     if target_files.is_empty() {
         return result(
             &audit,
@@ -204,7 +276,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
 
     // Several Impeccable hooks can fire for one edit (home and project
     // manifests, a plugin and a project hook): only the first scans.
-    if crate::hook_claim::claim_event(rt, &raw_event, &project_cwd, &primary_files) == crate::hook_claim::Claim::Duplicate {
+    if crate::hook_claim::claim_event(rt, &raw_event, &project_cwd, &eligible_primaries) == crate::hook_claim::Claim::Duplicate {
         return result(
             &audit,
             vec![
@@ -828,10 +900,19 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
     let config = read_config(&session_cwd);
     // Native projects skip the build-completion reminder. Resolving the
     // platform reads PRODUCT.md, so it is paid only when a build state exists.
-    let native_build = std::path::Path::new(&session_cwd).join(".impeccable/build/state.json").is_file()
-        && resolve_project_platform(rt, &session_cwd).is_native();
-    let mut cache = read_cache(&session_cwd);
-    if config.enabled && !native_build && matches!(harness, "claude" | "codex" | "gemini" | "hermes") {
+    let has_build_state = std::path::Path::new(&session_cwd).join(".impeccable/build/state.json").is_file();
+    let native_build = has_build_state && resolve_project_platform(rt, &session_cwd).is_native();
+    let session_has_cache = exists(&get_cache_path(&session_cwd));
+    let mut cache = if has_build_state || session_has_cache {
+        read_cache(&session_cwd)
+    } else {
+        Cache::default()
+    };
+    if config.enabled
+        && !native_build
+        && (has_build_state || (stop_hook_active && session_has_cache))
+        && matches!(harness, "claude" | "codex" | "gemini" | "hermes")
+    {
         if let Some(message) = crate::build_completion::reminder(rt, &session_cwd, &session_id, stop_hook_active, &mut cache) {
             return RunResult {
                 stdout: payload(&message, "Stop", harness),
@@ -1257,7 +1338,17 @@ pub fn run_with_session_lines(rt: &Runtime, stdin: &str, io: &mut impeccable_com
     } else {
         run_hook(rt, stdin)
     };
-    write_audit_log(rt, &result.audit, &rt.proc_cwd);
+    let fast_non_ui_skip = matches!(
+        result.audit.get("skipped").and_then(Value::as_str),
+        Some("no-file-path" | "extension" | "plain-script" | "no-touched-files")
+    );
+    let audit_cwd = str_field(&result.audit, "cwd").unwrap_or(&rt.proc_cwd);
+    if !fast_non_ui_skip
+        || rt.env("IMPECCABLE_HOOK_LOG").is_some_and(|v| !v.is_empty())
+        || exists(&jsp::join(&[audit_cwd, ".impeccable"]))
+    {
+        write_audit_log(rt, &result.audit, &rt.proc_cwd);
+    }
     if !result.stdout.is_empty() {
         io.out(&result.stdout);
     } else if antigravity_stdin(rt, stdin) {

@@ -594,3 +594,52 @@ fn logical_margins_and_invalid_widths() {
         Vec::<String>::new()
     );
 }
+
+/// Block-axis padding and margins must reach the top/bottom sides (#1746).
+#[test]
+fn the_block_spacing_fixture_reports_exactly_its_flag_column() {
+    let path = fixture("cramped-padding-block-spacing.html").expect("block spacing fixture");
+    let src = std::fs::read_to_string(path).unwrap();
+    let mut flagged: Vec<String> = scan(&src)
+        .iter()
+        .map(|snippet| snippet.split('"').nth(1).unwrap_or_default().to_string())
+        .collect();
+    flagged.sort();
+    assert_eq!(
+        flagged,
+        vec!["flag-block-end", "flag-block-margin-var", "flag-block-padding-var",
+             "flag-block-reset", "flag-block-start", "flag-block-zero"],
+    );
+}
+
+#[test]
+fn block_spacing_variables_keep_their_start_and_end_values() {
+    for prop in ["padding", "margin"] {
+        let band = |value: &str, extra: &str| {
+            let (outer, inner) = if prop == "padding" {
+                (format!("{prop}-block: {value}; {extra}"), String::new())
+            } else {
+                ("display: flex; flex-direction: column;".to_string(),
+                 format!("{prop}-block: {value}; {extra}"))
+            };
+            scan(&page(
+                &format!(":root {{ --space: 24px 0; --zero: 0; --inset: 24px 32px; }}\
+                    .b {{ background: #1e293b; padding: 0 24px; {outer} }}\
+                    .c {{ {inner} }} p {{ margin: 0; }}"),
+                "<section class=\"b\"><div class=\"c\"><p>Copy inside the band</p></div></section>",
+            ))
+        };
+        let bottom = vec!["<section> \"b\": children flush against bg on bottom (no inset)".to_string()];
+        let top = vec!["<section> \"b\": children flush against bg on top (no inset)".to_string()];
+        assert_eq!(band("var(--space)", ""), bottom, "{prop}");
+        assert_eq!(band("var(--missing, 24px 0)", ""), bottom, "{prop}");
+        assert_eq!(band("var(--zero) 24px", ""), top, "{prop}");
+        assert_eq!(band("24px var(--zero)", ""), bottom, "{prop}");
+        assert_eq!(band("var(--inset)", ""), Vec::<String>::new(), "{prop}");
+        assert_eq!(band("var(--space)", &format!("{prop}-bottom: 24px;")), Vec::<String>::new(), "{prop}");
+        assert_eq!(band("var(--space) !important", &format!("{prop}-bottom: 24px;")), bottom, "{prop}");
+        assert_eq!(band("var(--space)", &format!("{prop}-bottom: 24px !important;")), Vec::<String>::new(), "{prop}");
+        assert_eq!(band("var(--space) 24px", ""), vec!["<section> \"b\": children flush against bg on top/bottom (no inset)".to_string()], "{prop}");
+        assert_eq!(band("24px 0 16px", ""), vec!["<section> \"b\": children flush against bg on top/bottom (no inset)".to_string()], "{prop}");
+    }
+}

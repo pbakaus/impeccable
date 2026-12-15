@@ -1065,7 +1065,7 @@ impl Session {
                 self.secret = next_secret;
                 Ok(())
             }
-            Err(ApiError::Status { status: 400, code })
+            Err(ApiError::Status { status: 400, code, .. })
                 if code.as_deref() == Some("invalid_grant") =>
             {
                 // The service already ended this grant; write the tombstone and

@@ -164,7 +164,15 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 .iter()
                 .all(|a| matches!(a.as_str(), "--no-browser" | "--force" | "--auth-only"));
             if valid && !auth_only && !impeccable_skills::commands::installed(io) {
-                let install = vec!["install".to_string(), "-y".to_string()];
+                // Login is a machine-level setup step, so its initial skill install targets
+                // user scope (`--user`): skills work across repos and Codex hooks land in
+                // `$CODEX_HOME/hooks.json` (`~/.codex/hooks.json`) instead of an untrusted
+                // project `.codex/hooks.json`.
+                let install = vec![
+                    "install".to_string(),
+                    "-y".to_string(),
+                    "--user".to_string(),
+                ];
                 if !impeccable_account::sign_in_offered(io) {
                     let code = impeccable_skills::run(&install, io);
                     if code == 0 {
@@ -974,7 +982,8 @@ mod receipt_tests {
             assert!(output.get("savedTo").is_none());
             assert!(cap.stderr.borrow().is_empty());
         }
-        assert_eq!(fake.hits("/cli/v1/critiques"), before + 2);
+        // Each 500 triggers one transient retry, so two saves produce four POST attempts.
+        assert_eq!(fake.hits("/cli/v1/critiques"), before + 4);
         std::fs::remove_dir_all(root).unwrap();
     }
 

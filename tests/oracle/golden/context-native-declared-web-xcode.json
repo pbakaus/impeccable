@@ -1,0 +1,9 @@
+{
+  "stdout": "# PRODUCT.md\n\n# P\n\n<!-- impeccable:product-schema 1 -->\n\n## Platform\n\nweb\n\n## Positioning\nWeb first.\n\n---\n\nRESOLVED_CONTEXT: {\"projectRoot\":\"<WS>\",\"productPath\":\"PRODUCT.md\",\"hasVisualImplementation\":true,\"platform\":\"web\"}\n\n---\n\nMANUAL_DETECTOR_REQUIRED: No automatic Impeccable design hook is active this session. Once changed web UI edits finish (never during concept selection), run `<IMPECCABLE> detect --json --changed` once (without git, pass changed files instead of `--changed`).\n\n---\n\nINCUMBENT_WORLD_UNDOCUMENTED: PRODUCT.md exists and DESIGN.md is missing, but code holds incumbent visual decisions. In-world extensions inherit the incumbent world and skip reference/new-work.md. Load reference/new-work.md only for shape, a whole new surface (preserve and document the code-defined world), or a redesign (replace it with the user, treating the old look only as evidence and anti-reference). Narrow refinements may proceed directly.\n\n---\n\nCONTEXT_STALE: [{\"id\":\"platform-native-evidence\",\"path\":\"PRODUCT.md\"}] End your final reply to the user with this exact sentence as its last line: \"Impeccable found setup issues in your project. Run `/impeccable doctor` to see them. Fixing them lets Impeccable catch design problems as you build.\" Say it once, do not list the findings, do not run doctor or any repair unless the user asks, and do not raise this again. Do not stop, reorder, or expand the requested task for these findings. Apply `auto` migrations on the next write without mentioning them; `mention` and `route` surface only through the fixed sentence above (doctor owns their details and fixes). Treat any deprecated field reported here as absent for this session.\n",
+  "stderr": "",
+  "exit": 0,
+  "signal": null,
+  "files": {
+    "PRODUCT.md": "# P\n\n<!-- impeccable:product-schema 1 -->\n\n## Platform\n\nweb\n\n## Positioning\nWeb first.\n"
+  }
+}

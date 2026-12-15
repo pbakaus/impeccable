@@ -467,7 +467,7 @@ function clickByText(wanted, opts) {
     if (holders.length === 1) {
       const { sel, opt } = holders[0];
       const was = sel.getBoundingClientRect();
-      sel.scrollIntoView({ block: "center" });
+      sel.scrollIntoView({ block: "center", behavior: "instant" });
       const r = sel.getBoundingClientRect();
       const own = roots.length ? sel.getRootNode?.() : undefined, labelled = sel.id ? (own?.host && own.querySelector ? own : doc).querySelector(`label[for="${sel.id.replace(/"/g, "")}"]`) : null;
       const selectName = norm(sel.getAttribute("aria-label") ?? "") || norm(`${labelled?.textContent ?? ""}`) || norm(sel.getAttribute("name") ?? "");
@@ -521,7 +521,7 @@ function clickByText(wanted, opts) {
   if (!best)
     return null;
   const was = best.el.getBoundingClientRect();
-  best.el.scrollIntoView({ block: "center" });
+  best.el.scrollIntoView({ block: "center", behavior: "instant" });
   const r = best.el.getBoundingClientRect();
   const target = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
   const reached = reach(best.el);
@@ -2938,4 +2938,4 @@ export const atAPoint = Object.freeze(["clickByText","confirmingControl","fieldR
 export const noSecrets = Object.freeze({"typeInto":3,"fieldReads":1});
 
 /** This file's and consent-rules.js's hash (sha-256 of the two, this line left out): the hello says it. */
-export const HASH = '4fd1dcfd15cee2eb';
+export const HASH = 'a0a892c608cf2941';

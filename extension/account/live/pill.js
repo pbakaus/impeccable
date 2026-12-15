@@ -7,6 +7,16 @@
   const L = globalThis.ImpeccableLive;
   if (L.pill) { L.pill.start(); return; }
 
+  /**
+   * What the page shows in the pick's place: a version, or the original. `viewGen` moves on every real change, so a
+   * check that ran while the view changed, even and back, is never taken as the original's (render.js steps the
+   * original aside, and a version keeping its id answers to its selector meanwhile).
+   */
+  let onScreen = null;
+  let viewGen = 0;
+  const showView = (el, v, key, ...rest) => { viewGen++; onScreen = key; L.render.show(el, v, key, ...rest); };
+  const restoreView = () => { if (onScreen !== null) { viewGen++; onScreen = null; } L.render.restore(); };
+
   /** The canonical Impeccable sub-commands, in the skill bar's order with its stroked icons. */
   const ACTIONS = [
     ['bolder', 'Bolder', '<rect x="6" y="12" width="4" height="7" rx="0.5"/><rect x="14" y="5" width="4" height="14" rx="0.5"/>'],
@@ -169,9 +179,38 @@
     .eng-btn[aria-pressed="true"] .eng-led { background: var(--i-gold); opacity: 1; }
 
     /* Blur pause: opaque surface stays in place, inner controls dimmed, non-interactive */
-    .ui.blurred .gbar, .ui.blurred .cbar, .ui.blurred .note { pointer-events: none; box-shadow: 0 4px 16px oklch(0% 0 0 / .24); }
-    .ui.blurred .gbar > *, .ui.blurred .cbar > *, .ui.blurred .note > * { opacity: .55; filter: saturate(.25); }
+    .ui.blurred .gbar, .ui.blurred .cbar, .ui.blurred .note, .ui.blurred .chk, .ui.blurred .checks { pointer-events: none; box-shadow: 0 4px 16px oklch(0% 0 0 / .24); }
+    .ui.blurred .gbar > *, .ui.blurred .cbar > *, .ui.blurred .note > *, .ui.blurred .chk > *, .ui.blurred .checks > * { opacity: .55; filter: saturate(.25); }
     .ui.blurred .g-dot { background: var(--i-muted); }
+
+    /* Check on the pick: a key on the pick's corner, its misses numbered on their parts, and one list beside the pick. */
+    .chk { position: fixed; z-index: 95; pointer-events: auto; height: 22px; padding: 0 7px; border-radius: 4px;
+      background: var(--i-bg); color: var(--i-text-2); border: 1px solid var(--i-border);
+      box-shadow: 0 2px 6px oklch(0% 0 0 / .18); font: 500 11px/20px var(--i-mono); letter-spacing: .07em;
+      text-transform: uppercase; gap: 5px; }
+    .chk:hover { color: var(--i-text); background: var(--i-hover); }
+    .chk[aria-expanded="true"] { background: var(--i-well); color: var(--i-text); box-shadow: var(--i-well-shadow); }
+    .chk[aria-busy="true"] { color: var(--i-muted); }
+    .chk b, .num { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--i-text); color: var(--i-bg);
+      font: 600 10px/16px var(--i-mono); letter-spacing: 0; text-align: center; font-variant-numeric: tabular-nums; display: inline-block; }
+    .mk { position: fixed; z-index: 92; pointer-events: none; border: 1.5px dashed var(--i-text); border-radius: 3px; box-shadow: 0 0 0 1px var(--i-bg); }
+    .mk.on { border: 2px solid var(--i-text); }
+    .mn { position: fixed; z-index: 94; pointer-events: none; box-shadow: 0 0 0 1px var(--i-bg); }
+    .checks { position: fixed; z-index: 115; pointer-events: auto; width: min(440px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto;
+      background: var(--i-bg); border: 1px solid var(--i-border); border-radius: 12px; box-shadow: var(--i-shadow), inset 0 1px 0 var(--i-cap-top); padding: 4px 6px 6px; }
+    .lhead { display: flex; align-items: center; gap: 8px; padding: 2px 0 4px 8px; }
+    .lhead b { font-weight: 600; }
+    .lhead span { flex: 1; min-width: 0; color: var(--i-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .lhead .quiet { height: 28px; min-width: 28px; }
+    .row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto auto; align-items: center; gap: 10px; width: 100%; min-height: 34px;
+      padding: 6px 8px; border-radius: 6px; text-align: left; color: var(--i-text); font-weight: 400; cursor: default; }
+    button.row:hover, button.row:focus-visible, button.row.on { background: var(--i-hover); }
+    .row .m { font: 500 12px/20px var(--i-mono); font-variant-numeric: tabular-nums; }
+    .row .d { display: block; color: var(--i-muted); font: 400 11.5px/1.35 var(--i-sans); margin-top: 1px; }
+    .row .w, .row.still { color: var(--i-muted); }
+    .row.still .m { font-family: var(--i-sans); font-weight: 400; }
+    .say { padding: 4px 8px 8px; color: var(--i-text); }
+    .foot { display: flex; gap: 8px; justify-content: space-between; padding: 6px 0 0; margin-top: 4px; border-top: 1px solid var(--i-hairline); }
 
     /* Tier 2: Single-row Contextual Bar (and Notice pill) */
     .pa { position: fixed; z-index: 110; pointer-events: auto; width: max-content; max-width: calc(100vw - 16px); }
@@ -315,7 +354,7 @@
   const S = {
     mode: 'off', tool: 'browse', hover: null, el: null, pick: null, action: null, actionsOpen: false, ask: '',
     versions: [], cur: 0, cmp: false, cx: 0.5, streaming: false, line: '', keptMsg: '', keepRefused: false,
-    snap: null, fresh: 0, draw: 0, notice: null, copied: false, theme: null,
+    snap: null, fresh: 0, draw: 0, notice: null, copied: false, theme: null, chk: null, hot: 0,
   };
 
   const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -363,8 +402,8 @@
 
   function showCurrent() {
     const v = S.versions[S.cur - 1];
-    if (v) L.render.show(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
-    else L.render.restore();
+    if (v) showView(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
+    else restoreView();
   }
 
   function check(raw) {
@@ -372,7 +411,7 @@
     let v;
     try {
       v = { index: raw.index, css: raw.css ?? '', html: raw.edits ? L.edits.apply(S.pick.html, raw.edits).html : raw.html, raw };
-      L.render.show(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
+      showView(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
     } catch {
       v = null;
     }
@@ -393,7 +432,7 @@
   function fail(why) {
     if (port) send({ stop: true });
     S.draw++; S.streaming = false;
-    L.render.restore();
+    restoreView();
     S.versions = []; S.cur = 0; S.cmp = false;
     S.line = lineFor(why);
     set('asking');
@@ -410,12 +449,13 @@
     const r = el.getBoundingClientRect();
     const covers = (!$.pa.hidden && overlaps($.pa.getBoundingClientRect(), r))
       || (!$.gbar.hidden && overlaps($.gbar.getBoundingClientRect(), r))
-      || (!$.actPop.hidden && overlaps($.actPop.getBoundingClientRect(), r));
+      || (!$.actPop.hidden && overlaps($.actPop.getBoundingClientRect(), r))
+      || (!$.list.hidden && overlaps($.list.getBoundingClientRect(), r));
     snapInFlight = true;
     let url = null;
     try {
       if (covers) host.style.setProperty('visibility', 'hidden', 'important');
-      $.tag.style.visibility = $.run.style.visibility = $.ring.style.visibility = $.insRail.style.visibility = 'hidden';
+      $.tag.style.visibility = $.run.style.visibility = $.ring.style.visibility = $.insRail.style.visibility = $.chk.style.visibility = $.marks.style.visibility = 'hidden';
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
       url = await new Promise((done) => {
         snapped = done;
@@ -427,7 +467,7 @@
       snapInFlight = false;
       if (host && $) {
         host.style.removeProperty('visibility');
-        $.tag.style.visibility = $.run.style.visibility = $.ring.style.visibility = $.insRail.style.visibility = '';
+        $.tag.style.visibility = $.run.style.visibility = $.ring.style.visibility = $.insRail.style.visibility = $.chk.style.visibility = $.marks.style.visibility = '';
       }
     }
     if (!host || !url || S.el !== el || document.querySelector('[data-live-variant]')) return null;
@@ -442,7 +482,7 @@
     if (!act && !ask) return;
     S.action = act; S.ask = ask; S.actionsOpen = false; S.line = ''; S.keepRefused = false;
     S.versions = []; S.cur = 0; S.cmp = false; S.streaming = true;
-    L.render.restore();
+    restoreView();
     set('working');
     const draw = ++S.draw;
     S.snap = await takeSnap();
@@ -455,7 +495,7 @@
     if (LP) dropDraw();
     if (port || !LP) send({ stop: true });
     S.draw++; S.streaming = false;
-    L.render.restore();
+    restoreView();
     S.versions = []; S.cur = 0; S.cmp = false;
   }
 
@@ -474,7 +514,7 @@
 
   function setTool(tool) {
     if (S.mode === 'working' || S.mode === 'ready' || S.versions.length) stop();
-    L.render.restore();
+    restoreView();
     const next = currentTool() === tool && (S.mode === 'picking' || S.mode === 'browsing') ? 'browse' : tool;
     S.actionsOpen = false; S.el = null; S.pick = null; S.hover = null; S.action = null; S.ask = '';
     S.line = ''; S.keptMsg = ''; S.keepRefused = false; S.snap = null;
@@ -489,7 +529,7 @@
 
   function take(el, at) {
     if (S.mode === 'working' || S.mode === 'ready' || S.versions.length) stop();
-    L.render.restore();
+    restoreView();
     selGen++;
     if (LP) {
       LP.removing = false; LP.drewWith = null;
@@ -501,6 +541,10 @@
     S.action = null; S.actionsOpen = false; S.ask = ''; S.hover = null;
     S.line = ''; S.keptMsg = ''; S.keepRefused = false; S.snap = null;
     if (LP) pinPick(S.pick);
+    // With Loop, Check runs by itself once the pick settles (a quick run of picks checks only the last).
+    S.chk = null;
+    clearTimeout(checkTimer);
+    if (loopOwned()) checkTimer = setTimeout(checkNow, CHECK_SOON_MS);
     set('asking');
   }
 
@@ -580,7 +624,7 @@
     send({ stop: true });
     S.draw++; S.streaming = false; S.line = ''; S.cmp = false; S.keepRefused = false;
     const copied = copy(instruction(v));
-    L.render.restore();
+    restoreView();
     const how = await copied;
     if (how === 'copied') { S.versions = []; S.cur = 0; S.keptMsg = 'Copied for your coding agent'; set('kept'); return; }
     S.line = how === 'insecure' ? LINES.insecure : LINES.copy;
@@ -656,7 +700,7 @@
     else if (S.mode === 'working' || S.mode === 'ready') discard();
     else if (S.mode === 'asking' || S.mode === 'kept') {
       if (S.versions.length) stop();
-      L.render.restore();
+      restoreView();
       S.versions = []; S.cur = 0; S.cmp = false;
       S.el = null; S.pick = null; S.line = ''; S.keptMsg = ''; S.keepRefused = false; S.action = null; S.ask = '';
       if (LP) { LP.place = null; LP.removing = false; LP.offered = false; selGen++; }
@@ -901,6 +945,7 @@
     $.ring.classList.toggle('rm', Boolean(LP?.removing) || (tool === 'remove' && Boolean(S.el) && !pausedLoop()));
     $.ring.classList.toggle('note-ring', tool === 'note' && Boolean(S.el || S.hover));
     $.cmpL.textContent = `Version ${S.cur}`;
+    drawCheck();
     place();
     renderActionPop();
     if (loopOwned()) report();
@@ -963,6 +1008,7 @@
       box(pa, Math.max(8, Math.min(innerWidth - pw - 8, p.left + p.width / 2 - pw / 2)), top);
       positionActionPop();
     }
+    placeCheck(r);
     const comparing = S.cmp && S.cur > 0 && S.snap && r;
     was.hidden = cmpH.hidden = cmpO.hidden = cmpL.hidden = !comparing;
     if (comparing) {
@@ -989,6 +1035,193 @@
   function tick() {
     place();
     loop = requestAnimationFrame(tick);
+  }
+
+  /* --------------------------- Check on the pick --------------------------- */
+
+  // Check is a key on the pick's own corner. It runs by itself once a pick settles, then again on each press,
+  // and measures what is on view: the pick, or the version showing. Its result names what it measured and keeps that
+  // name; the numbered marks show only while that same thing is on view. Rows stay in this closed root: nothing of them
+  // goes to Loop.
+  const CHECK_SOON_MS = 300;
+  const KINDS = { design: 'Design', alignment: 'Alignment', optical: 'Optical' };
+  const FAILED = {
+    timeout: 'Check couldn’t finish: the page took too long to measure.',
+    gone: 'Check couldn’t find the pick on the page.',
+    moved: 'What’s on view changed while Check measured.',
+    page: 'Check couldn’t measure this page.',
+  };
+  let checkTimer = 0;
+  /** S.chk: { gen, on: the version's number or 0, draw, state: measuring | done | failed, rows, checked, missed, why, open } */
+  const onView = () => (S.cur ? { on: S.cur, draw: S.draw } : { on: 0, draw: 0 });
+  const sameView = (c) => c.on === onView().on && c.draw === onView().draw;
+  const checkable = () => Boolean(LP && LP.mode === 'pick' && !LP.removing && S.el && S.pick && !picking());
+
+  /** What Check measures, as a selector naming exactly that element on the page, or null. */
+  function checkTarget() {
+    const selector = S.cur ? '[data-live-variant] > .v-root' : S.pick?.selector;
+    const node = S.cur ? shownRoot() : S.el;
+    if (!selector || !node?.isConnected) return null;
+    try {
+      const all = document.querySelectorAll(selector);
+      return all.length === 1 && all[0] === node ? { node, selector } : null;
+    } catch { return null; }
+  }
+
+  function checkNow() {
+    clearTimeout(checkTimer);
+    if (!checkable() || !loopOwned()) return;
+    const base = { gen: selGen, ...onView(), viewGen, open: true };
+    const target = checkTarget();
+    if (!target) { S.chk = { ...base, state: 'failed', why: 'gone' }; draw(); return; }
+    const mine = { ...base, state: 'measuring' };
+    S.chk = mine;
+    draw();
+    const done = (a) => answered(mine, target, a);
+    chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, check: { selector: target.selector } } }).then(done, () => done(null));
+  }
+
+  function answered(mine, target, a) {
+    // A newer check, a new pick, or Loop gone: this answer is no one's.
+    if (S.chk !== mine) return;
+    // Another check of the tab took over (the side panel's): nothing is said, and the key is there to press again.
+    if (a?.why === 'replaced') { S.chk = null; draw(); return; }
+    // A result only for what was measured: a version shown at any point while it measured (even and back), or the pick
+    // gone, is said, never shown.
+    if (!sameView(mine) || mine.viewGen !== viewGen || checkTarget()?.node !== target.node) { S.chk = { ...mine, state: 'failed', why: 'moved' }; draw(); return; }
+    if (!a?.ok) { S.chk = { ...mine, state: 'failed', why: a?.why === 'timeout' || a?.why === 'gone' ? a.why : 'page' }; draw(); return; }
+    const rows = (Array.isArray(a.rows) ? a.rows : []).map((r) => ({ n: r.n, kind: r.kind, what: String(r.what ?? ''), fix: String(r.fix ?? ''), detail: String(r.detail ?? ''), where: String(r.where ?? ''), box: r.box ?? null }));
+    const known = (list) => (Array.isArray(list) ? list.filter((k) => k in KINDS) : []);
+    S.chk = { ...mine, state: 'done', rows, checked: known(a.checked), missed: known(a.missed) };
+    draw();
+  }
+
+  /** What was measured, in the list's head and what's copied: the pick by its name, or the version by its number. */
+  const checkedWhat = (c) => (c.on ? `Version ${c.on}` : inSecret() ? S.el.localName : S.pick.label);
+
+  const mentionsSecret = (text, hidden) => {
+    if (!text || !hidden.size) return false;
+    const plain = O().unescape(text);
+    for (const name of hidden) {
+      if (plain.includes(name)) return true;
+      const raw = name.slice(1);
+      if (raw.length >= 2 && new RegExp(`(?:^|[^\\w-])${raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[^\\w-])`).test(plain)) return true;
+    }
+    return false;
+  };
+
+  const rowNote = (r, hidden) => r.fix || (!inSecret() && !mentionsSecret(r.where, hidden) && !mentionsSecret(r.detail, hidden) ? r.detail : '');
+
+  /** The list for the agent: each miss with where it is on the pick, then what wasn't checked. */
+  function checkText() {
+    const c = S.chk;
+    const hidden = secretNames();
+    const named = (where) => where && !c.on && !mentionsSecret(where, hidden);
+    return [`Check of ${checkedWhat(c)}, measured in the browser:`,
+      ...c.rows.map((r) => { const n = rowNote(r, hidden); return `${r.n}. ${r.what}${n ? ` (${n})` : ''}, ${KINDS[r.kind] ?? r.kind}${named(r.where) ? `: ${r.where}` : ''}`; }),
+      ...c.missed.map((k) => `${KINDS[k]} wasn't checked.`)].join('\n');
+  }
+
+  /** Fix: the designer draws again from the pick, steered by what Check measured (its words and amounts, no selectors). */
+  function fixChecked() {
+    const c = S.chk;
+    if (!c || c.on || !c.rows.length || !loopOwned()) return;
+    const hidden = secretNames();
+    const steer = `Fix what Check measured: ${c.rows.map((r) => { const n = rowNote(r, hidden); return `${r.what}${n ? ` (${n})` : ''}`; }).join('; ')}`.slice(0, 1800);
+    c.open = false;
+    if (LP.engine === 'instant') { LP.drewWith = 'instant'; void go(null, steer); } else loopDraw(steer);
+  }
+
+  function drawCheck() {
+    const show = checkable();
+    if (!show || (S.chk && S.chk.gen !== selGen)) { S.chk = null; S.hot = 0; }
+    const c = S.chk;
+    $.chk.hidden = !show;
+    const count = c?.state === 'done' && c.rows.length ? c.rows.length : 0;
+    const keyKey = `${c?.state}|${count}|${Boolean(c?.open)}`;
+    if ($.chk.dataset.key !== keyKey) {
+      $.chk.dataset.key = keyKey;
+      $.chk.innerHTML = `Check${count ? `<b>${count}</b>` : ''}`;
+      $.chk.setAttribute('aria-label', count ? `Check, ${count} found` : 'Check');
+      $.chk.setAttribute('aria-expanded', String(Boolean(c?.open && c.state !== 'measuring')));
+      $.chk.setAttribute('aria-busy', String(c?.state === 'measuring'));
+    }
+    const listKey = c?.open ? `${c.gen}|${c.on}|${c.draw}|${c.state}|${c.why}|${count}|${Boolean(c.copied)}` : '';
+    if ($.list.dataset.key !== listKey) {
+      $.list.dataset.key = listKey;
+      $.list.innerHTML = c?.open ? checkList(c) : '';
+      $.list.hidden = !c?.open;
+      $.marks.innerHTML = c?.state === 'done' ? c.rows.filter((r) => r.box).map((r) => `<div class="mk" data-m="${r.n}"></div><span class="num mn" data-m="${r.n}">${r.n}</span>`).join('') : '';
+      S.hot = 0;
+    }
+  }
+
+  function checkList(c) {
+    const head = (status) => `<div class="lhead"><b>Check</b><span>${esc(checkedWhat(c))}${status ? ` · ${status}` : ''}</span>
+      <button type="button" class="ck icon quiet" data-c="close" aria-label="Close">${ICON.x}</button></div>`;
+    if (c.state === 'measuring') return `${head('measuring')}`;
+    if (c.state === 'failed') return `${head('')}<div class="say" role="status">${esc(FAILED[c.why] ?? FAILED.page)}</div>
+      <div class="foot"><span></span><button type="button" class="ck key" data-c="again">Check again</button></div>`;
+    const rows = c.rows.map((r) => `<button type="button" class="ck row" data-n="${r.n}"><span class="num">${r.n}</span><span>${esc(r.what)}${!r.fix && r.detail ? `<small class="d">${esc(r.detail)}</small>` : ''}</span>
+      <span class="m">${esc(r.fix)}</span><span class="w">${esc(KINDS[r.kind] ?? r.kind)}</span></button>`).join('');
+    // Each kind that ran and found nothing says so in one row; each that couldn't run says that, plainly.
+    const fine = c.checked.filter((k) => !c.rows.some((r) => r.kind === k));
+    const still = (fine.length ? `<div class="row still"><span></span><span>${fine.map((k, i) => (i ? KINDS[k].toLowerCase() : KINDS[k])).join(', ')}</span><span class="m">fine</span><span></span></div>` : '')
+      + c.missed.map((k) => `<div class="row still"><span></span><span>${KINDS[k]} wasn’t checked</span><span></span><span></span></div>`).join('');
+    const foot = c.rows.length
+      ? `<div class="foot"><button type="button" class="ck key" data-c="copy">${c.copied ? 'Copied' : 'Copy'}</button>${c.on ? '' : '<button type="button" class="ck key" data-c="fix">Fix</button>'}</div>`
+      : c.missed.length ? '<div class="foot"><span></span><button type="button" class="ck key" data-c="again">Check again</button></div>' : '';
+    return `${head('measured')}<div role="list">${rows}</div>${still}${foot}`;
+  }
+
+  function markHot() {
+    for (const el of $.marks.children) el.classList.toggle('on', Number(el.dataset.m) === S.hot);
+    for (const el of $.list.querySelectorAll('.row[data-n]')) el.classList.toggle('on', Number(el.dataset.n) === S.hot);
+  }
+
+  /** The key on the pick's top corner (or beside tag); the list beside the pick; the marks on their parts. */
+  function placeCheck(r) {
+    const { chk, list, marks, tag, pa, gbar } = $;
+    if (!chk.hidden) {
+      if (!r || S.cmp) chk.style.visibility = 'hidden';
+      else {
+        chk.style.visibility = '';
+        if (!tag.hidden) {
+          const t = tag.getBoundingClientRect();
+          box(chk, Math.min(t.right + 4, innerWidth - chk.offsetWidth - 4), t.top);
+        } else {
+          const left = Math.max(r.left - 3, 4), cw = chk.offsetWidth, ch = chk.offsetHeight, above = r.top - 6 - ch;
+          const bar = !pa.hidden ? pa.getBoundingClientRect() : null;
+          const blocked = bar && bar.bottom > above && bar.top < above + ch && bar.right > left && bar.left < left + cw;
+          box(chk, Math.min(left, innerWidth - cw - 4), above >= 4 && !blocked ? above : Math.min(Math.max(r.top + 4, 4), r.bottom - ch));
+        }
+      }
+    }
+    if (!list.hidden && r) {
+      const lw = list.offsetWidth, lh = list.offsetHeight, gap = 12, edge = 8;
+      const reserveBottom = gbar.hidden ? edge : (gbar.offsetHeight || 44) + 24;
+      const side = r.left - gap - lw >= edge ? r.left - gap - lw : r.right + gap + lw <= innerWidth - edge ? r.right + gap : null;
+      if (side !== null) box(list, side, Math.max(edge, Math.min(innerHeight - lh - reserveBottom, r.top)));
+      else {
+        const top = r.bottom + gap + lh <= innerHeight - reserveBottom ? r.bottom + gap : r.top - gap - lh >= edge ? r.top - gap - lh : innerHeight - lh - reserveBottom;
+        box(list, Math.max(edge, Math.min(innerWidth - lw - edge, r.left)), Math.max(edge, top));
+      }
+    }
+    const c = S.chk;
+    const marking = Boolean(r && c?.state === 'done' && c.open && sameView(c));
+    marks.hidden = !marking;
+    if (!marking) return;
+    for (const el of marks.querySelectorAll('.mk')) {
+      const b = c.rows.find((row) => row.n === Number(el.dataset.m))?.box;
+      if (b) box(el, b.x - scrollX - 3, b.y - scrollY - 3, b.w + 6, b.h + 6);
+    }
+    for (const el of marks.querySelectorAll('.mn')) {
+      const b = c.rows.find((row) => row.n === Number(el.dataset.m))?.box;
+      if (!b) continue;
+      // On the whole pick, the number takes its top-right corner: the top-left holds Check.
+      const whole = Math.abs(b.x - scrollX - r.left) < 6 && Math.abs(b.y - scrollY - r.top) < 6;
+      box(el, whole ? b.x - scrollX + b.w - el.offsetWidth + 3 : b.x - scrollX - 3, b.y - scrollY - el.offsetHeight / 2 - 3);
+    }
   }
 
   /* ------------------------------- Loop bridge ------------------------------- */
@@ -1065,7 +1298,7 @@
         dropDraw();
         if (port && S.streaming) send({ stop: true });
         S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false;
-        L.render.restore();
+        restoreView();
         S.mode = S.el ? 'asking' : LP.mode === 'browse' ? 'browsing' : 'picking';
       }
       const rehash = Boolean(LP.hashV2) !== nextV2;
@@ -1091,7 +1324,7 @@
     if (S.mode === 'working' || S.mode === 'ready') {
       stop();
       S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false;
-      L.render.restore();
+      restoreView();
     }
     LP = { active: true, ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0, mode: 'browse', engine: 'designer', drewWith: null, place: null, removing: false, offered: false, hashV2: nextV2 };
     clearInterval(leaseTimer);
@@ -1105,6 +1338,7 @@
   function pauseLoop() {
     if (!LP?.active) return;
     clearInterval(leaseTimer);
+    clearTimeout(checkTimer);
     LP.active = false;
     LP.ownerGen = null;
     LP.until = 0;
@@ -1141,7 +1375,7 @@
     LP.drewWith = 'designer';
     S.action = act; S.actionsOpen = false; S.keepRefused = false;
     S.draw++; S.streaming = true; S.versions = []; S.cur = 0; S.cmp = false; S.line = '';
-    L.render.restore();
+    restoreView();
     set('working');
     const out = O().element(S.pick.html, S.pick.css, { secret: inSecret(), hidden: secretNames() });
     const element = { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css };
@@ -1192,7 +1426,7 @@
     if (atGen !== selGen) return { outcome: 'stale' };
     if (cmd.kind === 'mode') {
       if (S.mode === 'working' || S.mode === 'ready' || S.versions.length) stop();
-      L.render.restore();
+      restoreView();
       selGen++;
       LP.mode = cmd.mode; LP.place = null; LP.removing = false; LP.offered = false; LP.drewWith = null;
       S.el = null; S.pick = null; S.hover = null; S.action = null; S.actionsOpen = false; S.ask = ''; S.line = ''; S.snap = null;
@@ -1238,7 +1472,7 @@
       if (port) send({ stop: true });
       LP.drewWith = null;
       S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.action = null; S.actionsOpen = false; S.ask = ''; S.line = ''; S.snap = null;
-      L.render.restore();
+      restoreView();
       set(LP.mode === 'browse' ? 'browsing' : 'picking');
       return { outcome: 'done' };
     }
@@ -1248,7 +1482,7 @@
     if (cmd.kind === 'version') {
       S.cur = at;
       if (!at) S.cmp = false;
-      if (at) showCurrent(); else L.render.restore();
+      if (at) showCurrent(); else restoreView();
       draw();
       return { outcome: 'done' };
     }
@@ -1334,16 +1568,35 @@
       <svg class="run" hidden aria-hidden="true"><rect class="b" rx="10"/><rect class="l" rx="10" pathLength="100"/></svg>
       <div class="cmp-h" hidden><span class="grip">${ICON.grip}</span></div>
       <span class="cmp-l o" hidden>Original</span><span class="cmp-l v" hidden></span>
+      <div class="marks"></div>
       <div class="tag" hidden></div>
+      <button type="button" class="ck chk" hidden></button>
+      <div class="checks" role="region" aria-label="Check" hidden></div>
       <div class="pa" hidden></div>
       <div class="act-pop" role="menu" aria-label="Impeccable sub-commands" hidden></div>
       <div class="gbar" role="toolbar" aria-label="Impeccable Live" hidden></div></div>`;
     const q = (s) => root.querySelector(s);
     $ = {
       root, ui: q('.ui'), ring: q('.ring'), insRail: q('.ins-rail'), run: q('.run'), tag: q('.tag'),
+      chk: q('.chk'), list: q('.checks'), marks: q('.marks'),
       pa: q('.pa'), actPop: q('.act-pop'), gbar: q('.gbar'), was: q('.was'),
       cmpH: q('.cmp-h'), cmpO: q('.cmp-l.o'), cmpL: q('.cmp-l.v'),
     };
+    $.chk.addEventListener('click', (e) => { if (e.isTrusted && !pausedLoop()) checkNow(); });
+    $.list.addEventListener('click', (e) => {
+      if (!e.isTrusted || pausedLoop() || !S.chk) return;
+      const t = e.target.closest('button');
+      if (!t) return;
+      if (t.dataset.c === 'close') { S.chk.open = false; draw(); }
+      else if (t.dataset.c === 'again') checkNow();
+      else if (t.dataset.c === 'copy') { const c = S.chk; void copy(checkText()).then((how) => { if (S.chk === c) { c.copied = how === 'copied'; draw(); } }); }
+      else if (t.dataset.c === 'fix') fixChecked();
+    });
+    // A row in hand outlines its own mark more firmly.
+    const hot = (e) => { const n = Number(e.target.closest?.('[data-n]')?.dataset.n) || 0; if (S.hot !== n) { S.hot = n; markHot(); } };
+    $.list.addEventListener('pointerover', hot);
+    $.list.addEventListener('focusin', hot);
+    $.list.addEventListener('pointerleave', () => { S.hot = 0; markHot(); });
     $.gbar.addEventListener('click', (e) => {
       if (!e.isTrusted || pausedLoop()) return;
       const modeBtn = e.target.closest('[data-mode]');
@@ -1371,7 +1624,7 @@
       if (t.dataset.v !== undefined) { S.cur = Number(t.dataset.v); if (!S.cur) S.cmp = false; S.fresh = 0; showCurrent(); draw(); return; }
       const a = t.dataset.a;
       if (a === 'actions') { S.actionsOpen = !S.actionsOpen; renderActionPop(); const trig = $.pa.querySelector('[data-a="actions"]'); if (trig) trig.setAttribute('aria-expanded', String(S.actionsOpen)); }
-      else if (a === 'clear-pick') { if (S.versions.length) stop(); L.render.restore(); S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = ''; S.action = null; S.ask = ''; S.actionsOpen = false; if (LP) { LP.place = null; LP.removing = false; LP.offered = false; selGen++; } set(currentTool() === 'browse' ? 'browsing' : 'picking'); }
+      else if (a === 'clear-pick') { if (S.versions.length) stop(); restoreView(); S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = ''; S.action = null; S.ask = ''; S.actionsOpen = false; if (LP) { LP.place = null; LP.removing = false; LP.offered = false; selGen++; } set(currentTool() === 'browse' ? 'browsing' : 'picking'); }
       else if (a === 'confirm-remove') confirmRemove();
       else if (a === 'stop' || a === 'discard') discard();
       else if (a === 'prev') flip(-1);
@@ -1385,7 +1638,7 @@
       }
       else if (a === 'keep') void keep();
       else if (a === 'copy-kept') void copyCurrent();
-      else if (a === 'done') { if (S.versions.length) stop(); L.render.restore(); S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = ''; S.keptMsg = ''; if (LP) { LP.mode = 'browse'; LP.place = null; selGen++; } else S.tool = 'browse'; set('browsing'); }
+      else if (a === 'done') { if (S.versions.length) stop(); restoreView(); S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = ''; S.keptMsg = ''; if (LP) { LP.mode = 'browse'; LP.place = null; selGen++; } else S.tool = 'browse'; set('browsing'); }
       else if (S.mode === 'notice') pressNotice(a);
     });
     $.pa.addEventListener('submit', (e) => { e.preventDefault(); if (e.isTrusted && !pausedLoop()) submitAsk(); });
@@ -1416,7 +1669,7 @@
     }
     startedByLoop = false;
     if (S.streaming) send({ stop: true });
-    L.render.restore();
+    restoreView();
     cancelAnimationFrame(loop);
     removeEventListener('pointermove', onMove, true);
     S.point = null;
@@ -1430,10 +1683,11 @@
     $ = null;
     port?.disconnect();
     port = null;
+    clearTimeout(checkTimer);
     Object.assign(S, {
       mode: 'off', tool: 'browse', hover: null, el: null, pick: null, action: null, actionsOpen: false, ask: '',
       versions: [], cur: 0, cmp: false, streaming: false, line: '', keptMsg: '', keepRefused: false,
-      snap: null, draw: S.draw + 1, notice: null, copied: false,
+      snap: null, draw: S.draw + 1, notice: null, copied: false, chk: null, hot: 0,
     });
   }
 
