@@ -1034,10 +1034,14 @@ fn answered(
     let workspace = args.and_then(|a| a.get("workspace"));
     let Some(note) = watching.outstanding(card_id, question_key, Duration::from_secs(15)) else {
         let (mut reply, answer_login) = answer_with_login(request, key, tx, upstream);
-        if let Some((aid, aurl)) =
-            watching.take_studio_artifact(card_id, question_key, workspace, answer_login, Duration::from_secs(2))
-        {
-            round::attach_artifact_to_reply(&mut reply, &aid, &aurl);
+        if reply.get("result").is_some() && reply.pointer("/result/isError") != Some(&Value::Bool(true)) {
+            if let Some((tok, aid, aurl)) =
+                watching.peek_studio_artifact(card_id, question_key, workspace, answer_login, Duration::from_secs(2))
+            {
+                if round::attach_artifact_to_reply(&mut reply, &aid, &aurl) {
+                    watching.consume_studio_artifact(tok);
+                }
+            }
         }
         return reply;
     };
@@ -1091,25 +1095,27 @@ fn rounded(
     let wait = args.get("wait_seconds").cloned();
     let (from, workspace) = (args.get("from").cloned(), args.get("workspace").cloned());
     let question_key = args.get("question_key").and_then(Value::as_str).map(str::to_string);
-    let mut post = match round::arguments(args, &looks) {
+    let post_plain = match round::arguments(args, &looks) {
         Ok(a) => a,
         Err(line) => return said(&id, request, &line),
     };
     // When the session can publish Studio artifacts and every drawn look is already ready on disk (HTML sketches or
-    // generated comps), reuse an in-flight/completed artifact for this exact round or publish once and link it from
-    // the Loop card's notes. Fails open: any Studio error still posts the Loop looks card untouched.
-    let studio_artifact = if caps.artifact_create && !looks.drawing() && looks.can_publish_studio(caps.artifact_asset) {
-        let eager_login = upstream.signed_in_as();
+    // generated comps), reuse an in-flight/completed artifact for this exact round and content or publish once and link
+    // it from the Loop card's notes. Fails open: any Studio error still posts the Loop looks card untouched.
+    let eager_login = upstream.signed_in_as();
+    let eager_artifact = if caps.artifact_create && !looks.drawing() && looks.can_publish_studio(caps.artifact_asset) {
         match watching.begin_or_reuse_eager(
             question_key.as_deref(),
             &path,
             looks.folder_pin.as_ref(),
             &looks.look_ids(),
+            &looks.content_fingerprint,
             eager_login,
             workspace.as_ref(),
             Duration::from_secs(5),
         ) {
             round::EagerStudio::Reuse(aid, aurl) => Some((aid, aurl)),
+            round::EagerStudio::Skip => None,
             round::EagerStudio::Publish(eager_token) => {
                 struct EagerGuard<'a> {
                     watching: &'a round::Watching,
@@ -1118,7 +1124,7 @@ fn rounded(
                 }
                 impl Drop for EagerGuard<'_> {
                     fn drop(&mut self) {
-                        self.watching.finish_studio(self.token, self.result.take());
+                        self.watching.finish_studio(self.token, self.result.take(), None);
                     }
                 }
                 let mut guard = EagerGuard { watching: watching.as_ref(), token: eager_token, result: None };
@@ -1138,12 +1144,31 @@ fn rounded(
     } else {
         None
     };
-    if let Some((_, url)) = &studio_artifact {
-        round::with_studio_link(&mut post, url);
-    }
-    let mut ask = request.clone();
-    ask["params"]["arguments"] = Value::Object(post);
-    let (reply, post_login) = held_with_login(&ask, key, tx, upstream);
+    // When the post carries an eager Studio link, pin the post to `eager_login` inside the call path so an account
+    // switch between publish and post never puts the prior account's link on another account's card. On mismatch or
+    // re-auth, drop the Studio link and fall back to posting the plain card normally.
+    let (studio_artifact, reply, post_login) = if let Some((aid, aurl)) = eager_artifact {
+        let mut post_with_link = post_plain.clone();
+        round::with_studio_link(&mut post_with_link, &aurl);
+        let mut ask_with_link = request.clone();
+        ask_with_link["params"]["arguments"] = Value::Object(post_with_link);
+        match upstream.call_pinned(&ask_with_link, eager_login) {
+            Ok(reply) => (Some((aid, aurl)), reply, eager_login),
+            Err(Failure::Unavailable(line)) => return said(&id, request, &line),
+            Err(Failure::Other(why)) => return failed(&id, Failure::Other(why)),
+            Err(Failure::Auth | Failure::InsufficientScope(_)) => {
+                let mut ask_plain = request.clone();
+                ask_plain["params"]["arguments"] = Value::Object(post_plain);
+                let (reply, login) = held_with_login(&ask_plain, key, tx, upstream);
+                (None, reply, login)
+            }
+        }
+    } else {
+        let mut ask_plain = request.clone();
+        ask_plain["params"]["arguments"] = Value::Object(post_plain);
+        let (reply, login) = held_with_login(&ask_plain, key, tx, upstream);
+        (None, reply, login)
+    };
     let Some(result) = reply.get("result") else { return reply };
     if result.get("isError") == Some(&Value::Bool(true)) {
         let artifact_ref = studio_artifact.as_ref().map(|(aid, aurl)| (aid.as_str(), aurl.as_str()));
@@ -1177,18 +1202,23 @@ fn rounded(
     let open = !round::closed(&sent);
     if drawing > 0 && open {
         let tracked = later.iter().map(|(file, named, _, since, _)| (file.clone(), named.clone(), *since)).collect();
-        let late_studio = caps.artifact_create.then(|| round::LateStudioSpec {
-            cwd: here.clone(),
-            payload: path.clone(),
-            folder_pin: looks.folder_pin.clone(),
-            expected_look_ids: looks.look_ids(),
-            workspace: workspace.clone(),
-            from: from.clone(),
-            card_id: card_id.clone(),
-            started_as: post_login,
-            artifact_asset: caps.artifact_asset,
-            has_loop_reply: caps.loop_reply,
-        });
+        // Deferred Studio publish requires a captured canonical folder pin (fails closed when unavailable / non-Unix).
+        let late_studio = if caps.artifact_create {
+            looks.folder_pin.clone().map(|folder_pin| round::LateStudioSpec {
+                cwd: here.clone(),
+                payload: path.clone(),
+                folder_pin,
+                expected_look_ids: looks.look_ids(),
+                workspace: workspace.clone(),
+                from: from.clone(),
+                card_id: card_id.clone(),
+                started_as: post_login,
+                artifact_asset: caps.artifact_asset,
+                has_loop_reply: caps.loop_reply,
+            })
+        } else {
+            None
+        };
         let token = watching.register_with_studio(card_id, question_key, path.clone(), tracked, late_studio);
         // One watcher thread per late look so a slow or stalled upload on one look never blocks the others.
         for (at, (file, named, root, since, url)) in later.into_iter().enumerate() {
@@ -1383,17 +1413,18 @@ fn finish_late_studio(
         watching: &'a round::Watching,
         token: u64,
         result: Option<(String, String)>,
+        fingerprint: Option<String>,
     }
     impl Drop for FinishGuard<'_> {
         fn drop(&mut self) {
-            self.watching.finish_studio(self.token, self.result.take());
+            self.watching.finish_studio(self.token, self.result.take(), self.fingerprint.take());
         }
     }
-    let mut guard = FinishGuard { watching, token, result: None };
+    let mut guard = FinishGuard { watching, token, result: None, fingerprint: None };
     if !watching.is_active(token) || upstream.signed_in_as() != spec.started_as {
         return;
     }
-    let Ok(looks) = round::read_with_sketches_pinned(&spec.cwd, &spec.payload, false, true, spec.folder_pin.as_ref()) else {
+    let Ok(looks) = round::read_with_sketches_pinned(&spec.cwd, &spec.payload, false, true, Some(&spec.folder_pin)) else {
         return;
     };
     if looks.drawing()
@@ -1436,6 +1467,7 @@ fn finish_late_studio(
             let _ = upstream.call_pinned(&reply_req, spec.started_as);
         }
     }
+    guard.fingerprint = Some(looks.content_fingerprint);
     guard.result = Some((aid, aurl));
 }
 

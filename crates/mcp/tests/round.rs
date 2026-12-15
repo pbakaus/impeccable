@@ -721,6 +721,8 @@ struct StudioService {
     auth_fail_on: Option<&'static str>,
     artifact_url: String,
     sign_out_on_reserve: bool,
+    switch_login_after_create: Option<u64>,
+    fail_answer_once: Mutex<bool>,
     login: Mutex<Option<u64>>,
     sign_in_count: Mutex<usize>,
     calls: Mutex<Vec<Value>>,
@@ -739,6 +741,8 @@ impl StudioService {
             auth_fail_on: None,
             artifact_url: "https://app.impeccable.style/app/-/artifacts/art-42".into(),
             sign_out_on_reserve: false,
+            switch_login_after_create: None,
+            fail_answer_once: Mutex::new(false),
             login: Mutex::new(Some(1)),
             sign_in_count: Mutex::new(0),
             calls: Mutex::new(Vec::new()),
@@ -757,6 +761,8 @@ impl StudioService {
             auth_fail_on: None,
             artifact_url: "https://app.impeccable.style/app/-/artifacts/art-42".into(),
             sign_out_on_reserve: false,
+            switch_login_after_create: None,
+            fail_answer_once: Mutex::new(false),
             login: Mutex::new(Some(1)),
             sign_in_count: Mutex::new(0),
             calls: Mutex::new(Vec::new()),
@@ -809,6 +815,9 @@ impl Upstream for StudioService {
                         json!({ "content": [{ "type": "text", "text": "storage full" }], "isError": true })
                     }
                     Some("artifact.create") => {
+                        if let Some(next_login) = self.switch_login_after_create {
+                            *self.login.lock().unwrap() = Some(next_login);
+                        }
                         let answer = json!({ "id": "art-42", "version": 1, "url": self.artifact_url });
                         json!({ "content": [{ "type": "text", "text": answer.to_string() }] })
                     }
@@ -823,8 +832,14 @@ impl Upstream for StudioService {
                         json!({ "content": [{ "type": "text", "text": json!({ "id": args["id"], "ok": true }).to_string() }] })
                     }
                     Some("loop.answer") => {
-                        let answer = json!({ "items": [{ "id": "card-1", "state": "answered", "answer": { "chose": [{ "id": "B" }], "words": "sharper" } }] });
-                        json!({ "content": [{ "type": "text", "text": answer.to_string() }] })
+                        let mut fail = self.fail_answer_once.lock().unwrap();
+                        if *fail {
+                            *fail = false;
+                            json!({ "content": [{ "type": "text", "text": "transient error" }], "isError": true })
+                        } else {
+                            let answer = json!({ "items": [{ "id": "card-1", "state": "answered", "answer": { "chose": [{ "id": "B" }], "words": "sharper" } }] });
+                            json!({ "content": [{ "type": "text", "text": answer.to_string() }] })
+                        }
                     }
                     _ => {
                         let places: Vec<Value> = args["attachments"].as_array().map(Vec::as_slice).unwrap_or_default().iter()
@@ -1097,6 +1112,8 @@ fn sign_out_mid_publication_and_foreign_origin_abort_studio_link_cleanly() {
         auth_fail_on: None,
         artifact_url: "https://app.impeccable.style/app/-/artifacts/art-42".into(),
         sign_out_on_reserve: true,
+        switch_login_after_create: None,
+        fail_answer_once: Mutex::new(false),
         login: Mutex::new(Some(7)),
         sign_in_count: Mutex::new(0),
         calls: Mutex::new(Vec::new()),
@@ -1123,6 +1140,8 @@ fn sign_out_mid_publication_and_foreign_origin_abort_studio_link_cleanly() {
         auth_fail_on: None,
         artifact_url: "https://evil.example/app/-/artifacts/art-42".into(),
         sign_out_on_reserve: false,
+        switch_login_after_create: None,
+        fail_answer_once: Mutex::new(false),
         login: Mutex::new(Some(7)),
         sign_in_count: Mutex::new(0),
         calls: Mutex::new(Vec::new()),
@@ -1151,6 +1170,8 @@ fn sign_out_mid_publication_and_foreign_origin_abort_studio_link_cleanly() {
             auth_fail_on: Some(tool_name),
             artifact_url: "https://app.impeccable.style/app/-/artifacts/art-42".into(),
             sign_out_on_reserve: false,
+            switch_login_after_create: None,
+            fail_answer_once: Mutex::new(false),
             login: Mutex::new(Some(7)),
             sign_in_count: Mutex::new(0),
             calls: Mutex::new(Vec::new()),
@@ -1186,6 +1207,7 @@ fn sign_out_mid_publication_and_foreign_origin_abort_studio_link_cleanly() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn late_pictures_html_round_publishes_studio_artifact_once_posts_loop_reply_and_attaches_to_answer() {
     let dir = project("studio-late-html");
@@ -1221,7 +1243,13 @@ fn late_pictures_html_round_publishes_studio_artifact_once_posts_loop_reply_and_
     image::RgbImage::from_pixel(120, 80, image::Rgb([20, 40, 60])).save(decision.join("editorial/1440x900.png")).unwrap();
     image::RgbImage::from_pixel(120, 80, image::Rgb([200, 140, 60])).save(decision.join("atelier/1440x900.png")).unwrap();
 
-    let ans = session.send(answer_call(3, json!({ "id": "card-1", "wait_seconds": 30 })));
+    // Missing workspace on answer must NOT match a workspace-scoped round (Item B), and must leave it intact.
+    let no_ws = session.send(answer_call(3, json!({ "id": "card-1", "wait_seconds": 30 })));
+    let no_ws_parsed: Value = serde_json::from_str(no_ws["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(no_ws_parsed.get("artifact").is_none(), "omitted workspace must not match acme round: {no_ws_parsed}");
+
+    // Matching workspace receives the deferred Studio artifact.
+    let ans = session.send(answer_call(4, json!({ "id": "card-1", "workspace": "acme", "wait_seconds": 30 })));
     assert_ne!(ans["result"]["isError"], true, "{ans}");
     let content = ans["result"]["content"].as_array().unwrap();
     assert_eq!(content.len(), 1, "artifact merges into answer JSON without extra warnings: {ans}");
@@ -1281,29 +1309,32 @@ fn comp_led_round_ready_and_late_publishes_studio_artifact_and_loop_card() {
     assert!(loop_post["arguments"]["notes"].as_str().unwrap().contains("Open interactive preview in Studio"));
     session.close();
 
-    // 2. Late comp-led round posts drawing slots first, then publishes Studio artifact + loop.reply once comps land.
-    write_payload_older(&decision, json!({
-        "title": "Late comps",
-        "options": [
-            { "id": "one", "label": "One", "thesis": "First comp.", "comp": "late-one.png" },
-            { "id": "two", "label": "Two", "thesis": "Second comp.", "comp": "late-two.png" }
-        ]
-    }));
-    let late_svc = StudioService::late_with_reply();
-    let late_session = Interactive::start(late_svc.clone(), &dir, Limits::default());
-    late_session.send(tools_list(1));
-    let posted = late_session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json", "from": "claude", "question_key": "comp-late" })));
-    assert_ne!(posted["result"]["isError"], true, "{posted}");
-    assert!(!late_svc.calls.lock().unwrap().iter().any(|c| c["name"] == "artifact.create"));
-    image::RgbImage::from_pixel(100, 60, image::Rgb([10, 20, 30])).save(decision.join("late-one.png")).unwrap();
-    image::RgbImage::from_pixel(100, 60, image::Rgb([90, 80, 70])).save(decision.join("late-two.png")).unwrap();
-    let ans = late_session.send(answer_call(3, json!({ "id": "card-1", "wait_seconds": 30 })));
-    let ans_body: Value = serde_json::from_str(ans["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(ans_body["artifact"], json!({ "id": "art-42", "url": "https://app.impeccable.style/app/-/artifacts/art-42" }));
-    let late_calls = late_svc.calls.lock().unwrap().clone();
-    assert_eq!(late_calls.iter().filter(|c| c["name"] == "artifact.create").count(), 1);
-    assert_eq!(late_calls.iter().filter(|c| c["name"] == "loop.reply").count(), 1);
-    late_session.close();
+    // 2. Late comp-led round posts drawing slots first, then publishes Studio artifact + loop.reply once comps land (Unix).
+    #[cfg(unix)]
+    {
+        write_payload_older(&decision, json!({
+            "title": "Late comps",
+            "options": [
+                { "id": "one", "label": "One", "thesis": "First comp.", "comp": "late-one.png" },
+                { "id": "two", "label": "Two", "thesis": "Second comp.", "comp": "late-two.png" }
+            ]
+        }));
+        let late_svc = StudioService::late_with_reply();
+        let late_session = Interactive::start(late_svc.clone(), &dir, Limits::default());
+        late_session.send(tools_list(1));
+        let posted = late_session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json", "from": "claude", "question_key": "comp-late" })));
+        assert_ne!(posted["result"]["isError"], true, "{posted}");
+        assert!(!late_svc.calls.lock().unwrap().iter().any(|c| c["name"] == "artifact.create"));
+        image::RgbImage::from_pixel(100, 60, image::Rgb([10, 20, 30])).save(decision.join("late-one.png")).unwrap();
+        image::RgbImage::from_pixel(100, 60, image::Rgb([90, 80, 70])).save(decision.join("late-two.png")).unwrap();
+        let ans = late_session.send(answer_call(3, json!({ "id": "card-1", "wait_seconds": 30 })));
+        let ans_body: Value = serde_json::from_str(ans["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(ans_body["artifact"], json!({ "id": "art-42", "url": "https://app.impeccable.style/app/-/artifacts/art-42" }));
+        let late_calls = late_svc.calls.lock().unwrap().clone();
+        assert_eq!(late_calls.iter().filter(|c| c["name"] == "artifact.create").count(), 1);
+        assert_eq!(late_calls.iter().filter(|c| c["name"] == "loop.reply").count(), 1);
+        late_session.close();
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1336,6 +1367,8 @@ fn closed_loop_prefers_studio_artifact_and_probes_artifact_can_when_unavailable(
         auth_fail_on: None,
         artifact_url: "https://app.impeccable.style/app/-/artifacts/art-42".into(),
         sign_out_on_reserve: false,
+        switch_login_after_create: None,
+        fail_answer_once: Mutex::new(false),
         login: Mutex::new(Some(1)),
         sign_in_count: Mutex::new(0),
         calls: Mutex::new(Vec::new()),
@@ -1370,6 +1403,8 @@ fn closed_loop_prefers_studio_artifact_and_probes_artifact_can_when_unavailable(
         auth_fail_on: None,
         artifact_url: "https://app.impeccable.style/app/-/artifacts/art-42".into(),
         sign_out_on_reserve: false,
+        switch_login_after_create: None,
+        fail_answer_once: Mutex::new(false),
         login: Mutex::new(Some(1)),
         sign_in_count: Mutex::new(0),
         calls: Mutex::new(Vec::new()),
@@ -1402,6 +1437,8 @@ fn closed_loop_prefers_studio_artifact_and_probes_artifact_can_when_unavailable(
         auth_fail_on: None,
         artifact_url: "https://app.impeccable.style/app/-/artifacts/art-42".into(),
         sign_out_on_reserve: false,
+        switch_login_after_create: None,
+        fail_answer_once: Mutex::new(false),
         login: Mutex::new(Some(1)),
         sign_in_count: Mutex::new(0),
         calls: Mutex::new(Vec::new()),
@@ -1472,6 +1509,8 @@ fn late_studio_aborts_on_sign_out_auth_failure_or_post_land_symlink_escape() {
         auth_fail_on: Some("artifact.create"),
         artifact_url: "https://app.impeccable.style/app/-/artifacts/art-42".into(),
         sign_out_on_reserve: false,
+        switch_login_after_create: None,
+        fail_answer_once: Mutex::new(false),
         login: Mutex::new(Some(1)),
         sign_in_count: Mutex::new(0),
         calls: Mutex::new(Vec::new()),
@@ -1525,6 +1564,7 @@ fn late_studio_aborts_on_sign_out_auth_failure_or_post_land_symlink_escape() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn unscoped_or_other_account_answer_never_receives_artifact_and_ready_repost_reuses_deferred_artifact() {
     let dir = project("studio-scope-dedup");
@@ -1573,7 +1613,7 @@ fn unscoped_or_other_account_answer_never_receives_artifact_and_ready_repost_reu
     let o_body: Value = serde_json::from_str(other_acct["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert!(o_body.get("artifact").is_none(), "other account must not receive artifact: {o_body}");
 
-    // 3. Re-posting the exact same now-ready round under login 1 reuses art-42 without calling artifact.create a second time.
+    // 3. Re-posting the exact same unchanged now-ready round under login 1 reuses art-42 without calling artifact.create a second time.
     *service.login.lock().unwrap() = Some(1);
     let repost = session.send(post(5, json!({
         "round": ".impeccable/mocks/decision/payload.json",
@@ -1587,13 +1627,83 @@ fn unscoped_or_other_account_answer_never_receives_artifact_and_ready_repost_reu
     assert_eq!(
         service.calls.lock().unwrap().iter().filter(|c| c["name"] == "artifact.create").count(),
         1,
-        "ready re-post must reuse existing Studio artifact instead of creating a duplicate"
+        "unchanged ready re-post must reuse existing Studio artifact instead of creating a duplicate"
     );
 
-    // 4. Scoped loop.answer under login 1 + matching card id & workspace receives art-42.
-    let scoped = session.send(answer_call(6, json!({ "id": "card-1", "workspace": "acme", "wait_seconds": 0 })));
+    // 4. Item E: rewriting a sketch invalidates reuse and publishes a fresh artifact.
+    std::fs::write(decision.join("ed.html"), "<!doctype html><body>Editorial v2</body>").unwrap();
+    let repost_v2 = session.send(post(6, json!({
+        "round": ".impeccable/mocks/decision/payload.json",
+        "workspace": "acme",
+        "from": "claude",
+        "question_key": "shared-qk"
+    })));
+    assert_ne!(repost_v2["result"]["isError"], true, "{repost_v2}");
+    assert_eq!(
+        service.calls.lock().unwrap().iter().filter(|c| c["name"] == "artifact.create").count(),
+        2,
+        "rewritten sketch must not reuse stale Studio artifact"
+    );
+
+    // 5. Item F: an error loop.answer does NOT consume the deferred artifact; the next successful answer receives it.
+    *service.fail_answer_once.lock().unwrap() = true;
+    let err_ans = session.send(answer_call(7, json!({ "id": "card-1", "workspace": "acme", "wait_seconds": 0 })));
+    assert_eq!(err_ans["result"]["isError"], true, "{err_ans}");
+
+    let scoped = session.send(answer_call(8, json!({ "id": "card-1", "workspace": "acme", "wait_seconds": 0 })));
     let s_body: Value = serde_json::from_str(scoped["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(s_body["artifact"], json!({ "id": "art-42", "url": "https://app.impeccable.style/app/-/artifacts/art-42" }));
+
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn account_switch_between_eager_publish_and_loop_post_drops_studio_link() {
+    let dir = project("studio-switch-drop-link");
+    let decision = dir.join(".impeccable/mocks/decision");
+    std::fs::write(decision.join("a.png"), b"png-a").unwrap();
+    std::fs::write(decision.join("b.png"), b"png-b").unwrap();
+    std::fs::write(decision.join("a.html"), "<!doctype html><body>A</body>").unwrap();
+    std::fs::write(decision.join("b.html"), "<!doctype html><body>B</body>").unwrap();
+    write_payload_older(&decision, json!({
+        "title": "Pick a look",
+        "options": [
+            { "id": "a", "label": "Alpha", "picture": "a.png", "html": "a.html" },
+            { "id": "b", "label": "Beta", "picture": "b.png", "html": "b.html" }
+        ]
+    }));
+
+    // Login switches from account 1 -> account 2 right after artifact.create succeeds, before loop.post sends.
+    let service = Arc::new(StudioService {
+        late_pictures: false,
+        loop_reply_listed: false,
+        closed: false,
+        artifact_create_listed: true,
+        artifact_asset_listed: true,
+        artifact_can_why: None,
+        fail_artifact_create: false,
+        auth_fail_on: None,
+        artifact_url: "https://app.impeccable.style/app/-/artifacts/art-42".into(),
+        sign_out_on_reserve: false,
+        switch_login_after_create: Some(2),
+        fail_answer_once: Mutex::new(false),
+        login: Mutex::new(Some(1)),
+        sign_in_count: Mutex::new(0),
+        calls: Mutex::new(Vec::new()),
+        uploads: Mutex::new(Vec::new()),
+    });
+    let session = Interactive::start(service.clone(), &dir, Limits::default());
+    session.send(tools_list(1));
+    let reply = session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json", "from": "claude" })));
+    assert_ne!(reply["result"]["isError"], true, "{reply}");
+    let body: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(body.get("artifact").is_none(), "switched account must not receive account 1's artifact: {body}");
+    let loop_post = service.calls.lock().unwrap().iter().find(|c| c["name"] == "loop.post").cloned().expect("plain loop.post ran");
+    assert!(
+        !loop_post["arguments"]["notes"].as_str().unwrap_or("").contains("Studio"),
+        "switched account's Loop card must not carry account 1's Studio link: {loop_post}"
+    );
 
     session.close();
     let _ = std::fs::remove_dir_all(&dir);
