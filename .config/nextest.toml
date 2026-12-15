@@ -1,0 +1,15 @@
+# Match nextest browser concurrency to crates/browser/src/launch_gate.rs so
+# tests never starve behind browser launch slots while non-browser tests use
+# all runner CPUs.
+[test-groups]
+browser = { max-threads = 4 }
+browser-windows = { max-threads = 3 }
+
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = 'package(impeccable-browser) | (package(impeccable) & kind(test)) | package(impeccable-mcp)'
+test-group = 'browser-windows'
+
+[[profile.default.overrides]]
+filter = 'package(impeccable-browser) | (package(impeccable) & kind(test)) | package(impeccable-mcp)'
+test-group = 'browser'
