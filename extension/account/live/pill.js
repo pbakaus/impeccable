@@ -14,7 +14,7 @@
    */
   let onScreen = null;
   let viewGen = 0;
-  const showView = (el, v, key, ...rest) => { viewGen++; onScreen = key; L.render.show(el, v, key, ...rest); };
+  const showView = (el, v, key, ...rest) => { viewGen++; onScreen = key; return L.render.show(el, v, key, ...rest); };
   const restoreView = () => { if (onScreen !== null) { viewGen++; onScreen = null; } L.render.restore(); };
 
   /** The canonical Impeccable sub-commands, in the skill bar's order with its stroked icons. */
@@ -354,7 +354,7 @@
   const S = {
     mode: 'off', tool: 'browse', hover: null, el: null, pick: null, action: null, actionsOpen: false, ask: '',
     versions: [], cur: 0, cmp: false, cx: 0.5, streaming: false, line: '', keptMsg: '', keepRefused: false,
-    snap: null, fresh: 0, draw: 0, notice: null, copied: false, theme: null, chk: null, hot: 0,
+    snap: null, fresh: 0, draw: 0, sight: false, pickOverflowX: 0, notice: null, copied: false, theme: null, chk: null, hot: 0,
   };
 
   const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -381,16 +381,49 @@
       port.onMessage.addListener(heard);
       port.onDisconnect.addListener(() => {
         port = null;
+        clearVoiceWaiters();
         if (S.mode === 'working' || S.streaming) { S.streaming = false; fail('failed'); }
       });
     }
     port.postMessage(message);
   }
 
-  let snapped = null, snapInFlight = false;
+  let snapped = null, snapInFlight = false, snapSeq = 0;
+  let voiceSeq = 0;
+  const VOICE_TIMEOUT_MS = 5000;
+  const voiceWaiters = new Map();
+  function clearVoiceWaiters() {
+    for (const finish of voiceWaiters.values()) finish({ ref: null, confidence: 0 });
+    voiceWaiters.clear();
+  }
+  function parseDataImage(url) {
+    const m = typeof url === 'string' && /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(url);
+    return m && m[2].length <= 350_000 ? { mediaType: m[1], dataBase64: m[2] } : null;
+  }
+  function dropVariant(variantIndex) {
+    const pos = S.versions.findIndex((item) => item.index === variantIndex);
+    if (pos < 0) return;
+    S.versions.splice(pos, 1);
+    if (S.cur > pos + 1) S.cur -= 1;
+    else if (S.cur === pos + 1) S.cur = Math.min(S.cur, S.versions.length);
+    if (!S.versions.length && S.streaming && S.mode === 'ready') S.mode = 'working';
+    showCurrent();
+    if (!S.versions.length && !S.streaming && (S.mode === 'ready' || S.mode === 'working')) { fail('failed'); return; }
+    settle();
+  }
   function heard(message) {
-    if ('snap' in message) { snapped?.(message.snap); return; }
+    if ('snap' in message) { snapped?.(message.snap, message.snapId); return; }
+    if (message.voiceElement) {
+      const resolve = voiceWaiters.get(message.voiceElement.id);
+      if (resolve) { voiceWaiters.delete(message.voiceElement.id); resolve(message.voiceElement); }
+      return;
+    }
+    if (message.variantCheck) {
+      if (message.variantCheck.draw === S.draw && message.variantCheck.drop === true) dropVariant(message.variantCheck.index);
+      return;
+    }
     if (message.draw !== S.draw) return;
+    if (typeof message.pick === 'string') { S.sight = message.sight === true; return; }
     if (message.variant) check(message.variant);
     else if (message.failed) { S.streaming = false; if (S.versions.length) settle(); else fail(message.failed); }
     else if (message.done) { S.streaming = false; settle(); }
@@ -402,21 +435,176 @@
 
   function showCurrent() {
     const v = S.versions[S.cur - 1];
-    if (v) showView(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
-    else restoreView();
+    if (v) {
+      showView(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
+      maybeVisualCheck(v);
+    } else {
+      restoreView();
+    }
+  }
+
+  const SECRET_AC = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?=\s|$)/i;
+  const normTokens = (s) => String(s ?? '').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ');
+  const SECRET_NAME = /passw|pwd|card\s*(?:num|no|number|holder|exp)|credit\s*card|debit\s*card|\bcc\s*(?:num|no|number|exp|csc|cvc|cvv)\b|\b(?:cvv|cvc|csc|otp|totp|2fa|mfa|pin|ssn|iban)\b|social\s*sec|security\s*code|passcode|verif(?:y|ication)\s*code|auth\s*code|one\s*time|\btoken\b|\bsecret\b|api\s*key|private\s*key|credential|routing\s*num|account\s*num/i;
+  const matchesSecretName = (s) => SECRET_NAME.test(normTokens(s));
+  const PLAIN_TYPE = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/i;
+  const isOpaqueFrame = (el) => el.localName === 'iframe' || el.localName === 'object' || el.localName === 'embed';
+  function readShadow(el) {
+    if (!el || el === host) return { root: null, unreadable: false };
+    const api = globalThis.chrome?.dom?.openOrClosedShadowRoot;
+    if (typeof api === 'function') {
+      try { return { root: api(el) ?? null, unreadable: false }; }
+      catch { return { root: el.shadowRoot ?? null, unreadable: !el.shadowRoot }; }
+    }
+    return { root: el.shadowRoot ?? null, unreadable: Boolean(el.localName.includes('-') && !el.shadowRoot) };
+  }
+  const shadowOf = (el) => readShadow(el).root;
+  const hasUnreadableShadow = (el) => readShadow(el).unreadable;
+  function* walkTree(root) {
+    if (!root || root === host) return;
+    const stack = [root];
+    while (stack.length) {
+      const node = stack.pop();
+      if (!node || node === host) continue;
+      if (node.nodeType === 1) yield node;
+      const sr = node.nodeType === 1 ? shadowOf(node) : null;
+      if (sr) {
+        for (let i = sr.children.length - 1; i >= 0; i--) stack.push(sr.children[i]);
+      }
+      const kids = node.children;
+      if (kids) {
+        for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+      }
+    }
+  }
+  const parentComposed = (el) => el?.parentElement ?? (el?.getRootNode?.()?.host ?? null);
+  const isNumericCodeInput = (el, type) => {
+    if (el.localName !== 'input' || PLAIN_TYPE.test(type)) return false;
+    const mode = (el.getAttribute('inputmode') ?? '').toLowerCase();
+    const max = Number(el.getAttribute('maxlength'));
+    if (mode === 'numeric' || mode === 'decimal' || type === 'tel') return !(Number.isInteger(max) && max > 24);
+    if (type === 'number') return !el.hasAttribute('maxlength') || (Number.isInteger(max) && max >= 1 && max <= 8);
+    return false;
+  };
+  const labelMatchesSecret = (el) => Boolean(el.labels?.length && [...el.labels].some((l) => matchesSecretName(l.textContent ?? '')));
+  const isSecretEl = (el) => {
+    if (!el || el.nodeType !== 1 || el === host) return false;
+    if (O()?.isSecret?.(el)) return true;
+    const type = (el.getAttribute('type') ?? '').toLowerCase();
+    return (el.localName === 'input' && type === 'password')
+      || el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe')
+      || SECRET_AC.test(el.getAttribute('autocomplete') ?? '')
+      || isNumericCodeInput(el, type)
+      || ((el.localName === 'input' || el.localName === 'textarea') && !PLAIN_TYPE.test(type)
+        && (['name', 'id', 'placeholder', 'aria-label', 'title'].some((a) => matchesSecretName(el.getAttribute(a) ?? '')) || labelMatchesSecret(el)));
+  };
+  const isSensitiveNode = (el) => isSecretEl(el) || isOpaqueFrame(el) || hasUnreadableShadow(el);
+  function hasSecretDescendant(el) {
+    if (!el) return false;
+    let first = true;
+    for (const node of walkTree(el)) {
+      if (first) { first = false; if (hasUnreadableShadow(node)) return true; continue; }
+      if (isSensitiveNode(node)) return true;
+    }
+    return false;
+  }
+  function overlapsSecret(rect) {
+    if (!rect || !(rect.width > 0) || !(rect.height > 0)) return false;
+    const stack = [[document.documentElement, false]];
+    while (stack.length) {
+      const [node, parentSensitive] = stack.pop();
+      if (!node || node === host) continue;
+      const sensitive = parentSensitive || (node.nodeType === 1 && isSensitiveNode(node));
+      if (sensitive && node.nodeType === 1 && overlaps(rect, node.getBoundingClientRect())) return true;
+      const sr = node.nodeType === 1 ? shadowOf(node) : null;
+      if (sr) {
+        for (let i = sr.children.length - 1; i >= 0; i--) stack.push([sr.children[i], sensitive]);
+      }
+      const kids = node.children;
+      if (kids) {
+        for (let i = kids.length - 1; i >= 0; i--) stack.push([kids[i], sensitive]);
+      }
+    }
+    return false;
+  }
+  function frameSignature(rect, target) {
+    let nodes = 0, shadows = 0;
+    const boxes = [];
+    for (const el of walkTree(document.documentElement)) {
+      nodes++;
+      if (shadowOf(el)) shadows++;
+      if (target && (el === target || target.contains(el))) continue;
+      const b = el.getBoundingClientRect();
+      if (!overlaps(rect, b)) continue;
+      const cs = getComputedStyle(el);
+      boxes.push(`${el.localName}:${b.left},${b.top},${b.width},${b.height}:${cs.display}:${cs.visibility}:${cs.opacity}:${cs.transform}:${cs.zIndex}`);
+    }
+    return `${nodes}|${shadows}|${boxes.join(';')}`;
+  }
+
+  function maybeVisualCheck(v) {
+    if (!S.sight || !v || v.sightChecked || v.sightInFlight || snapInFlight || S.mode !== 'ready') return;
+    if (inSecret() || hasSecretDescendant(S.el) || S.snap?.secretOverlap || S.snap?.mutated) return;
+    const atDraw = S.draw;
+    const idx = v.index;
+    const action = S.action || 'freeform';
+    const label = S.pick?.label;
+    const origSnap = S.snap;
+    v.sightInFlight = true;
+    void Promise.resolve().then(async () => {
+      try {
+        if (!S.sight || S.draw !== atDraw || S.versions[S.cur - 1]?.index !== idx || snapInFlight) return;
+        const target = shownRoot();
+        if (!target || overlapsSecret(target.getBoundingClientRect())) return;
+        const snapViewGen = viewGen;
+        const variantSnap = await takeSnap({ target, allowVariant: true });
+        if (!S.sight || S.draw !== atDraw || viewGen !== snapViewGen || S.versions[S.cur - 1]?.index !== idx
+          || !variantSnap || variantSnap.secretOverlap || variantSnap.moved || variantSnap.mutated) return;
+        const [variantImage, originalImage] = await Promise.all([
+          cropSnap(variantSnap),
+          origSnap && !origSnap.secretOverlap && !origSnap.moved && !origSnap.mutated ? cropSnap(origSnap) : Promise.resolve(null),
+        ]);
+        if (!S.sight || S.draw !== atDraw || viewGen !== snapViewGen || S.versions[S.cur - 1]?.index !== idx || !variantImage) return;
+        v.sightChecked = true;
+        send({
+          checkVariant: {
+            draw: atDraw,
+            index: idx,
+            action,
+            ...(label ? { elementLabel: label } : {}),
+            ...(v.geom ? { geometry: v.geom } : {}),
+            variantImage,
+            ...(originalImage ? { originalImage } : {}),
+          },
+        });
+      } finally {
+        v.sightInFlight = false;
+      }
+    });
   }
 
   function check(raw) {
     if (S.mode !== 'working' && S.mode !== 'ready') return;
     let v;
+    let geom = null;
     try {
-      v = { index: raw.index, css: raw.css ?? '', html: raw.edits ? L.edits.apply(S.pick.html, raw.edits).html : raw.html, raw };
-      showView(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
+      const applied = raw.edits ? L.edits.apply(S.pick.html, raw.edits) : null;
+      v = { index: raw.index, css: raw.css ?? '', html: applied ? applied.html : raw.html, raw };
+      const wrapper = showView(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
+      if (typeof L.render.measure === 'function' && typeof L.render.checkGeometry === 'function') {
+        geom = L.render.measure(wrapper, {
+          originalOverflowX: S.pickOverflowX,
+          hasCssChange: Boolean((raw.css ?? '').trim()),
+          ...(applied ? { matchedEdits: applied.applied } : {}),
+        });
+        if (L.render.checkGeometry(geom)) v = null;
+      }
     } catch {
       v = null;
     }
     showCurrent();
     if (v) {
+      v.geom = geom;
       S.versions.push(v);
       S.fresh = S.versions.length;
       if (S.mode === 'working') { S.mode = 'ready'; S.cur = 1; showCurrent(); }
@@ -425,13 +613,13 @@
   }
 
   function settle() {
-    if (!S.streaming && !S.versions.length && S.mode === 'working') { fail('failed'); return; }
+    if (!S.streaming && !S.versions.length && (S.mode === 'working' || S.mode === 'ready')) { fail('failed'); return; }
     draw();
   }
 
   function fail(why) {
     if (port) send({ stop: true });
-    S.draw++; S.streaming = false;
+    S.draw++; S.streaming = false; S.sight = false;
     restoreView();
     S.versions = []; S.cur = 0; S.cmp = false;
     S.line = lineFor(why);
@@ -442,38 +630,104 @@
     return boxA.width > 0 && boxA.height > 0 && boxA.bottom > boxB.top && boxA.top < boxB.bottom && boxA.right > boxB.left && boxA.left < boxB.right;
   }
 
-  /** The element's pixels before any variant shows, for Compare: cropped from the tab capture. */
-  async function takeSnap() {
+  /** Crops a tab snapshot strictly to the element's own bounding box so nothing outside the pick leaves the page. */
+  async function cropSnap(snap) {
+    if (!snap?.url || !(snap.w > 0) || !(snap.h > 0) || !(snap.vw > 0) || !(snap.vh > 0)) return null;
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = reject;
+        i.src = snap.url;
+      });
+      const sx = (snap.x / snap.vw) * img.naturalWidth;
+      const sy = (snap.y / snap.vh) * img.naturalHeight;
+      const sw = (snap.w / snap.vw) * img.naturalWidth;
+      const sh = (snap.h / snap.vh) * img.naturalHeight;
+      if (!(sw > 0) || !(sh > 0)) return null;
+      const scale = Math.min(1, 640 / Math.max(sw, sh));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(sw * scale));
+      canvas.height = Math.max(1, Math.round(sh * scale));
+      canvas.getContext('2d')?.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+      return parseDataImage(canvas.toDataURL('image/jpeg', 0.8));
+    } catch {
+      return null;
+    }
+  }
+
+  /** The element's pixels (before any variant shows by default, or the shown variant when `allowVariant` is set). */
+  async function takeSnap({ target = S.el, allowVariant = false } = {}) {
     const el = S.el;
-    if (!el || !host || !$) return null;
-    const r = el.getBoundingClientRect();
+    if (!el || !target || !host || !$) return null;
+    const r = target.getBoundingClientRect();
+    const sx0 = scrollX, sy0 = scrollY, vw0 = innerWidth, vh0 = innerHeight;
+    const isZoomed = () => {
+      const vv = globalThis.visualViewport;
+      return Boolean(vv && (vv.scale !== 1 || vv.offsetLeft !== 0 || vv.offsetTop !== 0));
+    };
+    const zoomedBefore = isZoomed();
+    const secretBefore = overlapsSecret(r);
+    const sigBefore = frameSignature(r, target);
     const covers = (!$.pa.hidden && overlaps($.pa.getBoundingClientRect(), r))
       || (!$.gbar.hidden && overlaps($.gbar.getBoundingClientRect(), r))
       || (!$.actPop.hidden && overlaps($.actPop.getBoundingClientRect(), r))
       || (!$.list.hidden && overlaps($.list.getBoundingClientRect(), r));
     snapInFlight = true;
+    const snapId = ++snapSeq;
     let url = null;
+    let mutated = false;
+    const observers = [];
+    const obsOpts = { childList: true, subtree: true, attributes: true, characterData: true };
+    const watch = (root) => {
+      if (!root || typeof MutationObserver !== 'function') return;
+      const obs = new MutationObserver((records) => {
+        if (records.some((m) => m.target !== host && !host?.contains?.(m.target))) mutated = true;
+      });
+      obs.observe(root, obsOpts);
+      observers.push(obs);
+    };
     try {
       if (covers) host.style.setProperty('visibility', 'hidden', 'important');
       $.tag.style.visibility = $.run.style.visibility = $.ring.style.visibility = $.insRail.style.visibility = $.chk.style.visibility = $.marks.style.visibility = 'hidden';
+      watch(document.documentElement);
+      for (const node of walkTree(document.documentElement)) {
+        const sr = shadowOf(node);
+        if (sr) watch(sr);
+      }
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
       url = await new Promise((done) => {
-        snapped = done;
-        try { send({ snap: true }); } catch { done(null); return; }
+        snapped = (gotUrl, gotId) => {
+          if (gotId !== snapId) return;
+          done(gotUrl);
+        };
+        try { send({ snap: { id: snapId } }); } catch { done(null); return; }
         setTimeout(() => done(null), 1500);
       });
     } finally {
+      for (const obs of observers) obs.disconnect();
       snapped = null;
       snapInFlight = false;
       if (host && $) {
         host.style.removeProperty('visibility');
         $.tag.style.visibility = $.run.style.visibility = $.ring.style.visibility = $.insRail.style.visibility = $.chk.style.visibility = $.marks.style.visibility = '';
       }
+      void Promise.resolve().then(() => {
+        const cur = S.versions[S.cur - 1];
+        if (S.mode === 'ready' && cur) maybeVisualCheck(cur);
+      });
     }
-    if (!host || !url || S.el !== el || document.querySelector('[data-live-variant]')) return null;
+    if (!host || !url || S.el !== el || (!allowVariant && document.querySelector('[data-live-variant]'))) return null;
+    const rNow = target.isConnected ? target.getBoundingClientRect() : null;
+    const moved = !rNow || zoomedBefore || isZoomed() || scrollX !== sx0 || scrollY !== sy0 || innerWidth !== vw0 || innerHeight !== vh0
+      || document.visibilityState === 'hidden'
+      || rNow.left !== r.left || rNow.top !== r.top || rNow.width !== r.width || rNow.height !== r.height;
     const vis = { left: Math.max(0, r.left), top: Math.max(0, r.top), right: Math.min(innerWidth, r.right), bottom: Math.min(innerHeight, r.bottom) };
     if (vis.right <= vis.left || vis.bottom <= vis.top) return null;
-    return { url, vw: innerWidth, vh: innerHeight, dx: vis.left - r.left, dy: vis.top - r.top, x: vis.left, y: vis.top, w: vis.right - vis.left, h: vis.bottom - vis.top };
+    const visBox = { left: vis.left, top: vis.top, right: vis.right, bottom: vis.bottom, width: vis.right - vis.left, height: vis.bottom - vis.top };
+    const secretOverlap = secretBefore || overlapsSecret(visBox);
+    const frameChanged = mutated || frameSignature(r, target) !== sigBefore;
+    return { url, vw: innerWidth, vh: innerHeight, dx: vis.left - r.left, dy: vis.top - r.top, x: vis.left, y: vis.top, w: vis.right - vis.left, h: vis.bottom - vis.top, secretOverlap, moved, mutated: frameChanged };
   }
 
   async function go(action, said) {
@@ -483,6 +737,7 @@
     S.action = act; S.ask = ask; S.actionsOpen = false; S.line = ''; S.keepRefused = false;
     S.versions = []; S.cur = 0; S.cmp = false; S.streaming = true;
     restoreView();
+    S.sight = false;
     set('working');
     const draw = ++S.draw;
     S.snap = await takeSnap();
@@ -494,7 +749,7 @@
   function stop() {
     if (LP) dropDraw();
     if (port || !LP) send({ stop: true });
-    S.draw++; S.streaming = false;
+    S.draw++; S.streaming = false; S.sight = false;
     restoreView();
     S.versions = []; S.cur = 0; S.cmp = false;
   }
@@ -537,6 +792,7 @@
       LP.place = LP.mode === 'insert' ? placeOf(el, at) : null;
     }
     S.el = el;
+    S.pickOverflowX = Math.max(0, (el.scrollWidth ?? 0) - (el.clientWidth ?? 0));
     S.pick = L.capture.capture(el);
     S.action = null; S.actionsOpen = false; S.ask = ''; S.hover = null;
     S.line = ''; S.keptMsg = ''; S.keepRefused = false; S.snap = null;
@@ -1235,7 +1491,7 @@
   let selGen = 0;
   let leaseTimer = 0;
   const O = () => L.outbound;
-  const inSecret = () => { for (let el = S.el; el; el = el.parentElement) if (O()?.isSecret(el)) return true; return false; };
+  const inSecret = () => { for (let el = S.el; el; el = parentComposed(el)) if (isSensitiveNode(el)) return true; return false; };
   const secretNames = () => {
     const names = new Set();
     const add = (root) => {
@@ -1376,6 +1632,7 @@
     S.action = act; S.actionsOpen = false; S.keepRefused = false;
     S.draw++; S.streaming = true; S.versions = []; S.cur = 0; S.cmp = false; S.line = '';
     restoreView();
+    S.sight = false;
     set('working');
     const out = O().element(S.pick.html, S.pick.css, { secret: inSecret(), hidden: secretNames() });
     const element = { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css };
@@ -1687,8 +1944,9 @@
     Object.assign(S, {
       mode: 'off', tool: 'browse', hover: null, el: null, pick: null, action: null, actionsOpen: false, ask: '',
       versions: [], cur: 0, cmp: false, streaming: false, line: '', keptMsg: '', keepRefused: false,
-      snap: null, draw: S.draw + 1, notice: null, copied: false, chk: null, hot: 0,
+      snap: null, draw: S.draw + 1, sight: false, pickOverflowX: 0, notice: null, copied: false, chk: null, hot: 0,
     });
+    clearVoiceWaiters();
   }
 
   function start() {
@@ -1724,7 +1982,120 @@
     else if (a === 'close') { send({ notice: 'closed', key: n.key }); close(); }
   }
 
-  L.pill = { start, close, notice, setTheme, root: () => $?.root ?? null };
+  const VOICE_SELECTOR = 'button, a[href], input, select, textarea, h1, h2, h3, [role="button"], [role="link"], [role="tab"], section, article, nav, header, footer, aside';
+  const FORM_CONTROLS = new Set(['input', 'textarea', 'select', 'option', 'output']);
+  const STRIP_TAGS = new Set(['script', 'style', 'noscript', 'template']);
+  const isHiddenNode = (el) => {
+    if (!el || el.nodeType !== 1) return true;
+    if (el.hidden || el.hasAttribute('inert') || el.getAttribute('aria-hidden') === 'true') return true;
+    const cs = getComputedStyle(el);
+    return cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0;
+  };
+  const hasHiddenAncestor = (el) => {
+    for (let n = el; n && n !== document.documentElement; n = parentComposed(n)) if (isHiddenNode(n)) return true;
+    return false;
+  };
+  const isUnsafeVoice = (el) => {
+    for (let n = el; n; n = parentComposed(n)) if (isSensitiveNode(n)) return true;
+    return hasSecretDescendant(el);
+  };
+  const safeTagOrClass = (el) => {
+    const cls = [...(el.classList ?? [])][0];
+    if (cls && !matchesSecretName(cls)) {
+      const s = cls.replace(/[-_]+/g, ' ').trim();
+      if (s) return s[0].toUpperCase() + s.slice(1);
+    }
+    return el.localName;
+  };
+  function visibleSafeText(root) {
+    const parts = [];
+    const walk = (node) => {
+      if (!node || node === host) return;
+      if (node.nodeType === 3) { parts.push(node.nodeValue ?? ''); return; }
+      if (node.nodeType !== 1) return;
+      if (FORM_CONTROLS.has(node.localName) || STRIP_TAGS.has(node.localName)) return;
+      if (isSensitiveNode(node) || isHiddenNode(node)) return;
+      for (const child of node.childNodes) walk(child);
+    };
+    for (const child of root.childNodes) walk(child);
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  }
+  const TOKEN_LIKE = /\d{4,}|[A-Za-z0-9+/_-]{24,}/;
+  function safeAriaLabel(el) {
+    const raw = (el.getAttribute('aria-label') ?? '').replace(/\s+/g, ' ').trim();
+    return raw && !matchesSecretName(raw) && !TOKEN_LIKE.test(raw) ? raw : '';
+  }
+  function safeVoiceLabel(el) {
+    if (isUnsafeVoice(el) || hasHiddenAncestor(el)) return '';
+    if (FORM_CONTROLS.has(el.localName)) {
+      const fromLabels = el.labels
+        ? [...el.labels]
+            .filter((l) => !hasHiddenAncestor(l) && !isUnsafeVoice(l))
+            .map((l) => visibleSafeText(l))
+            .filter((t) => t && !matchesSecretName(t))
+            .join(' ')
+        : '';
+      return (fromLabels || safeAriaLabel(el) || safeTagOrClass(el) || '').replace(/\s+/g, ' ').trim();
+    }
+    const text = visibleSafeText(el);
+    return (text || safeAriaLabel(el) || safeTagOrClass(el) || '').replace(/\s+/g, ' ').trim();
+  }
+  function collectVoiceElements() {
+    const out = [];
+    const byRef = new Map();
+    const regionOf = (el) => {
+      const box = el.closest('section, article, nav, header, footer, aside, [role="region"], [role="dialog"]');
+      if (!box || box === el || isUnsafeVoice(box)) return undefined;
+      return safeTagOrClass(box).slice(0, 60);
+    };
+    for (const el of document.querySelectorAll(VOICE_SELECTOR)) {
+      if (out.length >= 60) break;
+      if (!pickable(el) || isUnsafeVoice(el) || hasHiddenAncestor(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0) || !(r.height > 0)) continue;
+      const ref = `e${out.length + 1}`;
+      const role = (el.getAttribute('role') || el.localName).slice(0, 32);
+      const label = safeVoiceLabel(el).slice(0, 100);
+      const region = regionOf(el);
+      out.push({ ref, role, label, ...(region ? { region } : {}), badgeNumber: out.length + 1 });
+      byRef.set(ref, el);
+    }
+    return { elements: out, byRef };
+  }
+
+  async function routeVoice(phrase, { select = true } = {}) {
+    const clean = String(phrase ?? '').trim();
+    if (!clean || clean.length > 300) return { ref: null, confidence: 0, element: null };
+    const { elements, byRef } = collectVoiceElements();
+    if (!elements.length) return { ref: null, confidence: 0, element: null };
+    const atSelGen = selGen, atDraw = S.draw, atEl = S.el, atMode = S.mode;
+    const id = ++voiceSeq;
+    const answer = await new Promise((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => finish({ ref: null, confidence: 0 }), VOICE_TIMEOUT_MS);
+      const finish = (value) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        voiceWaiters.delete(id);
+        resolve(value);
+      };
+      voiceWaiters.set(id, finish);
+      try {
+        send({ voiceElement: { id, phrase: clean, elements } });
+      } catch {
+        finish({ ref: null, confidence: 0 });
+      }
+    });
+    if (selGen !== atSelGen || S.draw !== atDraw || S.el !== atEl || S.mode !== atMode) {
+      return { ref: null, confidence: 0, element: null };
+    }
+    const element = answer?.ref ? byRef.get(answer.ref) ?? null : null;
+    if (select && element?.isConnected) pick(element);
+    return { ref: element ? answer.ref : null, confidence: answer?.confidence ?? 0, element };
+  }
+
+  L.pill = { start, close, notice, setTheme, collectVoiceElements, routeVoice, root: () => $?.root ?? null };
   if (L.quiet) delete L.quiet;
   else start();
 })();

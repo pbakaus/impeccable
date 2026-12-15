@@ -1,0 +1,7 @@
+{
+  "stdout": "Usage: impeccable palette [--id <seed-id>] [--from <key>]\n\nDraw a brand seed color and print how to build a palette from it. Without --id or\n--from (or IMPECCABLE_PALETTE_SEED) each run draws a new seed.\n\n  --id <seed-id>  Print that seed; wins over --from.\n  --from <key>    Pick the seed the key always picks.\n",
+  "stderr": "",
+  "exit": 0,
+  "signal": null,
+  "files": {}
+}

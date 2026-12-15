@@ -911,7 +911,7 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
     if config.enabled
         && !native_build
         && (has_build_state || (stop_hook_active && session_has_cache))
-        && matches!(harness, "claude" | "codex" | "gemini" | "hermes")
+        && matches!(harness, "claude" | "codex" | "gemini" | "hermes" | "pi")
     {
         if let Some(message) = crate::build_completion::reminder(rt, &session_cwd, &session_id, stop_hook_active, &mut cache) {
             return RunResult {

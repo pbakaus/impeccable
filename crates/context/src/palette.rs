@@ -79,7 +79,24 @@ fn hue_word(h: f64) -> &'static str {
     }
 }
 
+fn usage() -> &'static str {
+    concat!(
+        "Usage: impeccable palette [--id <seed-id>] [--from <key>]\n",
+        "\n",
+        "Draw a brand seed color and print how to build a palette from it. Without --id or\n",
+        "--from (or IMPECCABLE_PALETTE_SEED) each run draws a new seed.\n",
+        "\n",
+        "  --id <seed-id>  Print that seed; wins over --from.\n",
+        "  --from <key>    Pick the seed the key always picks.",
+    )
+}
+
 pub fn run(args: &[String], io: &mut Io) -> i32 {
+    // Help draws no seed (#1887).
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        io.out(&format!("{}\n", usage()));
+        return 0;
+    }
     let mut id: Option<String> = None;
     let mut from: Option<String> = None;
     let mut i = 0;

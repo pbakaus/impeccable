@@ -465,6 +465,13 @@ function Thumb({ url }: { url?: string }) {
     { id: 'detect-cdp-with-viewport', verb: 'detect', args: ['--cdp', '9222', '--viewport', '390x844'] },
     { id: 'detect-target-without-cdp', verb: 'detect', args: ['--target', 'app', `<REPO>/tests/fixtures/antipatterns/blinking-cursor.html`], isolateHome: false },
     { id: 'detect-target-missing-value', verb: 'detect', args: ['--cdp', '9222', '--target'] },
+    // --element: the flag surface only. Measuring a rendered element needs
+    // Chromium, which the oracle cannot host; crates/browser/tests/element_measure.rs
+    // covers the full browser pass.
+    { id: 'detect-element-missing-value', verb: 'detect', args: ['--element', '--json'] },
+    { id: 'detect-element-no-target', verb: 'detect', args: ['--element', '.cta'] },
+    { id: 'detect-element-conflict', verb: 'detect', args: ['--element', '.cta', '--changed', 'http://localhost:5173'] },
+    { id: 'detect-element-fix-conflict', verb: 'detect', args: ['--fix', '--element', '.cta', '.'] },
     // Sign-in closed (no cached answer in a fresh home): --help leaves out the Pro rows.
     { id: 'cli-help', verb: 'cli-help', args: [], env: { IMPECCABLE_HOME: '<WS>/impeccable-home' } },
     {

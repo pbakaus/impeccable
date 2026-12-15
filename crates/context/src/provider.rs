@@ -208,11 +208,14 @@ mod tests {
             jsp::join(&[base, ".pi", "agent", "skills", "impeccable"]),
         ] {
             assert_eq!(provider_from_skill_dir(&dir), Some("pi"), "{dir}");
+            assert_eq!(install_root_from_skill_dir(&dir).as_deref(), Some(base));
             let env: Env = [("IMPECCABLE_SKILL_DIR".to_string(), dir)].into_iter().collect();
             let p = detect(&env, base);
             assert_eq!(p.id, "pi");
             assert_eq!(p.command_prefix, "/skill:");
             assert_eq!(p.command, "/skill:impeccable");
         }
+        let other = jsp::join(&[base, "agent", "skills", "impeccable"]);
+        assert_eq!(provider_from_skill_dir(&other), None, "an agent dir outside .pi is not Pi's");
     }
 }

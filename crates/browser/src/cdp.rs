@@ -887,8 +887,9 @@ impl<'a> Page<'a> {
     /// mutation observers never see it.
     pub fn state_command(&mut self, method: &str, params: Value) -> CdpResult<Value> {
         match method {
-            "DOM.enable" | "DOM.disable" | "DOM.getDocument" | "DOM.querySelectorAll" | "CSS.enable"
-            | "CSS.disable" | "CSS.forcePseudoState" | "CSS.setStyleSheetText" => self.send(method, params),
+            "DOM.enable" | "DOM.disable" | "DOM.getDocument" | "DOM.querySelector"
+            | "DOM.querySelectorAll" | "CSS.enable" | "CSS.disable" | "CSS.forcePseudoState"
+            | "CSS.setStyleSheetText" => self.send(method, params),
             "CSS.createStyleSheet" => {
                 self.pump_events();
                 let frame = self.main_frame_id.clone();
