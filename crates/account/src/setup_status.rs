@@ -64,10 +64,57 @@ fn place_name(kind: &str) -> String {
     match kind {
         "agent" => "Impeccable CLI".into(),
         "agent-tools" => "MCP tools".into(),
-        "loop" => "Loop".into(),
+        "loop" => "Loop (Beta)".into(),
         "extension" => "Chrome extension".into(),
         "github" => "GitHub pull requests".into(),
         other => clean(other),
+    }
+}
+
+fn with_note(name: &str, note: &str) -> String {
+    match name.strip_suffix(')') {
+        Some(prefix) => format!("{prefix}, {note})"),
+        None => format!("{name} ({note})"),
+    }
+}
+
+/// Active paid or trial plan line for plain `impeccable status` output.
+/// Free and unknown/missing tiers return `None` so free accounts are never
+/// steered toward paid plans.
+fn plan_line(v: &Value) -> Option<String> {
+    let plan = v.get("plan")?.as_object()?;
+    let tier = plan.get("tier")?.as_str()?;
+    let label = match tier {
+        "pro" => "Pro",
+        "team" => "Team",
+        "enterprise" => "Enterprise",
+        _ => return None,
+    };
+    let trial_end = plan
+        .get("trialEndsAt")
+        .and_then(Value::as_str)
+        .map(clean)
+        .filter(|s| !s.is_empty())
+        .map(|s| format_date_prefix(&s));
+    Some(match trial_end {
+        Some(end) => format!("Plan: {label} trial (ends {end}).\n"),
+        None => format!("Plan: {label}.\n"),
+    })
+}
+
+fn format_date_prefix(s: &str) -> String {
+    let b = s.as_bytes();
+    let is_iso = b.len() >= 10
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b'-'
+        && b[8..10].iter().all(u8::is_ascii_digit)
+        && (b.len() == 10 || matches!(b[10], b'T' | b' '));
+    if is_iso {
+        s[..10].to_string()
+    } else {
+        s.to_string()
     }
 }
 
@@ -172,8 +219,8 @@ pub(crate) fn lines_for(v: &Value, env: Option<&std::collections::HashMap<String
         }
         match p["state"].as_str() {
             Some("on") => on.push(name),
-            Some("added") => on.push(format!("{name} (ready on next agent session)")),
-            Some("quiet") => on.push(format!("{name} (quiet)")),
+            Some("added") => on.push(with_note(&name, "ready on next agent session")),
+            Some("quiet") => on.push(with_note(&name, "quiet")),
             Some("off") => off.push(name),
             // Pro isn't on sale yet: what a plan doesn't include isn't listed (Paul, 17 Nov).
             _ => {}
@@ -334,7 +381,23 @@ pub fn run_with(
     };
     let cwd = io.cwd.to_string_lossy().into_owned();
     let env = io.env.clone();
-    let result = Session::load(&account).and_then(|mut s| read(&mut s, &cwd, &env));
+    let load = if json {
+        match Session::load_quietly_or_needed(&account) {
+            Ok(Ok(session)) => Ok(session),
+            Ok(Err(reason)) => {
+                let v = serde_json::json!({
+                    "signedIn": false,
+                    "signInNeeded": reason.as_str(),
+                });
+                io.out(&format!("{v}\n"));
+                return 1;
+            }
+            Err(e) => Err(e),
+        }
+    } else {
+        Session::load(&account)
+    };
+    let result = load.and_then(|mut s| read(&mut s, &cwd, &env));
     let v = match result {
         Ok(v) if usable(&v) => v,
         Ok(_) => {
@@ -354,6 +417,10 @@ pub fn run_with(
             io.err("Couldn't read your setup: this account service doesn't offer it yet.\n");
             return 1;
         }
+        Err(SessionError::KeychainMigrationRefused(msg)) => {
+            io.err(&format!("{msg}\n"));
+            return 1;
+        }
         Err(e) => {
             io.err(&format!("Couldn't read your setup: {e}.\n"));
             return 1;
@@ -367,6 +434,9 @@ pub fn run_with(
         io.out(&format!("Signed in as {}.\n", account_label(&account, Some(&v))));
     } else {
         io.out(&format!("Signed in to {}.\n", account.display_name()));
+    }
+    if let Some(line) = plan_line(&v) {
+        io.out(&line);
     }
     if let Some(line) = project_line(&v) {
         io.out(&line);
@@ -420,7 +490,7 @@ mod tests {
     fn draws_the_places_and_the_services_next_step_as_given() {
         assert_eq!(
             lines(&example()),
-            "Connected: Impeccable CLI, Loop (quiet), telepathy.\n\
+            "Connected: Impeccable CLI, Loop (Beta, quiet), telepathy.\n\
              Not connected yet: MCP tools.\n\
              Next: Add to GitHub:\n\
              https://github.com/apps/impeccable-critique/installations/new\n"
@@ -434,7 +504,7 @@ mod tests {
         let closed = closing(with_tools, true, false);
         let text = lines(&closed);
         assert!(text.contains("Connected: Impeccable CLI, MCP tools (ready on next agent session), telepathy.\n"), "{text}");
-        assert!(text.contains("Not connected yet: Loop.\n"), "{text}");
+        assert!(text.contains("Not connected yet: Loop (Beta).\n"), "{text}");
         assert!(!text.contains("Not connected yet: MCP tools"), "{text}");
         assert!(text.contains("Next: Get it for Mac: npx impeccable loop install\n"), "{text}");
 
@@ -544,5 +614,26 @@ mod tests {
             assert_eq!(plan_includes_loop(&v), want, "{tier}");
         }
         assert!(!plan_includes_loop(&json!({})));
+    }
+
+    #[test]
+    fn plan_line_shows_active_paid_and_trial_tiers_and_omits_free() {
+        assert_eq!(plan_line(&example()), None);
+        assert_eq!(plan_line(&json!({})), None);
+
+        let pro = json!({ "plan": { "tier": "pro", "trialEndsAt": null } });
+        assert_eq!(plan_line(&pro).as_deref(), Some("Plan: Pro.\n"));
+
+        let pro_trial = json!({ "plan": { "tier": "pro", "trialEndsAt": "2026-12-28T00:00:00.000Z" } });
+        assert_eq!(plan_line(&pro_trial).as_deref(), Some("Plan: Pro trial (ends 2026-12-28).\n"));
+
+        let team = json!({ "plan": { "tier": "team", "trialEndsAt": null } });
+        assert_eq!(plan_line(&team).as_deref(), Some("Plan: Team.\n"));
+
+        let team_trial = json!({ "plan": { "tier": "team", "trialEndsAt": "2027-01-10T12:30:00Z" } });
+        assert_eq!(plan_line(&team_trial).as_deref(), Some("Plan: Team trial (ends 2027-01-10).\n"));
+
+        let escaped = json!({ "plan": { "tier": "pro", "trialEndsAt": "2026-12-28\u{1b}[31m" } });
+        assert_eq!(plan_line(&escaped).as_deref(), Some("Plan: Pro trial (ends 2026-12-28[31m).\n"));
     }
 }

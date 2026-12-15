@@ -36,7 +36,7 @@ pub const WAITING: &str = "Waiting for you to approve in the browser";
 pub const NOT_APPROVED: &str = "Waiting for you to approve in the browser. Approve it there, then ask again.";
 /// The answer where no browser can open (SSH, no display).
 pub const NO_BROWSER: &str = "Sign in again: run `npx impeccable login`";
-/// The one tool a signed-out list carries: the way to Impeccable's own tools. Calling it signs in (the held path), and
+/// The sign-in tool a signed-out list always carries: the way to Impeccable's own tools. Calling it signs in (the held path), and
 /// the agent is then told its tools changed.
 pub const SIGN_IN_TOOL: &str = "impeccable_sign_in";
 fn sign_in_tool() -> Value {
@@ -50,8 +50,14 @@ const PROTOCOL: &str = "2025-06-18";
 /// Why a call to the account service did not answer.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// The sign-in is gone or lacks a scope: signing in again may fix it.
+    /// The sign-in is gone or expired: signing in again may fix it.
     Auth,
+    /// The service answered 403 `insufficient_scope` for a scope that signing in again may grant,
+    /// carrying the sign-in `login` captured when the refused request ran.
+    InsufficientScope(Option<u64>),
+    /// A tool cannot run on this sign-in and re-authenticating will not change that; returned to
+    /// the agent as a plain non-blocking tool message without opening a browser.
+    Unavailable(String),
     /// Anything else, in words safe to show (never a token).
     Other(String),
 }
@@ -75,11 +81,25 @@ pub trait Upstream: Send + Sync {
     fn signed_in_as(&self) -> Option<u64> {
         None
     }
+    /// Allowed Studio web origins for interactive artifact links returned by `artifact.create`.
+    fn studio_origins(&self) -> Vec<String> {
+        vec!["https://app.impeccable.style".into(), "https://impeccable.style".into()]
+    }
+    /// Record that `request` still returned `insufficient_scope` under `failed_login` after a
+    /// fresh sign-in (which started from `prior_login`), so repeated Taste calls on the same
+    /// sign-in return a plain fallback message instead of looping the browser.
+    fn note_ungranted(&self, _prior_login: Option<u64>, _failed_login: Option<u64>, _request: &Value) {}
     /// The last result the service gave the current sign-in for `kind` (`initialize` or `tools/list`), for a start
     /// it doesn't answer in time.
     fn kept(&self, _kind: &str) -> Option<Value> {
         None
     }
+    /// Generic service schemas from any earlier login, used only for signed-out lists.
+    fn kept_tools_any_login(&self) -> Option<Value> {
+        None
+    }
+    /// Attach the session record without extending its lifetime beyond the session.
+    fn presence(&self, _record: std::sync::Weak<Mutex<presence::Presence>>) {}
     /// Keep a result the service gave for `kind` to the sign-in `by`; dropped when that sign-in is no longer current.
     fn keep(&self, _kind: &str, _result: &Value, _by: Option<u64>) {}
     /// This session's claim on its Loop inbox (REN-2503), started at `initialize` from where the agent runs. Every
@@ -214,14 +234,20 @@ pub fn serve_limited(
     limits: Limits,
 ) {
     let mut agent: Option<String> = None;
+    // Loop requires a harness with non-blocking wake (or explicit IMPECCABLE_LOOP_WAKE=1 alongside `impeccable loop listen`).
+    // Any other client keeps Impeccable's other tools and is listed none of Loop's.
+    let mut loop_client: Option<String> = None;
+    let wake_override = here.is_some_and(|(env, _)| {
+        env.get("IMPECCABLE_LOOP_WAKE")
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    });
     // Antigravity drops a dotted tool's schema, so it gets every tool under its underscore name (REN-2509), and
     // `renamed` maps each name it was given back to the service's.
     let mut underscores = false;
-    // Loop works end to end only in Claude Code, Codex and Antigravity (REN-3045, REN-3139): any other client is listed none of Loop's tools,
-    // and a call to one is refused by name. Unset until `initialize` names the client.
-    let mut loop_client: Option<String> = None;
     let mut renamed: HashMap<String, String> = HashMap::new();
-    let mut presence: Option<presence::Presence> = None;
+    let mut presence: Option<Arc<Mutex<presence::Presence>>> = None;
+    let mut listed_login: Option<Option<u64>> = None;
+    let mut check_login_at = Instant::now() + Duration::from_secs(3);
     // Whether this agent holds the browser (its relay connection is open): its browser calls run in order on their own
     // thread, which owns the connection, so a site approval's wait holds up nothing else.
     let driving = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -240,8 +266,11 @@ pub fn serve_limited(
     let cwd = here.map(|(_, cwd)| cwd.to_path_buf());
     let mut inbox: Option<Arc<claims::Claims>> = None;
     let mut inbox_asked = false;
-    // Set from `loop.post`'s `_meta.latePictures: true` on `tools/list`; fail closed until the service advertises it.
+    let browser_env = here.and_then(|(env, _)| BrowserEnv::from_env(env));
+    // Set from upstream `tools/list`; fail closed until the service advertises each capability.
     let mut late_pictures = false;
+    let mut artifact_create = false;
+    let mut artifact_asset = false;
     let watching = Arc::new(round::Watching::default());
     std::thread::scope(|scope| {
         let reader = tx.clone();
@@ -260,7 +289,23 @@ pub fn serve_limited(
                 break;
             }
             let now = Instant::now();
-            let wait = flying.values().map(|f| f.until.saturating_duration_since(now)).min().unwrap_or(Duration::from_secs(3600));
+            if now >= check_login_at {
+                let login = upstream.signed_in_as();
+                if listed_login.is_some_and(|by| by != login) {
+                    listed_login = Some(login);
+                    let upstream = upstream.clone();
+                    let changed = tx.clone();
+                    std::thread::spawn(move || {
+                        let request = json!({ "jsonrpc": "2.0", "id": "login-refresh", "method": "tools/list" });
+                        // Refresh schemas and authentication without holding up stdin or opening a browser.
+                        let _ = call_and_keep(upstream.as_ref(), &request, "tools/list");
+                        let _ = changed.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })));
+                    });
+                }
+                check_login_at = now + Duration::from_secs(3);
+            }
+            let wait = flying.values().map(|f| f.until.saturating_duration_since(now)).min().unwrap_or(Duration::from_secs(3))
+                .min(check_login_at.saturating_duration_since(now));
             match rx.recv_timeout(wait) {
                 Ok(Msg::Eof) => ended = true,
                 Ok(Msg::Frame(v)) => frame(out, &v),
@@ -285,11 +330,18 @@ pub fn serve_limited(
                     if browsing.remove(&key) && browsing.is_empty() {
                         for request in std::mem::take(&mut deferred) {
                             listed_with = Some(relay_there());
+                            listed_login = Some(upstream.signed_in_as());
                             let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
                             if let Some(flag) = has_late_pictures(&reply) {
                                 late_pictures = flag;
                             }
-                            frame(out, &named_for(without_loop(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
+                            if let Some(flag) = has_tool(&reply, "artifact.create") {
+                                artifact_create = flag;
+                            }
+                            if let Some(flag) = has_tool(&reply, asset::NAME) {
+                                artifact_asset = flag;
+                            }
+                            sent_list(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref(), wake_override), underscores, &mut renamed), presence.as_ref());
                         }
                     }
                 }
@@ -304,11 +356,18 @@ pub fn serve_limited(
                         if browsing.remove(&key) && browsing.is_empty() {
                             for request in std::mem::take(&mut deferred) {
                                 listed_with = Some(relay_there());
+                                listed_login = Some(upstream.signed_in_as());
                                 let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
                                 if let Some(flag) = has_late_pictures(&reply) {
                                     late_pictures = flag;
                                 }
-                                frame(out, &named_for(without_loop(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
+                                if let Some(flag) = has_tool(&reply, "artifact.create") {
+                                    artifact_create = flag;
+                                }
+                                if let Some(flag) = has_tool(&reply, asset::NAME) {
+                                    artifact_asset = flag;
+                                }
+                                sent_list(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref(), wake_override), underscores, &mut renamed), presence.as_ref());
                             }
                         }
                     }
@@ -326,32 +385,46 @@ pub fn serve_limited(
                     // A call reaches the service, and everything below, under the service's own (dotted) name.
                     if method == "tools/call" {
                         dotted(&mut request, &renamed);
-                        if let (Some(client), Some(id)) = (loop_client.as_deref().filter(|c| !loop_supported(c)), request.get("id")) {
-                            if request.pointer("/params/name").and_then(Value::as_str).is_some_and(is_loop_only_tool) {
-                                frame(out, &json!({ "jsonrpc": "2.0", "id": id, "result": {
-                                    "content": [{ "type": "text", "text": format!("Loop doesn't support {} yet.", client_label(client)) }],
-                                    "isError": true,
-                                } }));
-                                continue;
-                            }
-                        }
                     }
                     if method == "initialize" {
-                        agent = request.pointer("/params/clientInfo/name").and_then(Value::as_str).map(agent_label);
-                        underscores = request.pointer("/params/clientInfo/name").and_then(Value::as_str).is_some_and(wants_underscores);
-                        // No name fails closed: an unnamed client is no client Loop supports.
-                        loop_client = Some(request.pointer("/params/clientInfo/name").and_then(Value::as_str).unwrap_or("").to_string());
+                        let raw_client = request.pointer("/params/clientInfo/name").and_then(Value::as_str);
+                        loop_client = Some(raw_client.unwrap_or("").to_string());
+                        agent = raw_client.map(agent_label);
+                        underscores = raw_client.is_some_and(wants_underscores);
                         if let (Some((env, cwd)), None) = (here, &presence) {
-                            presence = presence::Presence::start(env, agent.as_deref().unwrap_or("agent"), cwd);
+                            presence = presence::Presence::start(env, agent.as_deref().unwrap_or("agent"), cwd)
+                                .map(|p| Arc::new(Mutex::new(p)));
+                            if let Some(p) = &presence {
+                                upstream.presence(Arc::downgrade(p));
+                            }
                         }
                         if !std::mem::replace(&mut inbox_asked, true) {
                             inbox = upstream.claims(here);
                         }
                     }
+                    if method == "tools/call"
+                        && request.pointer("/params/name").and_then(Value::as_str).is_some_and(is_loop_only_tool)
+                        && !wake_override
+                    {
+                        if let (Some(client), Some(id)) = (loop_client.as_deref().filter(|c| !loop_supported(c)), request.get("id")) {
+                            let label = client_label(client);
+                            frame(
+                                out,
+                                &said(
+                                    id,
+                                    &request,
+                                    &format!(
+                                        "Loop doesn't support non-blocking wake in {label} yet. Use Claude Code, Codex, Antigravity, Grok Build, or opencode, or run `impeccable loop listen` with IMPECCABLE_LOOP_WAKE=1."
+                                    ),
+                                ),
+                            );
+                            continue;
+                        }
+                    }
                     // The name the session gives itself, before a missing one is filled with the harness's.
                     if let Some(from) = named_by(&request) {
                         if let Some(p) = presence.as_mut() {
-                            p.named(&from);
+                            p.lock().unwrap_or_else(|e| e.into_inner()).named(&from);
                         }
                         if let Some(c) = &inbox {
                             c.named(&from);
@@ -369,14 +442,19 @@ pub fn serve_limited(
                     }
                     let browser_tool = request.get("method").and_then(Value::as_str) == Some("tools/call")
                         && request.pointer("/params/name").and_then(Value::as_str).is_some_and(browser::is_browser_tool);
-                    if let (Some(socket), true, Some(id)) = (socket, browser_tool, request.get("id").cloned()) {
+                    if let (true, Some(id)) = (browser_tool, request.get("id").cloned()) {
+                        let Some(socket) = socket else {
+                            let reason = browser_unreachable(None, browser_env.as_ref());
+                            frame(out, &said(&id, &request, &reason));
+                            continue;
+                        };
                         let key = id.to_string();
                         browsing.insert(key.clone());
                         let until = Instant::now() + limits.browser;
                         flying.insert(key.clone(), InFlight { request: request.clone(), until, allowance: limits.browser });
                         let calls = browser_calls.get_or_insert_with(|| {
                             let (calls, queue) = std::sync::mpsc::channel::<(String, Value, String, Instant)>();
-                            let (tx, socket, driving) = (tx.clone(), socket.to_path_buf(), driving.clone());
+                            let (tx, socket, driving, env, upstream) = (tx.clone(), socket.to_path_buf(), driving.clone(), browser_env.clone(), upstream.clone());
                             std::thread::spawn(move || {
                                 let mut link: Option<browser::Link> = None;
                                 for (key, request, agent, until) in queue {
@@ -386,7 +464,7 @@ pub fn serve_limited(
                                         let _ = tx.send(Msg::Done(key, said(&request["id"], &request, TIMED_OUT)));
                                         continue;
                                     }
-                                    let reply = browsed(&request, &socket, &agent, &mut link).unwrap_or(Value::Null);
+                                    let reply = browsed(&request, &socket, env.as_ref(), &agent, &upstream, &mut link).unwrap_or(Value::Null);
                                     driving.store(link.is_some(), std::sync::atomic::Ordering::SeqCst);
                                     let _ = tx.send(Msg::Done(key, reply));
                                 }
@@ -404,11 +482,18 @@ pub fn serve_limited(
                         "tools/list" if !browsing.is_empty() => deferred.push(request),
                         "tools/list" => {
                             listed_with = Some(relay_there());
+                            listed_login = Some(upstream.signed_in_as());
                             let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
                             if let Some(flag) = has_late_pictures(&reply) {
                                 late_pictures = flag;
                             }
-                            frame(out, &named_for(without_loop(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
+                            if let Some(flag) = has_tool(&reply, "artifact.create") {
+                                artifact_create = flag;
+                            }
+                            if let Some(flag) = has_tool(&reply, asset::NAME) {
+                                artifact_asset = flag;
+                            }
+                            sent_list(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref(), wake_override), underscores, &mut renamed), presence.as_ref());
                         }
                         _ => {
                             let key = id.to_string();
@@ -432,7 +517,7 @@ pub fn serve_limited(
                                 let reply = if upload {
                                     uploaded(&request, &key, &tx, upstream.as_ref(), cwd.as_deref())
                                 } else if a_round {
-                                    rounded(&request, &key, &tx, &upstream, cwd.as_deref(), late_pictures, late_budget, &watching)
+                                    rounded(&request, &key, &tx, &upstream, cwd.as_deref(), late_pictures, artifact_create, artifact_asset, late_budget, &watching)
                                 } else if a_loop_answer {
                                     answered(&request, &key, &tx, upstream.as_ref(), &watching)
                                 } else {
@@ -509,23 +594,40 @@ fn started(request: &Value, upstream: &Arc<dyn Upstream>, wait: Duration) -> Val
 }
 
 /// The reply to `tools/list`. Part of every agent's start, so it never opens a browser and never waits past `wait`:
-/// signed out, the sign-in tool is the list; slow, the list kept from last time, and the agent hears its tools changed
+/// signed out, the sign-in tool accompanies any kept service schemas; slow, the list kept from last time, and the agent hears its tools changed
 /// once the service answers.
 fn tools_listed(request: &Value, upstream: &Arc<dyn Upstream>, wait: Duration, tx: &std::sync::mpsc::Sender<Msg>, err: &mut dyn Write) -> Value {
     let id = &request["id"];
     let ok = |result: Value| json!({ "jsonrpc": "2.0", "id": id, "result": result });
     match within(upstream, request, wait, "tools/list", Some(tx.clone())) {
         Some(Ok(reply)) => reply,
-        Some(Err(Failure::Auth)) => {
+        Some(Err(Failure::Auth | Failure::InsufficientScope(_))) => {
             let _ = writeln!(err, "impeccable mcp: not signed in; Impeccable's tools appear once you sign in");
-            ok(json!({ "tools": [sign_in_tool()] }))
+            ok(signed_out_tools(upstream.as_ref()))
         }
         Some(Err(f)) => upstream.kept("tools/list").map(ok).unwrap_or_else(|| failed(id, f)),
         None => {
             let _ = writeln!(err, "impeccable mcp: Impeccable is slow to answer; listing the tools it gave last time");
-            ok(upstream.kept("tools/list").unwrap_or_else(|| json!({ "tools": [] })))
+            ok(upstream.kept("tools/list").unwrap_or_else(|| {
+                if upstream.signed_in_as().is_none() {
+                    signed_out_tools(upstream.as_ref())
+                } else {
+                    json!({ "tools": [] })
+                }
+            }))
         }
     }
+}
+
+/// Always retain the way to sign in, even when schemas came from an older login (REN-3956, REN-2878).
+fn signed_out_tools(upstream: &dyn Upstream) -> Value {
+    let mut tools = vec![sign_in_tool()];
+    if let Some(kept) = upstream.kept_tools_any_login() {
+        if let Some(old) = kept["tools"].as_array() {
+            tools.extend(old.iter().filter(|t| t["name"] != SIGN_IN_TOOL).cloned());
+        }
+    }
+    json!({ "tools": tools })
 }
 
 /// `request` to the service, answered within `wait` or None. The call runs on; when it answers it keeps the result as
@@ -535,22 +637,13 @@ fn within(upstream: &Arc<dyn Upstream>, request: &Value, wait: Duration, kind: &
     let late = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (upstream, request, flag) = (upstream.clone(), request.clone(), late.clone());
     std::thread::spawn(move || {
-        let by = upstream.signed_in_as();
-        let got = upstream.call(&request);
-        // What a late answer leaves the agent with: the service's result, or, signed out, the sign-in tool.
-        let kept = match &got {
-            Ok(reply) => reply.get("result").cloned(),
-            Err(Failure::Auth) if kind == "tools/list" => Some(json!({ "tools": [sign_in_tool()] })),
-            Err(_) => None,
-        };
-        if let Some(result) = kept {
-            // The sign-in list too: a late "sign in first" is what the next list must offer, not an older list
-            // (REN-2878). `keep` holds it only for the sign-in that fetched it, while that sign-in is current.
-            upstream.keep(kind, &result, by);
-            if flag.load(std::sync::atomic::Ordering::SeqCst) {
-                if let Some(tx) = changed {
-                    let _ = tx.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })));
-                }
+        let got = call_and_keep(upstream.as_ref(), &request, kind);
+        if (got.as_ref().ok().is_some_and(|reply| reply.get("result").is_some())
+            || (matches!(got, Err(Failure::Auth | Failure::InsufficientScope(_))) && kind == "tools/list"))
+            && flag.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            if let Some(tx) = changed {
+                let _ = tx.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })));
             }
         }
         let _ = done.send(got);
@@ -564,6 +657,22 @@ fn within(upstream: &Arc<dyn Upstream>, request: &Value, wait: Duration, kind: &
     }
 }
 
+/// One non-interactive call and its kept startup schemas, shared by bounded startup and login refreshes.
+fn call_and_keep(upstream: &dyn Upstream, request: &Value, kind: &str) -> Result<Value, Failure> {
+    let by = upstream.signed_in_as();
+    let got = upstream.call(request);
+    let kept = match &got {
+        Ok(reply) => reply.get("result").cloned(),
+        Err(Failure::Auth | Failure::InsufficientScope(_)) if kind == "tools/list" => Some(signed_out_tools(upstream)),
+        Err(_) => None,
+    };
+    if let Some(result) = kept {
+        // REN-2878: late Auth must retain the sign-in tool as well as any older service schemas.
+        upstream.keep(kind, &result, by);
+    }
+    got
+}
+
 /// Whether the service's `tools/list` reply advertises `_meta.latePictures: true` on `loop.post` (None when the reply
 /// carries no tool list at all, e.g. an error frame).
 fn has_late_pictures(reply: &Value) -> Option<bool> {
@@ -575,10 +684,17 @@ fn has_late_pictures(reply: &Value) -> Option<bool> {
     )
 }
 
+/// Whether the service's `tools/list` reply advertises `name` (None when the reply carries no tool list).
+fn has_tool(reply: &Value, name: &str) -> Option<bool> {
+    let list = reply.pointer("/result/tools").and_then(Value::as_array)?;
+    Some(list.iter().any(|t| t["name"].as_str() == Some(name)))
+}
+
 /// A tool list as the agent sees it. The service's own `artifact.asset` takes a digest; the agent gets this one, which
-/// takes a file. The agent driving keeps its browser tools; any other lists them while the relay is up and free.
+/// takes a file. Browser tools are listed while this agent drives, while the relay is up (free or busy), or on a
+/// desktop with a supported Chromium browser installed so an unreachable bridge returns its one-line cause and fix.
 /// Local tools don't wait on the account service: when its list fails, they're the list.
-fn listed(mut reply: Value, request: &Value, socket: Option<&std::path::Path>, driving: bool) -> Value {
+fn listed(mut reply: Value, request: &Value, socket: Option<&std::path::Path>, browser_env: Option<&BrowserEnv>, driving: bool) -> Value {
     if let Some(list) = reply.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
         if let Some(at) = list.iter().position(|t| t["name"] == asset::NAME) {
             list[at] = asset::tool();
@@ -592,13 +708,88 @@ fn listed(mut reply: Value, request: &Value, socket: Option<&std::path::Path>, d
             }
         }
     }
-    if driving || socket.is_some_and(browser::ready) {
+    let show_browser = driving
+        || socket.is_some_and(|s| browser::probe(s).is_up())
+        || browser_env.is_some_and(BrowserEnv::should_list);
+    if show_browser {
         match reply.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
             Some(list) => list.extend(browser::tools()),
             None => reply = json!({ "jsonrpc": "2.0", "id": request["id"], "result": { "tools": browser::tools() } }),
         }
     }
     reply
+}
+
+/// Paths used to decide whether local browser tools belong on `tools/list` and why an unreachable
+/// bridge isn't answering (missing Chrome host registration vs Chrome/extension disconnected).
+#[derive(Clone)]
+struct BrowserEnv {
+    user_home: PathBuf,
+    impeccable_home: PathBuf,
+    config_home: Option<PathBuf>,
+    can_open_browser: bool,
+}
+
+impl BrowserEnv {
+    fn from_env(env: &HashMap<String, String>) -> Option<Self> {
+        let impeccable_home = impeccable_account::config::impeccable_home(env)?;
+        let user_home = env
+            .get("HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| impeccable_home.parent().map(std::path::Path::to_path_buf))?;
+        let config_home = env
+            .get("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        Some(Self {
+            user_home,
+            impeccable_home,
+            config_home,
+            can_open_browser: can_open_browser(env),
+        })
+    }
+
+    fn should_list(&self) -> bool {
+        cfg!(unix)
+            && self.can_open_browser
+            && (host_setup::registered(&self.user_home, &self.impeccable_home, self.config_home.as_deref())
+                || host_setup::has_browser(&self.user_home, self.config_home.as_deref())
+                || host_setup::has_sandboxed_browser(&self.user_home))
+    }
+}
+
+/// One plain line naming why the local browser bridge isn't reachable, with the one fix.
+fn browser_unreachable(socket: Option<&std::path::Path>, browser_env: Option<&BrowserEnv>) -> String {
+    if !cfg!(unix) {
+        return browser::UNSUPPORTED_OS.to_string();
+    }
+    let Some(socket) = socket else {
+        return browser::PATH_TOO_LONG.to_string();
+    };
+    if let Some(env) = browser_env {
+        if host_setup::registered(&env.user_home, &env.impeccable_home, env.config_home.as_deref()) {
+            return browser::NOT_CONNECTED.to_string();
+        }
+        if let Some(conflict) = host_setup::conflicting_manifest(&env.user_home, &env.impeccable_home, env.config_home.as_deref()) {
+            return format!(
+                "Chrome's Impeccable browser host at {} points at another Impeccable home. Remove it, run `npx impeccable install`, then restart Chrome.",
+                conflict.display()
+            );
+        }
+        if host_setup::has_browser(&env.user_home, env.config_home.as_deref()) {
+            return browser::NOT_REGISTERED.to_string();
+        }
+        if host_setup::has_sandboxed_browser(&env.user_home) {
+            return browser::SANDBOXED_CHROME.to_string();
+        }
+        return browser::NO_CHROME.to_string();
+    }
+    if socket.parent().is_some_and(|dir| dir.join("host").is_file()) {
+        browser::NOT_CONNECTED.to_string()
+    } else {
+        browser::NOT_REGISTERED.to_string()
+    }
 }
 
 /// An agent's name in a form the service always accepts as a session label: plain ASCII letters, digits and
@@ -627,17 +818,27 @@ fn loop_name(name: &str) -> String {
     name.to_string()
 }
 
-/// The `clientInfo.name`s of the harnesses Loop works in end to end (REN-3045, Paul's full or nothing): Claude Code,
-/// Codex, Antigravity and Cursor (the app is `cursor-vscode`, `cursor-agent` names itself `Cursor`), the CLI's
-/// `FULL_LIFECYCLE`. Exact names, so a client that only shares a word with them
-/// (Claude's chat app, `claude-ai`) is not taken for one; the walk in crates/cli/tests/account.rs ties the two lists
-/// together. Antigravity also names itself `agy` and `Google Antigravity` (`wants_underscores`).
-pub const LOOP_CLIENTS: &[&str] = &["claude-code", "codex-mcp-client", "antigravity-client", "cursor-vscode", "Cursor"];
+/// Exact `clientInfo.name` values for harnesses with proven non-blocking Loop wake (matching the CLI's
+/// `FULL_LIFECYCLE`). Exact names keep unrelated clients that share a word (e.g. `claude-ai`) out unless the host
+/// explicitly enables a wake driver via `IMPECCABLE_LOOP_WAKE=1`. Antigravity variants (`agy`, `Google Antigravity`)
+/// match via `wants_underscores`, and Grok Build TUI (`grok-*`) matches via `is_grok_client`.
+pub const LOOP_CLIENTS: &[&str] = &[
+    "claude-code",
+    "codex-mcp-client",
+    "antigravity-client",
+    "cursor-vscode",
+    "Cursor",
+    "opencode",
+];
 
-/// Whether Loop works end to end in this client. Every other client, one that gives no name included, keeps
-/// Impeccable's other tools and gets none of Loop's.
+fn is_grok_client(client: &str) -> bool {
+    let c = client.trim().to_ascii_lowercase();
+    c == "grok" || c.starts_with("grok-") || c.starts_with("grok ")
+}
+
+/// Whether Loop has a proven non-blocking wake path in this client.
 fn loop_supported(client: &str) -> bool {
-    LOOP_CLIENTS.contains(&client.trim()) || wants_underscores(client)
+    LOOP_CLIENTS.contains(&client.trim()) || wants_underscores(client) || is_grok_client(client)
 }
 
 /// A tool only Loop uses: Loop's own (`loop.*`, `needs_you.*`, either spelling) and the inbox its answers wake
@@ -646,21 +847,29 @@ fn is_loop_only_tool(name: &str) -> bool {
     is_loop_tool(name) || name.starts_with("inbox.") || name.starts_with("inbox_")
 }
 
-/// The harness a client is, as Loop's refusal names it.
 fn client_label(client: &str) -> String {
     let c = client.to_ascii_lowercase();
-    for (key, label) in [("antigravity", "Antigravity"), ("cursor", "Grok Build"), ("copilot", "GitHub Copilot"), ("opencode", "opencode"), ("gemini", "Gemini CLI")] {
+    for (key, label) in [
+        ("antigravity", "Antigravity"),
+        ("cursor", "Grok Build"),
+        ("copilot", "GitHub Copilot"),
+        ("opencode", "opencode"),
+        ("gemini", "Gemini CLI"),
+    ] {
         if c.contains(key) {
             return label.to_string();
         }
     }
-    if client.trim().is_empty() { "this agent".to_string() } else { agent_label(client) }
+    if client.trim().is_empty() {
+        "this agent".to_string()
+    } else {
+        agent_label(client)
+    }
 }
 
-/// A tool list without Loop's tools, for a client Loop doesn't support; unchanged for one it does, or before
-/// `initialize` names the client.
-fn without_loop(mut reply: Value, client: Option<&str>) -> Value {
-    if client.is_some_and(|c| !loop_supported(c)) {
+/// Strips Loop's tools from a `tools/list` reply for a blocking-only client unless `wake_override` is set.
+fn without_loop(mut reply: Value, client: Option<&str>, wake_override: bool) -> Value {
+    if !wake_override && client.is_some_and(|c| !loop_supported(c)) {
         if let Some(list) = reply.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
             list.retain(|t| !t["name"].as_str().is_some_and(is_loop_only_tool));
         }
@@ -833,6 +1042,8 @@ fn rounded(
     shared: &Arc<dyn Upstream>,
     cwd: Option<&std::path::Path>,
     late_pictures: bool,
+    artifact_create: bool,
+    artifact_asset: bool,
     late_budget: Duration,
     watching: &Arc<round::Watching>,
 ) -> Value {
@@ -843,7 +1054,7 @@ fn rounded(
         return said(&id, request, "Pass round: the path of the round's payload file.");
     };
     let here = cwd.map(std::path::Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-    let looks = match round::read(&here, &path, late_pictures) {
+    let looks = match round::read_with_sketches(&here, &path, late_pictures, artifact_create) {
         Ok(r) => r,
         Err(line) => return said(&id, request, &line),
     };
@@ -854,10 +1065,21 @@ fn rounded(
     let wait = args.get("wait_seconds").cloned();
     let (from, workspace) = (args.get("from").cloned(), args.get("workspace").cloned());
     let question_key = args.get("question_key").and_then(Value::as_str).map(str::to_string);
-    let post = match round::arguments(args, &looks) {
+    let mut post = match round::arguments(args, &looks) {
         Ok(a) => a,
         Err(line) => return said(&id, request, &line),
     };
+    // When the session can publish Studio artifacts and every drawn look has a ready local HTML sketch,
+    // create an interactive multi-variant Studio artifact and link it from the Loop card's notes.
+    // Fails open: any Studio error still posts the Loop looks card untouched.
+    let studio_artifact = if artifact_create && !looks.drawing() && looks.has_all_sketches() {
+        publish_studio_artifact(request, upstream, &looks, workspace.as_ref(), from.as_ref(), artifact_asset)
+    } else {
+        None
+    };
+    if let Some((_, url)) = &studio_artifact {
+        round::with_studio_link(&mut post, url);
+    }
     let mut ask = request.clone();
     ask["params"]["arguments"] = Value::Object(post);
     let reply = held(&ask, key, tx, upstream);
@@ -903,7 +1125,8 @@ fn rounded(
         watching.clear(card_id.as_deref(), question_key.as_deref());
     }
     let wait = wait.filter(|_| drawing == 0);
-    let mut done = round::done(sent, &looks, &path);
+    let artifact_ref = studio_artifact.as_ref().map(|(aid, aurl)| (aid.as_str(), aurl.as_str()));
+    let mut done = round::done_with_artifact(sent, &looks, &path, artifact_ref);
     if drawing > 0 && open {
         if let Some(content) = done["content"].as_array_mut() {
             content.push(json!({ "type": "text", "text": round::drawing(&looks.later_names()) }));
@@ -931,6 +1154,127 @@ fn rounded(
         }
     }
     json!({ "jsonrpc": "2.0", "id": id, "result": done })
+}
+
+/// Reserve and upload one asset bytes slice through upstream `artifact.asset`; returns its content key on success.
+/// Uses `upstream.call` directly (never `held`) so an auth failure aborts Studio publication instead of triggering
+/// an interactive re-sign-in that could retry under a different account.
+fn upload_artifact_bytes(
+    request: &Value,
+    upstream: &dyn Upstream,
+    started_as: Option<u64>,
+    sha256: &str,
+    content_type: &str,
+    bytes: &[u8],
+    workspace: Option<&Value>,
+) -> Option<String> {
+    if upstream.signed_in_as() != started_as {
+        return None;
+    }
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let mut reserve = json!({ "sha256": sha256, "bytes": bytes.len(), "contentType": content_type });
+    if let Some(w) = workspace {
+        reserve["workspace"] = w.clone();
+    }
+    let mut ask = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": { "name": asset::NAME, "arguments": reserve }
+    });
+    if let Some(meta) = request.pointer("/params/_meta") {
+        ask["params"]["_meta"] = meta.clone();
+    }
+    let reply = upstream.call(&ask).ok()?;
+    let result = reply.get("result")?;
+    match asset::reservation(result) {
+        Ok((asset_key, None)) => Some(asset_key),
+        Ok((asset_key, Some(url))) => {
+            if upstream.signed_in_as() != started_as {
+                return None;
+            }
+            upstream.upload(&url, content_type, bytes).ok().map(|()| asset_key)
+        }
+        Err(_) => None,
+    }
+}
+
+/// Best-effort Studio artifact publication for a ready HTML-sketch round. Validates total HTML size before uploading,
+/// pins the active sign-in across every reservation/upload/create call (using direct non-re-authenticating calls so
+/// auth failures never sign into another account), uploads deduplicated local assets (and variant preview images when
+/// `artifact.asset` is available), calls `artifact.create`, and validates the returned URL against the configured
+/// Studio origins over HTTPS with no credentials. Returns `None` on any failure so the Loop card still posts untouched.
+fn publish_studio_artifact(
+    request: &Value,
+    upstream: &dyn Upstream,
+    looks: &round::Round,
+    workspace: Option<&Value>,
+    from: Option<&Value>,
+    artifact_asset: bool,
+) -> Option<(String, String)> {
+    // Validate HTML size budget and asset capability BEFORE uploading a single byte.
+    if !looks.has_all_sketches() || (!artifact_asset && looks.has_sketch_assets()) {
+        return None;
+    }
+    let started_as = upstream.signed_in_as();
+    let mut uploaded_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for a in &looks.sketch_assets {
+        if upstream.signed_in_as() != started_as {
+            return None;
+        }
+        if uploaded_keys.contains(&a.sha256) {
+            continue;
+        }
+        let got = upload_artifact_bytes(request, upstream, started_as, &a.sha256, a.content_type, &a.bytes, workspace)?;
+        if got != a.sha256 {
+            return None;
+        }
+        uploaded_keys.insert(got);
+    }
+    let mut previews: Vec<Option<String>> = Vec::with_capacity(looks.looks.len());
+    for look in &looks.looks {
+        if upstream.signed_in_as() != started_as {
+            return None;
+        }
+        let preview = if artifact_asset {
+            match &look.picture {
+                round::Shot::Ready(pic) => {
+                    let sha = asset::hash_bytes(&pic.bytes);
+                    if uploaded_keys.contains(&sha) {
+                        Some(sha)
+                    } else if let Some(got) = upload_artifact_bytes(request, upstream, started_as, &sha, pic.content_type, &pic.bytes, workspace) {
+                        uploaded_keys.insert(got.clone());
+                        Some(got)
+                    } else {
+                        None
+                    }
+                }
+                round::Shot::Later { .. } => None,
+            }
+        } else {
+            None
+        };
+        previews.push(preview);
+    }
+    if upstream.signed_in_as() != started_as {
+        return None;
+    }
+    let create_args = looks.artifact_request(&previews, workspace, from)?;
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let mut ask = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": { "name": "artifact.create", "arguments": create_args }
+    });
+    if let Some(meta) = request.pointer("/params/_meta") {
+        ask["params"]["_meta"] = meta.clone();
+    }
+    let reply = upstream.call(&ask).ok()?;
+    if upstream.signed_in_as() != started_as {
+        return None;
+    }
+    round::artifact_result(&reply, &upstream.studio_origins())
 }
 
 /// Sends one later look's picture the moment its shot lands, on its own thread so a slow or stalled upload on one look
@@ -1017,8 +1361,164 @@ fn land_one(
     }
 }
 
+/// Best-effort Loop nudge card while Chrome waits for the person to allow a site: posted at most once
+/// on `ask-site` (repeated events are ignored so no card is orphaned) and withdrawn automatically on
+/// `ask-site-done` or drop (bounded drain so an MCP exit doesn't leave a blocking card behind).
+/// Strictly advisory: no Loop answer can ever grant Chrome site access.
+#[derive(Default)]
+struct NudgeState {
+    started: bool,
+    done: bool,
+    card_id: Option<String>,
+}
+
+struct SiteNudge {
+    upstream: Arc<dyn Upstream>,
+    from: String,
+    state: Arc<Mutex<NudgeState>>,
+    withdraw_done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl SiteNudge {
+    fn new(upstream: &Arc<dyn Upstream>, agent: &str) -> Self {
+        let from = agent_label(agent);
+        let from = if from.is_empty() { "Your agent".into() } else { from };
+        Self {
+            upstream: Arc::clone(upstream),
+            from,
+            state: Arc::new(Mutex::new(NudgeState::default())),
+            withdraw_done: Mutex::new(None),
+        }
+    }
+
+    fn post(&self, raw_host: &str, raw_agent: Option<&str>) {
+        let host: String = raw_host
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+            .take(120)
+            .collect();
+        if host.is_empty() {
+            return;
+        }
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.started || guard.done {
+                return;
+            }
+            guard.started = true;
+        }
+        let who = raw_agent.map(agent_label).filter(|s| !s.is_empty()).unwrap_or_else(|| self.from.clone());
+        let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let qk = format!("browser-site-{host}-{nonce}");
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": format!("nudge-{nonce}"),
+            "method": "tools/call",
+            "params": {
+                "name": "loop.post",
+                "arguments": {
+                    "title": format!("Allow {who} on {host} in Chrome"),
+                    "priority": "high",
+                    "blocking": true,
+                    "from": self.from,
+                    "question_key": qk,
+                    "request_id": qk,
+                    "target": { "type": "none" },
+                    "person_because": "approval",
+                    "notes": format!("{who} is waiting to open {host} in Chrome. Click Allow once, Always allow, or Not now in Chrome's Impeccable window."),
+                    "interaction": {
+                        "kind": "task",
+                        "steps": [{
+                            "id": "allow",
+                            "text": format!("Approve or decline {host} in Chrome's Impeccable window.")
+                        }]
+                    }
+                }
+            }
+        });
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        *self.withdraw_done.lock().unwrap_or_else(|e| e.into_inner()) = Some(done_rx);
+        let (upstream, state, from) = (Arc::clone(&self.upstream), Arc::clone(&self.state), self.from.clone());
+        std::thread::spawn(move || {
+            let Ok(reply) = upstream.call(&req) else {
+                let _ = done_tx.send(());
+                return;
+            };
+            let card_id = reply
+                .pointer("/result/content/0/text")
+                .and_then(Value::as_str)
+                .and_then(|t| serde_json::from_str::<Value>(t).ok())
+                .and_then(|v| v["id"].as_str().map(str::to_string));
+            let Some(card_id) = card_id else {
+                let _ = done_tx.send(());
+                return;
+            };
+            let withdraw_now = {
+                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.done {
+                    true
+                } else {
+                    guard.card_id = Some(card_id.clone());
+                    false
+                }
+            };
+            if withdraw_now {
+                withdraw_nudge(upstream, card_id, from);
+            }
+            let _ = done_tx.send(());
+        });
+    }
+
+    fn close(&self) {
+        let card_id = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.done = true;
+            guard.card_id.take()
+        };
+        if let Some(card_id) = card_id {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            *self.withdraw_done.lock().unwrap_or_else(|e| e.into_inner()) = Some(done_rx);
+            let (upstream, from) = (Arc::clone(&self.upstream), self.from.clone());
+            std::thread::spawn(move || {
+                withdraw_nudge(upstream, card_id, from);
+                let _ = done_tx.send(());
+            });
+        }
+    }
+}
+
+impl Drop for SiteNudge {
+    fn drop(&mut self) {
+        self.close();
+        // Bound the drain so a closing MCP process still withdraws an open blocking card without hanging.
+        if let Some(rx) = self.withdraw_done.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = rx.recv_timeout(Duration::from_secs(2));
+        }
+    }
+}
+
+fn withdraw_nudge(upstream: Arc<dyn Upstream>, card_id: String, from: String) {
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": format!("nudge-withdraw-{card_id}"),
+        "method": "tools/call",
+        "params": {
+            "name": "loop.withdraw",
+            "arguments": { "id": card_id, "from": from }
+        }
+    });
+    let _ = upstream.call(&req);
+}
+
 /// A browser tool's call, answered over the relay; None for anything else.
-fn browsed(request: &Value, socket: &std::path::Path, agent: &str, link: &mut Option<browser::Link>) -> Option<Value> {
+fn browsed(
+    request: &Value,
+    socket: &std::path::Path,
+    browser_env: Option<&BrowserEnv>,
+    agent: &str,
+    upstream: &Arc<dyn Upstream>,
+    link: &mut Option<browser::Link>,
+) -> Option<Value> {
     if request.get("method").and_then(Value::as_str) != Some("tools/call") {
         return None;
     }
@@ -1028,10 +1528,20 @@ fn browsed(request: &Value, socket: &std::path::Path, agent: &str, link: &mut Op
     if link.is_none() {
         *link = browser::Link::connect(socket, agent);
     }
+    let nudge = SiteNudge::new(upstream, agent);
     let answer = match link.as_mut() {
-        None => Err(browser::GONE.to_string()),
-        Some(l) => l.call(name, &args),
+        None => Err(browser_unreachable(Some(socket), browser_env)),
+        Some(l) => l.call_with_events(name, &args, |event| match event["event"].as_str() {
+            Some("ask-site") => {
+                if let Some(host) = event["host"].as_str() {
+                    nudge.post(host, event["agent"].as_str());
+                }
+            }
+            Some("ask-site-done") => nudge.close(),
+            _ => {}
+        }),
     };
+    nudge.close();
     Some(match answer {
         Ok(result) => {
             // The relay hands the browser back when this connection closes, and this process outlives the
@@ -1051,6 +1561,16 @@ fn browsed(request: &Value, socket: &std::path::Path, agent: &str, link: &mut Op
 
 fn frame(out: &mut dyn Write, v: &Value) {
     sent(out, v);
+}
+
+/// Count only service schemas the agent actually received, excluding the engine's local browser tools.
+fn sent_list(out: &mut dyn Write, reply: &Value, presence: Option<&Arc<Mutex<presence::Presence>>>) {
+    if sent(out, reply) {
+        if let (Some(p), Some(list)) = (presence, reply.pointer("/result/tools").and_then(Value::as_array)) {
+            let service_tools = list.iter().any(|t| t["name"].as_str().is_some_and(|n| n != SIGN_IN_TOOL && !browser::is_browser_tool(n)));
+            p.lock().unwrap_or_else(|e| e.into_inner()).served_tools(service_tools);
+        }
+    }
 }
 
 /// Write one frame; whether it reached the agent's pipe.
@@ -1086,27 +1606,59 @@ fn answer(request: &Value, key: &str, tx: &std::sync::mpsc::Sender<Msg>, upstrea
     }
 }
 
+/// The Taste OAuth scope required by a Taste MCP tool call, if `request` invokes one.
+fn required_taste_scope(request: &Value) -> Option<&'static str> {
+    if request.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return None;
+    }
+    match request.pointer("/params/name").and_then(Value::as_str)? {
+        "taste.get" | "taste_get" => Some(impeccable_account::oauth::TASTE_READ_SCOPE),
+        "taste.note" | "taste_note" | "taste.retract" | "taste_retract" => Some("taste:write"),
+        name if name.starts_with("taste.") || name.starts_with("taste_") => {
+            Some(impeccable_account::oauth::TASTE_READ_SCOPE)
+        }
+        _ => None,
+    }
+}
+
+fn unavailable_scope_message(request: &Value) -> String {
+    match required_taste_scope(request) {
+        Some("taste:write") => {
+            "Taste is not enabled on this sign-in yet; nothing was saved. Continue normally.".into()
+        }
+        Some(_) => "Taste is not enabled on this sign-in yet. Continue without Taste.".into(),
+        None => "This sign-in does not have access to that tool. Check your plan or workspace access.".into(),
+    }
+}
+
 /// A call that may need the person: tried, and on a sign-in failure signed in again and tried once more.
 fn held(request: &Value, key: &str, tx: &std::sync::mpsc::Sender<Msg>, upstream: &dyn Upstream) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
-    match upstream.call(request) {
-        Ok(reply) => reply,
-        Err(Failure::Other(why)) => failed(&id, Failure::Other(why)),
-        Err(Failure::Auth) if !upstream.browser() => said(&id, request, NO_BROWSER),
-        Err(Failure::Auth) => {
-            let _ = tx.send(Msg::Holding(key.to_string()));
-            if let Some(token) = request.pointer("/params/_meta/progressToken") {
-                let _ = tx.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": token, "progress": 0, "message": WAITING } })));
-            }
-            let _ = tx.send(Msg::Note(format!("impeccable mcp: {WAITING}")));
-            match upstream.sign_in().and_then(|()| upstream.call(request).map_err(|f| match f {
-                Failure::Auth => NOT_APPROVED.to_string(),
-                Failure::Other(why) => why,
-            })) {
-                Ok(reply) => reply,
-                Err(line) => said(&id, request, &line),
-            }
+    let prior_login = match upstream.call(request) {
+        Ok(reply) => return reply,
+        Err(Failure::Unavailable(line)) => return said(&id, request, &line),
+        Err(Failure::Other(why)) => return failed(&id, Failure::Other(why)),
+        Err(Failure::Auth | Failure::InsufficientScope(_)) if !upstream.browser() => {
+            return said(&id, request, NO_BROWSER);
         }
+        Err(Failure::Auth) => None,
+        Err(Failure::InsufficientScope(login)) => login,
+    };
+    let _ = tx.send(Msg::Holding(key.to_string()));
+    if let Some(token) = request.pointer("/params/_meta/progressToken") {
+        let _ = tx.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": token, "progress": 0, "message": WAITING } })));
+    }
+    let _ = tx.send(Msg::Note(format!("impeccable mcp: {WAITING}")));
+    match upstream.sign_in().and_then(|()| upstream.call(request).map_err(|f| match f {
+        Failure::Auth => NOT_APPROVED.to_string(),
+        Failure::InsufficientScope(failed_login) => {
+            upstream.note_ungranted(prior_login, failed_login, request);
+            unavailable_scope_message(request)
+        }
+        Failure::Unavailable(why) | Failure::Other(why) => why,
+    })) {
+        Ok(reply) => reply,
+        Err(line) => said(&id, request, &line),
     }
 }
 
@@ -1121,8 +1673,8 @@ fn said(id: &Value, request: &Value, line: &str) -> Value {
 
 fn failed(id: &Value, f: Failure) -> Value {
     let message = match f {
-        Failure::Auth => NOT_APPROVED.to_string(),
-        Failure::Other(why) => why,
+        Failure::Auth | Failure::InsufficientScope(_) => NOT_APPROVED.to_string(),
+        Failure::Unavailable(why) | Failure::Other(why) => why,
     };
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": message } })
 }
@@ -1149,12 +1701,15 @@ pub fn service_in(
         unopened: Mutex::new(None),
         inbox: std::sync::OnceLock::new(),
         project: std::sync::OnceLock::new(),
+        presence: Mutex::new(std::sync::Weak::new()),
+        ungranted_scopes: Mutex::new(HashMap::new()),
     }
 }
 
 /// Shared by every call in flight. Its locks are held only to read or swap a field, never across a wait, so a sign-in
 /// waiting on the person holds up no other call.
 struct Service {
+    presence: Mutex<std::sync::Weak<Mutex<presence::Presence>>>,
     env: HashMap<String, String>,
     cwd: Option<PathBuf>,
     browser: bool,
@@ -1166,9 +1721,107 @@ struct Service {
     inbox: std::sync::OnceLock<Arc<claims::Claims>>,
     /// This folder's `Impeccable-Project` key (`repo::repo_key`), cached once resolved.
     project: std::sync::OnceLock<String>,
+    /// `(login, taste_scope) -> expires_at` entries known to be ungranted on this sign-in
+    /// (explicitly unoffered by OAuth metadata or still refused after re-auth) so repeated Taste
+    /// calls never loop the browser. Entries expire after `UNGRANTED_TTL`.
+    ungranted_scopes: Mutex<HashMap<(u64, &'static str), Instant>>,
 }
 
+/// How long an explicitly unoffered or post-reauth-refused Taste scope stays suppressed on the
+/// same sign-in before re-checking (a manual `impeccable login` mints a new login id immediately).
+const UNGRANTED_TTL: Duration = Duration::from_secs(300);
+
 impl Service {
+    fn is_ungranted(&self, login: u64, scope: &'static str) -> bool {
+        let now = Instant::now();
+        let mut guard = self.ungranted_scopes.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, exp| *exp > now);
+        guard.contains_key(&(login, scope))
+    }
+
+    fn remember_ungranted(&self, login: u64, scope: &'static str, prior_login: Option<u64>) {
+        let now = Instant::now();
+        let mut guard = self.ungranted_scopes.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, exp| *exp > now);
+        // When an automatic re-auth minted `login` from `prior_login` and still received
+        // `insufficient_scope`, carry forward `prior_login`'s still-valid Taste refusals so
+        // alternating denied reads (`taste.get`) and writes (`taste.note`) cannot reset each
+        // other and reopen the browser forever.
+        if let Some(prev) = prior_login.filter(|p| *p != login) {
+            let carried: Vec<(&'static str, Instant)> = guard
+                .iter()
+                .filter_map(|((l, sc), exp)| (*l == prev).then_some((*sc, *exp)))
+                .collect();
+            for (sc, exp) in carried {
+                guard.entry((login, sc)).or_insert(exp);
+            }
+        }
+        if guard.len() >= 64 {
+            if let Some(oldest) = guard.iter().min_by_key(|(_, exp)| **exp).map(|(k, _)| *k) {
+                guard.remove(&oldest);
+            }
+        }
+        guard.insert((login, scope), now + UNGRANTED_TTL);
+    }
+
+    fn call_inner(&self, request: &Value) -> Result<Value, Failure> {
+        let account = Account::from_env(&self.env).map_err(Failure::Other)?;
+        let url = format!("{}/mcp", account.issuer);
+        // Never a Keychain dialog from a process an agent started: a secret that needs one reads as signed out.
+        let mut session = match Session::load_quietly(&account) {
+            Ok(s) => s,
+            Err(SessionError::NotSignedIn | SessionError::Expired) => return Err(Failure::Auth),
+            Err(e) => return Err(Failure::Other(e.to_string())),
+        };
+        let instance = self.inbox.get().and_then(|c| c.instance());
+        let project = self.project_key();
+        let mut headers: Vec<(&str, &str)> = Vec::with_capacity(2);
+        if let Some(i) = instance.as_deref() {
+            headers.push(("Impeccable-Instance", i));
+        }
+        if let Some(p) = project {
+            headers.push((impeccable_account::setup_status::PROJECT_HEADER, p));
+        }
+        match session.call(|client, token| client.post_json_with(&url, token, request.clone(), &headers)) {
+            Ok(reply) => Ok(reply),
+            Err(SessionError::NotSignedIn | SessionError::Expired) => Err(Failure::Auth),
+            // 401: the sign-in is gone. 403 `insufficient_scope`: only trigger re-auth when signing
+            // in again could actually grant the missing scope and we have not already seen it stay
+            // ungranted on this login (e.g. Taste while `impeccable_taste_beta` is on).
+            Err(SessionError::Api(ApiError::Status { status: 401, .. })) => Err(Failure::Auth),
+            Err(SessionError::Api(ApiError::Status { status: 403, code, .. })) if code.as_deref() == Some("insufficient_scope") => {
+                let login = session.state.login;
+                if let Some(taste_scope) = required_taste_scope(request) {
+                    if self.is_ungranted(login, taste_scope) {
+                        return Err(Failure::Unavailable(unavailable_scope_message(request)));
+                    }
+                    match impeccable_account::scope_offered(
+                        &account,
+                        taste_scope,
+                        Duration::from_secs(2),
+                    ) {
+                        Some(false) => {
+                            self.remember_ungranted(login, taste_scope, None);
+                            return Err(Failure::Unavailable(unavailable_scope_message(request)));
+                        }
+                        // Unreadable metadata (transient outage/timeout): don't open the browser
+                        // blindly, and don't cache so recovery can re-auth on the next call.
+                        None => {
+                            return Err(Failure::Unavailable(unavailable_scope_message(request)));
+                        }
+                        Some(true) => {}
+                    }
+                }
+                Err(Failure::InsufficientScope(Some(login)))
+            }
+            Err(SessionError::Api(ApiError::Status { status: 403, code, .. })) => Err(Failure::Other(match code {
+                Some(code) => format!("Impeccable refused that ({code}). Check your plan and workspace access."),
+                None => "Impeccable refused that. Check your plan and workspace access.".into(),
+            })),
+            Err(SessionError::Api(ApiError::Network(_))) => Err(Failure::Other("Impeccable can’t be reached right now. Try again in a minute.".into())),
+            Err(e) => Err(Failure::Other(e.to_string())),
+        }
+    }
     /// Where the service's last `kind` result is kept: per account, beside its sign-in.
     fn kept_path(&self, kind: &str) -> Option<PathBuf> {
         let dir = Account::from_env(&self.env).ok()?.dir();
@@ -1201,36 +1854,43 @@ impl Upstream for Service {
     }
 
     fn call(&self, request: &Value) -> Result<Value, Failure> {
-        let account = Account::from_env(&self.env).map_err(Failure::Other)?;
-        let url = format!("{}/mcp", account.issuer);
-        // Never a Keychain dialog from a process an agent started: a secret that needs one reads as signed out.
-        let mut session = match Session::load_quietly(&account) {
-            Ok(s) => s,
-            Err(SessionError::NotSignedIn | SessionError::Expired) => return Err(Failure::Auth),
-            Err(e) => return Err(Failure::Other(e.to_string())),
+        let by = self.signed_in_as();
+        let result = self.call_inner(request);
+        let status = match &result {
+            Ok(_) => Some(true),
+            Err(Failure::Auth) => Some(false),
+            _ => None,
         };
-        let instance = self.inbox.get().and_then(|c| c.instance());
-        let project = self.project_key();
-        let mut headers: Vec<(&str, &str)> = Vec::with_capacity(2);
-        if let Some(i) = instance.as_deref() {
-            headers.push(("Impeccable-Instance", i));
+        if let Some(status) = status {
+            if let Some(p) = self
+                .presence
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .upgrade()
+            {
+                let mut p = p.lock().unwrap_or_else(|e| e.into_inner());
+                // An old request must not undo the current login's authentication result.
+                if self.signed_in_as() == by {
+                    p.tools(status);
+                }
+            }
         }
-        if let Some(p) = project {
-            headers.push((impeccable_account::setup_status::PROJECT_HEADER, p));
-        }
-        match session.call(|client, token| client.post_json_with(&url, token, request.clone(), &headers)) {
-            Ok(reply) => Ok(reply),
-            Err(SessionError::NotSignedIn | SessionError::Expired) => Err(Failure::Auth),
-            // 401: the sign-in is gone. 403 only for a missing scope (the service says `insufficient_scope`): a plan
-            // or workspace refusal is the agent's to read, never a reason to open the browser again.
-            Err(SessionError::Api(ApiError::Status { status: 401, .. })) => Err(Failure::Auth),
-            Err(SessionError::Api(ApiError::Status { status: 403, code })) if code.as_deref() == Some("insufficient_scope") => Err(Failure::Auth),
-            Err(SessionError::Api(ApiError::Status { status: 403, code })) => Err(Failure::Other(match code {
-                Some(code) => format!("Impeccable refused that ({code}). Check your plan and workspace access."),
-                None => "Impeccable refused that. Check your plan and workspace access.".into(),
-            })),
-            Err(SessionError::Api(ApiError::Network(_))) => Err(Failure::Other("Impeccable can’t be reached right now. Try again in a minute.".into())),
-            Err(e) => Err(Failure::Other(e.to_string())),
+        result
+    }
+
+    fn presence(&self, record: std::sync::Weak<Mutex<presence::Presence>>) {
+        *self.presence.lock().unwrap_or_else(|e| e.into_inner()) = record;
+    }
+
+    fn kept_tools_any_login(&self) -> Option<Value> {
+        let kept: Value =
+            serde_json::from_slice(&std::fs::read(self.kept_path("tools/list")?).ok()?).ok()?;
+        Some(kept.get("result")?.clone())
+    }
+
+    fn note_ungranted(&self, prior_login: Option<u64>, failed_login: Option<u64>, request: &Value) {
+        if let (Some(login), Some(taste_scope)) = (failed_login, required_taste_scope(request)) {
+            self.remember_ungranted(login, taste_scope, prior_login);
         }
     }
 
@@ -1249,6 +1909,19 @@ impl Upstream for Service {
     fn signed_in_as(&self) -> Option<u64> {
         let account = Account::from_env(&self.env).ok()?;
         impeccable_account::store::Store::new(&account).state().filter(|s| s.signed_in).map(|s| s.login)
+    }
+
+    fn studio_origins(&self) -> Vec<String> {
+        let Ok(account) = Account::from_env(&self.env) else { return Vec::new() };
+        match account.issuer.as_str() {
+            impeccable_account::config::DEFAULT_ACCOUNT_URL => {
+                vec!["https://app.impeccable.style".into(), "https://impeccable.style".into()]
+            }
+            "https://api.impeccable-staging.style" => {
+                vec!["https://app.impeccable-staging.style".into(), "https://impeccable-staging.style".into()]
+            }
+            other => vec![other.to_string()],
+        }
     }
 
     fn kept(&self, kind: &str) -> Option<Value> {
@@ -1332,7 +2005,7 @@ impl claims::Door for ClaimsDoor {
             Err(SessionError::Api(ApiError::Status { status: 404, .. })) => Err(lease::Answer::Missing),
             // No workspace to claim in, or a field the server won't take: the same body won't do better.
             Err(SessionError::Api(ApiError::Status { status: 400, .. })) => Err(lease::Answer::Rejected),
-            Err(SessionError::Api(ApiError::Status { status: 409, code })) if code.as_deref() == Some("conflict") => Err(lease::Answer::Conflict),
+            Err(SessionError::Api(ApiError::Status { status: 409, code, .. })) if code.as_deref() == Some("conflict") => Err(lease::Answer::Conflict),
             Err(SessionError::Api(ApiError::Status { status: 409, .. })) => Err(lease::Answer::Lapsed),
             Err(_) => Err(lease::Answer::Failed),
         }

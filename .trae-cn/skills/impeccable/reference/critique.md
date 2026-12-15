@@ -17,7 +17,7 @@ Resolve one stable target, run two independent assessments, synthesize a design 
 1. **Resolve the target** to a concrete file path or URL, preferring a source path over a dev-server URL when both refer to the same surface because paths stay stable while ports drift.
 2. **Confirm the target slugs cleanly**:
    ```bash
-   .trae-cn/skills/impeccable/scripts/impeccable critique-storage slug "<resolved-path-or-url>"
+   .trae-cn/skills/impeccable/scripts/impeccable critique-storage slug '<resolved-path-or-url>'
    ```
    Pass the resolved target directly to later commands and never hand-write a slug; if this exits non-zero, skip persistence and trend for this run and continue the critique.
 3. **Read `.impeccable/critique/ignore.md`** if present and silently drop matching findings. It is the only prior-run input the review and its scores consume.
@@ -59,7 +59,7 @@ On web targets, Assessment B is mandatory and must remain isolated from Assessme
 
 CLI scan:
 ```bash
-.trae-cn/skills/impeccable/scripts/impeccable detect --json [target]
+.trae-cn/skills/impeccable/scripts/impeccable detect --json '[target]'
 ```
 Pass markup files or directories as `[target]` (never CSS-only files); skip the CLI scan for URLs and use browser visualization; narrow scope or ask on trees with 500+ scannable files. Exit 0 means no findings and exit 2 means findings; always report what was scanned (files, URLs, and viewports) rather than calling an empty scan clean, because the detector does not judge layout. If the detector is missing or fails to load, report the deterministic scan unavailable and continue with browser and manual review.
 
@@ -70,7 +70,7 @@ Browser visualization is required for viewable targets when browser automation i
 4. If no `[impeccable]` line appears, or only `detector core unavailable` appears, inspect unfiltered console logs: on a CSP violation for `detect.js` or WebAssembly, report `overlay blocked by CSP`, suggest serving without that header without proxying or stripping headers yourself, and skip remaining pages; otherwise report the observed error as the fallback signal.
 5. On multi-view targets, inject across 3 to 5 representative pages.
 
-**Desktop apps** (Electron, NW.js, CEF, WebView2): launch with a local-only DevTools port (`--remote-debugging-port=9222`, or `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` on WebView2, bound to 127.0.0.1 with test data), seed the state with the window visible on screen so pixel contrast reads run, scan with `.trae-cn/skills/impeccable/scripts/impeccable detect --cdp 9222 --target <URL or title fragment> --json`, and capture screenshots via CDP (`Page.captureScreenshot`) without a live-server overlay. Run A then B in turns and restore the window state after each. Tauri on macOS (WKWebView) and Linux (WebKitGTK) expose no CDP: run Assessment A and the source scan only and note so in Run Notes.
+**Desktop apps** (Electron, NW.js, CEF, WebView2): launch with a local-only DevTools port (`--remote-debugging-port=9222`, or `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` on WebView2, bound to 127.0.0.1 with test data), seed the state with the window visible on screen so pixel contrast reads run, scan with `.trae-cn/skills/impeccable/scripts/impeccable detect --cdp 9222 --target '<URL or title fragment>' --json`, and capture screenshots via CDP (`Page.captureScreenshot`) without a live-server overlay. Run A then B in turns and restore the window state after each. Tauri on macOS (WKWebView) and Linux (WebKitGTK) expose no CDP: run Assessment A and the source scan only and note so in Run Notes.
 
 Return CLI findings and counts, browser console findings, false positives, and skipped or failed browser steps with concrete reasons. Reuse usable CLI findings from Assessment B instead of rerunning `impeccable detect` in the parent.
 
@@ -159,13 +159,13 @@ Save the report to `.impeccable/critique/` so `/impeccable polish` can inherit i
 2. Write the metadata JSON below to a second temp file with your file tool (with shell only, use a quoted heredoc; never put page text in a shell command), then run the write command:
    ```
    {"target":"<user phrasing>","title":"<page title, or empty>","url":"<http(s) URL you viewed, or empty>","pr":"<PR number checked out, or empty>","heuristics":[{"n":<1-10>,"score":<0-4>}],"total_score":<n>,"max_score":<n>,"na_heuristics":"<comma-separated numbers, or empty>","p0_count":<n>,"p1_count":<n>,"p2_count":<n>,"p3_count":<n>}
-   .trae-cn/skills/impeccable/scripts/impeccable critique-storage write "<resolved target>" <body-file> --meta <meta-file>
+   .trae-cn/skills/impeccable/scripts/impeccable critique-storage write '<resolved target>' <body-file> --meta <meta-file>
    ```
    Use the observed `<title>` or first h1 for `title`, omit N/A heuristics, set `max_score` to the applicable maximum, and count `p*_count` from All Findings. For local files the helper records an exact content fingerprint so polish detects edits. Leave the saved file open on disk (polish closes it). Echo any `Saved to Impeccable: <link>`, `Not saved to Impeccable: <reason>`, or the Pro history line (including detect's `savedTo`) word for word; `REPORTS OFF:` skips trend reading.
 3. Delete both temp files regardless of outcome (report `temp-file cleanup failed: <reason>` if deletion fails, without blocking).
 4. **Read the trend** for context:
    ```bash
-   .trae-cn/skills/impeccable/scripts/impeccable critique-storage trend "<resolved target>" 5
+   .trae-cn/skills/impeccable/scripts/impeccable critique-storage trend '<resolved target>' 5
    ```
    Append one human-readable line before the questions (never dump helper JSON):
    > **Trend for `<slug>` (last 5 runs): 24 → 28 → 32 → 29 → 32 (out of 40)**

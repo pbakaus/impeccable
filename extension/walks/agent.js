@@ -17,12 +17,13 @@
 // The person's Allow comes from the side panel only, never from the page. How it ends: Stop, the tab
 // closing, `browser_end`, the agent going away, the host going away, ten minutes idle, or an hour in all.
 import { AGENT, DEVICES, ops, releaseMouse, stopOpening, walk, hooks } from './driver.js';
-import { askSite } from './control.js';
+import { askSite, askingJourney, withdrawJourney } from './control.js';
 import { sync as rulesNow } from './net-hold.js';
 import { isConsentPage, isOwnPage, webOrigin } from './guard.js';
 import { current, dispatch, onView } from './store.js';
 import { isLive } from './view.js';
 import { COPY } from './panel/copy.js';
+import { closeTabPanel, openTabPanel } from './toolbar.js';
 import { BUILD } from '../shared/build.js';
 
 export const HOST = 'style.impeccable.browser';
@@ -104,18 +105,27 @@ export const removeSite = (origin) => editSites((now) => now.filter((kept) => ke
 
 /**
  * Whether the agent may use `origin`: allowed for this session, always allowed, or the person says so now. By exact
- * scheme, host and port: one site's Allow covers none of its neighbours.
+ * scheme, host and port: one site's Allow covers none of its neighbours. Distinguishes an explicit No (`denied`) from
+ * nobody answering before the timeout (`timeout`) and an ended wait (`void`).
  */
 async function mayUse(origin) {
-  if (session.allowed.includes(origin)) return allow(origin);
-  if (!askNext && (await alwaysSites()).includes(origin)) return allow(origin);
+  if (session.allowed.includes(origin)) { allow(origin); return 'allowed'; }
+  if (!askNext && (await alwaysSites()).includes(origin)) { allow(origin); return 'allowed'; }
   const host = new URL(origin).host;
   const stopNotice = notice(host);
   const said = await askSite(host).finally(stopNotice);
   if (said === 'once' || said === 'always') askNext = false;
   if (said === 'always') await addSite(origin);
-  if (said !== 'once' && said !== 'always') return false;
-  return allow(origin);
+  if (said === 'once' || said === 'always') { allow(origin); return 'allowed'; }
+  if (said === 'timeout') return 'timeout';
+  if (said === 'no') return 'denied';
+  return 'void';
+}
+function siteRefusal(outcome, origin) {
+  const host = new URL(origin).host;
+  if (outcome === 'timeout') return refused(`No answer in time to allow ${host}. Ask the person to check Chrome and try again.`);
+  if (outcome === 'void') return refused(`The request to allow ${host} ended before it was answered.`);
+  return refused(`The person didn’t allow ${host}.`);
 }
 /** The session may use `origin`, and so may its open tab (guard.js holds the tab to `walk.allowed`). */
 function allow(origin) {
@@ -133,9 +143,17 @@ function logged(did) {
 
 /** The page's accessibility tree as the agent reads it: one line a node, a [ref] on each control, cut at its size. */
 async function treeText() {
-  const { value } = await ops.hear({ what: 'tree' });
-  const nodes = new Map((value?.nodes ?? []).map((n) => [n.nodeId, n]));
-  const root = value?.nodes?.find((n) => !n.parentId && n.role?.value === 'RootWebArea') ?? value?.nodes?.[0];
+  let { value } = await ops.hear({ what: 'tree' });
+  if (value?.unavailable || !Array.isArray(value?.nodes) || !value.nodes.length) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    ({ value } = await ops.hear({ what: 'tree' }));
+  }
+  if (value?.unavailable || !Array.isArray(value?.nodes) || !value.nodes.length) {
+    refs = new Map();
+    return null;
+  }
+  const nodes = new Map(value.nodes.map((n) => [n.nodeId, n]));
+  const root = value.nodes.find((n) => !n.parentId && n.role?.value === 'RootWebArea') ?? value.nodes[0];
   const CONTROLS = new Set(['link', 'button', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'listbox', 'option', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'switch', 'slider', 'spinbutton', 'treeitem']);
   const QUIET = new Set(['generic', 'none', 'InlineTextBox', 'LineBreak', 'presentation']);
   refs = new Map();
@@ -152,7 +170,8 @@ async function treeText() {
       const ref = CONTROLS.has(role) && Number.isInteger(node.backendDOMNodeId) ? node.backendDOMNodeId : null;
       if (ref !== null) refs.set(ref, name || role);
       const val = node.value?.value;
-      const line = `${'  '.repeat(depth)}${role}${name ? ` "${name}"` : ''}${node.secret ? ' (may hold a password, card or code: not read)' : ''}${val !== undefined && val !== '' ? ` = "${String(val).slice(0, 80)}"` : ''}${ref !== null ? ` [${ref}]` : ''}`;
+      const hidden = node.secret ? ' (may hold a password, card or code: not read)' : node.withheld ? ' (name hidden)' : '';
+      const line = `${'  '.repeat(depth)}${role}${name ? ` "${name}"` : ''}${hidden}${val !== undefined && val !== '' ? ` = "${String(val).slice(0, 80)}"` : ''}${ref !== null ? ` [${ref}]` : ''}`;
       size += line.length + 1;
       if (size > TREE_CHARS) { cut = true; return; }
       lines.push(line);
@@ -169,7 +188,9 @@ async function treeText() {
 async function page(note = '') {
   const tab = await chrome.tabs.get(walk.tabId).catch(() => null);
   const head = `${tab?.title ? `${tab.title.slice(0, 200)}\n` : ''}${walk.url}`;
-  return text(`${note ? `${note}\n` : ''}${head}\n\n${await treeText()}`);
+  const tree = await treeText();
+  if (tree === null) return refused(`${note ? `${note}\n` : ''}${head}\n\nThe accessibility tree could not be read right now. Try again in a moment, or take a screenshot.`);
+  return text(`${note ? `${note}\n` : ''}${head}\n\n${tree}`);
 }
 
 /** Midpoint of a control by its ref at the current scroll position (without scrolling). */
@@ -223,13 +244,16 @@ async function open(url) {
   if (isOwnPage(url, true)) return refused('Impeccable’s own pages don’t open for agents.');
   if (isConsentPage(url)) return refused(CONSENT_LINE);
   if (walk?.agent) return go(url);
+  // A waiting journey's question in the side panel only offers one: it gives way to the agent.
+  withdrawJourney();
   if (isLive(current())) return refused('A journey is using the browser right now. Try again when it has finished.');
   if (!session.started) {
     await notePanel();
     dispatch({ type: 'agent', name: session.name, site: origin });
   }
   try {
-    if (!(await mayUse(origin))) { endWaiting(); return refused(`The person didn’t allow ${new URL(origin).host}.`); }
+    const ok = await mayUse(origin);
+    if (ok !== 'allowed') { endWaiting(); return siteRefusal(ok, origin); }
     session.opening = true;
     await ops.open({ url, name: session.name, allow: [...session.allowed], free: true, helpers: true, [AGENT]: true });
   } catch (err) {
@@ -250,34 +274,110 @@ function endWaiting() {
   leavePanel();
 }
 
-/** The notice, and the icon's mark, while a site question waits: an agent asks while the person is elsewhere. */
+/** The notice, the icon's mark, and a focused approval window (when the side panel didn't open) while a site question waits. */
 const NOTICE = 'impeccable-agent-site';
+const ASK_BADGE_BG = '#d97706';
+const ASK_BADGE_FG = '#ffffff';
+let promptWindowId = null;
+chrome.windows?.onRemoved?.addListener((id) => {
+  if (id === promptWindowId) promptWindowId = null;
+});
 function notice(host) {
+  let done = false;
+  let ownPromptId = null;
+  const agent = session?.name ?? 'Your agent';
+  // Tell the local MCP relay that Chrome is waiting on a site approval so it can nudge Loop (older relays ignore frames without `id`).
+  post(port, { event: 'ask-site', host, agent });
   void Promise.resolve(chrome.notifications?.create(NOTICE, { type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon-128.png'), requireInteraction: true,
     title: COPY.yourAgent.notice(session?.name, host), message: COPY.yourAgent.noticeHow })).catch(() => undefined);
+  void Promise.resolve(chrome.action.setBadgeBackgroundColor?.({ color: ASK_BADGE_BG })).catch(() => undefined);
+  void Promise.resolve(chrome.action.setBadgeTextColor?.({ color: ASK_BADGE_FG })).catch(() => undefined);
   void Promise.resolve(chrome.action.setBadgeText({ text: '?' })).catch(() => undefined);
+  // Chrome refuses sidePanel.open() without a user gesture, and panels are tab-scoped (ops.open activates a new tab),
+  // so check live SIDE_PANEL contexts on the active tab now rather than trusting session-start state.
+  void (async () => {
+    const [contexts, [front] = []] = await Promise.all([
+      Promise.resolve(chrome.runtime.getContexts?.({ contextTypes: ['SIDE_PANEL'] })).catch(() => null),
+      Promise.resolve(chrome.tabs?.query?.({ active: true, lastFocusedWindow: true })).catch(() => []),
+    ]);
+    if (done) return;
+    const activeWindowId = front?.windowId ?? panelBefore?.windowId ?? null;
+    const activeTabId = (walk?.agent && Number.isInteger(walk.tabId)) ? walk.tabId : (front?.id ?? null);
+    const livePanel = (activeTabId !== null && Boolean(panelBefore?.openedTabs?.has(activeTabId)))
+      || (Array.isArray(contexts) && contexts.some((ctx) =>
+        (activeWindowId === null || ctx.windowId === activeWindowId)
+        && (ctx.tabId == null || ctx.tabId === -1 || (activeTabId !== null && ctx.tabId === activeTabId))));
+    if (livePanel) {
+      if (Number.isInteger(activeWindowId)) {
+        void Promise.resolve(chrome.windows?.update?.(activeWindowId, { focused: true })).catch(() => undefined);
+      }
+      return;
+    }
+    if (typeof chrome.windows?.create !== 'function') return;
+    const win = await Promise.resolve(chrome.windows.create({
+      url: chrome.runtime.getURL('walks/panel/panel.html?prompt=site'),
+      type: 'popup',
+      focused: true,
+      width: 380,
+      height: 440,
+    })).catch(() => null);
+    if (!Number.isInteger(win?.id)) return;
+    if (done) {
+      void Promise.resolve(chrome.windows.remove?.(win.id)).catch(() => undefined);
+      return;
+    }
+    ownPromptId = win.id;
+    promptWindowId = win.id;
+  })();
   return () => {
+    done = true;
+    post(port, { event: 'ask-site-done', host });
+    const winId = ownPromptId;
+    ownPromptId = null;
+    if (winId !== null) {
+      if (promptWindowId === winId) promptWindowId = null;
+      void Promise.resolve(chrome.windows?.remove?.(winId)).catch(() => undefined);
+    }
     void Promise.resolve(chrome.notifications?.clear(NOTICE)).catch(() => undefined);
     void Promise.resolve(chrome.action.setBadgeText({ text: '' })).catch(() => undefined);
   };
 }
-// The person's click on the notice is their press: the side panel opens where the agent works, with the question.
+// The person's click on the notice is their press: focus the approval popup if open and open the side panel on the agent's tab.
 chrome.notifications?.onClicked.addListener((id) => {
   if (id !== NOTICE) return;
-  void chrome.windows?.getLastFocused?.().then((w) => chrome.sidePanel.open({ windowId: panelBefore?.windowId ?? w.id })).catch(() => undefined);
+  if (promptWindowId !== null) {
+    void Promise.resolve(chrome.windows?.update?.(promptWindowId, { focused: true })).catch(() => undefined);
+  }
+  const targetTabId = (walk?.agent && Number.isInteger(walk.tabId)) ? walk.tabId : Number.isInteger(panelBefore?.tabId) ? panelBefore.tabId : null;
+  if (targetTabId !== null) {
+    if (panelBefore && !(panelBefore.open && targetTabId === panelBefore.tabId)) panelBefore.openedTabs.add(targetTabId);
+    void openTabPanel(targetTabId);
+  } else {
+    void chrome.tabs?.query?.({ active: true, lastFocusedWindow: true }).then(([front]) => {
+      if (!Number.isInteger(front?.id)) return;
+      if (panelBefore && !(panelBefore.open && front.id === panelBefore.tabId)) panelBefore.openedTabs.add(front.id);
+      return openTabPanel(front.id);
+    }).catch(() => undefined);
+  }
   void Promise.resolve(chrome.notifications.clear(NOTICE)).catch(() => undefined);
 });
 
-/** At the session's start: was the side panel open? If not, it opens for the run (where Chrome lets it). */
+/** At the session's start: was the side panel open? If not, it opens for the active tab during the run (where Chrome lets it). */
 async function notePanel() {
   if (panelBefore) return;
   const open = await Promise.resolve(chrome.runtime.getContexts?.({ contextTypes: ['SIDE_PANEL'] })).catch(() => null);
   const [front] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
   const windowId = front?.windowId ?? null;
-  // The panel of the agent's own window: one open in another window is that window's.
-  panelBefore = { open: Array.isArray(open) && open.some((context) => context.windowId === windowId), windowId };
+  const tabId = front?.id ?? null;
+  // The panel of the agent's own tab: one open in another window or another tab is that tab's.
+  panelBefore = {
+    open: Array.isArray(open) && open.some((context) => context.windowId === windowId && (context.tabId == null || context.tabId === -1 || context.tabId === tabId)),
+    windowId,
+    tabId,
+    openedTabs: new Set(),
+  };
   // Chrome may want a press of the person's for this: then the toolbar icon opens it, as for any question.
-  if (!panelBefore.open && panelBefore.windowId !== null) await Promise.resolve(chrome.sidePanel?.open?.({ windowId: panelBefore.windowId })).catch(() => undefined);
+  if (!panelBefore.open && tabId !== null && await openTabPanel(tabId)) panelBefore.openedTabs.add(tabId);
 }
 
 /** At the session's end: the panel as it was before, its default view or closed. */
@@ -285,10 +385,9 @@ function leavePanel() {
   dispatch({ type: 'agent-over' });
   const was = panelBefore;
   panelBefore = null;
-  if (!was || was.open || was.windowId === null) return;
-  if (typeof chrome.sidePanel?.close === 'function') void Promise.resolve(chrome.sidePanel.close({ windowId: was.windowId })).catch(() => undefined);
-  // A Chrome without `sidePanel.close`: that window's panel closes itself (panel.js), and no other.
-  else void Promise.resolve(chrome.runtime.sendMessage({ agentPanel: 'close', windowId: was.windowId })).catch(() => undefined);
+  if (!was) return;
+  for (const tabId of was.openedTabs) closeTabPanel(tabId, was.windowId);
+  if (!was.open && was.openedTabs.size === 0 && was.tabId === null && was.windowId !== null) closeTabPanel(null, was.windowId);
 }
 
 async function go(url) {
@@ -296,7 +395,8 @@ async function go(url) {
   if (!origin) return refused('Only http and https addresses open.');
   if (isOwnPage(url, true)) return refused('Impeccable’s own pages don’t open for agents.');
   if (isConsentPage(url)) return refused(CONSENT_LINE);
-  if (!(await mayUse(origin))) return refused(`The person didn’t allow ${new URL(origin).host}.`);
+  const ok = await mayUse(origin);
+  if (ok !== 'allowed') return siteRefusal(ok, origin);
   // Chrome's own rules for the newly allowed site are up before the tab goes there (net-hold.js).
   await rulesNow();
   await ops.goto({ url, waitUntil: 'load', timeout: LOAD_MS });
@@ -564,7 +664,7 @@ function stop() {
 // agent waits for its first Allow, when no tab closes at all. An agent that leaves meanwhile can't undo it.
 let agentLive = false;
 onView((view) => {
-  if (agentLive && view.state === 'stopped') stop();
+  if (agentLive && view.state === 'stopped' && !askingJourney()) stop();
   agentLive = view.agent && isLive(view);
 });
 

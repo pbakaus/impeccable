@@ -60,6 +60,23 @@ pub const MCP_SCOPES: [&str; 8] = [
 /// name the same issuer, offer S256 and the `iss` response parameter, and
 /// keep its token endpoints on the issuer's own origin.
 pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> {
+    match metadata_inner(client, account) {
+        Ok((meta, critique_uploads)) => {
+            crate::critiques::keep_uploads_offered(account, critique_uploads, true);
+            Ok(meta)
+        }
+        Err(e) => {
+            // Any failed, mismatched, or incomplete metadata read must fail closed and
+            // overwrite any previously cached `true` rather than leaving it active.
+            if account.dir().is_dir() {
+                crate::critiques::keep_uploads_offered(account, false, false);
+            }
+            Err(e)
+        }
+    }
+}
+
+fn metadata_inner(client: &Client, account: &Account) -> Result<(Metadata, bool), String> {
     let url = format!("{}/.well-known/oauth-authorization-server", account.issuer);
     let doc = client
         .get_json(&url, None)
@@ -87,52 +104,59 @@ pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> 
     // `impeccable_taste_beta: false` (GA). Missing or malformed metadata fails
     // closed so older or unknown servers never receive unsolicited Taste scope requests.
     let taste_beta = doc.get("impeccable_taste_beta") != Some(&serde_json::Value::Bool(false));
+    let critique_uploads =
+        doc.get(crate::critiques::CRITIQUE_UPLOADS_FIELD) == Some(&serde_json::Value::Bool(true));
     match (authorization_endpoint, token_endpoint) {
-        (Some(authorization_endpoint), Some(token_endpoint)) => Ok(Metadata {
-            authorization_endpoint,
-            token_endpoint,
-            revocation_endpoint,
-            setup: doc
-                .get("scopes_supported")
-                .and_then(|v| v.as_array())
-                .is_some_and(|a| a.iter().any(|s| s == "setup:write")),
-            taste: !taste_beta
-                && doc.get("scopes_supported").and_then(|v| v.as_array())
-                    .is_some_and(|a| a.iter().any(|s| s == TASTE_READ_SCOPE)),
-            taste_beta,
-            design: doc
-                .get("scopes_supported")
-                .and_then(|v| v.as_array())
-                .is_some_and(|a| a.iter().any(|s| s == DESIGN_SCOPE)),
-            design_read: doc
-                .get("scopes_supported")
-                .and_then(|v| v.as_array())
-                .is_some_and(|a| a.iter().any(|s| s == DESIGN_READ_SCOPE)),
-            critiques: doc
-                .get("scopes_supported")
-                .and_then(|v| v.as_array())
-                .is_some_and(|a| a.iter().any(|s| s == CRITIQUES_SCOPE)),
-            worlds: doc
-                .get("scopes_supported")
-                .and_then(|v| v.as_array())
-                .is_some_and(|a| a.iter().any(|s| s == WORLDS_SCOPE)),
-            journeys: doc
-                .get("scopes_supported")
-                .and_then(|v| v.as_array())
-                .is_some_and(|a| a.iter().any(|s| s == JOURNEYS_SCOPE)),
-            mcp: if doc.get("impeccable_cli_mcp") == Some(&serde_json::Value::Bool(true)) {
-                let listed = doc.get("scopes_supported").and_then(|v| v.as_array());
-                MCP_SCOPES
-                    .into_iter()
-                    .filter(|m| {
-                        !(taste_beta && matches!(*m, TASTE_READ_SCOPE | "taste:write"))
-                            && listed.is_some_and(|a| a.iter().any(|s| s == m))
-                    })
-                    .collect()
-            } else {
-                Vec::new()
+        (Some(authorization_endpoint), Some(token_endpoint)) => Ok((
+            Metadata {
+                authorization_endpoint,
+                token_endpoint,
+                revocation_endpoint,
+                setup: doc
+                    .get("scopes_supported")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| a.iter().any(|s| s == "setup:write")),
+                taste: !taste_beta
+                    && doc
+                        .get("scopes_supported")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|a| a.iter().any(|s| s == TASTE_READ_SCOPE)),
+                taste_beta,
+                design: doc
+                    .get("scopes_supported")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| a.iter().any(|s| s == DESIGN_SCOPE)),
+                design_read: doc
+                    .get("scopes_supported")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| a.iter().any(|s| s == DESIGN_READ_SCOPE)),
+                critiques: doc
+                    .get("scopes_supported")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| a.iter().any(|s| s == CRITIQUES_SCOPE)),
+                worlds: doc
+                    .get("scopes_supported")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| a.iter().any(|s| s == WORLDS_SCOPE)),
+                journeys: doc
+                    .get("scopes_supported")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| a.iter().any(|s| s == JOURNEYS_SCOPE)),
+                mcp: if doc.get("impeccable_cli_mcp") == Some(&serde_json::Value::Bool(true)) {
+                    let listed = doc.get("scopes_supported").and_then(|v| v.as_array());
+                    MCP_SCOPES
+                        .into_iter()
+                        .filter(|m| {
+                            !(taste_beta && matches!(*m, TASTE_READ_SCOPE | "taste:write"))
+                                && listed.is_some_and(|a| a.iter().any(|s| s == m))
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                },
             },
-        }),
+            critique_uploads,
+        )),
         _ => Err("the account service's sign-in settings are incomplete".into()),
     }
 }
@@ -952,6 +976,61 @@ mod omitted_scope_regressions {
                 requested.split_whitespace().any(|s| s == "needs-you:read"),
                 "{label}: {requested}"
             );
+        }
+    }
+
+    #[test]
+    fn failed_or_mismatched_metadata_clears_cached_critique_uploads_flag() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let cases: &[(&str, &str, &str)] = &[
+            ("http 500", "HTTP/1.1 500 Internal Server Error", "{}"),
+            (
+                "mismatched issuer",
+                "HTTP/1.1 200 OK",
+                r#"{"issuer":"https://evil.example","impeccable_critique_uploads":true}"#,
+            ),
+            (
+                "incomplete endpoints",
+                "HTTP/1.1 200 OK",
+                r#"{"issuer":"__ISSUER__","code_challenge_methods_supported":["S256"],"authorization_response_iss_parameter_supported":true,"impeccable_critique_uploads":true}"#,
+            ),
+        ];
+
+        for (label, status, body_tpl) in cases {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let issuer = format!("http://{addr}");
+            let body = body_tpl.replace("__ISSUER__", &issuer);
+            let status = (*status).to_string();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let _ = write!(
+                    stream,
+                    "{status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len(),
+                );
+            });
+            let home = std::env::temp_dir().join(format!(
+                "oauth-meta-fail-clear-{}",
+                random_b64(12)
+            ));
+            let account = Account {
+                issuer,
+                home: home.clone(),
+            };
+            crate::critiques::keep_uploads_offered(&account, true, true);
+            assert!(crate::critiques::uploads_offered_for(&account), "{label}: seeded true");
+            assert!(metadata(&Client::new(&account), &account).is_err(), "{label}: must error");
+            server.join().unwrap();
+            assert!(
+                !crate::critiques::uploads_offered_for(&account),
+                "{label}: failed/invalid metadata must overwrite cached true with false"
+            );
+            let _ = std::fs::remove_dir_all(&home);
         }
     }
 }

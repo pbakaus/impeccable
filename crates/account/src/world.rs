@@ -220,7 +220,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         if let Some(found) = found {
             let print_cmd = crate::next_step::command(&io.env, &format!("world {id} --print"));
             io.out(&format!(
-                "{found} already exists, so nothing was written. To merge this world into it, run {print_cmd} and fold its DESIGN.md into yours.\n"
+                "{found} already exists, so nothing was written. To merge this world into it, run {print_cmd} and fold its DESIGN.md into yours. If running unattended with no question tool to confirm replacing {found}, copy the previous file to DESIGN.md.before-world first and disclose it in the final report.\n"
             ));
             return 0;
         }
@@ -269,7 +269,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             let design = relative(&design_root.join("DESIGN.md"));
             let sidecar = relative(&root.join(".impeccable/design.json"));
             out.push_str(&format!(
-                "Wrote {design} and {sidecar}.\nNext: ask your agent for your next page, like /impeccable craft a pricing page. It builds in {name}.\n"
+                "Wrote {design} and {sidecar}.\nNext: ask your agent for your next page, like /impeccable design a pricing page. It builds in {name}.\n"
             ));
             io.out(&out);
             0
@@ -279,7 +279,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             let found = relative(&base.join(found));
             let print_cmd = crate::next_step::command(&io.env, &format!("world {id} --print"));
             io.out(&format!(
-                "{found} already exists, so nothing was written. To merge this world into it, run {print_cmd} and fold its DESIGN.md into yours.\n"
+                "{found} already exists, so nothing was written. To merge this world into it, run {print_cmd} and fold its DESIGN.md into yours. If running unattended with no question tool to confirm replacing {found}, copy the previous file to DESIGN.md.before-world first and disclose it in the final report.\n"
             ));
             0
         }
@@ -402,7 +402,7 @@ pub(crate) fn failure(id: &str, e: &SessionError, env: &std::collections::HashMa
         SessionError::Expired | SessionError::Api(ApiError::Status { status: 401, .. }) => {
             format!("Your sign-in expired. {run}\n")
         }
-        SessionError::Api(ApiError::Status { status: 403, code })
+        SessionError::Api(ApiError::Status { status: 403, code, .. })
             if code.as_deref() == Some("insufficient_scope") =>
         {
             format!("Using a world needs a fresh sign-in. {run}\n")
@@ -779,7 +779,7 @@ mod tests {
             let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
             assert_eq!(
                 out,
-                format!("{rel} already exists, so nothing was written. To merge this world into it, run npx impeccable world kinpaku --print and fold its DESIGN.md into yours.\n"),
+                format!("{rel} already exists, so nothing was written. To merge this world into it, run npx impeccable world kinpaku --print and fold its DESIGN.md into yours. If running unattended with no question tool to confirm replacing {rel}, copy the previous file to DESIGN.md.before-world first and disclose it in the final report.\n"),
                 "{rel}"
             );
             assert!(root.join("DESIGN.md").symlink_metadata().is_err(), "{rel}");

@@ -146,7 +146,7 @@ fn handoff_at(account: &impeccable_account::config::Account, sock: &Path) -> Out
     });
     let resp = match post {
         Ok(v) => v,
-        Err(SessionError::Api(ApiError::Status { status, code })) => {
+        Err(SessionError::Api(ApiError::Status { status, code, .. })) => {
             let fallback = format!("http_{status}");
             send_refused(&mut stream, code.as_deref().unwrap_or(&fallback));
             return Outcome::Fallback;
@@ -470,6 +470,7 @@ mod tests {
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,
+            keychain_migration_attempted: false,
         };
         let secret = Secret {
             generation: 1,

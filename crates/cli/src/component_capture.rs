@@ -87,12 +87,15 @@ pub(crate) fn render_page(
         let supported = r#"(()=>{if((!ASSEMBLED&&document.scripts.length)||document.querySelector('iframe,frame,object,embed,canvas'))throw Error('Component capture requires static HTML/CSS/SVG; script, frame and canvas components need a supported capture adapter.');return true;})()"#
             .replace("ASSEMBLED", if assembled { "true" } else { "false" });
         page.evaluate_value_in_world(&world, &supported).map_err(|e|e.message)?;
-        let inspect = r#"(async()=>{
-          await Promise.race([(async()=>{await document.fonts.ready;const failed=await Promise.all([...document.images].map(async i=>{try{await i.decode();return null;}catch{const src=i.currentSrc||i.getAttribute('src')||'(missing src)';return src.startsWith('data:')?'(inline image)':new URL(src,location.href).pathname;}}));if(failed.some(Boolean))throw Error('Images failed to decode: '+[...new Set(failed.filter(Boolean))].join(', ')+'. Check dependencies for missing or invalid images.');})(),new Promise((_,reject)=>setTimeout(()=>reject(Error('component resources did not settle')),5000))]);
-          if([...document.fonts].some(f=>f.status==='error'))throw Error('A component font failed to load.');
+        let inspect = format!(
+            r#"(async()=>{{
+          await Promise.race([(async()=>{{await document.fonts.ready;const failed=await Promise.all([...document.images].map(async i=>{{try{{await i.decode();return null;}}catch{{const src=i.currentSrc||i.getAttribute('src')||'(missing src)';return src.startsWith('data:')?'(inline image)':new URL(src,location.href).pathname;}}}}));if(failed.some(Boolean))throw Error('Images failed to decode: '+[...new Set(failed.filter(Boolean))].join(', ')+'. Check dependencies for missing or invalid images.');}})(),new Promise((_,reject)=>setTimeout(()=>reject(Error('component resources did not settle')),5000))]);
+          if(({})())throw Error('A component font failed to load.');
           if(document.getAnimations().some(a=>a.playState==='running'))throw Error('Component is animated; provide its static review state.');
-          return {html:document.documentElement.outerHTML,svg:document.querySelectorAll('svg').length,images:document.images.length,controls:document.querySelectorAll('button,input,select,textarea,a[href]').length};
-        })()"#.replace("ASSEMBLED", if assembled { "true" } else { "false" });
+          return {{html:document.documentElement.outerHTML,svg:document.querySelectorAll('svg').length,images:document.images.length,controls:document.querySelectorAll('button,input,select,textarea,a[href]').length}};
+        }})()"#,
+            include_str!("component_font_errors.js")
+        );
         let dom=page.evaluate_value_in_world(&world,&inspect).map_err(|e|e.message)?;
         // Only the entry capture asks; review proofs keep their shape.
         let raster_coverage = if measure_raster {

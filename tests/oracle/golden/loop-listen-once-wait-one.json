@@ -1,0 +1,7 @@
+{
+  "stdout": "",
+  "stderr": "--once and --wait-one cannot be used together.\n",
+  "exit": 1,
+  "signal": null,
+  "files": {}
+}

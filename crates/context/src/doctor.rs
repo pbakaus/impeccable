@@ -302,6 +302,18 @@ pub fn report_for_skills(skill_dirs: &[String], cwd: &str, env: &Env) -> Option<
 }
 
 pub fn run(args: &[String], io: &mut Io) -> i32 {
+    run_with_stale_binaries(args, io, &[], "")
+}
+
+/// [`run`], also reporting any older `impeccable` executables discovered on
+/// `PATH` as `stale-path-binary` findings (and in `staleBinaries` when
+/// `--json` is passed and the list is non-empty).
+pub fn run_with_stale_binaries(
+    args: &[String],
+    io: &mut Io,
+    stale_binaries: &[(String, String)],
+    current_version: &str,
+) -> i32 {
     let cwd = io.cwd.to_string_lossy().into_owned();
     let env = io.env.clone();
     let provider = crate::provider::detect(&env, &cwd);
@@ -317,7 +329,22 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         io.out(&format!("{}\n", usage()));
         return 0;
     }
-    let report = collect(&cwd, &target, &env, &provider);
+    let mut report = collect(&cwd, &target, &env, &provider);
+    for (path, version) in stale_binaries {
+        let cur = if current_version.is_empty() {
+            String::new()
+        } else {
+            format!(" (current is {current_version})")
+        };
+        report.findings.push(Finding {
+            id: "stale-path-binary".to_string(),
+            artifact: "cli".to_string(),
+            severity: "mention",
+            path: Some(path.clone()),
+            summary: format!("Older impeccable engine ({version}) found on PATH at {path}{cur}."),
+            fix: format!("Remove or update {path} so tools and scripts don't run the older engine."),
+        });
+    }
     let fixes = if flags.fix { Some(apply_fixes(&report)) } else { None };
     if flags.json {
         let mut m = Map::new();
@@ -330,6 +357,22 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         m.insert("ruleRegistryAvailable".into(), Value::Bool(report.rule_registry_available));
         m.insert("findings".into(), Value::Array(report.findings.iter().map(|f| f.to_value()).collect()));
         m.insert("workspaces".into(), Value::Array(report.workspaces.iter().map(|w| w.to_value()).collect()));
+        if !stale_binaries.is_empty() {
+            m.insert(
+                "staleBinaries".into(),
+                Value::Array(
+                    stale_binaries
+                        .iter()
+                        .map(|(path, version)| {
+                            let mut e = Map::new();
+                            e.insert("path".into(), Value::String(path.clone()));
+                            e.insert("version".into(), Value::String(version.clone()));
+                            Value::Object(e)
+                        })
+                        .collect(),
+                ),
+            );
+        }
         if let Some(f) = &fixes {
             let mut fm = Map::new();
             fm.insert("applied".into(), Value::Array(f.applied.iter().cloned().map(Value::String).collect()));
@@ -391,6 +434,36 @@ mod tests {
         assert!(!missing.findings.iter().any(|f| f.id == "design-md-sprawl"));
         let finding = missing.findings.iter().find(|f| f.id == "design-archive-missing").unwrap();
         assert!(finding.summary.contains(".impeccable/design-full.md"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn crlf_product_md_stamp_is_recognized_and_fix_preserves_crlf() {
+        let root = std::env::temp_dir().join(format!("impeccable-doctor-crlf-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let stamped_crlf = "# Title\r\n\r\n<!-- impeccable:product-schema 1 -->\r\n\r\nbody\r\n";
+        std::fs::write(root.join("PRODUCT.md"), stamped_crlf).unwrap();
+        let cwd = root.to_string_lossy();
+        let target = crate::target_args::parse_target_options(&[], true).unwrap();
+        let env = Env::new();
+        let provider = crate::provider::detect(&env, &cwd);
+        let report = collect(&cwd, &target, &env, &provider);
+        assert!(
+            !report.findings.iter().any(|f| f.id == "product-schema-legacy"),
+            "CRLF PRODUCT.md with stamp must not report product-schema-legacy: {:?}",
+            report.findings.iter().map(|f| &f.id).collect::<Vec<_>>()
+        );
+
+        // Unstamped CRLF PRODUCT.md with v4 sections is auto-stamped by doctor --fix without introducing bare LF.
+        let unstamped_crlf = "# Title\r\n\r\n## Positioning\r\n\r\nClear.\r\n";
+        std::fs::write(root.join("PRODUCT.md"), unstamped_crlf).unwrap();
+        let (mut io, cap) = Io::captured("", root.clone(), env.clone());
+        let args = vec!["--fix".into(), "--json".into()];
+        assert_eq!(run(&args, &mut io), 0, "{}", String::from_utf8_lossy(&cap.stderr.borrow()));
+        let fixed = std::fs::read_to_string(root.join("PRODUCT.md")).unwrap();
+        assert!(fixed.contains("<!-- impeccable:product-schema 1 -->\r\n"), "{fixed:?}");
+        assert!(!fixed.replace("\r\n", "").contains('\n'), "doctor --fix must preserve pure CRLF: {fixed:?}");
+
         std::fs::remove_dir_all(root).unwrap();
     }
 }

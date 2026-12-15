@@ -1532,8 +1532,8 @@ fn responsive_escalation_after_acceptance_routes_to_the_user_not_a_new_review() 
     let mut state = json!({"phases":{"responsive":{}}});
     let mut gate = Gate::fail(vec!["at desktop width, region sign-off is displaced, not missing".into()]);
     gate.score = Some(0.8);
-    for _ in 0..2 { assert!(responsive_loop_verdict(&mut state, &gate, true, "impeccable").is_none()); }
-    let third = responsive_loop_verdict(&mut state, &gate, true, "impeccable").unwrap();
+    for _ in 0..2 { assert!(responsive_loop_verdict(&mut state, &gate, true, false, "impeccable").is_none()); }
+    let third = responsive_loop_verdict(&mut state, &gate, true, false, "impeccable").unwrap();
     assert!(third.contains("already accepted a first viewport") && third.contains("impeccable build-phase advance --force --reason") && third.contains("not a fix round"), "{third}");
     assert!(!third.contains("present the first-viewport review"), "{third}");
     // The example it gives is a reason force accepts.
@@ -1543,8 +1543,18 @@ fn responsive_escalation_after_acceptance_routes_to_the_user_not_a_new_review() 
     let mut passed = Gate::fail(vec![]);
     passed.ok = true;
     passed.score = Some(0.9);
-    assert!(responsive_loop_verdict(&mut state, &passed, true, "impeccable").is_none());
-    assert!(responsive_loop_verdict(&mut state, &gate, true, "impeccable").is_none());
+    assert!(responsive_loop_verdict(&mut state, &passed, true, false, "impeccable").is_none());
+    assert!(responsive_loop_verdict(&mut state, &gate, true, false, "impeccable").is_none());
+
+    // Portrait escalation names mobile width and its force example passes force_allowed.
+    let mut pstate = json!({"phases":{"responsive":{}}});
+    let mut pgate = Gate::fail(vec!["at mobile width, region cta is missing".into()]);
+    pgate.score = Some(0.5);
+    for _ in 0..2 { assert!(responsive_loop_verdict(&mut pstate, &pgate, true, true, "impeccable").is_none()); }
+    let pthird = responsive_loop_verdict(&mut pstate, &pgate, true, true, "impeccable").unwrap();
+    assert!(pthird.contains("at mobile width") && pthird.contains(".impeccable/review/diff/mobile/side-by-side.png"), "{pthird}");
+    let pexample = pthird.split("for example: ").nth(1).unwrap().split(')').next().unwrap();
+    assert!(force_allowed(Some(pexample)), "{pexample}");
 }
 
 #[test]
@@ -1554,6 +1564,10 @@ fn responsive_next_names_the_frame_the_gate_actually_diffs() {
     assert!(native.contains("a 1440x960 desktop first viewport") && !native.contains("desktop.png"), "{native}");
     let saved = next_instruction(&io, &json!({"phase":"responsive","breakpoint":"1536x1024"}));
     assert!(saved.contains("the first viewport of desktop.png (its top 1440x960"), "{saved}");
+    let portrait_native = next_instruction(&io, &json!({"phase":"responsive","breakpoint":"876x1898","capturePolicy":"native-html-v1"}));
+    assert!(portrait_native.contains("a 1440x900 desktop frame and a 390x845 mobile first viewport") && !portrait_native.contains("mobile.png"), "{portrait_native}");
+    let portrait_saved = next_instruction(&io, &json!({"phase":"responsive","breakpoint":"876x1898"}));
+    assert!(portrait_saved.contains("the first viewport of mobile.png (its top 390x845"), "{portrait_saved}");
 }
 
 /// A native renderer that binds the files it read, like the real one: its
@@ -2146,4 +2160,200 @@ fn a_ship_without_a_recorded_fingerprint_refuses_an_unreadable_tree() {
     let (mut io, out) = captured(&ws);
     assert_eq!(run(&["finish", "--disposition", "ship"].map(String::from), &mut io, &no_organic_scan), 2);
     assert!(out_err(&out).contains("could not be fingerprinted: the project cannot be checked in full: it holds a symlink at link.html"), "{}", out_err(&out));
+}
+
+#[test]
+fn portrait_comp_responsive_gate_scores_mobile_and_checks_reflowing_desktop() {
+    let ws = Workspace::new();
+    // Mobile-first portrait comp (160x320, aspect 1:2): header bar, stacked card, primary CTA near bottom.
+    let mut comp = r::Image::new(160, 320);
+    r::fill_rect(&mut comp, 0., 0., 160., 320., [245., 240., 230., 255.]);
+    r::fill_rect(&mut comp, 12., 16., 136., 28., [30., 40., 55., 255.]);
+    r::fill_rect(&mut comp, 12., 64., 136., 160., [190., 120., 70., 255.]);
+    for y in (72..216).step_by(8) {
+        r::fill_rect(&mut comp, 20., y as f64, 120., 3., [248., 244., 236., 255.]);
+    }
+    r::fill_rect(&mut comp, 20., 256., 120., 36., [20., 90., 80., 255.]);
+    for y in (264..286).step_by(4) {
+        r::fill_rect(&mut comp, 32., y as f64, 96., 2., [245., 245., 245., 255.]);
+    }
+
+    // Desktop reflow (320x200 landscape 2-column layout): same palette/content arranged side-by-side,
+    // which would score far under 65% if compared pixel-by-pixel against the portrait phone comp.
+    let mut desktop_reflow = r::Image::new(320, 200);
+    r::fill_rect(&mut desktop_reflow, 0., 0., 320., 200., [245., 240., 230., 255.]);
+    r::fill_rect(&mut desktop_reflow, 16., 16., 128., 168., [30., 40., 55., 255.]);
+    r::fill_rect(&mut desktop_reflow, 160., 16., 144., 108., [190., 120., 70., 255.]);
+    r::fill_rect(&mut desktop_reflow, 160., 140., 144., 44., [20., 90., 80., 255.]);
+
+    ws.write("comp.png", &png_io::encode_png(&comp, &[]).unwrap());
+    ws.write(
+        SPEC_PATH,
+        util::json_pretty(&json!({
+            "comp": "comp.png",
+            "compSize": {"width": 160, "height": 320},
+            "orientation": "portrait",
+            "regions": [
+                {"id": "header", "kind": "chrome", "medium": "semantic",
+                 "box": {"x": 0.075, "y": 0.05, "w": 0.85, "h": 0.0875},
+                 "px": {"x": 12, "y": 16, "w": 136, "h": 28}},
+                {"id": "cta", "kind": "control", "medium": "semantic",
+                 "box": {"x": 0.125, "y": 0.8, "w": 0.75, "h": 0.1125},
+                 "px": {"x": 20, "y": 256, "w": 120, "h": 36}}
+            ]
+        }))
+        .as_bytes(),
+    );
+
+    let mut state = json!({"comp": "comp.png", "breakpoint": "876x1898", "phases": {}});
+    ws.write(".impeccable/review/mobile.png", &png_io::encode_png(&comp, &[]).unwrap());
+    ws.write(".impeccable/review/desktop.png", &png_io::encode_png(&desktop_reflow, &[]).unwrap());
+
+    // 1. Mobile matches portrait comp + reflowing desktop is valid non-blank -> passes.
+    let gate = gate_responsive(&ws.io(), &mut state, RESPONSIVE_MIN, "diff", None, None);
+    let report: Value = serde_json::from_slice(&std::fs::read(ws.path.join("diff/report.json")).unwrap()).unwrap();
+    assert!(gate.ok, "portrait responsive gate should pass when mobile matches comp and desktop reflows cleanly: {:?}\n{report}", gate.reasons);
+    assert_eq!(report["label"], "mobile");
+    assert!(report["overall"].as_f64().unwrap() >= RESPONSIVE_MIN);
+    assert_eq!(report["desktopCheck"]["ok"], true);
+    assert!(gate.summary.as_deref().unwrap_or("").starts_with("mobile "), "{:?}", gate.summary);
+
+    // 2. A blank desktop capture still blocks even when mobile matches the portrait comp.
+    let mut blank = r::Image::new(320, 200);
+    r::fill_rect(&mut blank, 0., 0., 320., 200., [255., 255., 255., 255.]);
+    ws.write(".impeccable/review/desktop.png", &png_io::encode_png(&blank, &[]).unwrap());
+    let blank_gate = gate_responsive(&ws.io(), &mut state, RESPONSIVE_MIN, "diff", None, None);
+    assert!(!blank_gate.ok, "blank desktop capture must fail responsive gate");
+    assert!(blank_gate.reasons.iter().any(|r| r.contains("blank")), "{:?}", blank_gate.reasons);
+
+    // 3. A broken mobile capture (missing CTA) blocks with mobile-scoped messaging.
+    ws.write(".impeccable/review/desktop.png", &png_io::encode_png(&desktop_reflow, &[]).unwrap());
+    let mut broken_mobile = comp.clone();
+    r::fill_rect(&mut broken_mobile, 20., 256., 120., 36., [245, 240, 230, 255].map(f64::from));
+    ws.write(".impeccable/review/mobile.png", &png_io::encode_png(&broken_mobile, &[]).unwrap());
+    let bad_mobile = gate_responsive(&ws.io(), &mut state, RESPONSIVE_MIN, "diff", None, None);
+    assert!(!bad_mobile.ok, "missing CTA on mobile must fail portrait responsive gate");
+    assert!(bad_mobile.reasons.iter().any(|r| r.contains("at mobile width") && r.contains("cta")), "{:?}", bad_mobile.reasons);
+
+    // 4. An unreadable desktop capture fails cleanly even when mobile matches.
+    ws.write(".impeccable/review/mobile.png", &png_io::encode_png(&comp, &[]).unwrap());
+    ws.write(".impeccable/review/desktop.png", b"not-a-png");
+    let corrupt_desktop = gate_responsive(&ws.io(), &mut state, RESPONSIVE_MIN, "diff", None, None);
+    assert!(!corrupt_desktop.ok, "corrupt desktop capture must fail responsive gate");
+    assert!(corrupt_desktop.reasons.iter().any(|r| r.contains("unreadable")), "{:?}", corrupt_desktop.reasons);
+}
+
+#[test]
+fn portrait_native_responsive_enforces_mobile_raster_integrity_and_allows_desktop_reflow() {
+    struct PortraitRenderer {
+        desktop_png: Vec<u8>,
+        mobile_png: Vec<u8>,
+        mobile_changed_pixels: u64,
+        desktop_changed_pixels: u64,
+    }
+    struct PortraitCapture(crate::entry_capture::EntryEvidence, crate::entry_capture::ApprovedReference);
+    impl CapturedEntry for PortraitCapture {
+        fn approved_reference(&self) -> Option<&crate::entry_capture::ApprovedReference> { Some(&self.1) }
+        fn evidence(&self) -> &crate::entry_capture::EntryEvidence { &self.0 }
+        fn verify_current(&self) -> Result<(), String> { Ok(()) }
+    }
+    impl EntryRenderer for PortraitRenderer {
+        fn capture_entry(&self, _request: &EntryRequest) -> Result<Box<dyn CapturedEntry>, String> {
+            let receipt = |changed: u64| crate::asset_capture::AssetCapture {
+                receipt: json!({
+                    "regionId": "art",
+                    "stableCapture": true,
+                    "batchStabilityVerified": true,
+                    "expectedBox": {"x": 12.0, "y": 64.0, "w": 136.0, "h": 160.0},
+                    "combinedContribution": {"status": "measured", "changedPixelsInRegion": changed},
+                    "instances": [{
+                        "status": "measured",
+                        "changedPixelsInRegion": changed,
+                        "element": {"box": {"x": 12.0, "y": 64.0, "w": 136.0, "h": 160.0}}
+                    }]
+                }),
+                images: vec![],
+            };
+            let report = json!({
+                "schema": "native-entry-capture-v1",
+                "inputSnapshot": "portrait-test",
+                "manifest": {"schema": "native-html-input-snapshot-v1", "entry": "index.html", "files": []}
+            });
+            Ok(Box::new(PortraitCapture(
+                crate::entry_capture::EntryEvidence {
+                    report,
+                    frames: vec![
+                        crate::entry_capture::FrameEvidence {
+                            name: "desktop".into(),
+                            png: self.desktop_png.clone(),
+                            regions: vec![receipt(self.desktop_changed_pixels)],
+                        },
+                        crate::entry_capture::FrameEvidence {
+                            name: "mobile".into(),
+                            png: self.mobile_png.clone(),
+                            regions: vec![receipt(self.mobile_changed_pixels)],
+                        },
+                    ],
+                },
+                crate::entry_capture::ApprovedReference {
+                    png: self.mobile_png.clone(),
+                    proof: json!({"schema": "human-assembled-reference-v1"}),
+                },
+            )))
+        }
+    }
+
+    let ws = Workspace::new();
+    let mut comp = r::Image::new(160, 320);
+    r::fill_rect(&mut comp, 0., 0., 160., 320., [245., 240., 230., 255.]);
+    r::fill_rect(&mut comp, 12., 64., 136., 160., [190., 120., 70., 255.]);
+    let mut desktop_reflow = r::Image::new(320, 200);
+    r::fill_rect(&mut desktop_reflow, 0., 0., 320., 200., [245., 240., 230., 255.]);
+    r::fill_rect(&mut desktop_reflow, 160., 20., 140., 160., [190., 120., 70., 255.]);
+
+    let comp_png = png_io::encode_png(&comp, &[]).unwrap();
+    let desktop_png = png_io::encode_png(&desktop_reflow, &[]).unwrap();
+    ws.write("comp.png", &comp_png);
+    ws.write(
+        SPEC_PATH,
+        util::json_pretty(&json!({
+            "comp": "comp.png",
+            "compSize": {"width": 160, "height": 320},
+            "orientation": "portrait",
+            "regions": [{
+                "id": "cta",
+                "kind": "control",
+                "medium": "semantic",
+                "box": {"x": 0.075, "y": 0.2, "w": 0.85, "h": 0.5},
+                "px": {"x": 12, "y": 64, "w": 136, "h": 160}
+            }]
+        }))
+        .as_bytes(),
+    );
+    let mut state = json!({"comp": "comp.png", "artifact": "index.html", "capturePolicy": "native-html-v1", "phases": {}});
+
+    // Desktop reflow has 0 changed pixels at the phone box, mobile has valid contribution -> passes,
+    // and humanTextReview binds against mobile.
+    let ok_renderer = PortraitRenderer {
+        desktop_png: desktop_png.clone(),
+        mobile_png: comp_png.clone(),
+        mobile_changed_pixels: 500,
+        desktop_changed_pixels: 0,
+    };
+    let ok_gate = gate_responsive(&ws.io(), &mut state, RESPONSIVE_MIN, "diff", Some("index.html"), Some(&ok_renderer));
+    assert!(ok_gate.ok, "portrait native responsive should pass when mobile matches and desktop reflows: {:?}", ok_gate.reasons);
+    let report: Value = serde_json::from_slice(&std::fs::read(ws.path.join("diff/report.json")).unwrap()).unwrap();
+    assert_eq!(report["humanTextReview"]["viewportAccepted"], true);
+    assert!(report["humanTextReview"]["referenceScale"].as_str().unwrap_or("").contains("mobile frame"), "{report}");
+
+    // Missing mobile raster contribution MUST fail native artwork integrity on portrait comps.
+    let bad_renderer = PortraitRenderer {
+        desktop_png,
+        mobile_png: comp_png,
+        mobile_changed_pixels: 0,
+        desktop_changed_pixels: 500,
+    };
+    let bad_gate = gate_responsive(&ws.io(), &mut state, RESPONSIVE_MIN, "diff", Some("index.html"), Some(&bad_renderer));
+    assert!(!bad_gate.ok, "portrait native responsive must enforce raster presence on mobile");
+    assert!(bad_gate.reasons.iter().any(|r| r.contains("region art:") && r.contains("no rendered pixels")), "{:?}", bad_gate.reasons);
 }

@@ -7,14 +7,15 @@
 // as the server's block and the tab's id alone. The welcome page (welcome.js) may ask one thing: to open the side panel.
 import { keptNewer, newerFrom } from './update.js';
 import { BUILD } from '../shared/build.js';
-import { HOST_ALARM, addSite, admit, removeSite } from '../walks/agent.js';
+import { HOST_ALARM, addSite, admit, agentName, removeSite } from '../walks/agent.js';
 import { adopt, agentJourneyToken, endAgentJourney, opensPanel, startAgentJourney } from '../walks/link.js';
-import { planned } from '../walks/control.js';
+import { openTabPanel } from '../walks/toolbar.js';
+import { answersFrom, askJourney, askingJourney, planned, withdrawJourney } from '../walks/control.js';
 import { current, ready } from '../walks/store.js';
 import { faceOf, isLive } from '../walks/view.js';
 import { PRODUCTION, issuerAllowed, randomText } from './flow.js';
 import { PLAN_ID, appOf, createSession, idbStore } from './session.js';
-import { ALARM, checkIns } from './waiting.js';
+import { ALARM, answersFor, checkIns } from './waiting.js';
 import { liveState, serveLive } from './live/worker.js';
 import { serveLoop } from './live/loop.js';
 
@@ -59,6 +60,9 @@ const alwaysSites = async () => {
   return Array.isArray(kept) ? kept.filter((origin) => typeof origin === 'string') : [];
 };
 const auto = BUILD.agent ? {
+  // A walk under way would refuse a journey's hand-off (link.js `claim`); a waiting journey's own question in the side
+  // panel gives way to one, so it is no walk.
+  busy: async () => { await ready; return isLive(current()) && !askingJourney(); },
   sites: alwaysSites,
   allow: (origin) => addSite(origin),
   /**
@@ -66,7 +70,7 @@ const auto = BUILD.agent ? {
    * over but not walked here (a walk under way, a block it may not take, signed out or switched meanwhile) answers
    * `refused`, which the check-in calls off and keeps calling off until the server hears.
    */
-  async start(journey, still = () => true) {
+  async start(journey, still = () => true, once = null) {
     const at = issuer;
     // Taken before the server is asked to start it: a sign-out or a switch while that request is out (which ends agent
     // journeys first, link.js `endAgentJourney`) leaves this start unwanted, though it arrives after.
@@ -77,11 +81,19 @@ const auto = BUILD.agent ? {
     // Only a socket of the server that answered, as a walk of the person's own tab (`walk`).
     const socket = socketOf(at);
     if (!live() || !socket || typeof started.handoff?.socket !== 'string' || !started.handoff.socket.startsWith(`${socket}/api/outings/`)) return { ok: false, why: 'refused' };
-    const taken = await startAgentJourney(JSON.stringify(started.handoff), started.sees, live).catch(() => null);
+    const taken = await startAgentJourney(JSON.stringify(started.handoff), started.sees, live, once).catch(() => null);
     return taken?.ok ? { ok: true } : { ok: false, why: 'refused' };
   },
+  /**
+   * The side panel's site question, for a journey waiting on a site not always allowed yet (waiting.js): asked for the
+   * person's agent, whose list Always allow writes to, as the notice says.
+   */
+  ask: (origin) => askJourney(origin, agentName()),
+  withdraw: withdrawJourney,
 } : null;
 const agent = checkIns({ session, chrome, issuer: () => issuer, auto });
+// A Yes/No standing on a journey may be answered where it was started (chat or the terminal): the first answer wins.
+if (auto) answersFrom(answersFor({ session, chrome, issuer: () => issuer }));
 const live = serveLive({ session, chosen, signIn: () => ANSWERS['sign-in']() });
 // Live via Loop (REN-2916): only where Loop is installed and the person's designer is bound. Why it stays quiet otherwise
 // is said by the pill in the page (REN-3110); a build that can switch servers also hears which Loop is installed.
@@ -439,7 +451,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (!Object.hasOwn(ANSWERS, message.account)) { respond({ ok: false, why: 'unknown' }); return false; }
   // At once, while Chrome still counts the popup's click: whether the side panel opened is said in the answer.
   if (message.account === 'walk' && Number.isInteger(message.tabId)) {
-    const panel = chrome.sidePanel.open({ tabId: message.tabId }).then(() => true, () => false);
+    const panel = openTabPanel(message.tabId);
     void chosen.then(() => walk(message, panel)).then(respond, () => respond({ ok: false, why: 'failed' }));
     return true;
   }

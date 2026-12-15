@@ -76,7 +76,6 @@ fn provider_and_root_from_skill_dir(skill_dir: &str) -> Option<(&'static str, St
     if harness == "config" && jsp::basename(&jsp::dirname(&harness_dir)) == ".gemini" {
         return Some(("antigravity", jsp::dirname(&jsp::dirname(&harness_dir))));
     }
-    // Pi's global skills sit one level down: <home>/.pi/agent/skills/impeccable
     if harness == "agent" && jsp::basename(&jsp::dirname(&harness_dir)) == ".pi" {
         return Some(("pi", jsp::dirname(&jsp::dirname(&harness_dir))));
     }
@@ -132,7 +131,12 @@ pub fn detect(env: &Env, cwd: &str) -> Provider {
             .unwrap_or(SOURCE_PROVIDER)
             .to_string(),
     };
-    let command_prefix = if id == "codex" { "$" } else { "/" }.to_string();
+    let command_prefix = match id.as_str() {
+        "codex" => "$",
+        "pi" => "/skill:",
+        _ => "/",
+    }
+    .to_string();
     let command = format!("{}impeccable", command_prefix);
     let self_raw = match env.get("IMPECCABLE_SELF").filter(|v| !v.trim().is_empty()) {
         Some(v) => v.trim().to_string(),
@@ -188,25 +192,30 @@ mod tests {
     }
 
     #[test]
-    fn pi_skill_dirs_resolve_to_pi_in_a_project_and_in_the_agent_dir() {
-        let from = |skill_dir: &str| {
-            let env: Env = [("IMPECCABLE_SKILL_DIR".to_string(), skill_dir.to_string())].into_iter().collect();
-            detect(&env, "/project").id
-        };
-        assert_eq!(from("/project/.pi/skills/impeccable"), "pi");
-        let home = if cfg!(windows) { r"C:\Users\u" } else { "/home/u" };
-        let global = jsp::join(&[home, ".pi", "agent", "skills", "impeccable"]);
-        assert_eq!(from(&global), "pi");
-        assert_eq!(install_root_from_skill_dir(&global).as_deref(), Some(home));
-        assert_eq!(from("/home/u/agent/skills/impeccable"), SOURCE_PROVIDER, "an agent dir outside .pi is not Pi's");
-    }
-
-    #[test]
     fn other_spellings_are_unchanged() {
         for value in [r"C:\skill\scripts\impeccable.cmd", "/Users/a b/skill/scripts/impeccable", "npx impeccable"] {
             let p = with_self(value);
             assert_eq!(p.self_cmd, value);
             assert_eq!(p.self_raw, value);
         }
+    }
+
+    #[test]
+    fn pi_skill_dirs_use_skill_command_prefix() {
+        let base = if cfg!(windows) { r"C:\Users\u" } else { "/home/u" };
+        for dir in [
+            jsp::join(&[base, ".pi", "skills", "impeccable"]),
+            jsp::join(&[base, ".pi", "agent", "skills", "impeccable"]),
+        ] {
+            assert_eq!(provider_from_skill_dir(&dir), Some("pi"), "{dir}");
+            assert_eq!(install_root_from_skill_dir(&dir).as_deref(), Some(base));
+            let env: Env = [("IMPECCABLE_SKILL_DIR".to_string(), dir)].into_iter().collect();
+            let p = detect(&env, base);
+            assert_eq!(p.id, "pi");
+            assert_eq!(p.command_prefix, "/skill:");
+            assert_eq!(p.command, "/skill:impeccable");
+        }
+        let other = jsp::join(&[base, "agent", "skills", "impeccable"]);
+        assert_eq!(provider_from_skill_dir(&other), None, "an agent dir outside .pi is not Pi's");
     }
 }

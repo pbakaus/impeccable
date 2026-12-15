@@ -39,6 +39,10 @@ pub struct Knobs {
     pub design_read_denied: bool,
     pub critiques: bool,
     pub critiques_denied: bool,
+    /// When true, OAuth metadata advertises `impeccable_critique_uploads: false`.
+    pub critique_uploads_off: bool,
+    /// When true, OAuth metadata omits `impeccable_critique_uploads` entirely (simulates older servers).
+    pub critique_uploads_omitted: bool,
     /// `scopes_supported` lists `worlds:read`.
     pub worlds: bool,
     /// The service's CLI sign-in also serves /mcp (`impeccable_cli_mcp`), listing the MCP scopes.
@@ -295,7 +299,7 @@ pub fn browser(url: &str) {
     });
 }
 
-fn b64(bytes: &[u8]) -> String {
+pub fn b64(bytes: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
@@ -453,9 +457,8 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                 }
             }
 
-            ("GET", "/.well-known/oauth-authorization-server") => json(
-                200,
-                serde_json::json!({
+            ("GET", "/.well-known/oauth-authorization-server") => {
+                let mut doc = serde_json::json!({
                     "issuer": issuer,
                     "authorization_endpoint": format!("{issuer}/app/oauth/authorize"),
                     "token_endpoint": format!("{issuer}/oauth/token"),
@@ -484,8 +487,16 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                     "impeccable_cli_mcp": knobs.lock().unwrap().cli_mcp,
                     "impeccable_taste_beta": knobs.lock().unwrap().taste_beta,
                     "impeccable_sign_in_open": !knobs.lock().unwrap().sign_in_closed,
-                }),
-            ),
+                });
+                let (off, omitted) = {
+                    let k = knobs.lock().unwrap();
+                    (k.critique_uploads_off, k.critique_uploads_omitted)
+                };
+                if !omitted {
+                    doc["impeccable_critique_uploads"] = serde_json::Value::Bool(!off);
+                }
+                json(200, doc)
+            }
             ("GET", "/app/oauth/authorize") => {
                 let redirect = q.get("redirect_uri").cloned().unwrap_or_default();
                 let scope = q.get("scope").cloned().unwrap_or_default();

@@ -13,7 +13,7 @@ use url::Url;
 const PINS: &str = include_str!("../loop-checksums.txt");
 const BASE: &str = "https://github.com/pbakaus/impeccable/releases/download";
 const APP: &str = "Impeccable Loop.app";
-const USAGE: &str = "Usage: impeccable loop install [--version X.Y.Z] [--no-open] [--connect|--no-connect] [--taste|--no-taste]\n       impeccable loop update [--no-open]\n       impeccable loop connect [--agent claude|codex|antigravity] [--taste|--no-taste] [--json]\n       impeccable loop connect --upgrade|--check [--agent claude|codex|antigravity|cursor] [--json]\n       impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]\n       impeccable loop status [--json]\n       impeccable loop disconnect\n";
+const USAGE: &str = "Usage: impeccable loop install [--version X.Y.Z] [--no-open] [--connect|--no-connect] [--taste|--no-taste]\n       impeccable loop update [--no-open]\n       impeccable loop connect [--agent claude|codex|antigravity] [--taste|--no-taste] [--json]\n       impeccable loop connect --upgrade|--check [--agent claude|codex|antigravity|cursor] [--json]\n       impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]\n       impeccable loop status [--json]\n       impeccable loop disconnect [--agent claude|codex|cursor|copilot|opencode|antigravity] [--remove-mcp] [--json]\n";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -182,7 +182,16 @@ impl Stage {
             ".impeccable-loop-{}-{stamp}-{n}",
             std::process::id()
         ));
-        fs::create_dir(&path).map_err(|e| e.to_string())?;
+        fs::create_dir(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                format!(
+                    "Couldn't write to {} (permission denied). Move Impeccable Loop.app to ~/Applications or update it from an administrator account.",
+                    parent.display()
+                )
+            } else {
+                e.to_string()
+            }
+        })?;
         Ok(Self(path))
     }
 }
@@ -310,6 +319,9 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
 /// `run` on a given OS, so the commands people type are testable off macOS.
 fn run_on(args: &[String], io: &mut Io, os: &str) -> i32 {
     use crate::loop_connect::Taste;
+    if args.first().map(String::as_str) == Some("listen") {
+        return crate::loop_listen::run(&args[1..], io);
+    }
     if args.iter().any(|a| a == "--upgrade" || a == "--check") {
         return run_upgrade(args, io, os);
     }
@@ -341,6 +353,9 @@ fn run_on(args: &[String], io: &mut Io, os: &str) -> i32 {
         .cloned()
         .collect();
     let args = args.as_slice();
+    if args.first().map(String::as_str) == Some("disconnect") {
+        return run_disconnect(args, io, os);
+    }
     // The JSON forms answer one object on stdout whatever happened, for Loop's own UI.
     if args.iter().any(|a| a == "--json") {
         if let Some(code) = run_json(args, io, os, taste) {
@@ -493,6 +508,76 @@ fn run_mcp_only(args: &[String], io: &mut Io) -> i32 {
         return if ok { 0 } else { 1 };
     }
     match result {
+        Ok(message) => {
+            io.out(&message);
+            0
+        }
+        Err(e) => {
+            io.err(&format!("{e}\n"));
+            1
+        }
+    }
+}
+
+/// `loop disconnect [--agent claude|codex|cursor|copilot|opencode|antigravity] [--remove-mcp] [--json]`:
+/// disconnect one harness or all harnesses, optionally removing CLI-registered
+/// Impeccable MCP servers too, with structured JSON output for Loop's UI.
+fn run_disconnect(args: &[String], io: &mut Io, os: &str) -> i32 {
+    let json = args.iter().any(|a| a == "--json");
+    let mut only: Option<&str> = None;
+    let mut remove_mcp = false;
+    let mut idx = 1usize;
+    let usage_err = |io: &mut Io, msg: &str| -> i32 {
+        let e = format!("{msg}\n{USAGE}");
+        if json {
+            io.out(&format!(
+                "{}\n",
+                serde_json::json!({ "ok": false, "error": e.trim_end(), "agents": [] })
+            ));
+        } else {
+            io.err(&e);
+        }
+        1
+    };
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--json" => idx += 1,
+            "--remove-mcp" => {
+                remove_mcp = true;
+                idx += 1;
+            }
+            "--agent" => {
+                if only.is_some() {
+                    return usage_err(io, "--agent may only be passed once to loop disconnect.");
+                }
+                let Some(h) = args.get(idx + 1) else {
+                    return usage_err(io, "--agent needs a harness name.");
+                };
+                only = Some(h.as_str());
+                idx += 2;
+            }
+            other => {
+                return usage_err(io, &format!("Unknown argument for loop disconnect: {other}"));
+            }
+        }
+    }
+    if let Err(e) = check_platform(os) {
+        if json {
+            io.out(&format!(
+                "{}\n",
+                serde_json::json!({ "ok": false, "error": e, "agents": [] })
+            ));
+        } else {
+            io.err(&format!("{e}\n"));
+        }
+        return 1;
+    }
+    if json {
+        let (value, ok) = crate::loop_connect::disconnect_json(io, only, remove_mcp);
+        io.out(&format!("{value}\n"));
+        return if ok { 0 } else { 1 };
+    }
+    match crate::loop_connect::disconnect_text(io, only, remove_mcp) {
         Ok(message) => {
             io.out(&message);
             0
@@ -758,9 +843,67 @@ fn with_taste(
     (value, ok)
 }
 
-/// Loop's app in ~/Applications, when it is installed.
+/// System-wide macOS Applications folder. Disabled under unit tests and fake-HOME integration tests
+/// (where `IMPECCABLE_TEST_REAL_HOME` is set) unless overridden for a test via `IMPECCABLE_TEST_SYSTEM_APPS`.
+pub(crate) fn system_apps_dir(io: &Io) -> Option<PathBuf> {
+    if cfg!(test) || io.env("IMPECCABLE_TEST_REAL_HOME").is_some() {
+        return io
+            .env("IMPECCABLE_TEST_SYSTEM_APPS")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+    }
+    Some(PathBuf::from("/Applications"))
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b
+        || match (fs::canonicalize(a), fs::canonicalize(b)) {
+            (Ok(ca), Ok(cb)) => ca == cb,
+            _ => false,
+        }
+}
+
+/// Candidate Applications folders where Loop may live: `~/Applications` first, then `/Applications`.
+fn candidate_apps_dirs(io: &Io) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = io.home() {
+        dirs.push(home.join("Applications"));
+    }
+    if let Some(sys) = system_apps_dir(io) {
+        if !dirs.iter().any(|d| same_dir(d, &sys)) {
+            dirs.push(sys);
+        }
+    }
+    dirs
+}
+
+/// Loop's app in `~/Applications` or `/Applications`, when it is installed.
+/// When both folders hold a copy, prefers one with `Contents/MacOS/loop-hook` and then the newer
+/// bundle version (tie-breaking to `~/Applications`).
 pub(crate) fn installed_app(io: &Io) -> Option<std::path::PathBuf> {
-    io.home().map(|home| home.join("Applications").join(APP)).filter(|app| app.exists())
+    let existing: Vec<PathBuf> = candidate_apps_dirs(io)
+        .into_iter()
+        .map(|dir| dir.join(APP))
+        .filter(|app| app.exists())
+        .collect();
+    if existing.len() <= 1 {
+        return existing.into_iter().next();
+    }
+    existing
+        .into_iter()
+        .enumerate()
+        .max_by(|(ia, a), (ib, b)| {
+            let ha = a.join("Contents/MacOS/loop-hook").is_file();
+            let hb = b.join("Contents/MacOS/loop-hook").is_file();
+            let va = plist(a, "CFBundleShortVersionString")
+                .ok()
+                .and_then(|s| crate::loop_connect::loop_version(&s));
+            let vb = plist(b, "CFBundleShortVersionString")
+                .ok()
+                .and_then(|s| crate::loop_connect::loop_version(&s));
+            (ha, va, std::cmp::Reverse(*ia)).cmp(&(hb, vb, std::cmp::Reverse(*ib)))
+        })
+        .map(|(_, app)| app)
 }
 
 /// `loop install` with Loop already there: nothing to do, so it succeeds, and opens the
@@ -787,25 +930,28 @@ fn already_installed(app: &Path, no_open: bool, env: &std::collections::HashMap<
     Ok(out)
 }
 
-/// One Loop install or update at a time, on ~/Applications itself. flock is released
-/// automatically on process exit, including a crash.
+/// One Loop install or update at a time, on ~/Applications (and /Applications) itself. flock is
+/// released automatically on process exit, including a crash.
+#[cfg(unix)]
 fn install_lock(apps: &Path) -> Result<fs::File> {
     let lock = fs::File::open(apps).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        // A short wait: a lock released a moment ago can still be held by a process
-        // that is starting up and hasn't yet dropped the descriptors it inherited.
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        // SAFETY: flock on a descriptor this function owns; released when the file drops.
-        while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            if std::time::Instant::now() >= deadline {
-                return Err("Another Loop install or update is in progress.".into());
-            }
-            std::thread::sleep(Duration::from_millis(50));
+    use std::os::fd::AsRawFd;
+    // A short wait: a lock released a moment ago can still be held by a process
+    // that is starting up and hasn't yet dropped the descriptors it inherited.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    // SAFETY: flock on a descriptor this function owns; released when the file drops.
+    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if std::time::Instant::now() >= deadline {
+            return Err("Another Loop install or update is in progress.".into());
         }
+        std::thread::sleep(Duration::from_millis(50));
     }
     Ok(lock)
+}
+
+#[cfg(not(unix))]
+fn install_lock(_apps: &Path) -> Result<()> {
+    Ok(())
 }
 
 fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<String> {
@@ -854,9 +1000,30 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
         }
     }
     platform(io, os)?;
+    let home_apps = io.home().ok_or("HOME is not set.")?.join("Applications");
+    fs::create_dir_all(&home_apps).map_err(|e| e.to_string())?;
+    // Lock ~/Applications (per-user) and /Applications (shared across macOS accounts, when present
+    // and distinct after resolving symlinks) in fixed order before recovering backups, cleaning
+    // stage folders, or swapping bundles.
+    let _lock = install_lock(&home_apps)?;
+    let _sys_lock = system_apps_dir(io)
+        .filter(|d| d.is_dir() && !same_dir(d, &home_apps))
+        .map(|d| install_lock(&d))
+        .transpose()?;
+    // Under the lock, recover any interrupted swap in either Applications folder before discovery.
+    for dir in candidate_apps_dirs(io) {
+        let candidate = dir.join(APP);
+        let backup = dir.join(".impeccable-loop-previous.app");
+        if backup.exists() {
+            if !candidate.exists() {
+                let _ = fs::rename(&backup, &candidate);
+            } else {
+                let _ = fs::remove_dir_all(&backup);
+            }
+        }
+    }
     if !update {
         if let Some(app) = installed_app(io) {
-            let _lock = install_lock(app.parent().unwrap_or(&app))?;
             return already_installed(&app, no_open, &io.env);
         }
     }
@@ -870,9 +1037,21 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     let digest = pins.get(version).ok_or_else(|| {
         format!("No checksum pinned for Loop {version}; refusing the unverified download.")
     })?;
-    let apps = io.home().ok_or("HOME is not set.")?.join("Applications");
-    fs::create_dir_all(&apps).map_err(|e| e.to_string())?;
-    let _lock = install_lock(&apps)?;
+    let apps = if update {
+        installed_app(io)
+            .and_then(|app| app.parent().map(Path::to_path_buf))
+            .or_else(|| {
+                candidate_apps_dirs(io)
+                    .into_iter()
+                    .find(|dir| dir.join(".impeccable-loop-previous.app").exists())
+            })
+            .unwrap_or_else(|| home_apps.clone())
+    } else {
+        home_apps.clone()
+    };
+    if apps != home_apps && !apps.exists() {
+        fs::create_dir_all(&apps).map_err(|e| e.to_string())?;
+    }
     // Under the lock no other run is staging, so any stage folder left here is from a run that crashed.
     for entry in fs::read_dir(&apps).map_err(|e| e.to_string())?.flatten() {
         if entry
@@ -970,7 +1149,10 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
             .status()
             .map_err(|e| format!("Loop installed, but could not open: {e}"))?;
         if !status.success() {
-            return Err("Loop installed, but could not open. Open it from ~/Applications.".into());
+            return Err(format!(
+                "Loop installed, but could not open. Open it from {}.",
+                apps.display()
+            ));
         }
     }
     Ok(format!(
