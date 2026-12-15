@@ -4239,8 +4239,9 @@ Requests, all on the account service with the CLI grant:
   verdict, error?, createdAt, startedAt, finishedAt, page}], older?}`
   (`more`, a count, from older services is still read).
 - `POST /cli/v1/journeys/<id>/answer` with `{answer: yes | no, q?}` or
-  `{answer: continue}` answers `{id, state, answered: {kind, value},
-  chrome}`; refusals 400 `bad-request` (a missing `q` among its causes), 404
+  `{answer: continue}` answers `{id, state, answered: {kind, value,
+  already?}, chrome}` (`already`: that question was answered before, and
+  `value` is the answer kept then, which is what the CLI says); refusals 400 `bad-request` (a missing `q` among its causes), 404
   `no-outing`, 409 `nothing-needed`, 409 `answer-in-chrome`, 409 or 412 `question-changed` (its body
   carries the fresh `needs`; the CLI reads the journey again for them), 503
   `not-started`. A bare 404 where the journey itself

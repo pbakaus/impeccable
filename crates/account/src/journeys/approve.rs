@@ -403,6 +403,8 @@ fn taken(answer: &Value, sent: &Value) -> String {
         (_, _) if answer["chrome"]["grants"] == false => {
             "Noted, but this version of the extension takes answers only in Chrome: answer it there.".into()
         }
+        // The question was answered before: what was kept, which may not be what was sent now.
+        (_, "yes" | "no") if answer["answered"]["already"] == true => format!("Already answered: {value}."),
         ("plan", "yes") => "Said yes. It starts now.".into(),
         ("plan", _) => "Said no. Nothing ran.".into(),
         (_, "continue") => "Going on.".into(),
