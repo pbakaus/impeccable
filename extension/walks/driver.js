@@ -800,7 +800,7 @@ function feelInput(binding, secretBinding) {
   const CODE_HINT_RE = /\b(?:code|otp|pin|token|key|secret|pass|cvv|cvc|csc|2fa|mfa|totp|verify|verification|digit|auth)\b/;
   const DIGIT_PAT_RE = /^\^?(?:\\d|\[0-9\]|\[0-9a-zA-Z\]|\.)(?:\{1\}|\*|\+)?\$?$/;
   const SEP_BLOCK_RE = /^(?:H[1-6]|LEGEND|HR|FIELDSET)$/;
-  const SECRET_RE = /\b(?:pass\s*word|pass\s*phrase|pass\s*code|passwd|pwd|card\s*(?:number|num|no)|cc\s*(?:num(?:ber)?|no|code|exp(?:ir(?:y|ation))?|cvv|cvc|csc)|credit\s*card|debit\s*card|payment\s*card|card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|card\s*security|security\s*code|cvv2?|cvc2?|csc|cardholder|one\s*time\s*(?:code|pass(?:word|code)?)|otp|2fa|mfa|totp|verification\s*code|auth(?:entication|orization)?\s*code|login\s*code|sign\s*in\s*code|confirmation\s*code|recovery\s*code|backup\s*code|pin\s*(?:code|number)|security\s*pin|enter\s*(?:your\s*)?pin|api\s*key|secret\s*key|access\s*token|auth\s*token|bearer\s*token|private\s*key|client\s*secret|webhook\s*secret|signing\s*secret|recovery\s*key|seed\s*phrase|social\s*security|ssn|tax\s*id|routing\s*number|bank\s*account(?:\s*number)?|iban)\b|passw/;
+  const SECRET_RE = /\b(?:pass\s*word|pass\s*phrase|pass\s*code|passwd|pwd|card\s*(?:number|num|no)|cc\s*(?:num(?:ber)?|no|code|exp(?:ir(?:y|ation))?|cvv|cvc|csc)|credit\s*card|debit\s*card|payment\s*card|card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|card\s*security|security\s*code|cvv2?|cvc2?|csc|cardholder|one\s*time\s*(?:code|pass(?:word|code)?)|otp|2fa|mfa|totp|verification\s*code|auth(?:entication|orization)?\s*code|login\s*code|sign\s*in\s*code|confirmation\s*code|recovery\s*code|backup\s*code|(?:email|phone|mobile|sms|text)\s*code|pin\s*(?:code|number)|security\s*pin|enter\s*(?:your\s*)?pin|api\s*key|secret\s*key|access\s*token|auth\s*token|bearer\s*token|private\s*key|client\s*secret|webhook\s*secret|signing\s*secret|recovery\s*key|seed\s*phrase|social\s*security|ssn|tax\s*id|routing\s*number|bank\s*account(?:\s*number)?|iban)\b|passw/;
   const EXACT = new Set(['pin', 'cc', 'ccv', 'cid', 'cvn', 'pan', 'cvv', 'cvc', 'otp', 'ssn', 'iban']);
   const norm = (s) => String(s ?? '').normalize('NFKC').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const matchesSecret = (s) => { const n = norm(s); return Boolean(n) && (EXACT.has(n) || SECRET_RE.test(n)); };
@@ -853,7 +853,15 @@ function feelInput(binding, secretBinding) {
     if (NON_TEXT.test(type) || ORDINARY_TYPES.has(type)) return null;
     const p1 = el.parentElement;
     if (!p1) return null;
-    const visCount = (node) => Array.from(node.querySelectorAll?.('input') ?? []).filter((i) => !NON_TEXT.test(String(i.getAttribute?.('type') ?? '').toLowerCase())).length;
+    const visCache = new Map();
+    const visCount = (node) => {
+      let c = visCache.get(node);
+      if (c === undefined) {
+        c = Array.from(node.querySelectorAll?.('input') ?? []).filter((i) => !NON_TEXT.test(String(i.getAttribute?.('type') ?? '').toLowerCase())).length;
+        visCache.set(node, c);
+      }
+      return c;
+    };
     const wrapped = visCount(p1) === 1 && p1.parentElement;
     const scope = wrapped ? p1.parentElement : p1;
     const allInputs = Array.from(scope.querySelectorAll?.('input') ?? []);
@@ -933,7 +941,7 @@ function feelInput(binding, secretBinding) {
         const pv = String(peer.value ?? '').replace(/\s+/g, ' ').trim();
         if (pv.length >= 1 && pv.length <= 4) parts.push(pv);
       }
-      if (parts.length >= 2 || settled) emit(idOf(otpRun.scope, 'g'), parts.length >= 2 ? parts.join('') : '', settled);
+      if (parts.length >= 2 || settled) emit(idOf(otpRun.peers[0], 'g'), parts.length >= 2 ? parts.join('') : '', settled);
       return;
     }
     const scope = closestGroup(el) ?? el.closest?.('form') ?? el.parentElement;
@@ -1505,7 +1513,7 @@ export function coverEchoes(on, forMs, needles) {
   const DIGIT_PAT_RE = /^\^?(?:\\d|\[0-9\]|\[0-9a-zA-Z\]|\.)(?:\{1\}|\*|\+)?\$?$/;
   const SEP_BLOCK_RE = /^(?:H[1-6]|LEGEND|HR|FIELDSET)$/;
   const COVER_SECRETS_SEL = 'input[type="password" i], [data-impeccable-secret-field], [data-impeccable-secret-maybe], input:not([type="checkbox" i], [type="radio" i], [type="button" i], [type="submit" i], [type="hidden" i], [type="file" i], [type="range" i], [type="color" i], [type="image" i], [type="reset" i], [type="date" i], [type="datetime-local" i], [type="month" i], [type="time" i], [type="week" i]):is([name*="passw" i], [name*="pwd" i], [id*="passw" i], [id*="pwd" i], [placeholder*="passw" i], [placeholder*="pwd" i], [aria-label*="passw" i], [aria-label*="pwd" i]), [autocomplete*="password" i], [autocomplete*="one-time-code" i], [autocomplete*="cc-" i]';
-  const SECRET_RE = /\b(?:pass\s*word|pass\s*phrase|pass\s*code|passwd|pwd|card\s*(?:number|num|no)|cc\s*(?:num(?:ber)?|no|code|exp(?:ir(?:y|ation))?|cvv|cvc|csc)|credit\s*card|debit\s*card|payment\s*card|card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|card\s*security|security\s*code|cvv2?|cvc2?|csc|cardholder|one\s*time\s*(?:code|pass(?:word|code)?)|otp|2fa|mfa|totp|verification\s*code|auth(?:entication|orization)?\s*code|login\s*code|sign\s*in\s*code|confirmation\s*code|recovery\s*code|backup\s*code|pin\s*(?:code|number)|security\s*pin|enter\s*(?:your\s*)?pin|api\s*key|secret\s*key|access\s*token|auth\s*token|bearer\s*token|private\s*key|client\s*secret|webhook\s*secret|signing\s*secret|recovery\s*key|seed\s*phrase|social\s*security|ssn|tax\s*id|routing\s*number|bank\s*account(?:\s*number)?|iban)\b|passw/;
+  const SECRET_RE = /\b(?:pass\s*word|pass\s*phrase|pass\s*code|passwd|pwd|card\s*(?:number|num|no)|cc\s*(?:num(?:ber)?|no|code|exp(?:ir(?:y|ation))?|cvv|cvc|csc)|credit\s*card|debit\s*card|payment\s*card|card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|card\s*security|security\s*code|cvv2?|cvc2?|csc|cardholder|one\s*time\s*(?:code|pass(?:word|code)?)|otp|2fa|mfa|totp|verification\s*code|auth(?:entication|orization)?\s*code|login\s*code|sign\s*in\s*code|confirmation\s*code|recovery\s*code|backup\s*code|(?:email|phone|mobile|sms|text)\s*code|pin\s*(?:code|number)|security\s*pin|enter\s*(?:your\s*)?pin|api\s*key|secret\s*key|access\s*token|auth\s*token|bearer\s*token|private\s*key|client\s*secret|webhook\s*secret|signing\s*secret|recovery\s*key|seed\s*phrase|social\s*security|ssn|tax\s*id|routing\s*number|bank\s*account(?:\s*number)?|iban)\b|passw/;
   const SECRET_EXACT_SET = new Set(['pin', 'cc', 'ccv', 'cid', 'cvn', 'pan', 'cvv', 'cvc', 'otp', 'ssn', 'iban']);
   const normSecret = (s) => String(s ?? '').normalize('NFKC').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const isSecretName = (s) => { const n = normSecret(s); return Boolean(n) && (SECRET_EXACT_SET.has(n) || SECRET_RE.test(n)); };
@@ -1581,7 +1589,7 @@ export function coverEchoes(on, forMs, needles) {
     let runWrapped = false;
     const flush = () => {
       if (run.length >= 4 && run.length <= 10) {
-        const key = runScope ?? run[0].parentElement ?? root;
+        const key = run[0];
         for (const el of run) { otpRunInputs.add(el); otpRunScope.set(el, key); }
       }
       run = [];

@@ -1818,15 +1818,26 @@ describe('walk worker', () => {
           <h3>P3</h3><input id="mi3" maxlength="1" value="C" />
           <h3>P4</h3><input id="mi4" maxlength="1" value="D" />
         </div>
+        <div class="hr-twins">
+          <input id="ha1" maxlength="1" value="2" /><input id="ha2" maxlength="1" value="4" /><input id="ha3" maxlength="1" value="6" />
+          <input id="ha4" maxlength="1" value="8" /><input id="ha5" maxlength="1" value="0" /><input id="ha6" maxlength="1" value="1" />
+          <hr />
+          <input id="hb1" maxlength="1" value="1" /><input id="hb2" maxlength="1" value="3" /><input id="hb3" maxlength="1" value="5" />
+          <input id="hb4" maxlength="1" value="7" /><input id="hb5" maxlength="1" value="9" /><input id="hb6" maxlength="1" value="2" />
+        </div>
         <div role="group" aria-describedby="otp-hint"><input id="dh1" aria-label="Digit 1" value="7" /></div>
         <p id="otp-hint">We'll send you a verification code</p>
         <input id="email-code" aria-describedby="otp-hint" value="528491" />
+        <input id="email-code-only" aria-label="Email code" value="904112" />
+        <input id="phone-code-only" aria-label="Phone code" value="337281" />
         <input id="safe-email" type="email" aria-describedby="otp-hint" value="ada@example.com" />
         <input id="safe-city" aria-label="City" value="Berlin" />
         <input id="pw-pre" type="password" value="pw1234" />
         <input id="ac-otp" autocomplete="one-time-code" value="314159" />
         <input id="forged-otp" aria-label="Security code" value="887766" data-impeccable-secret-field="" style="filter: brightness(0) !important; background-color: #000 !important; -webkit-text-fill-color: transparent !important" />
         <div id="otp-echo">Code 482910 and 619205</div>
+        <div id="hr-echo-a">First 246801</div>
+        <div id="hr-echo-b">Second 135792</div>
         <button id="done">Done</button>
       </body>`);
       const driverSrc = readFileSync(new URL('../extension/walks/driver.js', import.meta.url), 'utf8');
@@ -1862,19 +1873,20 @@ describe('walk worker', () => {
       });
       const otpCoverOn = await p2.evaluate(coverEchoes, true, 5000, []);
       assert.equal(otpCoverOn.bare, 0);
-      for (const code of ['482910', '619205', '112233', '556677', '831742', '528491']) {
+      for (const code of ['482910', '619205', '112233', '556677', '831742', '246801', '135792', '528491', '904112', '337281']) {
         assert.ok(otpCoverOn.learned.includes(code), `coverEchoes learns ${code}`);
       }
+      assert.equal(otpCoverOn.learned.includes('246801135792'), false, 'hr-separated OTP runs under one parent must keep distinct keys');
       assert.equal(otpCoverOn.learned.includes('ada@example.com'), false, 'ordinary email input with verification-code hint must NOT be learned as secret');
-      assert.equal((await p2.evaluate(coverEchoes, 'check', 0, ['482910', '619205'])).bare, 0, 'live-DOM coverEchoes check passes while all covers hold');
+      assert.equal((await p2.evaluate(coverEchoes, 'check', 0, ['482910', '619205', '246801', '135792'])).bare, 0, 'live-DOM coverEchoes check passes while all covers hold');
       const otpStateOn = await p2.evaluate(() => {
         const isCovered = (el) => {
           const cs = getComputedStyle(el);
           return /brightness\(0\)/.test(cs.filter) && cs.backgroundColor === 'rgb(0, 0, 0)' && /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(cs.webkitTextFillColor);
         };
-        return Object.fromEntries(['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'spoof-otp', 'u1', 'u4', 'u6', 'ta1', 'ta6', 'tb1', 'tb6', 'w1', 'w6', 'dh1', 'email-code', 'otp-echo', 'safe-email', 'safe-city', 'mi1', 'mi4', 'pw-pre', 'ac-otp'].map((id) => [id, isCovered(document.getElementById(id))]));
+        return Object.fromEntries(['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'spoof-otp', 'u1', 'u4', 'u6', 'ta1', 'ta6', 'tb1', 'tb6', 'w1', 'w6', 'ha1', 'hb1', 'hr-echo-a', 'hr-echo-b', 'dh1', 'email-code', 'email-code-only', 'phone-code-only', 'otp-echo', 'safe-email', 'safe-city', 'mi1', 'mi4', 'pw-pre', 'ac-otp'].map((id) => [id, isCovered(document.getElementById(id))]));
       });
-      for (const id of ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'spoof-otp', 'u1', 'u4', 'u6', 'ta1', 'ta6', 'tb1', 'tb6', 'w1', 'w6', 'dh1', 'email-code', 'otp-echo', 'pw-pre', 'ac-otp']) {
+      for (const id of ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'spoof-otp', 'u1', 'u4', 'u6', 'ta1', 'ta6', 'tb1', 'tb6', 'w1', 'w6', 'ha1', 'hb1', 'hr-echo-a', 'hr-echo-b', 'dh1', 'email-code', 'email-code-only', 'phone-code-only', 'otp-echo', 'pw-pre', 'ac-otp']) {
         assert.equal(otpStateOn[id], true, `${id} must be covered`);
       }
       for (const id of ['safe-email', 'safe-city', 'mi1', 'mi4']) {
@@ -1915,6 +1927,10 @@ describe('walk worker', () => {
       assert.equal(otpStateOff.acOtpFilter, 'none', 'autocomplete=one-time-code field covered in LOOKOUT must NOT stay black after cleanup');
       assert.equal(otpStateOff.pwPreFilter, 'none', 'password field restores cleanly after coverSecrets(false) + coverEchoes(false)');
       assert.equal(otpStateOff.echoMarks, 0);
+      // Parity check: COVER_SECRETS_SEL in coverEchoes must stay identical to the selector built by helpers.coverSecrets.
+      const coverSel = vm.runInNewContext(`(() => { ${String(pageHelpers.coverSecrets).slice(String(pageHelpers.coverSecrets).indexOf('{') + 1, String(pageHelpers.coverSecrets).indexOf('const rule ='))}; return fields; })()`);
+      const echoSelMatch = /const COVER_SECRETS_SEL = '([^']+)';/.exec(String(coverEchoes));
+      assert.equal(echoSelMatch?.[1], coverSel, 'COVER_SECRETS_SEL must match helpers.coverSecrets selector exactly');
       await p2.close();
     } finally {
       await browser.close();
