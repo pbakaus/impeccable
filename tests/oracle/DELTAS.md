@@ -7759,3 +7759,7 @@ opencode's `plugin/impeccable-loop.ts` (`client.session.promptAsync` on `session
 ## Recorded 2026-12-14: `loop listen` adds `--wake-codex` and `--codex-thread`
 
 Added `--wake-codex` and `--codex-thread <id>` to `impeccable loop listen` so remote or off-Mac Codex CLI sessions can be woken non-blocking via `codex queue --thread <id> --message ...`. Re-recorded `loop-listen-help` (adds the two options to usage output) and added two new oracle cases (`loop-listen-wake-codex-missing-thread`, `loop-listen-bad-codex-thread`); all goldens were reviewed by hand and no other goldens changed.
+
+## Recorded 2026-12-11: per-harness Loop lines keep `designer --wait` in Claude Code and Antigravity only
+
+`agent_block` now supports per-harness switch lines (`HARNESS_LINES`), so the background `npx impeccable designer --wait` sentence is emitted only for Claude Code (its session hook) and Antigravity (`~/.gemini/GEMINI.md`), while Codex, opencode, Grok Build, and the base `CATALOG` entry carry the plain Loop line. The earlier shared `"In Claude Code or Antigravity, ..."` wording moves to `ALIASES` so existing blocks are rewritten per harness on connect/refresh and removed cleanly on disconnect. `switches-catalog` was re-recorded from the binary and reviewed by hand; only the `"loop"` switch's `"line"` moved back to the base Loop sentence.

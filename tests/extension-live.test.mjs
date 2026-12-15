@@ -691,25 +691,32 @@ describe('Live pill', () => {
         noOp: render.checkGeometry({ width: 320, height: 180, clientWidth: 320, scrollWidth: 320, matchedEdits: 0, hasCssChange: false }),
       };
 
-      // Add a secret field and a normal button so collectVoiceElements proves secret exclusion.
+      // Add a secret field, a textarea with a default value, and a normal button so collectVoiceElements proves secret exclusion and form-value stripping.
       document.body.insertAdjacentHTML(
         'beforeend',
-        '<section id="auth-box" style="margin:20px"><input id="secret-pwd" type="password" aria-label="Master password" value="hunter2" style="width:120px;height:24px"><button id="public-cta" style="width:120px;height:32px">Upgrade now</button></section>',
+        '<section id="auth-box" style="margin:20px"><input id="secret-pwd" type="password" aria-label="Master password" value="hunter2" style="width:120px;height:24px"><button id="public-cta" style="width:120px;height:32px">Upgrade now</button></section>'
+        + '<section id="notes-box" style="margin:20px"><h2>Summary</h2><textarea id="draft-area" placeholder="Add notes" style="width:160px;height:40px">Private draft</textarea></section>',
       );
       const { elements } = ImpeccableLive.pill.collectVoiceElements();
       const hasSecretEl = elements.some((e) => e.label.includes('Master password') || e.role === 'input');
+      const hasFormValue = elements.some((e) => e.label.includes('Private draft'));
       const ctaEntry = elements.find((e) => e.label === 'Upgrade now');
 
-      // Test routeVoice selects the matched non-secret element via the live port.
+      // Test routeVoice selects the matched non-secret element via the live port and settles on port disconnect.
       const voiceRequests = [];
       let voiceListener = null;
+      let disconnectListener = null;
       ImpeccableLive.connect = () => ({
         onMessage: { addListener(fn) { voiceListener = fn; } },
-        onDisconnect: { addListener() {} },
+        onDisconnect: { addListener(fn) { disconnectListener = fn; } },
         postMessage(m) {
           if (m.voiceElement) {
             voiceRequests.push(m.voiceElement);
-            setTimeout(() => voiceListener({ voiceElement: { id: m.voiceElement.id, ref: ctaEntry.ref, confidence: 0.96 } }), 0);
+            if (voiceRequests.length === 1) {
+              setTimeout(() => voiceListener({ voiceElement: { id: m.voiceElement.id, ref: ctaEntry.ref, confidence: 0.96 } }), 0);
+            } else {
+              setTimeout(() => disconnectListener?.(), 0);
+            }
           } else if (m.snap) {
             setTimeout(() => voiceListener({ snap: null }), 0);
           }
@@ -719,9 +726,11 @@ describe('Live pill', () => {
       ImpeccableLive.pill.close();
       ImpeccableLive.pill.start();
       const routed = await ImpeccableLive.pill.routeVoice('the upgrade button');
+      const disconnected = await ImpeccableLive.pill.routeVoice('dropped request');
       const pickedId = routed.element?.id ?? null;
       document.getElementById('auth-box')?.remove();
-      return { geomResults, hasSecretEl, ctaFound: Boolean(ctaEntry), voiceCount: voiceRequests.length, pickedId };
+      document.getElementById('notes-box')?.remove();
+      return { geomResults, hasSecretEl, hasFormValue, ctaFound: Boolean(ctaEntry), voiceCount: voiceRequests.length, pickedId, disconnectedRef: disconnected.ref };
     });
     assert.deepEqual(res.geomResults, {
       healthy: null,
@@ -733,12 +742,14 @@ describe('Live pill', () => {
       noOp: 'no-op',
     });
     assert.equal(res.hasSecretEl, false, 'secret password fields and wrappers are omitted from voice elements');
+    assert.equal(res.hasFormValue, false, 'textarea default values are stripped from voice candidate labels');
     assert.equal(res.ctaFound, true);
-    assert.equal(res.voiceCount, 1);
+    assert.equal(res.voiceCount, 2);
     assert.equal(res.pickedId, 'public-cta');
+    assert.equal(res.disconnectedRef, null, 'disconnected voice calls settle promptly to null');
   });
 
-  it('drops deterministic broken variants and visual variantCheck drop replies during streaming', async () => {
+  it('drops deterministic broken variants (exempting fade-ins), checks later versions, refuses secret-overlapping snaps, and fails empty draws', async () => {
     const page = await browser.newPage();
     await page.setViewport({ width: 1024, height: 700 });
     await page.setRequestInterception(true);
@@ -751,12 +762,21 @@ describe('Live pill', () => {
       await page.evaluate(() => {
         window.__onMsg = null;
         window.__lastDrawId = null;
+        window.__checks = [];
+        window.__holdSnap = null;
+        const c = document.createElement('canvas');
+        c.width = 16; c.height = 16;
+        window.__png = c.toDataURL('image/png');
         ImpeccableLive.connect = () => ({
           onMessage: { addListener(fn) { window.__onMsg = fn; } },
           onDisconnect: { addListener() {} },
           postMessage(m) {
-            if (m.snap) setTimeout(() => window.__onMsg({ snap: null }), 0);
+            if (m.snap) {
+              if (window.__holdSnap) window.__holdSnap(() => window.__onMsg({ snap: window.__png }));
+              else setTimeout(() => window.__onMsg({ snap: window.__png }), 0);
+            }
             if (m.draw) window.__lastDrawId = m.draw.id;
+            if (m.checkVariant) window.__checks.push(m.checkVariant.index);
           },
           disconnect() {},
         });
@@ -769,23 +789,100 @@ describe('Live pill', () => {
       await page.keyboard.type('cleaner');
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => window.__lastDrawId != null);
-      const out = await page.evaluate(() => {
+      const part1 = await page.evaluate(async () => {
+        const waitChecks = async (ms = 120) => new Promise((r) => setTimeout(r, ms));
         const id = window.__lastDrawId;
         window.__onMsg({ draw: id, pick: 'p1', sight: true });
         // Variant 0: collapsed (display:none) -> dropped at 0ms before showing.
         window.__onMsg({ draw: id, variant: { index: 0, html: '<section class="v-root" style="display:none"></section>', css: '' } });
-        // Variant 1: healthy -> shown as V1.
-        window.__onMsg({ draw: id, variant: { index: 1, html: '<section class="v-root"><h1>First good</h1></section>', css: '' } });
-        // Variant 2: healthy -> shown as V2.
+        // Variant 1: fade-in animation starting at opacity 0 -> kept, visually checked as V1.
+        window.__onMsg({
+          draw: id,
+          variant: {
+            index: 1,
+            html: '<section class="v-root"><h1>First fade-in</h1></section>',
+            css: '@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } } .v-root { opacity: 0; animation: fadeIn 0.4s forwards; }',
+          },
+        });
+        // Variant 2: healthy -> shown as V2 when switched or after V1 drops.
         window.__onMsg({ draw: id, variant: { index: 2, html: '<section class="v-root"><h1>Second good</h1></section>', css: '' } });
         const countBeforeDrop = ImpeccableLive.pill.root().querySelectorAll('.pa [data-v]:not([data-v="0"])').length;
-        // Visual check drops variant 1 -> only variant 2 remains and renders on page.
+        await waitChecks();
+        const checkedFirst = [...window.__checks];
+
+        // Visual check drops variant 1 -> variant 2 promotes and gets visually checked too.
         window.__onMsg({ variantCheck: { draw: id, index: 1, drop: true, reason: 'broken' } });
         const countAfterDrop = ImpeccableLive.pill.root().querySelectorAll('.pa [data-v]:not([data-v="0"])').length;
         const shownText = document.querySelector('[data-live-variant] h1')?.textContent ?? '';
-        return { countBeforeDrop, countAfterDrop, shownText };
+        await waitChecks();
+        const checkedAfterPromote = [...window.__checks];
+
+        // Variant 3 arrives; an overlapping cc-number field blocks its visual upload when switched to V2.
+        const overlap = document.createElement('input');
+        overlap.id = 'cc-overlap';
+        overlap.setAttribute('autocomplete', 'cc-number');
+        overlap.value = '4111 1111 1111 1111';
+        overlap.style.cssText = 'position:fixed;left:20px;top:20px;width:120px;height:30px;z-index:9999';
+        document.body.append(overlap);
+        window.__onMsg({ draw: id, variant: { index: 3, html: '<section class="v-root"><h1>Third overlapped</h1></section>', css: '' } });
+        const v2Btn = ImpeccableLive.pill.root().querySelector('.pa [data-v="2"]').getBoundingClientRect();
+        const v1Btn = ImpeccableLive.pill.root().querySelector('.pa [data-v="1"]').getBoundingClientRect();
+        return {
+          countBeforeDrop, countAfterDrop, shownText, checkedFirst, checkedAfterPromote,
+          v2: { x: v2Btn.left + v2Btn.width / 2, y: v2Btn.top + v2Btn.height / 2 },
+          v1: { x: v1Btn.left + v1Btn.width / 2, y: v1Btn.top + v1Btn.height / 2 },
+        };
       });
-      assert.deepEqual(out, { countBeforeDrop: 2, countAfterDrop: 1, shownText: 'Second good' });
+      // Switch to variant 3 while overlapping secret field is present -> no upload.
+      await page.mouse.click(part1.v2.x, part1.v2.y);
+      const checkedWithOverlap = await page.evaluate(async () => {
+        await new Promise((r) => setTimeout(r, 120));
+        document.getElementById('cc-overlap')?.remove();
+        // Hold the next snap so we can switch versions mid-capture and prove stale pixels are rejected.
+        window.__releaseSnap = null;
+        window.__holdSnap = (release) => { window.__releaseSnap = release; };
+        return [...window.__checks];
+      });
+      // Switch back to V1 then immediately to V2 (variant 3) and hold snap, then switch to V1 before releasing snap.
+      await page.mouse.click(part1.v1.x, part1.v1.y);
+      await page.mouse.click(part1.v2.x, part1.v2.y);
+      await page.waitForFunction(() => typeof window.__releaseSnap === 'function');
+      await page.mouse.click(part1.v1.x, part1.v1.y);
+      const part2 = await page.evaluate(async () => {
+        window.__holdSnap = null;
+        window.__releaseSnap();
+        await new Promise((r) => setTimeout(r, 120));
+        const checkedAfterMidSwitch = [...window.__checks];
+        const id = window.__lastDrawId;
+        // Drop all remaining versions while streaming, then end stream -> must surface a failure message.
+        window.__onMsg({ variantCheck: { draw: id, index: 2, drop: true, reason: 'broken' } });
+        window.__onMsg({ variantCheck: { draw: id, index: 3, drop: true, reason: 'broken' } });
+        window.__onMsg({ draw: id, done: true });
+        const emptyFailureShown = Boolean(ImpeccableLive.pill.root().querySelector('.c-err'));
+        return { checkedAfterMidSwitch, emptyFailureShown };
+      });
+      assert.deepEqual(
+        {
+          countBeforeDrop: part1.countBeforeDrop,
+          countAfterDrop: part1.countAfterDrop,
+          shownText: part1.shownText,
+          checkedFirst: part1.checkedFirst,
+          checkedAfterPromote: part1.checkedAfterPromote,
+          checkedWithOverlap,
+          checkedAfterMidSwitch: part2.checkedAfterMidSwitch,
+          emptyFailureShown: part2.emptyFailureShown,
+        },
+        {
+          countBeforeDrop: 2,
+          countAfterDrop: 1,
+          shownText: 'Second good',
+          checkedFirst: [1],
+          checkedAfterPromote: [1, 2],
+          checkedWithOverlap: [1, 2],
+          checkedAfterMidSwitch: [1, 2],
+          emptyFailureShown: true,
+        },
+      );
     } finally {
       await page.close();
     }
@@ -1033,6 +1130,20 @@ describe('Live worker', () => {
       { variantCheck: { draw: 2, index: 1, drop: false, reason: 'ok' } },
       { voiceElement: { id: 3, ref: null, confidence: 0 } },
     ]);
+
+    // Stopping mid-voice-request still resolves the caller with a null result.
+    let releaseVoice;
+    const cancelling = await liveWorker({
+      liveAnswer: () => new Promise((resolve) => { releaseVoice = () => resolve(new Response(JSON.stringify({ ref: 'e1', confidence: 0.9 }), { status: 200 })); }),
+    });
+    await cancelling.start(7);
+    const p3 = cancelling.connect(pillIn(7));
+    p3.send({ voiceElement: { id: 4, phrase: 'hero', elements: [{ ref: 'e1', role: 'section', label: 'Hero' }] } });
+    await wait();
+    p3.send({ stop: true });
+    releaseVoice?.();
+    await wait();
+    assert.deepEqual(p3.posted, [{ voiceElement: { id: 4, ref: null, confidence: 0 } }]);
   });
 });
 

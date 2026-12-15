@@ -68,6 +68,7 @@ function deps(over = {}) {
       throw new Error(`git ${args.join(' ')}`);
     },
     engineVersion: () => V,
+    ...(over.engineIntegrities ? { engineIntegrities: async () => over.engineIntegrities } : {}),
     generated: () => GEN,
     checkEngine: async () => (over.engineMissing ? { ok: false, missing: [{ what: `engine-checksums.txt line for ${V}` }] } : { ok: true, missing: [] }),
     release: async (tag) => (over.missingRelease === tag ? null : { tag_name: tag }),
@@ -148,10 +149,21 @@ describe('promotion pieces', () => {
     assert.ok(!bunLockDiffOk(LOCK_OLD, LOCK_NEW.replace('"cpu": "arm64"', '"cpu": "arm64", "scripts": { "postinstall": "x" }'), V), 'changed package metadata');
     assert.ok(!bunLockDiffOk(LOCK_OLD, LOCK_NEW.replace(SHA_B, 'sha512-notvalid'), V), 'malformed integrity');
     assert.ok(!bunLockDiffOk(LOCK_OLD, `// comment\n${LOCK_NEW}`, V), 'comments rejected');
+    assert.ok(!bunLockDiffOk(LOCK_OLD, LOCK_NEW.replace('"zod":', '"zod": ["zod@4.3.6", "", {}, "' + SHA_A + '"],\n    "zod":'), V), 'duplicate keys rejected');
+    const goodIntegrities = Object.fromEntries(
+      ['darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64', 'windows-x64'].map((t) => [`@impeccable/cli-${t}`, SHA_B]),
+    );
+    assert.ok(bunLockDiffOk(LOCK_OLD, LOCK_NEW, V, goodIntegrities), 'matching npm dist.integrity passes');
+    assert.ok(!bunLockDiffOk(LOCK_OLD, LOCK_NEW, V, { ...goodIntegrities, '@impeccable/cli-linux-x64': SHA_A }), 'mismatched npm dist.integrity fails');
   });
 
-  it('a branch with a valid @impeccable/cli-* bun.lock update passes gates', async () => {
-    assert.deepEqual(failing(await run({ files: ['package.json', 'bun.lock'] })), []);
+  it('a branch with a valid @impeccable/cli-* bun.lock update passes gates only when npm dist.integrity matches', async () => {
+    const matching = Object.fromEntries(
+      ['darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64', 'windows-x64'].map((t) => [`@impeccable/cli-${t}`, SHA_B]),
+    );
+    assert.deepEqual(failing(await run({ files: ['package.json', 'bun.lock'], engineIntegrities: matching })), []);
+    const mismatched = { ...matching, '@impeccable/cli-linux-x64': SHA_A };
+    assert.deepEqual(failing(await run({ files: ['package.json', 'bun.lock'], engineIntegrities: mismatched })), ['branch-diff']);
   });
 
   it('reads GENERATED_PATHS from the sync workflow', () => {
@@ -159,7 +171,7 @@ describe('promotion pieces', () => {
     assert.ok(paths.includes('.claude') && paths.includes('.agents'), paths.join(' '));
   });
 
-  it('npm: moves latest and a lower beta, skips what is done, and without a token asks for the one command', () => {
+  it('npm: moves latest and a lower beta, supports OIDC without a token, skips what is done, and asks for the one command when neither is available', () => {
     const calls = [];
     let tags = { latest: '4.13.1', beta: '4.13.2' };
     const npm = (args) => {
@@ -168,11 +180,20 @@ describe('promotion pieces', () => {
       tags = { ...tags, [args[3]]: V };
       return '';
     };
-    assert.throws(() => npmTags(V, { npm, token: '', log: () => {} }), (e) => e instanceof NeedsPerson && /npm dist-tag add impeccable@4\.14\.0 latest/.test(e.message));
-    assert.deepEqual(npmTags(V, { npm, token: 'x', log: () => {} }), ['latest', 'beta']);
-    assert.deepEqual(npmTags(V, { npm, token: '', log: () => {} }), [], 'a rerun needs no token');
+    assert.throws(() => npmTags(V, { npm, token: '', oidc: false, log: () => {} }), (e) => e instanceof NeedsPerson && /npm dist-tag add impeccable@4\.14\.0 latest/.test(e.message));
+    assert.deepEqual(npmTags(V, { npm, token: '', oidc: true, log: () => {} }), ['latest', 'beta']);
+    assert.deepEqual(npmTags(V, { npm, token: '', oidc: false, log: () => {} }), [], 'a rerun needs no token');
     tags = { latest: '4.13.1', beta: '4.15.0' };
-    assert.deepEqual(npmTags(V, { npm, token: 'x', log: () => {} }), ['latest'], 'a newer beta stays');
+    assert.deepEqual(npmTags(V, { npm, token: 'x', oidc: false, log: () => {} }), ['latest'], 'a newer beta stays');
+    tags = { latest: '4.13.1', beta: '4.15.0' };
+    const failingOidc = (args) => {
+      if (args[0] === 'view') return JSON.stringify(tags);
+      throw new Error('E403 dist-tag disabled');
+    };
+    assert.throws(
+      () => npmTags(V, { npm: failingOidc, token: '', oidc: true, log: () => {} }),
+      (e) => e instanceof NeedsPerson && /Allow npm dist-tag/.test(e.message) && /npm dist-tag add impeccable@4\.14\.0 latest/.test(e.message),
+    );
   });
 });
 

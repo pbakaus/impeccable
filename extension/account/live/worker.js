@@ -272,11 +272,16 @@ export function serveLive({ session, chosen, signIn }) {
         const { id, ...body } = message.voiceElement;
         const controller = new AbortController();
         draws.add(controller);
+        let answered = false;
         try {
           const routed = await routeVoice(body, { request, signal: controller.signal });
-          if (!controller.signal.aborted) post({ voiceElement: { id, ...routed } });
+          if (!controller.signal.aborted) {
+            post({ voiceElement: { id, ...routed } });
+            answered = true;
+          }
         } finally {
           draws.delete(controller);
+          if (!answered) post({ voiceElement: { id, ref: null, confidence: 0 } });
         }
         return;
       }

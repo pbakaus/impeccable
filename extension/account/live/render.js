@@ -146,7 +146,9 @@
     if (!root) return { width: 0, height: 0, clientWidth: 0, scrollWidth: 0, hidden: true };
     const cs = getComputedStyle(root);
     const rect = root.getBoundingClientRect();
-    const hidden = cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0;
+    const animating = (cs.animationName && cs.animationName !== 'none' && parseFloat(cs.animationDuration) > 0)
+      || (typeof root.getAnimations === 'function' && root.getAnimations().some((a) => a.playState === 'running'));
+    const hidden = cs.display === 'none' || cs.visibility === 'hidden' || (Number(cs.opacity) === 0 && !animating);
     const scrollableX = /^(?:auto|scroll)$/.test(cs.overflowX);
     return {
       width: Math.round(rect.width),
