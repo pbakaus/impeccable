@@ -83,6 +83,22 @@ export function verifyEnvelope(bytes, envelope, version, trustedKeys = readTrust
   return envelope.keyId;
 }
 
+/** Read JSON while honoring `signal` even if a custom fetch implementation does not wire body reads to it. */
+async function readJsonWithSignal(res, signal) {
+  if (signal?.aborted) throw signal.reason ?? new Error('request aborted');
+  if (!signal) return res.json();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error('request aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    Promise.resolve()
+      .then(() => res.json())
+      .then(
+        (val) => { signal.removeEventListener('abort', onAbort); resolve(val); },
+        (err) => { signal.removeEventListener('abort', onAbort); reject(err); },
+      );
+  });
+}
+
 /**
  * Checks whether impeccable@<version> is already on npm without warming the
  * 300s Cloudflare cache on /impeccable (the per-version route is dynamic).
@@ -91,17 +107,20 @@ export function verifyEnvelope(bytes, envelope, version, trustedKeys = readTrust
 export async function npmVersionPublished(version, {
   registry = NPM_REGISTRY,
   fetchImpl = fetch,
+  timeoutMs = 15_000,
 } = {}) {
   if (!VERSION_RE.test(version ?? '')) throw new Error(`invalid version: ${version}`);
   const base = registry.replace(/\/$/, '');
   const url = `${base}/impeccable/${encodeURIComponent(version)}`;
+  const signal = AbortSignal.timeout(Math.max(1, timeoutMs));
   const res = await fetchImpl(url, {
     redirect: 'error',
+    signal,
     headers: { accept: 'application/json', 'cache-control': 'no-cache' },
   });
   if (res.status === 404) return false;
   if (!res.ok) throw new Error(`registry probe failed for impeccable@${version}: HTTP ${res.status}`);
-  const doc = await res.json();
+  const doc = await readJsonWithSignal(res, signal);
   if (doc?.name !== 'impeccable' || doc?.version !== version) {
     throw new Error(`unexpected registry payload for impeccable@${version}: got ${doc?.name}@${doc?.version}`);
   }
@@ -110,15 +129,16 @@ export async function npmVersionPublished(version, {
 
 /**
  * Waits for npm's beta dist-tag to name `version` while verifying `latest` did
- * not move to `version`. Uses a cache-busting query string on the abbreviated
- * packument so the check reads fresh registry state instead of a stale 300s
- * CDN response warmed before publish.
+ * not move to `version` and that the abbreviated packument carries a matching
+ * `versions[version]` record. Uses a cache-busting query string so the check
+ * reads fresh registry state instead of a stale 300s CDN response.
  */
 export async function waitForNpmBetaTag(version, {
   registry = NPM_REGISTRY,
   fetchImpl = fetch,
   timeoutMs = 5 * 60_000,
   intervalMs = 5_000,
+  requestTimeoutMs = 15_000,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now = Date.now,
   log = console.log,
@@ -129,16 +149,22 @@ export async function waitForNpmBetaTag(version, {
   let attempt = 0;
   let lastBeta = '';
   for (;;) {
+    const remaining = deadline - now();
+    if (attempt > 0 && remaining <= 0) {
+      throw new Error(`npm's beta tag names ${lastBeta}, not ${version}`);
+    }
     attempt += 1;
     const url = `${base}/impeccable?t=${now()}-${attempt}`;
+    const signal = AbortSignal.timeout(Math.max(1, Math.min(requestTimeoutMs, remaining > 0 ? remaining : 1)));
     let doc = null;
     try {
       const res = await fetchImpl(url, {
         redirect: 'error',
+        signal,
         headers: { accept: 'application/vnd.npm.install-v1+json', 'cache-control': 'no-cache' },
       });
       if (res.ok) {
-        doc = await res.json();
+        doc = await readJsonWithSignal(res, signal);
       } else if (res.status < 500 && res.status !== 429) {
         throw new Error(`registry returned HTTP ${res.status} for impeccable dist-tags`);
       }
@@ -149,27 +175,40 @@ export async function waitForNpmBetaTag(version, {
       if (now() >= deadline) throw err;
     }
     if (doc !== null) {
-      if (doc?.name !== 'impeccable' || !doc?.['dist-tags'] || typeof doc['dist-tags'] !== 'object') {
+      const tags = doc?.['dist-tags'];
+      if (doc?.name !== 'impeccable' || !tags || typeof tags !== 'object' || Array.isArray(tags)) {
         throw new Error(`unexpected registry payload for impeccable dist-tags: got ${doc?.name}`);
       }
-      const beta = doc['dist-tags'].beta ?? '';
-      const latest = doc['dist-tags'].latest ?? '';
-      lastBeta = beta;
-      if (!VERSION_RE.test(latest)) {
-        throw new Error(`unexpected registry payload for impeccable dist-tags: invalid latest '${latest}'`);
+      if (typeof tags.latest !== 'string' || !VERSION_RE.test(tags.latest)) {
+        throw new Error(`unexpected registry payload for impeccable dist-tags: invalid latest '${tags.latest}'`);
       }
+      if (tags.beta !== undefined && typeof tags.beta !== 'string') {
+        throw new Error(`unexpected registry payload for impeccable dist-tags: invalid beta '${tags.beta}'`);
+      }
+      const beta = tags.beta ?? '';
+      const latest = tags.latest;
+      lastBeta = beta;
       if (latest === version) {
         throw new Error(`npm latest moved to ${version}; a beta release must not move it`);
       }
       if (beta === version) {
-        return { beta, latest };
+        const record = doc.versions && typeof doc.versions === 'object' ? doc.versions[version] : null;
+        if (record && typeof record === 'object' && record.version === version) {
+          if (now() > deadline) {
+            throw new Error(`timed out waiting for npm beta tag ${version}`);
+          }
+          return { beta, latest };
+        }
+        log(`waiting for npm packument versions[${version}] record to appear`);
+      } else {
+        log(`waiting for npm beta tag to reflect ${version} (got '${beta}')`);
       }
-      log(`waiting for npm beta tag to reflect ${version} (got '${beta}')`);
     }
-    if (now() >= deadline) {
+    const left = deadline - now();
+    if (left <= 0) {
       throw new Error(`npm's beta tag names ${lastBeta}, not ${version}`);
     }
-    await sleep(intervalMs);
+    await sleep(Math.min(intervalMs, left));
   }
 }
 
