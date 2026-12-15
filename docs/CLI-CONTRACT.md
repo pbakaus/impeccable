@@ -4128,8 +4128,8 @@ send or go), `sign-in` (paused at a sign-in on `origin`; the person signs in
 themselves in the journey's tab, and the command never asks for or takes a
 password) or `plan` (above). Any other kind, an older service's `site`
 among them, waits on the person in Chrome: the command says so once with the
-journey's page and follows it on, and its own 2-minute wait for Chrome
-doesn't run meanwhile. When someone is at the terminal (stdin
+journey's page and follows it on, and its own wait for Chrome doesn't run
+meanwhile. When someone is at the terminal (stdin
 and stdout are terminals, not `CI`, not `--json`) the command asks right
 there, still following the journey while the question is open: "Mira wants
 to press “Pay” at step 4, which pays. Allow? [y/n]", the plan and "Start
@@ -4264,9 +4264,11 @@ Requests, all on the account service with the CLI grant:
   verdict, error?, createdAt, startedAt, finishedAt, page}], older?}`
   (`more`, a count, from older services is still read).
 - `POST /cli/v1/journeys/<id>/answer` with `{answer: yes | no, q?}` or
-  `{answer: continue}` answers `{id, state, answered: {kind, value},
-  chrome}`; refusals 400 `bad-request` (a missing `q` among its causes), 404
-  `no-outing`, 409 `nothing-needed`, 409 or 412 `question-changed` (its body
+  `{answer: continue}` answers `{id, state, answered: {kind, value,
+  already?}, chrome}` (`already`: that question was answered before, and
+  `value` is the answer kept then, which is what the CLI says); refusals 400
+  `bad-request` (a missing `q` among its causes), 404 `no-outing`, 409
+  `nothing-needed`, 409 `answer-in-chrome`, 409 or 412 `question-changed` (its body
   carries the fresh `needs`; the CLI reads the journey again for them), 503
   `not-started`. A bare 404 where the journey itself
   reads is `not-built` (a service without the route), never "update the
@@ -4315,12 +4317,8 @@ Chrome starts it by itself. Only a start that carries no `chrome` (an older
 service), or `grants` false (an older extension), opens the page. The link
 is printed either way, with a line saying the journey waits in Chrome for
 that page to be opened when it was not. Followed with `--json`, stderr
-carries the start line, the link, any press-Start line and one line at the
-end saying how it ended. Press Start is said once at most: by the start's
-line for an extension that needs it, or, for a service that sends no
-`chrome`, once while a journey followed in Chrome waits for it (not on a
-question open at the terminal, and not while it waits, allowed, for a busy
-Chrome). Text from the service is
+carries the start line, the link, the line on Chrome and one line at the
+end saying how it ended. Text from the service is
 printed without its control characters.
 
 Ctrl-C, the 20-minute limit, a journey not started in Chrome within the
