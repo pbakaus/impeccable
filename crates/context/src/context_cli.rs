@@ -1727,7 +1727,7 @@ const HOW_WE_BUILD_TOKENS: [(&str, &str); 2] =
 /// follows them never reads `loop.post`'s `round` field on its own (walked, REN-3035): this line
 /// sends it there. How to post lives in that field's description, which only a signed-in
 /// session with Loop is served.
-pub const LOOP_ROUND: &str = "LOOP_ROUND: with loop.post among your tools, a direction or layout round whose cards are all HTML sketches goes to Loop, not the decision page. Write the payload first, then follow the round field of loop.post in place of serve-question --start. Serve the decision page only when that field says to.";
+pub const LOOP_ROUND: &str = "LOOP_ROUND: with loop.post (or loop_post) among your tools, a direction or layout round with HTML sketches or generated comps goes to Loop and Studio, not the decision page: write the payload first, then follow the round field of loop.post in place of serve-question --start. Without loop.post but with artifact.create, publish finished sketches or comps as one multi-variant Studio artifact (pick votes) and share its URL instead of serve-question --start. Serve the decision page only when Loop and Studio cannot take the round.";
 
 /// The token printed when the person's Taste has settled (a distilled principle is served).
 pub const TASTE_SETTLED: &str = "TASTE_SETTLED";
