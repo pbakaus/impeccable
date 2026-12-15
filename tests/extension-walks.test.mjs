@@ -1812,6 +1812,11 @@ describe('walk worker', () => {
           <span><input id="w1" maxlength="1" /></span><span><input id="w2" maxlength="1" /></span><span><input id="w3" maxlength="1" /></span>
           <span><input id="w4" maxlength="1" /></span><span><input id="w5" maxlength="1" /></span><span><input id="w6" maxlength="1" /></span>
         </div>
+        <div class="split-3-3">
+          <div><input id="sp1" maxlength="1" /><input id="sp2" maxlength="1" /><input id="sp3" maxlength="1" /></div>
+          <span>-</span>
+          <div><input id="sp4" maxlength="1" /><input id="sp5" maxlength="1" /><input id="sp6" maxlength="1" /></div>
+        </div>
         <div class="initials">
           <h3>P1</h3><input id="mi1" maxlength="1" value="A" />
           <h3>P2</h3><input id="mi2" maxlength="1" value="B" />
@@ -1863,6 +1868,12 @@ describe('walk worker', () => {
       }
       await p2.click('#done');
       assert.ok(learnedByFeel.some((m) => m.value === '831742' && m.settled === true), 'individually wrapped OTP boxes must learn settled composite 831742');
+      // 3-dash-3 OTP boxes split across two sibling containers of three must also learn and cover as one 6-digit code.
+      for (const [id, ch] of [['sp1', '7'], ['sp2', '1'], ['sp3', '8'], ['sp4', '2'], ['sp5', '9'], ['sp6', '3']]) {
+        await p2.type(`#${id}`, ch);
+      }
+      await p2.click('#done');
+      assert.ok(learnedByFeel.some((m) => m.value === '718293' && m.settled === true), '3-dash-3 split OTP boxes must learn settled composite 718293');
 
       // Simulate LOOKOUT running coverSecrets (populating LOOKOUT's map, then clearing this world's secret-cover-kept
       // so coverEchoes runs as in Chrome's separate scripting world) to verify autocomplete-only fields never stay black.
@@ -1873,7 +1884,7 @@ describe('walk worker', () => {
       });
       const otpCoverOn = await p2.evaluate(coverEchoes, true, 5000, []);
       assert.equal(otpCoverOn.bare, 0);
-      for (const code of ['482910', '619205', '112233', '556677', '831742', '246801', '135792', '528491', '904112', '337281']) {
+      for (const code of ['482910', '619205', '112233', '556677', '831742', '718293', '246801', '135792', '528491', '904112', '337281']) {
         assert.ok(otpCoverOn.learned.includes(code), `coverEchoes learns ${code}`);
       }
       assert.equal(otpCoverOn.learned.includes('246801135792'), false, 'hr-separated OTP runs under one parent must keep distinct keys');
@@ -1884,9 +1895,9 @@ describe('walk worker', () => {
           const cs = getComputedStyle(el);
           return /brightness\(0\)/.test(cs.filter) && cs.backgroundColor === 'rgb(0, 0, 0)' && /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(cs.webkitTextFillColor);
         };
-        return Object.fromEntries(['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'spoof-otp', 'u1', 'u4', 'u6', 'ta1', 'ta6', 'tb1', 'tb6', 'w1', 'w6', 'ha1', 'hb1', 'hr-echo-a', 'hr-echo-b', 'dh1', 'email-code', 'email-code-only', 'phone-code-only', 'otp-echo', 'safe-email', 'safe-city', 'mi1', 'mi4', 'pw-pre', 'ac-otp'].map((id) => [id, isCovered(document.getElementById(id))]));
+        return Object.fromEntries(['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'spoof-otp', 'u1', 'u4', 'u6', 'ta1', 'ta6', 'tb1', 'tb6', 'w1', 'w6', 'sp1', 'sp3', 'sp4', 'sp6', 'ha1', 'hb1', 'hr-echo-a', 'hr-echo-b', 'dh1', 'email-code', 'email-code-only', 'phone-code-only', 'otp-echo', 'safe-email', 'safe-city', 'mi1', 'mi4', 'pw-pre', 'ac-otp'].map((id) => [id, isCovered(document.getElementById(id))]));
       });
-      for (const id of ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'spoof-otp', 'u1', 'u4', 'u6', 'ta1', 'ta6', 'tb1', 'tb6', 'w1', 'w6', 'ha1', 'hb1', 'hr-echo-a', 'hr-echo-b', 'dh1', 'email-code', 'email-code-only', 'phone-code-only', 'otp-echo', 'pw-pre', 'ac-otp']) {
+      for (const id of ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'spoof-otp', 'u1', 'u4', 'u6', 'ta1', 'ta6', 'tb1', 'tb6', 'w1', 'w6', 'sp1', 'sp3', 'sp4', 'sp6', 'ha1', 'hb1', 'hr-echo-a', 'hr-echo-b', 'dh1', 'email-code', 'email-code-only', 'phone-code-only', 'otp-echo', 'pw-pre', 'ac-otp']) {
         assert.equal(otpStateOn[id], true, `${id} must be covered`);
       }
       for (const id of ['safe-email', 'safe-city', 'mi1', 'mi4']) {
@@ -1931,6 +1942,9 @@ describe('walk worker', () => {
       const coverSel = vm.runInNewContext(`(() => { ${String(pageHelpers.coverSecrets).slice(String(pageHelpers.coverSecrets).indexOf('{') + 1, String(pageHelpers.coverSecrets).indexOf('const rule ='))}; return fields; })()`);
       const echoSelMatch = /const COVER_SECRETS_SEL = '([^']+)';/.exec(String(coverEchoes));
       assert.equal(echoSelMatch?.[1], coverSel, 'COVER_SECRETS_SEL must match helpers.coverSecrets selector exactly');
+      const feelSecretRe = /const SECRET_RE = (\/.+\/);/.exec(driverSrc.slice(feelStart, feelEnd))?.[1];
+      const echoSecretRe = /const SECRET_RE = (\/.+\/);/.exec(String(coverEchoes))?.[1];
+      assert.equal(feelSecretRe, echoSecretRe, 'SECRET_RE must stay identical between feelInput and coverEchoes');
       await p2.close();
     } finally {
       await browser.close();
