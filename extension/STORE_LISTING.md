@@ -64,7 +64,7 @@ project's DESIGN.md.
 ### What's new (version notes for 1.5.4)
 
 ```text
-A Journey you allow in your chat with your coding agent now starts in Chrome by itself, with no second question about the site, and Chrome no longer shows notifications for Journeys. You can answer a Journey's Yes/No questions, or tell it to go on after a sign-in, in that chat or in the side panel. A Journey that arrives while Chrome is walking another one waits its turn instead of being called off. Live mode can Check the pick on its own. Clicks scroll the control into view at once, Copy all works on single-page app sub-pages, and password, card and code fields stay hidden in what Journeys read.
+When you ask your coding agent for a Journey, it now starts in Chrome by itself, with no second question about the site, and Chrome no longer shows notifications for Journeys. You can answer a Journey's Yes/No questions, or tell it to go on after a sign-in, in that chat or in the side panel. A Journey that arrives while Chrome is walking another one waits its turn instead of being called off. Live mode can Check the pick on its own. Clicks scroll the control into view at once, Copy all works on single-page app sub-pages, and password, card and code fields stay hidden in what Journeys read.
 ```
 
 ### What's new (version notes for 1.5.3)
