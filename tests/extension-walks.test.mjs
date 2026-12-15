@@ -52,7 +52,7 @@ describe('walk contract with the web app', () => {
     ['close reasons', 'link.js', /const CLOSED = (.+);/, "{ replaced: 'replaced', over: 'outing over', cancelled: 'cancelled', undriven: 'no driver came', switchedOff: 'switched off' }"],
     ['field limits', 'handoff.js', /const MAX = (.+);/, '{ name: 120, role: 200, errand: 120, goal: 2000, check: 300 }'],
     ['device names', 'handoff.js', /const DEVICES = (.+);/, "['desktop', 'mobile', 'tablet']"],
-    ['capabilities', 'worker.js', /const CAN = (.+);/, "['tab', 'ask', 'go', 'upload', 'hold', 'submit-ask', 'helpers', 'hears', 'cover']"],
+    ['capabilities', 'worker.js', /const CAN = (.+);/, "['tab', 'ask', 'go', 'upload', 'hold', 'submit-ask', 'helpers', 'hears', 'cover', 'q']"],
     ['most other sites a walk may go to', 'guard.js', /const MAX_OTHER_SITES = (.+);/, '8'],
   ]) {
     it(`keeps the ${what}`, () => { assert.equal(source(file).match(pattern)?.[1], expected); });
@@ -666,14 +666,15 @@ describe('walk worker', () => {
     assert.deepEqual({ url, protocols }, { url: block().socket, protocols: ['impeccable-outing', block().ticket] });
   });
 
-  // The server walks the person's Chrome only with a helper that says it holds every write.
-  it('says in its hello that it holds the tab’s writes, and which page helpers it carries', async () => {
+  // The server walks the person's Chrome only with a helper that says it holds every write. It names its questions (`q`)
+  // only to one that says it takes an answer from elsewhere for its own question alone.
+  it('says in its hello that it holds the tab’s writes, takes answers by their question, and which page helpers it carries', async () => {
     await loaded;
     const ws = sockets.at(-1);
     const heard = [];
     Object.assign(ws, { readyState: 1, send: (text) => heard.push(JSON.parse(text)) });
     ws.onopen();
-    assert.ok(heard[0].hello.can.includes('hold'));
+    assert.ok(['hold', 'q'].every((can) => heard[0].hello.can.includes(can)));
     assert.equal(heard[0].hello.version, MANIFEST.version);
     // Which page helpers it carries: the hash of the two files as they are, so a server can tell an older set.
     const [helperFile, consentFile] = ['page-helpers.js', 'consent-rules.js'].map((f) => readFileSync(path.join(ROOT, 'extension/walks', f), 'utf8'));
