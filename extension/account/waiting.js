@@ -12,8 +12,8 @@
 // One with neither (from a service that keeps no grant) is asked about in the side panel, with its own site question
 // (Allow once, Always allow, Not now): one journey at a time, asked again at the next check-in while it still waits.
 // Allow once opens the journey's page; Not now tells the server, which tells the agent. One the side panel can't ask
-// about is called off at once, so no agent is left waiting on a question nobody can see. One answered or stopped where
-// it was started leaves the list, and its question goes.
+// about (no site of its own, or our own app's) is left to its page, where Start still starts it, and to the server's
+// own wait. One answered or stopped where it was started leaves the list, and its question goes.
 import { isOutingPage } from '../walks/handoff.js';
 import { isOwnPage } from '../walks/guard.js';
 
@@ -247,9 +247,8 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
         continue;
       }
       // Not a site they always allow yet: the side panel asks (below), and the server says so to the agent. One it
-      // can't ask about (no site of its own, our own app's, or no outing page to open) is called off now.
+      // can't ask about waits for Start on its page, or the server's own wait.
       if (origin && auto.ask && !isOwnPage(journey.url) && isOutingPage(journey.page)) void session.askWaiting(journey.id, new URL(origin).host).catch(() => undefined);
-      else await decline(journey.id);
     }
     if (!auto || !live()) return;
     let kept = await shown();

@@ -599,7 +599,7 @@ describe('account worker', () => {
       return json(404, {});
     };
   };
-  it('checks in on the alarm with no notification, and calls off a journey Chrome can’t ask about until the server hears', async () => {
+  it('checks in on the alarm with no notification, and leaves a journey Chrome can’t ask about to its page', async () => {
     await loaded;
     // One with no site of its own to ask about, and one whose page isn't ours.
     const journeys = [
@@ -607,12 +607,11 @@ describe('account worker', () => {
       { id: 'o8', page: 'https://evil.example.com/app/acme/outings/o8', persona: 'Eve', site: 'evil.example.com', task: 'Sign up.', url: 'https://evil.example.com/', at: '2026-11-14T10:00:00Z' },
     ];
     const asked = [];
-    let down = true;
     globalThis.fetch = async (url, init = {}) => {
       if (url === `${ISSUER}/.well-known/oauth-authorization-server`) return json(200, META);
       if (url === META.token_endpoint) return json(200, { token_type: 'Bearer', access_token: 'access-in', refresh_token: 'refresh-walk', expires_in: 900 });
       if (url.startsWith(`${ISSUER}/extension/v1/me`)) return json(init.headers?.authorization ? 200 : 401, { email: 'mira@example.com', pro: true });
-      if (url.startsWith(`${ISSUER}/extension/v1/waiting`)) { asked.push([url.slice(ISSUER.length), init.method ?? 'GET', init.headers.authorization]); return init.method ? json(down ? 503 : 204, null) : json(200, { journeys }); }
+      if (url.startsWith(`${ISSUER}/extension/v1/waiting`)) { asked.push([url.slice(ISSUER.length), init.method ?? 'GET', init.headers.authorization]); return init.method ? json(204, null) : json(200, { journeys }); }
       return json(404, {});
     };
     const tabsBefore = opened.length;
@@ -621,14 +620,11 @@ describe('account worker', () => {
     assert.deepEqual(alarms.get('check-in'), { periodInMinutes: 0.5 });
     const tick = () => Promise.all(heard.alarm.map((listener) => listener({ name: 'check-in' }))).then(settle);
     await tick();
-    down = false;
-    await tick();
     await tick();
     // The built worker takes the sites asked elsewhere to stop being always allowed (`sites=1`).
     const GET = ['/extension/v1/waiting?auto=1&grants=1&sites=1', 'GET', 'Bearer access-in'];
-    const no = (id) => [`/extension/v1/waiting/${id}/decline`, 'POST', 'Bearer access-in'];
-    // Called off at once so no agent waits on them, and called off again until the server hears.
-    assert.deepEqual(asked, [GET, no('o7'), no('o8'), GET, no('o7'), no('o8'), GET]);
+    // Nothing raised, opened or called off: Start on its page (or the server's own wait) is theirs.
+    assert.deepEqual(asked, [GET, GET]);
     assert.equal(opened.length, tabsBefore, 'no page opened');
   });
 
@@ -1259,18 +1255,18 @@ describe('agent journeys that start on their own', async () => {
     assert.deepEqual(declined.starts, []);
   });
 
-  // Nothing in Chrome could answer for it: called off at once, so the agent hears now and not at the end of its wait.
+  // Nothing in the side panel could answer for it: left to Start on its page, never called off or asked about here.
   for (const [label, arrange] of [
     ['no site of its own', (h) => { delete h.listed[0].url; }],
     ['our own app as its site', (h) => { h.listed[0].url = 'https://app.impeccable.style/app/acme'; }],
     ['a page that is not one of our outing pages', (h) => { h.listed[0].page = 'https://evil.example.com/app/acme/outings/x'; }],
   ]) {
-    it(`calls off a journey the side panel can't ask about (${label}), and never asks about it`, async () => {
+    it(`leaves a journey the side panel can't ask about to its page (${label})`, async () => {
       const h = harness();
       arrange(h);
       await h.agent.checkIn();
       await h.agent.checkIn();
-      assert.deepEqual([h.declines, h.panel.length, h.starts, h.tabs], [[ID], 0, [], []]);
+      assert.deepEqual([h.declines, h.panel.length, h.starts, h.tabs], [[], 0, [], []]);
     });
   }
 
@@ -1389,8 +1385,8 @@ describe('agent journeys that start on their own', async () => {
     assert.deepEqual([h.asks.map(([id]) => id), h.starts.map(([id]) => id), h.onces, h.declines], [[1, 2, 3].map((n) => one(n).id), [one(4).id], [SITE], []]);
   });
 
-  it('acts on no grant for another site or for our own app: the side panel asks about the one, the other is called off', async () => {
-    for (const [url, origin, asked, declines] of [['http://localhost:3000/book', 'http://localhost:4000', 1, []], ['https://app.impeccable.style/app/acme', 'https://app.impeccable.style', 0, [ID]]]) {
+  it('acts on no grant for another site or for our own app: the side panel asks about the one, the other is left to its page', async () => {
+    for (const [url, origin, asked, declines] of [['http://localhost:3000/book', 'http://localhost:4000', 1, []], ['https://app.impeccable.style/app/acme', 'https://app.impeccable.style', 0, []]]) {
       const h = harness({ url });
       h.listed[0].grant = { allow: 'always', origin };
       await h.agent.checkIn();
