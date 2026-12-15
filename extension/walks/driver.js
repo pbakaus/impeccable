@@ -64,6 +64,10 @@ function learnWalkSecret(raw, tab = walk) {
 function learnLiveWalkSecret(key, raw, settled, tab = walk) {
   if (!tab || typeof raw !== 'string') return false;
   const v = raw.replace(/\s+/g, ' ').trim();
+  if (v.length > 2048 && !MASK_ONLY_RE.test(v)) {
+    markSecretStoreFull(tab);
+    return false;
+  }
   const live = (tab.liveSecretByField ??= new Map());
   const prev = live.get(key);
   let changed = false;
@@ -73,7 +77,10 @@ function learnLiveWalkSecret(key, raw, settled, tab = walk) {
   }
   if (settled) {
     if (live.delete(key)) changed = true;
-    if (v.length >= 3 && v.length <= 2048 && !MASK_ONLY_RE.test(v)) {
+    if (prev && prev !== v && prev.startsWith(v)) {
+      if (learnWalkSecret(prev, tab)) changed = true;
+    }
+    if (v.length >= 3 && !MASK_ONLY_RE.test(v)) {
       if (learnWalkSecret(v, tab)) changed = true;
     }
     if (changed) {
@@ -82,7 +89,9 @@ function learnLiveWalkSecret(key, raw, settled, tab = walk) {
     }
     return changed;
   }
-  if (v.length < 3 || v.length > 2048 || MASK_ONLY_RE.test(v)) {
+  // Keep the longest live value seen per field while backspacing so backspace-to-clear never forgets the full value.
+  if (v && prev && prev.startsWith(v)) return changed;
+  if (v.length < 3 || MASK_ONLY_RE.test(v)) {
     if (live.delete(key)) {
       tab.secretGen = (tab.secretGen ?? 0) + 1;
       tab.secretMatcher = null;
@@ -161,6 +170,59 @@ export function redactWalkData(value, tab = walk, depth = 0, opts = { keys: true
     return changed ? out : value;
   }
   return value;
+}
+
+/** Final op-aware reply scrub after all awaits (such as control.js signInNow): preserves Chrome integer IDs and fixed keys. */
+export function redactWalkReply(req, out, tab = walk) {
+  if (!out || typeof out !== 'object' || !tab) return out;
+  const op = req?.op;
+  if (op === 'evaluate') {
+    if (tab.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to read the page safely');
+    return {
+      ...out,
+      ...('value' in out ? { value: redactWalkData(out.value, tab) } : {}),
+      ...(typeof out.unserializable === 'string' ? { unserializable: redactWalkText(out.unserializable, tab) } : {}),
+    };
+  }
+  if (op === 'url') {
+    return typeof out.value === 'string' ? { ...out, value: redactWalkUrl(out.value, tab) } : out;
+  }
+  if (op === 'inspect' || op === 'upload' || (op === 'measure' && req?.what === 'align')) {
+    if (tab.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to read the page safely');
+    return 'value' in out ? { ...out, value: redactWalkData(out.value, tab, 0, { keys: false, numbers: false }) } : out;
+  }
+  if (op === 'screenshot' || op === 'measure') {
+    if (tab.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to picture the page safely');
+    return out;
+  }
+  if (op === 'hear') {
+    if (req?.what === 'tree' && out.value && typeof out.value === 'object') {
+      if (tab.secretStoreFull) return { ...out, value: { nodes: [], frames: [], unavailable: true } };
+      const tree = out.value;
+      if (tree.unavailable) return out;
+      return {
+        ...out,
+        value: {
+          ...tree,
+          nodes: Array.isArray(tree.nodes) ? redactTreeSnapshot(tree.nodes, tab) : tree.nodes,
+          frames: Array.isArray(tree.frames) ? tree.frames.map(([id, inner]) => [id, Array.isArray(inner) ? redactTreeSnapshot(inner, tab) : inner]) : tree.frames,
+        },
+      };
+    }
+    if ((req?.what === 'console' || req?.what === 'network') && Array.isArray(out.value)) {
+      return {
+        ...out,
+        value: out.value.map((entry) => (entry && typeof entry === 'object' ? {
+          ...entry,
+          ...(typeof entry.message === 'string' ? { message: redactWalkText(entry.message, tab) } : {}),
+          ...(typeof entry.url === 'string' ? { url: redactWalkUrl(entry.url, tab) } : {}),
+          ...(typeof entry.statusText === 'string' ? { statusText: redactWalkText(entry.statusText, tab) } : {}),
+          ...(typeof entry.error === 'string' ? { error: redactWalkText(entry.error, tab) } : {}),
+        } : entry)),
+      };
+    }
+  }
+  return out;
 }
 
 function clearWalkSecrets(tab) {
@@ -778,8 +840,8 @@ function feelInput(binding, secretBinding) {
   };
   const emit = (id, val, settled) => {
     const v = String(val ?? '').replace(/\s+/g, ' ').trim();
-    if (v.length <= 2048 && (settled || v.length >= 3 || v === '')) {
-      globalThis[secretBinding]?.(JSON.stringify({ id, value: v, settled }));
+    if (settled || v.length >= 3 || v === '') {
+      globalThis[secretBinding]?.(JSON.stringify({ id, value: v.length > 2048 ? v.slice(0, 2049) : v, settled }));
     }
   };
   const inspectTarget = (el, settled) => {
@@ -3891,7 +3953,7 @@ export const ops = {
     // A field it refused (`{ blocked: 'secret' }`) was never filled.
     if (req.helper === 'typeInto' && typeof result.value?.typed === 'string') await markTyped(at);
     if (tab.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to read the page safely');
-    return result.unserializableValue ? { unserializable: result.unserializableValue } : { value: redactWalkData(result.value) };
+    return result.unserializableValue ? { unserializable: redactWalkText(String(result.unserializableValue)) } : { value: redactWalkData(result.value) };
   },
 
   // In the page's own world, as the server's own browser runs them (its system face, its consent rules).

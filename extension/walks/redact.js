@@ -169,11 +169,12 @@ const HTML_ENTITIES = Object.freeze({
   rsqb: ']', lcub: '{', rcub: '}', dollar: '$', bsol: '\\', hat: '^', tilde: '~', grave: '`', verbar: '|',
 });
 
-/** Remembers a confirmed secret value for the walk's lifetime (in memory only, capped at MAX_WALK_SECRETS; never evicts, returns 'full' on overflow). */
+/** Remembers a confirmed secret value for the walk's lifetime (in memory only, capped at MAX_WALK_SECRETS; never evicts, returns 'full' on overflow or overlength). */
 export function rememberSecret(store, raw) {
   if (!store || typeof raw !== 'string') return false;
   const v = raw.replace(/\s+/g, ' ').trim();
-  if (v.length < 3 || v.length > 2048 || MASK_ONLY_RE.test(v)) return false;
+  if (v.length < 3 || MASK_ONLY_RE.test(v)) return false;
+  if (v.length > 2048) return 'full';
   if (store.has(v)) return false;
   if (store.size >= MAX_WALK_SECRETS) return 'full';
   store.add(v);

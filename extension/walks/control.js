@@ -4,7 +4,7 @@
 // (the walk protocol, panel control).
 import { unseen, whenPressed, withoutBadge } from './badge.js';
 import { resultLink } from './handoff.js';
-import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, redactWalkText, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
+import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, redactWalkReply, redactWalkText, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
 import { current, dispatch, onView } from './store.js';
 import { ON_TAB, detachAction, isLive } from './view.js';
 
@@ -235,7 +235,7 @@ for (const [name, run] of Object.entries(ops)) {
           if (signIn) pauseFor('sign-in');
           if (signIn !== false) throw overtaken();
         }
-        if (at === fenced()) { if (failed) throw failed; return out; }
+        if (at === fenced()) { if (failed) throw failed; return redactWalkReply({ ...req, op: name }, out); }
       }
       // Focus a screen reader moved is a key's: not done on a page the person has used since.
       // So is any op of the person's own agent's: it was told it was paused, and asks again.

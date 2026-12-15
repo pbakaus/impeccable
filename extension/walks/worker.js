@@ -46,7 +46,7 @@ function say(message) {
   for (const piece of pieces(JSON.stringify(message))) socket.send(piece);
 }
 
-import { fail, hushed, ops, redactWalkText, redactWalkUrl, speak, walk } from './driver.js';
+import { fail, hushed, ops, redactWalkReply, redactWalkText, redactWalkUrl, speak, walk } from './driver.js';
 import { needsNoTab } from './control.js';
 import { dial, linked, unlinked, whereTo } from './link.js';
 import { isStartPage } from './handoff.js';
@@ -73,7 +73,7 @@ async function handle(data, from) {
     if (req.op !== 'open' && req.op !== 'close' && !needsNoTab(req.op) && !walk) throw fail('OutingClosed', 'no tab is open');
     // The person's own agent has the browser (agent.js): nothing on the socket reaches its tab.
     if (walk?.agent) throw fail('NotSupported', 'the browser is in use');
-    reply = { id: req.id, ok: true, ...(await run(req)) };
+    reply = { id: req.id, ok: true, ...redactWalkReply(req, await run(req)) };
   } catch (err) {
     reply = { id: req.id, ok: false, error: { name: err?.name || 'Error', message: redactWalkText(String(err?.message ?? err)).slice(0, 500) } };
   }

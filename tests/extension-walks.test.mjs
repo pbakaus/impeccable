@@ -1520,6 +1520,17 @@ describe('walk worker', () => {
       fire('Runtime.bindingCalled', { name: '__impeccableWalkSecret', executionContextId: 7, payload: JSON.stringify({ id: 'f1', value: typed, settled: true }) });
       assert.equal(now.secretValues.size, 2);
       assert.equal(now.liveSecretByField.size, 0);
+
+      // Backspace-to-clear keeps the longest live value seen per field and promotes it when cleared (never forgets '482910').
+      for (const v of ['482', '4829', '48291', '482910', '48291', '4829', '482', '48', '4', '']) {
+        fire('Runtime.bindingCalled', { name: '__impeccableWalkSecret', executionContextId: 7, payload: JSON.stringify({ id: 'f2', value: v, settled: false }) });
+      }
+      assert.equal(now.secretValues.has('482910'), true, 'backspace-to-clear must settle the full 482910 value');
+      assert.equal(now.secretValues.has('482'), false, 'shortened backspace prefix must not replace the full value');
+
+      // Overlength (> 2048 char) confirmed secret fails closed instead of being silently dropped.
+      fire('Runtime.bindingCalled', { name: '__impeccableWalkSecret', executionContextId: 7, payload: JSON.stringify({ id: 'f3', value: 'K'.repeat(2049), settled: true }) });
+      assert.equal(now.secretStoreFull, true, 'overlength confirmed secret must fail closed');
       clearSecrets();
 
       // Learning via lookout input/paste binding, numeric spinbutton CVVs, numeric AX values, origin scrubbing, and evaluate keys/numbers/depth.
@@ -4483,6 +4494,27 @@ describe('walk worker', () => {
       const btnNode = treeReply?.value?.nodes?.find((n) => n.nodeId === 'wbtn');
       assert.equal(btnNode?.backendDOMNodeId, 842, 'integer backendDOMNodeId must never be mangled by CVV redaction');
       assert.equal(btnNode?.name?.value, 'Pay with (number hidden)', 'echoed CVV text inside button name must still be redacted');
+
+      // Final reply scrub after control.js signInNow() await: a secret learned during that await is still redacted before sending.
+      const { walk: sockWalk } = await import('../extension/walks/driver.js');
+      let evaluateDone = false;
+      answers['Runtime.evaluate'] = (params) => {
+        if (String(params?.expression ?? '').includes('documentTitle')) {
+          evaluateDone = true;
+          return { result: { value: { lateSecret99: 'Echo lateSecret99' } } };
+        }
+        if (evaluateDone && String(params?.expression ?? '').includes('lookInPage')) {
+          evaluateDone = false;
+          fireOn(sockWalk.tabId, 'Runtime.bindingCalled', { name: '__impeccableWalkSecret', executionContextId: 1, payload: JSON.stringify({ id: 'late1', value: 'lateSecret99', settled: true }) });
+        }
+        return was['Runtime.evaluate'](params);
+      };
+      ws.onmessage({ data: JSON.stringify({ op: 'evaluate', helper: 'documentTitle', args: [], id: 993 }) });
+      for (let turn = 0; turn < 50 && !replySent.some((m) => m.id === 993); turn++) await settle(5);
+      const lateReply = replySent.find((m) => m.id === 993);
+      assert.equal(lateReply?.ok, true);
+      assert.equal(sockWalk.secretValues.has('lateSecret99'), true, 'secret must have been learned during signInNow await');
+      assert.equal(JSON.stringify(lateReply?.value).includes('lateSecret99'), false, 'secret learned during signInNow await must be scrubbed before sending');
 
       // Closing the walk clears remembered secrets so the next walk does not carry them over.
       await ops.close();
