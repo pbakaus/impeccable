@@ -4,7 +4,7 @@
 // (the walk protocol, panel control).
 import { unseen, whenPressed, withoutBadge } from './badge.js';
 import { resultLink } from './handoff.js';
-import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
+import { AGENT, askId, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, isAskId, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
 import { current, dispatch, onView, ready } from './store.js';
 import { ASK_SHOWN, ON_TAB, detachAction, isLive } from './view.js';
 
@@ -161,7 +161,8 @@ function consent(ask) {
     answering = (value) => { clearTimeout(timer); resolve(value); };
   });
   // A Yes/No may also be answered where the journey was started (chat or the terminal): whichever answer comes first,
-  // as a press in the panel would. A site's question is the person's alone.
+  // as a press in the panel would, and only one given to this question (`q`, account/waiting.js). A site's question is
+  // the person's alone.
   const mine = answering;
   const open = () => answering === mine;
   if (ask.kind !== 'site') {
@@ -229,8 +230,8 @@ function submitAsk(label) {
   return `Submit "${line.slice(0, ASK_SHOWN - 11).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…"`;
 }
 
-/** A click or key the server marked (`ask`: delete, pay or send) is done only once the person says yes to it. */
-const askOf = (name, req) => (ACTS.has(name) && req?.ask && typeof req.ask === 'object' && req.action !== 'up' && req.action !== 'move' ? { kind: req.ask.kind, what: req.ask.what } : null);
+/** A click or key the server marked (`ask`: delete, pay or send, and its `q`) is done only once the person says yes to it. */
+const askOf = (name, req) => (ACTS.has(name) && req?.ask && typeof req.ask === 'object' && req.action !== 'up' && req.action !== 'move' ? { kind: req.ask.kind, what: req.ask.what, ...(isAskId(req.ask.q) ? { q: req.ask.q } : {}) } : null);
 
 for (const [name, run] of Object.entries(ops)) {
   if (FREE.has(name)) continue;
@@ -277,7 +278,7 @@ for (const [name, run] of Object.entries(ops)) {
           checked = true;
           // Looked at as the press will be made, with the badge out of the way: else a submit under it goes unasked.
           const control = await submitIn(name, req, withoutBadge);
-          if (control) [ask, agreed] = [{ kind: 'send', what: control === UNREADABLE ? 'Press something it can’t read' : submitAsk(control) }, false];
+          if (control) [ask, agreed] = [{ kind: 'send', what: control === UNREADABLE ? 'Press something it can’t read' : submitAsk(control), q: askId() }, false];
           continue;
         }
         if (!agreed) {
@@ -285,7 +286,7 @@ for (const [name, run] of Object.entries(ops)) {
           if (lookOnly()) throw fail('NotAllowed', 'on another site a journey only looks');
           // The server stops the deed's clock while the person decides: it did not arm this ask, so it is told, with
           // the question as the person sees it, so an answer given where the journey was started matches it.
-          if (!askOf(name, req)) say({ event: 'asking', kind: 'send', what: ask.what });
+          if (!askOf(name, req)) say({ event: 'asking', kind: 'send', what: ask.what, q: ask.q });
           const asked = writesNow();
           const said = await consent(ask);
           if (said === 'no') throw fail('Declined', 'the person said no');

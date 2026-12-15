@@ -42,17 +42,20 @@ const originOf = (url) => {
 /** How often a Yes/No standing on a journey an agent started is asked about where it was started. */
 export const ANSWER_EVERY_MS = 2000;
 /**
- * The Yes or No the person gave where journey `id` was started (chat or the terminal) to `ask` (`{ kind, what }`), the
- * question standing on it in Chrome: asked of the server every `ANSWER_EVERY_MS` while `open()`, and only that exact
- * question's. `yes` or `no`; null once the question closed (a press in Chrome came first) or the server has no such journey.
+ * The Yes or No the person gave where journey `id` was started (chat or the terminal) to `ask` (`{ kind, what, q }`), the
+ * question standing on it in Chrome: asked of the server every `ANSWER_EVERY_MS` while `open()`, and only an answer
+ * given to that question, by its `q`. An answer to another question, however alike its words, is passed over. A
+ * question with no `q` is answered only in Chrome. `yes` or `no`; null once the question closed (a press in Chrome
+ * came first) or the server has no such journey.
  */
 async function answerElsewhere({ session, id, ask, open, wait }) {
+  if (!ask?.q) return null;
   while (open()) {
     await wait(ANSWER_EVERY_MS);
     if (!open()) return null;
     const { ok, gone, answer } = await session.answer(id).catch(() => ({ ok: false }));
     if (gone) return null;
-    if (ok && answer && answer.ask === ask.kind && answer.question === ask.what && open()) return answer.value;
+    if (ok && answer?.q === ask.q && open()) return answer.value;
   }
   return null;
 }
