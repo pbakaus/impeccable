@@ -47,6 +47,7 @@ pub mod response_capture;
 pub mod html_snapshot;
 pub mod hover_shift;
 pub mod discovery;
+pub mod element_measure;
 pub mod fullpage;
 pub mod screenshot_contrast;
 pub mod snapshot_engine;
@@ -151,6 +152,25 @@ impl UrlEngine for BrowserEngine {
         options: &ScanOptions,
     ) -> Result<UrlScan, EngineError> {
         attach::detect_cdp(endpoint, target, options)
+    }
+
+    fn measure_element_url(
+        &self,
+        url: &str,
+        selector: &str,
+        options: &ScanOptions,
+    ) -> Result<impeccable_detect::element_measure::ElementMeasure, EngineError> {
+        element_measure::measure_element_url(self, url, selector, options)
+    }
+
+    fn measure_element_cdp(
+        &self,
+        endpoint: &impeccable_detect::cdp_endpoint::CdpEndpoint,
+        target: Option<&str>,
+        selector: &str,
+        options: &ScanOptions,
+    ) -> Result<impeccable_detect::element_measure::ElementMeasure, EngineError> {
+        element_measure::measure_element_cdp(endpoint, target, selector, options)
     }
 
     fn open_shared(&self) -> Option<Box<dyn SharedBrowser + '_>> {

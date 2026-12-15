@@ -898,6 +898,21 @@ impl<'a> Page<'a> {
         }
     }
 
+    /// Read-only DOM lookup + CSS pseudo-state forcing (`:focus-visible` / `:focus`)
+    /// for single-element measurements (`detect --element`).
+    pub(crate) fn element_focus_command(&mut self, method: &str, params: Value) -> CdpResult<Value> {
+        match method {
+            "DOM.enable"
+            | "DOM.disable"
+            | "CSS.enable"
+            | "CSS.disable"
+            | "DOM.getDocument"
+            | "DOM.querySelector"
+            | "CSS.forcePseudoState" => self.send(method, params),
+            _ => Err(CdpError::new("Unsupported element focus protocol command")),
+        }
+    }
+
     /// Start a fresh diagnostic journal before navigation. Cache, authentication,
     /// and service-worker behavior remain unchanged. No response is refetched.
     pub fn begin_response_capture(&mut self) -> CdpResult<()> {
