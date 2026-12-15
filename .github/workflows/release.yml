@@ -690,24 +690,17 @@ jobs:
       - name: Publish the npm shim to the beta tag
         run: |
           set -euo pipefail
-          if npm view "impeccable@${VERSION}" version > /dev/null 2>&1; then
-            echo "impeccable@${VERSION} is on npm"
-          else
+          set +e
+          node scripts/release-publish-skill.mjs npm-published --version "$VERSION"
+          code=$?
+          set -e
+          if [ "$code" = 2 ]; then
             # Leading ./ is required: npm parses "dir/file.tgz" without it as a GitHub owner/repo shorthand.
             npm publish "./skill-dist/impeccable-${VERSION}.tgz" --access public --provenance --tag beta
+          elif [ "$code" != 0 ]; then
+            exit "$code"
           fi
-          beta=""
-          i=0
-          while [ "$i" -lt 30 ]; do
-            beta="$(npm view impeccable@beta version 2>/dev/null || true)"
-            [ "$beta" = "$VERSION" ] && break
-            echo "waiting for npm beta tag to reflect ${VERSION} (got '${beta}')"
-            sleep 10
-            i=$((i + 1))
-          done
-          [ "$beta" = "$VERSION" ] || { echo "::error::npm's beta tag names ${beta}, not ${VERSION}"; exit 1; }
-          latest="$(npm view impeccable@latest version)"
-          [ "$latest" != "$VERSION" ] || { echo "::error::npm latest moved to ${VERSION}; a beta release must not move it"; exit 1; }
+          node scripts/release-publish-skill.mjs wait-beta --version "$VERSION"
 
       # beta-pointer finishes first so a beta release completes in minutes
       # without blocking on the Pro repo's merge queue. The Pro build follows
@@ -718,8 +711,7 @@ jobs:
           RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          beta="$(npm view impeccable@beta version)"
-          [ "$beta" = "$VERSION" ] || { echo "::error::npm's beta tag names ${beta}, not ${VERSION}: the pointer and the npm tag move together"; exit 1; }
+          node scripts/release-publish-skill.mjs wait-beta --version "$VERSION" --timeout-ms 15000
           zip=skill-dist/universal.zip
           [ -f signed/universal.zip ] && zip=signed/universal.zip
           sum="$(node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$zip")"
