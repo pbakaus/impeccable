@@ -1764,15 +1764,19 @@ impl Service {
         guard.insert((login, scope), now + UNGRANTED_TTL);
     }
 
-    fn call_inner(&self, request: &Value) -> Result<Value, Failure> {
-        let account = Account::from_env(&self.env).map_err(Failure::Other)?;
+    fn call_inner(&self, request: &Value) -> (Result<Value, Failure>, Option<u64>) {
+        let account = match Account::from_env(&self.env) {
+            Ok(a) => a,
+            Err(e) => return (Err(Failure::Other(e)), None),
+        };
         let url = format!("{}/mcp", account.issuer);
         // Never a Keychain dialog from a process an agent started: a secret that needs one reads as signed out.
         let mut session = match Session::load_quietly(&account) {
             Ok(s) => s,
-            Err(SessionError::NotSignedIn | SessionError::Expired) => return Err(Failure::Auth),
-            Err(e) => return Err(Failure::Other(e.to_string())),
+            Err(SessionError::NotSignedIn | SessionError::Expired) => return (Err(Failure::Auth), None),
+            Err(e) => return (Err(Failure::Other(e.to_string())), None),
         };
+        let used_login = Some(session.state.login);
         let instance = self.inbox.get().and_then(|c| c.instance());
         let project = self.project_key();
         let mut headers: Vec<(&str, &str)> = Vec::with_capacity(2);
@@ -1782,7 +1786,7 @@ impl Service {
         if let Some(p) = project {
             headers.push((impeccable_account::setup_status::PROJECT_HEADER, p));
         }
-        match session.call(|client, token| client.post_json_with(&url, token, request.clone(), &headers)) {
+        let result = match session.call(|client, token| client.post_json_with(&url, token, request.clone(), &headers)) {
             Ok(reply) => Ok(reply),
             Err(SessionError::NotSignedIn | SessionError::Expired) => Err(Failure::Auth),
             // 401: the sign-in is gone. 403 `insufficient_scope`: only trigger re-auth when signing
@@ -1793,7 +1797,7 @@ impl Service {
                 let login = session.state.login;
                 if let Some(taste_scope) = required_taste_scope(request) {
                     if self.is_ungranted(login, taste_scope) {
-                        return Err(Failure::Unavailable(unavailable_scope_message(request)));
+                        return (Err(Failure::Unavailable(unavailable_scope_message(request))), used_login);
                     }
                     match impeccable_account::scope_offered(
                         &account,
@@ -1802,12 +1806,12 @@ impl Service {
                     ) {
                         Some(false) => {
                             self.remember_ungranted(login, taste_scope, None);
-                            return Err(Failure::Unavailable(unavailable_scope_message(request)));
+                            return (Err(Failure::Unavailable(unavailable_scope_message(request))), used_login);
                         }
                         // Unreadable metadata (transient outage/timeout): don't open the browser
                         // blindly, and don't cache so recovery can re-auth on the next call.
                         None => {
-                            return Err(Failure::Unavailable(unavailable_scope_message(request)));
+                            return (Err(Failure::Unavailable(unavailable_scope_message(request))), used_login);
                         }
                         Some(true) => {}
                     }
@@ -1820,7 +1824,8 @@ impl Service {
             })),
             Err(SessionError::Api(ApiError::Network(_))) => Err(Failure::Other("Impeccable can’t be reached right now. Try again in a minute.".into())),
             Err(e) => Err(Failure::Other(e.to_string())),
-        }
+        };
+        (result, used_login)
     }
     /// Where the service's last `kind` result is kept: per account, beside its sign-in.
     fn kept_path(&self, kind: &str) -> Option<PathBuf> {
@@ -1840,6 +1845,26 @@ impl Service {
     }
 }
 
+/// Decide whether a completed upstream call's auth result (`status = true` for OK, `false` for
+/// Auth failure) still belongs to the active sign-in and may update the presence record.
+///
+/// - An OK answer requires that the exact `used_login` that made the request is still signed in:
+///   if a call started while signed out, picked up a transient login, and logged out before
+///   returning, `used_login = Some(id)` != `current = None` refuses to mark `signed_in`.
+/// - An Auth failure updates presence when the machine is currently signed out or still on the
+///   same failing login, never overwriting a newer sign-in.
+fn should_record_presence_tools(
+    authenticated: bool,
+    used_login: Option<u64>,
+    current_login: Option<u64>,
+) -> bool {
+    if authenticated {
+        used_login.is_some() && current_login == used_login
+    } else {
+        current_login.is_none() || current_login == used_login
+    }
+}
+
 impl Upstream for Service {
     fn upload(&self, url: &str, content_type: &str, bytes: &[u8]) -> Result<(), String> {
         let account = Account::from_env(&self.env).map_err(|e| e.to_string())?;
@@ -1854,8 +1879,7 @@ impl Upstream for Service {
     }
 
     fn call(&self, request: &Value) -> Result<Value, Failure> {
-        let by = self.signed_in_as();
-        let result = self.call_inner(request);
+        let (result, used_login) = self.call_inner(request);
         let status = match &result {
             Ok(_) => Some(true),
             Err(Failure::Auth) => Some(false),
@@ -1869,8 +1893,11 @@ impl Upstream for Service {
                 .upgrade()
             {
                 let mut p = p.lock().unwrap_or_else(|e| e.into_inner());
-                // An old request must not undo the current login's authentication result.
-                if self.signed_in_as() == by {
+                let current = self.signed_in_as();
+                // Tie presence updates to the exact login the request actually used so a
+                // sign-in followed by a logout during an in-flight call can never record
+                // `signed_in` after logout, and a stale 401 cannot overwrite a newer login.
+                if should_record_presence_tools(status, used_login, current) {
                     p.tools(status);
                 }
             }
@@ -2098,6 +2125,31 @@ impl SignInLock {
 impl Drop for SignInLock {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod presence_guard_tests {
+    use super::should_record_presence_tools;
+
+    #[test]
+    fn presence_tools_update_requires_matching_request_login() {
+        // OK answer is accepted ONLY when the exact login that made the request is still active.
+        assert!(should_record_presence_tools(true, Some(7), Some(7)));
+        // Login-then-logout race: request used login 7, logout completed before response -> MUST NOT mark signed_in.
+        assert!(!should_record_presence_tools(true, Some(7), None));
+        // Signed-out None == None must NEVER mark signed_in.
+        assert!(!should_record_presence_tools(true, None, None));
+        // Account switch while OK was in flight -> MUST NOT apply login 7's result to login 8.
+        assert!(!should_record_presence_tools(true, Some(7), Some(8)));
+
+        // Auth failure is accepted when signed out or still on the same failing login,
+        // never overwriting a newer sign-in.
+        assert!(should_record_presence_tools(false, None, None));
+        assert!(should_record_presence_tools(false, Some(7), Some(7)));
+        assert!(should_record_presence_tools(false, Some(7), None));
+        assert!(!should_record_presence_tools(false, None, Some(8)));
+        assert!(!should_record_presence_tools(false, Some(7), Some(8)));
     }
 }
 
