@@ -247,8 +247,8 @@ fn escape_script_json(s: &str) -> String {
         .replace("<!--", "<\\!--")
 }
 
-/// Self-contained inline browser JSX transpiler + mini React-compatible DOM
-/// mounter so standalone JSX/TSX/JS components render live in `#sandbox-mount`
+/// Self-contained inline browser JSX/TSX transpiler + mini React-compatible DOM
+/// reconciler so standalone JSX/TSX/JS components render live in `#sandbox-mount`
 /// with zero npm install and zero network fetches.
 const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
   const mount = document.getElementById('sandbox-mount');
@@ -265,10 +265,44 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
   const Fragment = Symbol('Fragment');
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const SVG_TAGS = new Set(['svg', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'g', 'defs', 'linearGradient', 'stop']);
+  const UNITLESS_CSS = new Set([
+    'animationIterationCount', 'aspectRatio', 'borderImageOutset', 'borderImageSlice',
+    'borderImageWidth', 'boxFlex', 'boxFlexGroup', 'boxOrdinalGroup', 'columnCount',
+    'columns', 'flex', 'flexGrow', 'flexPositive', 'flexShrink', 'flexNegative',
+    'flexOrder', 'gridArea', 'gridRow', 'gridRowEnd', 'gridRowSpan', 'gridRowStart',
+    'gridColumn', 'gridColumnEnd', 'gridColumnSpan', 'gridColumnStart', 'fontWeight',
+    'lineClamp', 'lineHeight', 'opacity', 'order', 'orphans', 'scale', 'tabSize',
+    'widows', 'zIndex', 'zoom', 'fillOpacity', 'floodOpacity', 'stopOpacity',
+    'strokeDasharray', 'strokeDashoffset', 'strokeMiterlimit', 'strokeOpacity', 'strokeWidth',
+  ]);
+  const BOOL_DOM_PROPS = new Set(['checked', 'disabled', 'selected', 'readOnly', 'multiple']);
 
   let hookStates = [];
   let hookIdx = 0;
+  let pendingEffects = [];
+  let flushingEffects = false;
+  let rerenderScheduled = false;
   let rerenderFn = null;
+  const domMeta = new WeakMap();
+
+  function scheduleRerender() {
+    if (!rerenderFn) return;
+    if (rerenderScheduled) return;
+    rerenderScheduled = true;
+    queueMicrotask(() => {
+      rerenderScheduled = false;
+      if (rerenderFn) rerenderFn();
+    });
+  }
+
+  function depsChanged(prev, next) {
+    if (next === undefined || prev === undefined) return true;
+    if (!Array.isArray(prev) || !Array.isArray(next) || prev.length !== next.length) return true;
+    for (let k = 0; k < next.length; k++) {
+      if (!Object.is(prev[k], next[k])) return true;
+    }
+    return false;
+  }
 
   function useState(initial) {
     const idx = hookIdx++;
@@ -276,78 +310,688 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
       hookStates[idx] = typeof initial === 'function' ? initial() : initial;
     }
     const setState = (next) => {
-      hookStates[idx] = typeof next === 'function' ? next(hookStates[idx]) : next;
-      if (rerenderFn) rerenderFn();
+      const prev = hookStates[idx];
+      const value = typeof next === 'function' ? next(prev) : next;
+      hookStates[idx] = value;
+      if (!Object.is(prev, value) && rerenderFn) {
+        if (flushingEffects) scheduleRerender();
+        else rerenderFn();
+      }
     };
     return [hookStates[idx], setState];
   }
-  function useMemo(fn) { return fn(); }
-  function useCallback(fn) { return fn; }
+  function useMemo(fn, deps) {
+    const idx = hookIdx++;
+    const slot = hookStates[idx];
+    if (!slot || depsChanged(slot.deps, deps)) {
+      const value = fn();
+      hookStates[idx] = { value, deps };
+      return value;
+    }
+    return slot.value;
+  }
+  function useCallback(fn, deps) {
+    return useMemo(() => fn, deps);
+  }
   function useRef(initial) {
     const idx = hookIdx++;
     if (hookStates.length <= idx) hookStates[idx] = { current: initial };
     return hookStates[idx];
   }
-  function useEffect() {}
+  function useEffect(fn, deps) {
+    const idx = hookIdx++;
+    const slot = hookStates[idx];
+    if (!slot || depsChanged(slot.deps, deps)) {
+      const nextSlot = { deps, cleanup: slot ? slot.cleanup : null };
+      hookStates[idx] = nextSlot;
+      pendingEffects.push({ slot: nextSlot, fn });
+    }
+  }
 
-  function appendChild(parent, child) {
-    if (child === null || child === undefined || typeof child === 'boolean') return;
-    if (Array.isArray(child)) {
-      for (const c of child) appendChild(parent, c);
+  function flattenVNodes(input, out) {
+    if (input === null || input === undefined || typeof input === 'boolean') return;
+    if (Array.isArray(input)) {
+      for (const item of input) flattenVNodes(item, out);
       return;
     }
-    if (child instanceof Node) {
-      parent.appendChild(child);
+    if (input && typeof input === 'object' && input.__vnode) {
+      if (input.tag === Fragment) {
+        flattenVNodes(input.children, out);
+      } else {
+        out.push(input);
+      }
       return;
     }
-    parent.appendChild(document.createTextNode(String(child)));
+    out.push({ __vnode: true, __text: true, text: String(input) });
   }
 
   function h(tag, attrs, ...children) {
     if (tag === Fragment) {
-      const frag = document.createDocumentFragment();
-      for (const c of children) appendChild(frag, c);
-      return frag;
+      const flat = [];
+      flattenVNodes(children, flat);
+      return { __vnode: true, tag: Fragment, attrs: null, children: flat };
     }
     if (typeof tag === 'function') {
       return tag({ ...(attrs || {}), children: children.length === 1 ? children[0] : children });
     }
-    const el = SVG_TAGS.has(tag) ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
-    if (attrs) {
-      for (const [k, v] of Object.entries(attrs)) {
-        if (k === 'key' || v === null || v === undefined || v === false) continue;
-        if (k === 'className' || k === 'class') {
-          el.setAttribute('class', String(v));
-        } else if (k === 'htmlFor') {
-          el.setAttribute('for', String(v));
-        } else if (k === 'style' && typeof v === 'object') {
-          Object.assign(el.style, v);
-        } else if (k.startsWith('on') && typeof v === 'function') {
-          el.addEventListener(k.slice(2).toLowerCase(), v);
-        } else if (v === true) {
-          el.setAttribute(k, '');
-        } else {
-          el.setAttribute(k, String(v));
+    const flat = [];
+    flattenVNodes(children, flat);
+    return { __vnode: true, tag: String(tag), attrs: attrs || null, children: flat };
+  }
+
+  function eventNameFor(el, propKey) {
+    const raw = propKey.slice(2).toLowerCase();
+    if (raw === 'change') {
+      const tag = (el.tagName || '').toUpperCase();
+      if (tag === 'TEXTAREA') return 'input';
+      if (tag === 'INPUT') {
+        const type = String(el.type || 'text').toLowerCase();
+        if (type !== 'checkbox' && type !== 'radio' && type !== 'file') return 'input';
+      }
+    }
+    return raw;
+  }
+
+  function applyStyle(el, nextStyle, prevStyle) {
+    if (typeof nextStyle === 'string') {
+      el.setAttribute('style', nextStyle);
+      return;
+    }
+    if (prevStyle && typeof prevStyle === 'object') {
+      for (const sk of Object.keys(prevStyle)) {
+        if (!nextStyle || !(sk in nextStyle)) {
+          if (sk.startsWith('--')) el.style.removeProperty(sk);
+          else el.style[sk] = '';
         }
       }
     }
-    for (const c of children) appendChild(el, c);
+    if (!nextStyle || typeof nextStyle !== 'object') return;
+    for (const [sk, sv] of Object.entries(nextStyle)) {
+      if (sv === null || sv === undefined || sv === false) {
+        if (sk.startsWith('--')) el.style.removeProperty(sk);
+        else el.style[sk] = '';
+      } else if (sk.startsWith('--')) {
+        el.style.setProperty(sk, String(sv));
+      } else if (typeof sv === 'number' && sv !== 0 && !UNITLESS_CSS.has(sk)) {
+        el.style[sk] = sv + 'px';
+      } else {
+        el.style[sk] = String(sv);
+      }
+    }
+  }
+
+  function patchProps(el, prevAttrs, nextAttrs) {
+    const prev = prevAttrs || {};
+    const next = nextAttrs || {};
+    let meta = domMeta.get(el);
+    if (!meta) {
+      meta = { attrs: {}, listeners: new Map() };
+      domMeta.set(el, meta);
+    }
+
+    for (const [k, v] of Object.entries(prev)) {
+      if (k === 'key' || k === 'ref' || k === 'children') continue;
+      if (k in next) continue;
+      if (k.startsWith('on') && typeof v === 'function') {
+        const entry = meta.listeners.get(k);
+        if (entry) {
+          el.removeEventListener(entry.event, entry.fn);
+          meta.listeners.delete(k);
+        }
+      } else if (k === 'style') {
+        applyStyle(el, null, v);
+      } else if (k === 'className' || k === 'class') {
+        el.removeAttribute('class');
+      } else if (k === 'htmlFor') {
+        el.removeAttribute('for');
+      } else if (BOOL_DOM_PROPS.has(k)) {
+        el[k] = false;
+        el.removeAttribute(k.toLowerCase());
+      } else {
+        el.removeAttribute(k);
+      }
+    }
+
+    for (const [k, v] of Object.entries(next)) {
+      if (k === 'key' || k === 'children') continue;
+      if (k === 'ref') {
+        if (typeof v === 'function') v(el);
+        else if (v && typeof v === 'object') v.current = el;
+        continue;
+      }
+      if (k.startsWith('on')) {
+        const prevEntry = meta.listeners.get(k);
+        if (typeof v !== 'function') {
+          if (prevEntry) {
+            el.removeEventListener(prevEntry.event, prevEntry.fn);
+            meta.listeners.delete(k);
+          }
+          continue;
+        }
+        const ev = eventNameFor(el, k);
+        if (prevEntry && prevEntry.event === ev && prevEntry.fn === v) continue;
+        if (prevEntry) el.removeEventListener(prevEntry.event, prevEntry.fn);
+        el.addEventListener(ev, v);
+        meta.listeners.set(k, { event: ev, fn: v });
+        continue;
+      }
+      if (k === 'style') {
+        applyStyle(el, v, prev.style);
+        continue;
+      }
+      if (v === null || v === undefined || v === false) {
+        if (k === 'className' || k === 'class') el.removeAttribute('class');
+        else if (k === 'htmlFor') el.removeAttribute('for');
+        else if (BOOL_DOM_PROPS.has(k)) { el[k] = false; el.removeAttribute(k.toLowerCase()); }
+        else el.removeAttribute(k);
+        continue;
+      }
+      if (k === 'className' || k === 'class') {
+        if (el.getAttribute('class') !== String(v)) el.setAttribute('class', String(v));
+      } else if (k === 'htmlFor') {
+        if (el.getAttribute('for') !== String(v)) el.setAttribute('for', String(v));
+      } else if (k === 'value' && ('value' in el)) {
+        const str = String(v);
+        if (el.value !== str) el.value = str;
+      } else if (BOOL_DOM_PROPS.has(k)) {
+        el[k] = Boolean(v);
+        if (v) el.setAttribute(k.toLowerCase(), '');
+        else el.removeAttribute(k.toLowerCase());
+      } else if (v === true) {
+        el.setAttribute(k, '');
+      } else if (el.getAttribute(k) !== String(v)) {
+        el.setAttribute(k, String(v));
+      }
+    }
+    meta.attrs = next;
+  }
+
+  function createDom(vnode) {
+    if (vnode.__text) return document.createTextNode(vnode.text);
+    const el = SVG_TAGS.has(vnode.tag)
+      ? document.createElementNS(SVG_NS, vnode.tag)
+      : document.createElement(vnode.tag);
+    patchProps(el, null, vnode.attrs);
+    for (const child of vnode.children) {
+      el.appendChild(createDom(child));
+    }
     return el;
   }
 
+  function sameDomTag(domNode, vnode) {
+    if (domNode.nodeType !== Node.ELEMENT_NODE) return false;
+    const expected = SVG_TAGS.has(vnode.tag) ? vnode.tag : vnode.tag.toLowerCase();
+    const actual = domNode.namespaceURI === SVG_NS ? domNode.localName : domNode.tagName.toLowerCase();
+    if (actual !== expected) return false;
+    const prevKey = domMeta.get(domNode)?.attrs?.key;
+    const nextKey = vnode.attrs?.key;
+    return prevKey === nextKey;
+  }
+
+  function patchChildren(parentDom, nextList) {
+    for (let k = 0; k < nextList.length; k++) {
+      const next = nextList[k];
+      const existing = parentDom.childNodes[k];
+      if (!existing) {
+        parentDom.appendChild(createDom(next));
+      } else if (next.__text && existing.nodeType === Node.TEXT_NODE) {
+        if (existing.nodeValue !== next.text) existing.nodeValue = next.text;
+      } else if (!next.__text && sameDomTag(existing, next)) {
+        const prevAttrs = domMeta.get(existing)?.attrs || null;
+        patchProps(existing, prevAttrs, next.attrs);
+        patchChildren(existing, next.children);
+      } else {
+        parentDom.replaceChild(createDom(next), existing);
+      }
+    }
+    while (parentDom.childNodes.length > nextList.length) {
+      parentDom.removeChild(parentDom.lastChild);
+    }
+  }
+
+  function flushEffects() {
+    const batch = pendingEffects;
+    pendingEffects = [];
+    flushingEffects = true;
+    try {
+      for (const item of batch) {
+        if (typeof item.slot.cleanup === 'function') {
+          try { item.slot.cleanup(); } catch (_) {}
+          item.slot.cleanup = null;
+        }
+        const ret = item.fn();
+        if (typeof ret === 'function') {
+          item.slot.cleanup = ret;
+        }
+      }
+    } finally {
+      flushingEffects = false;
+    }
+  }
+
   function stripModuleAndTs(src) {
-    let s = src
-      .replace(/^\s*import\s+[\s\S]*?;\s*$/gm, '')
-      .replace(/^\s*import\s+[^\n]*from\s+['"][^'"]+['"]\s*$/gm, '')
-      .replace(/^\s*(?:export\s+)?interface\s+\w+(?:\s+extends\s+[^{]+)?\s*\{[\s\S]*?\}\s*$/gm, '')
-      .replace(/^\s*(?:export\s+)?type\s+\w+\s*=\s*[^;]+;\s*$/gm, '')
-      .replace(/\bexport\s+default\s+function\b/g, 'function')
-      .replace(/\bexport\s+function\b/g, 'function')
-      .replace(/\bexport\s+const\b/g, 'const')
-      .replace(/\bexport\s+default\s+/g, 'const __defaultExport = ');
-    // Strip simple TS parameter type annotations on destructured props: `({ a, b }: Props)` -> `({ a, b })`
-    s = s.replace(/(\(\s*\{[^}]*\})\s*:\s*[A-Za-z0-9_<>,\s|&{}\[\]?:;]+(\))/g, '$1$2');
-    return s;
+    const len = src.length;
+    let i = 0;
+    let out = '';
+    let defaultExportName = null;
+
+    const isIdentStart = (c) => /[A-Za-z_$]/.test(c || '');
+    const isIdentPart = (c) => /[A-Za-z0-9_$]/.test(c || '');
+
+    function readString(pos) {
+      const q = src[pos];
+      let j = pos + 1;
+      while (j < len) {
+        if (src[j] === '\\' && j + 1 < len) { j += 2; continue; }
+        if (src[j] === q) { j++; break; }
+        j++;
+      }
+      return j;
+    }
+
+    function readComment(pos) {
+      if (src[pos] === '/' && src[pos + 1] === '/') {
+        let j = pos + 2;
+        while (j < len && src[j] !== '\n') j++;
+        return j;
+      }
+      if (src[pos] === '/' && src[pos + 1] === '*') {
+        let j = pos + 2;
+        while (j < len && !(src[j] === '*' && src[j + 1] === '/')) j++;
+        return j < len ? j + 2 : len;
+      }
+      return pos;
+    }
+
+    function skipWsAndComments(pos) {
+      let j = pos;
+      while (j < len) {
+        if (/\s/.test(src[j])) { j++; continue; }
+        const cEnd = readComment(j);
+        if (cEnd > j) { j = cEnd; continue; }
+        break;
+      }
+      return j;
+    }
+
+    function skipBalanced(pos, openCh, closeCh) {
+      let depth = 0;
+      let j = pos;
+      while (j < len) {
+        const cEnd = readComment(j);
+        if (cEnd > j) { j = cEnd; continue; }
+        const ch = src[j];
+        if (ch === '\'' || ch === '"' || ch === '`') { j = readString(j); continue; }
+        if (ch === openCh) depth++;
+        else if (ch === closeCh) { depth--; if (depth === 0) return j + 1; }
+        j++;
+      }
+      return j;
+    }
+
+    function skipTypeExpr(pos, stopChars) {
+      let j = pos;
+      let paren = 0, brace = 0, bracket = 0, angle = 0;
+      while (j < len) {
+        const cEnd = readComment(j);
+        if (cEnd > j) { j = cEnd; continue; }
+        const ch = src[j];
+        if (ch === '\'' || ch === '"' || ch === '`') { j = readString(j); continue; }
+        if (paren === 0 && brace === 0 && bracket === 0 && angle === 0) {
+          if (stopChars.includes(ch)) break;
+          if (ch === '=' && src[j + 1] === '>' && stopChars.includes('=>')) break;
+          if (ch === '=' && src[j + 1] !== '>' && stopChars.includes('=')) break;
+        }
+        if (ch === '(') paren++;
+        else if (ch === ')') { if (paren === 0) break; paren--; }
+        else if (ch === '{') brace++;
+        else if (ch === '}') { if (brace === 0) break; brace--; }
+        else if (ch === '[') bracket++;
+        else if (ch === ']') { if (bracket === 0) break; bracket--; }
+        else if (ch === '<') angle++;
+        else if (ch === '>' && src[j - 1] !== '=') { if (angle > 0) angle--; }
+        j++;
+      }
+      return j;
+    }
+
+    function stripParamList(inner) {
+      // Strip TS parameter type annotations (`a: string`, `b?: number = 1`, `{ x }: Props`)
+      // while preserving default values, nested destructuring, and strings.
+      let p = 0;
+      const n = inner.length;
+      let res = '';
+      let depth = 0;
+      let inDefault = false;
+      while (p < n) {
+        const ch = inner[p];
+        if (ch === '\'' || ch === '"' || ch === '`') {
+          const q = ch;
+          res += inner[p++];
+          while (p < n) {
+            const c2 = inner[p++];
+            res += c2;
+            if (c2 === '\\' && p < n) res += inner[p++];
+            else if (c2 === q) break;
+          }
+          continue;
+        }
+        if (ch === '{' || ch === '[' || ch === '(') { depth++; res += inner[p++]; continue; }
+        if (ch === '}' || ch === ']' || ch === ')') { depth = Math.max(0, depth - 1); res += inner[p++]; continue; }
+        if (depth === 0 && ch === ',') { inDefault = false; res += inner[p++]; continue; }
+        if (depth === 0 && ch === '=' && inner[p + 1] !== '>') { inDefault = true; res += inner[p++]; continue; }
+        if (depth === 0 && !inDefault && ch === '?') {
+          let look = p + 1;
+          while (look < n && /\s/.test(inner[look])) look++;
+          if (inner[look] === ':' || inner[look] === ',' || inner[look] === '=' || look >= n) {
+            p++;
+            continue;
+          }
+        }
+        if (depth === 0 && !inDefault && ch === ':') {
+          p++;
+          let td = 0, ta = 0;
+          while (p < n) {
+            const tc = inner[p];
+            if (tc === '\'' || tc === '"' || tc === '`') {
+              const q = tc; p++;
+              while (p < n) {
+                if (inner[p] === '\\' && p + 1 < n) { p += 2; continue; }
+                if (inner[p] === q) { p++; break; }
+                p++;
+              }
+              continue;
+            }
+            if (td === 0 && ta === 0 && (tc === ',' || (tc === '=' && inner[p + 1] !== '>'))) break;
+            if (tc === '(' || tc === '{' || tc === '[') td++;
+            else if (tc === ')' || tc === '}' || tc === ']') td = Math.max(0, td - 1);
+            else if (tc === '<') ta++;
+            else if (tc === '>' && inner[p - 1] !== '=') ta = Math.max(0, ta - 1);
+            p++;
+          }
+          continue;
+        }
+        res += inner[p++];
+      }
+      return res;
+    }
+
+    function matchKeywordAt(pos, kw) {
+      if (!src.startsWith(kw, pos)) return false;
+      const before = pos > 0 ? src[pos - 1] : '';
+      const after = src[pos + kw.length] || '';
+      return !isIdentPart(before) && !isIdentPart(after);
+    }
+
+    function trySkipImport(pos) {
+      let j = skipWsAndComments(pos + 6);
+      // Side-effect import: `import 'foo'` / `import "foo"`
+      if (src[j] === '\'' || src[j] === '"') {
+        j = readString(j);
+        while (j < len && (src[j] === ' ' || src[j] === '\t')) j++;
+        if (src[j] === ';') j++;
+        return j;
+      }
+      // Binding import: scan clause until `from` followed by quoted module specifier.
+      let brace = 0;
+      while (j < len) {
+        const cEnd = readComment(j);
+        if (cEnd > j) { j = cEnd; continue; }
+        const ch = src[j];
+        if (ch === '\'' || ch === '"') { j = readString(j); continue; }
+        if (ch === '{') { brace++; j++; continue; }
+        if (ch === '}') { brace = Math.max(0, brace - 1); j++; continue; }
+        if (brace === 0 && matchKeywordAt(j, 'from')) {
+          let k = skipWsAndComments(j + 4);
+          if (src[k] === '\'' || src[k] === '"') {
+            k = readString(k);
+            while (k < len && (src[k] === ' ' || src[k] === '\t')) k++;
+            if (src[k] === ';') k++;
+            return k;
+          }
+        }
+        if (brace === 0 && ch === ';') return j + 1;
+        j++;
+      }
+      return pos;
+    }
+
+    function trySkipInterface(pos) {
+      let j = skipWsAndComments(pos + 9);
+      if (!isIdentStart(src[j])) return pos;
+      while (j < len && src[j] !== '{' && src[j] !== ';') {
+        if (src[j] === '<') { j = skipBalanced(j, '<', '>'); continue; }
+        j++;
+      }
+      if (src[j] === '{') return skipBalanced(j, '{', '}');
+      return pos;
+    }
+
+    function trySkipTypeAlias(pos) {
+      let j = skipWsAndComments(pos + 4);
+      if (!isIdentStart(src[j])) return pos;
+      while (j < len && isIdentPart(src[j])) j++;
+      j = skipWsAndComments(j);
+      if (src[j] === '<') j = skipBalanced(j, '<', '>');
+      j = skipWsAndComments(j);
+      if (src[j] !== '=') return pos;
+      j++;
+      let paren = 0, brace = 0, bracket = 0, angle = 0;
+      while (j < len) {
+        const cEnd = readComment(j);
+        if (cEnd > j) { j = cEnd; continue; }
+        const ch = src[j];
+        if (ch === '\'' || ch === '"' || ch === '`') { j = readString(j); continue; }
+        if (ch === '(') paren++;
+        else if (ch === ')') paren = Math.max(0, paren - 1);
+        else if (ch === '{') brace++;
+        else if (ch === '}') {
+          brace = Math.max(0, brace - 1);
+          if (paren === 0 && brace === 0 && bracket === 0 && angle === 0) {
+            let k = j + 1;
+            while (k < len && (src[k] === ' ' || src[k] === '\t')) k++;
+            if (src[k] === ';') return k + 1;
+            if (src[k] === '\n' || k >= len) return k;
+          }
+        }
+        else if (ch === '[') bracket++;
+        else if (ch === ']') bracket = Math.max(0, bracket - 1);
+        else if (ch === '<') angle++;
+        else if (ch === '>' && src[j - 1] !== '=') angle = Math.max(0, angle - 1);
+        else if (paren === 0 && brace === 0 && bracket === 0 && angle === 0) {
+          if (ch === ';') return j + 1;
+          if (ch === '\n') {
+            const nextNonWs = skipWsAndComments(j + 1);
+            if (src[nextNonWs] !== '|' && src[nextNonWs] !== '&') return j;
+          }
+        }
+        j++;
+      }
+      return j;
+    }
+
+    let atLineStart = true;
+    while (i < len) {
+      const cEnd = readComment(i);
+      if (cEnd > i) { out += src.slice(i, cEnd); i = cEnd; continue; }
+      const ch = src[i];
+      if (ch === '\'' || ch === '"' || ch === '`') {
+        const end = readString(i);
+        out += src.slice(i, end);
+        i = end;
+        atLineStart = false;
+        continue;
+      }
+      if (ch === '\n') { out += ch; i++; atLineStart = true; continue; }
+      if (ch === ' ' || ch === '\t' || ch === '\r') { out += ch; i++; continue; }
+
+      if (atLineStart && matchKeywordAt(i, 'import')) {
+        const next = trySkipImport(i);
+        if (next > i) { i = next; continue; }
+      }
+      if (atLineStart && matchKeywordAt(i, 'export')) {
+        let j = skipWsAndComments(i + 6);
+        if (matchKeywordAt(j, 'interface')) {
+          const end = trySkipInterface(j);
+          if (end > j) { i = end; continue; }
+        }
+        if (matchKeywordAt(j, 'type')) {
+          const end = trySkipTypeAlias(j);
+          if (end > j) { i = end; continue; }
+        }
+        if (matchKeywordAt(j, 'default')) {
+          let k = skipWsAndComments(j + 7);
+          const isAsync = matchKeywordAt(k, 'async');
+          let fnPos = isAsync ? skipWsAndComments(k + 5) : k;
+          if (matchKeywordAt(fnPos, 'function')) {
+            let afterFn = skipWsAndComments(fnPos + 8);
+            if (src[afterFn] === '(' || src[afterFn] === '<') {
+              // Anonymous default function: `export default function (...)`
+              out += 'const __defaultExport = ' + (isAsync ? 'async ' : '');
+              i = fnPos;
+              atLineStart = false;
+              continue;
+            }
+            if (isIdentStart(src[afterFn])) {
+              let nameEnd = afterFn;
+              while (nameEnd < len && isIdentPart(src[nameEnd])) nameEnd++;
+              defaultExportName = src.slice(afterFn, nameEnd);
+              out += isAsync ? 'async ' : '';
+              i = fnPos;
+              atLineStart = false;
+              continue;
+            }
+          }
+          out += 'const __defaultExport = ';
+          i = k;
+          atLineStart = false;
+          continue;
+        }
+        if (src[j] === '{') {
+          let end = skipBalanced(j, '{', '}');
+          while (end < len && (src[end] === ' ' || src[end] === '\t')) end++;
+          if (src[end] === ';') end++;
+          i = end;
+          continue;
+        }
+        if (matchKeywordAt(j, 'function') || matchKeywordAt(j, 'const') || matchKeywordAt(j, 'let') || matchKeywordAt(j, 'var') || matchKeywordAt(j, 'async')) {
+          i = j;
+          atLineStart = false;
+          continue;
+        }
+      }
+      if (atLineStart && matchKeywordAt(i, 'interface')) {
+        const end = trySkipInterface(i);
+        if (end > i) { i = end; continue; }
+      }
+      if (atLineStart && matchKeywordAt(i, 'type')) {
+        const end = trySkipTypeAlias(i);
+        if (end > i) { i = end; continue; }
+      }
+
+      // Variable type annotations: `const label: string = ...`
+      if (matchKeywordAt(i, 'const') || matchKeywordAt(i, 'let') || matchKeywordAt(i, 'var')) {
+        const kw = src.startsWith('const', i) ? 'const' : (src.startsWith('let', i) ? 'let' : 'var');
+        let j = skipWsAndComments(i + kw.length);
+        let bindStart = j;
+        if (src[j] === '{') j = skipBalanced(j, '{', '}');
+        else if (src[j] === '[') j = skipBalanced(j, '[', ']');
+        else if (isIdentStart(src[j])) { while (j < len && isIdentPart(src[j])) j++; }
+        const bindEnd = j;
+        const colonPos = skipWsAndComments(j);
+        if (bindEnd > bindStart && src[colonPos] === ':') {
+          const typeEnd = skipTypeExpr(colonPos + 1, ['=', ';', '\n']);
+          if (src[typeEnd] === '=') {
+            out += kw + ' ' + src.slice(bindStart, bindEnd) + ' ';
+            i = typeEnd;
+            atLineStart = false;
+            continue;
+          }
+        }
+      }
+
+      // Function declarations/expressions: `function Foo<T>(a: string): JSX.Element {`
+      if (matchKeywordAt(i, 'function')) {
+        let j = skipWsAndComments(i + 8);
+        let fnName = '';
+        if (isIdentStart(src[j])) {
+          const ns = j;
+          while (j < len && isIdentPart(src[j])) j++;
+          fnName = src.slice(ns, j);
+          j = skipWsAndComments(j);
+        }
+        if (src[j] === '<') {
+          j = skipBalanced(j, '<', '>');
+          j = skipWsAndComments(j);
+        }
+        if (src[j] === '(') {
+          const closeParen = skipBalanced(j, '(', ')');
+          const cleanedParams = stripParamList(src.slice(j + 1, closeParen - 1));
+          let after = skipWsAndComments(closeParen);
+          if (src[after] === ':') {
+            after = skipTypeExpr(after + 1, ['{']);
+          }
+          out += 'function' + (fnName ? ' ' + fnName : '') + '(' + cleanedParams + ') ';
+          i = after;
+          atLineStart = false;
+          continue;
+        }
+      }
+
+      // Arrow functions with typed params or return type: `(a: string): number =>`
+      if (ch === '(') {
+        const closeParen = skipBalanced(i, '(', ')');
+        let after = skipWsAndComments(closeParen);
+        let arrowPos = -1;
+        if (src[after] === '=' && src[after + 1] === '>') {
+          arrowPos = after;
+        } else if (src[after] === ':') {
+          const retEnd = skipTypeExpr(after + 1, ['=>', ';', '{', '\n', ',']);
+          const check = skipWsAndComments(retEnd);
+          if (retEnd > after + 1 && src[check] === '=' && src[check + 1] === '>') {
+            arrowPos = check;
+          }
+        }
+        if (arrowPos !== -1) {
+          const cleanedParams = stripParamList(src.slice(i + 1, closeParen - 1));
+          out += '(' + cleanedParams + ') ';
+          i = arrowPos;
+          atLineStart = false;
+          continue;
+        }
+      }
+
+      // Generic call type arguments: `useState<string>('')`, `useRef<HTMLInputElement | null>(null)`
+      if (isIdentStart(ch)) {
+        let j = i;
+        while (j < len && isIdentPart(src[j])) j++;
+        if (src[j] === '<') {
+          const endAngle = skipBalanced(j, '<', '>');
+          if (endAngle > j + 1 && src[endAngle - 1] === '>') {
+            const inside = src.slice(j + 1, endAngle - 1);
+            const afterAngle = skipWsAndComments(endAngle);
+            if (
+              src[afterAngle] === '(' &&
+              inside.length > 0 &&
+              !/[;&]|(\|\|)/.test(inside)
+            ) {
+              out += src.slice(i, j);
+              i = afterAngle;
+              atLineStart = false;
+              continue;
+            }
+          }
+        }
+      }
+
+      out += src[i++];
+      atLineStart = false;
+    }
+
+    if (defaultExportName) {
+      out += `\nconst __defaultExport = ${defaultExportName};\n`;
+    }
+    return out;
   }
 
   function transpileJsx(code) {
@@ -479,6 +1123,7 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
     let out = '';
     let prevToken = '';
     const jsxAllowedAfter = new Set(['', '(', '[', '{', ',', ':', '?', '=', '=>', '&&', '||', '!', 'return']);
+    const tsTypeNames = new Set(['const', 'string', 'number', 'boolean', 'any', 'unknown', 'never', 'object', 'void', 'null', 'undefined']);
 
     while (i < len) {
       const cm = skipComment();
@@ -497,6 +1142,43 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
       if (/[A-Za-z_$]/.test(ch)) {
         let word = '';
         while (i < len && /[A-Za-z0-9_$]/.test(code[i])) word += code[i++];
+        // Strip TS `as Type` / `as const` assertions in JS expressions (never inside JSX text).
+        if (word === 'as' && prevToken && !jsxAllowedAfter.has(prevToken)) {
+          let look = i;
+          while (look < len && (code[look] === ' ' || code[look] === '\t')) look++;
+          let tword = '';
+          let tpos = look;
+          while (tpos < len && /[A-Za-z0-9_$]/.test(code[tpos])) tword += code[tpos++];
+          if (tword && (/^[A-Z]/.test(tword) || tsTypeNames.has(tword))) {
+            // Skip full type expression including generics, arrays, and unions (`as Foo<Bar>[] | null`).
+            let p = tpos;
+            let angle = 0;
+            while (p < len) {
+              const c = code[p];
+              if (c === '<') { angle++; p++; continue; }
+              if (c === '>' && angle > 0) { angle--; p++; continue; }
+              if (angle > 0) { p++; continue; }
+              if (c === '[' && code[p + 1] === ']') { p += 2; continue; }
+              if ((c === '|' || c === '&') && code[p + 1] !== c) {
+                p++;
+                while (p < len && (code[p] === ' ' || code[p] === '\t')) p++;
+                while (p < len && /[A-Za-z0-9_$.]/.test(code[p])) p++;
+                continue;
+              }
+              if (c === ' ' || c === '\t') {
+                let k = p;
+                while (k < len && (code[k] === ' ' || code[k] === '\t')) k++;
+                if ((code[k] === '|' || code[k] === '&') && code[k + 1] !== code[k]) {
+                  p = k;
+                  continue;
+                }
+              }
+              break;
+            }
+            i = p;
+            continue;
+          }
+        }
         out += word;
         prevToken = word;
         continue;
@@ -525,8 +1207,10 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
     rerenderFn = () => {
       hookIdx = 0;
       const tree = Comp(props);
-      mount.innerHTML = '';
-      appendChild(mount, tree);
+      const nextList = [];
+      flattenVNodes(tree, nextList);
+      patchChildren(mount, nextList);
+      flushEffects();
     };
     rerenderFn();
   } catch (err) {
@@ -1096,6 +1780,10 @@ export default function PricingHero({ brand, headline, subhead, billingCycle = '
         assert!(!html.contains('\u{2014}'));
         assert!(html.contains("id=\"impeccable-component-source\""));
         assert!(html.contains("transpileJsx"));
+        assert!(html.contains("UNITLESS_CSS"));
+        assert!(html.contains("patchChildren"));
+        assert!(html.contains("flushEffects"));
+        assert!(html.contains("trySkipImport"));
         assert!(html.contains("http://localhost:8401/live.js?token=tok"));
     }
 
