@@ -497,6 +497,22 @@ describe('walk page helpers', () => {
     } finally { await browser.close(); }
   });
 
+  // A page that scrolls smoothly, in a real Chrome: the point a click is sent to is where the control lies once it is in
+  // view. Catches a point read before a smooth scroll has moved anything, which presses whatever scrolls under it.
+  it('gives the point of a control where it lies once scrolled into view, on a page that scrolls smoothly', async () => {
+    const { helpers } = await import('../extension/walks/page-helpers.js');
+    const { default: puppeteer } = await import('puppeteer');
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1200, height: 800 });
+      const rows = Array.from({ length: 40 }, (_, i) => `<li style="height:60px"><a href="${i === 20 ? '/reports' : `/items/${i}`}" style="display:block;height:60px">${i === 20 ? 'Reports' : `Item ${i}`}</a></li>`).join('');
+      await page.setContent(`<!doctype html><style>html{scroll-behavior:smooth}body{margin:0}ul{margin:0;padding:0;list-style:none}</style><ul>${rows}</ul>`);
+      const { point } = await page.evaluate(helpers.clickByText, 'Reports', { locateOnly: true });
+      assert.equal(await page.evaluate((x, y) => document.elementFromPoint(x, y)?.closest('a')?.getAttribute('href') ?? null, point.x, point.y), '/reports');
+    } finally { await browser.close(); }
+  });
+
   // What an agent finds on a page carries labels only: never a field's value, a textarea's text, a list's choices, an
   // editable region's text or a password, however the field is wrapped.
   it('lists what an agent can use without any field contents', async () => {
