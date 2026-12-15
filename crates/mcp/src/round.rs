@@ -587,6 +587,8 @@ fn scan_and_rewrite_html(
         } else {
             if budget.overflowed
                 || budget.assets.len() >= MAX_ROUND_ASSETS
+                || budget.seen.len() >= MAX_ROUND_ASSETS
+                || budget.pinned_handles.len() >= MAX_ROUND_ASSETS
                 || budget.total_bytes.saturating_add(len) > MAX_ROUND_ASSET_BYTES
             {
                 budget.overflowed = true;
@@ -1984,6 +1986,35 @@ mod tests {
             { "id": "b", "label": "B", "picture": "pipe.png" }
         ] }));
         assert!(read(&dir, "round/payload.json", false).unwrap_err().contains("plain file"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_content_assets_respect_retained_handle_bound() {
+        let dir = folder("duplicate-handle-bound");
+        std::fs::create_dir_all(dir.join("round/assets")).unwrap();
+        std::fs::write(dir.join("round/a.png"), b"a").unwrap();
+        std::fs::write(dir.join("round/b.png"), b"b").unwrap();
+        std::fs::write(dir.join("round/b.html"), "<!doctype html><body>B</body>").unwrap();
+
+        // MAX_ROUND_ASSETS + 1 distinct files with identical content: content deduplication keeps
+        // `assets.len() == 1`, so retained file identities/handles must still hit the bound and
+        // skip optional Studio publication rather than growing open handles without limit.
+        let mut imgs = String::new();
+        for i in 0..=MAX_ROUND_ASSETS {
+            let name = format!("assets/copy-{i}.png");
+            std::fs::write(dir.join("round").join(&name), b"same-bytes").unwrap();
+            imgs.push_str(&format!("<img src=\"{name}\">"));
+        }
+        std::fs::write(dir.join("round/a.html"), format!("<!doctype html><body>{imgs}</body>")).unwrap();
+        payload(&dir, json!({ "options": [
+            { "id": "a", "label": "A", "picture": "a.png", "html": "a.html" },
+            { "id": "b", "label": "B", "picture": "b.png", "html": "b.html" }
+        ] }));
+        let round = read(&dir, "round/payload.json", false).unwrap();
+        assert!(!round.has_all_sketches(), "exceeding retained file-identity cap must skip Studio publication");
+        assert!(round.sketch_assets.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
