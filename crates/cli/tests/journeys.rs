@@ -674,7 +674,6 @@ fn what_a_journey_waits_on_is_answered_from_the_terminal() {
     answer(&fake, "POST", ANSWER, 200, json!({ "id": "j1", "state": "walking", "answered": { "kind": "answer", "value": "yes" } }));
     for (needs, word, sent) in [
         (question(Some("q1")), "no", json!({ "answer": "no", "q": "q1" })),
-        (question(None), "yes", json!({ "answer": "yes" })),
         (json!({ "kind": "sign-in", "origin": "https://shop.example", "since": "2026-12-14T11:31:00.000Z", "remote": true, "q": "q1" }), "continue", json!({ "answer": "continue" })),
     ] {
         answer(&fake, "GET", ONE, 200, waiting(needs.clone()));
@@ -682,6 +681,11 @@ fn what_a_journey_waits_on_is_answered_from_the_terminal() {
         assert_eq!(out.status.code(), Some(0), "{needs}");
         assert_eq!(fake.record.lock().unwrap().bodies.last().cloned(), Some((ANSWER.to_string(), sent)), "{needs}");
     }
+    // A Yes or No with no `q` is answered only in Chrome: nothing is sent, exit 2.
+    answer(&fake, "GET", ONE, 200, waiting(question(None)));
+    let posted = fake.hits(ANSWER);
+    let out = run(&["journeys", "answer", "j1", "yes", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"], fake.hits(ANSWER)), (Some(2), &json!("answer-in-chrome"), posted));
     // The question changed before the answer got there: the one open now, exit 3, as a journey waiting on the person.
     answer(&fake, "GET", ONE, 200, waiting(question(Some("q2"))));
     answer(&fake, "POST", ANSWER, 409, json!({ "error": "question-changed", "needs": question(Some("q2")) }));
@@ -699,7 +703,7 @@ fn what_a_journey_waits_on_is_answered_from_the_terminal() {
     assert_ne!(said(true), said(false));
     // A service without the route: the journey reads, so it is "not yet", never "journeys aren't on".
     fake.route("POST", ANSWER, 404, vec![], "");
-    answer(&fake, "GET", ONE, 200, waiting(json!({ "kind": "answer", "step": 2, "ask": "send", "question": "Send", "since": "2026-12-14T11:31:00.000Z" })));
+    answer(&fake, "GET", ONE, 200, waiting(question(Some("q1"))));
     let out = run(&["journeys", "answer", "j1", "yes", "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("not-built")));
 
@@ -754,15 +758,18 @@ fn a_script_is_never_asked_and_stops_only_once_the_journey_is_held_on_it() {
             .unwrap()
     };
     let long_ago = "2020-01-01T00:00:00.000Z";
-    let question = json!({ "kind": "answer", "step": 4, "ask": "send", "question": "Submit \"Continue\"", "since": long_ago });
+    let question = json!({ "kind": "answer", "step": 4, "ask": "send", "question": "Submit \"Continue\"", "since": long_ago, "q": "q-continue-1" });
+    let no_q = json!({ "kind": "answer", "step": 4, "ask": "send", "question": "Submit \"Continue\"", "since": long_ago });
     let sign_in = json!({ "kind": "sign-in", "origin": "https://shop.example", "since": long_ago, "remote": true });
     let plan = json!({ "kind": "plan", "plan": [{ "text": "Open pricing", "risky": false }, { "text": "Submit order", "risky": true, "kind": "send" }], "since": long_ago });
     // An extension that takes answers only in Chrome (grants false) is answered there: no command it would ignore.
-    for (needs, grants, what) in [
-        (&question, true, "journeys answer j1 yes"),
-        (&sign_in, true, "journeys answer j1 continue"),
-        (&plan, true, "journeys answer j1 yes"),
-        (&question, false, "journeys answer j1"),
+    // So is a Yes or No the service gave no `q`.
+    for (needs, grants, what, named) in [
+        (&question, true, "journeys answer j1 yes", true),
+        (&sign_in, true, "journeys answer j1 continue", true),
+        (&plan, true, "journeys answer j1 yes", true),
+        (&question, false, "journeys answer j1", false),
+        (&no_q, true, "journeys answer j1", false),
     ] {
         let mut v = waiting(needs.clone());
         v["chrome"]["grants"] = json!(grants);
@@ -772,7 +779,7 @@ fn a_script_is_never_asked_and_stops_only_once_the_journey_is_held_on_it() {
         let v = stdout_json(&out);
         assert_eq!((&v["needs"], &v["chrome"]["connected"]), (needs, &json!(true)));
         let said = String::from_utf8_lossy(&out.stderr).to_string();
-        assert_eq!(said.contains(what), grants, "{needs} grants={grants}: {said}");
+        assert_eq!(said.contains(what), named, "{needs} grants={grants}: {said}");
         // Never a site to allow.
         assert!(!said.contains("journeys allow"), "{said}");
     }

@@ -95,6 +95,10 @@ pub(super) fn need_of(v: &Value) -> Option<(Need, String)> {
 
 /// Whether a need holds the journey until the person answers it from here.
 /// One that waits in Chrome doesn't: Chrome may still go on.
+/// A Yes or No the service gave no `q`: it can be answered only in Chrome's
+/// side panel, so it is never asked here and no answer to it is sent.
+const IN_CHROME: &str = "This question can only be answered in Chrome, in the side panel.";
+
 pub(super) fn holds(need: &Need) -> bool {
     !matches!(need, Need::Elsewhere)
 }
@@ -164,6 +168,10 @@ pub(super) fn waiting_lines(need: &Need, id: &str, name: Option<&str>, chrome_on
         Need::Answer { question, step, ask, .. } if chrome_only => vec![
             format!("Waiting for you: {}", question_line(name, question, *step, ask)),
             "This version of the extension takes the answer only in Chrome: answer it there.".into(),
+        ],
+        Need::Answer { question, step, ask, q: None } => vec![
+            format!("Waiting for you: {}", question_line(name, question, *step, ask)),
+            IN_CHROME.into(),
         ],
         Need::Answer { question, step, ask, .. } => vec![
             format!("Waiting for you: {}", question_line(name, question, *step, ask)),
@@ -276,7 +284,7 @@ pub(super) fn forget() {
 /// in Chrome is said instead ([`waiting_lines`]).
 pub(super) fn asked_here(need: &Need, chrome_only: bool) -> bool {
     match need {
-        Need::Answer { .. } => !chrome_only,
+        Need::Answer { q, .. } => !chrome_only && q.is_some(),
         Need::SignIn { remote, .. } => *remote,
         Need::Plan { .. } => true,
         Need::Elsewhere => false,
@@ -345,6 +353,10 @@ pub(super) fn command(id: &str, body: Value, door: &mut Door, say: &Say, io: &mu
     door.within(SEND);
     let read = door.session.get(&format!("{JOURNEYS}/{id}")).ok();
     let body = match read.as_ref().and_then(need_of) {
+        // A Yes or No with no `q` is answered in Chrome only: nothing is sent.
+        Some((Need::Answer { q: None, .. }, _)) if matches!(body["answer"].as_str(), Some("yes" | "no")) => {
+            return Err(Stop::Said("answer-in-chrome", IN_CHROME.into()));
+        }
         Some((need, _)) => {
             let name = read.as_ref().and_then(super::persona_of).map(|(n, _)| n);
             if let Some(line) = answering_line(&need, name.as_deref()) {
@@ -465,7 +477,7 @@ fn send(door: &mut Door, id: &str, body: &Value, left: Duration) -> Result<Value
         "no-outing" => Stop::Said("no-outing", "Impeccable can't find one of your journeys with that id.".into()),
         "bad-request" => Stop::Said("bad-request", "Impeccable couldn't take that answer. Check the command and try again.".into()),
         "question-changed" => Stop::Said("question-changed", "The journey moved on to another question, so that answer wasn't used.".into()),
-        "answer-in-chrome" => Stop::Said("answer-in-chrome", "This question can only be answered in Chrome, in the side panel.".into()),
+        "answer-in-chrome" => Stop::Said("answer-in-chrome", IN_CHROME.into()),
         _ => Stop::Unknown,
     })
 }
@@ -561,6 +573,13 @@ fn unix(iso: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_yes_or_no_with_no_q_is_never_asked_at_the_terminal() {
+        // Catches: the follow prompt opening for a question the service can take only from Chrome's side panel.
+        let with = |q: Option<&str>| Need::Answer { question: "Send".into(), step: Some(2), ask: "send".into(), q: q.map(str::to_string) };
+        assert_eq!([asked_here(&with(Some("q-send-0001")), false), asked_here(&with(None), false)], [true, false]);
+    }
 
     #[test]
     fn a_reply_at_the_prompt_is_an_answer_only_when_it_says_one() {

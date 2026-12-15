@@ -4066,8 +4066,10 @@ Impeccable.
   link to the journey's page, and exits 0 once the answer is taken. It reads
   the journey first: when it stands on a Yes or No or a plan, the question
   the answer is for is said on stderr, and a yes or no carries that need's
-  `q`, which names the question it answers (a need with no `q`, from an
-  older service, or a failed read, sends the answer without one). Refusals:
+  `q`, which names the question it answers. A Yes or No whose need has no
+  `q` can be answered only in Chrome's side panel: a yes or no to it is not
+  sent, says so, and exits 2 with `answer-in-chrome`. A plan or a sign-in
+  with no `q`, or a failed read, sends the answer without one. Refusals:
   `nothing-needed` (it isn't waiting on the person: started, ended, or
   answered already), `no-outing`, `bad-request` (a missing `q` among its
   causes), 409 `answer-in-chrome` (the question has no `q`, or the person's
@@ -4080,7 +4082,9 @@ Impeccable.
   person; with `--json`, `{id, state, error: "question-changed", needs}`.
   The prompt at a terminal sends the same `q` with a typed yes or no; on
   `question-changed` it says so and asks the question open now at the next
-  read. When the answer's
+  read. A Yes or No with no `q` is never asked at the terminal: the question
+  is said once with a line that it is answered in Chrome's side panel, and
+  the journey is followed on (a script exits 3 as for any need). When the answer's
   `chrome.grants` is false (an extension that takes answers only in Chrome),
   a taken Yes or No says it was noted but must be given in Chrome.
 
