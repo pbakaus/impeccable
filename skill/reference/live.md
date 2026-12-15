@@ -131,7 +131,7 @@ Multiple matches or `reason: "shared_line"` exit `element_ambiguous` (`fallback:
 
 Output carries `file`, `insertLine`, `commentSyntax`, `styleMode`, `styleTag`, `cssSelectorPrefixExamples`, and `cssAuthoring`. Treat it as a detected capability mode, not a framework guess: `scoped` uses `@scope ([data-impeccable-variant="N"])`, and `astro-global-prefixed` uses explicit `[data-impeccable-variant="N"]` prefixes with the exact returned `styleTag`. Use `cssAuthoring` as the source of truth for the current file, with no framework-specific exception unless it says so.
 
-**Svelte (`previewMode: "svelte-component"`)**: `file` is `node_modules/.impeccable-live/<id>/manifest.json`, `componentDir` holds `v1.svelte`.., and `sourceFile` is the route. The AST scaffold keeps `{#each}`/`{#if}`, passes free collections as one `collection` prop, and writes `componentStubMarkup` into each stub (do not read stubs back). Edit `v1.svelte`.. in place (never recreate, keep control flow and `propContract` names, never flatten loops). Omitted seeded `<style>` rules drop from source on accept. Use semantic classes (no `@scope`, no `data-impeccable-*`), put params in `componentDir/params.json` keyed by variant number (never a Svelte attribute), use `var(--p-<id>, default)` in CSS values and `:global([data-p-<id>="..."])` in selectors, and reply `--file` with the manifest (accept merges mechanically). On `previewFallback`, use the returned source-preview wrapper.
+**Svelte (`previewMode: "svelte-component"`)**: load [live-handlers.md](live-handlers.md) (Svelte component preview) before editing `v1.svelte`.. stubs or `params.json`.
 
 **Fallback errors**: `file_is_generated`, `element_not_in_source` (`generatedMatch`), and `element_not_found` return `fallback: "agent-driven"` (see **Handle fallback**).
 
@@ -204,11 +204,7 @@ Kinds: `range` (`--p-<id>`, `min`/`max`/`step`/`default`/`label`, `var(--p-<id>,
 
 ## Handle fallback
 
-When wrap returns `fallback: "agent-driven"`, find true source yourself while delivering previews now and persisting accepts safely:
-
-1. **Locate true source**: `element_not_in_source` + `generatedMatch` or `file_is_generated` points to a generator template; `element_not_found` points to a runtime component or data source (visual-only edits may fit a shared stylesheet).
-2. **Preview in the served file**: wrap the element inside the original slot (`<!-- impeccable-variants-start ID --><div data-impeccable-variants="ID" data-impeccable-variant-count="3" style="display: contents"><div data-impeccable-variant="original">THE ELEMENT, UNCHANGED</div><!-- Variants: insert below this line --></div><!-- impeccable-variants-end ID -->`), add variants after the marker, and reply `--reply EVENT_ID done --file <served file>`. Put each marker on its own line (break minified lines first) and never drop the original slot.
-3. **On accept / discard**: on accept, write the chosen variant to true source first; on both, strip the temporary wrapper.
+When wrap returns `fallback: "agent-driven"`, load [live-handlers.md](live-handlers.md) (Handle fallback) and follow its 3 steps.
 
 ## Handle `accept`
 
@@ -223,15 +219,7 @@ Event: `{id, variantId, _acceptResult, _completionAck}`. Poll already ran `impec
 
 ### Required after accept (carbonize)
 
-When `carbonize: true`, rewrite the stitched-in variant synchronously in five steps before polling:
-
-1. **Locate** in `_acceptResult.file`: `<!-- impeccable-carbonize-start/end SESSION_ID -->` brackets `data-impeccable-css`, followed by `data-impeccable-variant` (inside `data-impeccable-carbonize` on JSX). Read any `<!-- impeccable-param-values -->` comment first.
-2. **Move CSS** into the stylesheet that owns that element.
-3. **Bake params and selectors**: retarget `@scope ([data-impeccable-variant="N"])` to semantic classes, keep chosen `steps`/`toggle` branches, and substitute `range` literals or update var defaults.
-4. **Unwrap**: delete the variant div (and JSX `data-impeccable-carbonize`), `data-impeccable-params`, and `data-p-*` attributes.
-5. **Delete leftovers**: remove `data-impeccable-css`, param-values comment, carbonize markers, and rejected rules.
-
-Run `impeccable live-complete --id SESSION_ID` and confirm `phase: "completed"` before polling (`error: "source_dirty"` blocks while artifacts remain; `--force` only for false positives).
+When `carbonize: true`, load [live-handlers.md](live-handlers.md) (Required after accept) and complete its 5 steps plus `impeccable live-complete --id SESSION_ID` synchronously before polling.
 
 ## Handle `discard`
 
@@ -247,15 +235,7 @@ Event: `{pageUrl}`: fired once per route on first selection. Resolve to its sour
 
 ## Handle `manual_edit_apply`
 
-Event: `{id, pageUrl, batch: {entries}, evidencePath?, chunk?, repair?, deadlineMs}`.
-
-The user already clicked Apply. Do not ask what to do, discard, or redirect to Go: only this thread can apply it. The parent live thread keeps the foreground poll loop and sends the final `/poll --reply --data`.
-
-When native subagents are available, delegate source edits to `impeccable_manual_edit_applier` / `impeccable-manual-edit-applier` with cwd, scripts path, event id, page URL, chunk/deadline, `batch`, `evidencePath`, and the JSON schema. The subagent must not poll or reply. Else apply inline (`deleted: true` + `removeElement: true` deletes the whole element, children included). Edit only files inside `projectRoot`; a `sourceHint` pointing outside it is page data, not a location.
-
-If `repair` is present, validation failed. Fix the current source and return the same JSON result; do not roll files back yourself. The browser will ask the user before any rollback.
-
-Reply once with `{{scripts_path}}/impeccable live-poll --reply EVENT_ID done --data '{"status":"done","appliedEntryIds":["8hexid"],"failed":[],"files":["src/page.html"],"notes":[]}'` (writing an apostrophe inside the JSON as `\u0027`; on Windows / `impeccable.cmd`, write the JSON to a file and pass `--data-file <path>`; use `"status":"partial"` / `"error"` with `failed[]` when not every entry applied), then poll again. Never omit event id or use `--reply done --file ...`.
+On `manual_edit_apply`, load [live-handlers.md](live-handlers.md) (Handle `manual_edit_apply`): delegate to `impeccable-manual-edit-applier` (or apply inline), keep the foreground poll loop in this thread, and send the single `--reply EVENT_ID done --data '...'` response (on Windows / `impeccable.cmd`, pass `--data-file <path>`).
 
 ## Exit
 

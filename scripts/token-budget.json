@@ -32,13 +32,14 @@
     "reference/init.md": 9500,
     "reference/ios.md": 5000,
     "reference/layout.md": 5500,
+    "reference/live-handlers.md": 5250,
     "reference/live-setup.md": 6250,
-    "reference/live.md": 24600,
+    "reference/live.md": 21250,
     "reference/mode-operate.md": 5000,
     "reference/mode-persuade.md": 4000,
     "reference/mode-read.md": 4750,
     "reference/new-work-comp.md": 15500,
-    "reference/new-work-world.md": 21250,
+    "reference/new-work-world.md": 12000,
     "reference/new-work.md": 24350,
     "reference/onboard.md": 8500,
     "reference/operate.md": 5500,
@@ -83,7 +84,7 @@
         "reference/new-work-world.md",
         "reference/craft-floor.md"
       ],
-      "max": 59750
+      "max": 50500
     },
     "first-run": {
       "loads": [
