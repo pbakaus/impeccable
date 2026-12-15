@@ -739,53 +739,296 @@ fn escape_markup_text(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+        .replace('{', "&#123;")
+        .replace('}', "&#125;")
+}
+
+#[derive(Debug, Clone)]
+struct SimpleSelector {
+    tag: Option<String>,
+    id: Option<String>,
+    classes: Vec<String>,
+    attrs: Vec<(String, Option<String>)>,
+}
+
+fn parse_simple_selector(raw: &str) -> Option<SimpleSelector> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    // Refuse combinators (descendant/child/sibling) and pseudo-selectors we cannot match safely.
+    if s.chars().any(|c| c.is_whitespace() || matches!(c, '>' | '+' | '~' | ':' | '*')) {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut tag = None;
+    let mut id = None;
+    let mut classes = Vec::new();
+    let mut attrs = Vec::new();
+
+    if i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+        let start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-') {
+            i += 1;
+        }
+        tag = Some(s[start..i].to_ascii_lowercase());
+    }
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'#' => {
+                i += 1;
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'-' | b'_')) {
+                    i += 1;
+                }
+                if i == start {
+                    return None;
+                }
+                id = Some(s[start..i].to_string());
+            }
+            b'.' => {
+                i += 1;
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'-' | b'_')) {
+                    i += 1;
+                }
+                if i == start {
+                    return None;
+                }
+                classes.push(s[start..i].to_string());
+            }
+            b'[' => {
+                let close = s[i + 1..].find(']')? + i + 1;
+                let inner = s[i + 1..close].trim();
+                if inner.is_empty() {
+                    return None;
+                }
+                if let Some((k, v)) = inner.split_once('=') {
+                    let key = k.trim().to_ascii_lowercase();
+                    if key.is_empty() || key.ends_with(['~', '|', '^', '$', '*']) {
+                        return None;
+                    }
+                    let val = v.trim();
+                    let unquoted = val
+                        .strip_prefix('"')
+                        .and_then(|r| r.strip_suffix('"'))
+                        .or_else(|| val.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')))
+                        .unwrap_or(val);
+                    attrs.push((key, Some(unquoted.to_string())));
+                } else {
+                    attrs.push((inner.to_ascii_lowercase(), None));
+                }
+                i = close + 1;
+            }
+            _ => return None,
+        }
+    }
+
+    if tag.is_none() && id.is_none() && classes.is_empty() && attrs.is_empty() {
+        return None;
+    }
+    Some(SimpleSelector {
+        tag,
+        id,
+        classes,
+        attrs,
+    })
+}
+
+fn parse_open_tag_attrs(attr_str: &str) -> Vec<(String, Option<String>)> {
+    let mut out = Vec::new();
+    let bytes = attr_str.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'/' {
+            i += 1;
+        }
+        if i == start {
+            i += 1;
+            continue;
+        }
+        let name = attr_str[start..i].to_ascii_lowercase();
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let q = bytes[i];
+                i += 1;
+                let vs = i;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                let val = attr_str[vs..i].to_string();
+                if i < bytes.len() {
+                    i += 1;
+                }
+                out.push((name, Some(val)));
+            } else {
+                let vs = i;
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                out.push((name, Some(attr_str[vs..i].to_string())));
+            }
+        } else {
+            out.push((name, None));
+        }
+    }
+    out
+}
+
+fn selector_matches_tag(sel: &SimpleSelector, tag_lower: &str, attrs: &[(String, Option<String>)]) -> bool {
+    if let Some(ref want_tag) = sel.tag {
+        if want_tag != tag_lower {
+            return false;
+        }
+    }
+    if let Some(ref want_id) = sel.id {
+        let got = attrs.iter().find(|(k, _)| k == "id").and_then(|(_, v)| v.as_deref());
+        if got != Some(want_id.as_str()) {
+            return false;
+        }
+    }
+    if !sel.classes.is_empty() {
+        let class_attr = attrs
+            .iter()
+            .find(|(k, _)| k == "class")
+            .and_then(|(_, v)| v.as_deref())
+            .unwrap_or("");
+        let tokens: Vec<&str> = class_attr.split_whitespace().collect();
+        if !sel.classes.iter().all(|c| tokens.contains(&c.as_str())) {
+            return false;
+        }
+    }
+    for (ak, av) in &sel.attrs {
+        let found = attrs.iter().find(|(k, _)| k == ak);
+        match (found, av) {
+            (None, _) => return false,
+            (Some(_), None) => {}
+            (Some((_, Some(got))), Some(want)) if got == want => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn replace_first_matching_element_text(markup: &str, selector: &str, new_text: &str) -> String {
-    let escaped = escape_markup_text(new_text);
+    let mut selectors = Vec::new();
     for raw_part in selector.split(',') {
-        let part = raw_part.trim();
-        if part.is_empty() {
+        let trimmed = raw_part.trim();
+        if trimmed.is_empty() {
             continue;
         }
-        let pattern = if let Some(id) = part.strip_prefix('#') {
-            format!(
-                r#"(?is)(<([a-z][a-z0-9-]*)\b[^>]*\bid\s*=\s*["']{}["'][^>]*>)([^<]*)(</\2\s*>)"#,
-                regex::escape(id)
-            )
-        } else if let Some(cls) = part.strip_prefix('.') {
-            format!(
-                r#"(?is)(<([a-z][a-z0-9-]*)\b[^>]*\bclass\s*=\s*["'][^"']*\b{}\b[^"']*["'][^>]*>)([^<]*)(</\2\s*>)"#,
-                regex::escape(cls)
-            )
-        } else {
-            let tag = part
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
-                .collect::<String>();
-            if tag.is_empty() {
+        // Fail closed on any selector we cannot match identically to querySelector.
+        let Some(parsed) = parse_simple_selector(trimmed) else {
+            return markup.to_string();
+        };
+        selectors.push(parsed);
+    }
+    if selectors.is_empty() {
+        return markup.to_string();
+    }
+
+    let escaped = escape_markup_text(new_text);
+    let bytes = markup.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        // Skip comments (`<!-- ... -->`) and closing tags (`</...>`).
+        if markup[i..].starts_with("<!--") {
+            if let Some(end) = markup[i + 4..].find("-->") {
+                i += 4 + end + 3;
                 continue;
             }
-            format!(
-                r#"(?is)(<{}\b[^>]*>)([^<]*)(</{}\s*>)"#,
-                regex::escape(&tag),
-                regex::escape(&tag)
-            )
-        };
-        if let Ok(re) = Regex::new(&pattern) {
-            if let Some(caps) = re.captures(markup) {
-                let whole = caps.get(0).unwrap();
-                let open = caps.get(1).unwrap().as_str();
-                let close = caps.get(caps.len() - 1).unwrap().as_str();
-                let mut out = String::with_capacity(markup.len() + escaped.len());
-                out.push_str(&markup[..whole.start()]);
-                out.push_str(open);
-                out.push_str(&escaped);
-                out.push_str(close);
-                out.push_str(&markup[whole.end()..]);
-                return out;
-            }
+            break;
         }
+        if i + 1 >= bytes.len() || !bytes[i + 1].is_ascii_alphabetic() {
+            i += 1;
+            continue;
+        }
+        let tag_start = i + 1;
+        let mut t = tag_start;
+        while t < bytes.len() && (bytes[t].is_ascii_alphanumeric() || bytes[t] == b'-') {
+            t += 1;
+        }
+        let tag_raw = &markup[tag_start..t];
+        let tag_lower = tag_raw.to_ascii_lowercase();
+
+        // Scan to closing `>` of the opening tag while respecting quotes.
+        let mut q: Option<u8> = None;
+        let mut gt = t;
+        while gt < bytes.len() {
+            let b = bytes[gt];
+            if let Some(quote) = q {
+                if b == quote {
+                    q = None;
+                }
+            } else if b == b'"' || b == b'\'' {
+                q = Some(b);
+            } else if b == b'>' {
+                break;
+            }
+            gt += 1;
+        }
+        if gt >= bytes.len() {
+            break;
+        }
+        let attr_slice = &markup[t..gt];
+        let self_closing = attr_slice.trim_end().ends_with('/');
+        if self_closing {
+            i = gt + 1;
+            continue;
+        }
+
+        let attrs = parse_open_tag_attrs(attr_slice);
+        if selectors.iter().any(|sel| selector_matches_tag(sel, &tag_lower, &attrs)) {
+            // Only replace pure-text leaves (`<tag ...>text</tag>`), stopping at any nested `<`.
+            let text_start = gt + 1;
+            if let Some(rel_lt) = markup[text_start..].find('<') {
+                let close_start = text_start + rel_lt;
+                let rest = &markup[close_start..];
+                if let Some(after_slash) = rest.strip_prefix("</") {
+                    let mut ct = 0;
+                    let ab = after_slash.as_bytes();
+                    while ct < ab.len() && (ab[ct].is_ascii_alphanumeric() || ab[ct] == b'-') {
+                        ct += 1;
+                    }
+                    let close_tag = &after_slash[..ct];
+                    let after_name = &after_slash[ct..];
+                    if close_tag.eq_ignore_ascii_case(&tag_lower) {
+                        if let Some(rel_gt) = after_name.find('>') {
+                            if after_name[..rel_gt].trim().is_empty() {
+                                let mut out = String::with_capacity(markup.len() + escaped.len());
+                                out.push_str(&markup[..text_start]);
+                                out.push_str(&escaped);
+                                out.push_str(&markup[close_start..]);
+                                return out;
+                            }
+                        }
+                    }
+                }
+            }
+            // Matched element is not a simple text leaf: refuse rather than mutating another element.
+            return markup.to_string();
+        }
+        i = gt + 1;
     }
     markup.to_string()
 }
@@ -1319,15 +1562,39 @@ mod tests {
         assert!(!out.contains("letter-spacing: 0;"));
 
         let copy_params: Vec<Value> = serde_json::from_str(
-            r#"[{"id":"headline","kind":"copy","selector":"h1","default":0,"options":[{"value":1,"text":"First"},{"value":0,"text":"Second & Better"}]}]"#,
+            r#"[{"id":"headline","kind":"copy","selector":"h1.headline","default":0,"options":[{"value":1,"text":"First"},{"value":0,"text":"Build {1 + 1} & {{ 2 + 2 }}"}]}]"#,
         )
         .unwrap();
         let copy_vals: Map<String, Value> = serde_json::from_str(r#"{"headline":0}"#).unwrap();
+        // Compound selector h1.headline must skip unrelated <h1>Logo</h1> and escape template braces.
         let baked_markup = bake_copy_params_in_markup(
-            "<section><h1>Original</h1></section>",
+            "<section><h1>Logo</h1><h1 class=\"hero headline\">Original</h1></section>",
             &copy_params,
             &copy_vals,
         );
-        assert_eq!(baked_markup, "<section><h1>Second &amp; Better</h1></section>");
+        assert_eq!(
+            baked_markup,
+            "<section><h1>Logo</h1><h1 class=\"hero headline\">Build &#123;1 + 1&#125; &amp; &#123;&#123; 2 + 2 &#125;&#125;</h1></section>"
+        );
+
+        // Selector list `h1, h2` must match in document order (earlier <h2> before later <h1>).
+        let doc_order_params: Vec<Value> = serde_json::from_str(
+            r#"[{"id":"headline","kind":"copy","selector":"h1, h2","default":0,"options":["Picked"]}]"#,
+        )
+        .unwrap();
+        let doc_order_out = bake_copy_params_in_markup(
+            "<section><h2>First</h2><h1>Second</h1></section>",
+            &doc_order_params,
+            &copy_vals,
+        );
+        assert_eq!(doc_order_out, "<section><h2>Picked</h2><h1>Second</h1></section>");
+
+        // Combinator selectors fail closed instead of overwriting an unrelated tag.
+        let comb_params: Vec<Value> = serde_json::from_str(
+            r#"[{"id":"headline","kind":"copy","selector":".hero h1","default":0,"options":["Picked"]}]"#,
+        )
+        .unwrap();
+        let comb_src = "<section><h1>Other</h1><div class=\"hero\"><h1>Target</h1></div></section>";
+        assert_eq!(bake_copy_params_in_markup(comb_src, &comb_params, &copy_vals), comb_src);
     }
 }
