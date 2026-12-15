@@ -197,6 +197,7 @@ pub struct Attempt {
     account: Account,
     marker: String,
     login: u64,
+    subject: Option<String>,
     epoch: u64,
     device: String,
 }
@@ -213,7 +214,9 @@ pub fn begin(io: &Io) -> Option<Attempt> {
         return None;
     }
     let (_, marker) = marker(io)?;
-    let login = store.state()?.login;
+    let state = store.state()?;
+    let login = state.login;
+    let subject = state.subject;
     let mut local = read(io)?;
     let epoch = local["epoch"].as_u64().unwrap_or(0);
     let device = local["deviceKey"]
@@ -240,6 +243,7 @@ pub fn begin(io: &Io) -> Option<Attempt> {
         account,
         marker,
         login,
+        subject,
         epoch,
         device,
     })
@@ -247,7 +251,13 @@ pub fn begin(io: &Io) -> Option<Attempt> {
 
 impl Attempt {
     fn enabled(&self, io: &Io) -> bool {
-        crate::uploads::allowed(io, crate::uploads::Kind::Setup, None)
+        crate::uploads::allowed_for_identity(
+            io,
+            crate::uploads::Kind::Setup,
+            None,
+            self.login,
+            self.subject.as_deref(),
+        )
             && read(io)
             .is_some_and(|l| l["sync"] != false && l["epoch"].as_u64().unwrap_or(0) == self.epoch)
             && !io.env.get("CI").is_some_and(|v| !v.is_empty())
@@ -271,7 +281,10 @@ impl Attempt {
         let Some(mut session) = Session::load_for_upload_locked(&self.account, &account_lock) else {
             return;
         };
-        if session.state.login != self.login || marker(io).is_none_or(|(_, m)| m != self.marker) {
+        if session.state.login != self.login
+            || session.state.subject != self.subject
+            || marker(io).is_none_or(|(_, m)| m != self.marker)
+        {
             return;
         }
         let Ok(token) = session.access_token_locked(&account_lock) else {

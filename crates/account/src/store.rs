@@ -59,6 +59,11 @@ pub struct State {
     /// sign-out moves it.
     #[serde(default)]
     pub login: u64,
+    /// Immutable account subject (`sub`) returned by the account service at
+    /// sign-in (and refresh), used to bind local upload consent to one account
+    /// across same-person re-logins while clearing on account switches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
     /// The generation of the latest logout, carried through every later
     /// sign-in and refresh, so a sign-in that started before it can tell.
     #[serde(default)]
@@ -987,6 +992,7 @@ impl Store {
                 .unwrap_or_default(),
             revocation_endpoint: previous.and_then(|s| s.revocation_endpoint.clone()),
             login: 0,
+            subject: None,
             file_until_signed: false,
             pending_file_cleanup: false,
             keychain_migration_attempted: false,
@@ -2059,6 +2065,7 @@ mod release_gate_tests {
             token_endpoint: "https://api.example.test/oauth/token".into(),
             revocation_endpoint: None,
             login: 1,
+            subject: None,
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,
@@ -2174,6 +2181,7 @@ mod release_gate_tests {
             token_endpoint: String::new(),
             revocation_endpoint: None,
             login: 1,
+            subject: None,
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: true,
@@ -2379,6 +2387,7 @@ mod release_gate_tests {
             token_endpoint: String::new(),
             revocation_endpoint: None,
             login: 1,
+            subject: None,
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,
@@ -2412,6 +2421,7 @@ mod release_gate_tests {
             token_endpoint: String::new(),
             revocation_endpoint: None,
             login: 3,
+            subject: None,
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,

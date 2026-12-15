@@ -700,6 +700,7 @@ impl Session {
             && original.signed_in
             && self.state.issuer == original.issuer
             && self.state.login == original.login
+            && self.state.subject == original.subject
             && self.state.signed_out_at == original.signed_out_at
             && self.state.generation >= original.generation
             && self.secret.generation == self.state.generation
@@ -1032,6 +1033,13 @@ impl Session {
             &state.scopes,
         ) {
             Ok(tokens) => {
+                if let (Some(prev), Some(next)) = (state.subject.as_deref(), tokens.subject.as_deref()) {
+                    if prev != next {
+                        return Err(SessionError::Api(ApiError::Network(
+                            "the account service sent a different account subject on refresh".into(),
+                        )));
+                    }
+                }
                 // A renewal that drops `taste:read` takes the cached rules with
                 // it, under this lock and before the grant is saved: a crash in
                 // between costs a refetch, never rules nothing would refresh.
@@ -1039,9 +1047,11 @@ impl Session {
                     self.store.clear_taste(lock);
                 }
                 let generation = state.generation + 1;
+                let subject = state.subject.clone().or(tokens.subject);
                 let next_state = State {
                     taste: tokens.taste,
                     scopes: tokens.scopes.unwrap_or_else(|| state.scopes.clone()),
+                    subject,
                     generation,
                     ..state
                 };
@@ -1253,6 +1263,7 @@ mod upload_refresh_tests {
             token_endpoint: format!("{}/oauth/token", account.issuer),
             revocation_endpoint: None,
             login: 1,
+            subject: None,
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,
@@ -1399,6 +1410,7 @@ mod review_regressions {
             token_endpoint: format!("{}/oauth/token", account.issuer),
             revocation_endpoint: None,
             login: 1,
+            subject: None,
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,
@@ -1730,6 +1742,7 @@ mod migration_tests {
             token_endpoint: "https://api.example.test/oauth/token".into(),
             revocation_endpoint: Some("https://api.example.test/oauth/revoke".into()),
             login: 1,
+            subject: None,
             signed_out_at: 0,
             file_until_signed,
             pending_file_cleanup: false,

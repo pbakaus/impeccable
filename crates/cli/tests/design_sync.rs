@@ -37,8 +37,6 @@ fn consent(env: &HashMap<String, String>) {
 
 /// `extra`: `--force` for a second sign-in to an account already signed in.
 fn login_with(env: &HashMap<String, String>, extra: &[&str]) {
-    // The person's yes to every upload kind (REN-2530), saved before the sign-in so its scan may go too.
-    consent(env);
     let args: Vec<&str> = ["login", "--no-browser"].iter().chain(extra).copied().collect();
     let mut child = impeccable(env, Path::new(&env["IMPECCABLE_HOME"]), &args)
         .stdout(Stdio::piped())
@@ -51,6 +49,8 @@ fn login_with(env: &HashMap<String, String>, extra: &[&str]) {
         .unwrap();
     browser(url.trim());
     assert!(child.wait().unwrap().success());
+    // The person's yes to every upload kind for this sign-in, saved after sign-in completes.
+    consent(env);
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -105,7 +105,6 @@ fn run(env: &HashMap<String, String>, cwd: &Path, args: &[&str]) -> Output {
 
 /// `login` run from `cwd`; returns what it printed to stderr.
 fn login_in(env: &HashMap<String, String>, cwd: &Path) -> String {
-    consent(env);
     let mut child = impeccable(env, cwd, &["login", "--no-browser"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -118,6 +117,7 @@ fn login_in(env: &HashMap<String, String>, cwd: &Path) -> String {
     browser(url.trim());
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    consent(env);
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
@@ -733,7 +733,7 @@ fn legacy_health_json_off_stops_design_upload_after_upgrade() {
         impeccable_account::store::private_dir(&account.dir()).unwrap();
         impeccable_account::store::write_private(
             &account.dir().join("uploads.json"),
-            br#"{"on":["design","critiques"]}"#,
+            br#"{"subject":"user-1","login":1,"on":["design","critiques"]}"#,
         )
         .unwrap();
         std::fs::write(account.home.join("health.json"), health_json).unwrap();

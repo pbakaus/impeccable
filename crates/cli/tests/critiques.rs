@@ -42,8 +42,6 @@ fn consent(env: &HashMap<String, String>) {
 
 /// `extra`: `--force` for a second sign-in to an account already signed in.
 fn login_with(env: &HashMap<String, String>, extra: &[&str]) {
-    // The person's yes to every upload kind (REN-2530), saved before the sign-in so its scan may go too.
-    consent(env);
     let args: Vec<&str> = ["login", "--no-browser"].iter().chain(extra).copied().collect();
     let mut child = impeccable(
         env,
@@ -60,6 +58,8 @@ fn login_with(env: &HashMap<String, String>, extra: &[&str]) {
         .unwrap();
     browser(url.trim());
     assert!(child.wait().unwrap().success());
+    // The person's yes to every upload kind for this sign-in, saved after sign-in completes.
+    consent(env);
 }
 
 const META: &str = r#"{"target":"Pricing","total_score":24,"max_score":32,"na_heuristics":"7,10","p0_count":1,"p1_count":2,"p2_count":3,"p3_count":4,"title":"Pricing plans","heuristics":[{"n":1,"score":4},{"n":2,"score":3},{"n":3,"score":3},{"n":4,"score":3},{"n":5,"score":3},{"n":6,"score":3},{"n":8,"score":2},{"n":9,"score":3}]}"#;
