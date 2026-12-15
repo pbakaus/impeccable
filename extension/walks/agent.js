@@ -17,7 +17,7 @@
 // The person's Allow comes from the side panel only, never from the page. How it ends: Stop, the tab
 // closing, `browser_end`, the agent going away, the host going away, ten minutes idle, or an hour in all.
 import { AGENT, DEVICES, ops, releaseMouse, stopOpening, walk, hooks } from './driver.js';
-import { askSite } from './control.js';
+import { askSite, askingJourney, withdrawJourney } from './control.js';
 import { sync as rulesNow } from './net-hold.js';
 import { isConsentPage, isOwnPage, webOrigin } from './guard.js';
 import { current, dispatch, onView } from './store.js';
@@ -244,6 +244,8 @@ async function open(url) {
   if (isOwnPage(url, true)) return refused('Impeccable’s own pages don’t open for agents.');
   if (isConsentPage(url)) return refused(CONSENT_LINE);
   if (walk?.agent) return go(url);
+  // A waiting journey's question in the side panel only offers one: it gives way to the agent.
+  withdrawJourney();
   if (isLive(current())) return refused('A journey is using the browser right now. Try again when it has finished.');
   if (!session.started) {
     await notePanel();
@@ -662,7 +664,7 @@ function stop() {
 // agent waits for its first Allow, when no tab closes at all. An agent that leaves meanwhile can't undo it.
 let agentLive = false;
 onView((view) => {
-  if (agentLive && view.state === 'stopped') stop();
+  if (agentLive && view.state === 'stopped' && !askingJourney()) stop();
   agentLive = view.agent && isLive(view);
 });
 
