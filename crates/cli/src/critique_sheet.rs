@@ -843,7 +843,7 @@ fn render_html_sheet(
       <button type="button" data-lens="deuteranopia" aria-pressed="false">Colour-blind</button>
       <button type="button" data-lens="older" aria-pressed="false">Older eyes</button>
     </div>
-    <p class="cs-lens-caption" id="lens-caption">Original rendered capture with numbered detector pins.</p>
+    <p class="cs-lens-caption" id="lens-caption">Original capture with numbered detector pins.</p>
   </div>
   {after_control_html}
   <div class="cs-stage-well">
@@ -1340,6 +1340,7 @@ body {{
 }}
 :focus-visible {{ outline: 2px solid var(--ks-patina); outline-offset: 2px; }}
 h1, h2, h3, h4 {{ text-wrap: balance; }}
+p, li, figcaption {{ text-wrap: pretty; }}
 
 .cs-shell {{ max-width: 1200px; margin: 0 auto; padding: 24px 28px 72px; }}
 
@@ -1914,7 +1915,7 @@ h1, h2, h3, h4 {{ text-wrap: balance; }}
 <script>
 (() => {{
   const LENS_COPY = {{
-    original: 'Original rendered capture with numbered detector pins.',
+    original: 'Original capture with numbered detector pins.',
     squint: 'Squint: removes fine detail to test visual hierarchy and focal dominance.',
     notan: 'Notan: reduces the page to light and dark masses to check value structure.',
     weight: 'Weight: maps visual density across the grid to reveal crowding and dead space.',
