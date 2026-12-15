@@ -750,7 +750,7 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
             return k;
           }
         }
-        if (brace === 0 && ch === ';') return j + 1;
+        if (brace === 0 && ch === ';') return pos;
         j++;
       }
       return pos;
@@ -811,6 +811,8 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
     }
 
     let atStmtStart = true;
+    let topBrace = 0;
+    let topParen = 0;
     while (i < len) {
       const cEnd = readComment(i);
       if (cEnd > i) { out += src.slice(i, cEnd); i = cEnd; continue; }
@@ -822,14 +824,16 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
         atStmtStart = false;
         continue;
       }
-      if (ch === '\n' || ch === ';') { out += ch; i++; atStmtStart = true; continue; }
+      if (ch === '\n') { out += ch; i++; atStmtStart = true; continue; }
+      if (ch === ';') { out += ch; i++; atStmtStart = (topBrace === 0 && topParen === 0); continue; }
       if (ch === ' ' || ch === '\t' || ch === '\r') { out += ch; i++; continue; }
 
-      if (atStmtStart && matchKeywordAt(i, 'import')) {
+      const atTopStmt = atStmtStart && topBrace === 0 && topParen === 0;
+      if (atTopStmt && matchKeywordAt(i, 'import')) {
         const next = trySkipImport(i);
         if (next > i) { i = next; continue; }
       }
-      if (atStmtStart && matchKeywordAt(i, 'export')) {
+      if (atTopStmt && matchKeywordAt(i, 'export')) {
         let j = skipWsAndComments(i + 6);
         if (matchKeywordAt(j, 'interface')) {
           const end = trySkipInterface(j);
@@ -880,11 +884,11 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
           continue;
         }
       }
-      if (atStmtStart && matchKeywordAt(i, 'interface')) {
+      if (atTopStmt && matchKeywordAt(i, 'interface')) {
         const end = trySkipInterface(i);
         if (end > i) { i = end; continue; }
       }
-      if (atStmtStart && matchKeywordAt(i, 'type')) {
+      if (atTopStmt && matchKeywordAt(i, 'type')) {
         const end = trySkipTypeAlias(i);
         if (end > i) { i = end; continue; }
       }
@@ -961,6 +965,10 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
         }
       }
 
+      if (ch === '{') topBrace++;
+      else if (ch === '}') topBrace = Math.max(0, topBrace - 1);
+      else if (ch === '(') topParen++;
+      else if (ch === ')') topParen = Math.max(0, topParen - 1);
       out += src[i++];
       atStmtStart = false;
     }
@@ -1159,33 +1167,65 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
         out += word;
         prevToken = word;
         // Strip TS generic call type arguments in JS code only (never inside JSX tags/text):
-        // e.g. `useState<string>('')`, `useRef<HTMLInputElement | null>(null)`.
+        // e.g. `useState<string>('')`, `useState<number /* initial */> /* note */ (0)`.
         if (code[i] === '<' && code[i + 1] !== '/') {
           let g = i + 1;
           let depth = 1;
+          let insideNoComments = '';
           while (g < len && depth > 0) {
             const gc = code[g];
+            if (gc === '/' && code[g + 1] === '/') {
+              g += 2;
+              while (g < len && code[g] !== '\n') g++;
+              continue;
+            }
+            if (gc === '/' && code[g + 1] === '*') {
+              g += 2;
+              while (g < len && !(code[g] === '*' && code[g + 1] === '/')) g++;
+              if (g < len) g += 2;
+              continue;
+            }
             if (gc === '\'' || gc === '"' || gc === '`') {
-              const q = gc; g++;
+              const q = gc; insideNoComments += gc; g++;
               while (g < len) {
-                if (code[g] === '\\' && g + 1 < len) { g += 2; continue; }
+                if (code[g] === '\\' && g + 1 < len) { insideNoComments += code[g] + code[g + 1]; g += 2; continue; }
+                insideNoComments += code[g];
                 if (code[g] === q) { g++; break; }
                 g++;
               }
               continue;
             }
-            if (gc === '<') depth++;
-            else if (gc === '>' && code[g - 1] !== '=') depth--;
+            if (gc === '<') { depth++; insideNoComments += gc; g++; continue; }
+            if (gc === '>' && code[g - 1] !== '=') {
+              depth--;
+              if (depth > 0) insideNoComments += gc;
+              g++;
+              continue;
+            }
+            insideNoComments += gc;
             g++;
           }
           if (depth === 0) {
-            const inside = code.slice(i + 1, g - 1);
             let afterG = g;
-            while (afterG < len && /\s/.test(code[afterG])) afterG++;
+            while (afterG < len) {
+              if (/\s/.test(code[afterG])) { afterG++; continue; }
+              if (code[afterG] === '/' && code[afterG + 1] === '/') {
+                afterG += 2;
+                while (afterG < len && code[afterG] !== '\n') afterG++;
+                continue;
+              }
+              if (code[afterG] === '/' && code[afterG + 1] === '*') {
+                afterG += 2;
+                while (afterG < len && !(code[afterG] === '*' && code[afterG + 1] === '/')) afterG++;
+                if (afterG < len) afterG += 2;
+                continue;
+              }
+              break;
+            }
             if (
               code[afterG] === '(' &&
-              inside.trim().length > 0 &&
-              !/[;&/]|(\|\|)/.test(inside)
+              insideNoComments.trim().length > 0 &&
+              !/[;&/]|(\|\|)/.test(insideNoComments)
             ) {
               i = afterG;
             }
