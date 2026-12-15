@@ -783,7 +783,8 @@ fn a_script_is_never_asked_and_stops_only_once_the_journey_is_held_on_it() {
 
 #[test]
 fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
-    // Catches: `chrome` not reaching a script, and a journey Chrome never took read like Chrome dropping it partway.
+    // Catches: `chrome` not reaching a script, a journey Chrome never took read like Chrome dropping it partway, and a
+    // start no extension can take waited on for minutes.
     let (fake, env) = signed_in("journeys-chrome");
     let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
     let mut v = waiting(Value::Null);
@@ -844,6 +845,15 @@ fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
         assert!(lines.iter().filter(|(l, _)| l == line).count() == 1, "{i}: {lines:?}");
         assert_eq!(line.contains(STORE), *store, "{i}: {line}");
     }
+
+    // No extension has ever checked in for the account: called off at once with the install steps, never waited on.
+    let page = format!("{}/app/acme/journeys/j1", fake.url);
+    answer(&fake, "POST", START, 200, json!({ "id": "j1", "state": "queued", "device": "mobile", "page": page, "chrome": { "connected": false, "seenAt": null, "grants": null } }));
+    let (cancels, read) = (fake.hits("/cli/v1/journeys/j1/cancel"), fake.hits(ONE));
+    let out = run(&["journeys", "add a todo", "--url", "https://shop.example", "--repo", "acme/storefront", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("no-browser")));
+    assert_eq!((fake.hits("/cli/v1/journeys/j1/cancel"), fake.hits(ONE)), (cancels + 1, read));
+    assert!(String::from_utf8_lossy(&out.stderr).contains(STORE));
 
     // Allowed, by the service's word, to a Chrome that acts on it: it waits there while Chrome walks another journey,
     // so the command keeps following it, past its own wait and never calling it off, until the service's own wait ends

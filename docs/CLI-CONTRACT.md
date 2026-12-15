@@ -4000,8 +4000,8 @@ own Chrome it runs through the Impeccable extension. Asking for a journey on
 an address is the person's yes for Chrome to open it: no site is asked about,
 and a Chrome that acts on that yes starts it by itself. The command prints
 each step as it lands, then the result. It opens the journey's page only for
-a service that says nothing of Chrome, or an extension that needs Start
-pressed there (`chrome.grants: false`), and says so once. `--help`
+a service that says nothing of Chrome, or an extension too old to start it
+by itself (`chrome.grants: false`, whose line gives the update link). `--help`
 prints the full usage, options and exit codes. It names the persona taking
 the journey by name and role (the one the service picked when `--as` is left
 out), and ends in the web's words: Got through, With friction or Got partway,
@@ -4077,8 +4077,8 @@ trying the page. A cancelled journey with no replay names its page.
   answered already), `no-outing`, `bad-request`, and 503
   `not-started` (the answer couldn't be kept just now; its line says to try
   again in a minute), each with its own line, exit 2. When the answer's
-  `chrome.grants` is false (an extension that takes answers only in Chrome),
-  a taken Yes or No says it was noted but must be given in Chrome.
+  `chrome.grants` is false (an extension too old to take answers from
+  here), a taken Yes or No says it was noted and gives the update link.
 
 The plan. A Chrome start with `--url` and a goal (not `--pr`, a saved
 journey or `--save`) may come back with a plan: `plan.steps`, each `{text,
@@ -4110,8 +4110,8 @@ send or go), `sign-in` (paused at a sign-in on `origin`; the person signs in
 themselves in the journey's tab, and the command never asks for or takes a
 password) or `plan` (above). Any other kind, an older service's `site`
 among them, waits on the person in Chrome: the command says so once with the
-journey's page and follows it on, and its own 5-minute wait for Chrome
-doesn't run meanwhile. When someone is at the terminal (stdin
+journey's page and follows it on, and its own wait for Chrome doesn't run
+meanwhile. When someone is at the terminal (stdin
 and stdout are terminals, not `CI`, not `--json`) the command asks right
 there, still following the journey while the question is open: "Mira wants
 to press “Pay” at step 4, which pays. Allow? [y/n]", the plan and "Start
@@ -4137,12 +4137,19 @@ Web Store link, sign in to it with the same account, run the command again);
 not connected but seen before (Chrome isn't open: the journey begins once it
 is); or connected on an extension too old for the journey (`grants` false:
 the store link to update it). A start refused `no-browser` (or `not-built`)
-is Impeccable's side, never the person's extension. A journey that failed
+is Impeccable's side, never the person's extension. A Chrome start whose
+`chrome` says no extension has ever checked in for the account (not
+connected, no `seenAt`; from an older service, `extension.signedIn` not
+true) is called off at once with the install steps, `no-browser`, exit 2,
+before anything opens. A journey that failed
 `no-browser` with `why` prints why Chrome never took it in place of the
 general line: `no-extension` the install steps with the link,
 `extension-offline` that Chrome wasn't open, `site-not-allowed` the update
-link, `not-picked-up` that Chrome had it but didn't begin it. When the
-command's own 5-minute wait for Chrome runs out (error `no-browser`, the
+link, `not-picked-up` that Chrome had it but didn't begin it. The service
+ends a journey a command started that Chrome hasn't taken within five
+minutes (`failed`, `no-browser`, with `why`, exit 1). The command's own
+wait is five and a half minutes, so that ending comes first; when its own
+wait runs out (error `no-browser`, the
 journey called off), its line comes from the last read in those words:
 connected with `grants` false is the update link, connected otherwise
 `not-picked-up`'s, not connected and seen before `extension-offline`'s, not
@@ -4156,8 +4163,8 @@ journey waits for Chrome to finish another one, and the command follows it
 on, within the 20-minute limit, until it starts or the service's own wait
 ends it (`failed`, `no-browser`, with `why`). After 30 seconds of that, text
 mode prints once that Chrome is still busy and the journey starts when it is
-free (nothing with `--json`). Without `allowed` the 5-minute wait runs as
-above, whatever `chrome` says.
+free (nothing with `--json`). Without `allowed` the command's own wait runs
+as above, whatever `chrome` says.
 
 `--pr`: a start refused `no-preview` is asked again (after 2 s, then
 doubling to every 15 s) for up to 3 minutes, with progress on stderr; a
@@ -4171,7 +4178,7 @@ the app is `--app <key>`, else `main`. `status` and `stop` need neither.
 Exit codes: 0 the journey reached its goal; 1 it ended without getting there,
 failed or was cancelled; 2 it couldn't start (a refusal, bad usage) or the
 command stopped watching (20 minutes, Ctrl-C, not started in Chrome within
-5 minutes); 3 waiting on the person (above), or for `status`, still going;
+its own wait, or no extension ever checked in); 3 waiting on the person (above), or for `status`, still going;
 4 no sign-in the service takes. With several
 `--device` values the journeys run one after another: 2 if any couldn't
 start, else 1 if any didn't get there, else 0. `--detach` exits 0 once the
@@ -4289,7 +4296,7 @@ carries the start line, the link, the line on Chrome and one line at the
 end saying how it ended. Text from the service is
 printed without its control characters.
 
-Ctrl-C, the 20-minute limit and a journey not started in Chrome within 5
-minutes (`error` `no-browser`, its line from the last read as above) each
+Ctrl-C, the 20-minute limit, a journey not started in Chrome within the
+command's own wait and a start no extension can take (`error` `no-browser`, its line from the last read as above) each
 post the cancel (three-second deadline, best effort) before the command
 exits. On Windows Ctrl-C ends the command without the cancel.

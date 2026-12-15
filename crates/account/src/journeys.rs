@@ -52,9 +52,10 @@ const MAX_ANSWER: usize = 600;
 const POLL: Duration = Duration::from_secs(1);
 /// How long a journey is watched before the command stops watching.
 const JOURNEY_TIMEOUT: Duration = Duration::from_secs(20 * 60);
-/// How long a journey may wait for the person's Chrome: the service's own
-/// wait for a journey a command started. The lines say "five minutes".
-const BROWSER_WAIT: Duration = Duration::from_secs(5 * 60);
+/// How long a journey may wait for the person's Chrome: just past the
+/// service's own five minutes for a journey a command started, so its ending,
+/// which says why, comes first. The lines say "five minutes".
+const BROWSER_WAIT: Duration = Duration::from_secs(5 * 60 + 30);
 
 /// How long an allowed journey waits for a busy Chrome before the command
 /// says so, once.
@@ -219,9 +220,9 @@ enum Stop {
     /// reads as [`Stop::Unknown`] but keeps its code for `--json`.
     Refusal(String),
     Timeout,
-    /// The journey waited in Chrome for longer than [`BROWSER_WAIT`]: nobody
-    /// pressed Start, or no Chrome with the extension picked it up. The
-    /// status doesn't say which, so its line is true of both.
+    /// The journey waited in Chrome for longer than [`BROWSER_WAIT`], and the
+    /// service said nothing of Chrome: closed, or never took it. Its line is
+    /// true of both.
     NotStarted,
     Stopped,
     Unreachable,
@@ -261,7 +262,8 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "no-access" => format!("You can't start journeys in {repo}. Ask someone with access to add you."),
         // A sign-in with no GitHub workspace, or one whose access doesn't reach the repository.
         "no-github" => format!(
-            "This sign-in has no GitHub access to {repo}, so journeys can't reach it. 1. Run `npx impeccable login` and sign in with GitHub. 2. Run this again."
+            "This sign-in has no GitHub access to {}, so journeys can't reach it. 1. Run `npx impeccable login` and sign in with GitHub. 2. Run this again.",
+            if repo.is_empty() { "that repository" } else { repo }
         ),
         "bad-request" => OUTDATED.into(),
         "no-repo" => format!("{repo} isn't connected to Impeccable yet. Run `npx impeccable` to set it up, then run this again."),
@@ -1167,6 +1169,12 @@ fn journey(
         .ok_or(Stop::Outdated)?;
     ctx.page = Some(page.clone());
 
+    // No extension has ever checked in for this account: nothing can begin it, so it is called off now, not waited on.
+    if chrome && approve::no_extension(&started) {
+        door.within(Duration::from_secs(3));
+        ctx.cancelled = door.post(&format!("{JOURNEYS}/{id}/cancel"), json!({})).is_ok();
+        return Err(Stop::Said("no-browser", NO_EXTENSION.into()));
+    }
     // The persona the service named, the one it picked included; else the slug asked for.
     let picked = persona_of(&started).map(|(name, role)| named(&name, role.as_deref()));
     let who = match &picked {
@@ -1232,9 +1240,7 @@ fn journey(
         "It's waiting in Chrome: open this page there, with the Impeccable extension, to start it."
     };
     say.link(io, words, &page);
-    // An extension that needs Start pressed hears it once: the line above already sends them to the page unopened.
-    let said_start = words.starts_with("It's waiting in Chrome");
-    if let Some(line) = approve::chrome_line(&started).filter(|_| chrome && !(said_start && approve::chrome_only(&started))) {
+    if let Some(line) = approve::chrome_line(&started).filter(|_| chrome) {
         say.info(io, &line);
     }
     if a.detach {

@@ -401,14 +401,25 @@ pub(super) fn chrome_line(v: &Value) -> Option<String> {
             (e["signedIn"] == true && e["online"] == true, e["seenAt"].as_str(), None)
         }
     };
+    let missing = no_extension(v);
     let seen = seen.and_then(ago).map_or(String::new(), |ago| format!("last seen {ago}"));
     Some(match (connected, grants) {
         (true, Some(false)) => super::OLD_EXTENSION.into(),
         (true, _) if seen.is_empty() => "Chrome is connected.".into(),
         (true, _) => format!("Chrome is connected, {seen}."),
-        (false, _) if seen.is_empty() => super::NO_EXTENSION.into(),
+        (false, _) if missing => super::NO_EXTENSION.into(),
         (false, _) => "Your Chrome isn't open, so the journey can't begin. Open Chrome and it begins on its own. This waits five minutes.".into(),
     })
+}
+
+/// Whether no Impeccable extension has ever checked in for this account: not
+/// connected and never seen (the service keeps when it was last seen), or,
+/// from an older service, not signed in.
+pub(super) fn no_extension(v: &Value) -> bool {
+    match v.get("chrome").filter(|c| c.is_object()) {
+        Some(c) => c["connected"] == false && !c["seenAt"].is_string(),
+        None => v.get("extension").is_some_and(|e| e.is_object() && e["signedIn"] != true),
+    }
 }
 
 /// Why Chrome never took a journey that failed `no-browser`, from `why`.
