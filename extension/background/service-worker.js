@@ -62,10 +62,29 @@ function cancelTabScans(tabId) {
   return chrome.runtime.sendMessage({ target: 'impeccable-offscreen', action: 'scan-cancel-tab', tabId }).catch(() => {});
 }
 
+let askBadge = null;
+
+function paintAskBadge(tabId) {
+  chrome.action.setBadgeText({ text: askBadge.text, tabId }).catch(() => {});
+  chrome.action.setBadgeBackgroundColor({ color: askBadge.color, tabId }).catch(() => {});
+  if (typeof chrome.action.setBadgeTextColor === 'function') {
+    const pending = chrome.action.setBadgeTextColor({ color: askBadge.textColor, tabId });
+    if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+  }
+}
+
 function updateBadge(tabId) {
   const state = tabState.get(tabId);
   // A pick's check (REN-3145) scans the page again under the person's eyes: the badge waits for its end.
-  if (state?.quietBadge) return;
+  if (state?.quietBadge) {
+    if (askBadge) paintAskBadge(tabId);
+    return;
+  }
+  if (state) state.badgeWritten = true;
+  if (askBadge) {
+    paintAskBadge(tabId);
+    return;
+  }
   // Count total anti-pattern findings (an element may carry several), matching
   // the detector's count rather than the flagged-element count.
   // Without those taken off Slop check's list.
@@ -88,6 +107,28 @@ function updateBadge(tabId) {
     if (pending && typeof pending.catch === 'function') pending.catch(() => {});
   }
 }
+
+// Lets walks/toolbar.js give a waiting Yes/No question priority over per-tab scan badges and restore them afterward
+// without coupling service-worker.js (which also runs standalone in Firefox) to walks/. Tabs created only by
+// get-state after a worker restart have badgeWritten = false so stale-badge cleanup still inspects them.
+globalThis.impeccableBadges = {
+  setAsk(badge) {
+    askBadge = badge || null;
+    for (const [id, state] of tabState) {
+      if (!state.badgeWritten && !state.quietBadge) continue;
+      if (askBadge) paintAskBadge(id);
+      else if (state.quietBadge) chrome.action.setBadgeText({ text: '', tabId: id }).catch(() => {});
+      else updateBadge(id);
+    }
+  },
+  hasTab(tabId) {
+    const state = tabState.get(tabId);
+    return Boolean(state?.badgeWritten || state?.quietBadge);
+  },
+  hasBadgedTab(tabId) {
+    return Boolean(tabState.get(tabId)?.badgeWritten);
+  },
+};
 
 // The detector's Settings write these (popup/popup.js, the same defaults).
 async function getSettings() {

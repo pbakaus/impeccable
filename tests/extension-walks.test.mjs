@@ -606,12 +606,20 @@ describe('walk worker', () => {
   const panelOpened = [];
   const panelClosed = [];
   const titles = [];
+  const badges = [];
   globalThis.chrome = {
     runtime: {
       id: 'ext', onMessage: event('message'), onConnect: event('connect'), onInstalled: event('installed'), onStartup: event('startup'),
       getURL: (file) => `chrome-extension://ext/${file}`, async sendMessage() {}, getManifest: () => MANIFEST,
     },
-    action: { onClicked: event('action-clicked'), async setPopup({ popup }) { toolbar.push({ popup }); }, async setBadgeText() {}, async setBadgeBackgroundColor() {}, async setTitle({ title }) { titles.push(title); } },
+    action: {
+      onClicked: event('action-clicked'),
+      async setPopup({ popup }) { toolbar.push({ popup }); },
+      async setBadgeText({ text }) { badges.push({ text }); },
+      async setBadgeBackgroundColor({ color }) { badges.push({ color }); },
+      async setBadgeTextColor({ color }) { badges.push({ textColor: color }); },
+      async setTitle({ title }) { titles.push(title); },
+    },
     debugger: { onEvent: event('debugger-event'), onDetach: event('detach') },
     storage: { session: area(), local: area(), sync: { async get(defaults) { return defaults; } } },
     tabs: { onRemoved: event('removed'), onReplaced: event('replaced'), onCreated: event('created'), onUpdated: event('updated'), async sendMessage() {} },
@@ -4113,16 +4121,26 @@ describe('walk worker', () => {
     const clicks = (from) => sent.slice(from).filter((m) => m === 'Input.dispatchMouseEvent').length;
     for (const [answer, done, failed, ending = 'connection'] of [['yes', 3], ['no', 0, 'Declined'], ['timeout', 0, 'TimeoutError', 'unanswered']]) {
       const at = sent.length;
+      const b0 = badges.length;
       const click = ops.mouse({ action: 'click', x: 5, y: 5, ask: { kind: 'delete', what: 'Delete “Buy oat milk”' } });
       await turns(20);
       let looked = false;
       const meanwhile = ops.url().then(() => { looked = true; });
       await turns(20);
       assert.deepEqual([current().ask?.kind, clicks(at), looked], ['delete', 0, false], 'it waits, and so does everything after it');
+      assert.deepEqual(badges.slice(b0), [{ text: '!' }, { color: '#f59e0b' }, { textColor: '#0b0903' }], 'badges the toolbar icon loudly in amber while waiting');
+      assert.equal(titles.at(-1), 'Are you sure? Delete “Buy oat milk”');
       // The server's five minutes (its OUTING_ASK_MS): still asking at two, given up only at five.
-      if (answer === 'timeout') { t.mock.timers.tick(120_000); await turns(20); assert.equal(current().ask?.kind, 'delete', 'still asking at two minutes'); t.mock.timers.tick(180_000); } else assert.equal(await command(answer), true);
+      if (answer === 'timeout') {
+        t.mock.timers.tick(120_000);
+        await turns(20);
+        assert.equal(current().ask?.kind, 'delete', 'still asking at two minutes');
+        t.mock.timers.tick(180_000);
+      } else assert.equal(await command(answer), true);
       if (!failed) await click; else await assert.rejects(click, { name: failed });
       await meanwhile;
+      assert.deepEqual(badges.at(-1), { text: '' }, 'clears the toolbar badge the instant the ask settles');
+      assert.equal(titles.at(-1), MANIFEST.name);
       // The socket closing now ends the walk as a lost connection, unless nobody answered: the server ended it then.
       assert.deepEqual([clicks(at), current().ask, reduce(current(), { type: 'fail', reason: 'connection' }).failure.reason], [done, null, ending]);
       // As the server does once the deed settles.
@@ -4188,12 +4206,16 @@ describe('walk worker', () => {
     try {
       for (const [url, answer, done] of [['http://news.example.org/a', 'yes', 'Fetch.continueRequest'], ['https://ads.example.net/', 'no', 'Fetch.failRequest'], ['http://93.184.216.34/', 'yes', 'Fetch.continueRequest']]) {
         await ops.mouse(click);
-        const [at, heard] = [sent.length, told.length];
+        const [at, heard, b0] = [sent.length, told.length, badges.length];
         move(url);
         await settle(5);
         assert.deepEqual([current().ask, fetched(at)], [{ kind: 'go', what: new URL(url).host }, []]);
+        assert.deepEqual(badges.slice(b0), [{ text: '!' }, { color: '#f59e0b' }, { textColor: '#0b0903' }], 'badges the toolbar icon on go-ask');
+        assert.equal(titles.at(-1), `Let ${current().who?.name || 'your persona'} go to ${new URL(url).host}?`);
         await command(answer);
         await settle(5);
+        assert.deepEqual(badges.at(-1), { text: '' }, 'clears the toolbar badge after go-ask settles');
+        assert.equal(titles.at(-1), MANIFEST.name);
         assert.deepEqual(fetched(at), [done]);
         const origin = new URL(url).origin;
         const { q } = goTold(heard)[0];
@@ -4228,13 +4250,15 @@ describe('walk worker', () => {
     const { ops, command, current } = await ownTab();
     page.seen = {};
     await ops.mouse(click);
-    const [at, heard] = [sent.length, told.length];
+    const [at, heard, b0] = [sent.length, told.length, badges.length];
     const origin = 'https://shop.example.net';
     move(`${origin}/`);
     await settle(5);
     assert.equal(current().ask?.kind, 'go');
+    assert.deepEqual(badges.slice(b0), [{ text: '!' }, { color: '#f59e0b' }, { textColor: '#0b0903' }]);
     assert.equal(await command('pause'), true);
     await settle(5);
+    assert.deepEqual(badges.at(-1), { text: '' }, 'pausing mid-question clears the toolbar badge');
     assert.deepEqual([goTold(heard).map((m) => m.said ?? m.event), fetched(at)], [['asking', 'void'], ['Fetch.failRequest']]);
     assert.equal(await command('resume'), true);
     await ops.mouse(click);
@@ -4675,6 +4699,85 @@ describe('walk worker', () => {
     }
   });
 
+  it('clears the ask toolbar badge when a walk stops mid-question and ignores local agent site asks', async () => {
+    const { ops, command, current, rearm, dispatch } = await walked();
+    // Local agent site asks are badged by agent.js ('?'), never overwritten by toolbar.js.
+    const bSite = badges.length;
+    assert.equal(dispatch({ type: 'ask', ask: { kind: 'site', what: 'linear.app' } }), true);
+    assert.deepEqual(badges.slice(bSite), []);
+    assert.equal(dispatch({ type: 'answer' }), true);
+    assert.deepEqual(badges.slice(bSite), []);
+
+    // An op held for Yes/No badges '!' in amber and clears immediately if the walk is stopped.
+    const bStop = badges.length;
+    const held = ops.keyboard({ action: 'press', key: 'Enter', ask: { kind: 'pay', what: 'Pay $29' } });
+    await settle(5);
+    assert.equal(current().ask?.kind, 'pay');
+    assert.deepEqual(badges.slice(bStop), [{ text: '!' }, { color: '#f59e0b' }, { textColor: '#0b0903' }]);
+    assert.equal(titles.at(-1), 'Are you sure? Pay $29');
+    assert.equal(await command('stop'), true);
+    await assert.rejects(held, { name: 'Paused' });
+    assert.deepEqual(badges.at(-1), { text: '' });
+    assert.equal(titles.at(-1), MANIFEST.name);
+
+    // Reopen the shared walked() tab so later tests in this suite start walking cleanly.
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira', signInPage: true });
+  });
+
+  it('overrides pre-existing tab-specific scan badges during an ask and restores them when answered', async () => {
+    const { ops, command } = await walked();
+    const prevBridge = globalThis.impeccableBadges;
+    const prevAction = { ...chrome.action };
+    const prevQuery = chrome.tabs.query;
+    const bridgeCalls = [];
+    const tabBadges = new Map([
+      [101, { text: '5', color: '#ffba00', textColor: '#0b0903' }],
+      [102, { text: '', color: '#ffba00', textColor: '#0b0903' }],
+    ]);
+    let globalText = '';
+    globalThis.impeccableBadges = {
+      setAsk(badge) { bridgeCalls.push(badge); },
+      hasTab() { return false; },
+    };
+    chrome.tabs.query = async () => [{ id: 101 }, { id: 102 }, { id: 103 }];
+    chrome.action.setBadgeText = async ({ text, tabId }) => {
+      if (typeof tabId === 'number') tabBadges.set(tabId, { ...(tabBadges.get(tabId) ?? {}), text });
+      else globalText = text;
+    };
+    chrome.action.setBadgeBackgroundColor = async ({ color, tabId }) => {
+      if (typeof tabId === 'number') tabBadges.set(tabId, { ...(tabBadges.get(tabId) ?? {}), color });
+    };
+    chrome.action.setBadgeTextColor = async ({ color, tabId }) => {
+      if (typeof tabId === 'number') tabBadges.set(tabId, { ...(tabBadges.get(tabId) ?? {}), textColor: color });
+    };
+    chrome.action.getBadgeText = async ({ tabId } = {}) => (typeof tabId === 'number' && tabBadges.has(tabId) ? tabBadges.get(tabId).text : globalText);
+    chrome.action.getBadgeBackgroundColor = async ({ tabId } = {}) => (typeof tabId === 'number' ? tabBadges.get(tabId)?.color ?? null : null);
+    chrome.action.getBadgeTextColor = async ({ tabId } = {}) => (typeof tabId === 'number' ? tabBadges.get(tabId)?.textColor ?? null : null);
+    try {
+      const click = ops.mouse({ action: 'click', x: 5, y: 5, ask: { kind: 'delete', what: 'Delete item' } });
+      await settle(10);
+      assert.equal(globalText, '!');
+      assert.deepEqual(bridgeCalls, [{ text: '!', color: '#f59e0b', textColor: '#0b0903' }]);
+      assert.deepEqual(tabBadges.get(101), { text: '!', color: '#f59e0b', textColor: '#0b0903' }, 'overrides count badge');
+      assert.deepEqual(tabBadges.get(102), { text: '!', color: '#f59e0b', textColor: '#0b0903' }, 'overrides empty 0-finding badge');
+      assert.equal(tabBadges.has(103), false, 'unscanned tab inherits global badge without creating a per-tab override');
+
+      assert.equal(await command('no'), true);
+      await assert.rejects(click, { name: 'Declined' });
+      await settle(5);
+      assert.equal(globalText, '');
+      assert.deepEqual(bridgeCalls.at(-1), null);
+      assert.deepEqual(tabBadges.get(101), { text: '5', color: '#ffba00', textColor: '#0b0903' }, 'restores count badge');
+      assert.deepEqual(tabBadges.get(102), { text: '', color: '#ffba00', textColor: '#0b0903' }, 'restores clean-scan badge');
+    } finally {
+      globalThis.impeccableBadges = prevBridge;
+      Object.assign(chrome.action, prevAction);
+      chrome.tabs.query = prevQuery;
+    }
+  });
+
   // Once a walk ends, the tab is the person's (8 Dec ruling): its end says what the persona typed in, by the fields' names
   // (read as typing starts, never their text), as the page may still save it. Nothing is read of the page after Stop.
   it('says at its end what the persona typed in, by the fields’ names only, reading nothing after Stop', async () => {
@@ -4992,6 +5095,47 @@ describe('walk worker', () => {
       chrome.debugger.sendCommand = real;
       page.seen = {};
       await fresh();
+    }
+  });
+
+  it('clears a stale per-tab ask badge on restart even when get-state already tracked the tab without refreshing its badge', async () => {
+    const prevBridge = globalThis.impeccableBadges;
+    const prevAction = { ...chrome.action };
+    const prevQuery = chrome.tabs.query;
+    const tabBadges = new Map([[201, '!'], [202, '3'], [203, '!']]);
+    let globalText = '!';
+    const refreshed = new Set([202]);
+    // Tab 201 was tracked via get-state (hasTab=false, hasBadgedTab=false); tab 202 was refreshed in this worker;
+    // tab 203 gets scanned while getBadgeText is in flight so cleanup must not clobber the fresh count.
+    globalThis.impeccableBadges = {
+      setAsk() {},
+      hasTab(id) { return refreshed.has(id); },
+      hasBadgedTab(id) { return refreshed.has(id); },
+    };
+    chrome.tabs.query = async () => [{ id: 201 }, { id: 202 }, { id: 203 }];
+    chrome.action.getBadgeText = async ({ tabId } = {}) => {
+      if (tabId === 203) {
+        refreshed.add(203);
+        tabBadges.set(203, '4');
+        return '!';
+      }
+      return typeof tabId === 'number' ? (tabBadges.get(tabId) ?? '') : globalText;
+    };
+    chrome.action.setBadgeText = async ({ text, tabId }) => {
+      if (typeof tabId === 'number') tabBadges.set(tabId, text);
+      else globalText = text;
+    };
+    try {
+      await import('../extension/walks/toolbar.js?stale-cleanup-test=1');
+      await settle(15);
+      assert.equal(globalText, '', 'clears stale global ask badge');
+      assert.equal(tabBadges.get(201), '', 'clears stale per-tab ask badge on get-state-only tab');
+      assert.equal(tabBadges.get(202), '3', 'leaves refreshed scan badge intact');
+      assert.equal(tabBadges.get(203), '4', 'does not clobber a scan badge written while cleanup was awaiting');
+    } finally {
+      globalThis.impeccableBadges = prevBridge;
+      Object.assign(chrome.action, prevAction);
+      chrome.tabs.query = prevQuery;
     }
   });
 });
