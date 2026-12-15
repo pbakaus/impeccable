@@ -3262,6 +3262,96 @@
     }
   }
 
+  function normalizeSpringValue(v) {
+    const src = (v && typeof v === 'object') ? v : {};
+    const clamp = (n, lo, hi, fb) => (typeof n === 'number' && Number.isFinite(n)) ? Math.max(lo, Math.min(hi, n)) : fb;
+    return {
+      mass: Math.round(clamp(src.mass, 0.2, 5.0, 1.0) * 100) / 100,
+      stiffness: Math.round(clamp(src.stiffness, 40, 800, 220)),
+      damping: Math.round(clamp(src.damping, 4, 80, 22)),
+    };
+  }
+
+  function isSpringValue(v) {
+    return !!(v && typeof v === 'object' && !Array.isArray(v)
+      && typeof v.mass === 'number' && Number.isFinite(v.mass)
+      && typeof v.stiffness === 'number' && Number.isFinite(v.stiffness)
+      && typeof v.damping === 'number' && Number.isFinite(v.damping));
+  }
+
+  // Exact mirror of crates/live/src/accept_css.rs#solve_spring_linear so live
+  // preview and Accept-time CSS baking produce identical linear(...) curves.
+  function solveSpringLinear(mass, stiffness, damping) {
+    const s = normalizeSpringValue({ mass, stiffness, damping });
+    const m = s.mass, k = s.stiffness, c = s.damping;
+    const dt = 0.002;
+    const maxSteps = 900;
+    let x = 0, v = 0;
+    const samples = [0];
+    let settled = 0;
+    const acc = (px, pv) => (-k * (px - 1) - c * pv) / m;
+    for (let step = 1; step <= maxSteps; step++) {
+      const k1x = v, k1v = acc(x, v);
+      const k2x = v + 0.5 * dt * k1v, k2v = acc(x + 0.5 * dt * k1x, k2x);
+      const k3x = v + 0.5 * dt * k2v, k3v = acc(x + 0.5 * dt * k2x, k3x);
+      const k4x = v + dt * k3v, k4v = acc(x + dt * k3x, k4x);
+      x += (dt / 6) * (k1x + 2 * k2x + 2 * k3x + k4x);
+      v += (dt / 6) * (k1v + 2 * k2v + 2 * k3v + k4v);
+      samples.push(x);
+      if (Math.abs(x - 1) < 0.002 && Math.abs(v) < 0.005) {
+        settled++;
+        if (settled >= 20 && step >= 60) break;
+      } else {
+        settled = 0;
+      }
+    }
+    const durationMs = Math.max(120, Math.min(1800, Math.round((samples.length - 1) * dt * 1000)));
+    const count = 25;
+    const lastIdx = samples.length - 1;
+    const points = [];
+    const stops = [];
+    for (let p = 0; p < count; p++) {
+      let val;
+      if (p === 0) val = 0;
+      else if (p === count - 1) val = 1;
+      else {
+        const pos = (p / (count - 1)) * lastIdx;
+        const lo = Math.min(lastIdx, Math.floor(pos));
+        const hi = Math.min(lastIdx, lo + 1);
+        const frac = pos - lo;
+        val = samples[lo] * (1 - frac) + samples[hi] * frac;
+      }
+      const rounded = Math.round(val * 1000) / 1000;
+      const clean = rounded === 0 ? 0 : rounded;
+      points.push(clean);
+      stops.push(clean.toFixed(3).replace(/\.?0+$/, ''));
+    }
+    return { durationMs, easing: 'linear(' + stops.join(', ') + ')', points };
+  }
+
+  function normalizeCopyOptions(param) {
+    return (param.options || []).map((o, idx) => {
+      if (typeof o === 'string') return { index: idx, value: idx, label: String.fromCharCode(65 + (idx % 26)), text: o };
+      const text = String(o && (o.text != null ? o.text : (o.value != null ? o.value : '')));
+      return {
+        index: idx,
+        value: o && o.value != null ? o.value : idx,
+        label: (o && o.label) ? String(o.label) : String.fromCharCode(65 + (idx % 26)),
+        text,
+      };
+    });
+  }
+
+  function resolveCopyTarget(variantEl, param) {
+    if (!variantEl) return null;
+    const sel = (typeof param.selector === 'string' && param.selector.trim()) ? param.selector.trim() : 'h1, h2';
+    try {
+      return variantEl.querySelector(sel);
+    } catch {
+      return null;
+    }
+  }
+
   function applyParamValue(variantEl, param, value) {
     if (!variantEl) return;
     const attr = 'data-p-' + param.id;
@@ -3271,18 +3361,37 @@
       else variantEl.removeAttribute(attr);
     } else if (param.kind === 'steps') {
       variantEl.setAttribute(attr, String(value));
+    } else if (param.kind === 'copy') {
+      const opts = normalizeCopyOptions(param);
+      const picked = opts.find(o => o.value === value || o.index === value || o.text === value) || opts[0];
+      if (picked) {
+        variantEl.setAttribute(attr, String(picked.value));
+        const target = resolveCopyTarget(variantEl, param);
+        if (target) {
+          if (!target.hasAttribute('data-impeccable-copy-orig')) {
+            target.setAttribute('data-impeccable-copy-orig', target.textContent || '');
+          }
+          target.textContent = picked.text;
+        }
+      }
     }
     // Svelte component variants are client-mounted into
     // [data-impeccable-component-mount] with no [data-impeccable-variant="N"]
     // wrapper for the state stylesheet to target, and the element is not SSR'd,
-    // so there is no React hydration to mismatch. Drive range/toggle --p-* inline
-    // on the mounted element so scoped preview CSS resolves them.
+    // so there is no React hydration to mismatch. Drive range/toggle/spring --p-*
+    // inline on the mounted element so scoped preview CSS resolves them.
     if (svelteComponentSession?.sessionId === currentSessionId) {
       if (param.kind === 'range') variantEl.style.setProperty('--p-' + param.id, String(value));
       else if (param.kind === 'toggle') variantEl.style.setProperty('--p-' + param.id, value ? '1' : '0');
+      else if (param.kind === 'spring' && isSpringValue(value)) {
+        const solved = solveSpringLinear(value.mass, value.stiffness, value.damping);
+        variantEl.style.setProperty('--p-' + param.id + '-easing', solved.easing);
+        variantEl.style.setProperty('--p-' + param.id + '-duration', solved.durationMs + 'ms');
+        variantEl.style.setProperty('--p-' + param.id, solved.durationMs + 'ms ' + solved.easing);
+      }
       return;
     }
-    // range/toggle --p-* custom properties are driven through the injected
+    // range/toggle/spring --p-* custom properties are driven through the injected
     // variant-state stylesheet so we never mutate inline style on SSR'd divs.
     updateVariantStateStylesheet(currentSessionId, visibleVariant);
   }
@@ -3331,6 +3440,16 @@
     if (p.kind === 'toggle') return typeof value === 'boolean';
     if (p.kind === 'steps') {
       return (p.options || []).some(o => (o && typeof o === 'object' ? o.value : o) === value);
+    }
+    if (p.kind === 'spring') {
+      if (!isSpringValue(value)) return false;
+      return value.mass >= 0.2 && value.mass <= 5.0
+        && value.stiffness >= 40 && value.stiffness <= 800
+        && value.damping >= 4 && value.damping <= 80;
+    }
+    if (p.kind === 'copy') {
+      const opts = normalizeCopyOptions(p);
+      return opts.some(o => o.value === value || o.index === value || o.text === value);
     }
     return false;
   }
@@ -3471,6 +3590,159 @@
           segBtns.push({ btn: b, val: o.value });
         });
         row.appendChild(segRow);
+      } else if (p.kind === 'spring') {
+        row.style.gridColumn = '1 / -1';
+        let cur = normalizeSpringValue(value);
+        paramsCurrentValues[p.id] = cur;
+
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('viewBox', '0 0 180 42');
+        Object.assign(svg.style, {
+          width: '100%', height: '42px', display: 'block',
+          background: P.hairline, borderRadius: '5px',
+        });
+        const guide = document.createElementNS(svgNS, 'line');
+        guide.setAttribute('x1', '6'); guide.setAttribute('x2', '174');
+        guide.setAttribute('y1', '14'); guide.setAttribute('y2', '14');
+        guide.setAttribute('stroke', P.textDim);
+        guide.setAttribute('stroke-opacity', '0.35');
+        guide.setAttribute('stroke-dasharray', '3 3');
+        svg.appendChild(guide);
+        const curve = document.createElementNS(svgNS, 'polyline');
+        curve.setAttribute('fill', 'none');
+        curve.setAttribute('stroke', C.brand);
+        curve.setAttribute('stroke-width', '2');
+        curve.setAttribute('stroke-linecap', 'round');
+        curve.setAttribute('stroke-linejoin', 'round');
+        svg.appendChild(curve);
+
+        const refreshSpringUi = () => {
+          const solved = solveSpringLinear(cur.mass, cur.stiffness, cur.damping);
+          readout.textContent = 'm ' + cur.mass.toFixed(1) + ' · k ' + cur.stiffness + ' · d ' + cur.damping + ' · ' + solved.durationMs + 'ms';
+          const pts = solved.points.map((pt, idx) => {
+            const px = 6 + (idx / (solved.points.length - 1)) * 168;
+            const py = 36 - Math.max(-0.2, Math.min(1.45, pt)) * 22;
+            return px.toFixed(1) + ',' + py.toFixed(1);
+          }).join(' ');
+          curve.setAttribute('points', pts);
+        };
+        refreshSpringUi();
+        row.appendChild(svg);
+
+        const slidersGrid = el('div', {
+          display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px',
+        });
+        const specs = [
+          { key: 'mass', label: 'Mass', min: 0.2, max: 5.0, step: 0.1 },
+          { key: 'stiffness', label: 'Stiffness', min: 40, max: 800, step: 10 },
+          { key: 'damping', label: 'Damping', min: 4, max: 80, step: 1 },
+        ];
+        specs.forEach(sp => {
+          const cell = el('div', { display: 'flex', flexDirection: 'column', gap: '3px' });
+          const slbl = el('span', { fontSize: '9.5px', color: P.textDim });
+          slbl.textContent = sp.label;
+          const inp = document.createElement('input');
+          inp.type = 'range';
+          inp.min = String(sp.min); inp.max = String(sp.max); inp.step = String(sp.step);
+          inp.value = String(cur[sp.key]);
+          inp.setAttribute('aria-label', (p.label || p.id) + ' ' + sp.label);
+          Object.assign(inp.style, { width: '100%', accentColor: C.brand, cursor: 'pointer' });
+          inp.addEventListener('input', (e) => {
+            e.stopPropagation();
+            cur = normalizeSpringValue({ ...cur, [sp.key]: parseFloat(inp.value) });
+            paramsCurrentValues[p.id] = cur;
+            refreshSpringUi();
+            applyParamValue(variantEl, p, cur);
+            noteParamEdited();
+          });
+          cell.appendChild(slbl);
+          cell.appendChild(inp);
+          slidersGrid.appendChild(cell);
+        });
+        row.appendChild(slidersGrid);
+
+        const replayBtn = el('button', {
+          alignSelf: 'flex-start', padding: '4px 10px', border: '1px solid ' + P.hairline,
+          borderRadius: '4px', background: 'transparent', color: P.text,
+          fontFamily: FONT, fontSize: '10px', fontWeight: '600', cursor: 'pointer',
+        });
+        replayBtn.type = 'button';
+        replayBtn.textContent = 'Replay spring';
+        replayBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (!variantEl) return;
+          const replayAttr = 'data-p-' + p.id + '-replay';
+          variantEl.setAttribute(replayAttr, '1');
+          void variantEl.offsetWidth;
+          if (typeof variantEl.getAnimations === 'function') {
+            variantEl.getAnimations({ subtree: true }).forEach(a => { try { a.cancel(); a.play(); } catch {} });
+          }
+          requestAnimationFrame(() => variantEl.removeAttribute(replayAttr));
+        });
+        row.appendChild(replayBtn);
+      } else if (p.kind === 'copy') {
+        row.style.gridColumn = '1 / -1';
+        const opts = normalizeCopyOptions(p);
+        const measureCopy = (opt) => {
+          const t = resolveCopyTarget(variantEl, p);
+          let lines = '';
+          if (t) {
+            const lh = parseFloat(getComputedStyle(t).lineHeight);
+            const h = t.getBoundingClientRect().height;
+            if (Number.isFinite(lh) && lh > 0 && h > 0) {
+              const n = Math.max(1, Math.round(h / lh));
+              lines = ' · ' + n + (n === 1 ? ' line' : ' lines');
+            }
+          }
+          readout.textContent = opt.text.length + ' chars' + lines;
+        };
+        const activeOpt = opts.find(o => o.value === value || o.index === value || o.text === value) || opts[0];
+        if (activeOpt) measureCopy(activeOpt);
+
+        const duelList = el('div', {
+          display: 'flex', flexDirection: 'column', gap: '4px',
+        });
+        const duelBtns = [];
+        opts.forEach(o => {
+          const active = activeOpt && o.value === activeOpt.value;
+          const b = el('button', {
+            display: 'flex', alignItems: 'center', gap: '8px', width: '100%',
+            padding: '5px 8px', border: '1px solid ' + (active ? C.brand : P.hairline),
+            borderRadius: '5px', textAlign: 'left',
+            background: active ? C.brand : 'transparent',
+            color: active ? C.ink : P.text,
+            fontFamily: FONT, fontSize: '10.5px', fontWeight: '500', cursor: 'pointer',
+          });
+          b.type = 'button';
+          const tag = el('span', {
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            fontSize: '10px', fontWeight: '700', opacity: '0.85', flexShrink: '0',
+          });
+          tag.textContent = o.label;
+          const snip = el('span', {
+            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          });
+          snip.textContent = o.text;
+          b.appendChild(tag);
+          b.appendChild(snip);
+          b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            paramsCurrentValues[p.id] = o.value;
+            duelBtns.forEach(({ btn, val }) => {
+              const on = val === o.value;
+              btn.style.background = on ? C.brand : 'transparent';
+              btn.style.color = on ? C.ink : P.text;
+              btn.style.borderColor = on ? C.brand : P.hairline;
+            });
+            applyParamValue(variantEl, p, o.value);
+            measureCopy(o);
+            noteParamEdited();
+          });
+          duelList.appendChild(b);
+          duelBtns.push({ btn: b, val: o.value });
+        });
+        row.appendChild(duelList);
       }
 
       paramsPanelBody.appendChild(row);
@@ -6994,13 +7266,20 @@
   }
 
   // Serialize the visible variant's knob values into `--p-<id>` custom-property
-  // declarations. Only range (number) and toggle (boolean) values become a
-  // custom property; steps params drive `data-p-*` attributes instead.
+  // declarations. Range (number), toggle (boolean), and spring ({mass,stiffness,damping})
+  // values become custom properties; steps and copy params drive `data-p-*` attributes.
   function variantParamDecls(values) {
     return Object.entries(values || {})
       .map(([id, val]) => {
+        if (!/^[a-zA-Z0-9_-]+$/.test(id)) return '';
         if (typeof val === 'number') return ' --p-' + id + ': ' + val + ';';
         if (typeof val === 'boolean') return ' --p-' + id + ': ' + (val ? '1' : '0') + ';';
+        if (isSpringValue(val)) {
+          const solved = solveSpringLinear(val.mass, val.stiffness, val.damping);
+          return ' --p-' + id + '-easing: ' + solved.easing
+            + '; --p-' + id + '-duration: ' + solved.durationMs + 'ms'
+            + '; --p-' + id + ': ' + solved.durationMs + 'ms ' + solved.easing + ';';
+        }
         return '';
       })
       .join('');

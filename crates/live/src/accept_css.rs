@@ -571,7 +571,7 @@ pub fn strip_param_selector(
     while i < text.len() {
         if text[i] == '[' {
             if let Some((end, _key, expected)) = match_data_p_attr(&text, i, Some(id)) {
-                if kind == "steps" {
+                if kind == "steps" || kind == "copy" {
                     match &expected {
                         None => {}
                         Some(e) if *e == js_string(chosen) => {}
@@ -618,6 +618,85 @@ static READY_DECL_RE: Lazy<Regex> = Lazy::new(|| {
 static DOUBLE_SEMI_RE: Lazy<Regex> = Lazy::new(|| Regex::new(&format!(r";{}*;", WS)).unwrap());
 static LEADING_SEMI_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(&format!(r"^{ws}*;{ws}*", ws = WS)).unwrap());
+
+/// Solve a damped harmonic oscillator (`x(0)=0, v(0)=0 -> target 1.0`) with
+/// 500 Hz RK4 integration and sample it into a CSS `linear(...)` easing curve
+/// plus settled duration in milliseconds. Matches `solveSpringLinear` in
+/// `skill/scripts/live-browser.js`.
+pub fn solve_spring_linear(mass: f64, stiffness: f64, damping: f64) -> (u32, String) {
+    let m = if mass.is_finite() { mass.clamp(0.2, 5.0) } else { 1.0 };
+    let k = if stiffness.is_finite() { stiffness.clamp(40.0, 800.0) } else { 220.0 };
+    let c = if damping.is_finite() { damping.clamp(4.0, 80.0) } else { 22.0 };
+    let dt = 0.002_f64;
+    let max_steps = 900usize;
+    let mut x = 0.0_f64;
+    let mut v = 0.0_f64;
+    let mut samples = Vec::with_capacity(256);
+    samples.push(0.0);
+    let mut settled = 0usize;
+
+    let acc = |px: f64, pv: f64| (-k * (px - 1.0) - c * pv) / m;
+    for step in 1..=max_steps {
+        let k1x = v;
+        let k1v = acc(x, v);
+        let k2x = v + 0.5 * dt * k1v;
+        let k2v = acc(x + 0.5 * dt * k1x, k2x);
+        let k3x = v + 0.5 * dt * k2v;
+        let k3v = acc(x + 0.5 * dt * k2x, k3x);
+        let k4x = v + dt * k3v;
+        let k4v = acc(x + dt * k3x, k4x);
+        x += (dt / 6.0) * (k1x + 2.0 * k2x + 2.0 * k3x + k4x);
+        v += (dt / 6.0) * (k1v + 2.0 * k2v + 2.0 * k3v + k4v);
+        samples.push(x);
+        if (x - 1.0).abs() < 0.002 && v.abs() < 0.005 {
+            settled += 1;
+            if settled >= 20 && step >= 60 {
+                break;
+            }
+        } else {
+            settled = 0;
+        }
+    }
+
+    let duration_ms = (((samples.len() - 1) as f64) * dt * 1000.0)
+        .round()
+        .clamp(120.0, 1800.0) as u32;
+    let count = 25usize;
+    let last_idx = samples.len() - 1;
+    let mut stops = Vec::with_capacity(count);
+    for p in 0..count {
+        let val = if p == 0 {
+            0.0
+        } else if p == count - 1 {
+            1.0
+        } else {
+            let pos = (p as f64 / (count - 1) as f64) * (last_idx as f64);
+            let lo = (pos.floor() as usize).min(last_idx);
+            let hi = (lo + 1).min(last_idx);
+            let frac = pos - lo as f64;
+            samples[lo] * (1.0 - frac) + samples[hi] * frac
+        };
+        let rounded = (val * 1000.0).round() / 1000.0;
+        let clean = if rounded == 0.0 { 0.0 } else { rounded };
+        let mut s = format!("{clean:.3}");
+        while s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+        stops.push(s);
+    }
+    (duration_ms, format!("linear({})", stops.join(", ")))
+}
+
+fn extract_spring_params(val: &Value) -> Option<(f64, f64, f64)> {
+    let obj = val.as_object()?;
+    let mass = obj.get("mass")?.as_f64()?;
+    let stiffness = obj.get("stiffness")?.as_f64()?;
+    let damping = obj.get("damping")?.as_f64()?;
+    Some((mass, stiffness, damping))
+}
 
 struct Chosen {
     id: String,
@@ -671,6 +750,17 @@ pub fn bake_param_values(css: &str, params: &[Value], values: &Map<String, Value
     let bake_body = |body: &str| -> String {
         let mut out = body.to_string();
         for c in &chosen {
+            if c.kind == "spring" || c.value.as_ref().and_then(extract_spring_params).is_some() {
+                if let Some((mass, stiffness, damping)) = c.value.as_ref().and_then(extract_spring_params) {
+                    let (dur_ms, linear_css) = solve_spring_linear(mass, stiffness, damping);
+                    let dur_str = format!("{dur_ms}ms");
+                    let shorthand = format!("{dur_str} {linear_css}");
+                    out = substitute_param_var(&out, &format!("{}-easing", c.id), &linear_css);
+                    out = substitute_param_var(&out, &format!("{}-duration", c.id), &dur_str);
+                    out = substitute_param_var(&out, &c.id, &shorthand);
+                    continue;
+                }
+            }
             let literal = if c.kind == "toggle" {
                 normalize_toggle_for_var(c.value.as_ref().unwrap_or(&Value::Null)).to_string()
             } else {
@@ -735,7 +825,7 @@ pub fn bake_param_values(css: &str, params: &[Value], values: &Map<String, Value
                         let mut selector = selector;
                         let mut alive = true;
                         for c in chosen {
-                            if c.kind != "steps" && c.kind != "toggle" {
+                            if c.kind != "steps" && c.kind != "toggle" && c.kind != "copy" {
                                 continue;
                             }
                             if !selector.contains(&format!("data-p-{}", c.id)) {
@@ -1077,5 +1167,31 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn bake_spring_linear_and_copy_duel() {
+        let (dur_bouncy, linear_bouncy) = solve_spring_linear(1.0, 260.0, 12.0);
+        assert!((120..=1800).contains(&dur_bouncy));
+        assert!(linear_bouncy.starts_with("linear(0, "));
+        assert!(linear_bouncy.ends_with(", 1)"));
+        // Underdamped spring must overshoot past 1.0 before settling.
+        assert!(linear_bouncy.contains("1.1") || linear_bouncy.contains("1.2") || linear_bouncy.contains("1.3"));
+
+        let params: Vec<Value> = serde_json::from_str(
+            r#"[{"id":"card","kind":"spring","default":{"mass":1.0,"stiffness":260,"damping":12}},{"id":"headline","kind":"copy","default":0,"options":["A","B"]}]"#,
+        )
+        .unwrap();
+        let values: Map<String, Value> = serde_json::from_str(
+            r#"{"card":{"mass":1.0,"stiffness":260,"damping":12},"headline":1}"#,
+        )
+        .unwrap();
+        let css = ".card { transition: transform var(--p-card, 300ms ease); animation-timing-function: var(--p-card-easing, ease); animation-duration: var(--p-card-duration, 300ms); }\n:scope[data-p-headline=\"1\"] h1 { letter-spacing: -0.03em; }\n:scope[data-p-headline=\"0\"] h1 { letter-spacing: 0; }";
+        let out = bake_param_values(css, &params, &values);
+        assert!(out.contains(&format!("transform {dur_bouncy}ms {linear_bouncy}")));
+        assert!(out.contains(&format!("animation-timing-function: {linear_bouncy}")));
+        assert!(out.contains(&format!("animation-duration: {dur_bouncy}ms")));
+        assert!(out.contains("letter-spacing: -0.03em"));
+        assert!(!out.contains("letter-spacing: 0;"));
     }
 }

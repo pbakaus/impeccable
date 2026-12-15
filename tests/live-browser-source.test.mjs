@@ -1700,32 +1700,42 @@ function overlayFunctions(names) {
 function tuneHarness(params) {
   function node(tag) {
     return {
-      tag, style: {}, dataset: {}, children: [], listeners: {},
+      tag, style: {}, dataset: {}, attrs: {}, children: [], listeners: {},
       appendChild(child) { this.children.push(child); },
       addEventListener(type, fn) { this.listeners[type] = fn; },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      hasAttribute(k) { return Object.hasOwn(this.attrs, k); },
+      removeAttribute(k) { delete this.attrs[k]; },
       set innerHTML(value) { this.children = []; },
     };
   }
-  const variant = { values: {} };
+  const variant = { values: {}, attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); }, removeAttribute(k) { delete this.attrs[k]; }, querySelector() { return null; } };
   const body = node('div');
   const context = {
     state: 'CYCLING', paramsCurrentValues: {}, tuneOpen: false, currentSessionId: null,
     visibleVariant: 1, keptParamValues: null, rememberSessionFileMeta() {},
     paramsPanelBody: body, paramsPanelEl: node('div'), paramsPanelPalette: {},
     barEl: null, C: { brand: 'gold', ink: 'black' }, FONT: 'sans-serif', EASE: 'ease',
-    document: { createElement: node }, el: (tag, style) => Object.assign(node(tag), { style }),
+    document: { createElement: node, createElementNS: (_ns, tag) => node(tag) },
+    el: (tag, style) => Object.assign(node(tag), { style }),
+    getComputedStyle: () => ({ lineHeight: '40px' }),
+    requestAnimationFrame: (fn) => fn(),
     getVisibleVariantEl: () => variant, parseVariantParams: () => params,
     applyParamValue: (target, p, value) => { target.values[p.id] = value; },
     showParamsPanel() {}, hideParamsPanel() {}, showOrUpdateCyclingBar() {}, queueCheckpoint() {},
     saveSession() { context.savedParamValues = { ...context.paramsCurrentValues }; },
   };
   const names = [
+    'normalizeSpringValue', 'isSpringValue', 'solveSpringLinear',
+    'normalizeCopyOptions', 'resolveCopyTarget',
     'applyParamDefaults', 'rememberSavedParamValues', 'keptParamValuesForVisibleVariant', 'noteParamEdited',
     'isValidSavedParamValue', 'applySavedParamValues', 'applySavedSessionMeta',
     'formatRangeValue', 'buildParamsPanel', 'openTunePopover', 'closeTunePopover', 'refreshParamsPanel',
+    'variantParamDecls',
   ];
   const functions = overlayFunctions(names);
-  const api = runInNewContext(`${functions}\n({refreshParamsPanel, openTunePopover, closeTunePopover, applySavedSessionMeta, rememberSavedParamValues})`, context);
+  const api = runInNewContext(`${functions}\n({refreshParamsPanel, openTunePopover, closeTunePopover, applySavedSessionMeta, rememberSavedParamValues, solveSpringLinear, variantParamDecls, isValidSavedParamValue})`, context);
   const fire = (control, event) => control.listeners[event]({ stopPropagation() {} });
   return { api, context, variant, body, fire };
 }
@@ -2103,5 +2113,94 @@ describe('Global bar labels', () => {
     ctx.steerLocked = true;
     sync();
     assert.equal(btn.style.display, 'none');
+  });
+});
+
+describe('Physics Sliders and Headline Duel', () => {
+  it('solves spring physics into CSS linear(...) curves and preserves edits across reopen', () => {
+    const param = {
+      id: 'motion',
+      kind: 'spring',
+      label: 'Card motion',
+      default: { mass: 1.0, stiffness: 260, damping: 12 },
+    };
+    const h = tuneHarness([param]);
+    const solved = h.api.solveSpringLinear(1.0, 260, 12);
+    assert.ok(solved.durationMs >= 120 && solved.durationMs <= 1800);
+    assert.match(solved.easing, /^linear\(0, .+, 1\)$/);
+    assert.ok(solved.points.some(pt => pt > 1.05), 'underdamped spring should overshoot');
+
+    const decls = h.api.variantParamDecls({ motion: param.default, 'bad id': 1 });
+    assert.match(decls, /--p-motion-easing: linear\(0,/);
+    assert.match(decls, /--p-motion-duration: \d+ms/);
+    assert.match(decls, /--p-motion: \d+ms linear\(0,/);
+    assert.doesNotMatch(decls, /bad id/);
+
+    h.api.refreshParamsPanel();
+    h.api.openTunePopover();
+    const row = h.body.children[0];
+    const svg = row.children[1];
+    const pointsBefore = svg.children[1].attrs.points;
+    const slidersGrid = row.children[2];
+    const dampingInput = slidersGrid.children[2].children[1];
+    dampingInput.value = '40';
+    h.fire(dampingInput, 'input');
+
+    assert.equal(h.context.paramsCurrentValues.motion.damping, 40);
+    assert.notEqual(svg.children[1].attrs.points, pointsBefore);
+    assert.equal(h.api.isValidSavedParamValue(param, h.context.paramsCurrentValues.motion), true);
+    assert.equal(h.api.isValidSavedParamValue(param, { mass: 99, stiffness: 220, damping: 20 }), false);
+
+    h.api.closeTunePopover();
+    h.api.openTunePopover();
+    assert.equal(h.context.paramsCurrentValues.motion.damping, 40);
+  });
+
+  it('swaps copy candidates safely via textContent and preserves Headline Duel picks', () => {
+    const param = {
+      id: 'headline',
+      kind: 'copy',
+      label: 'Headline duel',
+      selector: 'h1',
+      default: 0,
+      options: ['Quiet craft, shipped at speed', 'Design that earns a second look'],
+    };
+    const h1 = {
+      textContent: 'Quiet craft, shipped at speed',
+      attrs: {},
+      hasAttribute(k) { return Object.hasOwn(this.attrs, k); },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getBoundingClientRect: () => ({ height: 80 }),
+    };
+    const h = tuneHarness([param]);
+    h.variant.querySelector = (sel) => (sel === 'h1' ? h1 : null);
+    // Run the real applyParamValue against our mock variant + h1.
+    const realApply = runInNewContext(
+      `${overlayFunctions(['normalizeSpringValue', 'isSpringValue', 'solveSpringLinear', 'normalizeCopyOptions', 'resolveCopyTarget', 'applyParamValue'])}\napplyParamValue`,
+      { svelteComponentSession: null, currentSessionId: 's1', visibleVariant: 1, updateVariantStateStylesheet() {} },
+    );
+    h.context.applyParamValue = (target, p, val) => {
+      target.values[p.id] = val;
+      realApply(target, p, val);
+    };
+
+    h.api.refreshParamsPanel();
+    h.api.openTunePopover();
+    const row = h.body.children[0];
+    const duelList = row.children[1];
+    assert.equal(duelList.children.length, 2);
+    h.fire(duelList.children[1], 'click');
+
+    assert.equal(h.context.paramsCurrentValues.headline, 1);
+    assert.equal(h1.textContent, 'Design that earns a second look');
+    assert.equal(h1.attrs['data-impeccable-copy-orig'], 'Quiet craft, shipped at speed');
+    assert.equal(h.variant.attrs['data-p-headline'], '1');
+    assert.match(row.children[0].children[1].textContent, /31 chars · 2 lines/);
+    assert.equal(h.api.isValidSavedParamValue(param, 1), true);
+    assert.equal(h.api.isValidSavedParamValue(param, 9), false);
+
+    h.api.closeTunePopover();
+    h.api.openTunePopover();
+    assert.equal(h.context.paramsCurrentValues.headline, 1);
   });
 });
