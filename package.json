@@ -1,9 +1,6 @@
 {
   "name": "impeccable",
   "version": "4.13.16",
-  "publishConfig": {
-    "tag": "beta"
-  },
   "author": "Paul Bakaus",
   "description": "The bar for what you ship when you build with AI agents: skills, CLI and detector for your coding agent",
   "keywords": [
