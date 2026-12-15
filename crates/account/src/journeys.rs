@@ -1135,7 +1135,7 @@ fn journey(
     }
     // Said yes to already: the plan held on the person's Loop is answered from here too, and the first answer wins.
     if approved && started["needs"]["kind"] == "plan" {
-        approve::confirm_plan(door, &id)?;
+        approve::confirm_plan(door, &id, started["needs"]["q"].as_str().filter(|q| !q.is_empty()))?;
     }
     // Watched from here, the page says so, which lets the extension close
     // that page once the journey's tab is open, and that tab at the end.

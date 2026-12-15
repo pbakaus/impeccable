@@ -4063,11 +4063,22 @@ Impeccable.
 - `journeys answer <id> yes|no|continue` answers what a journey waits on: a
   plan held for its yes, the Yes or No it stands on, or `continue` once the
   person has signed in themselves in the journey's tab. It takes the id or a
-  link to the journey's page, and exits 0 once the answer is taken. Refusals:
+  link to the journey's page, and exits 0 once the answer is taken. It reads
+  the journey first: when it stands on a Yes or No or a plan, the question
+  the answer is for is said on stderr, and a yes or no carries that need's
+  `q`, which names the question it answers (a need with no `q`, from an
+  older service, or a failed read, sends the answer without one). Refusals:
   `nothing-needed` (it isn't waiting on the person: started, ended, or
-  answered already), `no-outing`, `bad-request`, and 503
-  `not-started` (the answer couldn't be kept just now; its line says to try
-  again in a minute), each with its own line, exit 2. When the answer's
+  answered already), `no-outing`, `bad-request` (a missing `q` among its
+  causes), and 503 `not-started` (the answer couldn't be kept just now; its
+  line says to try again in a minute), each with its own line, exit 2.
+  `question-changed` (the journey moved on to another question before the
+  answer got there) reads the journey again and says the question open now
+  with the commands that answer it, exit 3 as a journey waiting on the
+  person; with `--json`, `{id, state, error: "question-changed", needs}`.
+  The prompt at a terminal sends the same `q` with a typed yes or no; on
+  `question-changed` it says so and asks the question open now at the next
+  read. When the answer's
   `chrome.grants` is false (an extension that takes answers only in Chrome),
   a taken Yes or No says it was noted but must be given in Chrome.
 
@@ -4212,7 +4223,9 @@ Requests, all on the account service with the CLI grant:
   needed: `task`, `findings: [{severity, title, by, step, detail?, fix?,
   still}]`, `debrief: {recap, liked, friction}`, `reviewing`,
   `outcome.stop: {step, page, what}`, `needs: {kind: answer | sign-in |
-  plan, question?, step?, ask?, origin?, remote?, plan?, since, until?}`,
+  plan, question?, q?, step?, ask?, origin?, remote?, plan?, since, until?}`
+  (`q`: the service's name for the Yes or No a journey stands on, sent back
+  with its answer),
   `chrome: {connected, seenAt, grants}`, `allowed`, `why`, `verdict`,
   `scores`, `satisfaction`, `wouldReturn`, `moments`; with `?detail=1`, each
   step's `still`, `afterStill` and the replay's other step fields, `map`,
@@ -4223,10 +4236,12 @@ Requests, all on the account service with the CLI grant:
   `findings`) answers `{journeys: [{id, persona, task, url, device, state,
   verdict, error?, createdAt, startedAt, finishedAt, page}], older?}`
   (`more`, a count, from older services is still read).
-- `POST /cli/v1/journeys/<id>/answer` with `{allow: once | always | no}` or
-  `{answer: yes | no}` answers `{id, state, answered: {kind, value},
-  chrome}`; refusals 400 `bad-request`, 404 `no-outing`, 409
-  `nothing-needed`, 422 `own-site`, 503 `not-started`. A bare 404 where the journey itself
+- `POST /cli/v1/journeys/<id>/answer` with `{answer: yes | no, q?}` or
+  `{answer: continue}` answers `{id, state, answered: {kind, value},
+  chrome}`; refusals 400 `bad-request` (a missing `q` among its causes), 404
+  `no-outing`, 409 `nothing-needed`, 409 or 412 `question-changed` (its body
+  carries the fresh `needs`; the CLI reads the journey again for them), 503
+  `not-started`. A bare 404 where the journey itself
   reads is `not-built` (a service without the route), never "update the
   CLI".
 - `GET /cli/v1/journeys/lookup?link=<link>` answers `{id}` for the person's
