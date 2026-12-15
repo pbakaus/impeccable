@@ -4,7 +4,7 @@
 // (the walk protocol, panel control).
 import { unseen, whenPressed, withoutBadge } from './badge.js';
 import { resultLink } from './handoff.js';
-import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
+import { AGENT, askId, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, isAskId, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
 import { current, dispatch, onView, ready } from './store.js';
 import { ASK_SHOWN, ON_TAB, detachAction, isLive } from './view.js';
 
@@ -41,7 +41,8 @@ export function planned(on) { plannedWalk = on; }
 function pauseFor(why) {
   const was = current();
   if (!dispatch({ type: 'pause', why })) return false;
-  if (was.state !== 'paused' || was.held !== current().held) say({ event: 'paused', why: current().held });
+  // `remote`: this build goes on when the person says where the journey was started that they signed in (`continuesFrom`).
+  if (was.state !== 'paused' || was.held !== current().held) say({ event: 'paused', why: current().held, ...(current().held === 'sign-in' && carriedOn ? { remote: true } : {}) });
   // The walk itself reached a sign-in: its page pictured once, before the person has it, for a server that takes it.
   if (why === 'sign-in' && was.state === 'walking' && walk?.signInPage) void stillAtSignIn();
   return true;
@@ -127,6 +128,26 @@ let answering = null;
 /** Where a Yes/No is answered besides the panel and the badge (account/worker.js): `yes`, `no`, or nothing. */
 let elsewhere = async () => null;
 export function answersFrom(listener) { elsewhere = typeof listener === 'function' ? listener : async () => null; }
+/**
+ * Where the person says they signed in, besides Continue in the panel (account/worker.js): `(open, seen)` resolves to
+ * the `at` of a word not `seen` yet, or null. Each one is a press of Continue: checked as one, and refused while the
+ * sign-in still shows, when the next one is waited for.
+ */
+let carriedOn = null;
+export function continuesFrom(listener) { carriedOn = typeof listener === 'function' ? listener : null; }
+/** The last word taken, across pauses: one the server still shows from before is not taken twice. */
+let carriedAt = null;
+let carrying = 0;
+async function carryOnFromElsewhere() {
+  const mine = ++carrying;
+  const open = () => carrying === mine && current().state === 'paused' && current().held === 'sign-in';
+  while (carriedOn && open()) {
+    const at = await carriedOn(open, carriedAt).catch(() => null);
+    if (!at || !open()) return;
+    carriedAt = at;
+    await attempt('resume', { remote: true });
+  }
+}
 
 /**
  * Asks the person, in the side panel and on the badge, and waits: `yes`, `no`, `timeout` when nobody answered in time
@@ -140,7 +161,8 @@ function consent(ask) {
     answering = (value) => { clearTimeout(timer); resolve(value); };
   });
   // A Yes/No may also be answered where the journey was started (chat or the terminal): whichever answer comes first,
-  // as a press in the panel would. A site's question is the person's alone.
+  // as a press in the panel would, and only one given to this question (`q`, account/waiting.js). A site's question is
+  // the person's alone.
   const mine = answering;
   const open = () => answering === mine;
   if (ask.kind !== 'site') {
@@ -208,8 +230,8 @@ function submitAsk(label) {
   return `Submit "${line.slice(0, ASK_SHOWN - 11).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…"`;
 }
 
-/** A click or key the server marked (`ask`: delete, pay or send) is done only once the person says yes to it. */
-const askOf = (name, req) => (ACTS.has(name) && req?.ask && typeof req.ask === 'object' && req.action !== 'up' && req.action !== 'move' ? { kind: req.ask.kind, what: req.ask.what } : null);
+/** A click or key the server marked (`ask`: delete, pay or send, and its `q`) is done only once the person says yes to it. */
+const askOf = (name, req) => (ACTS.has(name) && req?.ask && typeof req.ask === 'object' && req.action !== 'up' && req.action !== 'move' ? { kind: req.ask.kind, what: req.ask.what, ...(isAskId(req.ask.q) ? { q: req.ask.q } : {}) } : null);
 
 for (const [name, run] of Object.entries(ops)) {
   if (FREE.has(name)) continue;
@@ -256,7 +278,7 @@ for (const [name, run] of Object.entries(ops)) {
           checked = true;
           // Looked at as the press will be made, with the badge out of the way: else a submit under it goes unasked.
           const control = await submitIn(name, req, withoutBadge);
-          if (control) [ask, agreed] = [{ kind: 'send', what: control === UNREADABLE ? 'Press something it can’t read' : submitAsk(control) }, false];
+          if (control) [ask, agreed] = [{ kind: 'send', what: control === UNREADABLE ? 'Press something it can’t read' : submitAsk(control), q: askId() }, false];
           continue;
         }
         if (!agreed) {
@@ -264,7 +286,7 @@ for (const [name, run] of Object.entries(ops)) {
           if (lookOnly()) throw fail('NotAllowed', 'on another site a journey only looks');
           // The server stops the deed's clock while the person decides: it did not arm this ask, so it is told, with
           // the question as the person sees it, so an answer given where the journey was started matches it.
-          if (!askOf(name, req)) say({ event: 'asking', kind: 'send', what: ask.what });
+          if (!askOf(name, req)) say({ event: 'asking', kind: 'send', what: ask.what, q: ask.q });
           const asked = writesNow();
           const said = await consent(ask);
           if (said === 'no') throw fail('Declined', 'the person said no');
@@ -339,12 +361,12 @@ export async function command(name) { return (await attempt(name)) === true; }
  * shows, a `script` of the server's may still be on, the `tab` can't be got back, or it `closed`. Anything else: false.
  * A refusal is told the other end too, once a walk.
  */
-async function attempt(name) {
-  const said = await tryTo(name);
+async function attempt(name, { remote = false } = {}) {
+  const said = await tryTo(name, remote);
   if (typeof said === 'string') note('continue-refused', said);
   return said;
 }
-async function tryTo(name) {
+async function tryTo(name, remote = false) {
   if (name === 'yes' || name === 'no' || name === 'once' || name === 'always') {
     // A site's question takes Allow once, Always allow or Not now; any other, Yes or No.
     const site = current().ask?.kind === 'site';
@@ -369,8 +391,13 @@ async function tryTo(name) {
   // Nor while a script of the server's may still be on the tab (driver.js `seal`): asked off once more on each press.
   if (GOING_ON[name] === current().state && walk && !(await sealed())) return 'script';
   // Continue at a sign-in is the person's word that it is done: a password field still on this page pauses no more.
-  if (GOING_ON[name] === current().state && current().held === 'sign-in') letPast();
-  if (GOING_ON[name] === current().state && walk && (await signInNow())) { letPast(false); pauseFor('sign-in'); return 'sign-in'; }
+  // Said where the journey was started (`remote`), nobody saw the page: it goes on only once no sign-in shows at all,
+  // a password field still on this page included, and a page it can't read holds it too.
+  if (GOING_ON[name] === current().state && current().held === 'sign-in' && !remote) letPast();
+  if (GOING_ON[name] === current().state && walk) {
+    const shows = await signInNow({ strict: remote });
+    if (remote ? shows !== false : shows) { letPast(false); pauseFor('sign-in'); return 'sign-in'; }
+  }
   if (GOING_ON[name] === current().state && walk?.lost) return 'tab';
   if (!Object.hasOwn(TOLD, name) || !dispatch({ type: name })) return false;
   say({ event: TOLD[name] });
@@ -384,6 +411,7 @@ whenPressed((what) => { void command(what); });
 // A sign-in pause the person then takes over stays that way: they are signing in.
 const hushes = (view) => view.state === 'paused' || (view.state === 'takeover' && view.held === 'sign-in');
 let walking = false;
+let atSignIn = false;
 onView((view) => {
   // Before anything else hears of it: every op under way is overtaken from this moment.
   if (walking && view.state !== 'walking') fence();
@@ -396,6 +424,10 @@ onView((view) => {
   drivenBy(view.state === 'takeover' ? 'takeover' : view.state === 'paused' && view.held === 'sign-in' ? 'sign-in' : null);
   // A question the walk no longer stands behind is over, unanswered.
   if (answering && !view.ask) settle('void');
+  // Paused at a sign-in: the person may say where the journey was started that they are done.
+  const signingIn = view.state === 'paused' && view.held === 'sign-in';
+  if (signingIn && !atSignIn) void carryOnFromElsewhere();
+  atSignIn = signingIn;
   // Only the person's own take-over at a sign-in opens the sign-in pages to the tab: a page can fake a sign-in
   // and so a pause, never a take-over.
   void (hushes(view) ? hold(view.state === 'takeover' && view.held === 'sign-in') : unhold());
