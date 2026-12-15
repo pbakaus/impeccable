@@ -68,15 +68,15 @@
     return false;
   }
 
-  /** Scrub common PII/token patterns before any label leaves the page. */
-  function scrubText(raw) {
+  /** Scrub common PII/token patterns before any label or note leaves the page. */
+  function scrubText(raw, maxLen = 80) {
     return String(raw || '')
       .replace(BEARER_RE, '[redacted]')
       .replace(EMAIL_RE, '[redacted-email]')
       .replace(CARD_RE, '[redacted-number]')
       .replace(/\s+/g, ' ')
       .trim()
-      .slice(0, 80);
+      .slice(0, maxLen);
   }
 
   /**
@@ -115,8 +115,9 @@
     let cur = el;
     while (cur && cur.nodeType === 1 && cur.tagName !== 'HTML') {
       const tag = cur.tagName.toLowerCase();
-      if (cur.id && !SECRET_ATTR_RE.test(cur.id)) {
-        parts.unshift('#' + cssEsc(cur.id));
+      const idSel = cur.id && !SECRET_ATTR_RE.test(cur.id) ? '#' + cssEsc(cur.id) : null;
+      if (idSel && isUnique(idSel)) {
+        parts.unshift(idSel);
         const cand = parts.join(' > ');
         if (isUnique(cand)) return cand;
       } else {
@@ -184,14 +185,18 @@
         width: Math.round(rect.width),
         height: Math.round(rect.height),
       },
-      note: String(note || '').trim().slice(0, 500),
+      note: scrubText(note, 500),
     };
   }
 
   function stopMic() {
     if (recognition) {
-      try { recognition.stop(); } catch {}
+      const old = recognition;
       recognition = null;
+      old.onresult = null;
+      old.onerror = null;
+      old.onend = null;
+      try { old.stop(); } catch {}
     }
     if (micBtn) {
       micBtn.setAttribute('aria-pressed', 'false');
@@ -206,24 +211,26 @@
     }
     const SR = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition;
     if (!SR) return;
-    recognition = new SR();
-    recognition.lang = document.documentElement.lang || 'en-US';
-    recognition.interimResults = true;
-    recognition.continuous = false;
-    recognition.onresult = (ev) => {
+    const rec = new SR();
+    recognition = rec;
+    rec.lang = document.documentElement.lang || 'en-US';
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.onresult = (ev) => {
+      if (recognition !== rec) return;
       let text = '';
       for (let i = 0; i < ev.results.length; i++) {
         text += ev.results[i][0]?.transcript || '';
       }
       if (inputEl && text.trim()) inputEl.value = text.trim();
     };
-    recognition.onerror = () => stopMic();
-    recognition.onend = () => stopMic();
+    rec.onerror = () => { if (recognition === rec) stopMic(); };
+    rec.onend = () => { if (recognition === rec) stopMic(); };
     if (micBtn) {
       micBtn.setAttribute('aria-pressed', 'true');
       micBtn.textContent = 'Listening';
     }
-    try { recognition.start(); } catch { stopMic(); }
+    try { rec.start(); } catch { if (recognition === rec) stopMic(); }
   }
 
   function finish(payload) {
@@ -256,11 +263,17 @@
     const selLabel = root.getElementById('lasso-sel');
     if (selLabel) selLabel.textContent = uniqueSelector(el);
 
-    const top = Math.min(innerHeight - 160, Math.max(16, er.bottom + 12));
-    const left = Math.min(innerWidth - 360, Math.max(16, er.left));
+    composerEl.hidden = false;
+    const cr = composerEl.getBoundingClientRect ? composerEl.getBoundingClientRect() : null;
+    const margin = 16;
+    const formW = cr && cr.width > 0 ? cr.width : Math.min(344, Math.max(0, innerWidth - margin * 2));
+    const formH = cr && cr.height > 0 ? cr.height : 160;
+    const maxLeft = Math.max(margin, innerWidth - formW - margin);
+    const maxTop = Math.max(margin, innerHeight - formH - margin);
+    const left = Math.min(maxLeft, Math.max(margin, er.left));
+    const top = Math.min(maxTop, Math.max(margin, er.bottom + 12));
     composerEl.style.left = `${left}px`;
     composerEl.style.top = `${top}px`;
-    composerEl.hidden = false;
     inputEl?.focus();
   }
 
@@ -274,7 +287,7 @@
     const style = document.createElement('style');
     style.textContent = `
       * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; }
-      .backdrop { position: fixed; inset: 0; background: rgba(11,9,3,0.14); cursor: crosshair; }
+      .backdrop { position: fixed; inset: 0; background: rgba(11,9,3,0.14); cursor: crosshair; touch-action: none; }
       .banner {
         position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
         display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 999px;
@@ -290,7 +303,8 @@
         border-radius: 6px; pointer-events: none;
       }
       .composer {
-        position: fixed; width: 344px; max-width: calc(100vw - 32px); padding: 12px;
+        position: fixed; width: 344px; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px);
+        overflow-y: auto; padding: 12px;
         border-radius: 12px; background: #121210; color: #f6f6f4;
         border: 1px solid #3a3830; box-shadow: 0 12px 32px rgba(0,0,0,0.42);
       }
@@ -401,6 +415,14 @@
       boxEl.style.height = `${height}px`;
     });
 
+    backdrop.addEventListener('pointercancel', () => {
+      if (!dragging) return;
+      dragging = false;
+      startPt = null;
+      lassoRect = null;
+      boxEl.hidden = true;
+    });
+
     backdrop.addEventListener('pointerup', (e) => {
       if (!dragging) return;
       dragging = false;
@@ -429,6 +451,8 @@
   }
 
   function clear() {
+    const pending = resolveWait;
+    resolveWait = null;
     active = false;
     dragging = false;
     startPt = null;
@@ -438,6 +462,7 @@
     removeEventListener('keydown', onKeyDown, true);
     host?.remove();
     host = root = boxEl = snapEl = composerEl = inputEl = micBtn = null;
+    pending?.({ ok: false, cancelled: true });
     return { ok: true };
   }
 

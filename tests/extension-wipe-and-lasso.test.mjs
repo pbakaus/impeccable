@@ -138,10 +138,39 @@ describe('extension wipe-overlay', () => {
     assert.equal(wipe.isActive(), false);
     assert.equal(ctx.listeners.size, 0);
   });
+
+  it('positions and resizes the divider from zoomed visualViewport bounds', () => {
+    const ctx = makeDomEnv();
+    const vvListeners = new Map();
+    ctx.visualViewport = {
+      scale: 2,
+      offsetLeft: 100,
+      offsetTop: 40,
+      addEventListener(type, fn) { vvListeners.set(type, fn); },
+      removeEventListener(type, fn) { if (vvListeners.get(type) === fn) vvListeners.delete(type); },
+    };
+    runInNewContext(WIPE_SRC, ctx);
+    const validPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    ctx.__impeccableWipe.show(validPng, { initialSplit: 50 });
+
+    const host = ctx.document.documentElement.children.find((n) => n.tagName === 'IMPECCABLE-WIPE');
+    const divider = host.shadowRoot.children.find((n) => n.className === 'divider');
+    assert.equal(divider.style.left, '460px'); // 100 + (1440 / 2) * 0.5
+    assert.equal(divider.style.top, '40px');
+    assert.equal(divider.style.height, '450px'); // 900 / 2
+
+    // Updating visualViewport bounds moves the divider alongside the image.
+    ctx.visualViewport.offsetLeft = 200;
+    ctx.visualViewport.offsetTop = 60;
+    vvListeners.get('scroll')();
+    assert.equal(divider.style.left, '560px');
+    assert.equal(divider.style.top, '60px');
+    ctx.__impeccableWipe.clear();
+  });
 });
 
 describe('extension lasso-overlay', () => {
-  it('excludes secret fields, never reads form values, and scrubs sensitive patterns', () => {
+  it('excludes secret fields, never reads form values, and scrubs sensitive patterns in labels and notes', () => {
     const ctx = makeDomEnv();
     runInNewContext(LASSO_SRC, ctx);
     const lasso = ctx.__impeccableLasso;
@@ -157,6 +186,21 @@ describe('extension lasso-overlay', () => {
     assert.equal(pwPacket.secretRedacted, true);
     assert.equal(pwPacket.label, '');
     assert.equal(JSON.stringify(pwPacket).includes('SuperSecret123!'), false);
+
+    // Notes must also be redacted while allowing up to 500 chars.
+    const longPrefix = 'Please tighten spacing '.repeat(12);
+    const notePacket = lasso.buildPacket(
+      pw,
+      { x: 0, y: 0, width: 100, height: 40 },
+      `${longPrefix}contact founder@acme.test with Bearer eyJhbGciOi.abc and 4111-1111-1111-1111`,
+    );
+    assert.equal(notePacket.note.includes('founder@acme.test'), false);
+    assert.equal(notePacket.note.includes('eyJhbGciOi'), false);
+    assert.equal(notePacket.note.includes('4111-1111-1111-1111'), false);
+    assert.match(notePacket.note, /\[redacted-email\]/);
+    assert.match(notePacket.note, /\[redacted\]/);
+    assert.match(notePacket.note, /\[redacted-number\]/);
+    assert.ok(notePacket.note.length > 200 && notePacket.note.length <= 500);
 
     const cc = ctx.makeNode('input');
     cc.setAttribute('autocomplete', 'cc-number');
@@ -184,12 +228,14 @@ describe('extension lasso-overlay', () => {
     assert.match(scrubbed, /\[redacted\]/);
   });
 
-  it('escapes Tailwind classes and disambiguates sibling elements in uniqueSelector', () => {
+  it('escapes Tailwind classes and disambiguates duplicate sibling IDs in uniqueSelector', () => {
     const ctx = makeDomEnv();
     const wrap = ctx.makeNode('section');
     const b1 = ctx.makeNode('button');
+    b1.setAttribute('id', 'dup');
     b1.className = 'md:flex w-[120px]';
     const b2 = ctx.makeNode('button');
+    b2.setAttribute('id', 'dup');
     b2.className = 'md:flex w-[120px]';
     wrap.append(b1, b2);
     ctx.document.body.append(wrap);
@@ -197,8 +243,82 @@ describe('extension lasso-overlay', () => {
 
     runInNewContext(LASSO_SRC, ctx);
     const sel2 = ctx.__impeccableLasso.uniqueSelector(b2);
+    assert.doesNotMatch(sel2, /^#dup$/);
     assert.match(sel2, /md\\:flex/);
     assert.match(sel2, /w-\\\[120px\\\]/);
     assert.match(sel2, /:nth-of-type\(2\)/);
+  });
+
+  it('settles pending start() promises on clear() or restart, clamps composer on narrow screens, resets touch cancel, and isolates stale speech callbacks', async () => {
+    const ctx = makeDomEnv();
+    ctx.innerWidth = 320;
+    ctx.innerHeight = 480;
+    const srInstances = [];
+    ctx.SpeechRecognition = class MockSR {
+      constructor() { srInstances.push(this); }
+      start() {}
+      stop() {}
+    };
+    const target = ctx.makeNode('button');
+    target.getBoundingClientRect = () => ({ x: 10, y: 420, left: 10, top: 420, width: 200, height: 40, right: 210, bottom: 460 });
+    ctx.document.elementFromPoint = () => target;
+
+    runInNewContext(LASSO_SRC, ctx);
+    const lasso = ctx.__impeccableLasso;
+
+    // 1. Restarting settles the first promise as cancelled.
+    const first = lasso.start();
+    const second = lasso.start();
+    assert.deepEqual({ ...(await first) }, { ok: false, cancelled: true });
+
+    // 2. Backdrop has touch-action: none and pointercancel aborts drag cleanly.
+    const host = ctx.document.documentElement.children.find((n) => n.tagName === 'IMPECCABLE-LASSO');
+    const styleEl = host.shadowRoot.children.find((n) => n.tagName === 'STYLE');
+    assert.match(styleEl.textContent, /\.backdrop\s*\{[^}]*touch-action:\s*none/);
+    const backdrop = host.shadowRoot.children.find((n) => n.className === 'backdrop');
+    const boxEl = host.shadowRoot.children.find((n) => n.className === 'lasso-box');
+    const composer = host.shadowRoot.children.find((n) => n.className === 'composer');
+    composer.getBoundingClientRect = () => ({ width: 288, height: 220 });
+
+    backdrop.listeners.pointerdown({ clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
+    assert.equal(boxEl.hidden, false);
+    backdrop.listeners.pointercancel();
+    assert.equal(boxEl.hidden, true);
+    assert.equal(composer.hidden, true);
+
+    // 3. Complete drag clamps composer inside 320x480 viewport.
+    backdrop.listeners.pointerdown({ clientX: 20, clientY: 420, preventDefault() {}, stopPropagation() {} });
+    backdrop.listeners.pointerup({ clientX: 180, clientY: 450 });
+    assert.equal(composer.hidden, false);
+    assert.equal(composer.style.left, '16px');
+    assert.equal(composer.style.top, '244px'); // 480 - 220 - 16
+
+    // 4. Stale SpeechRecognition instance cannot overwrite note or stop new recording.
+    const input = composer.children.find((n) => n.className === 'note-input');
+    const row = composer.children.find((n) => n.className === 'row');
+    const micBtn = row.children.find((n) => n.textContent === 'Speak');
+    micBtn.listeners.click({ stopPropagation() {} });
+    const rec1 = srInstances[0];
+    const savedOnResult = rec1.onresult;
+    const savedOnEnd = rec1.onend;
+    // Stop first and start second recording.
+    micBtn.listeners.click({ stopPropagation() {} });
+    assert.equal(rec1.onresult, null);
+    assert.equal(rec1.onend, null);
+    micBtn.listeners.click({ stopPropagation() {} });
+    const rec2 = srInstances[1];
+    input.value = 'Fresh note';
+    // Even if an old callback reference fires late, it must not alter input or stop rec2.
+    savedOnResult({ results: [[{ transcript: 'Stale dictation' }]] });
+    savedOnEnd();
+    assert.equal(input.value, 'Fresh note');
+    assert.equal(micBtn.getAttribute('aria-pressed'), 'true');
+    // Active rec2 still updates input normally.
+    rec2.onresult({ results: [[{ transcript: 'New dictation' }]] });
+    assert.equal(input.value, 'New dictation');
+
+    // 5. clear() settles the active promise as cancelled.
+    lasso.clear();
+    assert.deepEqual({ ...(await second) }, { ok: false, cancelled: true });
   });
 });

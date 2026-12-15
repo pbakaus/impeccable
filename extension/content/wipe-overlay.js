@@ -35,14 +35,20 @@
     return Math.max(0, Math.min(100, Math.round(v * 10) / 10));
   }
 
+  function positionDivider() {
+    if (!dividerEl) return;
+    const { left, top, width, height } = seen();
+    dividerEl.style.left = `${left + (width * splitPct) / 100}px`;
+    dividerEl.style.top = `${top}px`;
+    dividerEl.style.height = `${height}px`;
+  }
+
   function applySplit(pct) {
     splitPct = clampPct(pct);
     if (imgEl) {
       imgEl.style.clipPath = `inset(0 ${(100 - splitPct).toFixed(1)}% 0 0)`;
     }
-    if (dividerEl) {
-      dividerEl.style.left = `${splitPct}%`;
-    }
+    positionDivider();
     if (handleEl) {
       handleEl.setAttribute('aria-valuenow', String(Math.round(splitPct)));
     }
@@ -57,6 +63,7 @@
     imgEl.style.top = `${top}px`;
     imgEl.style.width = `${width}px`;
     imgEl.style.height = `${height}px`;
+    positionDivider();
   }
 
   function onKeyDown(e) {
@@ -98,7 +105,7 @@
         pointer-events: none; user-select: none;
       }
       .divider {
-        position: fixed; top: 0; bottom: 0; width: 2px; margin-left: -1px;
+        position: fixed; top: 0; width: 2px; margin-left: -1px;
         background: #ffba00; box-shadow: 0 0 0 1px rgba(11,9,3,0.45);
         pointer-events: none;
       }
