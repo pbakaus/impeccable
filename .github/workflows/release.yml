@@ -566,7 +566,7 @@ jobs:
         env:
           RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
           RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-        run: node scripts/release-finish.mjs checksums --branch "$BRANCH" --file release-src/skill/scripts/engine-checksums.txt --base "$SHA"
+        run: node scripts/release-finish.mjs checksums --branch "$BRANCH" --file release-src/skill/scripts/engine-checksums.txt --base "$SHA" --lockfile
       - name: Does skill-v${{ env.VERSION }} already exist?
         id: skill
         run: |

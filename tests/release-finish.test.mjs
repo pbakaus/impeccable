@@ -5,7 +5,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { checksumsToReleaseBranch, moveBetaPointer, movePointer, pointerJson, POINTER, SITE } from '../scripts/release-finish.mjs';
+import { checksumsToReleaseBranch, moveBetaPointer, movePointer, pointerJson, updateBunLockText, POINTER, SITE } from '../scripts/release-finish.mjs';
 import { NeedsPerson } from '../scripts/release-pro.mjs';
 
 const enc = (s) => Buffer.from(s).toString('base64');
@@ -97,10 +97,18 @@ function checksumGit() {
         path, type: 'blob', mode: '100644', sha: blobSha(text),
       })) };
     }
+    if (method === 'GET' && route.includes('/contents/bun.lock')) {
+      if (!repo.files['bun.lock']) throw notFound();
+      return { content: enc(repo.files['bun.lock']), sha: blobSha(repo.files['bun.lock']) };
+    }
     if (method === 'POST' && route.endsWith('/git/blobs')) {
       assert.equal(body.encoding, 'base64');
-      repo.blobText = Buffer.from(body.content, 'base64').toString('utf8');
-      return { sha: blobSha(repo.blobText) };
+      const text = Buffer.from(body.content, 'base64').toString('utf8');
+      const sha = blobSha(text);
+      repo.blobs ??= {};
+      repo.blobs[sha] = text;
+      repo.blobText = text;
+      return { sha };
     }
     if (method === 'POST' && route.endsWith('/git/trees')) {
       repo.newTree = body;
@@ -120,7 +128,7 @@ function checksumGit() {
     if (method === 'PATCH' && route.includes('/git/refs/heads/release/')) {
       assert.equal(body.force, false);
       repo.head = body.sha;
-      for (const entry of repo.newTree.tree) repo.branches[BRANCH][entry.path] = repo.blobText;
+      for (const entry of repo.newTree.tree) repo.branches[BRANCH][entry.path] = repo.blobs?.[entry.sha] ?? repo.blobText;
       return {};
     }
     throw new Error(`unexpected ${method} ${route}`);
@@ -149,6 +157,51 @@ describe('release finish steps', () => {
     assert.equal(repo.calls.filter((c) => c.startsWith('PATCH ')).length, 1);
     await assert.rejects(checksumsToReleaseBranch(api, { branch: 'main', text: TEXT }), /only a release/);
     await assert.rejects(checksumsToReleaseBranch(api, { branch: 'release/foo/../main', text: TEXT }), /only a release/);
+  });
+
+  it('checksums with lockfile atomically update bun.lock alongside engine-checksums.txt and stay idempotent on rerun', async () => {
+    const shaOld = `sha512-${'A'.repeat(86)}==`;
+    const shaNew = `sha512-${'B'.repeat(86)}==`;
+    const lock = `{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {
+      "optionalDependencies": {
+        "@impeccable/cli-darwin-arm64": "0.1.42",
+        "@impeccable/cli-darwin-x64": "0.1.42",
+        "@impeccable/cli-linux-arm64": "0.1.42",
+        "@impeccable/cli-linux-x64": "0.1.42",
+        "@impeccable/cli-windows-x64": "0.1.42",
+      },
+    },
+  },
+  "packages": {
+    "@impeccable/cli-darwin-arm64": ["@impeccable/cli-darwin-arm64@0.1.42", "", { "os": "darwin", "cpu": "arm64", "bin": { "impeccable-darwin-arm64": "bin/impeccable" } }, "${shaOld}"],
+    "@impeccable/cli-darwin-x64": ["@impeccable/cli-darwin-x64@0.1.42", "", { "os": "darwin", "cpu": "x64", "bin": { "impeccable-darwin-x64": "bin/impeccable" } }, "${shaOld}"],
+    "@impeccable/cli-linux-arm64": ["@impeccable/cli-linux-arm64@0.1.42", "", { "os": "linux", "cpu": "arm64", "bin": { "impeccable-linux-arm64": "bin/impeccable" } }, "${shaOld}"],
+    "@impeccable/cli-linux-x64": ["@impeccable/cli-linux-x64@0.1.42", "", { "os": "linux", "cpu": "x64", "bin": { "impeccable-linux-x64": "bin/impeccable" } }, "${shaOld}"],
+    "@impeccable/cli-windows-x64": ["@impeccable/cli-windows-x64@0.1.42", "", { "os": "win32", "cpu": "x64", "bin": { "impeccable-windows-x64": "bin/impeccable.exe" } }, "${shaOld}"],
+  },
+}\n`;
+    const integrities = Object.fromEntries(
+      ['darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64', 'windows-x64'].map((t) => [`@impeccable/cli-${t}`, shaNew]),
+    );
+    const updated = updateBunLockText(lock, '4.14.0', integrities);
+    assert.ok(updated.includes('"@impeccable/cli-darwin-arm64": "4.14.0"'));
+    assert.ok(updated.includes(`"@impeccable/cli-windows-x64@4.14.0"`));
+    assert.ok(updated.includes(shaNew));
+    assert.ok(!updated.includes('0.1.42'));
+
+    const { api, repo } = checksumGit();
+    repo.files['bun.lock'] = lock;
+    const result = await checksumsToReleaseBranch(api, { branch: BRANCH, text: TEXT, expectedBase: 'base-sha', lockfile: true, integrities, ...quick });
+    assert.equal(result.changed, true);
+    assert.equal(result.lockfileUpdated, true);
+    assert.deepEqual(repo.newTree.tree.map((e) => e.path), [...COPIES, 'bun.lock']);
+    assert.equal(repo.branches[BRANCH]['bun.lock'], updated);
+    // Rerun reuses the authenticated commit cleanly.
+    const rerun = await checksumsToReleaseBranch(api, { branch: BRANCH, text: TEXT, expectedBase: 'base-sha', lockfile: true, integrities, ...quick });
+    assert.deepEqual(rerun, { changed: false, sha: result.sha, updated: 0, total: 3 });
   });
 
   it('checksums refuse unapproved lineage, non-app signed commits, unsigned commits, extra parents, and tree mismatches', async () => {
@@ -212,7 +265,9 @@ describe('release finish steps', () => {
 
   for (const scenario of [
     { name: 'retries a transient Cloudflare Pages failure and merges the new head', failures: ['Cloudflare Pages'], persistent: false, retries: 1 },
+    { name: 'retries a transient preview deploy failure and merges the new head', failures: ['preview'], persistent: false, retries: 1 },
     { name: 'stops after one retry for persistent Cloudflare Pages failure', failures: ['Cloudflare Pages'], persistent: true, retries: 1 },
+    { name: 'stops after one retry for persistent preview failure', failures: ['preview'], persistent: true, retries: 1 },
     { name: 'stops immediately for an Audit failure', failures: ['Audit'], persistent: true, retries: 0 },
     { name: 'stops immediately for Audit and Cloudflare Pages failures', failures: ['Audit', 'Cloudflare Pages'], persistent: true, retries: 0 },
   ]) {
@@ -222,7 +277,7 @@ describe('release finish steps', () => {
       const { api, repo } = fakeGit({ checks: (route) => {
         const head = route.match(/\/commits\/([^/]+)\/check-runs/)[1];
         heads.push(head);
-        return ['Audit', 'PR preview', 'Greptile', 'Cloudflare Pages'].map((name) => ({
+        return ['Audit', 'preview', 'Greptile', 'Cloudflare Pages'].map((name) => ({
           name,
           status: 'completed',
           conclusion: scenario.failures.includes(name) && (head === 'head-sha' || scenario.persistent) ? 'failure' : 'success',
@@ -259,7 +314,7 @@ describe('release finish steps', () => {
         });
         assert.equal(updates[0].route, `/repos/${SITE}/git/refs/heads/bot/beta-pointer-4.14.0`);
         assert.deepEqual(updates[0].body, { sha: 'retry-head-sha' });
-        assert.ok(logs.includes(`→ retrying transient Cloudflare Pages failure on ${SITE}#7 (retry-h)`));
+        assert.ok(logs.includes(`→ retrying transient ${scenario.failures.join(', ')} failure on ${SITE}#7 (retry-h)`));
       }
     });
   }
