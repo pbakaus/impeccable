@@ -262,8 +262,8 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
   async function send(at, path, body, method = body ? 'POST' : undefined, signal = undefined, extra = {}) {
     for (let tries = 0; tries < 2; tries++) {
       const bearer = tries === 0 ? await token(at) : await refresh(at);
-      // No token, or one that came back after the server in use changed: nothing is sent anywhere.
-      if (!bearer || issuer() !== at) return null;
+      // No token, cancelled while waiting, or server changed: nothing is sent anywhere.
+      if (!bearer || issuer() !== at || signal?.aborted) return null;
       const headers = { ...extra, authorization: `Bearer ${bearer}`, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) };
       const answer = await fetch(`${resourceFor(at)}${path}`, { headers, ...(method ? { method } : {}), ...(body ? { body: JSON.stringify(body) } : {}), ...(signal ? { signal } : {}), ...sealed });
       if (answer.status === 401) { if (access?.token === bearer) access = null; continue; }

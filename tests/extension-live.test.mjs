@@ -410,7 +410,7 @@ const FAKE_PORT = `
   const heard = [], runs = new Set();
   const post = (m) => heard.forEach((f) => f(m));
   async function handle(m) {
-    if (m.snap) return post({ snap: null });
+    if (m.snap) return post({ snap: null, snapId: m.snap?.id });
     if (m.stop) { runs.forEach((c) => c.abort()); return; }
     const c = new AbortController();
     runs.add(c);
@@ -697,11 +697,16 @@ describe('Live pill', () => {
         '<section id="auth-box" style="margin:20px">'
         + '<input id="secret-pwd" type="password" aria-label="Master password" value="hunter2" style="width:120px;height:24px">'
         + '<input id="secret-card" type="text" name="cardNumber" autocomplete="off" style="width:120px;height:24px">'
-        + '<input id="secret-otp" type="text" inputmode="numeric" maxlength="6" style="width:80px;height:24px">'
+        + '<input id="secret-otp" type="text" inputmode="numeric" style="width:80px;height:24px">'
+        + '<input id="secret-tok" type="text" name="token" autocomplete="off" style="width:80px;height:24px">'
+        + '<input id="secret-camel" type="text" name="otpCode" autocomplete="off" style="width:80px;height:24px">'
+        + '<input id="secret-pin" type="text" name="pin_code" autocomplete="off" style="width:80px;height:24px">'
         + '<button id="public-cta" style="width:120px;height:32px">Upgrade now<span style="display:none">HIDDEN_TOKEN</span></button>'
+        + '<div style="opacity:0"><button id="ghost-btn" style="width:120px;height:32px">GHOST_ANCESTOR</button></div>'
         + '</section>'
         + '<section id="notes-box" style="margin:20px">'
         + '<h2>Summary<span style="display:none">SECRET_HIDDEN</span></h2>'
+        + '<div style="display:none"><label for="draft-area">HIDDEN_ANCESTOR_LABEL</label></div>'
         + '<label for="draft-area">Notes<span style="display:none">LABEL_HIDDEN</span></label>'
         + '<textarea id="draft-area" placeholder="PLACEHOLDER_LEAK" style="width:160px;height:40px">Private draft</textarea>'
         + '<button id="other-cta" style="width:120px;height:32px">Keep browsing</button>'
@@ -710,7 +715,7 @@ describe('Live pill', () => {
       const { elements } = ImpeccableLive.pill.collectVoiceElements();
       const allLabels = elements.map((e) => e.label).join(' | ');
       const hasSecretEl = elements.some((e) => e.label.includes('Master password') || e.role === 'input');
-      const hasLeakedText = ['Private draft', 'HIDDEN_TOKEN', 'SECRET_HIDDEN', 'LABEL_HIDDEN', 'PLACEHOLDER_LEAK'].some((s) => allLabels.includes(s));
+      const hasLeakedText = ['Private draft', 'HIDDEN_TOKEN', 'SECRET_HIDDEN', 'LABEL_HIDDEN', 'PLACEHOLDER_LEAK', 'GHOST_ANCESTOR', 'HIDDEN_ANCESTOR_LABEL'].some((s) => allLabels.includes(s));
       const ctaEntry = elements.find((e) => e.label === 'Upgrade now');
       const otherEntry = elements.find((e) => e.label === 'Keep browsing');
 
@@ -733,7 +738,7 @@ describe('Live pill', () => {
               setTimeout(() => disconnectListener?.(), 0);
             }
           } else if (m.snap) {
-            setTimeout(() => voiceListener({ snap: null }), 0);
+            setTimeout(() => voiceListener({ snap: null, snapId: m.snap?.id }), 0);
           }
         },
         disconnect() {},
@@ -806,8 +811,9 @@ describe('Live pill', () => {
           onDisconnect: { addListener() {} },
           postMessage(m) {
             if (m.snap) {
-              const reply = () => window.__onMsg({ snap: window.__makeSnap() });
-              if (window.__holdSnap) window.__holdSnap(reply);
+              const snapId = m.snap?.id;
+              const reply = () => window.__onMsg({ snap: window.__makeSnap(), snapId });
+              if (window.__holdSnap) window.__holdSnap(reply, snapId);
               else setTimeout(reply, 0);
             }
             if (m.draw) window.__lastDrawId = m.draw.id;
@@ -868,13 +874,13 @@ describe('Live pill', () => {
         await waitChecks();
         const checkedAfterPromote = [...window.__checks];
 
-        // Variant 3 arrives; an open shadow-DOM card field (no autocomplete) overlapping the box blocks upload.
-        const shadowHost = document.createElement('div');
-        shadowHost.id = 'shadow-secret-host';
-        shadowHost.style.cssText = 'position:fixed;left:20px;top:20px;width:120px;height:30px;z-index:9999';
-        const sr = shadowHost.attachShadow({ mode: 'open' });
-        sr.innerHTML = '<input name="cardNumber" autocomplete="off" value="4111 1111" style="width:120px;height:30px">';
-        document.body.append(shadowHost);
+        // Variant 3 arrives; a display:contents secret container whose child overlaps the box blocks upload, AND an open shadow-DOM card field blocks upload.
+        const contentsSecret = document.createElement('div');
+        contentsSecret.id = 'contents-secret-wrap';
+        contentsSecret.setAttribute('data-impeccable-secret-field', '');
+        contentsSecret.style.cssText = 'display:contents';
+        contentsSecret.innerHTML = '<span style="position:fixed;left:20px;top:20px;width:120px;height:30px;z-index:9999">4111</span>';
+        document.body.append(contentsSecret);
         window.__onMsg({ draw: id, variant: { index: 3, html: '<section class="v-root"><h1>Third overlapped</h1></section>', css: '' } });
         const v2Btn = ImpeccableLive.pill.root().querySelector('.pa [data-v="2"]').getBoundingClientRect();
         const v1Btn = ImpeccableLive.pill.root().querySelector('.pa [data-v="1"]').getBoundingClientRect();
@@ -884,14 +890,32 @@ describe('Live pill', () => {
           v1: { x: v1Btn.left + v1Btn.width / 2, y: v1Btn.top + v1Btn.height / 2 },
         };
       });
-      // Switch to variant 3 while shadow-DOM card input overlaps -> no upload.
+      // Switch to variant 3 while display:contents secret container child overlaps -> no upload.
+      await page.mouse.click(part1.v2.x, part1.v2.y);
+      const checkedWithContentsSecret = await page.evaluate(async () => {
+        await new Promise((r) => setTimeout(r, 120));
+        document.getElementById('contents-secret-wrap')?.remove();
+        // Now test open shadow-DOM card field (no autocomplete) overlapping the box.
+        const shadowHost = document.createElement('div');
+        shadowHost.id = 'shadow-secret-host';
+        shadowHost.style.cssText = 'position:fixed;left:20px;top:20px;width:120px;height:30px;z-index:9999';
+        const sr = shadowHost.attachShadow({ mode: 'open' });
+        sr.innerHTML = '<input name="cardNumber" autocomplete="off" value="4111 1111" style="width:120px;height:30px">';
+        document.body.append(shadowHost);
+        return [...window.__checks];
+      });
+      await page.mouse.click(part1.v1.x, part1.v1.y);
       await page.mouse.click(part1.v2.x, part1.v2.y);
       const checkedWithShadowOverlap = await page.evaluate(async () => {
         await new Promise((r) => setTimeout(r, 120));
         document.getElementById('shadow-secret-host')?.remove();
-        // Hold the next snap so we can inject a transient DOM overlay mid-capture -> MutationObserver must drop the snap.
+        // Hold the next snap so we can inject a transient DOM overlay mid-capture AND send a mismatched stale snapId -> must drop.
         window.__releaseSnap = null;
-        window.__holdSnap = (release) => { window.__releaseSnap = release; };
+        window.__holdSnap = (release, snapId) => {
+          // Deliver a stale reply for an older snapId first: pill must ignore it.
+          window.__onMsg({ snap: window.__makeSnap(), snapId: snapId - 1 });
+          window.__releaseSnap = release;
+        };
         return [...window.__checks];
       });
       await page.mouse.click(part1.v1.x, part1.v1.y);
@@ -934,6 +958,7 @@ describe('Live pill', () => {
           cropOnlyElementPixels: part1.cropOnlyElementPixels,
           checkedFirst: part1.checkedFirst,
           checkedAfterPromote: part1.checkedAfterPromote,
+          checkedWithContentsSecret,
           checkedWithShadowOverlap,
           checkedAfterTransientMutation,
           checkedAfterMidSwitch: part2.checkedAfterMidSwitch,
@@ -946,6 +971,7 @@ describe('Live pill', () => {
           cropOnlyElementPixels: true,
           checkedFirst: [1],
           checkedAfterPromote: [1, 2],
+          checkedWithContentsSecret: [1, 2],
           checkedWithShadowOverlap: [1, 2],
           checkedAfterTransientMutation: [1, 2],
           checkedAfterMidSwitch: [1, 2],
@@ -1008,9 +1034,9 @@ describe('Live worker', () => {
         async liveOffered() { return true; },
         async holds() { return true; },
         async asks() { return true; },
-        async live(path, body) {
+        async live(path, body, signal) {
           requests.push(path);
-          if (liveAnswer) return liveAnswer(path, body);
+          if (liveAnswer) return liveAnswer(path, body, signal);
           return new Response('{"pick":"p1"}\n{"done":true}\n', { status: 200 });
         },
       },
@@ -1164,9 +1190,17 @@ describe('Live worker', () => {
     await wait();
     // Switching tabs mid-capture discards the screenshot so another tab's pixels are never returned.
     w.tabs.onCapture = () => { w.tabs.active = false; };
-    pill.send({ snap: true });
+    pill.send({ snap: { id: 1 } });
     await wait();
-    assert.deepEqual([pill.posted, w.tabs.captured], [[{ snap: null }, { snap: 'data:image/png;base64,AAAA' }, { snap: null }], 2]);
+    // Switching away and back via tabs.onActivated between check and capture also discards the screenshot.
+    w.tabs.active = true;
+    w.tabs.onCapture = () => { for (const fn of w.tabs.activated) fn({ windowId: 1, tabId: 99 }); };
+    pill.send({ snap: { id: 2 } });
+    await wait();
+    assert.deepEqual(
+      [pill.posted, w.tabs.captured],
+      [[{ snap: null }, { snap: 'data:image/png;base64,AAAA' }, { snap: null, snapId: 1 }, { snap: null, snapId: 2 }], 3],
+    );
   });
 
   it('preserves sight flag on variant stream, rejects variant-check when sight is off, and forwards variant-check and voice-element requests (failing open on errors)', async () => {
@@ -1230,6 +1264,26 @@ describe('Live worker', () => {
     releaseVoice?.();
     await wait();
     assert.deepEqual(p3.posted, [{ voiceElement: { id: 4, ref: null, confidence: 0 } }]);
+
+    // Revoking sight while a variant-check upload is in flight aborts its AbortSignal immediately.
+    let sightSignal = null;
+    const revoking = await liveWorker({
+      liveAnswer: (path, _body, signal) => {
+        if (path === '/live/variants') return new Response('{"pick":"p3","sight":true}\n{"done":true}\n', { status: 200 });
+        sightSignal = signal;
+        return new Promise((_resolve, reject) => { signal?.addEventListener('abort', () => reject(new Error('aborted'))); });
+      },
+    });
+    await revoking.start(7);
+    const p4 = revoking.connect(pillIn(7));
+    p4.send({ draw: { id: 5, action: 'bolder', ask: '', pick: draw.draw.pick } });
+    await wait();
+    p4.send({ checkVariant: { draw: 5, index: 0, action: 'bolder', variantImage: { mediaType: 'image/jpeg', dataBase64: 'AAAA' } } });
+    await wait();
+    assert.equal(sightSignal?.aborted, false);
+    p4.send({ sightOff: 5 });
+    await wait();
+    assert.equal(sightSignal?.aborted, true, 'revoking sight aborts in-flight variant-check uploads');
   });
 });
 

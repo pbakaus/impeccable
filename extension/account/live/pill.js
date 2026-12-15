@@ -388,7 +388,7 @@
     port.postMessage(message);
   }
 
-  let snapped = null, snapInFlight = false;
+  let snapped = null, snapInFlight = false, snapSeq = 0;
   let voiceSeq = 0;
   const VOICE_TIMEOUT_MS = 5000;
   const voiceWaiters = new Map();
@@ -412,7 +412,7 @@
     settle();
   }
   function heard(message) {
-    if ('snap' in message) { snapped?.(message.snap); return; }
+    if ('snap' in message) { snapped?.(message.snap, message.snapId); return; }
     if (message.voiceElement) {
       const resolve = voiceWaiters.get(message.voiceElement.id);
       if (resolve) { voiceWaiters.delete(message.voiceElement.id); resolve(message.voiceElement); }
@@ -444,18 +444,22 @@
   }
 
   const SECRET_AC = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?=\s|$)/i;
-  const SECRET_NAME = /passw|pwd|card[-_ ]?(?:num|no|number|holder|exp)|cc[-_ ]?(?:num|no|number|exp|csc|cvc|cvv)|credit[-_ ]?card|debit[-_ ]?card|cvv|cvc|csc|security[-_ ]?code|\botp\b|one[-_ ]?time|passcode|verif(?:y|ication)[-_ ]?code|auth[-_ ]?code|2fa|mfa|totp|\bpin\b|secret|api[-_ ]?key|access[-_ ]?token|private[-_ ]?key|ssn|social[-_ ]?sec/i;
+  const normTokens = (s) => String(s ?? '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ');
+  const SECRET_NAME = /passw|pwd|card\s*(?:num|no|number|holder|exp)|credit\s*card|debit\s*card|\bcc\s*(?:num|no|number|exp|csc|cvc|cvv)\b|\b(?:cvv|cvc|csc|otp|totp|2fa|mfa|pin|ssn|iban)\b|security\s*code|passcode|verif(?:y|ication)\s*code|auth\s*code|one\s*time|\btoken\b|\bsecret\b|api\s*key|private\s*key|credential|routing\s*num|account\s*num/i;
+  const matchesSecretName = (s) => SECRET_NAME.test(normTokens(s));
   const PLAIN_TYPE = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/i;
   const isOpaqueFrame = (el) => el.localName === 'iframe' || el.localName === 'object' || el.localName === 'embed';
-  const shadowOf = (el) => {
-    if (!el || el === host) return null;
-    try {
-      return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(el) ?? el.shadowRoot ?? null;
-    } catch {
-      return el.shadowRoot ?? null;
+  function readShadow(el) {
+    if (!el || el === host) return { root: null, unreadable: false };
+    const api = globalThis.chrome?.dom?.openOrClosedShadowRoot;
+    if (typeof api === 'function') {
+      try { return { root: api(el) ?? null, unreadable: false }; }
+      catch { return { root: el.shadowRoot ?? null, unreadable: !el.shadowRoot }; }
     }
-  };
-  const hasUnreadableShadow = (el) => Boolean(el && el !== host && el.localName.includes('-') && !shadowOf(el) && !globalThis.chrome?.dom?.openOrClosedShadowRoot);
+    return { root: el.shadowRoot ?? null, unreadable: Boolean(el.localName.includes('-') && !el.shadowRoot) };
+  }
+  const shadowOf = (el) => readShadow(el).root;
+  const hasUnreadableShadow = (el) => readShadow(el).unreadable;
   function* walkTree(root) {
     if (!root || root === host) return;
     const stack = [root];
@@ -474,13 +478,15 @@
     }
   }
   const parentComposed = (el) => el?.parentElement ?? (el?.getRootNode?.()?.host ?? null);
-  const isShortNumericCode = (el, type) => {
+  const isNumericCodeInput = (el, type) => {
     if (el.localName !== 'input' || PLAIN_TYPE.test(type)) return false;
     const mode = (el.getAttribute('inputmode') ?? '').toLowerCase();
     const max = Number(el.getAttribute('maxlength'));
-    return Number.isInteger(max) && max >= 1 && max <= 8 && (mode === 'numeric' || mode === 'decimal' || type === 'tel' || type === 'number');
+    if (mode === 'numeric' || mode === 'decimal' || type === 'tel') return !(Number.isInteger(max) && max > 24);
+    if (type === 'number') return !el.hasAttribute('maxlength') || (Number.isInteger(max) && max >= 1 && max <= 8);
+    return false;
   };
-  const labelMatchesSecret = (el) => Boolean(el.labels?.length && [...el.labels].some((l) => SECRET_NAME.test(l.textContent ?? '')));
+  const labelMatchesSecret = (el) => Boolean(el.labels?.length && [...el.labels].some((l) => matchesSecretName(l.textContent ?? '')));
   const isSecretEl = (el) => {
     if (!el || el.nodeType !== 1 || el === host) return false;
     if (O()?.isSecret?.(el)) return true;
@@ -488,9 +494,9 @@
     return (el.localName === 'input' && type === 'password')
       || el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe')
       || SECRET_AC.test(el.getAttribute('autocomplete') ?? '')
-      || isShortNumericCode(el, type)
+      || isNumericCodeInput(el, type)
       || ((el.localName === 'input' || el.localName === 'textarea') && !PLAIN_TYPE.test(type)
-        && (['name', 'id', 'placeholder', 'aria-label', 'title'].some((a) => SECRET_NAME.test(el.getAttribute(a) ?? '')) || labelMatchesSecret(el)));
+        && (['name', 'id', 'placeholder', 'aria-label', 'title'].some((a) => matchesSecretName(el.getAttribute(a) ?? '')) || labelMatchesSecret(el)));
   };
   const isSensitiveNode = (el) => isSecretEl(el) || isOpaqueFrame(el) || hasUnreadableShadow(el);
   function hasSecretDescendant(el) {
@@ -504,11 +510,36 @@
   }
   function overlapsSecret(rect) {
     if (!rect || !(rect.width > 0) || !(rect.height > 0)) return false;
-    for (const el of walkTree(document.documentElement)) {
-      if (!isSensitiveNode(el)) continue;
-      if (overlaps(rect, el.getBoundingClientRect())) return true;
+    const stack = [[document.documentElement, false]];
+    while (stack.length) {
+      const [node, parentSensitive] = stack.pop();
+      if (!node || node === host) continue;
+      const sensitive = parentSensitive || (node.nodeType === 1 && isSensitiveNode(node));
+      if (sensitive && node.nodeType === 1 && overlaps(rect, node.getBoundingClientRect())) return true;
+      const sr = node.nodeType === 1 ? shadowOf(node) : null;
+      if (sr) {
+        for (let i = sr.children.length - 1; i >= 0; i--) stack.push([sr.children[i], sensitive]);
+      }
+      const kids = node.children;
+      if (kids) {
+        for (let i = kids.length - 1; i >= 0; i--) stack.push([kids[i], sensitive]);
+      }
     }
     return false;
+  }
+  function frameSignature(rect, target) {
+    let nodes = 0, shadows = 0;
+    const boxes = [];
+    for (const el of walkTree(document.documentElement)) {
+      nodes++;
+      if (shadowOf(el)) shadows++;
+      if (target && (el === target || target.contains(el))) continue;
+      const b = el.getBoundingClientRect();
+      if (!overlaps(rect, b)) continue;
+      const cs = getComputedStyle(el);
+      boxes.push(`${el.localName}:${b.left},${b.top},${b.width},${b.height}:${cs.display}:${cs.visibility}:${cs.opacity}:${cs.transform}:${cs.zIndex}`);
+    }
+    return `${nodes}|${shadows}|${boxes.join(';')}`;
   }
 
   function maybeVisualCheck(v) {
@@ -632,15 +663,17 @@
     const r = target.getBoundingClientRect();
     const sx0 = scrollX, sy0 = scrollY, vw0 = innerWidth, vh0 = innerHeight;
     const secretBefore = overlapsSecret(r);
+    const sigBefore = frameSignature(r, target);
     const covers = (!$.pa.hidden && overlaps($.pa.getBoundingClientRect(), r))
       || (!$.gbar.hidden && overlaps($.gbar.getBoundingClientRect(), r))
       || (!$.actPop.hidden && overlaps($.actPop.getBoundingClientRect(), r))
       || (!$.list.hidden && overlaps($.list.getBoundingClientRect(), r));
     snapInFlight = true;
+    const snapId = ++snapSeq;
     let url = null;
     let mutated = false;
     const observers = [];
-    const obsOpts = { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'hidden', 'inert', 'type', 'autocomplete', 'data-impeccable-secret-field', 'data-impeccable-secret-maybe'] };
+    const obsOpts = { childList: true, subtree: true, attributes: true, characterData: true };
     const watch = (root) => {
       if (!root || typeof MutationObserver !== 'function') return;
       const obs = new MutationObserver((records) => {
@@ -659,8 +692,11 @@
       }
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
       url = await new Promise((done) => {
-        snapped = done;
-        try { send({ snap: true }); } catch { done(null); return; }
+        snapped = (gotUrl, gotId) => {
+          if (gotId !== snapId) return;
+          done(gotUrl);
+        };
+        try { send({ snap: { id: snapId } }); } catch { done(null); return; }
         setTimeout(() => done(null), 1500);
       });
     } finally {
@@ -685,7 +721,8 @@
     if (vis.right <= vis.left || vis.bottom <= vis.top) return null;
     const visBox = { left: vis.left, top: vis.top, right: vis.right, bottom: vis.bottom, width: vis.right - vis.left, height: vis.bottom - vis.top };
     const secretOverlap = secretBefore || overlapsSecret(visBox);
-    return { url, vw: innerWidth, vh: innerHeight, dx: vis.left - r.left, dy: vis.top - r.top, x: vis.left, y: vis.top, w: vis.right - vis.left, h: vis.bottom - vis.top, secretOverlap, moved, mutated };
+    const frameChanged = mutated || frameSignature(r, target) !== sigBefore;
+    return { url, vw: innerWidth, vh: innerHeight, dx: vis.left - r.left, dy: vis.top - r.top, x: vis.left, y: vis.top, w: vis.right - vis.left, h: vis.bottom - vis.top, secretOverlap, moved, mutated: frameChanged };
   }
 
   async function go(action, said) {
@@ -1949,13 +1986,17 @@
     const cs = getComputedStyle(el);
     return cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0;
   };
+  const hasHiddenAncestor = (el) => {
+    for (let n = el; n && n !== document.documentElement; n = parentComposed(n)) if (isHiddenNode(n)) return true;
+    return false;
+  };
   const isUnsafeVoice = (el) => {
     for (let n = el; n; n = parentComposed(n)) if (isSensitiveNode(n)) return true;
     return hasSecretDescendant(el);
   };
   const safeTagOrClass = (el) => {
     const cls = [...(el.classList ?? [])][0];
-    if (cls && !SECRET_NAME.test(cls)) {
+    if (cls && !matchesSecretName(cls)) {
       const s = cls.replace(/[-_]+/g, ' ').trim();
       if (s) return s[0].toUpperCase() + s.slice(1);
     }
@@ -1977,16 +2018,16 @@
   const TOKEN_LIKE = /\d{4,}|[A-Za-z0-9+/_-]{24,}/;
   function safeAriaLabel(el) {
     const raw = (el.getAttribute('aria-label') ?? '').replace(/\s+/g, ' ').trim();
-    return raw && !SECRET_NAME.test(raw) && !TOKEN_LIKE.test(raw) ? raw : '';
+    return raw && !matchesSecretName(raw) && !TOKEN_LIKE.test(raw) ? raw : '';
   }
   function safeVoiceLabel(el) {
-    if (isUnsafeVoice(el)) return '';
+    if (isUnsafeVoice(el) || hasHiddenAncestor(el)) return '';
     if (FORM_CONTROLS.has(el.localName)) {
       const fromLabels = el.labels
         ? [...el.labels]
-            .filter((l) => !isHiddenNode(l) && !isUnsafeVoice(l))
+            .filter((l) => !hasHiddenAncestor(l) && !isUnsafeVoice(l))
             .map((l) => visibleSafeText(l))
-            .filter((t) => t && !SECRET_NAME.test(t))
+            .filter((t) => t && !matchesSecretName(t))
             .join(' ')
         : '';
       return (fromLabels || safeAriaLabel(el) || safeTagOrClass(el) || '').replace(/\s+/g, ' ').trim();
@@ -2004,7 +2045,7 @@
     };
     for (const el of document.querySelectorAll(VOICE_SELECTOR)) {
       if (out.length >= 60) break;
-      if (!pickable(el) || isUnsafeVoice(el) || isHiddenNode(el)) continue;
+      if (!pickable(el) || isUnsafeVoice(el) || hasHiddenAncestor(el)) continue;
       const r = el.getBoundingClientRect();
       if (!(r.width > 0) || !(r.height > 0)) continue;
       const ref = `e${out.length + 1}`;
