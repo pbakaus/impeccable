@@ -4075,21 +4075,28 @@ trying the page. A cancelled journey with no replay names its page.
   link to the journey's page, and exits 0 once the answer is taken. It reads
   the journey first: when it stands on a Yes or No or a plan, the question
   the answer is for is said on stderr, and a yes or no carries that need's
-  `q`, which names the question it answers (a need with no `q`, from an
-  older service, or a failed read, sends the answer without one). Refusals:
+  `q`, which names the question it answers. A Yes or No whose need has no
+  `q` can be answered only in Chrome's side panel: a yes or no to it is not
+  sent, says so, and exits 2 with `answer-in-chrome`. A plan or a sign-in
+  with no `q`, or a failed read, sends the answer without one. Refusals:
   `nothing-needed` (it isn't waiting on the person: started, ended, or
   answered already), `no-outing`, `bad-request` (a missing `q` among its
-  causes), and 503 `not-started` (the answer couldn't be kept just now; its
-  line says to try again in a minute), each with its own line, exit 2.
+  causes), 409 `answer-in-chrome` (the question has no `q`, or the person's
+  extension can't take answers from elsewhere: it is answered in Chrome's
+  side panel), and 503 `not-started` (the answer couldn't be kept just now;
+  its line says to try again in a minute), each with its own line, exit 2.
   `question-changed` (the journey moved on to another question before the
   answer got there) reads the journey again and says the question open now
   with the commands that answer it, exit 3 as a journey waiting on the
   person; with `--json`, `{id, state, error: "question-changed", needs}`.
   The prompt at a terminal sends the same `q` with a typed yes or no; on
   `question-changed` it says so and asks the question open now at the next
-  read. When the answer's
-  `chrome.grants` is false (an extension too old to take answers from
-  here), a taken Yes or No says it was noted and gives the update link.
+  read. A Yes or No with no `q` is never asked at the terminal: the question
+  is said once with a line that it is answered in the Impeccable side panel
+  in Chrome, and the journey is followed on (a script exits 3 as for any
+  need). When the answer's `chrome.grants` is false (an extension too old to
+  take answers from here), a taken Yes or No says it was noted and gives the
+  update link.
 
 The plan. A Chrome start with `--url` and a goal (not `--pr`, a saved
 journey or `--save`) may come back with a plan: `plan.steps`, each `{text,
@@ -4121,8 +4128,8 @@ send or go), `sign-in` (paused at a sign-in on `origin`; the person signs in
 themselves in the journey's tab, and the command never asks for or takes a
 password) or `plan` (above). Any other kind, an older service's `site`
 among them, waits on the person in Chrome: the command says so once with the
-journey's page and follows it on, and its own wait for Chrome doesn't run
-meanwhile. When someone is at the terminal (stdin
+journey's page and follows it on, and its own 2-minute wait for Chrome
+doesn't run meanwhile. When someone is at the terminal (stdin
 and stdout are terminals, not `CI`, not `--json`) the command asks right
 there, still following the journey while the question is open: "Mira wants
 to press “Pay” at step 4, which pays. Allow? [y/n]", the plan and "Start
@@ -4137,8 +4144,9 @@ waits for and the command that answers it; `--json` puts `needs` in the
 object and that line on stderr. A sign-in without `remote`, or a last read
 whose `chrome.grants` is false, is an extension too old to take answers from
 here: no command is offered, the line gives the Chrome Web Store link to
-update it, and a person at the terminal is not asked, only told once. No
-line sends the person to Chrome's side panel or a Chrome notification.
+update it, and a person at the terminal is not asked, only told once. Only
+a Yes or No with no `q` sends the person to the side panel; no line sends
+them to a Chrome notification.
 
 Chrome. A Chrome start and `status` on a journey not yet walking print one
 line from `chrome` (`connected`, `seenAt`, `grants`; on a start, the older
@@ -4307,8 +4315,12 @@ Chrome starts it by itself. Only a start that carries no `chrome` (an older
 service), or `grants` false (an older extension), opens the page. The link
 is printed either way, with a line saying the journey waits in Chrome for
 that page to be opened when it was not. Followed with `--json`, stderr
-carries the start line, the link, the line on Chrome and one line at the
-end saying how it ended. Text from the service is
+carries the start line, the link, any press-Start line and one line at the
+end saying how it ended. Press Start is said once at most: by the start's
+line for an extension that needs it, or, for a service that sends no
+`chrome`, once while a journey followed in Chrome waits for it (not on a
+question open at the terminal, and not while it waits, allowed, for a busy
+Chrome). Text from the service is
 printed without its control characters.
 
 Ctrl-C, the 20-minute limit, a journey not started in Chrome within the

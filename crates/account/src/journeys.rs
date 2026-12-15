@@ -1240,7 +1240,9 @@ fn journey(
         "It's waiting in Chrome: open this page there, with the Impeccable extension, to start it."
     };
     say.link(io, words, &page);
-    if let Some(line) = approve::chrome_line(&started).filter(|_| chrome) {
+    // An extension that needs Start pressed hears it once: the line above already sends them to the page unopened.
+    let said_start = words.starts_with("It's waiting in Chrome");
+    if let Some(line) = approve::chrome_line(&started).filter(|_| chrome && !(said_start && approve::chrome_only(&started))) {
         say.info(io, &line);
     }
     if a.detach {

@@ -99,6 +99,10 @@ pub(super) fn holds(need: &Need) -> bool {
     !matches!(need, Need::Elsewhere)
 }
 
+/// A Yes or No the service gave no `q`: it can be answered only in Chrome's
+/// side panel, so it is never asked here and no answer to it is sent.
+const IN_CHROME: &str = "This question can't be answered from here. Answer it in the Impeccable side panel in Chrome.";
+
 /// Whether the person's extension, at its last check-in, said it can't act
 /// on answers given outside Chrome (`chrome.grants: false`): every release
 /// before grants. Absent is not false: an older service never says.
@@ -164,6 +168,10 @@ pub(super) fn waiting_lines(need: &Need, id: &str, name: Option<&str>, chrome_on
         Need::Answer { question, step, ask, .. } if chrome_only => vec![
             format!("Waiting for you: {}", question_line(name, question, *step, ask)),
             super::OLD_EXTENSION.into(),
+        ],
+        Need::Answer { question, step, ask, q: None } => vec![
+            format!("Waiting for you: {}", question_line(name, question, *step, ask)),
+            IN_CHROME.into(),
         ],
         Need::Answer { question, step, ask, .. } => vec![
             format!("Waiting for you: {}", question_line(name, question, *step, ask)),
@@ -277,7 +285,7 @@ pub(super) fn forget() {
 /// in Chrome is said instead ([`waiting_lines`]).
 pub(super) fn asked_here(need: &Need, chrome_only: bool) -> bool {
     match need {
-        Need::Answer { .. } => !chrome_only,
+        Need::Answer { q, .. } => !chrome_only && q.is_some(),
         Need::SignIn { remote, .. } => *remote,
         Need::Plan { .. } => true,
         Need::Elsewhere => false,
@@ -346,6 +354,10 @@ pub(super) fn command(id: &str, body: Value, door: &mut Door, say: &Say, io: &mu
     door.within(SEND);
     let read = door.session.get(&format!("{JOURNEYS}/{id}")).ok();
     let body = match read.as_ref().and_then(need_of) {
+        // A Yes or No with no `q` is answered in Chrome only: nothing is sent.
+        Some((Need::Answer { q: None, .. }, _)) if matches!(body["answer"].as_str(), Some("yes" | "no")) => {
+            return Err(Stop::Said("answer-in-chrome", IN_CHROME.into()));
+        }
         Some((need, _)) => {
             let name = read.as_ref().and_then(super::persona_of).map(|(n, _)| n);
             if let Some(line) = answering_line(&need, name.as_deref()) {
@@ -402,6 +414,8 @@ fn taken(answer: &Value, sent: &Value) -> String {
     let value = answer["answered"]["value"].as_str().or_else(|| sent["answer"].as_str()).unwrap_or("");
     match (answer["answered"]["kind"].as_str().unwrap_or(""), value) {
         (_, _) if answer["chrome"]["grants"] == false => format!("Noted, but your extension can't take answers from here. {}", super::OLD_EXTENSION),
+        // The question was answered before: what was kept, which may not be what was sent now.
+        (_, "yes" | "no") if answer["answered"]["already"] == true => format!("Already answered: {value}."),
         ("plan", "yes") => "Said yes. It starts now.".into(),
         ("plan", _) => "Said no. Nothing ran.".into(),
         (_, "continue") => "Going on.".into(),
@@ -462,6 +476,7 @@ fn send(door: &mut Door, id: &str, body: &Value, left: Duration) -> Result<Value
         "no-outing" => Stop::Said("no-outing", super::NO_OUTING.into()),
         "bad-request" => Stop::Said("bad-request", "Impeccable couldn't take that answer. Check the command and try again.".into()),
         "question-changed" => Stop::Said("question-changed", "The journey moved on to another question, so that answer wasn't used.".into()),
+        "answer-in-chrome" => Stop::Said("answer-in-chrome", IN_CHROME.into()),
         _ => Stop::Unknown,
     })
 }
@@ -569,6 +584,13 @@ fn unix(iso: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_yes_or_no_with_no_q_is_never_asked_at_the_terminal() {
+        // Catches: the follow prompt opening for a question the service can take only from Chrome's side panel.
+        let with = |q: Option<&str>| Need::Answer { question: "Send".into(), step: Some(2), ask: "send".into(), q: q.map(str::to_string) };
+        assert_eq!([asked_here(&with(Some("q-send-0001")), false), asked_here(&with(None), false)], [true, false]);
+    }
 
     #[test]
     fn a_reply_at_the_prompt_is_an_answer_only_when_it_says_one() {

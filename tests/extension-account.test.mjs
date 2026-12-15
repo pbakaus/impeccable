@@ -247,7 +247,7 @@ describe('account session', () => {
   it('reads a waiting journey’s grant only as once or always for a site, and the Yes or No given where it was started', async () => {
     const { session, server, open } = harness({ grant: kept() });
     const row = (id, grant) => ({ id, page: `https://app.impeccable.style/app/acme/outings/${id}`, persona: 'Dana', site: 'shop.example.com', task: 'Buy a mug.', url: 'https://shop.example.com/', grant });
-    server[`${ISSUER}/extension/v1/waiting?auto=1&grants=1`] = () => json(200, { journeys: [
+    server[`${ISSUER}/extension/v1/waiting?auto=1&grants=1&q=1`] = () => json(200, { journeys: [
       row('o7', { allow: 'once', origin: 'https://shop.example.com', from: 'chat', by: 'u1', at: '2026-12-14T11:00:00Z' }),
       row('o8', { allow: 'forever', origin: 'https://shop.example.com' }),
       row('o9', { allow: 'always' }),
@@ -257,8 +257,9 @@ describe('account session', () => {
       row('o12', { allow: 'once', origin: 'https://elsewhere.example.com' }),
     ] });
     const answers = [
-      json(200, { answer: { step: 4, ask: 'send', question: 'Submit "Continue"', value: 'yes', from: 'chat', at: '2026-12-14T11:01:00Z' } }),
-      json(200, { answer: null }),
+      // A continue after a sign-in rides the poll beside the answer: only for a site named by its origin alone.
+      json(200, { answer: { step: 4, ask: 'send', question: 'Submit "Continue"', value: 'yes', q: 'q-continue-1', from: 'chat', at: '2026-12-14T11:01:00Z' }, continue: { origin: 'https://accounts.example.com', from: 'chat', at: '2026-12-14T11:02:00Z' } }),
+      json(200, { answer: null, continue: { origin: 'https://accounts.example.com/login', at: '2026-12-14T11:02:00Z' } }),
       json(503, { error: 'unread' }),
       // Refused again after a fresh token: asked no more, as for a journey that isn't there.
       json(401, {}),
@@ -281,7 +282,7 @@ describe('account session', () => {
     asked.push(await ask(() => session.answer('o7')));
     server[token] = issues;
     assert.deepEqual(asked, [
-      { ok: true, answer: { ask: 'send', question: 'Submit "Continue"', value: 'yes' } },
+      { ok: true, answer: { ask: 'send', question: 'Submit "Continue"', value: 'yes', q: 'q-continue-1' }, carryOn: { origin: 'https://accounts.example.com', at: '2026-12-14T11:02:00Z' } },
       { ok: true, answer: null },
       { ok: false },
       { ok: false, gone: true },
@@ -681,7 +682,7 @@ describe('account worker', () => {
     await tick();
     await tick();
     // A build where the person's agent may act asks with `auto`: it starts journeys on sites they always allow (REN-3189).
-    const GET = ['/extension/v1/waiting?auto=1&grants=1', 'GET', 'Bearer access-in'];
+    const GET = ['/extension/v1/waiting?auto=1&grants=1&q=1', 'GET', 'Bearer access-in'];
     const no = (id) => [`/extension/v1/waiting/${id}/decline`, 'POST', 'Bearer access-in'];
     // Twice asked, one notice: never the page that isn't ours, which the server is told No for, so no agent waits on it.
     assert.deepEqual(asked, [GET, no('o8'), GET]);
@@ -1531,14 +1532,15 @@ describe('agent journeys that start on their own', async () => {
     assert.deepEqual([h.cleared, h.withdrawn, h.starts], [[`journey:${ID}`], 1, []]);
   });
 
-  // A Yes/No standing in Chrome, answered where the journey was started: only that exact question's answer counts, for a
-  // walk started from its page (which the terminal opens) as for one the agent started.
-  const ASK = { kind: 'send', what: 'Submit "Continue"' };
-  const given = (value, ask = ASK) => ({ ok: true, answer: { ask: ask.kind, question: ask.what, value } });
+  // A Yes/No standing in Chrome, answered where the journey was started: only an answer given to that question (`q`)
+  // counts, for a walk started from its page (which the terminal opens) as for one the agent started.
+  const ASK = { kind: 'send', what: 'Submit "Continue"', q: 'q-question-b' };
+  const given = (value, ask = ASK) => ({ ok: true, answer: { ask: ask.kind, question: ask.what, value, ...(ask.q ? { q: ask.q } : {}) } });
   const PAGE_START = { outing: ID, socket: 'wss://impeccable.reviews/api/outings/x/socket', tabId: 4 };
-  for (const [label, handoff, replies, opened, outcome] of [
-    ['its answer, past nothing yet, a failed read and another question', PAGE_START, [{ ok: true, answer: null }, { ok: false }, given('yes', { kind: 'send', what: 'Submit "Pay"' }), given('no')], Infinity, { said: 'no', asked: 4 }],
+  for (const [label, handoff, replies, opened, outcome, ask = ASK] of [
+    ['its answer, past nothing yet, a failed read and a late one to another question in the same words', PAGE_START, [{ ok: true, answer: null }, { ok: false }, given('yes', { ...ASK, q: 'q-question-a' }), given('yes', { kind: ASK.kind, what: ASK.what }), given('no')], Infinity, { said: 'no', asked: 5 }],
     ['its answer for a journey the agent started', { ...PAGE_START, authorized: ['http://localhost:3000'] }, [given('yes')], Infinity, { said: 'yes', asked: 1 }],
+    ['nothing for a question with no q, whatever answer is given', PAGE_START, [given('yes', { kind: ASK.kind, what: ASK.what })], Infinity, { said: null, asked: 0 }, { kind: ASK.kind, what: ASK.what }],
     ['nothing once the server has no such journey', PAGE_START, [{ ok: false, gone: true }, given('yes')], Infinity, { said: null, asked: 1 }],
     ['nothing once the question closed in Chrome', PAGE_START, [{ ok: true, answer: null }, given('yes')], 1, { said: null, asked: 1 }],
     ['nothing for a walk that is no journey', undefined, [given('yes')], Infinity, { said: null, asked: 0 }],
@@ -1549,8 +1551,29 @@ describe('agent journeys that start on their own', async () => {
       let asked = 0;
       const session = { answer: async (id) => { assert.equal(id, ID); asked += 1; return replies.shift(); } };
       const chrome = { storage: { session: { get: async (key) => ({ [key]: handoff }) } } };
-      const said = await answersFor({ session, chrome, issuer: () => 'https://api.impeccable.style', wait: async (ms) => { waits.push(ms); } })(ASK, () => asked < opened);
+      const said = await answersFor({ session, chrome, issuer: () => 'https://api.impeccable.style', wait: async (ms) => { waits.push(ms); } })(ask, () => asked < opened);
       assert.deepEqual({ said, asked }, outcome);
+      assert.ok(waits.every((ms) => ms === ANSWER_EVERY_MS));
+    });
+  }
+
+  // Continue after a sign-in, said where the journey was started: the first word not taken yet, asked only while the walk
+  // stays paused there.
+  const carried = (at) => ({ ok: true, answer: null, ...(at ? { carryOn: { origin: 'https://accounts.example.com', at } } : {}) });
+  for (const [label, handoff, replies, opened, seen, outcome] of [
+    ['a word not taken yet, past none, a failed read and the one taken before', PAGE_START, [carried(null), { ok: false }, carried('t1'), carried('t2')], Infinity, 't1', { at: 't2', asked: 4 }],
+    ['nothing once the server has no such journey', PAGE_START, [{ ok: false, gone: true }, carried('t2')], Infinity, null, { at: null, asked: 1 }],
+    ['nothing once the walk went on in Chrome', PAGE_START, [carried(null), carried('t2')], 1, null, { at: null, asked: 1 }],
+    ['nothing for a walk that is no journey', undefined, [carried('t2')], Infinity, null, { at: null, asked: 0 }],
+  ]) {
+    it(`takes a continue from where a journey was started: ${label}`, async () => {
+      const { continuesFor, ANSWER_EVERY_MS } = await import('../extension/account/waiting.js');
+      let asked = 0;
+      const session = { answer: async (id) => { assert.equal(id, ID); asked += 1; return replies.shift(); } };
+      const chrome = { storage: { session: { get: async (key) => ({ [key]: handoff }) } } };
+      const waits = [];
+      const at = await continuesFor({ session, chrome, issuer: () => 'https://api.impeccable.style', wait: async (ms) => { waits.push(ms); } })(() => asked < opened, seen);
+      assert.deepEqual({ at, asked }, outcome);
       assert.ok(waits.every((ms) => ms === ANSWER_EVERY_MS));
     });
   }
