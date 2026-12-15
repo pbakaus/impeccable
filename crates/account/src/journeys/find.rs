@@ -236,6 +236,8 @@ pub(super) fn shared(read: &Value, say: &Say, io: &mut Io) -> i32 {
                 n: s["n"].as_u64().unwrap_or(i as u64 + 1),
                 did: s["did"].as_str().unwrap_or("").to_string(),
                 said: s["said"].as_str().map(str::to_string),
+                still: None,
+                after_still: None,
                 issue: None,
                 said_no: false,
             };
@@ -255,7 +257,7 @@ pub(super) fn shared(read: &Value, say: &Say, io: &mut Io) -> i32 {
     if !task.is_empty() {
         say.out(io, &format!("Task: {task}"));
     }
-    report::things_to_fix(read, &Map::new(), say, io);
+    report::things_to_fix(read, &Map::new(), None, say, io);
     if let Some(replay) = read["replay"].as_str() {
         say.out(io, &format!("Watch it again: {}", plain(replay)));
     }
