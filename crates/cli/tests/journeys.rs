@@ -681,6 +681,32 @@ fn what_a_journey_waits_on_is_answered_from_the_terminal() {
         let said = String::from_utf8_lossy(&out.stderr).to_string();
         assert!(!said.contains("Update") && !said.contains("personas"), "{code}: {said}");
     }
+    // A yes or no names the question it answers by the `q` the read carried; a continue, or a need from an older
+    // service with no `q`, is sent as before.
+    let question = |q: Option<&str>| {
+        let mut n = json!({ "kind": "answer", "step": 2, "ask": "send", "question": "Send", "since": "2026-12-14T11:31:00.000Z" });
+        if let Some(q) = q {
+            n["q"] = json!(q);
+        }
+        n
+    };
+    answer(&fake, "POST", ANSWER, 200, json!({ "id": "j1", "state": "walking", "answered": { "kind": "answer", "value": "yes" } }));
+    for (needs, word, sent) in [
+        (question(Some("q1")), "no", json!({ "answer": "no", "q": "q1" })),
+        (question(None), "yes", json!({ "answer": "yes" })),
+        (json!({ "kind": "sign-in", "origin": "https://shop.example", "since": "2026-12-14T11:31:00.000Z", "remote": true, "q": "q1" }), "continue", json!({ "answer": "continue" })),
+    ] {
+        answer(&fake, "GET", ONE, 200, waiting(needs.clone()));
+        let out = run(&["journeys", "answer", "j1", word, "--json"]);
+        assert_eq!(out.status.code(), Some(0), "{needs}");
+        assert_eq!(fake.record.lock().unwrap().bodies.last().cloned(), Some((ANSWER.to_string(), sent)), "{needs}");
+    }
+    // The question changed before the answer got there: the one open now, exit 3, as a journey waiting on the person.
+    answer(&fake, "GET", ONE, 200, waiting(question(Some("q2"))));
+    answer(&fake, "POST", ANSWER, 409, json!({ "error": "question-changed", "needs": question(Some("q2")) }));
+    let out = run(&["journeys", "answer", "j1", "yes", "--json"]);
+    let v = stdout_json(&out);
+    assert_eq!((out.status.code(), &v["error"], &v["needs"]["q"]), (Some(3), &json!("question-changed"), &json!("q2")));
     // An extension that takes answers only in Chrome: the answer is kept, but the line can't say the journey goes on.
     let said = |grants: bool| {
         let chrome = json!({ "connected": true, "seenAt": null, "grants": grants });

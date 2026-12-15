@@ -8,7 +8,8 @@
 //! The service sends `needs` while a journey waits on the person, `chrome`
 //! for a Chrome journey, and `allowed` while Chrome starts it by itself once
 //! free; all are optional, so an older service simply never asks. Answers go
-//! to `POST /cli/v1/journeys/<id>/answer`.
+//! to `POST /cli/v1/journeys/<id>/answer`. A Yes or No names the question it
+//! answers by the `q` the service sent with it, when it sent one.
 use super::{one_line, plain, Ctx, Door, Say, Stop, JOURNEYS};
 use crate::http::ApiError;
 use crate::session::SessionError;
@@ -21,14 +22,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// What a journey waits for, from the answer's `needs`.
 pub(super) enum Need {
     /// The exact Yes or No question Chrome stands on, at `step`, and what the
-    /// step does (`ask`: delete, pay, send or go).
-    Answer { question: String, step: Option<u64>, ask: String },
+    /// step does (`ask`: delete, pay, send or go). `q`: the service's name
+    /// for this question, sent back with the answer (none from an older one).
+    Answer { question: String, step: Option<u64>, ask: String, q: Option<String> },
     /// Paused at a sign-in on `host`, which the person does themselves in the
     /// journey's tab. `remote`: a continue from here goes on; else this
     /// extension version needs Continue pressed in Chrome.
     SignIn { host: String, remote: bool },
-    /// A plan with steps that can't be undone, held for its yes.
-    Plan { steps: Vec<PlanStep> },
+    /// A plan with steps that can't be undone, held for its yes, and its `q`.
+    Plan { steps: Vec<PlanStep>, q: Option<String> },
     /// One this version doesn't know (an older service's site question
     /// among them): it waits on the person in Chrome.
     Elsewhere,
@@ -63,13 +65,15 @@ pub(super) fn plan_steps(v: &Value) -> Option<Vec<PlanStep>> {
 /// next; `None` when there is none.
 pub(super) fn need_of(v: &Value) -> Option<(Need, String)> {
     let n = v.get("needs").filter(|n| n.is_object())?;
-    let key = format!("{}|{}|{}|{}", n["kind"], n["since"], n["step"], n["question"]);
+    let key = format!("{}|{}|{}|{}|{}", n["kind"], n["since"], n["step"], n["question"], n["q"]);
+    let q = n["q"].as_str().filter(|q| !q.is_empty()).map(str::to_string);
     let need = match n["kind"].as_str() {
         Some("answer") => match n["question"].as_str() {
-            Some(q) => Need::Answer {
-                question: one_line(q, 200),
+            Some(text) => Need::Answer {
+                question: one_line(text, 200),
                 step: n["step"].as_u64(),
                 ask: n["ask"].as_str().unwrap_or("").to_string(),
+                q,
             },
             None => Need::Elsewhere,
         },
@@ -81,7 +85,7 @@ pub(super) fn need_of(v: &Value) -> Option<(Need, String)> {
             None => Need::Elsewhere,
         },
         Some("plan") => match plan_steps(&n["plan"]) {
-            Some(steps) => Need::Plan { steps },
+            Some(steps) => Need::Plan { steps, q },
             None => Need::Elsewhere,
         },
         _ => Need::Elsewhere,
@@ -157,11 +161,11 @@ fn sign_in_line(name: Option<&str>, host: &str) -> String {
 pub(super) fn waiting_lines(need: &Need, id: &str, name: Option<&str>, chrome_only: bool, say: &Say, io: &Io) -> Vec<String> {
     let cmd = |rest: &str| crate::next_step::command(&io.env, &format!("journeys answer {id} {rest}"));
     match need {
-        Need::Answer { question, step, ask } if chrome_only => vec![
+        Need::Answer { question, step, ask, .. } if chrome_only => vec![
             format!("Waiting for you: {}", question_line(name, question, *step, ask)),
             super::OLD_EXTENSION.into(),
         ],
-        Need::Answer { question, step, ask } => vec![
+        Need::Answer { question, step, ask, .. } => vec![
             format!("Waiting for you: {}", question_line(name, question, *step, ask)),
             format!("Answer with `{}` or `{}`.", cmd("yes"), cmd("no")),
         ],
@@ -174,7 +178,7 @@ pub(super) fn waiting_lines(need: &Need, id: &str, name: Option<&str>, chrome_on
             format!("Waiting for you: {}.", sign_in_line(name, host)),
             super::OLD_EXTENSION.into(),
         ],
-        Need::Plan { steps } => {
+        Need::Plan { steps, .. } => {
             let mut lines = vec![format!("Waiting for you: {} will do this, and some of it can't be undone:", who(name))];
             lines.extend(plan_lines(steps, say));
             lines.push(format!("Start it with `{}`, or call it off with `{}`.", cmd("yes"), cmd("no")));
@@ -191,7 +195,23 @@ fn reply(need: &Need, typed: &str) -> Option<Value> {
     if matches!(need, Need::SignIn { .. }) {
         return Some(json!({ "answer": "continue" }));
     }
-    yes_or_no(typed).map(|yes| json!({ "answer": if yes { "yes" } else { "no" } }))
+    yes_or_no(typed).map(|yes| with_q(json!({ "answer": if yes { "yes" } else { "no" } }), need))
+}
+
+/// The service's `q` for the Yes or No a need stands on, if it sent one.
+fn q_of(need: &Need) -> Option<&str> {
+    match need {
+        Need::Answer { q, .. } | Need::Plan { q, .. } => q.as_deref(),
+        _ => None,
+    }
+}
+
+/// A yes or no, naming the question it answers by its `q` when there is one.
+fn with_q(mut body: Value, need: &Need) -> Value {
+    if let Some(q) = q_of(need).filter(|_| matches!(body["answer"].as_str(), Some("yes" | "no"))) {
+        body["q"] = q.into();
+    }
+    body
 }
 
 /// `Some(true)` for y or yes, `Some(false)` for n or no, else `None`.
@@ -270,9 +290,9 @@ pub(super) fn asked_here(need: &Need, chrome_only: bool) -> bool {
 pub(super) fn open(need: &Need, name: Option<&str>, say: &Say, io: &mut Io) {
     forget();
     let question = match need {
-        Need::Answer { question, step, ask } => format!("{} Allow? [y/n]: ", question_line(name, question, *step, ask)),
+        Need::Answer { question, step, ask, .. } => format!("{} Allow? [y/n]: ", question_line(name, question, *step, ask)),
         Need::SignIn { host, .. } => format!("{}, then press Enter here. ", sign_in_line(name, host)),
-        Need::Plan { steps } => {
+        Need::Plan { steps, .. } => {
             say.out(io, &format!("{} will do this, and some of it can't be undone:", who(name)));
             for line in plan_lines(steps, say) {
                 say.out(io, &line);
@@ -308,6 +328,8 @@ pub(super) fn settle(
     match send(door, id, &body, left) {
         Ok(answer) => say.out(io, &taken(&answer, &body)),
         Err(Stop::Said("nothing-needed", _)) => say.out(io, "Already answered."),
+        // Chrome moved on to another question: the one open now is asked at the next read.
+        Err(Stop::Said("question-changed", _)) => say.out(io, "That question changed before the answer got there."),
         Err(Stop::Said("not-started", _)) => say.out(io, "That didn't go through. Answer again when it asks."),
         Err(stop @ Stop::SignIn(_)) => return Err(stop),
         Err(stop) => say.out(io, &stop.line(ctx)),
@@ -315,14 +337,64 @@ pub(super) fn settle(
     Ok(())
 }
 
-/// `journeys answer`: sends the answer, says it was taken.
+/// `journeys answer`: reads what the journey stands on first, says which
+/// question the answer is for and names it by its `q`, then sends the answer
+/// and says it was taken. A read that fails sends it as before. If the
+/// question changed meanwhile, the one open now is said, with the commands
+/// that answer it, exit 3.
 pub(super) fn command(id: &str, body: Value, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> {
-    let answer = send(door, id, &body, SEND)?;
+    door.within(SEND);
+    let read = door.session.get(&format!("{JOURNEYS}/{id}")).ok();
+    let body = match read.as_ref().and_then(need_of) {
+        Some((need, _)) => {
+            let name = read.as_ref().and_then(super::persona_of).map(|(n, _)| n);
+            if let Some(line) = answering_line(&need, name.as_deref()) {
+                say.info(io, &line);
+            }
+            with_q(body, &need)
+        }
+        None => body,
+    };
+    let answer = match send(door, id, &body, SEND) {
+        Err(Stop::Said("question-changed", line)) => return changed(id, line, door, say, io),
+        sent => sent?,
+    };
     if say.json {
         say.out(io, &answer.to_string());
     }
     say.info(io, &taken(&answer, &body));
     Ok(0)
+}
+
+/// The question an answer from `journeys answer` is for.
+fn answering_line(need: &Need, name: Option<&str>) -> Option<String> {
+    match need {
+        Need::Answer { question, step, ask, .. } => Some(format!("Answering: {}", question_line(name, question, *step, ask))),
+        Need::Plan { .. } => Some(match name {
+            Some(name) => format!("Answering whether {name}'s plan starts."),
+            None => "Answering whether the plan starts.".into(),
+        }),
+        _ => None,
+    }
+}
+
+/// `journeys answer` to a question that changed: the one open now and the
+/// commands that answer it, exit 3, as a journey waiting on the person.
+fn changed(id: &str, line: String, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> {
+    door.within(SEND);
+    let now = door.session.get(&format!("{JOURNEYS}/{id}")).map_err(|e| super::stop_of(e, &door.env))?;
+    let needs = now.get("needs").cloned().unwrap_or(Value::Null);
+    if say.json {
+        say.out(io, &json!({ "id": id, "state": now["state"], "error": "question-changed", "needs": needs }).to_string());
+    }
+    say.info(io, &line);
+    if let Some((need, _)) = need_of(&now) {
+        let name = super::persona_of(&now).map(|(n, _)| n);
+        for line in waiting_lines(&need, id, name.as_deref(), chrome_only(&now), say, io) {
+            say.info(io, &line);
+        }
+    }
+    Ok(3)
 }
 
 /// What was taken, from the service's `answered` (else what was sent).
@@ -340,8 +412,12 @@ fn taken(answer: &Value, sent: &Value) -> String {
 
 /// Says yes to a plan held for it, which the person already said yes to;
 /// one answered meanwhile (on their Loop) is taken as it stands.
-pub(super) fn confirm_plan(door: &mut Door, id: &str) -> Result<(), Stop> {
-    match send(door, id, &json!({ "answer": "yes" }), SEND) {
+pub(super) fn confirm_plan(door: &mut Door, id: &str, q: Option<&str>) -> Result<(), Stop> {
+    let mut body = json!({ "answer": "yes" });
+    if let Some(q) = q {
+        body["q"] = q.into();
+    }
+    match send(door, id, &body, SEND) {
         Ok(_) | Err(Stop::Said("nothing-needed", _)) => Ok(()),
         Err(stop) => Err(stop),
     }
@@ -360,7 +436,7 @@ fn send(door: &mut Door, id: &str, body: &Value, left: Duration) -> Result<Value
     let sent = door.session.call(|client, token| client.post_json(&url, token, body.clone()));
     let code = match sent {
         Ok(v) => return Ok(v),
-        Err(SessionError::Api(ApiError::Status { status: 400 | 404 | 409 | 422, code: Some(code), .. })) => code,
+        Err(SessionError::Api(ApiError::Status { status: 400 | 404 | 409 | 412 | 422, code: Some(code), .. })) => code,
         // The answer couldn't be kept just now: nothing to do with personas, and worth one more go.
         Err(SessionError::Api(ApiError::Status { status: 503, code: Some(code), .. })) if code == "not-started" => {
             return Err(Stop::Said("not-started", "That didn't go through. Try again in a minute.".into()));
@@ -385,6 +461,7 @@ fn send(door: &mut Door, id: &str, body: &Value, left: Duration) -> Result<Value
         ),
         "no-outing" => Stop::Said("no-outing", super::NO_OUTING.into()),
         "bad-request" => Stop::Said("bad-request", "Impeccable couldn't take that answer. Check the command and try again.".into()),
+        "question-changed" => Stop::Said("question-changed", "The journey moved on to another question, so that answer wasn't used.".into()),
         _ => Stop::Unknown,
     })
 }
@@ -496,8 +573,8 @@ mod tests {
     #[test]
     fn a_reply_at_the_prompt_is_an_answer_only_when_it_says_one() {
         // Catches: Enter (or a typo) saying yes to a risky step or a plan, or what was typed at a sign-in being sent.
-        let question = Need::Answer { question: "Submit \"Pay\"".into(), step: Some(4), ask: "pay".into() };
-        let plan = Need::Plan { steps: vec![] };
+        let question = Need::Answer { question: "Submit \"Pay\"".into(), step: Some(4), ask: "pay".into(), q: None };
+        let plan = Need::Plan { steps: vec![], q: None };
         let sign_in = Need::SignIn { host: "shop.example".into(), remote: true };
         assert_eq!(reply(&question, "yes"), Some(json!({ "answer": "yes" })));
         assert_eq!(reply(&plan, "N\n"), Some(json!({ "answer": "no" })));
@@ -506,6 +583,11 @@ mod tests {
             assert_eq!(reply(&plan, typed), None, "{typed:?}");
         }
         assert_eq!(reply(&sign_in, "hunter2"), Some(json!({ "answer": "continue" })));
+        // A yes or no names its question by the service's `q`, when it sent one.
+        let named = Need::Answer { question: "Submit \"Pay\"".into(), step: Some(4), ask: "pay".into(), q: Some("q1".into()) };
+        let plan_q = Need::Plan { steps: vec![], q: Some("q2".into()) };
+        assert_eq!(reply(&named, "n"), Some(json!({ "answer": "no", "q": "q1" })));
+        assert_eq!(reply(&plan_q, "y"), Some(json!({ "answer": "yes", "q": "q2" })));
     }
 
     #[test]
