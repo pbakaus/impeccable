@@ -1,0 +1,7 @@
+{
+  "stdout": "",
+  "stderr": "Error: --fix cannot be combined with --element\n",
+  "exit": 1,
+  "signal": null,
+  "files": {}
+}

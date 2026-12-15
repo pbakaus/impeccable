@@ -58,6 +58,10 @@ Options:
                       (type, layout). Comma-separated.
   --viewport <WxH>    Browser viewport for URL scans (default 1280x800),
                       e.g. --viewport 390x844 for a mobile-width pass
+  --element <sel>     Measure one rendered element on a URL (or --cdp page):
+                      text contrast runs, target size of the element and its
+                      interactive children, and :focus-visible / :focus
+                      indicators. Takes one URL (or local HTML file) or --cdp
   --no-config         Do not apply project config, detector ignores, inline
                       ignore comments, or DESIGN.md
   --no-inline-ignores Do not honor in-file impeccable-disable* ignore comments
@@ -154,6 +158,7 @@ Examples:
   impeccable detect src/
   impeccable detect index.html
   impeccable detect https://example.com
+  impeccable detect --element \".hero button\" --viewport 1280x800 --json http://localhost:5173
   impeccable detect --cdp 9222 --target \"My App\" --json
   impeccable detect --json .
   impeccable detect --json --changed
@@ -880,6 +885,17 @@ fn detect_cli(
     }
     let cdp_value = take_value_flag(&mut args, "--cdp");
     let target_filter = take_value_flag(&mut args, "--target");
+    let element_value = take_value_flag(&mut args, "--element");
+    let element_selector = match element_value {
+        None => None,
+        Some(Some(v)) if !impeccable_core::js::trim(&v).is_empty() => {
+            Some(impeccable_core::js::trim(&v).to_string())
+        }
+        Some(_) => {
+            io.err("Error: --element requires a CSS selector, e.g. --element \".hero button\"\n");
+            return Err(Exit(1));
+        }
+    };
     let cdp = match cdp_value {
         None => None,
         Some(None) => {
@@ -942,6 +958,111 @@ fn detect_cli(
     if help_mode {
         io.out(USAGE);
         return Ok(0);
+    }
+    if let Some(selector) = element_selector {
+        let mut conflicts: Vec<&str> = Vec::new();
+        for flag in [
+            "--before",
+            "--kept",
+            "--list-rules",
+            "--github",
+            "--sarif",
+            "--changed",
+            "--fix",
+            "--write",
+            "--report-unused-ignores",
+        ] {
+            if has(&args, flag) {
+                conflicts.push(flag);
+            }
+        }
+        if args.iter().any(|a| a == "--rule" || a.starts_with("--rule=")) {
+            conflicts.push("--rule");
+        }
+        if !conflicts.is_empty() {
+            io.err(&format!(
+                "Error: --element cannot be combined with {}\n",
+                conflicts.join(", ")
+            ));
+            return Err(Exit(1));
+        }
+        let result = if let Some(endpoint) = cdp.as_ref() {
+            if !targets.is_empty() {
+                io.err("Error: --cdp scans the page of a running app and takes no file or URL targets\n");
+                return Err(Exit(1));
+            }
+            match engines.url {
+                Some(u) => u.measure_element_cdp(endpoint, target_filter.as_deref(), &selector, &base),
+                None => crate::engines::UrlEngine::measure_element_cdp(
+                    &crate::engines::MissingUrlEngine,
+                    endpoint,
+                    target_filter.as_deref(),
+                    &selector,
+                    &base,
+                ),
+            }
+        } else {
+            if targets.len() != 1 {
+                io.err("Error: --element requires exactly one URL (or local HTML file) target, or --cdp\n");
+                return Err(Exit(1));
+            }
+            let raw_target = &targets[0];
+            let url = if URL_RE.is_match(raw_target) {
+                raw_target.clone()
+            } else {
+                let resolved = jsp::resolve(&cwd, &[raw_target.as_str()]);
+                let path = std::path::Path::new(&resolved);
+                if !path.is_file() {
+                    io.err(&format!("Error: target not found: {raw_target}\n"));
+                    return Err(Exit(1));
+                }
+                match std::fs::canonicalize(path) {
+                    Ok(canon) => {
+                        let shown = canon.display().to_string();
+                        let plain = shown.strip_prefix(r"\\?\").unwrap_or(&shown).replace('\\', "/");
+                        let encoded = plain
+                            .replace('%', "%25")
+                            .replace(' ', "%20")
+                            .replace('#', "%23")
+                            .replace('?', "%3F");
+                        if encoded.starts_with('/') {
+                            format!("file://{encoded}")
+                        } else {
+                            format!("file:///{encoded}")
+                        }
+                    }
+                    Err(e) => {
+                        io.err(&format!("Error: cannot open {raw_target}: {e}\n"));
+                        return Err(Exit(1));
+                    }
+                }
+            };
+            match engines.url {
+                Some(u) => u.measure_element_url(&url, &selector, &base),
+                None => crate::engines::UrlEngine::measure_element_url(
+                    &crate::engines::MissingUrlEngine,
+                    &url,
+                    &selector,
+                    &base,
+                ),
+            }
+        };
+        match result {
+            Ok(measure) => {
+                if json_mode {
+                    let json = serde_json::to_string_pretty(&measure)
+                        .unwrap_or_else(|_| "{}".to_string());
+                    io.out(&format!("{json}\n"));
+                } else {
+                    io.out(&crate::element_measure::format_element_measure_text(&measure));
+                }
+                return Ok(0);
+            }
+            Err(e) => {
+                io.err(&format!("Error: {}\n", e.message));
+                return Err(Exit(1));
+            }
+        }
     }
     if has(&args, "--write") {
         io.err("Error: --write requires --fix\n");
@@ -1897,5 +2018,150 @@ mod nearest_config_tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod element_cli_tests {
+    use super::*;
+    use crate::element_measure::*;
+    use crate::engines::{MissingHtmlEngine, UrlEngine};
+
+    struct MockUrl;
+    impl UrlEngine for MockUrl {
+        fn detect_url(&self, _url: &str, _options: &ScanOptions) -> Result<Vec<Finding>, EngineError> {
+            Ok(Vec::new())
+        }
+        fn measure_element_url(
+            &self,
+            url: &str,
+            selector: &str,
+            options: &ScanOptions,
+        ) -> Result<ElementMeasure, EngineError> {
+            if selector == ".missing" {
+                return Err(EngineError::new(format!(
+                    "No element matched selector \"{selector}\" on {url}"
+                )));
+            }
+            let (w, h) = options.viewport.unwrap_or((1280, 800));
+            Ok(ElementMeasure {
+                url: url.to_string(),
+                selector: selector.to_string(),
+                matched_count: 1,
+                viewport: ViewportSize { width: w, height: h },
+                element: ElementIdentity {
+                    tag: "button".into(),
+                    role: Some("button".into()),
+                    label: Some("Save".into()),
+                    selector: "button.cta".into(),
+                    rect: ElementBox { x: 10.0, y: 20.0, width: 88.0, height: 44.0 },
+                },
+                target_size: TargetSizeReport {
+                    rect: ElementBox { x: 10.0, y: 20.0, width: 88.0, height: 44.0 },
+                    interactive: true,
+                    meets_24px: true,
+                    meets_44px: true,
+                    interactive_children: Vec::new(),
+                    truncated: false,
+                },
+                contrast: ContrastReport {
+                    run_count: 1,
+                    failing_count: 0,
+                    unmeasured_count: 0,
+                    min_ratio: Some(7.5),
+                    runs: vec![ContrastRun {
+                        text: "Save".into(),
+                        selector: "button.cta".into(),
+                        ratio: Some(7.5),
+                        fg: "#ffffff".into(),
+                        bg: Some("#0b5fff".into()),
+                        font_size_px: 15.0,
+                        font_weight: 600,
+                        large_text: false,
+                        aa_threshold: 4.5,
+                        passes_aa: Some(true),
+                        has_background_image: false,
+                        unmeasured: false,
+                        unmeasured_reason: None,
+                    }],
+                    truncated: false,
+                },
+                focus: FocusReport {
+                    focusable_count: 1,
+                    missing_visible_focus_count: 0,
+                    entries: vec![FocusEntry {
+                        selector: "button.cta".into(),
+                        tag: "button".into(),
+                        role: Some("button".into()),
+                        label: Some("Save".into()),
+                        focus_visible_changed: true,
+                        focus_changed: false,
+                        outline_suppressed: false,
+                        indicators: vec!["outline: 2px solid #0b5fff (offset 2px)".into()],
+                        outline: "2px solid #0b5fff (offset 2px)".into(),
+                        box_shadow: "none".into(),
+                        unmeasured: false,
+                    }],
+                    truncated: false,
+                    note: None,
+                },
+                notes: Vec::new(),
+            })
+        }
+    }
+
+    fn run_args(args: &[&str]) -> (i32, String, String) {
+        let dir = std::env::temp_dir();
+        let (mut io, captured) = Io::captured_reader(
+            Box::new(std::io::empty()),
+            dir,
+            std::collections::HashMap::new(),
+        );
+        let engines = Engines { html: &MissingHtmlEngine, url: Some(&MockUrl) };
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let code = run_detect(&argv, &mut io, &engines);
+        let out = String::from_utf8(captured.stdout.borrow().clone()).unwrap();
+        let err = String::from_utf8(captured.stderr.borrow().clone()).unwrap();
+        (code, out, err)
+    }
+
+    #[test]
+    fn element_flag_outputs_json_and_text_and_validates_errors() {
+        let (code, out, err) = run_args(&[
+            "--element", ".cta", "--viewport", "390x844", "--json", "http://localhost:5173",
+        ]);
+        assert_eq!(code, 0, "stderr: {err}");
+        let v: serde_json::Value = serde_json::from_str(&out).expect("valid json");
+        assert_eq!(v["viewport"]["width"], 390);
+        assert_eq!(v["viewport"]["height"], 844);
+        assert_eq!(v["contrast"]["minRatio"], 7.5);
+        assert_eq!(v["focus"]["missingVisibleFocusCount"], 0);
+
+        let (code, out, err) = run_args(&["--element=.cta", "http://localhost:5173"]);
+        assert_eq!(code, 0, "stderr: {err}");
+        assert!(out.contains("Target size:"), "{out}");
+        assert!(out.contains("Contrast (1 runs"), "{out}");
+        assert!(out.contains("Focus (1 focusable"), "{out}");
+
+        let (code, _, err) = run_args(&["--element", ".missing", "http://localhost:5173"]);
+        assert_eq!(code, 1);
+        assert!(err.contains("No element matched selector"), "{err}");
+
+        let (code, _, err) = run_args(&["--element", "http://localhost:5173"]);
+        assert_eq!(code, 1);
+        assert!(err.contains("requires exactly one URL"), "{err}");
+
+        let (code, _, err) = run_args(&["--element", ".cta", "--changed", "http://localhost:5173"]);
+        assert_eq!(code, 1);
+        assert!(err.contains("cannot be combined"), "{err}");
+
+        let (code, _, err) = run_args(&[
+            "--element",
+            ".cta",
+            "--report-unused-ignores",
+            "http://localhost:5173",
+        ]);
+        assert_eq!(code, 1);
+        assert!(err.contains("cannot be combined"), "{err}");
     }
 }

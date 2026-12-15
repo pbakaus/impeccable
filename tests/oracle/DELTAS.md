@@ -7763,3 +7763,7 @@ Added `--wake-codex` and `--codex-thread <id>` to `impeccable loop listen` so re
 ## Recorded 2026-12-11: per-harness Loop lines keep `designer --wait` in Claude Code and Antigravity only
 
 `agent_block` now supports per-harness switch lines (`HARNESS_LINES`), so the background `npx impeccable designer --wait` sentence is emitted only for Claude Code (its session hook) and Antigravity (`~/.gemini/GEMINI.md`), while Codex, opencode, Grok Build, and the base `CATALOG` entry carry the plain Loop line. The earlier shared `"In Claude Code or Antigravity, ..."` wording moves to `ALIASES` so existing blocks are rewritten per harness on connect/refresh and removed cleanly on disconnect. `switches-catalog` was re-recorded from the binary and reviewed by hand; only the `"loop"` switch's `"line"` moved back to the base Loop sentence.
+
+## Recorded 2026-12-15: `detect --element` single-element measurement
+
+Added `impeccable detect --element <selector>` to measure one rendered element's target size (root box and visible interactive children), WCAG 2.1 text contrast runs (with ancestor opacity group compositing), and `:focus-visible` / `:focus` indicator changes via CDP `CSS.forcePseudoState` in one command (for URL / local HTML file targets or `--cdp`). Re-recorded `detect-help` (gains the `--element` option and example line only) and added four flag-surface oracle cases (`detect-element-missing-value`, `detect-element-no-target`, `detect-element-conflict`, `detect-element-fix-conflict`); every golden was reviewed by hand and no other goldens changed.

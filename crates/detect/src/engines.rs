@@ -155,6 +155,32 @@ pub trait UrlEngine {
     ) -> Result<UrlScan, EngineError> {
         Err(EngineError::new("this build cannot attach to a running app (--cdp)"))
     }
+    /// `--element <selector>`: measure one rendered element on a URL (contrast
+    /// runs, target size of element & interactive children, and `:focus-visible`
+    /// / `:focus` indicator changes).
+    fn measure_element_url(
+        &self,
+        _url: &str,
+        _selector: &str,
+        _options: &ScanOptions,
+    ) -> Result<crate::element_measure::ElementMeasure, EngineError> {
+        Err(EngineError::new(
+            "this build cannot measure a rendered element (--element)",
+        ))
+    }
+    /// `--element <selector> --cdp <port>`: measure one element on an attached
+    /// running Chromium page without navigating, resizing, or closing it.
+    fn measure_element_cdp(
+        &self,
+        _endpoint: &crate::cdp_endpoint::CdpEndpoint,
+        _target: Option<&str>,
+        _selector: &str,
+        _options: &ScanOptions,
+    ) -> Result<crate::element_measure::ElementMeasure, EngineError> {
+        Err(EngineError::new(
+            "this build cannot measure a rendered element on an attached page (--element --cdp)",
+        ))
+    }
 }
 
 /// A `createBrowserDetector()` handle: `detectUrl` per target, `close()` at the end.
