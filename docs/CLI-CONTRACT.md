@@ -4173,7 +4173,9 @@ journey called off), its line comes from the last read in those words:
 connected with `grants` false is the update link, connected otherwise
 `not-picked-up`'s, not connected and seen before `extension-offline`'s, not
 connected and never seen `no-extension`'s; no `chrome` sent says the journey
-didn't begin in Chrome within five minutes and to check Chrome is open. No
+didn't begin in Chrome within five minutes and to check Chrome is open. A
+journey whose cancel failed says instead that it may still be waiting, with
+its page. No
 line says to press Start or offers `--cloud`. That wait doesn't
 run while the last read carries `allowed: true` (the service's word that the
 journey carries the person's allow and Chrome starts it by itself once free)
@@ -4287,7 +4289,7 @@ Requests, all on the account service with the CLI grant:
 A refusal is `{error: <code>}` and gets one fixed line; no sentence of the
 service's is printed. A newer service sends `private-url` (a private network
 address or one with a user name or password, which the line prints without
-them), `no-own-terms` (the person's own terms, not a workspace's),
+them, and an address it can't read not at all), `no-own-terms` (the person's own terms, not a workspace's),
 `ambiguous-persona` (two of the person's personas share the `--as` name,
 which the line names) and `no-github` (the sign-in has no GitHub access to
 the repository; the line names `impeccable login`) in place of `bad-url`,

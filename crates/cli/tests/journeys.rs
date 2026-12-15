@@ -150,7 +150,7 @@ fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
         (409, json!({ "error": "ambiguous-persona", "message": "Two of your personas are called mira." }), "ambiguous-persona", 2, "mira"),
         (403, json!({ "error": "no-github" }), "no-github", 2, "login"),
         (409, json!({ "error": "screen-reader" }), "screen-reader", 2, "mira"),
-        (409, json!({ "error": "no-persona" }), "no-persona", 2, "journeys personas"),
+        (409, json!({ "error": "no-persona" }), "no-persona", 2, "journeys personas --repo acme/storefront"),
     ] {
         let sent = if body.is_null() { String::new() } else { body.to_string() };
         fake.route("POST", START, status, vec![], sent);
@@ -171,6 +171,13 @@ fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
         assert!(!line.contains("chromewebstore.google.com"), "{status}: {line}");
         assert!(!line.contains("--cloud") && !line.contains("hunter2"), "{status}: {line}");
     }
+    // An address that doesn't parse is never printed back either.
+    fake.route("POST", START, 400, vec![], json!({ "error": "private-url" }).to_string());
+    let out = impeccable(&env, &["journeys", "add a todo", "--url", "http://ana:hunter2@localhost:bad", "--repo", "acme/storefront", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(stdout_json(&out)["error"], "private-url");
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("hunter2"));
     assert_eq!(fake.hits(ONE), 0);
 }
 
@@ -817,7 +824,7 @@ fn a_script_is_never_asked_and_stops_only_once_the_journey_is_held_on_it() {
 #[test]
 fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
     // Catches: `chrome` not reaching a script, a journey Chrome never took read like Chrome dropping it partway, and a
-    // start no extension can take waited on for minutes.
+    // start no extension can take waited on for minutes, or said to have ended when it couldn't be called off.
     let (fake, env) = signed_in("journeys-chrome");
     let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
     let mut v = waiting(Value::Null);
@@ -878,6 +885,11 @@ fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
         assert!(lines.iter().filter(|(l, _)| l == line).count() == 1, "{i}: {lines:?}");
         assert_eq!(line.contains(STORE), *store, "{i}: {line}");
     }
+    // A journey the command couldn't call off isn't said to have ended: it may still wait, at its page.
+    answer(&fake, "POST", "/cli/v1/journeys/j1/cancel", 500, json!({}));
+    let kept = gave_up(acts.clone(), Value::Null);
+    assert!(kept != had_it && kept.contains("/app/acme/journeys/j1"), "{kept}");
+    answer(&fake, "POST", "/cli/v1/journeys/j1/cancel", 200, json!({ "id": "j1", "state": "cancelled" }));
 
     // No extension has ever checked in for the account: called off at once with the install steps, never waited on.
     let page = format!("{}/app/acme/journeys/j1", fake.url);

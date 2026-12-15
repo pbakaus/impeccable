@@ -249,7 +249,9 @@ fn shown_url(c: &Ctx) -> String {
             let _ = u.set_password(None);
             u.to_string()
         }
-        _ => given.clone(),
+        // Not an address this can read: never echoed, as it may carry a password.
+        Err(_) => "that address".into(),
+        Ok(_) => given.clone(),
     }
 }
 
@@ -276,8 +278,10 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "not-started" => format!("Impeccable is still reading {app}'s personas. Try again in a minute."),
         "no-cast" => format!("{app} has no personas yet, so there's no one to take the journey. Add personas to it in Impeccable first."),
         "no-persona" => format!(
-            "{app} has no persona called {}. See them with `npx impeccable journeys personas`, or leave out --as.",
-            or(&c.persona)
+            "{app} has no persona called {}. See them with `npx impeccable journeys personas{}{}`, or leave out --as.",
+            or(&c.persona),
+            if repo.is_empty() { String::new() } else { format!(" --repo {repo}") },
+            if app == "main" { String::new() } else { format!(" --app {app}") }
         ),
         "ambiguous-persona" => format!(
             "Two of your personas are called {}. Pick one by its short name with --as, or rename one in Impeccable.",
@@ -1290,6 +1294,10 @@ fn journey(
                 ctx.cancelled = door
                     .post(&format!("{JOURNEYS}/{id}/cancel"), json!({}))
                     .is_ok();
+            }
+            // Why Chrome never took it says the journey ended: only once it was called off. If not, it may still wait.
+            if !ctx.cancelled && matches!(stop, Stop::Said("no-browser", _)) {
+                return Err(Stop::NotStarted);
             }
             Err(stop)
         }
