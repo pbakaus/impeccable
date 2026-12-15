@@ -188,6 +188,15 @@ export default function cases() {
       args: ['--no-config', '--json', ...(noAdvisory ? ['--no-advisory'] : []), 'shadow.html'],
       setup: ws => fs.writeFileSync(path.join(ws, 'shadow.html'), '<div style="width:220px;height:96px;color:#222;background:#fff;box-shadow:4px 4px 0 #333"></div>'),
     })),
+    // hover-layout-shift forces :hover and :focus in a browser, so
+    // only a URL scan runs it (crates/browser/tests/hover_layout_shift.rs).
+    // The static engine reads the same fixture and must stay quiet on it.
+    {
+      id: 'detect-hover-layout-shift-static',
+      verb: 'detect',
+      args: ['--no-config', '--json', 'states.html'],
+      setup: ws => fs.copyFileSync(path.join(REPO_ROOT, 'tests/fixtures/hover-layout-shift/states.html'), path.join(ws, 'states.html')),
+    },
     { id: 'detect-dir-json-all-fixtures', verb: 'detect', args: ['--no-config', '--json', `<REPO>/tests/fixtures/antipatterns`], isolateHome: false, timeoutMs: 180_000 },
     { id: 'detect-dir-text-all-fixtures', verb: 'detect', args: ['--no-config', `<REPO>/tests/fixtures/antipatterns`], isolateHome: false, timeoutMs: 180_000 },
     { id: 'detect-dir-quiet-all-fixtures', verb: 'detect', args: ['--no-config', '--quiet', `<REPO>/tests/fixtures/antipatterns`], isolateHome: false, timeoutMs: 180_000 },
@@ -348,16 +357,22 @@ function Thumb({ url }: { url?: string }) {
     {
       // One live file-level waiver, one stale file-level waiver, a partial
       // multi-rule line waiver, a stale next-line, a live next-line, and a
-      // file-level `*` on a clean component. See
-      // crates/detect/tests/fixtures/unused-ignores/.
+      // file-level `*` on a clean component. Staged into the workspace so the
+      // repo's own `.impeccable/config.json` (`crates/*/tests/fixtures/**` in
+      // ignoreFiles) does not skip them once nearest-project config applies.
       id: 'detect-unused-ignores', verb: 'detect',
+      setup: (ws) => {
+        const src = path.join(REPO_ROOT, 'crates', 'detect', 'tests', 'fixtures', 'unused-ignores');
+        for (const f of ['page.html', 'brand.css', 'Quiet.tsx']) {
+          fs.copyFileSync(path.join(src, f), path.join(ws, f));
+        }
+      },
       args: [
         '--no-design-system', '--json', '--report-unused-ignores',
-        '<REPO>/crates/detect/tests/fixtures/unused-ignores/page.html',
-        '<REPO>/crates/detect/tests/fixtures/unused-ignores/brand.css',
-        '<REPO>/crates/detect/tests/fixtures/unused-ignores/Quiet.tsx',
+        'page.html',
+        'brand.css',
+        'Quiet.tsx',
       ],
-      isolateHome: false,
     },
     // --changed: the UI files git reports as changed.
     { id: 'detect-changed-json', verb: 'detect', setup: (ws) => stageChangedRepo(ws), args: ['--no-config', '--json', '--changed'] },
@@ -482,8 +497,22 @@ function Thumb({ url }: { url?: string }) {
     // regex engine and is counted.
     { id: 'detect-config-extensions-dir-text', verb: 'detect', workspace: 'detect-extensions', args: ['--no-design-system', 'app/views'] },
     { id: 'detect-config-extensions-file-text-no-config', verb: 'detect', workspace: 'detect-extensions', args: ['--no-config', '--no-design-system', 'app/views/first.html.erb'] },
-    // A file in one project must not pick up another project's DESIGN.md
-    { id: 'detect-config-cross-project', verb: 'detect', workspace: 'detect-config', args: ['--json', `<REPO>/tests/fixtures/antipatterns/blinking-cursor.html`], isolateHome: false },
+    // A file in a separate git repo must not pick up the start folder's DESIGN.md
+    // or `.impeccable/config.json` when it carries its own.
+    {
+      id: 'detect-config-cross-project', verb: 'detect', workspace: 'detect-config',
+      setup: (ws) => {
+        const other = path.join(ws, 'other-repo');
+        fs.mkdirSync(path.join(other, '.git'), { recursive: true });
+        fs.mkdirSync(path.join(other, '.impeccable'), { recursive: true });
+        fs.writeFileSync(path.join(other, '.impeccable', 'config.json'), '{}\n');
+        fs.copyFileSync(
+          path.join(FIXTURES, 'blinking-cursor.html'),
+          path.join(other, 'blinking-cursor.html'),
+        );
+      },
+      args: ['--json', 'other-repo/blinking-cursor.html'],
+    },
 
     // #1001: CSS var() fallbacks in a declared font stack are real design
     // system fonts, not variable names split at the fallback comma.

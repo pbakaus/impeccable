@@ -173,6 +173,18 @@ describe('stage flow helpers', () => {
     draft = setRegionReclassify(draft, 'headline', { kind: 'plate' });
     expect(sendLabel(packet, draft)).toBe('Send notes (1 note, 1 to become an image)');
   });
+  test('sendStatusText states decisions are not sent yet for every submittable and pending state', async () => {
+    const { sendStatusText } = await import('./plan-model');
+    let draft = newPlanDraft(packet);
+    expect(sendStatusText(packet, draft)).toEqual({ lead: 'Not sent yet.', detail: '3 still to decide.' });
+    for (const c of packet.components) draft = decide(draft, c, 'approve');
+    expect(sendStatusText(packet, draft)).toEqual({ lead: 'Not sent yet.', detail: 'Approval confirms nothing is missing from the comp.' });
+    draft = decide(draft, figure, 'revise', { feedback: 'Warmer' });
+    expect(sendStatusText(packet, draft)).toEqual({ lead: 'Not sent yet.', detail: 'The agent applies your notes and opens a new round.' });
+    draft = clearDecision(draft, rule.id);
+    expect(sendStatusText(packet, draft)).toEqual({ lead: 'Not sent yet.', detail: '1 undecided stay open. The agent applies your notes and opens a new round.' });
+    expect(sendStatusText(packet, draft, 'review is stale: comp changed')).toEqual({ lead: '', detail: 'This round can no longer be sent.' });
+  });
 });
 
 describe('split into layers', () => {

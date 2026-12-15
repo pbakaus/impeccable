@@ -36,6 +36,7 @@ jobs:
   changes:
     runs-on: namespace-profile-impeccable
     outputs:
+      oracle: ${{ steps.plan.outputs.oracle }}
       core: ${{ steps.plan.outputs.core }}
       rust: ${{ steps.plan.outputs.rust }}
       detector: ${{ steps.plan.outputs.detector }}
@@ -85,6 +86,17 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 
+      - name: Cache Bun downloads
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        with:
+          path: ~/.bun/install/cache
+
+      - name: Cache Puppeteer browser
+        if: matrix.node-version == 24 && needs.changes.outputs.detector == 'true'
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        with:
+          path: ~/.cache/puppeteer
+
       - name: Install dependencies
         run: bun install
 
@@ -92,11 +104,11 @@ jobs:
         run: bun run test:core
 
       - name: Install Puppeteer browser
-        if: needs.changes.outputs.detector == 'true'
+        if: matrix.node-version == 24 && needs.changes.outputs.detector == 'true'
         run: bunx puppeteer browsers install chrome
 
       - name: Run detector tests
-        if: needs.changes.outputs.detector == 'true'
+        if: matrix.node-version == 24 && needs.changes.outputs.detector == 'true'
         run: bun run test:detector
 
       - name: Run live unit tests
@@ -111,39 +123,40 @@ jobs:
         run: bun run build
 
       - name: Validate VS Code package
+        if: matrix.node-version == 24
         run: bunx --package @vscode/vsce@3.9.2 vsce package --no-dependencies
         working-directory: dist/vscode
 
       # `bun run build:extension` runs `cargo xtask bundle`: the rule core
       # compiled to wasm plus the page JS in browser-bundle/.
       - name: Install the pinned toolchain
-        if: needs.changes.outputs.detector == 'true'
+        if: matrix.node-version == 24 && needs.changes.outputs.detector == 'true'
         run: rustup show && rustup target add wasm32-unknown-unknown
 
       - name: Cache Rust on the Namespace cache volume
         uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
-        if: needs.changes.outputs.detector == 'true'
+        if: matrix.node-version == 24 && needs.changes.outputs.detector == 'true'
         with:
           cache: rust
 
       - name: Install wasm-pack
-        if: needs.changes.outputs.detector == 'true'
+        if: matrix.node-version == 24 && needs.changes.outputs.detector == 'true'
         run: cargo install wasm-pack --locked
 
       # wasm-pack fetches wasm-bindgen and binaryen (wasm-opt) from GitHub
       # releases on first use; cached, a GitHub release outage cannot fail the build.
       - name: Cache wasm-pack tools
-        if: needs.changes.outputs.detector == 'true'
+        if: matrix.node-version == 24 && needs.changes.outputs.detector == 'true'
         uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
         with:
           path: ~/.cache/.wasm-pack
 
       - name: Build extension
-        if: needs.changes.outputs.detector == 'true'
+        if: matrix.node-version == 24 && needs.changes.outputs.detector == 'true'
         run: bun run build:extension
 
       - name: Lint Firefox extension (web-ext)
-        if: needs.changes.outputs.detector == 'true'
+        if: matrix.node-version == 24 && needs.changes.outputs.detector == 'true'
         # Pinned for reproducible CI. Fails on AMO errors; innerHTML style
         # warnings in the panel renderer are non-blocking and not promoted to
         # errors here.
@@ -159,7 +172,7 @@ jobs:
       # whatever wasm-pack and wasm-opt the runner installed, so diffing it
       # would fail on toolchain drift rather than on a real change.
       - name: Verify the tracked rule registry is current
-        if: needs.changes.outputs.detector == 'true'
+        if: matrix.node-version == 24 && needs.changes.outputs.detector == 'true'
         run: git diff --exit-code -- crates/live/assets/antipatterns.json
 
       - name: Verify generated tracked outputs
@@ -181,13 +194,30 @@ jobs:
 
   # The Rust workspace: the engine binary, the rule core, and every crate
   # behind them. Everything builds from source with no downloads.
-  rust:
+  rust-shard:
+    name: rust (${{ matrix.shard }}/4)
     runs-on: namespace-profile-impeccable
     needs: changes
     if: needs.changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      IMPECCABLE_MAX_CONCURRENT_BROWSERS: "4"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install Vue regression compiler
+        run: |
+          npm install --prefix "$RUNNER_TEMP/vue-compiler" --ignore-scripts --no-audit --no-fund @vue/compiler-sfc@3.5.44
+          echo "IMPECCABLE_TEST_VUE_MODULES=$RUNNER_TEMP/vue-compiler/node_modules" >> "$GITHUB_ENV"
 
       # rust-toolchain.toml names the channel; `rustup show` installs it.
       # Never override the toolchain here.
@@ -199,35 +229,86 @@ jobs:
         with:
           cache: rust
 
-      # A version bump that leaves Cargo.lock behind breaks every `cargo build
-      # --locked` (the 0.1.35 bump did, REN-2842). Fails before the build.
       - name: Cargo.lock matches the manifests
+        if: matrix.shard == 1
         run: |
           if ! cargo metadata --locked --format-version 1 > /dev/null; then
             echo "::error title=Stale Cargo.lock::Cargo.lock does not match the workspace manifests. Run cargo update -w --offline and commit Cargo.lock."
             exit 1
           fi
 
-      - name: Build
-        run: cargo build --workspace --all-targets
+      - name: Install nextest
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: nextest
+      - name: Select Rust packages
+        id: packages
+        run: node scripts/ci-rust-packages.mjs
+      - name: Test shard
+        env:
+          RUST_PACKAGES: ${{ steps.packages.outputs.rust_packages }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$RUST_PACKAGES"
+          cargo nextest run --no-fail-fast --partition count:${{ matrix.shard }}/4 "${packages[@]}"
+      - name: Test documentation
+        if: matrix.shard == 1
+        env:
+          RUST_PACKAGES: ${{ steps.packages.outputs.rust_packages }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$RUST_PACKAGES"
+          cargo test --doc "${packages[@]}"
+      - name: Check all targets
+        if: matrix.shard == 1
+        env:
+          RUST_PACKAGES: ${{ steps.packages.outputs.rust_packages }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$RUST_PACKAGES"
+          cargo check --all-targets "${packages[@]}"
 
-      - name: Test
-        run: cargo test --workspace
+  rust:
+    runs-on: namespace-profile-impeccable
+    needs: [changes, rust-shard]
+    if: always() && needs.changes.outputs.rust == 'true'
+    steps:
+      - name: Verify Rust shards
+        env:
+          SHARD_RESULT: ${{ needs.rust-shard.result }}
+        run: test "$SHARD_RESULT" = success
 
   # The engine ships a windows-x64 binary (release-engine.yml), so the
   # workspace has to build and pass its own tests there. Tests that need a
   # browser or the oracle skip when those are absent.
-  rust-windows:
+  rust-windows-shard:
+    name: rust-windows (${{ matrix.shard }}/3)
     runs-on: namespace-profile-impeccable-windows
     needs: changes
     if: needs.changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      IMPECCABLE_MAX_CONCURRENT_BROWSERS: "3"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install Vue regression compiler
+        shell: pwsh
+        run: |
+          npm install --prefix "$env:RUNNER_TEMP/vue-compiler" --ignore-scripts --no-audit --no-fund @vue/compiler-sfc@3.5.44
+          "IMPECCABLE_TEST_VUE_MODULES=$env:RUNNER_TEMP/vue-compiler/node_modules" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Install the pinned toolchain
         run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --workspace --all-targets
       # The default TEMP is on the image's C: drive. Every browser test starts
       # Chrome on a new profile there, and with several starting at once that
       # disk queues 30 to 40 requests deep for 20 s at a stretch: profile
@@ -257,7 +338,55 @@ jobs:
             & $chrome --headless=new --no-sandbox --disable-gpu "--user-data-dir=$profile" --dump-dom about:blank | Out-Null
           }
           exit 0
-      - run: cargo test --workspace --no-fail-fast
+      - name: Install nextest
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: nextest
+      - name: Select Rust packages
+        id: packages
+        run: node scripts/ci-rust-packages.mjs
+      - name: Cargo.lock matches the manifests
+        if: matrix.shard == 1
+        shell: pwsh
+        run: |
+          cargo metadata --locked --format-version 1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test shard
+        env:
+          RUST_PACKAGES: ${{ steps.packages.outputs.rust_packages }}
+        shell: pwsh
+        run: |
+          $packages = $env:RUST_PACKAGES -split ' '
+          cargo nextest run --no-fail-fast --partition count:${{ matrix.shard }}/3 @packages
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test documentation
+        if: matrix.shard == 1
+        env:
+          RUST_PACKAGES: ${{ steps.packages.outputs.rust_packages }}
+        shell: pwsh
+        run: |
+          $packages = $env:RUST_PACKAGES -split ' '
+          cargo test --doc @packages
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check all targets
+        if: matrix.shard == 1
+        env:
+          RUST_PACKAGES: ${{ steps.packages.outputs.rust_packages }}
+        shell: pwsh
+        run: |
+          $packages = $env:RUST_PACKAGES -split ' '
+          cargo check --all-targets @packages
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  rust-windows:
+    runs-on: namespace-profile-impeccable
+    needs: [changes, rust-windows-shard]
+    if: always() && needs.changes.outputs.rust == 'true'
+    steps:
+      - name: Verify Rust shards
+        env:
+          SHARD_RESULT: ${{ needs.rust-windows-shard.result }}
+        run: test "$SHARD_RESULT" = success
 
   # Loop, the designer serve module (`designer::imp`), and the Keychain store
   # compile only on macOS, so Linux and Windows CI never build or test them.
@@ -322,7 +451,7 @@ jobs:
       - name: Exercise the npm shim on its Node floor
         run: node --test tests/cli-shim.test.mjs
 
-  # Behavior gate: replays the tests/oracle/ goldens against a release build
+  # Behavior gate: replays the tests/oracle/ goldens against a CI build
   # of the engine from THIS checkout (so a PR is judged on its own source,
   # not on the last published binary). Without this job the oracle only ever
   # runs on developer laptops: tests/oracle.test.mjs skips cleanly when no
@@ -331,6 +460,8 @@ jobs:
     runs-on: namespace-profile-impeccable
     needs: changes
     if: needs.changes.outputs.oracle == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.new_work_e2e == 'true'
+    env:
+      IMPECCABLE_BIN: ${{ github.workspace }}/target/ci/impeccable
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -355,20 +486,36 @@ jobs:
           cache: rust
 
       - name: Build the engine from source
-        run: cargo build --release -p impeccable
+        run: cargo build --profile ci -p impeccable
 
-      - name: Replay oracle goldens
-        env:
-          IMPECCABLE_BIN: ${{ github.workspace }}/target/release/impeccable
-        run: node tests/oracle/run.mjs
+      - name: Cache Playwright Chromium
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        with:
+          path: ~/.cache/ms-playwright
 
       - name: Install review test browser
         run: bunx playwright install --with-deps chromium
 
-      - name: Verify review workflows and system themes
-        env:
-          IMPECCABLE_BIN: ${{ github.workspace }}/target/release/impeccable
-        run: node --test --test-timeout=180000 tests/new-work-e2e.test.mjs tests/review-theme.test.mjs
+      - name: Replay goldens and verify review workflows in parallel
+        shell: bash
+        run: |
+          node tests/oracle/run.mjs > "$RUNNER_TEMP/oracle.log" 2>&1 &
+          oracle_pid=$!
+          node --test --test-timeout=180000 tests/new-work-e2e.test.mjs tests/review-theme.test.mjs > "$RUNNER_TEMP/review.log" 2>&1 &
+          review_pid=$!
+          oracle_status=0
+          review_status=0
+          wait "$oracle_pid" || oracle_status=$?
+          wait "$review_pid" || review_status=$?
+          echo "::group::Oracle goldens (exit $oracle_status)"
+          cat "$RUNNER_TEMP/oracle.log"
+          echo "::endgroup::"
+          echo "::group::Review workflows (exit $review_status)"
+          cat "$RUNNER_TEMP/review.log"
+          echo "::endgroup::"
+          if [ "$oracle_status" -ne 0 ] || [ "$review_status" -ne 0 ]; then
+            exit 1
+          fi
 
   # Release-order guard (triage decision D4). Verifies that the engine release for
   # the pinned ENGINE_VERSION is fully published — the five dist binaries + .sha256
@@ -418,6 +565,8 @@ jobs:
     runs-on: namespace-profile-impeccable
     needs: changes
     if: needs.changes.outputs.cli_remote_e2e == 'true'
+    env:
+      IMPECCABLE_BIN: ${{ github.workspace }}/target/ci/impeccable
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -444,7 +593,7 @@ jobs:
           cache: rust
 
       - name: Build the engine
-        run: cargo build --release -p impeccable
+        run: cargo build --profile ci -p impeccable
 
       - name: Run remote CLI E2E smoke
         run: bun run test:cli-remote-e2e
@@ -465,6 +614,8 @@ jobs:
             fixtures: vite8-sveltekit-stateful
           - group: react
             fixtures: vite8-react-css-modules,vite8-react-insert,vite8-react-plain,vite8-react-pricing-cards
+    env:
+      IMPECCABLE_BIN: ${{ github.workspace }}/target/ci/impeccable
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -504,7 +655,7 @@ jobs:
           cache: rust
 
       - name: Build the engine
-        run: cargo build --release -p impeccable
+        run: cargo build --profile ci -p impeccable
 
       - name: Run live E2E tests
         run: bun run test:live-e2e
@@ -546,6 +697,8 @@ jobs:
             fixtures: vite8-react-radix-dialog,vite8-react-router-spa,vite8-react-styled-components,vite8-react-tabs
           - group: styling
             fixtures: vite8-react-tailwindv3,vite8-react-tailwindv4,vite8-react-ts,vite8-react-tsx-repeated-aside,vite8-react-unocss,vite8-react-vanilla-extract
+    env:
+      IMPECCABLE_BIN: ${{ github.workspace }}/target/ci/impeccable
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -585,7 +738,7 @@ jobs:
           cache: rust
 
       - name: Build the engine
-        run: cargo build --release -p impeccable
+        run: cargo build --profile ci -p impeccable
 
       - name: Run live E2E tests
         run: bun run test:live-e2e
@@ -610,6 +763,7 @@ jobs:
     if: needs.changes.outputs.live_e2e_accept_cleanup == 'true'
     timeout-minutes: 15
     env:
+      IMPECCABLE_BIN: ${{ github.workspace }}/target/ci/impeccable
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
     steps:
@@ -665,7 +819,7 @@ jobs:
 
       - name: Build the engine
         if: ${{ env.ANTHROPIC_API_KEY != '' || env.DEEPSEEK_API_KEY != '' }}
-        run: cargo build --release -p impeccable
+        run: cargo build --profile ci -p impeccable
 
       - name: Run accept cleanup regression
         if: ${{ env.ANTHROPIC_API_KEY != '' || env.DEEPSEEK_API_KEY != '' }}
@@ -683,6 +837,7 @@ jobs:
     if: needs.changes.outputs.live_svelte_adapter_deepseek == 'true'
     timeout-minutes: 25
     env:
+      IMPECCABLE_BIN: ${{ github.workspace }}/target/ci/impeccable
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
     steps:
       - name: Skip without DeepSeek key
@@ -737,7 +892,7 @@ jobs:
 
       - name: Build the engine
         if: ${{ env.DEEPSEEK_API_KEY != '' }}
-        run: cargo build --release -p impeccable
+        run: cargo build --profile ci -p impeccable
 
       - name: Run Svelte adapter DeepSeek sweep
         if: ${{ env.DEEPSEEK_API_KEY != '' }}

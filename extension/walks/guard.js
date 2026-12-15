@@ -35,7 +35,8 @@
 //     own press or key there (trusted, heard in the walk's world), so their own sign-in goes through and a page's
 //     timer does not (driver.js `holding`).
 //   - saving or sending files: a download the tab starts is cancelled and its file removed; a file picker never
-//     opens; a native dialog is dismissed. The one file a walk ever gives a page is a plain square drawn in code
+//     opens; a native dialog is dismissed, but for an alert and the confirm of a press the person said Yes to
+//     (driver.js `Page.javascriptDialogOpening`). The one file a walk ever gives a page is a plain square drawn in code
 //     (driver.js `upload`): the op says where, never which file.
 // And it fails closed: a walked tab seen anywhere it should not be loses the debugger at once, which ends the walk;
 // network rules Chrome won't take end it too, with the last ones left up (net-hold.js); and no op acts until the guard
@@ -79,6 +80,8 @@
 // request, but lands the tab on Chrome's error page and cannot tell an origin from a port without one rule each.
 // `webNavigation` only hears of a navigation after the request has left. `Page.setDownloadBehavior` is refused to an
 // extension ("browser-level command"), hence `chrome.downloads`.
+
+import { BUILD } from '../shared/build.js';
 
 function refuse(message) {
   const err = new Error(message);
@@ -129,6 +132,7 @@ export function isLoopLiveOrigin(url) {
  * host. Plain `localhost` stays walkable: it is where a person's own app runs.
  */
 const OWN_HOSTS = [/^(.+\.)?impeccable\.reviews$/, /^.+\.impeccable\.style$/, /^(.+\.)?impeccable-staging\.style$/, /^(app|api)\.localhost$/];
+const DEV_LOCAL_HOSTS = /^(app|api)\.localhost$/;
 const OWN_PATHS = ['/app/oauth/authorize'];
 
 /**
@@ -182,17 +186,20 @@ function routed(pathname) {
 
 /**
  * Whether an address is one of our own app's pages that a walk never opens. `agent`: the person's own agent, for
- * which the staging app's other pages are not refused.
+ * which the staging app's other pages are not refused; in unpacked developer builds (`devHosts`), `app.localhost` and
+ * `api.localhost` are also reachable for the person's own agent (never in the store build, and never `/app/oauth/authorize`).
  */
-export function isOwnPage(url, agent = false) {
+export function isOwnPage(url, agent = false, devHosts = BUILD.devHosts) {
   let parsed;
   try { parsed = new URL(url); } catch { return false; }
   const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
-  const path = parsed.pathname.replace(/\/+$/, '');
+  const route = routed(parsed.pathname);
+  if (route === null) return true;
+  const path = route.replace(/\/+$/, '');
   if (OWN_PATHS.some((own) => path === own || path.startsWith(`${own}/`))) return true;
+  if (agent && devHosts && DEV_LOCAL_HOSTS.test(host) && (parsed.protocol === 'http:' || parsed.protocol === 'https:')) return false;
   if (agent && host === STAGING_APP && parsed.protocol === 'https:' && !parsed.port) {
-    const route = routed(parsed.pathname);
-    return route === null || STAGING_REFUSED.some((refused) => refused.test(route));
+    return STAGING_REFUSED.some((refused) => refused.test(route));
   }
   return OWN_HOSTS.some((own) => own.test(host));
 }

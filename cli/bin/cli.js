@@ -31,6 +31,15 @@ const ASSET = `impeccable-${TARGET}${OS === 'windows' ? '.exe' : ''}`;
 const URL = `${BASE}/engine-v${VERSION}/${ASSET}`;
 const MANIFEST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'skill', 'scripts', 'engine-checksums.txt');
 const STAMP = `${CACHED}.verified`;
+const SELF_PATH = (() => {
+  const self = fileURLToPath(import.meta.url);
+  try { return fs.realpathSync(self); } catch { return self; }
+})();
+const MAX_SHIM_DEPTH = 3;
+
+function isSelf(p) {
+  try { return fs.realpathSync(p) === SELF_PATH; } catch { return false; }
+}
 
 function exists(p) { try { return !!p && fs.statSync(p).isFile(); } catch { return false; } }
 function runnable(p) {
@@ -98,15 +107,61 @@ async function download() {
   try { fs.writeFileSync(STAMP, `${expected} ${buf.length}\n`); } catch { /* next run hashes again */ }
   return CACHED;
 }
+function isSymlink(p) {
+  try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; }
+}
+function seedCacheFromPackage(fromPkg) {
+  if (!VERSION || process.env.IMPECCABLE_NO_ENGINE_CONSOLIDATION) return;
+  const expected = expectedDigest();
+  if (!expected) return;
+  if (exists(CACHED) && stampValid([expected])) return;
+  try {
+    const binDir = path.dirname(path.dirname(CACHED));
+    const verDir = path.dirname(CACHED);
+    if (isSymlink(CACHE_ROOT) || isSymlink(binDir) || isSymlink(verDir) || isSymlink(CACHED) || isSymlink(STAMP)) return;
+    const buf = fs.readFileSync(fromPkg);
+    if (createHash('sha256').update(buf).digest('hex') !== expected) return;
+    fs.mkdirSync(verDir, { recursive: true });
+    const tmp = `${CACHED}.part.${process.pid}`;
+    try {
+      fs.writeFileSync(tmp, buf, { mode: 0o755, flag: 'wx' });
+      fs.renameSync(tmp, CACHED);
+    } catch (err) {
+      try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
+      throw err;
+    }
+    const stampTmp = `${STAMP}.part.${process.pid}`;
+    try {
+      fs.writeFileSync(stampTmp, `${expected} ${buf.length}\n`, { mode: 0o644, flag: 'wx' });
+      fs.renameSync(stampTmp, STAMP);
+    } catch (err) {
+      try { fs.rmSync(stampTmp, { force: true }); } catch { /* best effort */ }
+    }
+  } catch { /* best effort: read-only cache never breaks the CLI */ }
+}
 async function locate() {
   const envBin = process.env.IMPECCABLE_BIN;
   if (envBin) {
-    if (runnable(envBin)) return envBin;
-    process.stderr.write(`impeccable: IMPECCABLE_BIN is set to ${envBin} but it is not executable; refusing to fall back\n`);
-    process.exit(127);
+    if (!runnable(envBin)) {
+      process.stderr.write(`impeccable: IMPECCABLE_BIN is set to ${envBin} but it is not executable; refusing to fall back\n`);
+      process.exit(127);
+    }
+    if (isSelf(envBin)) {
+      process.stderr.write(`impeccable: IMPECCABLE_BIN is set to ${envBin}, which resolves to this npm CLI shim rather than a native engine binary; unset IMPECCABLE_BIN or point it to a native engine binary (refusing to fall back)\n`);
+      process.exit(127);
+    }
+    const depth = Number.parseInt(process.env.IMPECCABLE_SHIM_DEPTH || '0', 10);
+    if (Number.isFinite(depth) && depth >= MAX_SHIM_DEPTH) {
+      process.stderr.write(`impeccable: IMPECCABLE_BIN (${envBin}) recursed back into the npm CLI shim; unset IMPECCABLE_BIN or point it to a native engine binary (refusing to fall back)\n`);
+      process.exit(127);
+    }
+    return envBin;
   }
   const fromPkg = fromPackage();
-  if (exists(fromPkg)) return fromPkg;
+  if (exists(fromPkg)) {
+    seedCacheFromPackage(fromPkg);
+    return fromPkg;
+  }
   if (exists(CACHED)) {
     // Windows on ARM runs x64 binaries, and the launchers fall back to that asset.
     const accepted = [expectedDigest(), TARGET === 'windows-arm64' && expectedDigest('impeccable-windows-x64.exe')].filter(Boolean);
@@ -138,9 +193,23 @@ if (!bin) {
   );
   process.exit(127);
 }
+// How the binary spells itself in the commands it prints. A package published
+// to the beta dist-tag names its own version, because plain `npx impeccable`
+// runs the stable package, which may not have the verb at all. Not `@beta`:
+// promotion moves `latest` to this same tarball, publishConfig and all, and a
+// stable install must never send its commands to whatever beta ships next.
+const SELF = pkg.publishConfig?.tag === 'beta' ? `npx impeccable@${pkg.version}` : 'npx impeccable';
+const childEnv = { IMPECCABLE_SELF: SELF, ...process.env, IMPECCABLE_CLI_VERSION: pkg.version };
+if (process.env.IMPECCABLE_BIN) {
+  const depth = Number.parseInt(process.env.IMPECCABLE_SHIM_DEPTH || '0', 10);
+  childEnv.IMPECCABLE_SHIM_DEPTH = String((Number.isFinite(depth) && depth > 0 ? depth : 0) + 1);
+}
+if (exists(MANIFEST) && !childEnv.IMPECCABLE_ENGINE_MANIFEST) {
+  childEnv.IMPECCABLE_ENGINE_MANIFEST = MANIFEST;
+}
 const result = spawnSync(bin, argv, {
   stdio: 'inherit',
-  env: { IMPECCABLE_SELF: 'npx impeccable', ...process.env, IMPECCABLE_CLI_VERSION: pkg.version },
+  env: childEnv,
 });
 if (result.error) {
   process.stderr.write(`impeccable: failed to run ${bin}: ${result.error.message}\n`);

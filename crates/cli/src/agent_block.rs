@@ -15,8 +15,10 @@ pub(crate) const END: &str = "<!-- impeccable end -->";
 /// The taste block before REN-2056: read as the taste switch, removed on the next write.
 const OLD_TASTE: (&str, &str) = ("<!-- impeccable:taste -->", "<!-- /impeccable:taste -->");
 
-/// Ask through Loop rather than in a terminal.
+/// Ask through Loop rather than in a terminal (harnesses that also run `designer --wait`).
 pub(crate) const LOOP: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
+/// Ask through Loop without the Claude Code / Antigravity `designer --wait` sentence (for Codex / AGENTS.md).
+pub(crate) const LOOP_PLAIN: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
 /// Matches the MCP server's own instruction text.
 pub(crate) const TASTE: &str = "Before UI work: taste.get with focus web, slides or motion (or impeccable taste --focus <kind>). Record the person's design calls with taste.note (or impeccable taste note).";
 
@@ -43,8 +45,8 @@ type Result<T> = std::result::Result<T, String>;
 const ALIASES: &[(&str, &str)] = &[
     // Before the agent kept `designer --wait` running beside its dev server (REN-2916, 9 Dec).
     ("loop", "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. If you start a dev server for a local site the person wants to iterate on, run impeccable designer, or better, have a dedicated sub-agent run it and take their design requests through Loop."),
-    // Before Live's designer started itself (REN-2916).
-    ("loop", "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."),
+    // Earlier wording before Live's designer sentence, also used as the plain form in AGENTS.md.
+    ("loop", LOOP_PLAIN),
     ("loop", "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."),
     ("loop", "When you need a person's decision or input, use needs_you.post (Impeccable) instead of asking in chat or a built-in question tool. If needs_you says Loop isn't connected, ask normally."),
     ("taste", "Impeccable Taste: before design or UI work, call the impeccable MCP's taste.get once per task (pass since: the rev it last returned, only while those rules are still in your context) and follow its rules; say \"Applied your taste: <rule>\" when one shaped a choice. When the person makes or corrects a design call, record it with taste.note and the lasting rule."),
@@ -141,16 +143,29 @@ fn remove(text: &str, start: &str, end: &str) -> Result<Option<String>> {
     Ok(Some(format!("{before}{after}")))
 }
 
+/// Choose the `loop` wording for a rule file: `AGENTS.md` / `AGENTS.override.md` (Codex, opencode)
+/// omit the Claude Code / Antigravity `designer --wait` sentence.
+fn loop_line_for_path(path: &Path) -> &'static str {
+    match path.file_name().and_then(|n| n.to_str()) {
+        Some("AGENTS.md" | "AGENTS.override.md") => LOOP_PLAIN,
+        _ => LOOP,
+    }
+}
+
 /// `text` with exactly the switches `on` (plus any lines it doesn't know): the block
 /// replaced in place, appended after a blank line, or taken out when nothing is left;
 /// and the old taste block folded in.
 pub(crate) fn with_switches(text: &str, on: &[&str]) -> Result<String> {
+    with_switches_for(text, on, LOOP)
+}
+
+fn with_switches_for(text: &str, on: &[&str], loop_line: &str) -> Result<String> {
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let others = other_lines(text)?;
     let mut lines: Vec<String> = CATALOG
         .iter()
         .filter(|(id, _, _)| on.contains(id))
-        .map(|(_, _, l)| l.to_string())
+        .map(|(id, _, l)| if *id == "loop" { loop_line.to_string() } else { (*l).to_string() })
         .collect();
     lines.extend(others);
     let block = format!("{START}{nl}{}{nl}{END}", lines.join(nl));
@@ -261,7 +276,7 @@ fn write_switches_unlocked(path: &Path, on: &[&str]) -> Result<bool> {
         return Ok(false);
     }
     let before = before.unwrap_or_default();
-    let after = with_switches(&before, on)?;
+    let after = with_switches_for(&before, on, loop_line_for_path(path))?;
     if after == before {
         return Ok(false);
     }
@@ -338,7 +353,7 @@ fn set_unlocked(path: &Path, id: &str, on: bool) -> Result<bool> {
     } else {
         &before
     };
-    let after = with_switches(base, &ids)?;
+    let after = with_switches_for(base, &ids, loop_line_for_path(path))?;
     if after == before {
         return Ok(false);
     }
@@ -475,7 +490,8 @@ fn exclude(path: &Path) -> Result<()> {
     fs::write(&file, out).map_err(|e| e.to_string())
 }
 
-/// One line per installed agent: its user-level rule file and the switches on in it.
+/// One line per installed agent: its user-level rule file (or Claude Code's user-level
+/// SessionStart hook) and the switches on in it.
 pub(crate) fn listing(io: &impeccable_common::Io) -> String {
     let home = PathBuf::from(impeccable_context::util::homedir(&io.env));
     let mut files: Vec<(&str, PathBuf, Option<String>)> =
@@ -483,19 +499,57 @@ pub(crate) fn listing(io: &impeccable_common::Io) -> String {
     if let Some(cursor) = cursor_personal_file(io) {
         files.push(("Grok Build", cursor, Some(format!("this repository's {CURSOR_RULE}"))));
     }
-    if files.is_empty() {
+    let claude = crate::switch_sync::claude_root(io).filter(|r| r.is_dir());
+    if files.is_empty() && claude.is_none() {
         return "No agent's user-level rule file found.\n".into();
     }
+    let show_path = |file: &Path| {
+        file.strip_prefix(&home)
+            .map_or_else(|_| file.display().to_string(), |r| format!("~/{}", r.display()))
+    };
     let mut out = String::new();
     for (name, file, label) in files {
-        let shown = label.unwrap_or_else(|| {
-            file.strip_prefix(&home).map_or_else(|_| file.display().to_string(), |r| format!("~/{}", r.display()))
-        });
+        let shown = label.unwrap_or_else(|| show_path(&file));
         out.push_str(&match switches_in(&file) {
             Ok(ids) if ids.is_empty() => format!("{name} ({shown}): none\n"),
             Ok(ids) => format!("{name} ({shown}): {}\n", ids.join(", ")),
             Err(e) => format!("{name} ({shown}): unreadable, {e}\n"),
         });
+    }
+    if let Some(root) = claude {
+        let shown = show_path(&root.join("settings.json"));
+        if crate::switch_sync::claude_user_hook_wired(io, &root) {
+            let mut ids: Vec<String> = impeccable_account::switches::cached_read(
+                io,
+                None,
+                std::time::Instant::now(),
+            )
+            .map(|r| impeccable_account::switches::in_force(r).1)
+            .unwrap_or_default();
+            if crate::loop_connect::taste_enabled_for(io, "claude", &root)
+                && !ids.iter().any(|i| i == "taste")
+            {
+                ids.push("taste".into());
+            }
+            if crate::loop_connect::loop_enabled_for(io, "claude", &root)
+                && !ids.iter().any(|i| i == "loop")
+            {
+                ids.push("loop".into());
+            }
+            let active: Vec<&str> = CATALOG
+                .iter()
+                .filter(|(id, _, _)| ids.iter().any(|i| i == id))
+                .map(|(id, _, _)| *id)
+                .collect();
+            let summary = if active.is_empty() {
+                "wired".to_string()
+            } else {
+                active.join(", ")
+            };
+            out.push_str(&format!("Claude Code (SessionStart hook in {shown}): {summary}\n"));
+        } else {
+            out.push_str(&format!("Claude Code (SessionStart hook in {shown}): none\n"));
+        }
     }
     out
 }
@@ -663,5 +717,97 @@ mod tests {
         let all: Vec<&str> = CATALOG.iter().map(|(id, _, _)| *id).collect();
         let block = with_switches("", &all).unwrap();
         assert!(block.len() <= 1600, "{} bytes", block.len());
+    }
+
+    #[test]
+    fn agents_md_omits_claude_antigravity_prose_and_upgrades_existing_block() {
+        let dir = std::env::temp_dir().join(format!("agent-block-codex-loop-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let agents_md = dir.join("AGENTS.md");
+        let gemini_md = dir.join("GEMINI.md");
+
+        // Fresh write into AGENTS.md uses LOOP_PLAIN without the Claude/Antigravity sentence.
+        assert!(set(&agents_md, "loop", true).unwrap());
+        let text = fs::read_to_string(&agents_md).unwrap();
+        assert!(text.contains(LOOP_PLAIN), "{text}");
+        assert!(!text.contains("In Claude Code or Antigravity"), "{text}");
+        assert!(!set(&agents_md, "loop", true).unwrap(), "second write must be idempotent");
+        assert!(present(&agents_md, "loop"));
+
+        // An older AGENTS.md carrying the full LOOP line migrates cleanly to LOOP_PLAIN.
+        fs::write(&agents_md, format!("{START}\n{LOOP}\n{END}\n")).unwrap();
+        assert!(set(&agents_md, "loop", true).unwrap());
+        let migrated = fs::read_to_string(&agents_md).unwrap();
+        assert_eq!(migrated, format!("{START}\n{LOOP_PLAIN}\n{END}\n"));
+
+        // GEMINI.md (Antigravity) keeps the full LOOP line.
+        assert!(set(&gemini_md, "loop", true).unwrap());
+        assert!(fs::read_to_string(&gemini_md).unwrap().contains(LOOP));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listing_reports_claude_code_session_start_hook() {
+        let dir = std::env::temp_dir().join(format!("agent-block-listing-claude-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let claude = dir.join(".claude");
+        let codex = dir.join(".codex");
+        let env = std::collections::HashMap::from([
+            ("HOME".to_string(), dir.display().to_string()),
+            ("USERPROFILE".to_string(), dir.display().to_string()),
+            ("IMPECCABLE_HOME".to_string(), dir.join(".impeccable").display().to_string()),
+            ("IMPECCABLE_ACCOUNT_URL".to_string(), "https://api.impeccable.style".to_string()),
+            ("CLAUDE_CONFIG_DIR".to_string(), claude.display().to_string()),
+            ("CODEX_HOME".to_string(), codex.display().to_string()),
+        ]);
+        let (io, _) = impeccable_common::Io::captured("", dir.clone(), env);
+
+        // When neither ~/.codex nor ~/.claude exists, Claude is NOT listed.
+        assert_eq!(listing(&io), "No agent's user-level rule file found.\n");
+
+        fs::create_dir_all(&claude).unwrap();
+        fs::create_dir_all(&codex).unwrap();
+        let before = listing(&io).replace('\\', "/");
+        assert!(before.contains("Codex (~/.codex/AGENTS.md): none\n"), "{before}");
+        assert!(
+            before.contains("Claude Code (SessionStart hook in ~/.claude/settings.json): none\n"),
+            "{before}"
+        );
+
+        let bin = dir.join(".impeccable/bin/mcp");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, "#!/bin/sh\n").unwrap();
+        crate::claude_session::set(&claude, Some(&crate::claude_session::command(&bin))).unwrap();
+        let wired = listing(&io).replace('\\', "/");
+        assert!(
+            wired.contains("Claude Code (SessionStart hook in ~/.claude/settings.json): wired\n"),
+            "{wired}"
+        );
+
+        // Cached personal How we build switches appear on Claude's row in catalog order.
+        let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
+        impeccable_account::store::private_dir(&account.dir()).unwrap();
+        let cached = serde_json::json!({
+            "issuer": account.issuer,
+            "fetchedAt": impeccable_account::session::now(),
+            "remote": { "rev": 1, "me": ["a11y", "browser"], "team": [], "teamSet": false }
+        });
+        impeccable_account::store::write_private(
+            &account.dir().join("agent-lines-personal.json"),
+            cached.to_string().as_bytes(),
+        )
+        .unwrap();
+        let with_switches = listing(&io).replace('\\', "/");
+        assert!(
+            with_switches.contains(
+                "Claude Code (SessionStart hook in ~/.claude/settings.json): browser, a11y\n"
+            ),
+            "{with_switches}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

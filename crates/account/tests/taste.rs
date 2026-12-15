@@ -70,11 +70,14 @@ fn refresh_sanitizes_limits_revalidates_and_deletes() {
     taste::run_refresh(&[], &mut io);
     assert_eq!(read(), refreshed);
     for status in [404, 403] {
+        // Each 403/404 pauses background refresh for the current login; sign in cleanly per case.
+        login(&io.env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
         std::fs::write(&path, refreshed.to_string()).unwrap();
         fake.route("GET", "/cli/v1/taste", status, vec![], "");
         taste::run_refresh(&[], &mut io);
         assert!(!path.exists());
     }
+    login(&io.env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
     std::fs::write(&path, refreshed.to_string()).unwrap();
     io.env.insert("IMPECCABLE_NO_TASTE".into(), "1".into());
     assert!(!taste::wanted(&io));
@@ -87,6 +90,7 @@ fn refresh_sanitizes_limits_revalidates_and_deletes() {
     assert_eq!(read(), refreshed);
     // A pause answers 200 with no rules: the old rules leave the copy at once.
     for state in ["paused", "plan", "empty"] {
+        login(&io.env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
         std::fs::write(&path, refreshed.to_string()).unwrap();
         fake.route("GET", "/cli/v1/taste", 200, vec![], json!({"version": 1, "state": state, "rules": []}).to_string());
         taste::run_refresh(&[], &mut io);
@@ -253,7 +257,12 @@ fn foreground_reads_revalidate_print_rules_say_and_rev_and_report_unchanged() {
     assert_eq!(taste::run(&["--focus=slides".into()], &mut read_io), 0);
     let text = String::from_utf8_lossy(&cap.stdout.borrow()).to_string();
     assert!(text.find("Personal rule").unwrap() < text.find("Repository rule").unwrap());
-    assert!(text.contains("Applied your taste: <rule>") && text.contains("rev: rev-1"));
+    assert!(!text.contains("<rule>") && !text.contains("<the rule>"), "{text}");
+    assert!(
+        text.contains("When a choice follows one of these rules, say \"Applied your taste:\" followed by the rule.")
+            && text.contains("rev: rev-1"),
+        "{text}"
+    );
     io.env.insert("IMPECCABLE_NO_TASTE".into(), "1".into());
     let (mut read_io, cap) = Io::captured("", io.cwd.clone(), io.env.clone());
     assert_eq!(taste::run(&[], &mut read_io), 0);
@@ -298,12 +307,20 @@ fn apply_prints_right_after_say_only_when_the_server_sends_it() {
         text
     };
     let old = json!({"version":1,"state":"ready","rules":[{"id":"one","text":"Keep corners square.","direction":"prefer"}],
-        "say":"Applied your taste: <rule>"});
-    // An old server: exactly what the CLI printed before `apply` existed.
+        "say":"Applied your taste: <the rule>"});
+    let expected_say = "When a choice follows one of these rules, say \"Applied your taste:\" followed by the rule.";
+    // An old server: text frames the `say` placeholder cleanly; JSON keeps the server's `say` verbatim.
     fake.route("GET", "/cli/v1/taste", 200, vec![("etag", "rev-1".into())], old.to_string());
-    assert_eq!(read(&[]), "- Prefer: Keep corners square.\nApplied your taste: <rule>\nrev: rev-1\n");
+    assert_eq!(read(&[]), format!("- Prefer: Keep corners square.\n{expected_say}\nrev: rev-1\n"));
     assert_eq!(serde_json::from_str::<Value>(&read(&["--json"])).unwrap(),
         json!({"state":"ready","rules":old["rules"],"repositoryRules":[],"say":old["say"],"rev":"rev-1","paused":false}));
+
+    // Empty taste never prints the `say` template in text mode.
+    let empty = json!({"version":1,"state":"empty","rules":[],"say":"Applied your taste: <the rule>"});
+    fake.route("GET", "/cli/v1/taste", 200, vec![("etag", "rev-empty".into())], empty.to_string());
+    assert_eq!(read(&[]), "Taste is empty.\nrev: rev-empty\n");
+    fake.route("GET", "/cli/v1/taste", 200, vec![("etag", "rev-1".into())], old.to_string());
+    let _ = read(&[]);
 
     // A cache written before `apply` existed fetches one full reply instead of trusting its ETag.
     let cached = account.home.join("taste.json");
@@ -313,11 +330,181 @@ fn apply_prints_right_after_say_only_when_the_server_sends_it() {
     let mut new = old.clone();
     new["apply"] = json!("Treat these rules as settled.");
     fake.route("GET", "/cli/v1/taste", 200, vec![("etag", "rev-2".into())], new.to_string());
-    assert_eq!(read(&[]), "- Prefer: Keep corners square.\nApplied your taste: <rule>\nTreat these rules as settled.\nrev: rev-2\n");
+    assert_eq!(read(&[]), format!("- Prefer: Keep corners square.\n{expected_say}\nTreat these rules as settled.\nrev: rev-2\n"));
     assert_eq!(fake.record.lock().unwrap().taste_reads.last().unwrap().1, None, "no ETag sent for a cache without apply");
     assert_eq!(serde_json::from_str::<Value>(&read(&["--json"])).unwrap()["apply"], new["apply"]);
     // A revalidated copy keeps it.
     fake.route("GET", "/cli/v1/taste", 304, vec![], "");
-    assert!(read(&[]).contains("<rule>\nTreat these rules as settled.\nrev: rev-2\n"));
+    assert!(read(&[]).contains(&format!("{expected_say}\nTreat these rules as settled.\nrev: rev-2\n")));
     assert_eq!(fake.record.lock().unwrap().taste_reads.last().unwrap().1.as_deref(), Some("rev-2"));
+}
+
+#[test]
+fn background_refresh_stops_for_beta_non_opt_in_plan_paused_and_auth_refusal() {
+    let fake = Fake::start();
+    let (mut io, account) = signed_in(&fake, "taste-bg-stop");
+    let path = account.home.join("taste.json");
+
+    // 1. User has not opted into Taste beta: server answers paused + beta line.
+    // Background polling stops across every focus even after fetchedAt ages past 60s.
+    fake.route(
+        "GET",
+        "/cli/v1/taste",
+        200,
+        vec![("etag", "\"beta-1\"".into())],
+        json!({
+            "version": 1,
+            "state": "paused",
+            "rules": [],
+            "beta": "Taste is in beta: turn it on from your Taste page."
+        })
+        .to_string(),
+    );
+    assert!(taste::wanted(&io));
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    let mut cached: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(cached["beta"], true);
+    cached["fetchedAt"] = 1.into();
+    std::fs::write(&path, cached.to_string()).unwrap();
+    for focus in [None, Some("web"), Some("slides"), Some("motion")] {
+        assert!(!taste::wanted_for(&io, focus), "beta non-opt-in must stop background polling for {focus:?}");
+    }
+    // A second detached worker must also skip the network for every pause reason, not only keychain.
+    let hits_after_beta = fake.hits("/cli/v1/taste");
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    assert_eq!(fake.hits("/cli/v1/taste"), hits_after_beta);
+
+    // 2. Explicit foreground `impeccable taste --focus web` once the person opts in clears the
+    // login-bound pause marker and restores scheduling even if whole `taste.json` still holds
+    // the old beta entry.
+    fake.route(
+        "GET",
+        "/cli/v1/taste",
+        200,
+        vec![("etag", "\"ready-1\"".into())],
+        json!({
+            "version": 1,
+            "state": "ready",
+            "rules": [{"id": "sq", "direction": "prefer", "text": "Square corners"}],
+            "say": ""
+        })
+        .to_string(),
+    );
+    let (mut fg_io, _) = Io::captured("", io.cwd.clone(), io.env.clone());
+    assert_eq!(taste::run(&["--focus".into(), "web".into()], &mut fg_io), 0);
+    assert!(taste::wanted(&io), "clearing the marker via foreground read must restore whole-taste scheduling");
+
+    // 2b. Plain `paused` reply also writes the login-bound marker and stops background workers.
+    fake.route(
+        "GET",
+        "/cli/v1/taste",
+        200,
+        vec![],
+        json!({ "version": 1, "state": "paused", "rules": [] }).to_string(),
+    );
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    assert!(!taste::wanted(&io));
+    let hits_after_paused = fake.hits("/cli/v1/taste");
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    assert_eq!(fake.hits("/cli/v1/taste"), hits_after_paused);
+
+    // Foreground recovery clears the paused marker again.
+    fake.route(
+        "GET",
+        "/cli/v1/taste",
+        200,
+        vec![("etag", "\"ready-2\"".into())],
+        json!({
+            "version": 1,
+            "state": "ready",
+            "rules": [{"id": "sq", "direction": "prefer", "text": "Square corners"}],
+            "say": ""
+        })
+        .to_string(),
+    );
+    let (mut fg_io2, _) = Io::captured("", io.cwd.clone(), io.env.clone());
+    assert_eq!(taste::run(&[], &mut fg_io2), 0);
+    let mut ready_cached: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    ready_cached["fetchedAt"] = 1.into();
+    std::fs::write(&path, ready_cached.to_string()).unwrap();
+    assert!(taste::wanted(&io));
+
+    // 3. Plan-ineligible reply stops background polling and subsequent workers.
+    fake.route(
+        "GET",
+        "/cli/v1/taste",
+        200,
+        vec![],
+        json!({ "version": 1, "state": "plan", "rules": [] }).to_string(),
+    );
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    assert!(!taste::wanted(&io));
+    assert!(!taste::wanted_for(&io, Some("web")));
+    let hits_after_plan = fake.hits("/cli/v1/taste");
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    assert_eq!(fake.hits("/cli/v1/taste"), hits_after_plan);
+
+    // 4. Auth/401/403 refusal stops background polling and workers until next interactive sign-in.
+    login(&io.env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
+    assert!(taste::wanted(&io));
+    fake.route("GET", "/cli/v1/taste", 403, vec![], json!({"error": "not_entitled"}).to_string());
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    assert!(!taste::wanted(&io), "403 must stop background retry loop until next sign-in");
+    let hits_after_403 = fake.hits("/cli/v1/taste");
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    assert_eq!(fake.hits("/cli/v1/taste"), hits_after_403);
+
+    // 4b. Lock contention must NOT record a keychain refusal pause.
+    login(&io.env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
+    assert!(taste::wanted(&io));
+    let held_lock = Store::new(&account).lock().unwrap();
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    drop(held_lock);
+    assert!(taste::wanted(&io), "lock contention must never pause background taste permanently");
+
+    // 5. Credential/keychain refusal (missing credentials while state.json says signed_in)
+    // stops both `wanted` and subsequent `run_refresh` calls until next interactive sign-in.
+    assert!(taste::wanted(&io));
+    std::fs::remove_file(account.dir().join("credentials.json")).unwrap();
+    let hits_before = fake.hits("/cli/v1/taste");
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    assert!(!taste::wanted(&io), "credential refusal must stop background scheduling");
+    assert_eq!(taste::run_refresh(&[], &mut io), 0);
+    assert_eq!(fake.hits("/cli/v1/taste"), hits_before);
+
+    // Next interactive sign-in clears the refusal marker cleanly.
+    login(&io.env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
+    assert!(taste::wanted(&io));
+}
+
+#[test]
+fn taste_beta_asks_for_no_taste_scopes_and_follows_server_opt_in() {
+    for joined in [false, true] {
+        let fake = Fake::start();
+        {
+            let mut k = fake.knobs.lock().unwrap();
+            k.taste = true;
+            k.cli_mcp = true;
+            k.taste_beta = true;
+            k.taste_beta_joined = joined;
+        }
+        let env = fake.env(&format!("taste-beta-joined-{joined}"));
+        login(&env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
+
+        // CLI asks for neither taste:read nor taste:write when impeccable_taste_beta is true.
+        let asked = fake.record.lock().unwrap().scopes.join(" ");
+        assert!(!asked.split_whitespace().any(|s| s == "taste:read"), "must not ask for taste:read in beta: {asked}");
+        assert!(!asked.split_whitespace().any(|s| s == "taste:write"), "must not ask for taste:write in beta: {asked}");
+
+        // Server's opt-in decides whether the grant carries taste:read.
+        let account = Account::from_env(&env).unwrap();
+        let state = Store::new(&account).state().unwrap();
+        assert_eq!(state.taste, joined);
+        let (mut io, _) = Io::captured("", account.home.clone(), env);
+        assert_eq!(taste::wanted(&io), joined);
+        if !joined {
+            assert_eq!(taste::run_refresh(&[], &mut io), 0);
+            assert_eq!(fake.hits("/cli/v1/taste"), 0);
+        }
+    }
 }

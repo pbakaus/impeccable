@@ -275,6 +275,25 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
     }
   });
 
+  it('names itself npx impeccable@<its version> when the package publishes to the beta tag, npx impeccable otherwise', async () => {
+    const version = JSON.parse(fs.readFileSync(PKG_PATH, 'utf8')).version;
+    for (const [publishConfig, want] of [[{ tag: 'beta' }, `npx impeccable@${version}`], [undefined, 'npx impeccable']]) {
+      const { dir, shim } = stageShim();
+      const pkgFile = path.join(dir, 'package.json');
+      const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
+      delete pkg.publishConfig;
+      if (publishConfig) pkg.publishConfig = publishConfig;
+      fs.writeFileSync(pkgFile, JSON.stringify(pkg));
+      const bin = path.join(dir, 'echo-self');
+      fs.writeFileSync(bin, '#!/bin/sh\necho "self=$IMPECCABLE_SELF"\n', { mode: 0o755 });
+      const env = { ...process.env, IMPECCABLE_HOME: dir, IMPECCABLE_DOWNLOAD_BASE: base, IMPECCABLE_BIN: bin };
+      delete env.IMPECCABLE_SELF;
+      const res = await run(shim, ['x'], env);
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.stdout.trim(), `self=${want}`);
+    }
+  });
+
   it('prefers IMPECCABLE_BIN and never downloads', async () => {
     const { dir, shim } = stageShim();
     const bin = path.join(dir, 'preinstalled');
@@ -314,6 +333,52 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
     }
   });
 
+  it('fails closed without recursing when IMPECCABLE_BIN points to the npm shim, a symlink to it, or a wrapper calling it', async () => {
+    const { dir, shim } = stageShim();
+    fs.chmodSync(shim, 0o755);
+    const symlinkBin = path.join(dir, 'impeccable-link');
+    fs.symlinkSync(shim, symlinkBin);
+    const wrapperBin = path.join(dir, 'impeccable-wrapper');
+    fs.writeFileSync(wrapperBin, `#!/bin/sh\nexec "${process.execPath}" "${shim}" "$@"\n`, { mode: 0o755 });
+
+    const runBounded = (args, env, timeoutMs = 5000) => new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [shim, ...args], { env, detached: true });
+      let stdout = '';
+      let stderr = '';
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        try { process.kill(-child.pid, 'SIGKILL'); } catch {
+          try { child.kill('SIGKILL'); } catch { /* already gone */ }
+        }
+      }, timeoutMs);
+      child.stdout.on('data', (d) => { stdout += d; });
+      child.stderr.on('data', (d) => { stderr += d; });
+      child.on('error', (err) => { clearTimeout(timer); reject(err); });
+      child.on('close', (status, signal) => {
+        clearTimeout(timer);
+        resolve({ status, signal, timedOut, stdout, stderr });
+      });
+    });
+
+    for (const target of [shim, symlinkBin, wrapperBin]) {
+      const env = {
+        ...process.env,
+        IMPECCABLE_HOME: dir,
+        IMPECCABLE_DOWNLOAD_BASE: base,
+        IMPECCABLE_BIN: target,
+      };
+      delete env.IMPECCABLE_SHIM_DEPTH;
+      const res = await runBounded(['engine-probe'], env);
+      assert.equal(res.timedOut, false, `${target}: recursion test hit deadline (process group killed)`);
+      assert.equal(res.signal, null, `${target}: exited via signal ${res.signal}`);
+      assert.equal(res.status, 127, `${target}: ${res.stderr}`);
+      assert.equal(res.stdout, '', `${target}: must not fall back`);
+      assert.match(res.stderr, /IMPECCABLE_BIN.*npm CLI shim.*refusing to fall back/, `${target}: ${res.stderr}`);
+      assert.deepEqual(requests, [], 'no download attempted');
+    }
+  });
+
   // The precedence the download cases above depend on being absent: with the
   // optional dependency installed, the shim never reaches the cache or the
   // download. Those packages ship with every engine release, so a shim run
@@ -338,5 +403,25 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
     assert.match(res.stdout, /from-platform-package hi/);
     assert.deepEqual(requests, []);
     assert.deepEqual(cacheEntries(dir), []);
+  });
+
+  it('seeds the verified user cache from a platform package whose digest matches the manifest', async () => {
+    const { dir, shim } = stageShim();
+    const pkgDir = path.join(dir, 'node_modules', PLATFORM_PKG);
+    fs.mkdirSync(path.join(pkgDir, 'bin'), { recursive: true });
+    fs.writeFileSync(
+      path.join(pkgDir, 'package.json'),
+      `${JSON.stringify({ name: PLATFORM_PKG, version: VERSION }, null, 2)}\n`,
+    );
+    fs.writeFileSync(path.join(pkgDir, 'bin', 'impeccable'), PAYLOAD, { mode: 0o755 });
+    const env = { ...process.env, IMPECCABLE_HOME: dir, IMPECCABLE_DOWNLOAD_BASE: base };
+    delete env.IMPECCABLE_BIN;
+    const res = await run(shim, ['hi'], env);
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /fake-engine hi/);
+    assert.deepEqual(requests, []);
+    const cached = path.join(dir, 'bin', VERSION, 'impeccable');
+    assert.deepEqual(fs.readFileSync(cached), PAYLOAD);
+    assert.equal(fs.readFileSync(`${cached}.verified`, 'utf8'), `${DIGEST} ${PAYLOAD.length}\n`);
   });
 });

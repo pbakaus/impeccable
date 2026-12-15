@@ -1929,3 +1929,120 @@ fn antigravity_symlinked_settings_to_other_name_checks_approval_status() {
     let final_doc: Value = serde_json::from_slice(&fs::read(&real_file).unwrap()).unwrap();
     assert_eq!(final_doc["permissions"]["allow"], json!(["command(ls)", "read_file(/tmp)"]));
 }
+
+#[test]
+fn empty_and_whitespace_json_files_are_treated_as_empty_object() {
+    for (harness, rel, is_mcp) in [
+        ("antigravity", "config/mcp_config.json", true),
+        ("cursor", "mcp.json", true),
+        ("opencode", "opencode.json", true),
+        ("copilot", "mcp-config.json", true),
+        ("claude", "settings.json", false),
+        ("codex", "hooks.json", false),
+    ] {
+        for blank in [&b""[..], &b"   \n\t\r\n"[..], "\u{feff} \n".as_bytes()] {
+            let root = temp();
+            let mut s = spec(harness, root.clone());
+            if is_mcp {
+                s.mcp_entries.insert(
+                    "impeccable".into(),
+                    json!({"command": "/x/mcp", "args": ["mcp"]}),
+                );
+            } else {
+                s.hooks.push(Hook {
+                    event: "SessionStart".into(),
+                    matcher: None,
+                    command: "loop-hook".into(),
+                    timeout: None,
+                    run_async: None,
+                    async_rewake: None,
+                });
+            }
+            let p = root.join(rel);
+            let rendered = render(&s, &p, Some(blank))
+                .unwrap_or_else(|e| panic!("{harness} {rel} blank failed: {e:?}"));
+            let doc: Value = serde_json::from_slice(&rendered).unwrap();
+            assert!(doc.is_object(), "{harness} {rel}: {doc}");
+        }
+    }
+}
+
+#[test]
+fn jsonc_comments_and_trailing_commas_supported_where_agent_reads_them() {
+    for (harness, rel, section) in [
+        ("antigravity", "config/mcp_config.json", "mcpServers"),
+        ("cursor", "mcp.json", "mcpServers"),
+        ("opencode", "opencode.json", "mcp"),
+    ] {
+        let root = temp();
+        let mut s = spec(harness, root.clone());
+        s.mcp_entries.insert(
+            "impeccable".into(),
+            json!({"command": "/x/mcp", "args": ["mcp"]}),
+        );
+        let jsonc = format!(
+            "// user note with http://example.test\n{{\n  /* block comment */\n  \"{section}\": {{\n    \"mine\": {{\"command\": \"mine\", \"args\": [\"a,}}\",],}}\n    // comment right before closing brace\n  }},\n}}\n"
+        );
+        let p = root.join(rel);
+        let rendered = render(&s, &p, Some(jsonc.as_bytes()))
+            .unwrap_or_else(|e| panic!("{harness} {rel} jsonc failed: {e:?}"));
+        let rendered_text = String::from_utf8(rendered.clone()).unwrap();
+        assert!(rendered_text.contains("// user note with http://example.test"), "{rendered_text}");
+        assert!(rendered_text.contains("/* block comment */"), "{rendered_text}");
+        assert!(rendered_text.contains("// comment right before closing brace"), "{rendered_text}");
+        let doc = render::parse_unique_json_for(&rendered, true).unwrap();
+        assert_eq!(doc[section]["mine"]["command"], json!("mine"));
+        assert_eq!(doc[section]["mine"]["args"], json!(["a,}"]));
+        assert_eq!(doc[section]["impeccable"]["command"], json!("/x/mcp"));
+
+        // Undo removes only our entry while keeping every user comment intact.
+        let undone = render::remove_owned(&s, &p, &rendered, Some(jsonc.as_bytes()))
+            .unwrap_or_else(|e| panic!("{harness} {rel} jsonc undo failed: {e:?}"))
+            .unwrap();
+        let undone_text = String::from_utf8(undone.clone()).unwrap();
+        assert!(undone_text.contains("// user note with http://example.test"), "{undone_text}");
+        assert!(undone_text.contains("/* block comment */"), "{undone_text}");
+        assert!(undone_text.contains("// comment right before closing brace"), "{undone_text}");
+        let undone_doc = render::parse_unique_json_for(&undone, true).unwrap();
+        assert_eq!(undone_doc[section]["mine"]["command"], json!("mine"));
+        assert!(undone_doc[section].get("impeccable").is_none());
+
+        // CR-only line comments must end at `\r` so the following servers survive.
+        let cr_only = format!("// servers\r{{\"{section}\":{{\"mine\":{{\"command\":\"mine\"}}}}}}");
+        let cr_rendered = render(&s, &p, Some(cr_only.as_bytes())).unwrap();
+        let cr_doc = render::parse_unique_json_for(&cr_rendered, true).unwrap();
+        assert_eq!(cr_doc[section]["mine"]["command"], json!("mine"));
+        assert_eq!(cr_doc[section]["impeccable"]["command"], json!("/x/mcp"));
+
+        // Unterminated block comment and duplicate keys must still be refused.
+        assert_eq!(
+            render(&s, &p, Some(b"{ /* unterminated")).unwrap_err().0,
+            "invalid_settings"
+        );
+        assert_eq!(
+            render(&s, &p, Some(b"{\"a\": 1, \"a\": 2,}")).unwrap_err().0,
+            "invalid_settings"
+        );
+    }
+
+    // Disconnect/undo must refuse rather than stripping comments added to hooks.json after connect.
+    let root = temp();
+    let mut s = spec("cursor", root.clone());
+    s.hooks.push(Hook {
+        event: "sessionStart".into(),
+        matcher: None,
+        command: "loop-hook".into(),
+        timeout: None,
+        run_async: None,
+        async_rewake: None,
+    });
+    let hooks_path = root.join("hooks.json");
+    let rendered = render(&s, &hooks_path, None).unwrap();
+    let commented = format!("// user hook note\n{}", String::from_utf8(rendered).unwrap());
+    assert_eq!(
+        render::remove_owned(&s, &hooks_path, commented.as_bytes(), None)
+            .unwrap_err()
+            .0,
+        "invalid_settings"
+    );
+}

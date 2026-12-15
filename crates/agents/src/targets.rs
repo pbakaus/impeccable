@@ -140,7 +140,9 @@ pub(super) fn resource_matches(
     };
     match resource.kind.as_str() {
         "hook" => {
-            let Ok(document) = render::parse_unique_json(&bytes) else {
+            let Ok(document) =
+                render::parse_unique_json_for(&bytes, render::jsonc_allowed(&s.harness))
+            else {
                 return Ok(false);
             };
             let Some(root) = document.as_object() else {

@@ -130,3 +130,16 @@ fn sign_in_asks_for_worlds_read_only_where_it_is_offered() {
         assert_eq!(asked.split(' ').any(|s| s == "worlds:read"), offered, "{asked}");
     }
 }
+
+#[test]
+fn sign_in_asks_for_design_read_only_where_it_is_offered() {
+    for offered in [false, true] {
+        let fake = Fake::start();
+        fake.knobs.lock().unwrap().design_read = offered;
+        let env = fake.env(&format!("design-read-scope-{offered}"));
+        login(&env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
+        support::consent(&env);
+        let asked = fake.record.lock().unwrap().scopes.join(" ");
+        assert_eq!(asked.split(' ').any(|s| s == "design:read"), offered, "{asked}");
+    }
+}

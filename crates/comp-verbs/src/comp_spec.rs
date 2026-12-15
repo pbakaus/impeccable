@@ -811,6 +811,21 @@ pub fn measure_regions(comp: &Image, regions_input: &Value, comp_path: &str) -> 
     Ok(Value::Object(spec))
 }
 
+/// Whether a comp spec describes a portrait (mobile-first) comp.
+/// Reads `orientation` when present and falls back to `compSize` dimensions.
+pub fn spec_is_portrait(spec: Option<&Value>) -> bool {
+    let Some(spec) = spec else { return false };
+    match spec.get("orientation").and_then(Value::as_str) {
+        Some("portrait") => true,
+        Some("landscape") => false,
+        _ => {
+            let w = spec.pointer("/compSize/width").and_then(Value::as_f64);
+            let h = spec.pointer("/compSize/height").and_then(Value::as_f64);
+            matches!((w, h), (Some(w), Some(h)) if w > 0. && h > 0. && h > w)
+        }
+    }
+}
+
 /// JS: autoRegions(comp).
 pub fn auto_regions(comp: &Image) -> Value {
     let bands: Vec<m::Band> = m::horizontal_bands(comp, 128, 0.02).into_iter().filter(|b| b.strength > 0.2).collect();
@@ -1116,7 +1131,7 @@ pub fn region_source_issue(io: &Io, spec: &Value) -> Option<String> {
     let current = std::fs::read(resolve(io,path)).ok()
         .map(|bytes| format!("{:x}",Sha256::digest(&bytes)));
     if current.as_deref().is_some_and(|hash| Some(hash) == source["sha256"].as_str()) { return None; }
-    Some(format!("region source {path} changed or is missing since measurement; fix it and re-run comp-spec --regions {path} before continuing"))
+    Some(format!("region source {path} changed or is missing since measurement; fix it and re-run comp-spec --regions {} before continuing",impeccable_common::launcher::path_arg(path)))
 }
 
 /// The comp's pixels, decoded from its own bytes first: `load_raster` may read
@@ -1307,7 +1322,7 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
             io.err(&format!("comp-spec: cannot write draft {draft_path}: {error}; use a new --out path to preserve existing work\n"));
             return 1;
         }
-        io.out(&format!("DRAFT {draft_path}: {} approximate horizontal bands, not an element map.\nRefine the bands into the visible elements, remove the draft flag, then run comp-spec --comp {comp_path} --regions {draft_path}. The measured spec and build state are unchanged.\n",draft["regions"].as_array().map_or(0,Vec::len)));
+        io.out(&format!("DRAFT {draft_path}: {} approximate horizontal bands, not an element map.\nRefine the bands into the visible elements, remove the draft flag, then run comp-spec --comp {} --regions {}. The measured spec and build state are unchanged.\n",draft["regions"].as_array().map_or(0,Vec::len),impeccable_common::launcher::path_arg(comp_path),impeccable_common::launcher::path_arg(draft_path)));
         return 0;
     }
     let regions_source;

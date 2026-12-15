@@ -10,6 +10,7 @@ export default [
   { id: 'mcp-help', verb: 'mcp', args: ['--help'], env },
   {
     id: 'mcp-start-signed-out', verb: 'mcp', env,
+    normalize: [['("serverInfo":\\{"name":"Impeccable","version":")[^"]+', 'g', '$1<ENGINE_VERSION>']],
     stdin: [
       line({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } }),
       line({ jsonrpc: '2.0', method: 'notifications/initialized' }),

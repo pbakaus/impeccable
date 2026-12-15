@@ -35,7 +35,7 @@ import { releaseToken } from './lib/app-token.mjs';
 export const PRISTINE = 'renaissance-geek-inc/pristine';
 export const BUMP_BRANCH = 'engine-bump';
 // What engine:bump writes (pristine's engine-bump.yml, "Apply the patch").
-export const BUMP_FILES = /^(rules\/(pro-cli\/)?Cargo\.(toml|lock)|src\/engine\/pkg\/[^/]+|src\/engine\/BUILD-INFO\.json|src\/assets\/(detect-bundle\.js\.txt|antipatterns\.json)|test\/engine-workerd\.spec\.ts)$/;
+export const BUMP_FILES = /^(rules\/(pro-cli\/)?Cargo\.(toml|lock)|src\/engine\/pkg\/[^/]+|src\/engine\/BUILD-INFO\.json|src\/assets\/(detect-bundle\.js\.txt|antipatterns\.json)|src\/agents\/harnesses\.(json|rev)|test\/engine-workerd\.spec\.ts)$/;
 const PIN_FILES = ['rules/Cargo.toml', 'rules/pro-cli/Cargo.toml'];
 
 export class NeedsPerson extends Error {}
@@ -139,32 +139,58 @@ export async function until(what, probe, { timeoutMs, everyMs, sleep = wait, now
   }
 }
 
-/** Step 1: pristine main pins `sha`. */
+/** Step 1: pin `sha` on the Pro repo's main branch, failing fast if the bump run fails. */
 export async function pinEngine(api, sha, { ticket, log = console.log, sleep, now, minutes = 1 } = {}) {
   if (await pins(api, 'main', sha)) {
-    log(`✓ pristine main already pins ${sha}`);
+    log(`✓ Pro repo main already pins ${sha}`);
     return;
   }
-  // The ticket names Paul's release decision, which pristine's decision-trace
-  // check requires of every PR (REN-2151); engine-bump.yml puts it in the body.
-  await api('POST', `/repos/${PRISTINE}/actions/workflows/engine-bump.yml/dispatches`, { ref: 'main', inputs: { rev: sha, ...(ticket ? { ticket } : {}) } });
-  log(`→ dispatched pristine engine-bump.yml rev=${sha}`);
-  const opts = (m) => ({ timeoutMs: m * 60_000 * minutes, everyMs: 60_000 * minutes, sleep, now });
-  const pr = await until('the engine bump PR', async () => {
+  const started = await api('POST', `/repos/${PRISTINE}/actions/workflows/engine-bump.yml/dispatches`, {
+    ref: 'main',
+    inputs: { rev: sha, ...(ticket ? { ticket } : {}) },
+    return_run_details: true,
+  });
+  const bumpRunId = started?.workflow_run_id;
+  log(`→ dispatched engine-bump.yml rev=${sha}${started?.html_url ? `: ${started.html_url}` : ''}`);
+  const opts = (m, everySec = 60) => ({ timeoutMs: m * 60_000 * minutes, everyMs: everySec * 1_000 * minutes, sleep, now });
+  const findOpenPr = async () => {
     const open = await api('GET', `/repos/${PRISTINE}/pulls?state=open&head=${encodeURIComponent(`renaissance-geek-inc:${BUMP_BRANCH}`)}`);
     const candidate = open[0];
     return candidate && (await pins(api, candidate.head.sha, sha)) ? candidate : null;
-  }, opts(45));
+  };
+  const pr = await until('the engine bump PR', async () => {
+    const candidate = await findOpenPr();
+    if (candidate) return candidate;
+    if (Number.isInteger(bumpRunId)) {
+      const run = await api('GET', `/repos/${PRISTINE}/actions/runs/${bumpRunId}`);
+      if (run?.status === 'completed') {
+        // Re-check once after completion in case the PR opened right before status flipped.
+        const late = await findOpenPr();
+        if (late) return late;
+        if (await pins(api, 'main', sha)) return { alreadyOnMain: true };
+        const url = run.html_url ?? String(bumpRunId);
+        if (run.conclusion !== 'success') {
+          throw new NeedsPerson(`engine-bump.yml failed (${run.conclusion}): ${url}`);
+        }
+        throw new NeedsPerson(`engine-bump.yml finished without opening a PR pinning ${sha}: ${url}`);
+      }
+    }
+    return null;
+  }, opts(45, 30));
+  if (pr.alreadyOnMain) {
+    log(`✓ Pro repo main already pins ${sha}`);
+    return;
+  }
   const problem = await bumpProblem(api, pr, sha);
   if (problem) throw new NeedsPerson(problem);
-  const state = await until(`pristine#${pr.number}'s checks`, async () => {
+  const state = await until(`#${pr.number}'s checks`, async () => {
     const s = await checksState(api, pr.head.sha);
     return s === 'pending' ? null : s;
   }, opts(120));
-  if (state !== 'success') throw new NeedsPerson(`pristine#${pr.number}: ${state}`);
+  if (state !== 'success') throw new NeedsPerson(`#${pr.number}: ${state}`);
   await mergeOrEnqueue(api, PRISTINE, pr, { log, sleep, now, minutes });
-  await until(`pristine main to pin ${sha}`, () => pins(api, 'main', sha), opts(15));
-  log(`✓ pristine main pins ${sha}`);
+  await until(`main to pin ${sha}`, () => pins(api, 'main', sha), opts(15));
+  log(`✓ main pins ${sha}`);
 }
 
 /** Step 2: one cli-pro-release run for `target`, dispatched and waited on. */
@@ -198,6 +224,69 @@ export async function releasePro(api, { engine, sha, ticket, log, sleep, now, mi
   for (const target of ['staging', 'production']) await proRelease(api, engine, target, { log, sleep, now, minutes });
 }
 
+/**
+ * Non-blocking dispatch for decoupled beta releases: kicks off engine-bump.yml
+ * (or cli-pro-release.yml staging when main already pins `sha`) and returns
+ * immediately so beta releases finish in minutes instead of waiting on the Pro
+ * repo's merge queue. Stable promotion enforces verifyProReady before moving.
+ */
+export async function dispatchPro(api, { engine, sha, ticket, log = console.log } = {}) {
+  if (await pins(api, 'main', sha)) {
+    const started = await api('POST', `/repos/${PRISTINE}/actions/workflows/cli-pro-release.yml/dispatches`, {
+      ref: 'main',
+      inputs: { mode: 'release', engine, target: 'staging' },
+      return_run_details: true,
+    });
+    const url = started?.html_url ?? (started?.workflow_run_id ? String(started.workflow_run_id) : 'dispatched');
+    log(`→ main already pins ${sha}; dispatched cli-pro-release.yml (staging) for ${engine}: ${url}`);
+    return { action: 'dispatched-staging', runId: started?.workflow_run_id ?? null, url };
+  }
+  const started = await api('POST', `/repos/${PRISTINE}/actions/workflows/engine-bump.yml/dispatches`, {
+    ref: 'main',
+    inputs: { rev: sha, ...(ticket ? { ticket } : {}) },
+    return_run_details: true,
+  });
+  const url = started?.html_url ?? (started?.workflow_run_id ? String(started.workflow_run_id) : 'dispatched');
+  log(`→ dispatched engine-bump.yml rev=${sha}: ${url}`);
+  return { action: 'dispatched-bump', runId: started?.workflow_run_id ?? null, url };
+}
+
+export const PRISTINE_DISPATCH_PERMISSIONS = { actions: 'write', contents: 'read' };
+export const PRISTINE_READ_PERMISSIONS = { actions: 'read', contents: 'read' };
+
+/**
+ * Gate for stable promotion: verifies main pins `sha` and a production Pro
+ * release run for `engine` finished with a successful publish job.
+ */
+export async function verifyProReady(api, { engine, sha, log = console.log } = {}) {
+  if (!(await pins(api, 'main', sha))) {
+    throw new NeedsPerson(`Pro repo main does not pin engine ${engine} (${sha}) yet: merge the engine bump PR and publish the production Pro build before promoting to stable`);
+  }
+  const escaped = engine.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const wanted = new RegExp(`\\(release production ${escaped}\\)$`);
+  const maxPages = 20;
+  let exhausted = false;
+  for (let page = 1; page <= maxPages; page++) {
+    const { workflow_runs: runs = [] } = await api('GET', `/repos/${PRISTINE}/actions/workflows/cli-pro-release.yml/runs?branch=main&status=success&per_page=100&page=${page}`);
+    for (const run of runs) {
+      if (run.conclusion !== 'success') continue;
+      if (!wanted.test(String(run.display_title ?? ''))) continue;
+      const { jobs = [] } = await api('GET', `/repos/${PRISTINE}/actions/runs/${run.id}/jobs?per_page=100`);
+      const publish = jobs.find((j) => j.name === 'publish');
+      if (publish?.conclusion === 'success') {
+        log(`✓ production Pro build for ${engine} is live: ${run.html_url ?? run.id}`);
+        return run;
+      }
+    }
+    if (runs.length < 100) {
+      exhausted = true;
+      break;
+    }
+  }
+  const detail = exhausted ? '' : ` (searched ${maxPages * 100} successful runs without exhausting history)`;
+  throw new NeedsPerson(`no successful production Pro build found for engine ${engine}${detail}: finish cli-pro-release.yml (target=production, engine=${engine}) before promoting to stable`);
+}
+
 async function main(argv) {
   const value = (name) => {
     const i = argv.indexOf(name);
@@ -206,9 +295,14 @@ async function main(argv) {
   const engine = value('--engine');
   const sha = value('--sha');
   const ticket = value('--ticket');
+  const dispatchOnly = argv.includes('--dispatch-only');
   if (ticket !== undefined && !/^REN-\d+$/.test(ticket)) throw new Error('--ticket must be a REN id');
-  if (!/^\d+\.\d+\.\d+$/.test(engine ?? '') || !/^[0-9a-f]{40}$/.test(sha ?? '')) throw new Error('usage: release-pro.mjs --engine X.Y.Z --sha <40-hex commit>');
-  await releasePro(github(releaseToken(PRISTINE, PRISTINE_PERMISSIONS)), { engine, sha, ticket });
+  if (!/^\d+\.\d+\.\d+$/.test(engine ?? '') || !/^[0-9a-f]{40}$/.test(sha ?? '')) throw new Error('usage: release-pro.mjs --engine X.Y.Z --sha <40-hex commit> [--dispatch-only]');
+  if (dispatchOnly) {
+    await dispatchPro(github(releaseToken(PRISTINE, PRISTINE_DISPATCH_PERMISSIONS)), { engine, sha, ticket });
+  } else {
+    await releasePro(github(releaseToken(PRISTINE, PRISTINE_PERMISSIONS)), { engine, sha, ticket });
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

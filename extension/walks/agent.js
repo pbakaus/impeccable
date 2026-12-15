@@ -16,13 +16,14 @@
 // agent's own covered screenshot, never Chrome's capture of the tab in front.
 // The person's Allow comes from the side panel only, never from the page. How it ends: Stop, the tab
 // closing, `browser_end`, the agent going away, the host going away, ten minutes idle, or an hour in all.
-import { AGENT, DEVICES, ops, stopOpening, walk, hooks } from './driver.js';
+import { AGENT, DEVICES, ops, releaseMouse, stopOpening, walk, hooks } from './driver.js';
 import { askSite } from './control.js';
 import { sync as rulesNow } from './net-hold.js';
 import { isConsentPage, isOwnPage, webOrigin } from './guard.js';
 import { current, dispatch, onView } from './store.js';
 import { isLive } from './view.js';
 import { COPY } from './panel/copy.js';
+import { closeTabPanel, openTabPanel } from './toolbar.js';
 import { BUILD } from '../shared/build.js';
 
 export const HOST = 'style.impeccable.browser';
@@ -38,6 +39,9 @@ const ALIGN_FINDINGS = 20;
 /** The most characters of one string in a finding, and of the findings in all. */
 const ALIGN_CHARS = 160;
 const ALIGN_BUDGET = 8_000;
+const LOG_ENTRIES = 20;
+const LOG_BUDGET = 8_000;
+const DRAG_STEPS = 6;
 
 /** The relay's port, while Chrome keeps the host running. */
 let port = null;
@@ -101,18 +105,27 @@ export const removeSite = (origin) => editSites((now) => now.filter((kept) => ke
 
 /**
  * Whether the agent may use `origin`: allowed for this session, always allowed, or the person says so now. By exact
- * scheme, host and port: one site's Allow covers none of its neighbours.
+ * scheme, host and port: one site's Allow covers none of its neighbours. Distinguishes an explicit No (`denied`) from
+ * nobody answering before the timeout (`timeout`) and an ended wait (`void`).
  */
 async function mayUse(origin) {
-  if (session.allowed.includes(origin)) return allow(origin);
-  if (!askNext && (await alwaysSites()).includes(origin)) return allow(origin);
+  if (session.allowed.includes(origin)) { allow(origin); return 'allowed'; }
+  if (!askNext && (await alwaysSites()).includes(origin)) { allow(origin); return 'allowed'; }
   const host = new URL(origin).host;
   const stopNotice = notice(host);
   const said = await askSite(host).finally(stopNotice);
   if (said === 'once' || said === 'always') askNext = false;
   if (said === 'always') await addSite(origin);
-  if (said !== 'once' && said !== 'always') return false;
-  return allow(origin);
+  if (said === 'once' || said === 'always') { allow(origin); return 'allowed'; }
+  if (said === 'timeout') return 'timeout';
+  if (said === 'no') return 'denied';
+  return 'void';
+}
+function siteRefusal(outcome, origin) {
+  const host = new URL(origin).host;
+  if (outcome === 'timeout') return refused(`No answer in time to allow ${host}. Ask the person to check Chrome and try again.`);
+  if (outcome === 'void') return refused(`The request to allow ${host} ended before it was answered.`);
+  return refused(`The person didn’t allow ${host}.`);
 }
 /** The session may use `origin`, and so may its open tab (guard.js holds the tab to `walk.allowed`). */
 function allow(origin) {
@@ -169,16 +182,45 @@ async function page(note = '') {
   return text(`${note ? `${note}\n` : ''}${head}\n\n${await treeText()}`);
 }
 
+/** Midpoint of a control by its ref at the current scroll position (without scrolling). */
+async function boxOf(ref) {
+  const { value: quad } = await ops.hear({ what: 'box', node: ref });
+  if (!Array.isArray(quad) || quad.length < 8) throw Object.assign(new Error(`nothing with ref ${ref} is on the page now; read the tree again`), { name: 'NotFound' });
+  return { x: (quad[0] + quad[2] + quad[4] + quad[6]) / 4, y: (quad[1] + quad[3] + quad[5] + quad[7]) / 4 };
+}
+
 /** Where a control by its ref is, at its middle, once scrolled into view. */
 async function pointOf(args) {
   if (Number.isInteger(args.ref)) {
     await ops.hear({ what: 'show', node: args.ref });
-    const { value: quad } = await ops.hear({ what: 'box', node: args.ref });
-    if (!Array.isArray(quad) || quad.length < 8) throw Object.assign(new Error(`nothing with ref ${args.ref} is on the page now; read the tree again`), { name: 'NotFound' });
-    return { x: (quad[0] + quad[2] + quad[4] + quad[6]) / 4, y: (quad[1] + quad[3] + quad[5] + quad[7]) / 4 };
+    return boxOf(args.ref);
   }
   if (Number.isFinite(args.x) && Number.isFinite(args.y)) return { x: args.x, y: args.y };
   return null;
+}
+
+const inView = (point, vp) => !vp || (point.x >= 0 && point.x <= vp.width && point.y >= 0 && point.y <= vp.height);
+
+/** Resolves both drag endpoints against the same scroll position, refusing drags that cannot keep both in view. */
+async function dragPoints(args) {
+  const hasFromRef = Number.isInteger(args.ref);
+  const hasFromXY = !hasFromRef && Number.isFinite(args.x) && Number.isFinite(args.y);
+  const hasToRef = Number.isInteger(args.toRef);
+  const hasToXY = !hasToRef && Number.isFinite(args.toX) && Number.isFinite(args.toY);
+  if ((!hasFromRef && !hasFromXY) || (!hasToRef && !hasToXY)) {
+    throw Object.assign(new Error('drag needs a start (ref or x, y) and destination (toRef or toX, toY)'), { name: 'Error' });
+  }
+  if (hasFromRef && hasToRef) {
+    await ops.hear({ what: 'show', node: args.ref });
+    await ops.hear({ what: 'show', node: args.toRef });
+  }
+  const vp = (hasFromRef || hasToRef) ? (await ops.hear({ what: 'viewport' })).value : null;
+  const from = hasFromRef ? await boxOf(args.ref) : { x: args.x, y: args.y };
+  const to = hasToRef ? await boxOf(args.toRef) : { x: args.toX, y: args.toY };
+  if ((hasFromRef || hasToRef) && (!inView(from, vp) || !inView(to, vp))) {
+    throw Object.assign(new Error('drag needs both start and destination in view at once; scroll or resize so both fit on screen'), { name: 'Error' });
+  }
+  return { from, to };
 }
 
 const settle = () => ops.waitForNetworkIdle({ idleTime: 300, timeout: 3000 }).catch(() => undefined);
@@ -197,7 +239,8 @@ async function open(url) {
     dispatch({ type: 'agent', name: session.name, site: origin });
   }
   try {
-    if (!(await mayUse(origin))) { endWaiting(); return refused(`The person didn’t allow ${new URL(origin).host}.`); }
+    const ok = await mayUse(origin);
+    if (ok !== 'allowed') { endWaiting(); return siteRefusal(ok, origin); }
     session.opening = true;
     await ops.open({ url, name: session.name, allow: [...session.allowed], free: true, helpers: true, [AGENT]: true });
   } catch (err) {
@@ -218,34 +261,110 @@ function endWaiting() {
   leavePanel();
 }
 
-/** The notice, and the icon's mark, while a site question waits: an agent asks while the person is elsewhere. */
+/** The notice, the icon's mark, and a focused approval window (when the side panel didn't open) while a site question waits. */
 const NOTICE = 'impeccable-agent-site';
+const ASK_BADGE_BG = '#d97706';
+const ASK_BADGE_FG = '#ffffff';
+let promptWindowId = null;
+chrome.windows?.onRemoved?.addListener((id) => {
+  if (id === promptWindowId) promptWindowId = null;
+});
 function notice(host) {
+  let done = false;
+  let ownPromptId = null;
+  const agent = session?.name ?? 'Your agent';
+  // Tell the local MCP relay that Chrome is waiting on a site approval so it can nudge Loop (older relays ignore frames without `id`).
+  post(port, { event: 'ask-site', host, agent });
   void Promise.resolve(chrome.notifications?.create(NOTICE, { type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon-128.png'), requireInteraction: true,
     title: COPY.yourAgent.notice(session?.name, host), message: COPY.yourAgent.noticeHow })).catch(() => undefined);
+  void Promise.resolve(chrome.action.setBadgeBackgroundColor?.({ color: ASK_BADGE_BG })).catch(() => undefined);
+  void Promise.resolve(chrome.action.setBadgeTextColor?.({ color: ASK_BADGE_FG })).catch(() => undefined);
   void Promise.resolve(chrome.action.setBadgeText({ text: '?' })).catch(() => undefined);
+  // Chrome refuses sidePanel.open() without a user gesture, and panels are tab-scoped (ops.open activates a new tab),
+  // so check live SIDE_PANEL contexts on the active tab now rather than trusting session-start state.
+  void (async () => {
+    const [contexts, [front] = []] = await Promise.all([
+      Promise.resolve(chrome.runtime.getContexts?.({ contextTypes: ['SIDE_PANEL'] })).catch(() => null),
+      Promise.resolve(chrome.tabs?.query?.({ active: true, lastFocusedWindow: true })).catch(() => []),
+    ]);
+    if (done) return;
+    const activeWindowId = front?.windowId ?? panelBefore?.windowId ?? null;
+    const activeTabId = (walk?.agent && Number.isInteger(walk.tabId)) ? walk.tabId : (front?.id ?? null);
+    const livePanel = (activeTabId !== null && Boolean(panelBefore?.openedTabs?.has(activeTabId)))
+      || (Array.isArray(contexts) && contexts.some((ctx) =>
+        (activeWindowId === null || ctx.windowId === activeWindowId)
+        && (ctx.tabId == null || ctx.tabId === -1 || (activeTabId !== null && ctx.tabId === activeTabId))));
+    if (livePanel) {
+      if (Number.isInteger(activeWindowId)) {
+        void Promise.resolve(chrome.windows?.update?.(activeWindowId, { focused: true })).catch(() => undefined);
+      }
+      return;
+    }
+    if (typeof chrome.windows?.create !== 'function') return;
+    const win = await Promise.resolve(chrome.windows.create({
+      url: chrome.runtime.getURL('walks/panel/panel.html?prompt=site'),
+      type: 'popup',
+      focused: true,
+      width: 380,
+      height: 440,
+    })).catch(() => null);
+    if (!Number.isInteger(win?.id)) return;
+    if (done) {
+      void Promise.resolve(chrome.windows.remove?.(win.id)).catch(() => undefined);
+      return;
+    }
+    ownPromptId = win.id;
+    promptWindowId = win.id;
+  })();
   return () => {
+    done = true;
+    post(port, { event: 'ask-site-done', host });
+    const winId = ownPromptId;
+    ownPromptId = null;
+    if (winId !== null) {
+      if (promptWindowId === winId) promptWindowId = null;
+      void Promise.resolve(chrome.windows?.remove?.(winId)).catch(() => undefined);
+    }
     void Promise.resolve(chrome.notifications?.clear(NOTICE)).catch(() => undefined);
     void Promise.resolve(chrome.action.setBadgeText({ text: '' })).catch(() => undefined);
   };
 }
-// The person's click on the notice is their press: the side panel opens where the agent works, with the question.
+// The person's click on the notice is their press: focus the approval popup if open and open the side panel on the agent's tab.
 chrome.notifications?.onClicked.addListener((id) => {
   if (id !== NOTICE) return;
-  void chrome.windows?.getLastFocused?.().then((w) => chrome.sidePanel.open({ windowId: panelBefore?.windowId ?? w.id })).catch(() => undefined);
+  if (promptWindowId !== null) {
+    void Promise.resolve(chrome.windows?.update?.(promptWindowId, { focused: true })).catch(() => undefined);
+  }
+  const targetTabId = (walk?.agent && Number.isInteger(walk.tabId)) ? walk.tabId : Number.isInteger(panelBefore?.tabId) ? panelBefore.tabId : null;
+  if (targetTabId !== null) {
+    if (panelBefore && !(panelBefore.open && targetTabId === panelBefore.tabId)) panelBefore.openedTabs.add(targetTabId);
+    void openTabPanel(targetTabId);
+  } else {
+    void chrome.tabs?.query?.({ active: true, lastFocusedWindow: true }).then(([front]) => {
+      if (!Number.isInteger(front?.id)) return;
+      if (panelBefore && !(panelBefore.open && front.id === panelBefore.tabId)) panelBefore.openedTabs.add(front.id);
+      return openTabPanel(front.id);
+    }).catch(() => undefined);
+  }
   void Promise.resolve(chrome.notifications.clear(NOTICE)).catch(() => undefined);
 });
 
-/** At the session's start: was the side panel open? If not, it opens for the run (where Chrome lets it). */
+/** At the session's start: was the side panel open? If not, it opens for the active tab during the run (where Chrome lets it). */
 async function notePanel() {
   if (panelBefore) return;
   const open = await Promise.resolve(chrome.runtime.getContexts?.({ contextTypes: ['SIDE_PANEL'] })).catch(() => null);
   const [front] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
   const windowId = front?.windowId ?? null;
-  // The panel of the agent's own window: one open in another window is that window's.
-  panelBefore = { open: Array.isArray(open) && open.some((context) => context.windowId === windowId), windowId };
+  const tabId = front?.id ?? null;
+  // The panel of the agent's own tab: one open in another window or another tab is that tab's.
+  panelBefore = {
+    open: Array.isArray(open) && open.some((context) => context.windowId === windowId && (context.tabId == null || context.tabId === -1 || context.tabId === tabId)),
+    windowId,
+    tabId,
+    openedTabs: new Set(),
+  };
   // Chrome may want a press of the person's for this: then the toolbar icon opens it, as for any question.
-  if (!panelBefore.open && panelBefore.windowId !== null) await Promise.resolve(chrome.sidePanel?.open?.({ windowId: panelBefore.windowId })).catch(() => undefined);
+  if (!panelBefore.open && tabId !== null && await openTabPanel(tabId)) panelBefore.openedTabs.add(tabId);
 }
 
 /** At the session's end: the panel as it was before, its default view or closed. */
@@ -253,10 +372,9 @@ function leavePanel() {
   dispatch({ type: 'agent-over' });
   const was = panelBefore;
   panelBefore = null;
-  if (!was || was.open || was.windowId === null) return;
-  if (typeof chrome.sidePanel?.close === 'function') void Promise.resolve(chrome.sidePanel.close({ windowId: was.windowId })).catch(() => undefined);
-  // A Chrome without `sidePanel.close`: that window's panel closes itself (panel.js), and no other.
-  else void Promise.resolve(chrome.runtime.sendMessage({ agentPanel: 'close', windowId: was.windowId })).catch(() => undefined);
+  if (!was) return;
+  for (const tabId of was.openedTabs) closeTabPanel(tabId, was.windowId);
+  if (!was.open && was.openedTabs.size === 0 && was.tabId === null && was.windowId !== null) closeTabPanel(null, was.windowId);
 }
 
 async function go(url) {
@@ -264,7 +382,8 @@ async function go(url) {
   if (!origin) return refused('Only http and https addresses open.');
   if (isOwnPage(url, true)) return refused('Impeccable’s own pages don’t open for agents.');
   if (isConsentPage(url)) return refused(CONSENT_LINE);
-  if (!(await mayUse(origin))) return refused(`The person didn’t allow ${new URL(origin).host}.`);
+  const ok = await mayUse(origin);
+  if (ok !== 'allowed') return siteRefusal(ok, origin);
   // Chrome's own rules for the newly allowed site are up before the tab goes there (net-hold.js).
   await rulesNow();
   await ops.goto({ url, waitUntil: 'load', timeout: LOAD_MS });
@@ -297,13 +416,34 @@ async function act(args) {
     logged(COPY.yourAgent.viewport(width, height));
     return page();
   }
-  const at = await pointOf(args);
+  const at = op === 'drag' ? null : await pointOf(args);
   const name = Number.isInteger(args.ref) ? refs.get(args.ref) : null;
   const { blocked } = await watching(async () => {
     if (op === 'click') {
       if (!at) throw Object.assign(new Error('click needs a ref or x and y'), { name: 'Error' });
       await ops.mouse({ action: 'click', x: at.x, y: at.y });
       logged(name ? COPY.yourAgent.clicked(name) : COPY.yourAgent.clickedAt(Math.round(at.x), Math.round(at.y)));
+    } else if (op === 'hover') {
+      if (!at) throw Object.assign(new Error('hover needs a ref or x and y'), { name: 'Error' });
+      await ops.mouse({ action: 'move', x: at.x, y: at.y });
+      logged(name ? COPY.yourAgent.hovered(name) : COPY.yourAgent.hoveredAt(Math.round(at.x), Math.round(at.y)));
+    } else if (op === 'drag') {
+      const { from, to } = await dragPoints(args);
+      const toName = Number.isInteger(args.toRef) ? refs.get(args.toRef) : null;
+      await ops.mouse({ action: 'move', x: from.x, y: from.y });
+      let completed = false;
+      try {
+        await ops.mouse({ action: 'down' });
+        for (let step = 1; step <= DRAG_STEPS; step += 1) {
+          const t = step / DRAG_STEPS;
+          await ops.mouse({ action: 'move', x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t });
+        }
+        await ops.mouse({ action: 'up' });
+        completed = true;
+      } finally {
+        if (!completed) await releaseMouse();
+      }
+      logged(COPY.yourAgent.dragged(name, toName));
     } else if (op === 'type') {
       if (at) await ops.mouse({ action: 'click', x: at.x, y: at.y });
       await ops.keyboard({ action: 'type', text: String(args.text ?? '') });
@@ -347,7 +487,28 @@ async function look(args) {
     if (!VIEWS.includes(name)) return refused(`view needs a view: ${VIEWS.join(', ')}.`);
     return image((await ops.measure({ what: 'view', view: name })).value.data, 'image/jpeg');
   }
+  if (kind === 'console' || kind === 'network') {
+    const { value } = await ops.hear({ what: kind });
+    return text(JSON.stringify(logAnswer(kind, value)));
+  }
   return refused(`browser_look has no kind ${String(kind).slice(0, 30)}.`);
+}
+
+/** Keeps the most recent redacted console/network entries within the turn budget. */
+export function logAnswer(kind, list) {
+  const all = Array.isArray(list) ? list : [];
+  const kept = [];
+  let size = 0;
+  for (let i = all.length - 1; i >= 0 && kept.length < LOG_ENTRIES; i -= 1) {
+    const entry = all[i];
+    const cost = JSON.stringify(entry).length;
+    if (size + cost > LOG_BUDGET && kept.length > 0) break;
+    kept.push(entry);
+    size += cost;
+  }
+  kept.reverse();
+  const more = all.length - kept.length;
+  return { kind, entries: kept, ...(more > 0 ? { more } : {}) };
 }
 
 /** The views `browser_look view` draws: the CLI's `shot --view`, but for gray and mirror, which stay the CLI's alone (REN-2750). */

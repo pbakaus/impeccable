@@ -26,7 +26,7 @@ function writeJson(absPath, value) {
  * hooks. Without a hook, `impeccable context` prints MANUAL_DETECTOR_REQUIRED
  * so the agent runs the detector itself.
  */
-export function stageOpenAIPlugin(rootDir, distDir) {
+export function stageOpenAIPlugin(rootDir, distDir, { commandCount } = {}) {
   const rootManifestPath = path.join(rootDir, '.claude-plugin', 'plugin.json');
   const codexSkillSrc = path.join(distDir, 'codex', '.codex', 'skills', 'impeccable');
   const iconSrc = path.join(rootDir, 'scripts', 'lib', 'assets', 'plugin-icon.png');
@@ -42,7 +42,7 @@ export function stageOpenAIPlugin(rootDir, distDir) {
   const rootManifest = JSON.parse(fs.readFileSync(rootManifestPath, 'utf8'));
   writeJson(
     path.join(pluginRoot, '.codex-plugin', 'plugin.json'),
-    buildCodexPluginManifest(rootManifest),
+    buildCodexPluginManifest(rootManifest, { commandCount }),
   );
 
   fs.mkdirSync(path.join(pluginRoot, 'assets'), { recursive: true });

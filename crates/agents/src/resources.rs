@@ -52,8 +52,15 @@ pub(super) fn apply(
             // layout, or adding servers of its own, is no edit of ours (REN-3139: Antigravity, Cursor and
             // Copilot reformat their MCP files).
             let rendered = render(&old.spec, &path, Some(&current))?;
+            let allow_jsonc = render::jsonc_allowed(&old.spec.harness);
             let same = rendered == current
-                || matches!((render::parse_unique_json(&rendered), render::parse_unique_json(&current)), (Ok(a), Ok(b)) if a == b || adopted(&old.spec, &a, b.clone()));
+                || matches!(
+                    (
+                        render::parse_unique_json_for(&rendered, allow_jsonc),
+                        render::parse_unique_json_for(&current, allow_jsonc)
+                    ),
+                    (Ok(a), Ok(b)) if a == b || adopted(&old.spec, &a, b.clone())
+                );
             if !same {
                 return Err((
                     "mcp_file_drift",
@@ -373,17 +380,18 @@ pub(super) fn build_resource_records(
             }
             if render::json_entries_file(s, &path)
             {
+                let allow_jsonc = render::jsonc_allowed(&s.harness);
                 add(
                     "json-entries",
                     "entries",
                     &physical.display().to_string(),
-                    render::parse_unique_json(before).ok(),
-                    render::parse_unique_json(after).unwrap_or(Value::Null),
+                    render::parse_unique_json_for(before, allow_jsonc).ok(),
+                    render::parse_unique_json_for(after, allow_jsonc).unwrap_or(Value::Null),
                 );
             }
             if path == render::hooks_file(s) && !s.hooks.is_empty()
             {
-                let pre = render::parse_unique_json(before).ok();
+                let pre = render::parse_unique_json_for(before, render::jsonc_allowed(&s.harness)).ok();
                 for h in &s.hooks {
                     let entry = h.entry(&s.harness);
                     let present = pre

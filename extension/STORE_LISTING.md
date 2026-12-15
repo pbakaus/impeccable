@@ -1,8 +1,7 @@
 # Chrome Web Store listing
 
-Text for the Developer Dashboard, version 1.5.0, one section per field. Paste what is inside each block.
+Text for the Developer Dashboard, version 1.5.2, one section per field. Paste what is inside each block.
 Keep it in step with `extension/manifest.json` and the code named beside each permission.
-The release pull request sets the manifest to 1.5.0.
 
 > Draft: the repository owner reviews this text before any of it is pasted.
 
@@ -30,50 +29,49 @@ From the package (`description` in `manifest.json`). You can't type it in the da
 Check a page before you ship. See what looks vibe coded, what stands out and what's out of line. Copy the list for your agent.
 ```
 
-### Description (3,619 of 16,000)
+### Description (2,286 of 16,000)
 
 ```text
-Impeccable checks the design of the page you have open. Click its icon, pick a check in the side panel, and see what to fix on the page itself. Copy what you find and paste it into your coding agent.
+Impeccable is the design bar for what you ship when you build with AI agents. Click the icon on any page to spot visual slop, check visual hierarchy, catch misaligned elements, and send clean fixes straight to your coding agent, all from Chrome's side panel.
 
-THIS UPDATE ASKS FOR NEW PERMISSIONS
-If you already use Impeccable, Chrome turns it off after this update until you accept the new permissions. They are for Impeccable Pro:
-- The page debugger, tab groups and downloads are for journeys and your own coding agent: to click, type and take screenshots in one tab, name its tab group, and cancel any download it starts.
-- Notifications tell you when your coding agent wants to start a journey or use a site.
-- Cooperating native applications means Impeccable's own programs on your computer, the Loop app and the command line tool.
-The free checks don't use any of these. Impeccable also moved to Chrome's side panel, so its DevTools panel is gone.
+Four instant design checks (free, no account needed)
+Every check runs locally in your browser on any page, including localhost:
 
-FREE CHECKS, NO ACCOUNT NEEDED
-- Slop check finds what makes a page look vibe coded, like gradient text, nested cards and overused fonts. It also finds low contrast and tiny text. Findings are listed in the panel and outlined on the page.
-- Focus check blurs the page or takes away its color, so you can see if your main message and main button still stand out.
-- Align check finds edges, icons and corners that are slightly off.
-- Heat map colors the page by what stands out. It is worked out from how the page looks. Nobody's eyes are tracked.
+• Slop check: Catches the telltale signs of vibe-coded UI, including gradient text, nested cards, overused fonts, low contrast, and tiny type. Findings are listed in the panel and highlighted right on the page.
+• Focus check: Blurs the page or strips its color so you can immediately see whether your headline and primary action still stand out.
+• Align check: Finds edges, icons, and corners that are slightly out of line.
+• Heat map: Shows what draws attention first, calculated from the page's layout and contrast (no eye tracking).
 
-JOURNEYS, WITH IMPECCABLE PRO
-Pick a persona and write a task. Approve the plan, then watch the persona try it in the tab you have open and see where it runs into trouble. It uses the site as you, signed in if you are. It pauses at a sign-in page so you can sign in yourself, and you can press Stop at any time.
+Copy what you find in one click and paste it straight into Claude Code, Cursor, Codex, or any coding agent.
 
-ALSO WITH PRO
-- Your own coding agent can use a site in your browser through the Impeccable command line tool, once you allow that site.
-- Live tries new designs for a part you pick in an app running on your own computer. It needs the Impeccable Loop app.
+Go further with Impeccable Pro
+Sign in with Impeccable Pro (starts with 14 days of everything in Pro) to close the whole design loop around your agent:
 
-WHAT LEAVES YOUR BROWSER
-The checks run in your browser. They don't send us the page, pictures of it or what they find. Until you sign in or start a journey, the extension only asks our server if sign-in is open.
+• Journeys with Personas: Pick a persona, describe a task, approve the plan, and watch them try your site live in your tab. See where real people get stuck or drop off, with a full replay and a Stop button always in reach.
+• Browser tools for your coding agent: Let your own coding agent open, click, hover, drag, take screenshots, and read redacted console errors on sites you allow, through the Impeccable CLI.
+• Live design previews: Pick any part of your local app and try new visual directions right in the browser, paired with the Impeccable Loop app.
 
-Signed in with Pro, the extension sends our server:
-- The site you have open, while the journeys screen is showing, to list the personas for that site.
-- Your task, the persona and the page's full address, to write the plan. Our AI provider gets the task, the persona's name and role, and the site's name. This can happen while you are still writing the task.
-- During a journey, screenshots, video, text and addresses of the pages it visits, and your browser and extension versions. We use the pages to run the journey and show you the replay, and send them to our AI provider. Password, card and one-time code fields that the page marks as such are covered in screenshots. Keep journeys off private sites, like banking or health.
-- What you write and pick when you create a persona. We send it to our AI provider to make the persona.
-- Every 30 seconds, a question: does your agent want to start a journey? It carries no page data. On a site you always allow, that journey starts by itself.
-- In Live, the HTML and CSS of the part you pick, its page address and what you ask for. We send all but the address to our AI provider to make the designs.
-
-What your own coding agent reads goes to that agent. If you talk instead of typing, Chrome sends your voice to Google's speech service.
+Privacy and permissions
+Free checks run locally in your browser and never upload your pages, screenshots, or findings. Extra Chrome permissions (debugger, tab groups, notifications, native messaging) are only used for Impeccable Pro features and never by free checks. When you run a Pro Journey, marked password, payment card, and one-time code fields are masked in screenshots; keep Journeys off private sites like banking or health.
 
 Privacy policy: https://app.impeccable.style/privacy
-Source code: https://github.com/pbakaus/impeccable
+Open source: https://github.com/pbakaus/impeccable
 ```
 
 No rule count: the registry has 62 rules, but some can't fire in the extension, such as the four that need a
 project's DESIGN.md.
+
+### What's new (version notes for 1.5.2)
+
+```text
+The Impeccable side panel now stays on the tab where you opened it instead of opening across every other tab. Your coding agent can also hover, drag, and read redacted console errors and failed requests in the browser. Includes sharper alignment and page checks.
+```
+
+### What's new (version notes for 1.5.1)
+
+```text
+Bug fixes and more reliable checks.
+```
 
 ### What's new (version notes for 1.5.0)
 
