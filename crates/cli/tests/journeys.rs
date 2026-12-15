@@ -125,24 +125,32 @@ fn an_agent_starts_one_detached_reads_where_it_stands_and_calls_it_off() {
 
 #[test]
 fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
-    // Catches: a refusal read as "unreachable" (an agent would retry it forever), a missing journeys scope not sending the person to sign in, an account without Pro told about Pro or its pricing before Pro is on sale, and a page on another site being accepted.
+    // Catches: a refusal read as "unreachable" (an agent would retry it forever), a missing journeys scope not sending the person to sign in, an account without Pro told about Pro or its pricing before Pro is on sale, a page on another site being accepted, Impeccable's own missing piece blamed on the person's extension, a password in the address printed back, and a refusal losing the persona, address or command it names.
     let (fake, env) = signed_in("journeys-refused");
     let run = || {
-        impeccable(&env, &["journeys", "add a todo", "--url", "http://localhost:5173", "--repo", "acme/storefront", "--json"])
+        impeccable(&env, &["journeys", "add a todo", "--url", "http://ana:hunter2@localhost:5173", "--repo", "acme/storefront", "--as", "mira", "--json"])
             .output()
             .unwrap()
     };
-    for (status, body, error, exit) in [
-        (404, Value::Null, "not-enabled", 2),
-        (409, json!({ "error": "no-cast" }), "no-cast", 2),
-        (409, json!({ "error": "no-browser" }), "no-browser", 2),
-        (403, json!({ "error": "not-pro" }), "not-pro", 2),
-        (403, json!({ "error": "insufficient_scope" }), "not-signed-in", 4),
-        (500, json!({}), "unreachable", 2),
-        (418, json!({ "error": "a-new-code" }), "a-new-code", 2),
-        (418, json!({}), "unknown", 2),
-        (418, json!({ "error": "" }), "unknown", 2),
-        (200, json!({ "id": "j1", "state": "queued", "page": "https://elsewhere.example/j1" }), "outdated", 2),
+    let mut unknown = String::new();
+    for (status, body, error, exit, carries) in [
+        (418, json!({ "error": "a-new-code" }), "a-new-code", 2, ""),
+        (404, Value::Null, "not-enabled", 2, ""),
+        (409, json!({ "error": "no-cast" }), "no-cast", 2, ""),
+        (409, json!({ "error": "no-browser" }), "no-browser", 2, ""),
+        (403, json!({ "error": "not-pro" }), "not-pro", 2, ""),
+        (403, json!({ "error": "insufficient_scope" }), "not-signed-in", 4, "login"),
+        (500, json!({}), "unreachable", 2, ""),
+        (418, json!({}), "unknown", 2, ""),
+        (418, json!({ "error": "" }), "unknown", 2, ""),
+        (200, json!({ "id": "j1", "state": "queued", "page": "https://elsewhere.example/j1" }), "outdated", 2, ""),
+        // The codes a newer service sends in place of bad-url, no-terms, bad-request and no-access.
+        (400, json!({ "error": "private-url" }), "private-url", 2, "localhost:5173"),
+        (403, json!({ "error": "no-own-terms" }), "no-own-terms", 2, ""),
+        (409, json!({ "error": "ambiguous-persona", "message": "Two of your personas are called mira." }), "ambiguous-persona", 2, "mira"),
+        (403, json!({ "error": "no-github" }), "no-github", 2, "login"),
+        (409, json!({ "error": "screen-reader" }), "screen-reader", 2, "mira"),
+        (409, json!({ "error": "no-persona" }), "no-persona", 2, "journeys personas"),
     ] {
         let sent = if body.is_null() { String::new() } else { body.to_string() };
         fake.route("POST", START, status, vec![], sent);
@@ -150,12 +158,18 @@ fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
         assert_eq!(stdout_json(&out)["error"], error, "{status}");
         assert_eq!(out.status.code(), Some(exit), "{status}");
         assert!(!out.stderr.is_empty(), "{status}: no line saying what to do");
+        let line = String::from_utf8_lossy(&out.stderr).to_string();
+        if error == "a-new-code" {
+            unknown = line.clone();
+        } else if body["error"].as_str().is_some_and(|c| c.contains('-')) {
+            assert_ne!(line, unknown, "{error}: read as a code this version doesn't know");
+        }
+        assert!(line.contains(carries), "{error}: {line}");
         // Pro isn't on sale yet: no refusal names Pro or its pricing.
-        let line = String::from_utf8_lossy(&out.stderr);
         assert!(!line.contains("Pro") && !line.contains("pricing"), "{status}: {line}");
-        // No Chrome with the extension: where to install it, in the steps' order.
-        assert_eq!(line.contains("chromewebstore.google.com/detail/impeccable/"), error == "no-browser", "{status}: {line}");
-        assert!(!line.contains("--cloud"), "{status}: {line}");
+        // A refused start is never the person's extension: that is checked once the journey waits for Chrome.
+        assert!(!line.contains("chromewebstore.google.com"), "{status}: {line}");
+        assert!(!line.contains("--cloud") && !line.contains("hunter2"), "{status}: {line}");
     }
     assert_eq!(fake.hits(ONE), 0);
 }
@@ -275,7 +289,8 @@ fn personas_and_saved_journeys_are_listed_in_journey_words() {
 
 #[test]
 fn a_cancelled_or_failed_journey_still_names_who_took_it() {
-    // Catches (#1815 review): a failed or cancelled journey reporting "The journey" though the service named Mira.
+    // Catches (#1815 review): a failed or cancelled journey reporting "The journey" though the service named Mira, and a
+    // cancelled one with no replay leaving no way to see how far it got.
     for (state, said) in [("cancelled", "Mira's journey on a phone was cancelled after 1 step."), ("failed", "Mira's journey on a phone stopped partway")] {
         let (fake, env) = signed_in(&format!("journeys-{state}"));
         started(&fake);
@@ -290,6 +305,10 @@ fn a_cancelled_or_failed_journey_still_names_who_took_it() {
             .unwrap();
         let text = format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
         assert!(text.contains(said), "{state}: {text}");
+        // Called off with no replay: the result still says where to see how far it got.
+        let page = format!("{}/app/acme/journeys/j1", fake.url);
+        let result = &text[text.find(said).unwrap()..];
+        assert_eq!(result.contains(&page), state == "cancelled", "{state}: {result}");
     }
 }
 
@@ -782,10 +801,13 @@ fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
         String::from_utf8_lossy(&run(&["journeys", "status", "j1"]).stdout).to_string()
     };
     let lost = failed(None);
-    let whys = ["no-extension", "extension-offline", "site-not-allowed", "not-picked-up"].map(|w| failed(Some(w)));
-    for (i, said) in whys.iter().enumerate() {
+    const STORE: &str = "chromewebstore.google.com/detail/impeccable/";
+    // A missing or too-old extension gives the store link; Chrome closed or busy doesn't.
+    let whys = [("no-extension", true), ("extension-offline", false), ("site-not-allowed", true), ("not-picked-up", false)].map(|(w, store)| (failed(Some(w)), store));
+    for (i, (said, store)) in whys.iter().enumerate() {
         assert_ne!(said, &lost, "{i}");
-        assert!(whys.iter().filter(|w| *w == said).count() == 1, "{i}");
+        assert!(whys.iter().filter(|(w, _)| w == said).count() == 1, "{i}");
+        assert_eq!(said.contains(STORE), *store, "{i}: {said}");
     }
 
     // The command's own wait for Chrome runs out: called off, and why is what the last read said of Chrome, never
@@ -816,9 +838,11 @@ fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
     // Chrome there and acting on grants, nothing needed, but the service doesn't say the journey is allowed: it may be
     // one Chrome never starts, so the command's own wait still ends it.
     let had_it = gave_up(acts.clone(), Value::Null);
-    let lines = [&away, &unsaid, &chrome_only, &had_it];
-    for (i, line) in lines.iter().enumerate() {
-        assert!(lines.iter().filter(|l| l == &line).count() == 1, "{i}: {lines:?}");
+    // Not connected, and never seen: no extension set up.
+    let lines = [(&away, true), (&unsaid, false), (&chrome_only, true), (&had_it, false)];
+    for (i, (line, store)) in lines.iter().enumerate() {
+        assert!(lines.iter().filter(|(l, _)| l == line).count() == 1, "{i}: {lines:?}");
+        assert_eq!(line.contains(STORE), *store, "{i}: {line}");
     }
 
     // Allowed, by the service's word, to a Chrome that acts on it: it waits there while Chrome walks another journey,

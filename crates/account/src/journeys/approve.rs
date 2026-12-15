@@ -146,9 +146,9 @@ fn question_line(name: Option<&str>, question: &str, step: Option<u64>, ask: &st
     format!("{} wants to press “{question}”{at}{}.", who(name), does(ask))
 }
 
-/// The line for a sign-in: the person signs in themselves, never here.
+/// The line for a sign-in, without its end: the person signs in themselves, never here.
 fn sign_in_line(name: Option<&str>, host: &str) -> String {
-    format!("{} is at a sign-in on {host}. Sign in there yourself, in the journey's Chrome tab.", who(name))
+    format!("{} is at the sign-in on {host}. Sign in yourself in that Chrome tab", who(name))
 }
 
 /// The lines that say what the journey waits for and the commands that
@@ -159,19 +159,20 @@ pub(super) fn waiting_lines(need: &Need, id: &str, name: Option<&str>, chrome_on
     match need {
         Need::Answer { question, step, ask } if chrome_only => vec![
             format!("Waiting for you: {}", question_line(name, question, *step, ask)),
-            "This version of the extension takes the answer only in Chrome: answer it there.".into(),
+            super::OLD_EXTENSION.into(),
         ],
         Need::Answer { question, step, ask } => vec![
             format!("Waiting for you: {}", question_line(name, question, *step, ask)),
             format!("Answer with `{}` or `{}`.", cmd("yes"), cmd("no")),
         ],
         Need::SignIn { host, remote: true } => vec![
-            format!("Waiting for you: {}", sign_in_line(name, host)),
+            format!("Waiting for you: {}.", sign_in_line(name, host)),
             format!("Then go on with `{}`.", cmd("continue")),
         ],
+        // An extension that can't go on from here: one too old for this journey.
         Need::SignIn { host, remote: false } => vec![
-            format!("Waiting for you: {}", sign_in_line(name, host)),
-            "Then press Continue in the Impeccable side panel.".into(),
+            format!("Waiting for you: {}.", sign_in_line(name, host)),
+            super::OLD_EXTENSION.into(),
         ],
         Need::Plan { steps } => {
             let mut lines = vec![format!("Waiting for you: {} will do this, and some of it can't be undone:", who(name))];
@@ -270,7 +271,7 @@ pub(super) fn open(need: &Need, name: Option<&str>, say: &Say, io: &mut Io) {
     forget();
     let question = match need {
         Need::Answer { question, step, ask } => format!("{} Allow? [y/n]: ", question_line(name, question, *step, ask)),
-        Need::SignIn { host, .. } => format!("{} Then press Enter here. ", sign_in_line(name, host)),
+        Need::SignIn { host, .. } => format!("{}, then press Enter here. ", sign_in_line(name, host)),
         Need::Plan { steps } => {
             say.out(io, &format!("{} will do this, and some of it can't be undone:", who(name)));
             for line in plan_lines(steps, say) {
@@ -328,9 +329,7 @@ pub(super) fn command(id: &str, body: Value, door: &mut Door, say: &Say, io: &mu
 fn taken(answer: &Value, sent: &Value) -> String {
     let value = answer["answered"]["value"].as_str().or_else(|| sent["answer"].as_str()).unwrap_or("");
     match (answer["answered"]["kind"].as_str().unwrap_or(""), value) {
-        (_, _) if answer["chrome"]["grants"] == false => {
-            "Noted, but this version of the extension takes answers only in Chrome: answer it there.".into()
-        }
+        (_, _) if answer["chrome"]["grants"] == false => format!("Noted, but your extension can't take answers from here. {}", super::OLD_EXTENSION),
         ("plan", "yes") => "Said yes. It starts now.".into(),
         ("plan", _) => "Said no. Nothing ran.".into(),
         (_, "continue") => "Going on.".into(),
@@ -384,7 +383,7 @@ fn send(door: &mut Door, id: &str, body: &Value, left: Duration) -> Result<Value
             "nothing-needed",
             format!("That journey isn't waiting on you: it has started, ended, or was answered already. See where it stands with `{status_cmd}`."),
         ),
-        "no-outing" => Stop::Said("no-outing", "Impeccable can't find one of your journeys with that id.".into()),
+        "no-outing" => Stop::Said("no-outing", super::NO_OUTING.into()),
         "bad-request" => Stop::Said("bad-request", "Impeccable couldn't take that answer. Check the command and try again.".into()),
         _ => Stop::Unknown,
     })
@@ -392,6 +391,8 @@ fn send(door: &mut Door, id: &str, body: &Value, left: Duration) -> Result<Value
 
 /// One line on whether the person's Chrome is there, from `chrome` (or the
 /// start answer's older `extension`); `None` when the service sent neither.
+/// Not connected and never seen is no extension set up; seen before, Chrome
+/// is closed.
 pub(super) fn chrome_line(v: &Value) -> Option<String> {
     let (connected, seen, grants) = match v.get("chrome").filter(|c| c.is_object()) {
         Some(c) => (c["connected"].as_bool()?, c["seenAt"].as_str(), c["grants"].as_bool()),
@@ -402,41 +403,40 @@ pub(super) fn chrome_line(v: &Value) -> Option<String> {
     };
     let seen = seen.and_then(ago).map_or(String::new(), |ago| format!("last seen {ago}"));
     Some(match (connected, grants) {
-        (true, Some(false)) => format!(
-            "Chrome is connected{}, but this version of the extension needs you to press Start on the journey's page.",
-            if seen.is_empty() { String::new() } else { format!(" ({seen})") }
-        ),
+        (true, Some(false)) => super::OLD_EXTENSION.into(),
         (true, _) if seen.is_empty() => "Chrome is connected.".into(),
         (true, _) => format!("Chrome is connected, {seen}."),
-        (false, _) if seen.is_empty() => format!("Chrome isn't connected. {}", super::INSTALL_STEPS),
-        (false, _) => format!("Chrome isn't connected ({seen}). {}", super::INSTALL_STEPS),
+        (false, _) if seen.is_empty() => super::NO_EXTENSION.into(),
+        (false, _) => "Your Chrome isn't open, so the journey can't begin. Open Chrome and it begins on its own. This waits five minutes.".into(),
     })
 }
 
 /// Why Chrome never took a journey that failed `no-browser`, from `why`.
 pub(super) fn why_line(why: &str) -> Option<String> {
     Some(match why {
-        "no-extension" => return Some(format!("Chrome never took the journey: no Impeccable extension was signed in. {}", super::INSTALL_STEPS)),
-        "extension-offline" => "Chrome never took the journey: the Impeccable extension didn't check in. Open Chrome, then run the journey again.",
-        "site-not-allowed" => "Chrome never took the journey: this version of the extension asks about the site in Chrome, and nobody answered there. Update the extension, then run it again.",
-        "not-picked-up" => "Chrome had the journey but didn't start it. It may have been busy with another one, or the extension needs an update. Run it again.",
+        "no-extension" => super::NO_EXTENSION,
+        "extension-offline" => super::CHROME_CLOSED,
+        // An extension that asks about the site in Chrome: one too old for a journey asked for from here.
+        "site-not-allowed" => super::OLD_EXTENSION,
+        "not-picked-up" => HAD_IT,
         _ => return None,
     }.into())
 }
 
+/// Chrome was connected and had the journey, but never began it.
+const HAD_IT: &str = "Your Chrome had the journey but didn't begin it within five minutes, so it ended. Check it isn't busy with another journey, then run this again.";
+
 /// Why Chrome never took a journey this command stopped waiting for, from
-/// the last read's `chrome` and `needs`, in [`why_line`]'s words. `None`
-/// when no Chrome was connected, or the service didn't say: the general
-/// line says that.
+/// the last read's `chrome`, in [`why_line`]'s words. `None` when the
+/// service didn't say: the general line says that.
 pub(super) fn gave_up_line(v: &Value) -> Option<String> {
     let chrome = v.get("chrome").filter(|c| c.is_object())?;
-    if chrome["connected"] != true {
-        return None;
-    }
-    if chrome["grants"] == false {
-        return Some("Chrome never took the journey: this version of the extension needs Start pressed on the journey's page, and nobody pressed it. Run it again and press Start there.".into());
-    }
-    why_line("not-picked-up")
+    Some(match (chrome["connected"] == true, chrome["grants"] == false) {
+        (true, true) => super::OLD_EXTENSION,
+        (true, false) => HAD_IT,
+        (false, _) if chrome["seenAt"].is_string() => super::CHROME_CLOSED,
+        (false, _) => super::NO_EXTENSION,
+    }.into())
 }
 
 /// Whether Chrome starts this journey by itself once it isn't walking

@@ -101,7 +101,7 @@ mod tests {
             ("taste", crate::taste::login_needed(&env)),
             ("journeys signed out", crate::journeys::signed_out(&env)),
             ("journeys expired", crate::journeys::expired(&env)),
-            ("journeys unreadable", crate::journeys::unreadable(&env, "permission denied")),
+            ("journeys unreadable", crate::journeys::unreadable(&env)),
         ];
         for (what, line) in lines {
             assert!(line.trim_end().ends_with(&end), "{what}: {line:?}");
