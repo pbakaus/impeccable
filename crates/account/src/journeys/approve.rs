@@ -233,12 +233,12 @@ fn send(door: &mut Door, id: &str, body: &Value, left: Duration) -> Result<Value
     let sent = door.session.call(|client, token| client.post_json(&url, token, body.clone()));
     let code = match sent {
         Ok(v) => return Ok(v),
-        Err(SessionError::Api(ApiError::Status { status: 400 | 404 | 409 | 422, code: Some(code) })) => code,
+        Err(SessionError::Api(ApiError::Status { status: 400 | 404 | 409 | 422, code: Some(code), .. })) => code,
         // The answer couldn't be kept just now: nothing to do with personas, and worth one more go.
-        Err(SessionError::Api(ApiError::Status { status: 503, code: Some(code) })) if code == "not-started" => {
+        Err(SessionError::Api(ApiError::Status { status: 503, code: Some(code), .. })) if code == "not-started" => {
             return Err(Stop::Said("not-started", "That didn't go through. Try again in a minute.".into()));
         }
-        Err(SessionError::Api(ApiError::Status { status: 404, code: None })) => {
+        Err(SessionError::Api(ApiError::Status { status: 404, code: None, .. })) => {
             door.within(by.saturating_duration_since(Instant::now()));
             return match door.session.get(&format!("{JOURNEYS}/{id}")) {
                 Ok(_) => Err(Stop::Said(
