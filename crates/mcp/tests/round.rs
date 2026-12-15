@@ -1524,3 +1524,77 @@ fn late_studio_aborts_on_sign_out_auth_failure_or_post_land_symlink_escape() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn unscoped_or_other_account_answer_never_receives_artifact_and_ready_repost_reuses_deferred_artifact() {
+    let dir = project("studio-scope-dedup");
+    let decision = dir.join(".impeccable/mocks/decision");
+    write_payload_older(&decision, json!({
+        "title": "Pick a direction",
+        "options": [
+            { "id": "editorial", "label": "Editorial", "thesis": "Broadsheet calm.", "picture": "ed/1440x900.png", "html": "ed.html" },
+            { "id": "atelier", "label": "Atelier", "thesis": "Tactile studio.", "picture": "at/1440x900.png", "html": "at.html" }
+        ]
+    }));
+
+    let service = StudioService::late_with_reply();
+    let session = Interactive::start(service.clone(), &dir, Limits::default());
+    session.send(tools_list(1));
+    let posted = session.send(post(2, json!({
+        "round": ".impeccable/mocks/decision/payload.json",
+        "workspace": "acme",
+        "from": "claude",
+        "question_key": "shared-qk"
+    })));
+    assert_ne!(posted["result"]["isError"], true, "{posted}");
+
+    std::fs::create_dir_all(decision.join("ed")).unwrap();
+    std::fs::create_dir_all(decision.join("at")).unwrap();
+    std::fs::write(decision.join("ed.html"), "<!doctype html><body>Editorial</body>").unwrap();
+    std::fs::write(decision.join("at.html"), "<!doctype html><body>Atelier</body>").unwrap();
+    image::RgbImage::from_pixel(100, 70, image::Rgb([30, 60, 90])).save(decision.join("ed/1440x900.png")).unwrap();
+    image::RgbImage::from_pixel(100, 70, image::Rgb([190, 90, 40])).save(decision.join("at/1440x900.png")).unwrap();
+
+    // Wait for deferred Studio publish to finish.
+    let until = Instant::now() + Duration::from_secs(10);
+    while !service.calls.lock().unwrap().iter().any(|c| c["name"] == "loop.reply") && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(service.calls.lock().unwrap().iter().filter(|c| c["name"] == "artifact.create").count(), 1);
+
+    // 1. Unscoped loop.answer({}) under login 1 must NOT attach the artifact (and must not consume it).
+    let unscoped = session.send(answer_call(3, json!({ "wait_seconds": 0 })));
+    let u_body: Value = serde_json::from_str(unscoped["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(u_body.get("artifact").is_none(), "unscoped answer must not receive artifact: {u_body}");
+
+    // 2. Scoped loop.answer under account 2 must NOT receive account 1's artifact (and must not consume it).
+    *service.login.lock().unwrap() = Some(2);
+    let other_acct = session.send(answer_call(4, json!({ "id": "card-1", "workspace": "acme", "wait_seconds": 0 })));
+    let o_body: Value = serde_json::from_str(other_acct["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(o_body.get("artifact").is_none(), "other account must not receive artifact: {o_body}");
+
+    // 3. Re-posting the exact same now-ready round under login 1 reuses art-42 without calling artifact.create a second time.
+    *service.login.lock().unwrap() = Some(1);
+    let repost = session.send(post(5, json!({
+        "round": ".impeccable/mocks/decision/payload.json",
+        "workspace": "acme",
+        "from": "claude",
+        "question_key": "shared-qk"
+    })));
+    assert_ne!(repost["result"]["isError"], true, "{repost}");
+    let r_body: Value = serde_json::from_str(repost["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(r_body["artifact"], json!({ "id": "art-42", "url": "https://app.impeccable.style/app/-/artifacts/art-42" }));
+    assert_eq!(
+        service.calls.lock().unwrap().iter().filter(|c| c["name"] == "artifact.create").count(),
+        1,
+        "ready re-post must reuse existing Studio artifact instead of creating a duplicate"
+    );
+
+    // 4. Scoped loop.answer under login 1 + matching card id & workspace receives art-42.
+    let scoped = session.send(answer_call(6, json!({ "id": "card-1", "workspace": "acme", "wait_seconds": 0 })));
+    let s_body: Value = serde_json::from_str(scoped["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(s_body["artifact"], json!({ "id": "art-42", "url": "https://app.impeccable.style/app/-/artifacts/art-42" }));
+
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}

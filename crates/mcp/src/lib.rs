@@ -66,6 +66,19 @@ pub enum Failure {
 /// thread, so one waiting on the service (or on the person) never holds up another (REN-1633).
 pub trait Upstream: Send + Sync {
     fn call(&self, request: &Value) -> Result<Value, Failure>;
+    /// Like [`call`], also returning the sign-in login id whose token actually sent the request.
+    fn call_recording_login(&self, request: &Value) -> Result<(Value, Option<u64>), Failure> {
+        let login = self.signed_in_as();
+        self.call(request).map(|reply| (reply, login))
+    }
+    /// Like [`call`], refusing with [`Failure::Auth`] inside the call path whenever the loaded session's login differs
+    /// from `expected_login`, so a concurrent account switch never sends a deferred or Studio call under another login.
+    fn call_pinned(&self, request: &Value, expected_login: Option<u64>) -> Result<Value, Failure> {
+        if self.signed_in_as() != expected_login {
+            return Err(Failure::Auth);
+        }
+        self.call(request)
+    }
     /// Sign in again (or wait for another agent's sign-in). `Err` carries the line the agent reads.
     fn sign_in(&self) -> Result<(), String>;
     /// Whether a browser can open here; without one nobody is told to wait, and the answer is the one line.
@@ -1018,9 +1031,12 @@ fn answered(
     let args = request.pointer("/params/arguments");
     let card_id = args.and_then(|a| a.get("id")).and_then(Value::as_str);
     let question_key = args.and_then(|a| a.get("question_key")).and_then(Value::as_str);
+    let workspace = args.and_then(|a| a.get("workspace"));
     let Some(note) = watching.outstanding(card_id, question_key, Duration::from_secs(15)) else {
-        let mut reply = answer(request, key, tx, upstream);
-        if let Some((aid, aurl)) = watching.take_studio_artifact(card_id, question_key, Duration::from_secs(2)) {
+        let (mut reply, answer_login) = answer_with_login(request, key, tx, upstream);
+        if let Some((aid, aurl)) =
+            watching.take_studio_artifact(card_id, question_key, workspace, answer_login, Duration::from_secs(2))
+        {
             round::attach_artifact_to_reply(&mut reply, &aid, &aurl);
         }
         return reply;
@@ -1080,10 +1096,45 @@ fn rounded(
         Err(line) => return said(&id, request, &line),
     };
     // When the session can publish Studio artifacts and every drawn look is already ready on disk (HTML sketches or
-    // generated comps), create an interactive multi-variant Studio artifact and link it from the Loop card's notes.
-    // Fails open: any Studio error still posts the Loop looks card untouched.
+    // generated comps), reuse an in-flight/completed artifact for this exact round or publish once and link it from
+    // the Loop card's notes. Fails open: any Studio error still posts the Loop looks card untouched.
     let studio_artifact = if caps.artifact_create && !looks.drawing() && looks.can_publish_studio(caps.artifact_asset) {
-        publish_studio_artifact(request, upstream, &looks, workspace.as_ref(), from.as_ref(), caps.artifact_asset)
+        let eager_login = upstream.signed_in_as();
+        match watching.begin_or_reuse_eager(
+            question_key.as_deref(),
+            &path,
+            looks.folder_pin.as_ref(),
+            &looks.look_ids(),
+            eager_login,
+            workspace.as_ref(),
+            Duration::from_secs(5),
+        ) {
+            round::EagerStudio::Reuse(aid, aurl) => Some((aid, aurl)),
+            round::EagerStudio::Publish(eager_token) => {
+                struct EagerGuard<'a> {
+                    watching: &'a round::Watching,
+                    token: u64,
+                    result: Option<(String, String)>,
+                }
+                impl Drop for EagerGuard<'_> {
+                    fn drop(&mut self) {
+                        self.watching.finish_studio(self.token, self.result.take());
+                    }
+                }
+                let mut guard = EagerGuard { watching: watching.as_ref(), token: eager_token, result: None };
+                let created = publish_studio_artifact_as(
+                    request,
+                    upstream,
+                    eager_login,
+                    &looks,
+                    workspace.as_ref(),
+                    from.as_ref(),
+                    caps.artifact_asset,
+                );
+                guard.result = created.clone();
+                created
+            }
+        }
     } else {
         None
     };
@@ -1092,13 +1143,12 @@ fn rounded(
     }
     let mut ask = request.clone();
     ask["params"]["arguments"] = Value::Object(post);
-    let reply = held(&ask, key, tx, upstream);
+    let (reply, post_login) = held_with_login(&ask, key, tx, upstream);
     let Some(result) = reply.get("result") else { return reply };
     if result.get("isError") == Some(&Value::Bool(true)) {
         let artifact_ref = studio_artifact.as_ref().map(|(aid, aurl)| (aid.as_str(), aurl.as_str()));
         return round::refused_with_artifact(reply, &looks, &path, artifact_ref);
     }
-    let post_login = upstream.signed_in_as();
     // Walked: after three failed tries an agent sent the looks as a list of words. The page is the better second place.
     let again = &format!("The card is posted but not every picture arrived, so it isn't shown yet. Post again with the same question_key. If that fails too: {}.", looks.page(&path));
     let Some(sent) = result.pointer("/content/0/text").and_then(Value::as_str).and_then(|t| serde_json::from_str::<Value>(t).ok()) else {
@@ -1130,6 +1180,7 @@ fn rounded(
         let late_studio = caps.artifact_create.then(|| round::LateStudioSpec {
             cwd: here.clone(),
             payload: path.clone(),
+            folder_pin: looks.folder_pin.clone(),
             expected_look_ids: looks.look_ids(),
             workspace: workspace.clone(),
             from: from.clone(),
@@ -1146,7 +1197,7 @@ fn rounded(
             std::thread::spawn(move || land_one(file, named, root, since, url, upstream.as_ref(), late_budget, &watching, token, at));
         }
     } else {
-        watching.clear(card_id.as_deref(), question_key.as_deref());
+        watching.clear_drawing(card_id.as_deref(), question_key.as_deref());
     }
     let artifact_can_why = if !open && studio_artifact.is_none() && !caps.artifact_create {
         probe_artifact_can(request, upstream, post_login)
@@ -1194,12 +1245,9 @@ fn rounded(
     json!({ "jsonrpc": "2.0", "id": id, "result": done })
 }
 
-/// One cheap non-interactive `artifact.can` check, pinned to `started_as`, used only when Loop is closed and the
-/// session does not advertise `artifact.create` so the fallback message can explain why Studio isn't available.
+/// One cheap non-interactive `artifact.can` check, pinned to `started_as` inside the call path, used only when Loop is
+/// closed and the session does not advertise `artifact.create` so the fallback message can explain why Studio isn't available.
 fn probe_artifact_can(request: &Value, upstream: &dyn Upstream, started_as: Option<u64>) -> Option<String> {
-    if upstream.signed_in_as() != started_as {
-        return None;
-    }
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let ask = json!({
         "jsonrpc": "2.0",
@@ -1207,16 +1255,13 @@ fn probe_artifact_can(request: &Value, upstream: &dyn Upstream, started_as: Opti
         "method": "tools/call",
         "params": { "name": "artifact.can", "arguments": {} }
     });
-    let reply = upstream.call(&ask).ok()?;
-    if upstream.signed_in_as() != started_as {
-        return None;
-    }
+    let reply = upstream.call_pinned(&ask, started_as).ok()?;
     round::artifact_can_why(&reply)
 }
 
 /// Reserve and upload one asset bytes slice through upstream `artifact.asset`; returns its content key on success.
-/// Uses `upstream.call` directly (never `held`) so an auth failure aborts Studio publication instead of triggering
-/// an interactive re-sign-in that could retry under a different account.
+/// Uses `upstream.call_pinned` directly (never `held`) so an auth failure or concurrent account switch aborts Studio
+/// publication instead of triggering an interactive re-sign-in or uploading under another account.
 fn upload_artifact_bytes(
     request: &Value,
     upstream: &dyn Upstream,
@@ -1226,9 +1271,6 @@ fn upload_artifact_bytes(
     bytes: &[u8],
     workspace: Option<&Value>,
 ) -> Option<String> {
-    if upstream.signed_in_as() != started_as {
-        return None;
-    }
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let mut reserve = json!({ "sha256": sha256, "bytes": bytes.len(), "contentType": content_type });
     if let Some(w) = workspace {
@@ -1243,7 +1285,7 @@ fn upload_artifact_bytes(
     if let Some(meta) = request.pointer("/params/_meta") {
         ask["params"]["_meta"] = meta.clone();
     }
-    let reply = upstream.call(&ask).ok()?;
+    let reply = upstream.call_pinned(&ask, started_as).ok()?;
     let result = reply.get("result")?;
     match asset::reservation(result) {
         Ok((asset_key, None)) => Some(asset_key),
@@ -1258,22 +1300,11 @@ fn upload_artifact_bytes(
 }
 
 /// Best-effort Studio artifact publication for a ready HTML-sketch or comp-led round. Validates total HTML size and
-/// capability before uploading, pins the active sign-in across every reservation/upload/create call (using direct
-/// non-re-authenticating calls so auth failures never sign into another account), uploads deduplicated local assets
-/// (and variant preview/comp images when `artifact.asset` is available), calls `artifact.create`, and validates the
-/// returned URL against the configured Studio origins over HTTPS with no credentials. Returns `None` on any failure so
-/// the Loop card still posts untouched.
-fn publish_studio_artifact(
-    request: &Value,
-    upstream: &dyn Upstream,
-    looks: &round::Round,
-    workspace: Option<&Value>,
-    from: Option<&Value>,
-    artifact_asset: bool,
-) -> Option<(String, String)> {
-    publish_studio_artifact_as(request, upstream, upstream.signed_in_as(), looks, workspace, from, artifact_asset)
-}
-
+/// capability before uploading, pins `started_as` inside every reservation/create call (using direct non-re-authenticating
+/// `call_pinned` so auth failures or concurrent account switches never cross accounts), uploads deduplicated local
+/// assets (and variant preview/comp images when `artifact.asset` is available), calls `artifact.create`, and validates
+/// the returned URL against the configured Studio origins over HTTPS with no credentials. Returns `None` on any failure
+/// so the Loop card still posts untouched.
 fn publish_studio_artifact_as(
     request: &Value,
     upstream: &dyn Upstream,
@@ -1289,9 +1320,6 @@ fn publish_studio_artifact_as(
     }
     let mut uploaded_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
     for a in &looks.sketch_assets {
-        if upstream.signed_in_as() != started_as {
-            return None;
-        }
         if uploaded_keys.contains(&a.sha256) {
             continue;
         }
@@ -1303,9 +1331,6 @@ fn publish_studio_artifact_as(
     }
     let mut previews: Vec<Option<String>> = Vec::with_capacity(looks.looks.len());
     for look in &looks.looks {
-        if upstream.signed_in_as() != started_as {
-            return None;
-        }
         let preview = if artifact_asset {
             match &look.picture {
                 round::Shot::Ready(pic) => {
@@ -1330,9 +1355,6 @@ fn publish_studio_artifact_as(
         };
         previews.push(preview);
     }
-    if upstream.signed_in_as() != started_as {
-        return None;
-    }
     let create_args = looks.artifact_request(&previews, workspace, from)?;
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let mut ask = json!({
@@ -1344,15 +1366,13 @@ fn publish_studio_artifact_as(
     if let Some(meta) = request.pointer("/params/_meta") {
         ask["params"]["_meta"] = meta.clone();
     }
-    let reply = upstream.call(&ask).ok()?;
-    if upstream.signed_in_as() != started_as {
-        return None;
-    }
+    let reply = upstream.call_pinned(&ask, started_as).ok()?;
     round::artifact_result(&reply, &upstream.studio_origins())
 }
 
 /// Deferred Studio publication run once by the last `land_one` thread after every late look finishes uploading.
-/// Always calls `watching.finish_studio` on drop so `loop.answer` can never stall on a stuck `Publishing` state.
+/// Pins both the canonical round folder (against post-post directory swaps) and the posting identity inside every
+/// upstream call, and always calls `watching.finish_studio` on drop so `loop.answer` can never stall.
 fn finish_late_studio(
     spec: round::LateStudioSpec,
     upstream: &dyn Upstream,
@@ -1373,7 +1393,7 @@ fn finish_late_studio(
     if !watching.is_active(token) || upstream.signed_in_as() != spec.started_as {
         return;
     }
-    let Ok(looks) = round::read_with_sketches(&spec.cwd, &spec.payload, false, true) else {
+    let Ok(looks) = round::read_with_sketches_pinned(&spec.cwd, &spec.payload, false, true, spec.folder_pin.as_ref()) else {
         return;
     };
     if looks.drawing()
@@ -1397,7 +1417,7 @@ fn finish_late_studio(
     ) else {
         return;
     };
-    if spec.has_loop_reply && watching.is_active(token) && upstream.signed_in_as() == spec.started_as {
+    if spec.has_loop_reply && watching.is_active(token) {
         if let Some(card_id) = spec.card_id.as_deref().filter(|s| !s.is_empty()) {
             let short_id: String = card_id.chars().take(100).collect();
             let mut reply_args = serde_json::Map::new();
@@ -1413,7 +1433,7 @@ fn finish_late_studio(
                 "method": "tools/call",
                 "params": { "name": "loop.reply", "arguments": Value::Object(reply_args) }
             });
-            let _ = upstream.call(&reply_req);
+            let _ = upstream.call_pinned(&reply_req, spec.started_as);
         }
     }
     guard.result = Some((aid, aurl));
@@ -1775,15 +1795,30 @@ fn unavailable_scope_message(request: &Value) -> String {
     }
 }
 
+/// Like [`answer`], also returning the sign-in login id whose token actually executed the call.
+fn answer_with_login(request: &Value, key: &str, tx: &std::sync::mpsc::Sender<Msg>, upstream: &dyn Upstream) -> (Value, Option<u64>) {
+    match request.get("method").and_then(Value::as_str).unwrap_or("") {
+        "tools/call" if request.pointer("/params/name").and_then(Value::as_str) != Some(SIGN_IN_TOOL) => {
+            held_with_login(request, key, tx, upstream)
+        }
+        _ => (answer(request, key, tx, upstream), upstream.signed_in_as()),
+    }
+}
+
 /// A call that may need the person: tried, and on a sign-in failure signed in again and tried once more.
 fn held(request: &Value, key: &str, tx: &std::sync::mpsc::Sender<Msg>, upstream: &dyn Upstream) -> Value {
+    held_with_login(request, key, tx, upstream).0
+}
+
+/// Like [`held`], also returning the exact login id whose token sent the winning call.
+fn held_with_login(request: &Value, key: &str, tx: &std::sync::mpsc::Sender<Msg>, upstream: &dyn Upstream) -> (Value, Option<u64>) {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
-    let prior_login = match upstream.call(request) {
-        Ok(reply) => return reply,
-        Err(Failure::Unavailable(line)) => return said(&id, request, &line),
-        Err(Failure::Other(why)) => return failed(&id, Failure::Other(why)),
+    let prior_login = match upstream.call_recording_login(request) {
+        Ok(pair) => return pair,
+        Err(Failure::Unavailable(line)) => return (said(&id, request, &line), None),
+        Err(Failure::Other(why)) => return (failed(&id, Failure::Other(why)), None),
         Err(Failure::Auth | Failure::InsufficientScope(_)) if !upstream.browser() => {
-            return said(&id, request, NO_BROWSER);
+            return (said(&id, request, NO_BROWSER), None);
         }
         Err(Failure::Auth) => None,
         Err(Failure::InsufficientScope(login)) => login,
@@ -1793,7 +1828,7 @@ fn held(request: &Value, key: &str, tx: &std::sync::mpsc::Sender<Msg>, upstream:
         let _ = tx.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": token, "progress": 0, "message": WAITING } })));
     }
     let _ = tx.send(Msg::Note(format!("impeccable mcp: {WAITING}")));
-    match upstream.sign_in().and_then(|()| upstream.call(request).map_err(|f| match f {
+    match upstream.sign_in().and_then(|()| upstream.call_recording_login(request).map_err(|f| match f {
         Failure::Auth => NOT_APPROVED.to_string(),
         Failure::InsufficientScope(failed_login) => {
             upstream.note_ungranted(prior_login, failed_login, request);
@@ -1801,8 +1836,8 @@ fn held(request: &Value, key: &str, tx: &std::sync::mpsc::Sender<Msg>, upstream:
         }
         Failure::Unavailable(why) | Failure::Other(why) => why,
     })) {
-        Ok(reply) => reply,
-        Err(line) => said(&id, request, &line),
+        Ok(pair) => pair,
+        Err(line) => (said(&id, request, &line), None),
     }
 }
 
@@ -1908,7 +1943,7 @@ impl Service {
         guard.insert((login, scope), now + UNGRANTED_TTL);
     }
 
-    fn call_inner(&self, request: &Value) -> Result<Value, Failure> {
+    fn call_inner(&self, request: &Value, pinned_login: Option<Option<u64>>) -> Result<(Value, Option<u64>), Failure> {
         let account = Account::from_env(&self.env).map_err(Failure::Other)?;
         let url = format!("{}/mcp", account.issuer);
         // Never a Keychain dialog from a process an agent started: a secret that needs one reads as signed out.
@@ -1917,6 +1952,11 @@ impl Service {
             Err(SessionError::NotSignedIn | SessionError::Expired) => return Err(Failure::Auth),
             Err(e) => return Err(Failure::Other(e.to_string())),
         };
+        if let Some(expected) = pinned_login {
+            if Some(session.state.login) != expected {
+                return Err(Failure::Auth);
+            }
+        }
         let instance = self.inbox.get().and_then(|c| c.instance());
         let project = self.project_key();
         let mut headers: Vec<(&str, &str)> = Vec::with_capacity(2);
@@ -1926,8 +1966,34 @@ impl Service {
         if let Some(p) = project {
             headers.push((impeccable_account::setup_status::PROJECT_HEADER, p));
         }
-        match session.call(|client, token| client.post_json_with(&url, token, request.clone(), &headers)) {
-            Ok(reply) => Ok(reply),
+        let send = |session: &mut Session| -> Result<Value, SessionError> {
+            let token = session.access_token()?;
+            if let Some(expected) = pinned_login {
+                if Some(session.state.login) != expected {
+                    return Err(SessionError::NotSignedIn);
+                }
+            }
+            match session.client.post_json_with(&url, &token, request.clone(), &headers) {
+                Err(ApiError::Status { status: 401, .. }) => {
+                    session.refresh()?;
+                    if let Some(expected) = pinned_login {
+                        if Some(session.state.login) != expected {
+                            return Err(SessionError::NotSignedIn);
+                        }
+                    }
+                    let refreshed = session.access_token()?;
+                    if let Some(expected) = pinned_login {
+                        if Some(session.state.login) != expected {
+                            return Err(SessionError::NotSignedIn);
+                        }
+                    }
+                    session.client.post_json_with(&url, &refreshed, request.clone(), &headers).map_err(SessionError::Api)
+                }
+                other => other.map_err(SessionError::Api),
+            }
+        };
+        match send(&mut session) {
+            Ok(reply) => Ok((reply, Some(session.state.login))),
             Err(SessionError::NotSignedIn | SessionError::Expired) => Err(Failure::Auth),
             // 401: the sign-in is gone. 403 `insufficient_scope`: only trigger re-auth when signing
             // in again could actually grant the missing scope and we have not already seen it stay
@@ -1998,8 +2064,12 @@ impl Upstream for Service {
     }
 
     fn call(&self, request: &Value) -> Result<Value, Failure> {
+        self.call_recording_login(request).map(|(reply, _)| reply)
+    }
+
+    fn call_recording_login(&self, request: &Value) -> Result<(Value, Option<u64>), Failure> {
         let by = self.signed_in_as();
-        let result = self.call_inner(request);
+        let result = self.call_inner(request, None);
         let status = match &result {
             Ok(_) => Some(true),
             Err(Failure::Auth) => Some(false),
@@ -2020,6 +2090,10 @@ impl Upstream for Service {
             }
         }
         result
+    }
+
+    fn call_pinned(&self, request: &Value, expected_login: Option<u64>) -> Result<Value, Failure> {
+        self.call_inner(request, Some(expected_login)).map(|(reply, _)| reply)
     }
 
     fn presence(&self, record: std::sync::Weak<Mutex<presence::Presence>>) {
