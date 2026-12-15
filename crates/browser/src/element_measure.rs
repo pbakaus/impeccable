@@ -770,6 +770,26 @@ fn measure_focus_targets_inner(
         let path_json = serde_json::to_string(unique_path).unwrap_or_else(|_| "\"\"".to_string());
         let read_expr = format!("{READ_FOCUS_STYLE_JS}({path_json})");
 
+        // Read the unfocused baseline after NO_TRANSITIONS is active and before
+        // forcing any focus pseudo-state, so a pre-existing mid-flight transition
+        // (e.g. a delayed hover background) settles on both sides instead of
+        // looking like a focus indicator.
+        let rest_settled = page
+            .evaluate_value(&read_expr)
+            .ok()
+            .and_then(|v| serde_json::from_value::<FocusStyleSnapshot>(v).ok());
+        let Some(rest) = rest_settled else {
+            entries.push(unmeasured_focus_entry(
+                selector,
+                tag,
+                role,
+                label,
+                &rest,
+                "unfocused baseline style probe failed",
+            ));
+            continue;
+        };
+
         let fv = (|| -> Option<FocusStyleSnapshot> {
             page.state_command(
                 "CSS.forcePseudoState",

@@ -51,6 +51,10 @@ fn element_measure_reads_contrast_target_size_and_focus() {
   .btn-ghost {
     width: 23.96px; height: 24px; padding: 0; background: #eeeeee; color: #222222;
     border: 0 solid transparent;
+    transition: background-color 0.2s ease 60s;
+  }
+  .btn-ghost.delayed-bg {
+    background: #dddddd;
   }
   .btn-ghost:focus, .btn-ghost:focus-visible {
     outline: none;
@@ -78,7 +82,12 @@ fn element_measure_reads_contrast_target_size_and_focus() {
     <button class="btn-ghost" id="b-bad" aria-label="Close">×</button>
     <button class="btn-pre" id="b-pre">Pre-focused</button>
   </section>
-  <script>document.getElementById('b-pre').focus();</script>
+  <script>
+    const ghost = document.getElementById('b-bad');
+    void getComputedStyle(ghost).backgroundColor;
+    ghost.classList.add('delayed-bg');
+    document.getElementById('b-pre').focus();
+  </script>
 </body>
 </html>"#;
     let page_path = dir.join("index.html");

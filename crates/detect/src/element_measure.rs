@@ -379,6 +379,9 @@ fn is_visible_border(raw: &str) -> bool {
 
 fn format_border_side(raw: &str) -> String {
     let trimmed = raw.trim();
+    if !is_visible_border(trimmed) {
+        return "none".to_string();
+    }
     let mut parts = trimmed.splitn(3, ' ');
     let (Some(w), Some(style), Some(color)) = (parts.next(), parts.next(), parts.next()) else {
         return trimmed.to_string();
@@ -501,7 +504,9 @@ fn diff_state_indicators(rest: &FocusStyleSnapshot, focused: &FocusStyleSnapshot
         indicators.push(format!("outline: {foc_outline}"));
     }
 
-    if focused.box_shadow.trim() != rest.box_shadow.trim() && is_visible_shadow(&focused.box_shadow) {
+    if focused.box_shadow.trim() != rest.box_shadow.trim()
+        && (is_visible_shadow(&rest.box_shadow) || is_visible_shadow(&focused.box_shadow))
+    {
         indicators.push(format!("box-shadow: {}", focused.box_shadow.trim()));
     }
 
@@ -513,7 +518,7 @@ fn diff_state_indicators(rest: &FocusStyleSnapshot, focused: &FocusStyleSnapshot
     ];
     let changed_sides: Vec<(&str, &str)> = sides
         .iter()
-        .filter(|(_, r, f)| r != f && is_visible_border(f))
+        .filter(|(_, r, f)| r != f && (is_visible_border(r) || is_visible_border(f)))
         .map(|(name, _, f)| (*name, *f))
         .collect();
     if !changed_sides.is_empty() {
@@ -923,13 +928,29 @@ mod tests {
         assert_eq!(e3.indicators, vec!["border-bottom: 2px solid #0b5fff"]);
 
         // Case 4: invisible 0px border-color change + transparent/zero-size shadow must NOT pass!
-        let mut invisible = rest.clone();
+        let mut flat_rest = rest.clone();
+        flat_rest.box_shadow = "none".into();
+        let mut invisible = flat_rest.clone();
         invisible.border_top = "0px solid rgb(11, 95, 255)".into();
         invisible.box_shadow = "rgba(11, 95, 255, 0) 0px 0px 0px 3px, rgb(11, 95, 255) 0px 0px 0px 0px".into();
-        let e4 = diff_focus_styles("button.ghost".into(), "button".into(), None, None, &rest, &invisible, &invisible);
+        let e4 = diff_focus_styles("button.ghost".into(), "button".into(), None, None, &flat_rest, &invisible, &invisible);
         assert!(!e4.focus_visible_changed, "{:?}", e4.indicators);
         assert!(e4.outline_suppressed);
         assert_eq!(e4.indicators, vec!["none"]);
+
+        // Case 5: removing a visible resting border on focus (e.g. border-color: transparent) IS visible!
+        let mut border_removed = rest.clone();
+        border_removed.border_bottom = "1px solid rgba(0, 0, 0, 0)".into();
+        let e5 = diff_focus_styles("button.unborder".into(), "button".into(), None, None, &rest, &border_removed, &border_removed);
+        assert!(e5.focus_visible_changed, "{:?}", e5.indicators);
+        assert_eq!(e5.indicators, vec!["border-bottom: none"]);
+
+        // Case 6: removing a visible resting box-shadow on focus IS visible!
+        let mut shadow_removed = rest.clone();
+        shadow_removed.box_shadow = "none".into();
+        let e6 = diff_focus_styles("button.flatten".into(), "button".into(), None, None, &rest, &shadow_removed, &shadow_removed);
+        assert!(e6.focus_visible_changed, "{:?}", e6.indicators);
+        assert_eq!(e6.indicators, vec!["box-shadow: none"]);
     }
 
     #[test]
