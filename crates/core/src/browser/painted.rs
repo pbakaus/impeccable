@@ -932,15 +932,33 @@ fn branch_z(dom: &dyn Dom, el: ElId, branch: ElId) -> Option<f64> {
     None
 }
 
-/// What part of an element's box can paint on screen after every
-/// overflow-clipping or scrolling ancestor (below `body`) cuts it.
+/// Whether `node` is `ancestor` or a composed descendant of it.
+fn in_composed_subtree(dom: &dyn Dom, ancestor: ElId, node: ElId) -> bool {
+    let mut cur = Some(node);
+    while let Some(n) = cur {
+        if n == ancestor {
+            return true;
+        }
+        cur = composed_parent(dom, n);
+    }
+    false
+}
+
+/// What part of an element's box can paint on screen relative to siblings of
+/// `branch`, after permanent overflow clips cut it.
+///
+/// Scrolling ancestors (`auto`/`scroll`) inside `branch` permanently bound
+/// what `branch` paints on screen against a sibling cover outside `branch`.
+/// Scrolling ancestors at or above `branch`'s parent do not: scrolling them
+/// moves a cover positioned inside that ancestor away and reveals content
+/// below the fold, so only non-scrolling clips (`hidden`/`clip`) cut there.
 #[derive(Debug, Clone, Copy)]
 enum ShownBand {
     Visible(Rect),
     ClippedEmpty,
 }
 
-fn shown_band(dom: &dyn Dom, el: ElId) -> Option<ShownBand> {
+fn shown_band_for_branch(dom: &dyn Dom, el: ElId, branch: ElId) -> Option<ShownBand> {
     let mut b = dom.rect(el);
     if !b.all_finite() {
         return None;
@@ -950,8 +968,9 @@ fn shown_band(dom: &dyn Dom, el: ElId) -> Option<ShownBand> {
             continue;
         }
         let (ox, oy) = overflow_axes(dom, p);
-        let clip_x = clips(&ox);
-        let clip_y = clips(&oy);
+        let inside_branch = in_composed_subtree(dom, branch, p);
+        let clip_x = if inside_branch { clips(&ox) } else { hides_overflow(&ox) };
+        let clip_y = if inside_branch { clips(&oy) } else { hides_overflow(&oy) };
         if !clip_x && !clip_y {
             continue;
         }
@@ -998,25 +1017,32 @@ fn holds_rect(outer: &Rect, inner: &Rect) -> bool {
 /// tree order). Only the siblings themselves are read, not their descendants;
 /// anything unmeasured or unrecorded covers nothing.
 fn buried_by_an_opaque_sibling(dom: &dyn Dom, el: ElId, root: ElId) -> bool {
-    let Some(ShownBand::Visible(root_band)) = shown_band(dom, root) else {
-        return false;
-    };
-    if root_band.width <= 0.0 || root_band.height <= 0.0 {
+    let d = dom.rect(root);
+    if !d.all_finite() || d.width <= 0.0 || d.height <= 0.0 {
         return false;
     }
-    let el_band = if el == root {
-        ShownBand::Visible(root_band)
-    } else {
-        let Some(band) = shown_band(dom, el) else {
-            return false;
-        };
-        band
-    };
     let mut branch = root;
     while let Some(parent) = dom.parent(branch) {
         let Some(own) = branch_z(dom, el, branch) else {
             branch = parent;
             continue;
+        };
+        let Some(ShownBand::Visible(root_band)) = shown_band_for_branch(dom, root, branch) else {
+            branch = parent;
+            continue;
+        };
+        if root_band.width <= 0.0 || root_band.height <= 0.0 {
+            branch = parent;
+            continue;
+        }
+        let el_band = if el == root {
+            ShownBand::Visible(root_band)
+        } else {
+            let Some(band) = shown_band_for_branch(dom, el, branch) else {
+                branch = parent;
+                continue;
+            };
+            band
         };
         let mut after = false;
         for sib in dom.children(parent) {
@@ -3569,6 +3595,47 @@ mod tests {
         d.set_rect(status, 8.0, 80.0, 220.0, 20.0);
         d.add_text(status, "Earlier auto sibling is conservative");
         assert_eq!(text(&d, status), None, "earlier auto sibling");
+
+        // A 1000px inert view inside a positioned 200px overflow:auto parent with a
+        // 200px absolute cover at the top: scrolling the parent moves the cover away
+        // and reveals below-fold content, so neither the view nor its below-fold child
+        // is buried.
+        let (mut d, body) = page();
+        let scroller = d.add(Some(body), "div");
+        resolved(&mut d, scroller);
+        d.set_styles(
+            scroller,
+            &[
+                ("position", "relative"),
+                ("zIndex", "auto"),
+                ("overflowX", "auto"),
+                ("overflowY", "auto"),
+            ],
+        );
+        d.set_rect(scroller, 0.0, 0.0, 600.0, 200.0);
+        d.el_mut(scroller).scroll_height = Some(1000.0);
+        d.el_mut(scroller).client_height = 200.0;
+        let tall = d.add(Some(scroller), "div");
+        d.set_attr(tall, "inert", "");
+        resolved(&mut d, tall);
+        d.set_styles(tall, &[("position", "static"), ("zIndex", "auto"), ("isolation", "auto")]);
+        d.set_rect(tall, 0.0, 0.0, 600.0, 1000.0);
+        let below_fold = d.add(Some(tall), "span");
+        d.set_rect(below_fold, 12.0, 500.0, 220.0, 20.0);
+        d.add_text(below_fold, "Revealed when outer container scrolls");
+        let top_cover = d.add(Some(scroller), "div");
+        d.set_styles(
+            top_cover,
+            &[
+                ("position", "absolute"),
+                ("zIndex", "40"),
+                ("backgroundColor", "rgb(255, 255, 255)"),
+                ("opacity", "1"),
+            ],
+        );
+        d.set_rect(top_cover, 0.0, 0.0, 600.0, 200.0);
+        assert_eq!(text(&d, below_fold), None, "outer scroller moves top cover away");
+        assert_eq!(why(&d, tall), None, "tall inert view inside outer scroller");
     }
 
     /// reachmcp.com (observations-1006 row 18): a logo chip 89% inside a
