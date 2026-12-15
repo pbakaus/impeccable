@@ -810,7 +810,7 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
       return j;
     }
 
-    let atLineStart = true;
+    let atStmtStart = true;
     while (i < len) {
       const cEnd = readComment(i);
       if (cEnd > i) { out += src.slice(i, cEnd); i = cEnd; continue; }
@@ -819,17 +819,17 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
         const end = readString(i);
         out += src.slice(i, end);
         i = end;
-        atLineStart = false;
+        atStmtStart = false;
         continue;
       }
-      if (ch === '\n') { out += ch; i++; atLineStart = true; continue; }
+      if (ch === '\n' || ch === ';') { out += ch; i++; atStmtStart = true; continue; }
       if (ch === ' ' || ch === '\t' || ch === '\r') { out += ch; i++; continue; }
 
-      if (atLineStart && matchKeywordAt(i, 'import')) {
+      if (atStmtStart && matchKeywordAt(i, 'import')) {
         const next = trySkipImport(i);
         if (next > i) { i = next; continue; }
       }
-      if (atLineStart && matchKeywordAt(i, 'export')) {
+      if (atStmtStart && matchKeywordAt(i, 'export')) {
         let j = skipWsAndComments(i + 6);
         if (matchKeywordAt(j, 'interface')) {
           const end = trySkipInterface(j);
@@ -849,7 +849,7 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
               // Anonymous default function: `export default function (...)`
               out += 'const __defaultExport = ' + (isAsync ? 'async ' : '');
               i = fnPos;
-              atLineStart = false;
+              atStmtStart = false;
               continue;
             }
             if (isIdentStart(src[afterFn])) {
@@ -858,13 +858,13 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
               defaultExportName = src.slice(afterFn, nameEnd);
               out += isAsync ? 'async ' : '';
               i = fnPos;
-              atLineStart = false;
+              atStmtStart = false;
               continue;
             }
           }
           out += 'const __defaultExport = ';
           i = k;
-          atLineStart = false;
+          atStmtStart = false;
           continue;
         }
         if (src[j] === '{') {
@@ -876,15 +876,15 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
         }
         if (matchKeywordAt(j, 'function') || matchKeywordAt(j, 'const') || matchKeywordAt(j, 'let') || matchKeywordAt(j, 'var') || matchKeywordAt(j, 'async')) {
           i = j;
-          atLineStart = false;
+          atStmtStart = false;
           continue;
         }
       }
-      if (atLineStart && matchKeywordAt(i, 'interface')) {
+      if (atStmtStart && matchKeywordAt(i, 'interface')) {
         const end = trySkipInterface(i);
         if (end > i) { i = end; continue; }
       }
-      if (atLineStart && matchKeywordAt(i, 'type')) {
+      if (atStmtStart && matchKeywordAt(i, 'type')) {
         const end = trySkipTypeAlias(i);
         if (end > i) { i = end; continue; }
       }
@@ -904,7 +904,7 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
           if (src[typeEnd] === '=') {
             out += kw + ' ' + src.slice(bindStart, bindEnd) + ' ';
             i = typeEnd;
-            atLineStart = false;
+            atStmtStart = false;
             continue;
           }
         }
@@ -933,7 +933,7 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
           }
           out += 'function' + (fnName ? ' ' + fnName : '') + '(' + cleanedParams + ') ';
           i = after;
-          atLineStart = false;
+          atStmtStart = false;
           continue;
         }
       }
@@ -956,36 +956,13 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
           const cleanedParams = stripParamList(src.slice(i + 1, closeParen - 1));
           out += '(' + cleanedParams + ') ';
           i = arrowPos;
-          atLineStart = false;
+          atStmtStart = false;
           continue;
         }
       }
 
-      // Generic call type arguments: `useState<string>('')`, `useRef<HTMLInputElement | null>(null)`
-      if (isIdentStart(ch)) {
-        let j = i;
-        while (j < len && isIdentPart(src[j])) j++;
-        if (src[j] === '<') {
-          const endAngle = skipBalanced(j, '<', '>');
-          if (endAngle > j + 1 && src[endAngle - 1] === '>') {
-            const inside = src.slice(j + 1, endAngle - 1);
-            const afterAngle = skipWsAndComments(endAngle);
-            if (
-              src[afterAngle] === '(' &&
-              inside.length > 0 &&
-              !/[;&]|(\|\|)/.test(inside)
-            ) {
-              out += src.slice(i, j);
-              i = afterAngle;
-              atLineStart = false;
-              continue;
-            }
-          }
-        }
-      }
-
       out += src[i++];
-      atLineStart = false;
+      atStmtStart = false;
     }
 
     if (defaultExportName) {
@@ -1181,6 +1158,39 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
         }
         out += word;
         prevToken = word;
+        // Strip TS generic call type arguments in JS code only (never inside JSX tags/text):
+        // e.g. `useState<string>('')`, `useRef<HTMLInputElement | null>(null)`.
+        if (code[i] === '<' && code[i + 1] !== '/') {
+          let g = i + 1;
+          let depth = 1;
+          while (g < len && depth > 0) {
+            const gc = code[g];
+            if (gc === '\'' || gc === '"' || gc === '`') {
+              const q = gc; g++;
+              while (g < len) {
+                if (code[g] === '\\' && g + 1 < len) { g += 2; continue; }
+                if (code[g] === q) { g++; break; }
+                g++;
+              }
+              continue;
+            }
+            if (gc === '<') depth++;
+            else if (gc === '>' && code[g - 1] !== '=') depth--;
+            g++;
+          }
+          if (depth === 0) {
+            const inside = code.slice(i + 1, g - 1);
+            let afterG = g;
+            while (afterG < len && /\s/.test(code[afterG])) afterG++;
+            if (
+              code[afterG] === '(' &&
+              inside.trim().length > 0 &&
+              !/[;&/]|(\|\|)/.test(inside)
+            ) {
+              i = afterG;
+            }
+          }
+        }
         continue;
       }
       if (ch === '=' && code[i + 1] === '>') { out += '=>'; i += 2; prevToken = '=>'; continue; }
