@@ -13,9 +13,9 @@ use impeccable_account::http::ApiError;
 use impeccable_account::session::{Session, SessionError};
 use impeccable_common::Io;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -23,23 +23,35 @@ use ureq::rustls;
 use url::Url;
 
 const USAGE: &str = "\
-Usage: impeccable loop listen [--wake <url>] [--exec <cmd>] [--workspace <slug>] [--replay] [--once]
+Usage: impeccable loop listen [--wake <url>] [--exec <cmd>] [--wake-codex] [--codex-thread <id>] [--workspace <slug>] [--item <id>] [--session <name>] [--wait-one] [--timeout <sec>] [--replay] [--once]
 
 Listens for newly answered Loop cards and wakes your local or remote agent harness.
-Starts from now by default (never replays older deliveries unless --replay is passed).
-Without --wake or --exec, writes one JSON notice per line to stdout.
+Starts from now by default (never replays older deliveries unless --replay is passed;
+passing --item <id> also delivers an already-pending notice for that specific card).
+Without --wake, --exec, or --wake-codex, writes one JSON notice per line to stdout.
 
 Options:
-  --wake <url>       POST each zero-content delivery notice as JSON to <url> (http or https)
-  --exec <cmd>       Run <cmd> for each delivery (JSON on stdin, IMPECCABLE_* env vars)
-  --workspace <slug> Watch only one workspace ('-' for personal, or an org slug)
-  --replay           Also deliver pending notices that existed before listen started
-  --once             Drain pending deliveries once and exit
+  --wake <url>          POST each zero-content delivery notice as JSON to <url> (http or https)
+  --exec <cmd>          Run <cmd> for each delivery (JSON on stdin, IMPECCABLE_* env vars)
+  --wake-codex          Wake a Codex CLI session via `codex queue` (uses --codex-thread or CODEX_THREAD_ID)
+  --codex-thread <id>   Codex thread UUID or session name to wake (implies --wake-codex)
+  --workspace <slug>    Watch only one workspace ('-' for personal, or an org slug)
+  --item <id>           Watch only one Loop card id (also catches fast answers before connect)
+  --session <name>      Watch only deliveries for one session name (`from`)
+  --wait-one            Exit 0 after dispatching the first matching delivery (for background tasks)
+  --timeout <sec>       Stop waiting and exit 124 after <sec> seconds (1..=86400)
+  --replay              Also deliver pending notices that existed before listen started
+  --once                Drain pending deliveries once and exit
 ";
+
+const CODEX_WAKE_MESSAGE: &str = "An answer or reply is ready. Call loop.answer.";
+const CODEX_WAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 const PING_INTERVAL: Duration = Duration::from_secs(10);
 const PONG_TIMEOUT: Duration = Duration::from_secs(30);
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
+const MAX_TIMEOUT_SECS: u64 = 86_400;
+const EXIT_TIMEOUT: i32 = 124;
 const MAX_FRAME_BYTES: usize = 65_536;
 const MAX_DRAIN_PAGES: usize = 1_000;
 const SEEN_CAP: usize = 4_096;
@@ -47,13 +59,52 @@ const WORKER_COUNT: usize = 4;
 const DISPATCH_QUEUE_CAP: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct CodexWake {
+    bin: String,
+    thread: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Options {
     wake: Option<Url>,
     exec: Option<String>,
+    wake_codex: bool,
+    codex_thread: Option<String>,
+    codex_wake: Option<CodexWake>,
     workspace: Option<String>,
+    item: Option<String>,
+    session: Option<String>,
+    wait_one: bool,
+    timeout: Option<Duration>,
     replay: bool,
     once: bool,
     help: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListenOutcome {
+    Done,
+    TimedOut,
+}
+
+#[derive(Debug)]
+enum DrainError {
+    TimedOut,
+    Failed(String),
+}
+
+fn deadline_expired(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|d| Instant::now() >= d)
+}
+
+fn remaining_budget(deadline: Option<Instant>, cap: Duration) -> Result<Duration, ()> {
+    match deadline {
+        Some(d) => match d.checked_duration_since(Instant::now()) {
+            Some(rem) if !rem.is_zero() => Ok(rem.min(cap)),
+            _ => Err(()),
+        },
+        None => Ok(cap),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +145,7 @@ impl Notice {
 struct TargetMask {
     wake: bool,
     exec: bool,
+    codex: bool,
 }
 
 impl TargetMask {
@@ -101,11 +153,12 @@ impl TargetMask {
         Self {
             wake: opts.wake.is_some(),
             exec: opts.exec.is_some(),
+            codex: opts.codex_wake.is_some(),
         }
     }
 
     fn is_empty(self) -> bool {
-        !self.wake && !self.exec
+        !self.wake && !self.exec && !self.codex
     }
 }
 
@@ -224,7 +277,12 @@ struct DispatchPool {
 }
 
 impl DispatchPool {
-    fn new(wake: Option<Url>, exec: Option<String>) -> Self {
+    fn new(
+        wake: Option<Url>,
+        exec: Option<String>,
+        codex_wake: Option<CodexWake>,
+        deadline: Option<Instant>,
+    ) -> Self {
         let (job_tx, job_rx) = mpsc::sync_channel::<(Notice, TargetMask)>(DISPATCH_QUEUE_CAP);
         let shared_rx = Arc::new(Mutex::new(job_rx));
         let (res_tx, res_rx) = mpsc::channel::<(String, TargetMask, Option<String>)>();
@@ -234,6 +292,7 @@ impl DispatchPool {
             let tx = res_tx.clone();
             let wake_opt = wake.clone();
             let exec_opt = exec.clone();
+            let codex_opt = codex_wake.clone();
             workers.push(std::thread::spawn(move || loop {
                 let (notice, targets) = {
                     let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
@@ -242,8 +301,14 @@ impl DispatchPool {
                         Err(_) => break,
                     }
                 };
-                let (remaining, err) =
-                    dispatch_background(&notice, targets, wake_opt.as_ref(), exec_opt.as_deref());
+                let (remaining, err) = dispatch_background(
+                    &notice,
+                    targets,
+                    wake_opt.as_ref(),
+                    exec_opt.as_deref(),
+                    codex_opt.as_ref(),
+                    deadline,
+                );
                 let _ = tx.send((notice.id, remaining, err));
             }));
         }
@@ -301,14 +366,7 @@ impl Drop for DispatchPool {
 }
 
 fn parse_args(args: &[String]) -> Result<Options, String> {
-    let mut opts = Options {
-        wake: None,
-        exec: None,
-        workspace: None,
-        replay: false,
-        once: false,
-        help: false,
-    };
+    let mut opts = Options::default();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -318,6 +376,22 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             }
             "--replay" => opts.replay = true,
             "--once" => opts.once = true,
+            "--wait-one" => opts.wait_one = true,
+            "--wake-codex" => opts.wake_codex = true,
+            "--codex-thread" => {
+                if opts.codex_thread.is_some() {
+                    return Err("--codex-thread may be given only once.".into());
+                }
+                let raw = iter
+                    .next()
+                    .ok_or("--codex-thread requires a thread id or name.")?
+                    .trim();
+                if !valid_codex_thread(raw) {
+                    return Err(format!("Invalid --codex-thread value: {raw}"));
+                }
+                opts.codex_thread = Some(raw.to_string());
+                opts.wake_codex = true;
+            }
             "--wake" => {
                 if opts.wake.is_some() {
                     return Err("--wake may be given only once.".into());
@@ -349,10 +423,60 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
                 }
                 opts.workspace = Some(ws.to_ascii_lowercase());
             }
+            "--item" => {
+                if opts.item.is_some() {
+                    return Err("--item may be given only once.".into());
+                }
+                let id = iter.next().ok_or("--item requires a card id.")?.trim();
+                if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_graphic()) {
+                    return Err(format!("Invalid --item id: {id}"));
+                }
+                opts.item = Some(id.to_string());
+            }
+            "--session" => {
+                if opts.session.is_some() {
+                    return Err("--session may be given only once.".into());
+                }
+                let name = iter.next().ok_or("--session requires a session name.")?.trim();
+                if name.is_empty() || name.chars().count() > 80 {
+                    return Err("Invalid --session name.".into());
+                }
+                opts.session = Some(name.to_string());
+            }
+            "--timeout" => {
+                if opts.timeout.is_some() {
+                    return Err("--timeout may be given only once.".into());
+                }
+                let raw = iter.next().ok_or("--timeout requires seconds.")?.trim();
+                let secs: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("Invalid --timeout seconds: {raw}"))?;
+                if secs == 0 || secs > MAX_TIMEOUT_SECS {
+                    return Err(format!("--timeout must be between 1 and {MAX_TIMEOUT_SECS} seconds."));
+                }
+                opts.timeout = Some(Duration::from_secs(secs));
+            }
             other => return Err(format!("Unknown loop listen argument: {other}\n{USAGE}")),
         }
     }
+    if opts.once && opts.wait_one {
+        return Err("--once and --wait-one cannot be used together.".into());
+    }
     Ok(opts)
+}
+
+fn matches_filter(notice: &Notice, opts: &Options) -> bool {
+    if let Some(ref item_id) = opts.item {
+        if notice.item_id != *item_id {
+            return false;
+        }
+    }
+    if let Some(ref session) = opts.session {
+        if notice.session.as_deref() != Some(session.as_str()) {
+            return false;
+        }
+    }
+    true
 }
 
 fn valid_workspace(s: &str) -> bool {
@@ -368,8 +492,66 @@ fn valid_workspace(s: &str) -> bool {
         && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
 }
 
+fn valid_codex_thread(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().count() <= 80
+        && !s.starts_with('-')
+        && !s.chars().any(char::is_control)
+}
+
+fn resolve_codex_bin(env: &HashMap<String, String>) -> String {
+    if let Some(bin) = env.get("IMPECCABLE_CODEX_BIN").map(|v| v.trim()).filter(|v| !v.is_empty()) {
+        return bin.to_string();
+    }
+    #[cfg(windows)]
+    if let Some(path) = env.get("PATH") {
+        for dir in std::env::split_paths(path).filter(|d| d.is_absolute()) {
+            for ext in [".exe", ".cmd", ".bat"] {
+                let candidate = dir.join(format!("codex{ext}"));
+                if candidate.is_file() {
+                    return candidate.to_string_lossy().into_owned();
+                }
+            }
+        }
+    }
+    "codex".to_string()
+}
+
+fn resolve_codex_wake(
+    opts: &Options,
+    env: &HashMap<String, String>,
+) -> Result<Option<CodexWake>, String> {
+    if !opts.wake_codex {
+        return Ok(None);
+    }
+    let thread = match &opts.codex_thread {
+        Some(id) => id.clone(),
+        None => {
+            let raw = env
+                .get("CODEX_THREAD_ID")
+                .map(String::as_str)
+                .unwrap_or("")
+                .trim();
+            if raw.is_empty() {
+                return Err(
+                    "--wake-codex requires --codex-thread <id> or a CODEX_THREAD_ID environment variable."
+                        .into(),
+                );
+            }
+            if !valid_codex_thread(raw) {
+                return Err(format!("Invalid CODEX_THREAD_ID: {raw}"));
+            }
+            raw.to_string()
+        }
+    };
+    Ok(Some(CodexWake {
+        bin: resolve_codex_bin(env),
+        thread,
+    }))
+}
+
 pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
-    let opts = match parse_args(args) {
+    let mut opts = match parse_args(args) {
         Ok(o) => o,
         Err(e) => {
             io.err(&format!("{e}\n"));
@@ -380,6 +562,13 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
         io.out(USAGE);
         return 0;
     }
+    opts.codex_wake = match resolve_codex_wake(&opts, &io.env) {
+        Ok(w) => w,
+        Err(e) => {
+            io.err(&format!("{e}\n"));
+            return 1;
+        }
+    };
     let account = match Account::from_env(&io.env) {
         Ok(a) => a,
         Err(e) => {
@@ -389,23 +578,33 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
     };
     if opts.once {
         let mut tracker = DeliveryTracker::default();
+        let deadline = opts.timeout.map(|d| Instant::now() + d);
         return match drain_deliveries(
             &account,
             &opts,
             &mut tracker,
             None,
             MAX_DRAIN_PAGES,
+            deadline,
             io,
         ) {
             Ok(_) => 0,
-            Err(e) => {
+            Err(DrainError::TimedOut) => {
+                io.err("Timed out waiting for a Loop delivery.\n");
+                EXIT_TIMEOUT
+            }
+            Err(DrainError::Failed(e)) => {
                 io.err(&format!("{e}\n"));
                 1
             }
         };
     }
     match listen_loop(&account, &opts, io, None, RETRY_INTERVAL) {
-        Ok(()) => 0,
+        Ok(ListenOutcome::Done) => 0,
+        Ok(ListenOutcome::TimedOut) => {
+            io.err("Timed out waiting for a Loop delivery.\n");
+            EXIT_TIMEOUT
+        }
         Err(e) => {
             io.err(&format!("{e}\n"));
             1
@@ -478,26 +677,49 @@ fn events_url(issuer: &str, listener: &str, workspace: Option<&str>) -> String {
     url
 }
 
-/// Advances `tracker` past all deliveries that already exist when `loop listen` boots,
-/// without dispatching any of them, so fresh container/VM boots never replay historical cards.
+/// Advances `tracker` past historical deliveries that already existed when `loop listen` booted,
+/// without dispatching them, so fresh container/VM boots never replay old cards.
+/// When `--item <id>` is given, a pending notice for that specific card is NOT skipped (and is
+/// returned in `matched_pending`), preventing the race where a person answers in the milliseconds
+/// between `loop.post` and `loop listen --wait-one --item <id>`.
 fn seed_cursor(
     account: &Account,
     opts: &Options,
     tracker: &mut DeliveryTracker,
     max_pages: usize,
-) -> Result<usize, String> {
-    let mut session = Session::load_quietly(account).map_err(|e| format_session_error(e).0)?;
-    session.client = impeccable_account::http::Client::with_deadline(account, Duration::from_secs(15));
+    deadline: Option<Instant>,
+) -> Result<(usize, Option<Notice>), DrainError> {
+    let mut session = Session::load_quietly(account)
+        .map_err(|e| DrainError::Failed(format_session_error(e).0))?;
     let mut skipped = 0usize;
+    let mut matched_pending: Option<Notice> = None;
     let mut page_after = tracker.cursor.clone();
     let mut pages = 0usize;
 
+    let rollback = |tracker: &mut DeliveryTracker, pending: &Option<Notice>| {
+        if let Some(n) = pending {
+            tracker.slots.remove(&n.id);
+        }
+    };
+
     loop {
+        let Ok(budget) = remaining_budget(deadline, Duration::from_secs(15)) else {
+            rollback(tracker, &matched_pending);
+            return Err(DrainError::TimedOut);
+        };
+        session.client = impeccable_account::http::Client::with_deadline(account, budget);
         pages += 1;
         let url = deliveries_url(&account.issuer, opts.workspace.as_deref(), page_after.as_deref());
-        let body = session
-            .call(|client, token| client.get_json(&url, Some(token)))
-            .map_err(|e| format_session_error(e).0)?;
+        let body = match session.call(|client, token| client.get_json(&url, Some(token))) {
+            Ok(b) => b,
+            Err(e) => {
+                rollback(tracker, &matched_pending);
+                if deadline_expired(deadline) {
+                    return Err(DrainError::TimedOut);
+                }
+                return Err(DrainError::Failed(format_session_error(e).0));
+            }
+        };
         let items = body
             .get("items")
             .and_then(Value::as_array)
@@ -507,6 +729,13 @@ fn seed_cursor(
             let Some(notice) = Notice::from_json(raw) else {
                 continue;
             };
+            if opts.item.is_some() && matches_filter(&notice, opts) && matched_pending.is_none() {
+                // Reserve a blocking slot so later unrelated notices on this or subsequent pages
+                // cannot advance `tracker.cursor` past this notice before it is delivered.
+                tracker.mark_in_flight(&notice.id);
+                matched_pending = Some(notice);
+                continue;
+            }
             if !tracker.is_seen(&notice.id) {
                 tracker.record_done(&notice.id);
                 skipped += 1;
@@ -516,18 +745,25 @@ fn seed_cursor(
         }
         match body.get("next").and_then(Value::as_str) {
             Some(next) if !next.is_empty() && page_after.as_deref() != Some(next) => {
-                tracker.advance_cursor_if_unblocked(next);
+                if matched_pending.is_none() {
+                    tracker.advance_cursor_if_unblocked(next);
+                }
                 page_after = Some(next.to_string());
                 if pages >= max_pages {
-                    return Err(format!(
+                    rollback(tracker, &matched_pending);
+                    return Err(DrainError::Failed(format!(
                         "Initial delivery backlog exceeded {max_pages} pages while seeding cursor."
-                    ));
+                    )));
                 }
             }
             _ => break,
         }
     }
-    Ok(skipped)
+    if deadline_expired(deadline) {
+        rollback(tracker, &matched_pending);
+        return Err(DrainError::TimedOut);
+    }
+    Ok((skipped, matched_pending))
 }
 
 fn drain_deliveries(
@@ -536,10 +772,11 @@ fn drain_deliveries(
     tracker: &mut DeliveryTracker,
     pool: Option<&DispatchPool>,
     max_pages: usize,
+    deadline: Option<Instant>,
     io: &mut Io,
-) -> Result<usize, String> {
-    let mut session = Session::load_quietly(account).map_err(|e| format_session_error(e).0)?;
-    session.client = impeccable_account::http::Client::with_deadline(account, Duration::from_secs(15));
+) -> Result<usize, DrainError> {
+    let mut session = Session::load_quietly(account)
+        .map_err(|e| DrainError::Failed(format_session_error(e).0))?;
     let mut dispatched = 0usize;
     let mut sync_failures = 0usize;
     let mut page_after = tracker.cursor.clone();
@@ -547,11 +784,21 @@ fn drain_deliveries(
     let mut truncated = false;
 
     loop {
+        let Ok(budget) = remaining_budget(deadline, Duration::from_secs(15)) else {
+            return Err(DrainError::TimedOut);
+        };
+        session.client = impeccable_account::http::Client::with_deadline(account, budget);
         pages += 1;
         let url = deliveries_url(&account.issuer, opts.workspace.as_deref(), page_after.as_deref());
-        let body = session
-            .call(|client, token| client.get_json(&url, Some(token)))
-            .map_err(|e| format_session_error(e).0)?;
+        let body = match session.call(|client, token| client.get_json(&url, Some(token))) {
+            Ok(b) => b,
+            Err(e) => {
+                if deadline_expired(deadline) {
+                    return Err(DrainError::TimedOut);
+                }
+                return Err(DrainError::Failed(format_session_error(e).0));
+            }
+        };
         let items = body
             .get("items")
             .and_then(Value::as_array)
@@ -568,6 +815,13 @@ fn drain_deliveries(
             if tracker.is_in_flight(&notice.id) {
                 continue;
             }
+            if !matches_filter(&notice, opts) {
+                tracker.record_done(&notice.id);
+                continue;
+            }
+            if deadline_expired(deadline) {
+                return Err(DrainError::TimedOut);
+            }
             let targets = tracker.targets_for(&notice.id, TargetMask::from_opts(opts));
             if let Some(p) = pool {
                 match p.try_submit(notice.clone(), targets) {
@@ -581,7 +835,13 @@ fn drain_deliveries(
                     }
                 }
             } else {
-                let (remaining, err) = dispatch_notice_sync(&notice, targets, opts, io);
+                let (remaining, err) = dispatch_notice_sync(&notice, targets, opts, deadline, io);
+                if deadline_expired(deadline) {
+                    if !remaining.is_empty() {
+                        tracker.record_failed(&notice.id, remaining);
+                    }
+                    return Err(DrainError::TimedOut);
+                }
                 if let Some(e) = err {
                     io.err(&format!("loop listen: {e}\n"));
                     sync_failures += 1;
@@ -590,6 +850,12 @@ fn drain_deliveries(
                     dispatched += 1;
                 }
                 tracker.record_outcome(&notice.id, remaining);
+            }
+            if opts.wait_one && dispatched > 0 {
+                if deadline_expired(deadline) {
+                    return Err(DrainError::TimedOut);
+                }
+                return Ok(dispatched);
             }
         }
         match body.get("next").and_then(Value::as_str) {
@@ -605,14 +871,19 @@ fn drain_deliveries(
         }
     }
 
+    if deadline_expired(deadline) {
+        return Err(DrainError::TimedOut);
+    }
     if truncated {
         tracker.pending_retry = true;
-        return Err(format!(
+        return Err(DrainError::Failed(format!(
             "Delivery backlog exceeded {max_pages} pages; run again to continue."
-        ));
+        )));
     }
     if sync_failures > 0 {
-        return Err(format!("{sync_failures} delivery wake(s) failed."));
+        return Err(DrainError::Failed(format!(
+            "{sync_failures} delivery wake(s) failed."
+        )));
     }
     Ok(dispatched)
 }
@@ -621,15 +892,26 @@ fn dispatch_notice_sync(
     notice: &Notice,
     targets: TargetMask,
     opts: &Options,
+    deadline: Option<Instant>,
     io: &mut Io,
 ) -> (TargetMask, Option<String>) {
+    if deadline_expired(deadline) {
+        return (targets, Some("timed out".into()));
+    }
     let payload = notice.to_json();
     let line = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
-    if opts.wake.is_none() && opts.exec.is_none() {
+    if opts.wake.is_none() && opts.exec.is_none() && opts.codex_wake.is_none() {
         io.out(&format!("{line}\n"));
         return (TargetMask::default(), None);
     }
-    dispatch_background(notice, targets, opts.wake.as_ref(), opts.exec.as_deref())
+    dispatch_background(
+        notice,
+        targets,
+        opts.wake.as_ref(),
+        opts.exec.as_deref(),
+        opts.codex_wake.as_ref(),
+        deadline,
+    )
 }
 
 fn dispatch_background(
@@ -637,6 +919,8 @@ fn dispatch_background(
     targets: TargetMask,
     wake: Option<&Url>,
     exec: Option<&str>,
+    codex_wake: Option<&CodexWake>,
+    deadline: Option<Instant>,
 ) -> (TargetMask, Option<String>) {
     let payload = notice.to_json();
     let line = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
@@ -644,7 +928,7 @@ fn dispatch_background(
     let mut errs = Vec::new();
     if targets.wake {
         if let Some(url) = wake {
-            if let Err(e) = post_wake(url, &line) {
+            if let Err(e) = post_wake(url, &line, deadline) {
                 remaining.wake = true;
                 errs.push(format!("wake POST to {url} failed: {e}"));
             }
@@ -652,9 +936,17 @@ fn dispatch_background(
     }
     if targets.exec {
         if let Some(cmd) = exec {
-            if let Err(e) = run_exec(cmd, notice, &line) {
+            if let Err(e) = run_exec(cmd, notice, &line, deadline) {
                 remaining.exec = true;
                 errs.push(format!("--exec failed: {e}"));
+            }
+        }
+    }
+    if targets.codex {
+        if let Some(codex) = codex_wake {
+            if let Err(e) = run_codex_wake(codex, notice, deadline) {
+                remaining.codex = true;
+                errs.push(format!("--wake-codex failed: {e}"));
             }
         }
     }
@@ -666,12 +958,15 @@ fn dispatch_background(
     (remaining, err)
 }
 
-fn post_wake(url: &Url, body: &str) -> Result<(), String> {
-    let agent = impeccable_context::http::agent_builder(url.as_str())
-        .timeout(Duration::from_secs(10))
-        .build();
+fn post_wake(url: &Url, body: &str, deadline: Option<Instant>) -> Result<(), String> {
     let backoffs = [Duration::from_millis(250), Duration::from_secs(1)];
     for attempt in 0..=backoffs.len() {
+        let Ok(budget) = remaining_budget(deadline, Duration::from_secs(10)) else {
+            return Err("timed out".into());
+        };
+        let agent = impeccable_context::http::agent_builder(url.as_str())
+            .timeout(budget)
+            .build();
         let res = agent
             .post(url.as_str())
             .set("Content-Type", "application/json")
@@ -683,30 +978,161 @@ fn post_wake(url: &Url, body: &str) -> Result<(), String> {
             }
             Err(e) if attempt < backoffs.len() => {
                 let _ = e;
-                std::thread::sleep(backoffs[attempt]);
+                let Ok(sleep_for) = remaining_budget(deadline, backoffs[attempt]) else {
+                    return Err("timed out".into());
+                };
+                std::thread::sleep(sleep_for);
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => {
+                if deadline_expired(deadline) {
+                    return Err("timed out".into());
+                }
+                return Err(e.to_string());
+            }
         }
     }
     Ok(())
 }
 
-fn run_exec(cmd: &str, notice: &Notice, json_line: &str) -> Result<(), String> {
+#[cfg(unix)]
+mod exec_reaper {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::Once;
+
+    const MAX_PGIDS: usize = 16;
+    const SIGNALS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
+
+    static ARM: Once = Once::new();
+    static ACTIVE_PGIDS: [AtomicI32; MAX_PGIDS] = [const { AtomicI32::new(0) }; MAX_PGIDS];
+
+    pub(super) struct Guard {
+        slot: Option<usize>,
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            if let Some(idx) = self.slot {
+                ACTIVE_PGIDS[idx].store(0, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn is_default(sig: libc::c_int) -> bool {
+        // SAFETY: query-only sigaction call with a zeroed out-parameter.
+        unsafe {
+            let mut old: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_DFL
+        }
+    }
+
+    fn kill_group(pgid: i32) {
+        if pgid > 0 {
+            // SAFETY: kill(2) is async-signal-safe; negative pgid signals the whole group.
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+    }
+
+    extern "C" fn on_signal(sig: libc::c_int) {
+        // SAFETY: only async-signal-safe calls (atomic loads, kill(2), signal(2), raise(2)).
+        for slot in &ACTIVE_PGIDS {
+            kill_group(slot.load(Ordering::SeqCst));
+        }
+        unsafe {
+            libc::signal(sig, libc::SIG_DFL);
+            libc::raise(sig);
+        }
+    }
+
+    pub(super) fn arm() {
+        ARM.call_once(|| {
+            // Only claim signals still at SIG_DFL so inherited SIG_IGN (e.g. background job
+            // SIGINT or nohup SIGHUP) and caller-installed handlers stay untouched.
+            for sig in SIGNALS {
+                if is_default(sig) {
+                    unsafe {
+                        libc::signal(sig, on_signal as *const () as libc::sighandler_t);
+                    }
+                }
+            }
+        });
+    }
+
+    pub(super) fn register(pid: u32) -> Guard {
+        arm();
+        let pgid = pid as i32;
+        if pgid <= 0 {
+            return Guard { slot: None };
+        }
+        for (idx, slot) in ACTIVE_PGIDS.iter().enumerate() {
+            if slot
+                .compare_exchange(0, pgid, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                return Guard { slot: Some(idx) };
+            }
+        }
+        Guard { slot: None }
+    }
+}
+
+fn kill_exec_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    unsafe {
+        // The shell leads its own process group (`process_group(0)`), so killing `-pid`
+        // stops pipelines and grandchild processes along with the shell and closes any
+        // inherited stdout/stderr handles.
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
     #[cfg(windows)]
-    let mut child = Command::new("cmd")
-        .args(["/C", cmd])
-        .stdin(Stdio::piped())
-        .env("IMPECCABLE_DELIVERY_ID", &notice.id)
-        .env("IMPECCABLE_CARD_ID", &notice.item_id)
-        .env("IMPECCABLE_WORKSPACE", &notice.workspace)
-        .env("IMPECCABLE_STATE", &notice.state)
-        .env("IMPECCABLE_QUESTION_KEY", notice.question_key.as_deref().unwrap_or(""))
-        .env("IMPECCABLE_SESSION", notice.session.as_deref().unwrap_or(""))
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    {
+        let exe = std::env::var_os("SystemRoot")
+            .map(|r| std::path::PathBuf::from(r).join("System32/taskkill.exe"))
+            .unwrap_or_else(|| std::path::PathBuf::from("taskkill.exe"));
+        let mut cmd = Command::new(exe);
+        cmd.args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        impeccable_common::proc::hide_window(&mut cmd);
+        if let Ok(mut killer) = cmd.spawn() {
+            let end = Instant::now() + Duration::from_secs(2);
+            while matches!(killer.try_wait(), Ok(None)) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = killer.kill();
+            let _ = killer.wait();
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn run_exec(
+    cmd: &str,
+    notice: &Notice,
+    json_line: &str,
+    deadline: Option<Instant>,
+) -> Result<(), String> {
+    if deadline_expired(deadline) {
+        return Err("timed out".into());
+    }
+    #[cfg(windows)]
+    let mut command = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", cmd]);
+        c
+    };
     #[cfg(not(windows))]
-    let mut child = Command::new("/bin/sh")
-        .args(["-c", cmd])
+    let mut command = {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", cmd]);
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        c
+    };
+    let mut child = command
         .stdin(Stdio::piped())
         .env("IMPECCABLE_DELIVERY_ID", &notice.id)
         .env("IMPECCABLE_CARD_ID", &notice.item_id)
@@ -716,11 +1142,28 @@ fn run_exec(cmd: &str, notice: &Notice, json_line: &str) -> Result<(), String> {
         .env("IMPECCABLE_SESSION", notice.session.as_deref().unwrap_or(""))
         .spawn()
         .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    let _reap_guard = exec_reaper::register(child.id());
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(json_line.as_bytes());
         let _ = stdin.write_all(b"\n");
     }
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let status = if let Some(d) = deadline {
+        loop {
+            match child.try_wait().map_err(|e| e.to_string())? {
+                Some(s) => break s,
+                None => {
+                    let Some(rem) = d.checked_duration_since(Instant::now()) else {
+                        kill_exec_tree(&mut child);
+                        return Err("timed out".into());
+                    };
+                    std::thread::sleep(rem.min(Duration::from_millis(25)));
+                }
+            }
+        }
+    } else {
+        child.wait().map_err(|e| e.to_string())?
+    };
     if status.success() {
         Ok(())
     } else {
@@ -728,16 +1171,85 @@ fn run_exec(cmd: &str, notice: &Notice, json_line: &str) -> Result<(), String> {
     }
 }
 
-fn fresh_bearer(account: &Account) -> Result<String, (String, bool)> {
+fn run_codex_wake(
+    codex: &CodexWake,
+    notice: &Notice,
+    deadline: Option<Instant>,
+) -> Result<(), String> {
+    if deadline_expired(deadline) {
+        return Err("timed out".into());
+    }
+    let cap_deadline = Instant::now() + CODEX_WAKE_TIMEOUT;
+    let child_deadline = deadline.map_or(cap_deadline, |d| d.min(cap_deadline));
+    let mut command = Command::new(&codex.bin);
+    command
+        .args([
+            "queue",
+            "--thread",
+            &codex.thread,
+            "--message",
+            CODEX_WAKE_MESSAGE,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .env("IMPECCABLE_DELIVERY_ID", &notice.id)
+        .env("IMPECCABLE_CARD_ID", &notice.item_id)
+        .env("IMPECCABLE_WORKSPACE", &notice.workspace)
+        .env("IMPECCABLE_STATE", &notice.state)
+        .env(
+            "IMPECCABLE_QUESTION_KEY",
+            notice.question_key.as_deref().unwrap_or(""),
+        )
+        .env("IMPECCABLE_SESSION", notice.session.as_deref().unwrap_or(""));
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    impeccable_common::proc::hide_window(&mut command);
+
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    let _reap_guard = exec_reaper::register(child.id());
+    let status = loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(s) => break s,
+            None => {
+                let Some(rem) = child_deadline.checked_duration_since(Instant::now()) else {
+                    kill_exec_tree(&mut child);
+                    if deadline_expired(deadline) {
+                        return Err("timed out".into());
+                    }
+                    return Err("codex queue timed out".into());
+                };
+                std::thread::sleep(rem.min(Duration::from_millis(25)));
+            }
+        }
+    };
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("exit status {status}"))
+    }
+}
+
+fn fresh_bearer(account: &Account, deadline: Option<Instant>) -> Result<Option<String>, (String, bool)> {
+    let Ok(budget) = remaining_budget(deadline, Duration::from_secs(15)) else {
+        return Ok(None);
+    };
     let mut session = Session::load_quietly(account).map_err(format_session_error)?;
+    session.client = impeccable_account::http::Client::with_deadline(account, budget);
     let mut captured = String::new();
-    session
-        .call(|_client, token| {
-            captured = token.to_string();
-            Ok(())
-        })
-        .map_err(format_session_error)?;
-    Ok(captured)
+    match session.call(|_client, token| {
+        captured = token.to_string();
+        Ok(())
+    }) {
+        Ok(()) => Ok(Some(captured)),
+        Err(e) => {
+            if deadline_expired(deadline) {
+                return Ok(None);
+            }
+            Err(format_session_error(e))
+        }
+    }
 }
 
 fn random_uuid_v4() -> String {
@@ -769,12 +1281,21 @@ fn listen_loop(
     io: &mut Io,
     max_sessions: Option<usize>,
     retry_interval: Duration,
-) -> Result<(), String> {
+) -> Result<ListenOutcome, String> {
     let listener = random_uuid_v4();
     let ws_url = events_url(&account.issuer, &listener, opts.workspace.as_deref());
     let mut tracker = DeliveryTracker::default();
-    let pool = if opts.wake.is_some() || opts.exec.is_some() {
-        Some(DispatchPool::new(opts.wake.clone(), opts.exec.clone()))
+    let deadline = opts.timeout.map(|d| Instant::now() + d);
+    // `--wait-one` dispatches synchronously so it exits immediately once the single matching wake succeeds.
+    let pool = if !opts.wait_one
+        && (opts.wake.is_some() || opts.exec.is_some() || opts.codex_wake.is_some())
+    {
+        Some(DispatchPool::new(
+            opts.wake.clone(),
+            opts.exec.clone(),
+            opts.codex_wake.clone(),
+            deadline,
+        ))
     } else {
         None
     };
@@ -786,36 +1307,84 @@ fn listen_loop(
         if let Some(ref p) = pool {
             p.poll_results(&mut tracker, io);
         }
+        if deadline_expired(deadline) {
+            return Ok(ListenOutcome::TimedOut);
+        }
         if let Some(limit) = max_sessions {
             if sessions >= limit {
                 if let Some(ref p) = pool {
-                    p.drain_in_flight(&mut tracker, io, Duration::from_secs(15));
+                    if let Ok(budget) = remaining_budget(deadline, Duration::from_secs(15)) {
+                        p.drain_in_flight(&mut tracker, io, budget);
+                    }
                 }
-                return Ok(());
+                if deadline_expired(deadline) {
+                    return Ok(ListenOutcome::TimedOut);
+                }
+                return Ok(ListenOutcome::Done);
             }
         }
         sessions += 1;
 
-        let token = match fresh_bearer(account) {
-            Ok(t) => t,
+        let token = match fresh_bearer(account, deadline) {
+            Ok(Some(t)) => t,
+            Ok(None) => return Ok(ListenOutcome::TimedOut),
             Err((msg, fatal)) => {
                 if fatal {
                     return Err(msg);
                 }
                 io.err(&format!("{msg}\n"));
-                std::thread::sleep(backoff);
+                let Ok(wait) = remaining_budget(deadline, backoff) else {
+                    return Ok(ListenOutcome::TimedOut);
+                };
+                std::thread::sleep(wait);
                 backoff = (backoff * 2).min(Duration::from_secs(30));
                 continue;
             }
         };
 
         let started = Instant::now();
-        match WsClient::connect(&ws_url, &token) {
+        match WsClient::connect(&ws_url, &token, deadline) {
             Ok(mut ws) => {
                 if !seeded {
-                    match seed_cursor(account, opts, &mut tracker, MAX_DRAIN_PAGES) {
-                        Ok(_) => seeded = true,
-                        Err(e) => {
+                    match seed_cursor(account, opts, &mut tracker, MAX_DRAIN_PAGES, deadline) {
+                        Ok((_, matched_pending)) => {
+                            seeded = true;
+                            if let Some(notice) = matched_pending {
+                                if deadline_expired(deadline) {
+                                    tracker.slots.remove(&notice.id);
+                                    return Ok(ListenOutcome::TimedOut);
+                                }
+                                let targets = tracker.targets_for(&notice.id, TargetMask::from_opts(opts));
+                                if let Some(ref p) = pool {
+                                    match p.try_submit(notice.clone(), targets) {
+                                        Ok(()) => tracker.mark_in_flight(&notice.id),
+                                        Err(e) => {
+                                            io.err(&format!("loop listen: {e}\n"));
+                                            tracker.record_failed(&notice.id, targets);
+                                        }
+                                    }
+                                } else {
+                                    let (remaining, err) =
+                                        dispatch_notice_sync(&notice, targets, opts, deadline, io);
+                                    if deadline_expired(deadline) {
+                                        if !remaining.is_empty() {
+                                            tracker.record_failed(&notice.id, remaining);
+                                        }
+                                        return Ok(ListenOutcome::TimedOut);
+                                    }
+                                    if let Some(e) = err {
+                                        io.err(&format!("loop listen: {e}\n"));
+                                    }
+                                    let done = remaining.is_empty();
+                                    tracker.record_outcome(&notice.id, remaining);
+                                    if opts.wait_one && done {
+                                        return Ok(ListenOutcome::Done);
+                                    }
+                                }
+                            }
+                        }
+                        Err(DrainError::TimedOut) => return Ok(ListenOutcome::TimedOut),
+                        Err(DrainError::Failed(e)) => {
                             io.err(&format!("loop listen: {e}\n"));
                             // Retry seeding on reconnect instead of falling through and replaying history.
                             if let Some(limit) = max_sessions {
@@ -823,20 +1392,29 @@ fn listen_loop(
                                     return Err(e);
                                 }
                             }
-                            std::thread::sleep(backoff);
+                            let Ok(wait) = remaining_budget(deadline, backoff) else {
+                                return Ok(ListenOutcome::TimedOut);
+                            };
+                            std::thread::sleep(wait);
                             backoff = (backoff * 2).min(Duration::from_secs(30));
                             continue;
                         }
                     }
-                } else if let Err(e) = drain_deliveries(
-                    account,
-                    opts,
-                    &mut tracker,
-                    pool.as_ref(),
-                    MAX_DRAIN_PAGES,
-                    io,
-                ) {
-                    io.err(&format!("loop listen: {e}\n"));
+                } else {
+                    match drain_deliveries(
+                        account,
+                        opts,
+                        &mut tracker,
+                        pool.as_ref(),
+                        MAX_DRAIN_PAGES,
+                        deadline,
+                        io,
+                    ) {
+                        Ok(n) if opts.wait_one && n > 0 => return Ok(ListenOutcome::Done),
+                        Ok(_) => {}
+                        Err(DrainError::TimedOut) => return Ok(ListenOutcome::TimedOut),
+                        Err(DrainError::Failed(e)) => io.err(&format!("loop listen: {e}\n")),
+                    }
                 }
                 let mut last_ping = Instant::now();
                 let mut last_pong = Instant::now();
@@ -846,10 +1424,13 @@ fn listen_loop(
                     if let Some(ref p) = pool {
                         p.poll_results(&mut tracker, io);
                     }
-                    let poll_wait = if tracker.has_in_flight() || tracker.needs_retry() {
+                    let poll_cap = if tracker.has_in_flight() || tracker.needs_retry() {
                         Duration::from_millis(50)
                     } else {
                         Duration::from_millis(500)
+                    };
+                    let Ok(poll_wait) = remaining_budget(deadline, poll_cap) else {
+                        return Ok(ListenOutcome::TimedOut);
                     };
                     match ws.read_frame(poll_wait) {
                         Ok(Some(WsFrame::Text(text))) => {
@@ -860,15 +1441,25 @@ fn listen_loop(
                                     if let Some(ref p) = pool {
                                         p.poll_results(&mut tracker, io);
                                     }
-                                    if let Err(e) = drain_deliveries(
+                                    match drain_deliveries(
                                         account,
                                         opts,
                                         &mut tracker,
                                         pool.as_ref(),
                                         MAX_DRAIN_PAGES,
+                                        deadline,
                                         io,
                                     ) {
-                                        io.err(&format!("loop listen: {e}\n"));
+                                        Ok(n) if opts.wait_one && n > 0 => {
+                                            return Ok(ListenOutcome::Done);
+                                        }
+                                        Ok(_) => {}
+                                        Err(DrainError::TimedOut) => {
+                                            return Ok(ListenOutcome::TimedOut);
+                                        }
+                                        Err(DrainError::Failed(e)) => {
+                                            io.err(&format!("loop listen: {e}\n"));
+                                        }
                                     }
                                     last_retry = Instant::now();
                                 }
@@ -883,9 +1474,16 @@ fn listen_loop(
                         Ok(Some(WsFrame::Close(code))) => {
                             if code == Some(1000) && max_sessions.is_some() {
                                 if let Some(ref p) = pool {
-                                    p.drain_in_flight(&mut tracker, io, Duration::from_secs(15));
+                                    if let Ok(budget) =
+                                        remaining_budget(deadline, Duration::from_secs(15))
+                                    {
+                                        p.drain_in_flight(&mut tracker, io, budget);
+                                    }
                                 }
-                                return Ok(());
+                                if deadline_expired(deadline) {
+                                    return Ok(ListenOutcome::TimedOut);
+                                }
+                                return Ok(ListenOutcome::Done);
                             }
                             break;
                         }
@@ -895,16 +1493,23 @@ fn listen_loop(
                     if let Some(ref p) = pool {
                         p.poll_results(&mut tracker, io);
                     }
+                    if deadline_expired(deadline) {
+                        return Ok(ListenOutcome::TimedOut);
+                    }
                     if tracker.needs_retry() && last_retry.elapsed() >= retry_interval {
-                        if let Err(e) = drain_deliveries(
+                        match drain_deliveries(
                             account,
                             opts,
                             &mut tracker,
                             pool.as_ref(),
                             MAX_DRAIN_PAGES,
+                            deadline,
                             io,
                         ) {
-                            io.err(&format!("loop listen: {e}\n"));
+                            Ok(n) if opts.wait_one && n > 0 => return Ok(ListenOutcome::Done),
+                            Ok(_) => {}
+                            Err(DrainError::TimedOut) => return Ok(ListenOutcome::TimedOut),
+                            Err(DrainError::Failed(e)) => io.err(&format!("loop listen: {e}\n")),
                         }
                         last_retry = Instant::now();
                     }
@@ -922,11 +1527,21 @@ fn listen_loop(
                     backoff = Duration::from_secs(1);
                 }
             }
+            Err(WsConnectError::TimedOut) => {
+                return Ok(ListenOutcome::TimedOut);
+            }
             Err(WsConnectError::HttpStatus(401)) => {
                 // Force a fresh token refresh on the next iteration via a lightweight authenticated call.
+                let Ok(budget) = remaining_budget(deadline, Duration::from_secs(15)) else {
+                    return Ok(ListenOutcome::TimedOut);
+                };
                 let mut session = Session::load_quietly(account).map_err(|e| format_session_error(e).0)?;
+                session.client = impeccable_account::http::Client::with_deadline(account, budget);
                 let url = deliveries_url(&account.issuer, opts.workspace.as_deref(), tracker.cursor.as_deref());
                 if let Err(e) = session.call(|client, tok| client.get_json(&url, Some(tok))) {
+                    if deadline_expired(deadline) {
+                        return Ok(ListenOutcome::TimedOut);
+                    }
                     let (msg, fatal) = format_session_error(e);
                     if fatal {
                         return Err(msg);
@@ -940,18 +1555,29 @@ fn listen_loop(
                 return Err("Loop delivery listener is not enabled on this server.".into());
             }
             Err(e) => {
+                if deadline_expired(deadline) {
+                    return Ok(ListenOutcome::TimedOut);
+                }
                 io.err(&format!("loop listen: reconnecting after {e}\n"));
             }
         }
         if let Some(limit) = max_sessions {
             if sessions >= limit {
                 if let Some(ref p) = pool {
-                    p.drain_in_flight(&mut tracker, io, Duration::from_secs(15));
+                    if let Ok(budget) = remaining_budget(deadline, Duration::from_secs(15)) {
+                        p.drain_in_flight(&mut tracker, io, budget);
+                    }
                 }
-                return Ok(());
+                if deadline_expired(deadline) {
+                    return Ok(ListenOutcome::TimedOut);
+                }
+                return Ok(ListenOutcome::Done);
             }
         }
-        std::thread::sleep(backoff);
+        let Ok(wait) = remaining_budget(deadline, backoff) else {
+            return Ok(ListenOutcome::TimedOut);
+        };
+        std::thread::sleep(wait);
         backoff = (backoff * 2).min(Duration::from_secs(30));
     }
 }
@@ -965,6 +1591,7 @@ enum WsConnectError {
     Tls(String),
     HttpStatus(u16),
     BadHandshake(String),
+    TimedOut,
 }
 
 impl std::fmt::Display for WsConnectError {
@@ -975,6 +1602,7 @@ impl std::fmt::Display for WsConnectError {
             Self::Tls(e) => write!(f, "TLS error: {e}"),
             Self::HttpStatus(code) => write!(f, "HTTP {code}"),
             Self::BadHandshake(e) => write!(f, "WebSocket handshake failed: {e}"),
+            Self::TimedOut => write!(f, "timed out"),
         }
     }
 }
@@ -989,6 +1617,13 @@ impl WsStream {
         match self {
             WsStream::Plain(s) => s.set_read_timeout(dur),
             WsStream::Tls(s) => s.sock.set_read_timeout(dur),
+        }
+    }
+
+    fn set_write_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        match self {
+            WsStream::Plain(s) => s.set_write_timeout(dur),
+            WsStream::Tls(s) => s.sock.set_write_timeout(dur),
         }
     }
 }
@@ -1058,13 +1693,56 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn connect_tcp(host: &str, port: u16, raw_url: &str) -> Result<TcpStream, WsConnectError> {
+fn connect_tcp_with_deadline(
+    host: &str,
+    port: u16,
+    deadline: Option<Instant>,
+    err_prefix: &str,
+) -> Result<TcpStream, WsConnectError> {
+    let addrs: Vec<_> = (unbracket(host), port)
+        .to_socket_addrs()
+        .map_err(|e| WsConnectError::Io(format!("{err_prefix}{e}")))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(WsConnectError::Io(format!("{err_prefix}no addresses resolved")));
+    }
+    let mut last_err: Option<io::Error> = None;
+    for addr in addrs {
+        let Ok(budget) = remaining_budget(deadline, Duration::from_secs(15)) else {
+            return Err(WsConnectError::TimedOut);
+        };
+        match TcpStream::connect_timeout(&addr, budget) {
+            Ok(tcp) => {
+                let io_budget = remaining_budget(deadline, Duration::from_secs(15))
+                    .map_err(|()| WsConnectError::TimedOut)?;
+                let _ = tcp.set_read_timeout(Some(io_budget));
+                let _ = tcp.set_write_timeout(Some(io_budget));
+                return Ok(tcp);
+            }
+            Err(e) => {
+                if deadline_expired(deadline) {
+                    return Err(WsConnectError::TimedOut);
+                }
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(WsConnectError::Io(format!(
+        "{err_prefix}{}",
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "connect failed".into())
+    )))
+}
+
+fn connect_tcp(
+    host: &str,
+    port: u16,
+    raw_url: &str,
+    deadline: Option<Instant>,
+) -> Result<TcpStream, WsConnectError> {
     let Some(proxy_raw) = impeccable_context::http::proxy_url_for(raw_url) else {
-        let tcp = TcpStream::connect((unbracket(host), port))
-            .map_err(|e| WsConnectError::Io(e.to_string()))?;
-        let _ = tcp.set_read_timeout(Some(Duration::from_secs(15)));
-        let _ = tcp.set_write_timeout(Some(Duration::from_secs(15)));
-        return Ok(tcp);
+        return connect_tcp_with_deadline(host, port, deadline, "");
     };
     let normalized = if proxy_raw.contains("://") {
         proxy_raw
@@ -1087,10 +1765,7 @@ fn connect_tcp(host: &str, port: u16, raw_url: &str) -> Result<TcpStream, WsConn
         }
     };
     let proxy_port = proxy.port().unwrap_or(default_port);
-    let mut tcp = TcpStream::connect((unbracket(proxy_host), proxy_port))
-        .map_err(|e| WsConnectError::Io(format!("proxy connect failed: {e}")))?;
-    let _ = tcp.set_read_timeout(Some(Duration::from_secs(15)));
-    let _ = tcp.set_write_timeout(Some(Duration::from_secs(15)));
+    let mut tcp = connect_tcp_with_deadline(proxy_host, proxy_port, deadline, "proxy connect failed: ")?;
 
     match scheme {
         "http" => {
@@ -1241,7 +1916,11 @@ fn connect_tcp(host: &str, port: u16, raw_url: &str) -> Result<TcpStream, WsConn
 }
 
 impl WsClient {
-    fn connect(raw_url: &str, bearer: &str) -> Result<Self, WsConnectError> {
+    fn connect(
+        raw_url: &str,
+        bearer: &str,
+        deadline: Option<Instant>,
+    ) -> Result<Self, WsConnectError> {
         let parsed = Url::parse(raw_url).map_err(|e| WsConnectError::InvalidUrl(e.to_string()))?;
         let tls = match parsed.scheme() {
             "wss" => true,
@@ -1252,7 +1931,7 @@ impl WsClient {
             .host_str()
             .ok_or_else(|| WsConnectError::InvalidUrl("missing host".into()))?;
         let port = parsed.port_or_known_default().unwrap_or(if tls { 443 } else { 80 });
-        let tcp = connect_tcp(host, port, raw_url)?;
+        let tcp = connect_tcp(host, port, raw_url, deadline)?;
 
         let mut stream = if tls {
             let server_name = rustls::pki_types::ServerName::try_from(unbracket(host).to_string())
@@ -1287,10 +1966,20 @@ impl WsClient {
              Sec-WebSocket-Version: 13\r\n\
              Authorization: Bearer {bearer}\r\n\r\n"
         );
+        let write_budget =
+            remaining_budget(deadline, Duration::from_secs(15)).map_err(|()| WsConnectError::TimedOut)?;
+        let _ = stream.set_write_timeout(Some(write_budget));
+        let _ = stream.set_read_timeout(Some(write_budget));
         stream
             .write_all(req.as_bytes())
             .and_then(|()| stream.flush())
-            .map_err(|e| WsConnectError::Io(e.to_string()))?;
+            .map_err(|e| {
+                if deadline_expired(deadline) {
+                    WsConnectError::TimedOut
+                } else {
+                    WsConnectError::Io(e.to_string())
+                }
+            })?;
 
         let mut head = Vec::with_capacity(512);
         let mut tmp = [0u8; 512];
@@ -1298,7 +1987,16 @@ impl WsClient {
             if head.len() > 8_192 {
                 return Err(WsConnectError::BadHandshake("response headers too large".into()));
             }
-            let n = stream.read(&mut tmp).map_err(|e| WsConnectError::Io(e.to_string()))?;
+            let read_budget = remaining_budget(deadline, Duration::from_secs(15))
+                .map_err(|()| WsConnectError::TimedOut)?;
+            let _ = stream.set_read_timeout(Some(read_budget));
+            let n = stream.read(&mut tmp).map_err(|e| {
+                if deadline_expired(deadline) {
+                    WsConnectError::TimedOut
+                } else {
+                    WsConnectError::Io(e.to_string())
+                }
+            })?;
             if n == 0 {
                 return Err(WsConnectError::BadHandshake("eof during handshake".into()));
             }
@@ -1838,11 +2536,7 @@ mod tests {
         let account = seed_signed_in_account(&tmp, &issuer);
         let opts = Options {
             wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
-            exec: None,
-            workspace: None,
-            replay: false,
-            once: false,
-            help: false,
+            ..Options::default()
         };
         let (mut io, _captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
         listen_loop(&account, &opts, &mut io, Some(1), RETRY_INTERVAL).unwrap();
@@ -1932,23 +2626,20 @@ mod tests {
         let account = seed_signed_in_account(&tmp, &issuer);
         let opts = Options {
             wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
-            exec: None,
-            workspace: None,
-            replay: false,
             once: true,
-            help: false,
+            ..Options::default()
         };
         let mut tracker = DeliveryTracker::default();
         let (mut io, _captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
 
         // First drain fails on notice 1, succeeds on notice 2, returns Err (exit 1 in --once).
-        let first = drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io);
+        let first = drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, None, &mut io);
         assert!(first.is_err());
         assert_eq!(tracker.cursor, None);
         assert!(tracker.needs_retry());
 
         // Second drain retries ONLY notice 1 (notice 2 is in seen), then advances cursor past both.
-        let second = drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io);
+        let second = drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, None, &mut io);
         assert_eq!(second.unwrap(), 1);
         assert_eq!(
             tracker.cursor.as_deref(),
@@ -2012,16 +2703,12 @@ mod tests {
         let issuer = format!("http://{api_addr}");
         let account = seed_signed_in_account(&tmp, &issuer);
         let opts = Options {
-            wake: None,
-            exec: None,
-            workspace: None,
-            replay: false,
             once: true,
-            help: false,
+            ..Options::default()
         };
         let mut tracker = DeliveryTracker::default();
         let (mut io, captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
-        let count = drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io).unwrap();
+        let count = drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, None, &mut io).unwrap();
         srv.join().unwrap();
         assert_eq!(count, 12);
         let out = String::from_utf8(captured.stdout.borrow().clone()).unwrap();
@@ -2051,8 +2738,12 @@ mod tests {
         let cap_account = seed_signed_in_account(&tmp, &format!("http://{cap_addr}"));
         let mut cap_tracker = DeliveryTracker::default();
         let (mut cap_io, _) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
-        let err = drain_deliveries(&cap_account, &opts, &mut cap_tracker, None, 2, &mut cap_io)
-            .unwrap_err();
+        let err = match drain_deliveries(&cap_account, &opts, &mut cap_tracker, None, 2, None, &mut cap_io)
+            .unwrap_err()
+        {
+            DrainError::Failed(msg) => msg,
+            DrainError::TimedOut => panic!("expected page-cap failure, got timeout"),
+        };
         cap_srv.join().unwrap();
         let _ = std::fs::remove_dir_all(&tmp);
         assert!(err.contains("exceeded 2 pages"));
@@ -2075,7 +2766,7 @@ mod tests {
             write_server_frame_raw(&mut s, true, 0x0, br#""deliveries"}"#);
         });
 
-        let mut ws = WsClient::connect(&format!("ws://{addr}/events"), "tok").unwrap();
+        let mut ws = WsClient::connect(&format!("ws://{addr}/events"), "tok", None).unwrap();
         assert_eq!(
             ws.read_frame(Duration::from_secs(2)).unwrap(),
             Some(WsFrame::Ping(b"hb".to_vec()))
@@ -2149,13 +2840,10 @@ mod tests {
         let issuer = format!("http://{api_addr}");
         let account = seed_signed_in_account(&tmp, &issuer);
         let opts = Options {
-            wake: None,
             // 600ms command; WS Pong must return well before the command exits.
             exec: Some("sleep 0.6".into()),
-            workspace: None,
             replay: true,
-            once: false,
-            help: false,
+            ..Options::default()
         };
         let (mut io, _captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
         listen_loop(&account, &opts, &mut io, Some(1), RETRY_INTERVAL).unwrap();
@@ -2221,7 +2909,7 @@ mod tests {
             std::env::remove_var("no_proxy");
             std::env::set_var("HTTP_PROXY", &proxy_url);
         }
-        let ws_res = WsClient::connect("ws://proxy-target.invalid/cli/v1/needs-you/events", "tok");
+        let ws_res = WsClient::connect("ws://proxy-target.invalid/cli/v1/needs-you/events", "tok", None);
         for (k, v) in saved {
             // SAFETY: serialized by PROXY_TEST_LOCK in unit tests.
             unsafe {
@@ -2302,7 +2990,7 @@ mod tests {
     #[test]
     fn done_slots_above_blocked_cursor_stay_seen_past_seen_cap() {
         let mut tracker = DeliveryTracker::default();
-        tracker.record_failed("01a26600-0000-7000-8000-000000000000", TargetMask { wake: true, exec: false });
+        tracker.record_failed("01a26600-0000-7000-8000-000000000000", TargetMask { wake: true, exec: false, codex: false });
         for i in 1..=(SEEN_CAP + 10) {
             tracker.record_done(&format!("01a26600-0000-7000-8000-{i:012}"));
         }
@@ -2368,24 +3056,22 @@ mod tests {
         let opts = Options {
             wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
             exec: Some(format!("echo ran >> {}", exec_log.display())),
-            workspace: None,
-            replay: false,
             once: true,
-            help: false,
+            ..Options::default()
         };
         let mut tracker = DeliveryTracker::default();
         let (mut io, _) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
 
         // Drain 1: --wake fails (400), --exec succeeds. Only --wake stays pending.
-        assert!(drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io).is_err());
+        assert!(drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, None, &mut io).is_err());
         assert_eq!(
             tracker.targets_for("01a26600-0000-7000-8000-000000000501", TargetMask::from_opts(&opts)),
-            TargetMask { wake: true, exec: false }
+            TargetMask { wake: true, exec: false, codex: false }
         );
 
         // Drain 2: retries ONLY --wake; --exec must NOT run a second time.
         assert_eq!(
-            drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, &mut io).unwrap(),
+            drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, None, &mut io).unwrap(),
             1
         );
         api_thread.join().unwrap();
@@ -2492,11 +3178,7 @@ mod tests {
         let account = seed_signed_in_account(&tmp, &issuer);
         let opts = Options {
             wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
-            exec: None,
-            workspace: None,
-            replay: false,
-            once: false,
-            help: false,
+            ..Options::default()
         };
         let (mut io, _captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
         listen_loop(&account, &opts, &mut io, Some(2), RETRY_INTERVAL).unwrap();
@@ -2507,5 +3189,990 @@ mod tests {
         let received = wake_bodies.lock().unwrap();
         assert_eq!(received.len(), 1);
         assert_eq!(received[0]["itemId"], "card-missed-while-disconnected");
+    }
+
+    #[test]
+    fn parse_args_supports_wait_one_item_session_and_timeout() {
+        let args: Vec<String> = [
+            "--wait-one",
+            "--item",
+            "01a26600-0000-7000-8000-000000000001",
+            "--session",
+            "build-agent",
+            "--timeout",
+            "120",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let opts = parse_args(&args).unwrap();
+        assert!(opts.wait_one);
+        assert_eq!(
+            opts.item.as_deref(),
+            Some("01a26600-0000-7000-8000-000000000001")
+        );
+        assert_eq!(opts.session.as_deref(), Some("build-agent"));
+        assert_eq!(opts.timeout, Some(Duration::from_secs(120)));
+
+        let bad_combo: Vec<String> = ["--once", "--wait-one"].iter().map(|s| s.to_string()).collect();
+        assert!(parse_args(&bad_combo).is_err());
+
+        let zero_timeout: Vec<String> = ["--timeout", "0"].iter().map(|s| s.to_string()).collect();
+        assert!(parse_args(&zero_timeout).is_err());
+
+        let huge_timeout: Vec<String> = ["--timeout", "86401"].iter().map(|s| s.to_string()).collect();
+        assert!(parse_args(&huge_timeout).is_err());
+    }
+
+    #[test]
+    fn wait_one_filters_by_item_and_exits_on_first_match() {
+        let api_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            let mut ws_handle = None;
+            while delivery_calls < 2 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                    ws_handle = Some(std::thread::spawn(move || {
+                        let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+                        let _ = read_client_frame(&mut s);
+                        write_server_frame(&mut s, 0x1, br#"{"refresh":"deliveries"}"#);
+                        std::thread::sleep(Duration::from_millis(200));
+                    }));
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    let body = if delivery_calls == 1 {
+                        // Seed: unrelated historical card only.
+                        json!({
+                            "items": [{
+                                "id": "01a26600-0000-7000-8000-000000000701",
+                                "itemId": "card-other",
+                                "workspace": "-",
+                                "state": "answered",
+                                "questionKey": null,
+                                "session": "other"
+                            }],
+                            "next": null
+                        })
+                    } else {
+                        // Live drain: one unrelated card + the watched target card.
+                        json!({
+                            "items": [
+                                {
+                                    "id": "01a26600-0000-7000-8000-000000000702",
+                                    "itemId": "card-ignore",
+                                    "workspace": "-",
+                                    "state": "answered",
+                                    "questionKey": null,
+                                    "session": "agent-a"
+                                },
+                                {
+                                    "id": "01a26600-0000-7000-8000-000000000703",
+                                    "itemId": "card-target",
+                                    "workspace": "-",
+                                    "state": "answered",
+                                    "questionKey": "k-target",
+                                    "session": "agent-a"
+                                }
+                            ],
+                            "next": null
+                        })
+                    }
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    s.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+            if let Some(h) = ws_handle {
+                h.join().unwrap();
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-wait-one-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let opts = Options {
+            item: Some("card-target".into()),
+            session: Some("agent-a".into()),
+            wait_one: true,
+            timeout: Some(Duration::from_secs(5)),
+            ..Options::default()
+        };
+        let (mut io, captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        let outcome = listen_loop(&account, &opts, &mut io, None, RETRY_INTERVAL).unwrap();
+        api_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::Done);
+        let out = String::from_utf8(captured.stdout.borrow().clone()).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 1);
+        let v: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(v["itemId"], "card-target");
+    }
+
+    #[test]
+    fn wait_one_with_item_catches_already_answered_card_without_replaying_old_ones() {
+        let api_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            while delivery_calls < 1 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    let body = json!({
+                        "items": [
+                            {
+                                "id": "01a26600-0000-7000-8000-000000000801",
+                                "itemId": "card-stale",
+                                "workspace": "-",
+                                "state": "answered",
+                                "questionKey": null,
+                                "session": null
+                            },
+                            {
+                                "id": "01a26600-0000-7000-8000-000000000802",
+                                "itemId": "card-fast",
+                                "workspace": "-",
+                                "state": "answered",
+                                "questionKey": null,
+                                "session": null
+                            }
+                        ],
+                        "next": null
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    s.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-fast-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let opts = Options {
+            item: Some("card-fast".into()),
+            wait_one: true,
+            timeout: Some(Duration::from_secs(5)),
+            ..Options::default()
+        };
+        let (mut io, captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        let outcome = listen_loop(&account, &opts, &mut io, None, RETRY_INTERVAL).unwrap();
+        api_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::Done);
+        let out = String::from_utf8(captured.stdout.borrow().clone()).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 1);
+        let v: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(v["itemId"], "card-fast");
+    }
+
+    #[test]
+    fn wait_one_times_out_cleanly_when_no_matching_delivery_arrives() {
+        let api_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            let mut ws_handle = None;
+            while delivery_calls < 1 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                    ws_handle = Some(std::thread::spawn(move || {
+                        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = read_client_frame(&mut s);
+                        std::thread::sleep(Duration::from_millis(1200));
+                    }));
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    let body = json!({ "items": [], "next": null }).to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    s.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+            if let Some(h) = ws_handle {
+                h.join().unwrap();
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-timeout-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let opts = Options {
+            item: Some("card-never".into()),
+            wait_one: true,
+            timeout: Some(Duration::from_secs(1)),
+            ..Options::default()
+        };
+        let (mut io, captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        let outcome = listen_loop(&account, &opts, &mut io, None, RETRY_INTERVAL).unwrap();
+        api_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::TimedOut);
+        assert!(captured.stdout.borrow().is_empty());
+    }
+
+    #[test]
+    fn seed_cursor_failed_matched_item_is_retried_even_when_followed_by_unrelated_notice() {
+        let api_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            let mut ws_handle = None;
+            while delivery_calls < 2 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                    ws_handle = Some(std::thread::spawn(move || {
+                        let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+                        let _ = read_client_frame(&mut s);
+                        write_server_frame(&mut s, 0x1, b"pong");
+                        std::thread::sleep(Duration::from_millis(600));
+                    }));
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    // On retry (call 2), cursor must NOT have advanced past the matched notice!
+                    assert!(
+                        !first_line.contains("after=01a26600-0000-7000-8000-000000000902"),
+                        "cursor advanced past failed matched notice: {first_line}"
+                    );
+                    let body = json!({
+                        "items": [
+                            {
+                                "id": "01a26600-0000-7000-8000-000000000901",
+                                "itemId": "card-retry-seed",
+                                "workspace": "-",
+                                "state": "answered",
+                                "questionKey": null,
+                                "session": null
+                            },
+                            {
+                                "id": "01a26600-0000-7000-8000-000000000902",
+                                "itemId": "card-unrelated",
+                                "workspace": "-",
+                                "state": "answered",
+                                "questionKey": null,
+                                "session": null
+                            }
+                        ],
+                        "next": null
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    s.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+            if let Some(h) = ws_handle {
+                h.join().unwrap();
+            }
+        });
+
+        let wake_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let wake_addr = wake_listener.local_addr().unwrap();
+        let delivered_body: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let delivered_srv = delivered_body.clone();
+        let wake_thread = std::thread::spawn(move || {
+            for attempt in 0..2 {
+                let (mut s, _) = wake_listener.accept().unwrap();
+                let body = read_http_body(&mut s);
+                if attempt == 0 {
+                    // 400 fails immediately without internal retry, forcing a cursor-based redelivery.
+                    let _ = s.write_all(
+                        b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 4\r\n\r\nfail",
+                    );
+                } else {
+                    *delivered_srv.lock().unwrap() = Some(body);
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok",
+                    );
+                }
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-seed-retry-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let opts = Options {
+            item: Some("card-retry-seed".into()),
+            wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
+            wait_one: true,
+            timeout: Some(Duration::from_secs(5)),
+            ..Options::default()
+        };
+        let (mut io, _) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        let outcome =
+            listen_loop(&account, &opts, &mut io, None, Duration::from_millis(50)).unwrap();
+        api_thread.join().unwrap();
+        wake_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::Done);
+        let delivered = delivered_body
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("retry wake did not deliver");
+        let v: Value = serde_json::from_str(delivered.trim()).unwrap();
+        assert_eq!(v["itemId"], "card-retry-seed");
+    }
+
+    #[test]
+    fn wait_one_timeout_bounds_slow_deliveries_and_never_dispatches_late() {
+        let api_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            while delivery_calls < 1 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    // Stall past the 1s --timeout before answering with a matching notice.
+                    std::thread::sleep(Duration::from_millis(1600));
+                    let body = json!({
+                        "items": [{
+                            "id": "01a26600-0000-7000-8000-000000000951",
+                            "itemId": "card-late",
+                            "workspace": "-",
+                            "state": "answered",
+                            "questionKey": null,
+                            "session": null
+                        }],
+                        "next": null
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-slow-http-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let opts = Options {
+            item: Some("card-late".into()),
+            wait_one: true,
+            timeout: Some(Duration::from_secs(1)),
+            ..Options::default()
+        };
+        let (mut io, captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        let start = Instant::now();
+        let outcome = listen_loop(&account, &opts, &mut io, None, RETRY_INTERVAL).unwrap();
+        let elapsed = start.elapsed();
+        api_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::TimedOut);
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "timed out too late: {elapsed:?}"
+        );
+        assert!(
+            captured.stdout.borrow().is_empty(),
+            "must not dispatch a notice after deadline"
+        );
+    }
+
+    #[test]
+    fn wait_one_timeout_kills_slow_exec_and_returns_timed_out() {
+        let api_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            while delivery_calls < 1 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    let body = json!({
+                        "items": [{
+                            "id": "01a26600-0000-7000-8000-000000000961",
+                            "itemId": "card-slow-exec",
+                            "workspace": "-",
+                            "state": "answered",
+                            "questionKey": null,
+                            "session": null
+                        }],
+                        "next": null
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-slow-exec-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let pid_file = tmp.join("grandchild.pid");
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        #[cfg(not(windows))]
+        let slow_cmd = format!("sleep 10 & echo $! > '{}'; wait", pid_file.display());
+        #[cfg(windows)]
+        let slow_cmd = "ping -n 11 127.0.0.1 >nul".to_string();
+        let opts = Options {
+            item: Some("card-slow-exec".into()),
+            exec: Some(slow_cmd),
+            wait_one: true,
+            timeout: Some(Duration::from_secs(1)),
+            ..Options::default()
+        };
+        let (mut io, _) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        let start = Instant::now();
+        let outcome = listen_loop(&account, &opts, &mut io, None, RETRY_INTERVAL).unwrap();
+        let elapsed = start.elapsed();
+        api_thread.join().unwrap();
+
+        #[cfg(unix)]
+        {
+            fn is_process_running(pid: i32) -> bool {
+                if unsafe { libc::kill(pid, 0) } != 0 {
+                    return false;
+                }
+                #[cfg(target_os = "linux")]
+                if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                    if let Some((_, tail)) = stat.rsplit_once(')') {
+                        if matches!(tail.split_whitespace().next(), Some("Z" | "X")) {
+                            return false;
+                        }
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                if let Ok(out) = Command::new("ps")
+                    .args(["-o", "state=", "-p", &pid.to_string()])
+                    .output()
+                {
+                    let state = String::from_utf8_lossy(&out.stdout);
+                    let trimmed = state.trim();
+                    if trimmed.is_empty() || trimmed.starts_with('Z') {
+                        return false;
+                    }
+                }
+                true
+            }
+
+            let pid_str = std::fs::read_to_string(&pid_file).unwrap();
+            let grandchild_pid: i32 = pid_str.trim().parse().unwrap();
+            // Poll briefly until the SIGKILLed grandchild is no longer running (tolerates
+            // unreaped zombies in containers whose PID 1 does not reap orphans).
+            let mut running = true;
+            for _ in 0..20 {
+                if !is_process_running(grandchild_pid) {
+                    running = false;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(
+                !running,
+                "grandchild process {grandchild_pid} survived --timeout"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::TimedOut);
+        assert!(
+            elapsed < Duration::from_millis(1600),
+            "slow --exec outlasted --timeout: {elapsed:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_reaper_kills_registered_process_group_on_interrupt() {
+        use std::os::unix::process::ExitStatusExt;
+
+        if let Ok(pid_file) = std::env::var("IMPECCABLE_TEST_REAPER_PID_FILE") {
+            // Ensure SIGINT starts at SIG_DFL even if a CI harness inherited SIG_IGN.
+            unsafe {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+            }
+            let notice = Notice {
+                id: "01a26600-0000-7000-8000-000000000999".into(),
+                item_id: "card-reaper".into(),
+                workspace: "-".into(),
+                state: "answered".into(),
+                question_key: None,
+                session: None,
+            };
+            let cmd = format!("sleep 10 & echo $! > '{pid_file}'; wait");
+            let _ = run_exec(&cmd, &notice, "{}", None);
+            return;
+        }
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-reaper-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let pid_file = tmp.join("grandchild.pid");
+        let exe = std::env::current_exe().unwrap();
+        let mut child = Command::new(exe)
+            .args([
+                "--exact",
+                "loop_listen::tests::exec_reaper_kills_registered_process_group_on_interrupt",
+            ])
+            .env("IMPECCABLE_TEST_REAPER_PID_FILE", &pid_file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+
+        // Wait until the grandchild inside run_exec(..., None) writes its PID.
+        let mut grandchild_pid = None;
+        for _ in 0..100 {
+            if let Ok(s) = std::fs::read_to_string(&pid_file) {
+                if let Ok(pid) = s.trim().parse::<i32>() {
+                    grandchild_pid = Some(pid);
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let grandchild_pid = grandchild_pid.expect("grandchild pid not written");
+
+        // Send a real SIGINT to the child process and verify on_signal kills the exec group
+        // and terminates the child with SIGINT.
+        unsafe {
+            libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+        }
+        let status = child.wait().unwrap();
+        assert_eq!(
+            status.signal(),
+            Some(libc::SIGINT),
+            "expected child to exit via re-raised SIGINT, got {status:?}"
+        );
+
+        let mut running = true;
+        for _ in 0..20 {
+            let alive = if unsafe { libc::kill(grandchild_pid, 0) } != 0 {
+                false
+            } else {
+                #[cfg(target_os = "linux")]
+                {
+                    std::fs::read_to_string(format!("/proc/{grandchild_pid}/stat"))
+                        .ok()
+                        .and_then(|s| s.rsplit_once(')').map(|(_, t)| t.to_string()))
+                        .and_then(|t| t.split_whitespace().next().map(str::to_string))
+                        .is_none_or(|st| !matches!(st.as_str(), "Z" | "X"))
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    Command::new("ps")
+                        .args(["-o", "state=", "-p", &grandchild_pid.to_string()])
+                        .output()
+                        .ok()
+                        .map(|o| {
+                            let s = String::from_utf8_lossy(&o.stdout);
+                            let t = s.trim();
+                            !t.is_empty() && !t.starts_with('Z')
+                        })
+                        .unwrap_or(false)
+                }
+            };
+            if !alive {
+                running = false;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(
+            !running,
+            "grandchild process {grandchild_pid} survived SIGINT"
+        );
+    }
+
+    fn write_fake_codex(dir: &std::path::Path, name: &str, unix_body: &str, win_body: &str) -> String {
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = win_body;
+            let p = dir.join(format!("{name}.sh"));
+            std::fs::write(&p, format!("#!/bin/sh\n{unix_body}\n")).unwrap();
+            let mut perms = std::fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&p, perms).unwrap();
+            p.to_string_lossy().into_owned()
+        }
+        #[cfg(windows)]
+        {
+            let _ = unix_body;
+            let p = dir.join(format!("{name}.cmd"));
+            std::fs::write(&p, format!("@echo off\r\n{win_body}\r\n")).unwrap();
+            p.to_string_lossy().into_owned()
+        }
+    }
+
+    #[test]
+    fn parse_and_resolve_wake_codex_options() {
+        let opts = parse_args(&["--wake-codex".into()]).unwrap();
+        assert!(opts.wake_codex);
+        assert_eq!(opts.codex_thread, None);
+
+        // Without --codex-thread or CODEX_THREAD_ID, resolve fails cleanly.
+        let empty_env = HashMap::new();
+        assert!(resolve_codex_wake(&opts, &empty_env).is_err());
+
+        // run() surfaces the missing-thread error with exit 1 and no network.
+        let (mut io, cap) = Io::captured("", std::env::temp_dir(), HashMap::new());
+        assert_eq!(run(&["--wake-codex".into()], &mut io), 1);
+        assert!(String::from_utf8_lossy(&cap.stderr.borrow()).contains("CODEX_THREAD_ID"));
+
+        // Env fallback reads CODEX_THREAD_ID and IMPECCABLE_CODEX_BIN.
+        let mut env = HashMap::new();
+        env.insert("CODEX_THREAD_ID".into(), "019d8f4a-1234-7000-8000-000000000001".into());
+        env.insert("IMPECCABLE_CODEX_BIN".into(), "/custom/codex".into());
+        let resolved = resolve_codex_wake(&opts, &env).unwrap().unwrap();
+        assert_eq!(resolved.thread, "019d8f4a-1234-7000-8000-000000000001");
+        assert_eq!(resolved.bin, "/custom/codex");
+
+        // --codex-thread implies --wake-codex and overrides CODEX_THREAD_ID.
+        let opts2 = parse_args(&["--codex-thread".into(), "explicit-thread".into()]).unwrap();
+        assert!(opts2.wake_codex);
+        let resolved2 = resolve_codex_wake(&opts2, &env).unwrap().unwrap();
+        assert_eq!(resolved2.thread, "explicit-thread");
+
+        // Rejects bad values and duplicates.
+        assert!(parse_args(&["--codex-thread".into(), "--remote".into()]).is_err());
+        assert!(parse_args(&["--codex-thread".into(), "".into()]).is_err());
+        assert!(parse_args(&["--codex-thread".into(), "bad\nthread".into()]).is_err());
+        assert!(parse_args(&["--codex-thread".into(), "a".repeat(81)]).is_err());
+        assert!(parse_args(&[
+            "--codex-thread".into(),
+            "one".into(),
+            "--codex-thread".into(),
+            "two".into(),
+        ])
+        .is_err());
+
+        let mut bad_env = HashMap::new();
+        bad_env.insert("CODEX_THREAD_ID".into(), "--bad".into());
+        assert!(resolve_codex_wake(&opts, &bad_env).is_err());
+    }
+
+    #[test]
+    fn wait_one_wake_codex_invokes_codex_queue_with_env_thread_id() {
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            while delivery_calls < 1 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    let body = json!({
+                        "items": [{
+                            "id": "01a26600-0000-7000-8000-000000000971",
+                            "itemId": "card-codex-1",
+                            "workspace": "-",
+                            "state": "answered",
+                            "questionKey": null,
+                            "session": null
+                        }],
+                        "next": null
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-codex-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let log_file = tmp.join("codex-args.log");
+        let fake_codex = write_fake_codex(
+            &tmp,
+            "fake-codex",
+            &format!(
+                "printf '%s|%s|%s|%s|%s|%s\\n' \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$IMPECCABLE_CARD_ID\" >> '{}'",
+                log_file.display()
+            ),
+            &format!(
+                "echo %~1^|%~2^|%~3^|%~4^|%~5^|%IMPECCABLE_CARD_ID%>>\"{}\"",
+                log_file.display()
+            ),
+        );
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let mut env = HashMap::new();
+        env.insert("CODEX_THREAD_ID".into(), "019d8f4a-1234-7000-8000-000000000042".into());
+        env.insert("IMPECCABLE_CODEX_BIN".into(), fake_codex);
+
+        let mut opts = parse_args(&[
+            "--wait-one".into(),
+            "--item".into(),
+            "card-codex-1".into(),
+            "--wake-codex".into(),
+        ])
+        .unwrap();
+        opts.codex_wake = resolve_codex_wake(&opts, &env).unwrap();
+
+        let (mut io, captured) = Io::captured("", tmp.clone(), env);
+        let outcome = listen_loop(&account, &opts, &mut io, None, RETRY_INTERVAL).unwrap();
+        api_thread.join().unwrap();
+
+        let logged = std::fs::read_to_string(&log_file).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::Done);
+        assert!(
+            captured.stdout.borrow().is_empty(),
+            "stdout must stay empty when --wake-codex is configured"
+        );
+        assert_eq!(
+            logged.trim(),
+            format!("queue|--thread|019d8f4a-1234-7000-8000-000000000042|--message|{CODEX_WAKE_MESSAGE}|card-codex-1")
+        );
+    }
+
+    #[test]
+    fn wake_codex_partial_failure_retries_only_codex() {
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        let wake_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let wake_addr = wake_listener.local_addr().unwrap();
+
+        let wake_calls = Arc::new(AtomicUsize::new(0));
+        let wake_calls_srv = wake_calls.clone();
+        let wake_thread = std::thread::spawn(move || {
+            let (mut s, _) = wake_listener.accept().unwrap();
+            let _ = read_http_body(&mut s);
+            wake_calls_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok");
+        });
+
+        let api_thread = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf).unwrap();
+                let body = json!({
+                    "items": [{
+                        "id": "01a26600-0000-7000-8000-000000000972",
+                        "itemId": "card-codex-partial",
+                        "workspace": "-",
+                        "state": "answered",
+                        "questionKey": null,
+                        "session": null
+                    }],
+                    "next": null
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                s.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-codex-partial-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let marker = tmp.join("failed-once");
+        let log_file = tmp.join("codex-retry.log");
+        let fake_codex = write_fake_codex(
+            &tmp,
+            "fake-codex-flaky",
+            &format!(
+                "if [ -f '{}' ]; then echo \"$3\" >> '{}'; exit 0; fi\ntouch '{}'\nexit 1",
+                marker.display(),
+                log_file.display(),
+                marker.display()
+            ),
+            &format!(
+                "if exist \"{}\" (\r\n  echo %~3>>\"{}\"\r\n  exit /b 0\r\n)\r\necho 1>\"{}\"\r\nexit /b 1",
+                marker.display(),
+                log_file.display(),
+                marker.display()
+            ),
+        );
+
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let opts = Options {
+            wake: Some(Url::parse(&format!("http://{wake_addr}/wake")).unwrap()),
+            wake_codex: true,
+            codex_thread: Some("thread-retry".into()),
+            codex_wake: Some(CodexWake {
+                bin: fake_codex,
+                thread: "thread-retry".into(),
+            }),
+            once: true,
+            ..Options::default()
+        };
+        let mut tracker = DeliveryTracker::default();
+        let (mut io, _) = Io::captured("", tmp.clone(), HashMap::new());
+
+        // Drain 1: --wake succeeds, --wake-codex fails. Only codex remains pending.
+        assert!(drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, None, &mut io).is_err());
+        assert_eq!(
+            tracker.targets_for("01a26600-0000-7000-8000-000000000972", TargetMask::from_opts(&opts)),
+            TargetMask { wake: false, exec: false, codex: true }
+        );
+
+        // Drain 2: retries ONLY --wake-codex; --wake is NOT called again.
+        assert_eq!(
+            drain_deliveries(&account, &opts, &mut tracker, None, MAX_DRAIN_PAGES, None, &mut io).unwrap(),
+            1
+        );
+        api_thread.join().unwrap();
+        wake_thread.join().unwrap();
+
+        let logged = std::fs::read_to_string(&log_file).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(wake_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(logged.trim(), "thread-retry");
+        assert_eq!(tracker.cursor.as_deref(), Some("01a26600-0000-7000-8000-000000000972"));
+    }
+
+    #[test]
+    fn wait_one_timeout_kills_slow_codex_wake_and_returns_timed_out() {
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+
+        let api_thread = std::thread::spawn(move || {
+            let mut delivery_calls = 0usize;
+            while delivery_calls < 1 {
+                let (mut s, _) = api_listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /cli/v1/needs-you/events") {
+                    respond_ws_upgrade(&mut s, &req);
+                } else if first_line.starts_with("GET /cli/v1/needs-you/deliveries") {
+                    delivery_calls += 1;
+                    let body = json!({
+                        "items": [{
+                            "id": "01a26600-0000-7000-8000-000000000973",
+                            "itemId": "card-codex-slow",
+                            "workspace": "-",
+                            "state": "answered",
+                            "questionKey": null,
+                            "session": null
+                        }],
+                        "next": null
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-codex-slow-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let fake_codex = write_fake_codex(
+            &tmp,
+            "fake-codex-slow",
+            "sleep 10",
+            "ping -n 11 127.0.0.1 >nul",
+        );
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let opts = Options {
+            item: Some("card-codex-slow".into()),
+            wake_codex: true,
+            codex_thread: Some("thread-slow".into()),
+            codex_wake: Some(CodexWake {
+                bin: fake_codex,
+                thread: "thread-slow".into(),
+            }),
+            wait_one: true,
+            timeout: Some(Duration::from_secs(1)),
+            ..Options::default()
+        };
+        let (mut io, _) = Io::captured("", tmp.clone(), HashMap::new());
+        let start = Instant::now();
+        let outcome = listen_loop(&account, &opts, &mut io, None, RETRY_INTERVAL).unwrap();
+        let elapsed = start.elapsed();
+        api_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::TimedOut);
+        assert!(
+            elapsed < Duration::from_millis(1600),
+            "slow --wake-codex outlasted --timeout: {elapsed:?}"
+        );
     }
 }

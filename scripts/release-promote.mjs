@@ -45,11 +45,14 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { github, until, NeedsPerson, mergeOrEnqueue } from './release-pro.mjs';
-import { movePointer, cmp, IMPECCABLE, SITE } from './release-finish.mjs';
+import { github, until, NeedsPerson, mergeOrEnqueue, verifyProReady, PRISTINE, PRISTINE_READ_PERMISSIONS } from './release-pro.mjs';
+import { movePointer, cmp, IMPECCABLE, SITE, fetchEngineIntegrities } from './release-finish.mjs';
 import { verifyEnvelope } from './release-publish-skill.mjs';
 import { releaseToken } from './lib/app-token.mjs';
 import { checkReleaseEnvironment } from './check-release-environment.mjs';
+import { bunLockDiffOk } from './release-gates.mjs';
+
+export { bunLockDiffOk };
 
 const VERSION = /^\d+\.\d+\.\d+$/;
 const CHECKSUMS = 'skill/scripts/engine-checksums.txt';
@@ -65,7 +68,7 @@ export function generatedPaths(root) {
 
 /** Whether `file` is bookkeeping the branch may gain after the tag. */
 export function bookkeeping(file, generated) {
-  return file === CHECKSUMS || file === 'package.json' || generated.some((g) => file === g || file.startsWith(`${g}/`));
+  return file === CHECKSUMS || file === 'package.json' || file === 'bun.lock' || generated.some((g) => file === g || file.startsWith(`${g}/`));
 }
 
 /** package.json may differ from the tagged one only by dropping publishConfig. */
@@ -112,6 +115,7 @@ export function liveDeps(root) {
   return {
     git,
     engineVersion: () => fs.readFileSync(path.join(root, 'ENGINE_VERSION'), 'utf8').trim(),
+    engineIntegrities: (engine) => fetchEngineIntegrities(engine),
     generated: () => generatedPaths(root),
     checkEngine: async (version) => (await import('./check-engine-release.mjs')).checkEngineRelease({ version, root }),
     release: (tag) => getJson(`https://api.github.com/repos/${IMPECCABLE}/releases/tags/${tag}`),
@@ -151,7 +155,9 @@ export async function gates({ version, deps }) {
     }
     return `${tag} is ${tagSha}`;
   });
-  await gate('branch-diff', () => {
+  const engine = deps.engineVersion();
+  let integrities;
+  await gate('branch-diff', async () => {
     if (!tagSha) throw new Error('no tag to compare with');
     const files = deps.git('diff', '--name-only', tagSha, 'HEAD').split('\n').filter(Boolean);
     const generated = deps.generated();
@@ -160,9 +166,14 @@ export async function gates({ version, deps }) {
     if (files.includes('package.json') && !packageDiffOk(deps.git('show', `${tagSha}:package.json`), deps.git('show', 'HEAD:package.json'))) {
       throw new Error(`package.json changed beyond publishConfig since ${tag}`);
     }
+    if (files.includes('bun.lock')) {
+      integrities = deps.engineIntegrities ? await deps.engineIntegrities(engine) : undefined;
+      if (!bunLockDiffOk(deps.git('show', `${tagSha}:bun.lock`), deps.git('show', 'HEAD:bun.lock'), engine, integrities)) {
+        throw new Error(`bun.lock changed beyond @impeccable/cli-*@${engine} since ${tag}`);
+      }
+    }
     return files.length ? `since ${tag}: ${files.length} bookkeeping files` : `the branch is ${tag}`;
   });
-  const engine = deps.engineVersion();
   await gate('engine', async () => {
     const r = await deps.checkEngine(engine);
     if (!r.ok) throw new Error(`engine ${engine}: ${r.missing.map((m) => m.what).join('; ')}`);
@@ -207,7 +218,7 @@ export async function gates({ version, deps }) {
     if (!r?.ok) throw new Error(r?.reason || 'release environment has no required reviewers');
     return `release environment requires ${r.reviewers.length} reviewer(s): ${r.reviewers.join(', ')}`;
   });
-  return { gates: out, sha256, engine, tagSha };
+  return { gates: out, sha256, engine, tagSha, integrities };
 }
 
 const opts = ({ minutes = 1, sleep, now }, m) => ({ timeoutMs: m * 60_000 * minutes, everyMs: 60_000 * minutes, sleep, now });
@@ -223,7 +234,7 @@ async function fileAt(api, file, ref) {
 }
 
 /** Step 1: the promote PR, release/… -> main, merged only clean and green. */
-export async function promotePr(api, { version, branch, tagSha, pinnedSha, generated, ticket, log = console.log, ...time }) {
+export async function promotePr(api, { version, engine, integrities, branch, tagSha, pinnedSha, generated, ticket, log = console.log, ...time }) {
   if (!branch.startsWith('release/')) throw new Error(`${branch} is not a release/… branch`);
   if (!/^[0-9a-f]{40}$/.test(pinnedSha ?? '')) throw new Error('promotePr needs the commit the gates checked');
   const merged = async () => ['identical', 'behind'].includes((await api('GET', `/repos/${IMPECCABLE}/compare/main...${encodeURIComponent(branch)}`)).status);
@@ -271,8 +282,15 @@ export async function promotePr(api, { version, branch, tagSha, pinnedSha, gener
   const [tagged, merging] = await Promise.all([fileAt(api, 'package.json', tagSha), fileAt(api, 'package.json', pr.head.sha)]);
   if (!packageDiffOk(tagged.text, merging.text)) throw new NeedsPerson(`package.json at ${pr.head.sha} differs from skill-v${version}'s beyond publishConfig`);
   const diff = await api('GET', `/repos/${IMPECCABLE}/compare/${tagSha}...${pr.head.sha}`);
-  const other = (diff.files ?? []).map((f) => f.filename).filter((f) => !bookkeeping(f, generated));
+  const diffFiles = (diff.files ?? []).map((f) => f.filename);
+  const other = diffFiles.filter((f) => !bookkeeping(f, generated));
   if (other.length) throw new NeedsPerson(`${branch} changed more than bookkeeping since skill-v${version}: ${other.join(', ')}`);
+  if (diffFiles.includes('bun.lock')) {
+    const [taggedLock, mergingLock] = await Promise.all([fileAt(api, 'bun.lock', tagSha), fileAt(api, 'bun.lock', pr.head.sha)]);
+    if (!taggedLock || !mergingLock || !bunLockDiffOk(taggedLock.text, mergingLock.text, engine, integrities)) {
+      throw new NeedsPerson(`bun.lock at ${pr.head.sha} differs from skill-v${version}'s beyond @impeccable/cli-*@${engine}`);
+    }
+  }
   const state = await until(`#${pr.number}'s checks`, async () => {
     const { check_runs: runs } = await api('GET', `/repos/${IMPECCABLE}/commits/${pr.head.sha}/check-runs?per_page=100`);
     if (!runs.length || runs.some((r) => r.status !== 'completed')) return null;
@@ -285,8 +303,22 @@ export async function promotePr(api, { version, branch, tagSha, pinnedSha, gener
 }
 
 /** Step 2: npm latest (and beta, when this is newer) name the version. */
-export function npmTags(version, { npm = (args) => execFileSync('npm', args, { encoding: 'utf8' }).trim(), token = process.env.NODE_AUTH_TOKEN, log = console.log } = {}) {
-  const tags = JSON.parse(npm(['view', 'impeccable', 'dist-tags', '--json']));
+export function npmTags(version, {
+  npm,
+  token = process.env.NODE_AUTH_TOKEN,
+  oidc = Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_URL),
+  log = console.log,
+} = {}) {
+  const runNpm = npm ?? ((args) => {
+    const env = { ...process.env };
+    delete env.RELEASE_APP_ID;
+    delete env.RELEASE_APP_PRIVATE_KEY;
+    delete env.GITHUB_TOKEN;
+    delete env.GH_TOKEN;
+    if (!token) delete env.NODE_AUTH_TOKEN;
+    return execFileSync('npm', args, { encoding: 'utf8', env }).trim();
+  });
+  const tags = JSON.parse(runNpm(['view', 'impeccable', 'dist-tags', '--json']));
   const moves = [];
   if (tags.latest !== version) moves.push('latest');
   if (!tags.beta || cmp(version, tags.beta) > 0) moves.push('beta');
@@ -294,14 +326,22 @@ export function npmTags(version, { npm = (args) => execFileSync('npm', args, { e
     log(`✓ npm latest and beta already name ${version}`);
     return [];
   }
-  if (!token) {
-    throw new NeedsPerson(`npm needs ${moves.map((t) => `npm dist-tag add impeccable@${version} ${t}`).join(' and ')}, and this environment has no npm token: run that yourself, then rerun this job`);
+  const manual = moves.map((t) => `npm dist-tag add impeccable@${version} ${t}`).join(' and ');
+  if (!token && !oidc) {
+    throw new NeedsPerson(`npm needs ${manual}, and this environment has no npm token or OIDC: run that yourself, then rerun this job`);
   }
   for (const t of moves) {
-    npm(['dist-tag', 'add', `impeccable@${version}`, t]);
+    try {
+      runNpm(['dist-tag', 'add', `impeccable@${version}`, t]);
+    } catch (e) {
+      if (!token && oidc) {
+        throw new NeedsPerson(`npm dist-tag via OIDC failed (${String(e.message || e).split('\n')[0]}): enable "Allow npm dist-tag" on npmjs.com for this trusted publisher, or run ${manual} yourself, then rerun this job`);
+      }
+      throw e;
+    }
     log(`✓ npm ${t} -> impeccable@${version}`);
   }
-  const after = JSON.parse(npm(['view', 'impeccable', 'dist-tags', '--json']));
+  const after = JSON.parse(runNpm(['view', 'impeccable', 'dist-tags', '--json']));
   if (after.latest !== version) throw new Error(`npm latest is ${after.latest} after the move`);
   return moves;
 }
@@ -320,8 +360,9 @@ export async function fullReleases(api, { version, engine, log = console.log }) 
   }
 }
 
-export async function runPromotion({ version, branch, notify, ticket, sha256, engine, tagSha, pinnedSha, generated, impeccable, site, npm, log = console.log, ...time }) {
-  await promotePr(impeccable, { version, branch, tagSha, pinnedSha, generated, ticket, log, ...time });
+export async function runPromotion({ version, branch, notify, ticket, sha256, engine, integrities, engineSha, tagSha, pinnedSha, generated, impeccable, site, proRepo, npm, log = console.log, ...time }) {
+  if (proRepo) await verifyProReady(proRepo, { engine, sha: engineSha ?? tagSha, log });
+  await promotePr(impeccable, { version, engine, integrities, branch, tagSha, pinnedSha, generated, ticket, log, ...time });
   npmTags(version, { ...(npm ?? {}), log });
   await fullReleases(impeccable, { version, engine, log });
   await movePointer(site, { channel: 'stable', version, sha256, quiet: !notify, ticket, log, ...time });
@@ -365,6 +406,8 @@ async function main(argv) {
   if (!['true', 'false'].includes(notify ?? '')) throw new Error('--notify true|false');
   const ticket = value('--ticket');
   if (!/^REN-\d+$/.test(ticket ?? '')) throw new Error('--ticket REN-N');
+  let engineSha = result.tagSha;
+  try { engineSha = deps.git('rev-parse', `engine-v${result.engine}^{commit}`); } catch {}
   await runPromotion({
     version,
     branch,
@@ -372,11 +415,14 @@ async function main(argv) {
     ticket,
     sha256: result.sha256,
     engine: result.engine,
+    integrities: result.integrities,
+    engineSha,
     tagSha: result.tagSha,
     pinnedSha: pinned,
     generated: generatedPaths(trusted),
     impeccable: github(releaseToken(IMPECCABLE, { contents: 'write', pull_requests: 'write', checks: 'read' })),
     site: github(releaseToken(SITE, { contents: 'write', pull_requests: 'write', checks: 'read' })),
+    proRepo: github(releaseToken(PRISTINE, PRISTINE_READ_PERMISSIONS)),
   });
   return 0;
 }

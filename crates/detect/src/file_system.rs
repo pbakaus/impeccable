@@ -96,6 +96,18 @@ pub fn walk_dir_reporting(
     extra_exts: &[ExtensionEntry],
     on_read_error: &mut dyn FnMut(&str, &std::io::Error),
 ) -> Vec<String> {
+    walk_dir_reporting_with_exts(dir, extra_exts, &mut |_| None, on_read_error)
+}
+
+/// Like [`walk_dir_reporting`], but when a subdirectory holds its own
+/// `.impeccable` or `.git` boundary, calls `resolve_dir_exts` so custom
+/// `detector.extensions` declared in nested projects are honored during the walk.
+pub fn walk_dir_reporting_with_exts(
+    dir: &str,
+    extra_exts: &[ExtensionEntry],
+    resolve_dir_exts: &mut dyn FnMut(&str) -> Option<Vec<ExtensionEntry>>,
+    on_read_error: &mut dyn FnMut(&str, &std::io::Error),
+) -> Vec<String> {
     let mut files = Vec::new();
     let rd = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
@@ -105,14 +117,24 @@ pub fn walk_dir_reporting(
         }
     };
     let mut entries: Vec<(String, bool)> = Vec::new();
+    let mut has_boundary = false;
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         // `withFileTypes` reports the entry's own type: a symlink is neither a
         // directory nor a file, so Node skips it in the directory branch and
         // treats it as a candidate file when its name has a scannable ext.
         let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if name == ".impeccable" || name == ".git" {
+            has_boundary = true;
+        }
         entries.push((name, is_dir));
     }
+    let resolved_exts = if has_boundary {
+        resolve_dir_exts(dir)
+    } else {
+        None
+    };
+    let active_exts = resolved_exts.as_deref().unwrap_or(extra_exts);
     // Node's readdir returns entries in the order libuv's scandir yields,
     // which on macOS/Linux is sorted by name for the common filesystems.
     entries.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
@@ -125,8 +147,13 @@ pub fn walk_dir_reporting(
         }
         let full = jsp::join(&[dir, &name]);
         if is_dir {
-            files.extend(walk_dir_reporting(&full, extra_exts, on_read_error));
-        } else if has_scannable_extension_with(&name, extra_exts) {
+            files.extend(walk_dir_reporting_with_exts(
+                &full,
+                active_exts,
+                resolve_dir_exts,
+                on_read_error,
+            ));
+        } else if has_scannable_extension_with(&name, active_exts) {
             files.push(full);
         }
     }

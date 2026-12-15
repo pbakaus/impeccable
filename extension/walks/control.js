@@ -5,8 +5,8 @@
 import { unseen, whenPressed, withoutBadge } from './badge.js';
 import { resultLink } from './handoff.js';
 import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
-import { current, dispatch, onView } from './store.js';
-import { ON_TAB, detachAction, isLive } from './view.js';
+import { current, dispatch, onView, ready } from './store.js';
+import { ASK_SHOWN, ON_TAB, detachAction, isLive } from './view.js';
 
 /** Ops the hub may always ask: opening and letting go, a look at the tab, and what it tells the panel. */
 const FREE = new Set(['open', 'close', 'tab', 'brief', 'step', 'checks', 'finish']);
@@ -124,6 +124,9 @@ const overtaken = () => fail('Paused', 'the journey was paused before this was d
 const ASK_MS = 5 * 60_000;
 /** The question standing, if one is: its answer. */
 let answering = null;
+/** Where a Yes/No is answered besides the panel and the badge (account/worker.js): `yes`, `no`, or nothing. */
+let elsewhere = async () => null;
+export function answersFrom(listener) { elsewhere = typeof listener === 'function' ? listener : async () => null; }
 
 /**
  * Asks the person, in the side panel and on the badge, and waits: `yes`, `no`, `timeout` when nobody answered in time
@@ -132,10 +135,18 @@ let answering = null;
  */
 function consent(ask) {
   if (!dispatch({ type: 'ask', ask })) return Promise.resolve('void');
-  return new Promise((resolve) => {
+  const said = new Promise((resolve) => {
     const timer = setTimeout(() => settle('timeout'), ASK_MS);
-    answering = (said) => { clearTimeout(timer); resolve(said); };
+    answering = (value) => { clearTimeout(timer); resolve(value); };
   });
+  // A Yes/No may also be answered where the journey was started (chat or the terminal): whichever answer comes first,
+  // as a press in the panel would. A site's question is the person's alone.
+  const mine = answering;
+  const open = () => answering === mine;
+  if (ask.kind !== 'site') {
+    void Promise.resolve().then(() => elsewhere(ask, open)).then((value) => { if ((value === 'yes' || value === 'no') && open()) settle(value); }, () => undefined);
+  }
+  return said;
 }
 /** The question is over: answered, or gone with the walking. */
 function settle(said) {
@@ -153,6 +164,49 @@ onAsk((ask) => consent(ask).then((said) => (said === 'timeout' ? 'no' : said)));
  * when the walk ended first. Only the panel's buttons answer it, never the page.
  */
 export const askSite = (host) => consent({ kind: 'site', what: host });
+
+/** Whether the site question standing is a waiting journey's (`askJourney`), which gives way to any walk. */
+let journeyAsking = false;
+/**
+ * Asks the person, with the same site question, whether a journey their agent (`name`) asked for may start on `origin`
+ * (account/waiting.js): `once`, `always`, `no` (Not now, or Stop), `timeout`, `void` when it gave way (`withdrawJourney`),
+ * or null when the browser is busy with something else. The question is gone again before it answers, so the journey
+ * can be taken on at once. Only the panel's buttons answer it, as `askSite`.
+ */
+export async function askJourney(origin, name) {
+  await ready;
+  if (journeyAsking || !dispatch({ type: 'agent', name, site: origin })) return null;
+  journeyAsking = true;
+  let said;
+  try {
+    said = await askSite(new URL(origin).host);
+  } finally {
+    journeyAsking = false;
+  }
+  // One that gave way left nothing behind, and what took the browser keeps it. Stop on it is Not now.
+  const now = current();
+  if (said === 'void' && !(now.state === 'stopped' && now.agent && now.tab === null)) return said;
+  dispatch({ type: 'agent-over' });
+  return said === 'void' ? 'no' : said;
+}
+/** Whether the question standing is a waiting journey's: its Stop ends no session of the person's agent (agent.js). */
+export const askingJourney = () => journeyAsking;
+/** A walk taken on, the person's agent opening a page, a notice pressed, or a sign-out: a waiting journey's question gives way, unanswered. */
+export function withdrawJourney() {
+  if (journeyAsking) dispatch({ type: 'unwait' });
+}
+
+/**
+ * The question for a submit the server did not mark, cut once, so the panel shows just what the server is told (it keeps
+ * a question of one line and at most 300 characters as it is, and words a longer one its own way, which no answer
+ * matches): one line, the page's label shortened to what the panel shows.
+ */
+function submitAsk(label) {
+  const line = String(label).replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
+  const what = `Submit "${line}"`;
+  if (what.length <= ASK_SHOWN) return what;
+  return `Submit "${line.slice(0, ASK_SHOWN - 11).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…"`;
+}
 
 /** A click or key the server marked (`ask`: delete, pay or send) is done only once the person says yes to it. */
 const askOf = (name, req) => (ACTS.has(name) && req?.ask && typeof req.ask === 'object' && req.action !== 'up' && req.action !== 'move' ? { kind: req.ask.kind, what: req.ask.what } : null);
@@ -202,14 +256,15 @@ for (const [name, run] of Object.entries(ops)) {
           checked = true;
           // Looked at as the press will be made, with the badge out of the way: else a submit under it goes unasked.
           const control = await submitIn(name, req, withoutBadge);
-          if (control) [ask, agreed] = [{ kind: 'send', what: control === UNREADABLE ? 'Press something it can’t read' : `Submit "${control}"` }, false];
+          if (control) [ask, agreed] = [{ kind: 'send', what: control === UNREADABLE ? 'Press something it can’t read' : submitAsk(control) }, false];
           continue;
         }
         if (!agreed) {
           // Another site the person let the walk go to is only looked at: no deed is asked for there.
           if (lookOnly()) throw fail('NotAllowed', 'on another site a journey only looks');
-          // The server stops the deed's clock while the person decides: it did not arm this ask, so it is told.
-          if (!askOf(name, req)) say({ event: 'asking', kind: 'send' });
+          // The server stops the deed's clock while the person decides: it did not arm this ask, so it is told, with
+          // the question as the person sees it, so an answer given where the journey was started matches it.
+          if (!askOf(name, req)) say({ event: 'asking', kind: 'send', what: ask.what });
           const asked = writesNow();
           const said = await consent(ask);
           if (said === 'no') throw fail('Declined', 'the person said no');

@@ -18,7 +18,7 @@
 // anyway, nothing of its own wakes it: the outing page's content script holds a port to it, sees the port drop, and
 // opens another, which starts the worker; it finds its ticket spent and asks the page for a fresh one.
 import { BUILD } from '../shared/build.js';
-import { command, rearm } from './control.js';
+import { command, rearm, withdrawJourney } from './control.js';
 import { DEVICES, adoptIn, grant, openIn, watchedFromTerminal } from './driver.js';
 import { SIGHTS } from './sight.js';
 import { openTabPanel } from './toolbar.js';
@@ -154,6 +154,7 @@ async function take(text, sender, sees) {
   if (read.handoff.persona.sees === undefined && CARD_SIGHTS.includes(sees)) read.handoff.persona = { ...read.handoff.persona, sees };
   const before = await kept();
   const from = { windowId: sender.tab.windowId, tabId: sender.tab.id, terminal: new URL(sender.url).searchParams.get('from') === 'terminal' };
+  withdrawJourney();
   if (isLive(current())) {
     if (before?.outing !== read.handoff.outing) return { ok: false, why: 'busy' };
     // A journey the person's agent started is never handed over again by a page: its limits stay as they were taken.
@@ -200,13 +201,17 @@ let agentEpoch = 0;
  * switch while that request is out ends it, though the start itself begins after (cross-model floor read on #1932).
  */
 export const agentJourneyToken = () => agentEpoch;
-export async function startAgentJourney(text, sees, wanted = () => true) {
+export async function startAgentJourney(text, sees, wanted = () => true, once = null) {
   const epoch = agentEpoch;
   const still = () => epoch === agentEpoch && wanted();
   await ready;
   const { accountServer, agentSites } = await chrome.storage.local.get(['accountServer', 'agentSites']).catch(() => ({}));
-  const read = readAgentHandoff(text, accountServer, agentSites);
+  // `once`: a site the person allowed for this journey alone, where they started it: never kept in their list, and
+  // only as this journey's own start.
+  const onceOnly = typeof once === 'string' ? [once] : [];
+  const read = readAgentHandoff(text, accountServer, [...(Array.isArray(agentSites) ? agentSites : []), ...onceOnly]);
   if (!read.ok) return read;
+  if (onceOnly.length && read.handoff.site !== once) return { ok: false, why: 'url' };
   // No tab of ours yet: the walk opens its own, blank, grouped and guarded before it goes to the start (driver.js
   // `open`), so nothing loads before the walk's guard and its Stop are there. In the window in front, as Chrome has it.
   const front = await chrome.windows.getLastFocused().catch(() => null);
@@ -215,9 +220,9 @@ export async function startAgentJourney(text, sees, wanted = () => true) {
   // before the removal listener could see a walk. Its start is granted too, so a public start opens (driver.js `admit`).
   const allowed = async () => {
     const now = (await chrome.storage.local.get('agentSites').catch(() => ({}))).agentSites;
-    return Array.isArray(now) && authorized.every((origin) => now.includes(origin));
+    return authorized.every((origin) => onceOnly.includes(origin) || (Array.isArray(now) && now.includes(origin)));
   };
-  return claim(still, { ...read.handoff, allow: authorized, windowId: front?.id ?? null, authorized, issuer: accountServer ?? null, ...(SIGHTS.includes(sees) ? { sees } : {}) }, read.handoff, allowed);
+  return claim(still, { ...read.handoff, allow: authorized, windowId: front?.id ?? null, authorized, ...(onceOnly.length ? { once: onceOnly } : {}), issuer: accountServer ?? null, ...(SIGHTS.includes(sees) ? { sees } : {}) }, read.handoff, allowed);
 }
 
 /**
@@ -251,7 +256,10 @@ async function taken(read, tab, device, sees) {
  */
 let claiming = false;
 async function claim(still, kept, handoff, allowed = async () => true) {
-  if (claiming || isLive(current()) || !still()) return { ok: false, why: 'busy' };
+  if (claiming || !still()) return { ok: false, why: 'busy' };
+  // A waiting journey's question in the side panel only offers one: it gives way to a walk taken on (`take` too).
+  withdrawJourney();
+  if (isLive(current())) return { ok: false, why: 'busy' };
   claiming = true;
   // Anything else that took the browser meanwhile (the person's own agent opening a page) is seen after the waits.
   const was = current().state;
@@ -277,7 +285,9 @@ chrome.storage.onChanged?.addListener((changes, area) => {
   if (area !== 'local' || !changes.agentSites) return;
   const now = new Set(Array.isArray(changes.agentSites.newValue) ? changes.agentSites.newValue : []);
   void chrome.storage.session.get('handoff').then(({ handoff }) => {
-    if (Array.isArray(handoff?.authorized) && handoff.authorized.some((origin) => !now.has(origin)) && isLive(current())) void command('stop');
+    // A site allowed for this journey alone is in no list: taking another out never stops it.
+    const once = Array.isArray(handoff?.once) ? handoff.once : [];
+    if (Array.isArray(handoff?.authorized) && handoff.authorized.some((origin) => !now.has(origin) && !once.includes(origin)) && isLive(current())) void command('stop');
   }).catch(() => undefined);
 });
 

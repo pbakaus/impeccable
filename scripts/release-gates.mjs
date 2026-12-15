@@ -33,6 +33,142 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { ENGINE_TARGETS } from './fetch-engine.mjs';
+
+const ENGINE_PACKAGES = ENGINE_TARGETS.map((t) => `@impeccable/cli-${t}`);
+const LOCK_VERSION_RE = /^\d+\.\d+\.\d+$/;
+const SRI_SHA512 = /^sha512-[A-Za-z0-9+/]{86}==$/;
+const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+/** Reject duplicate decoded keys inside any JSON object. */
+function hasDuplicateObjectKeys(json) {
+  let i = 0;
+  const skipWs = () => { while (i < json.length && /\s/.test(json[i])) i++; };
+  const readString = () => {
+    const start = i++;
+    while (i < json.length) {
+      if (json[i] === '\\') { i += 2; continue; }
+      if (json[i] === '"') { i++; return JSON.parse(json.slice(start, i)); }
+      i++;
+    }
+    throw new Error('unterminated string');
+  };
+  const scanValue = () => {
+    skipWs();
+    const ch = json[i];
+    if (ch === '"') { readString(); return false; }
+    if (ch === '{') {
+      i++;
+      const keys = new Set();
+      skipWs();
+      if (json[i] === '}') { i++; return false; }
+      while (i < json.length) {
+        skipWs();
+        const key = readString();
+        if (keys.has(key)) return true;
+        keys.add(key);
+        skipWs();
+        if (json[i] !== ':') throw new Error('expected :');
+        i++;
+        if (scanValue()) return true;
+        skipWs();
+        if (json[i] === ',') { i++; continue; }
+        if (json[i] === '}') { i++; return false; }
+        throw new Error('expected , or }');
+      }
+      throw new Error('unterminated object');
+    }
+    if (ch === '[') {
+      i++;
+      skipWs();
+      if (json[i] === ']') { i++; return false; }
+      while (i < json.length) {
+        if (scanValue()) return true;
+        skipWs();
+        if (json[i] === ',') { i++; continue; }
+        if (json[i] === ']') { i++; return false; }
+        throw new Error('expected , or ]');
+      }
+      throw new Error('unterminated array');
+    }
+    while (i < json.length && !/[\s,}\]]/.test(json[i])) i++;
+    return false;
+  };
+  return scanValue();
+}
+
+/** Parse Bun's JSONC lockfile (trailing commas only; comments and duplicate keys rejected). */
+function parseBunLock(text) {
+  if (typeof text !== 'string') return null;
+  let out = '';
+  let inString = false;
+  let escape = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) return null;
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      if (text[j] === '}' || text[j] === ']') continue;
+    }
+    out += ch;
+  }
+  try {
+    const doc = JSON.parse(out);
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
+    if (hasDuplicateObjectKeys(out)) return null;
+    return doc;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * bun.lock may differ from a prior commit only by updating the five
+ * @impeccable/cli-<target> optionalDependencies and packages entries to `engine`
+ * (and matching published npm dist.integrity when `integrities` is supplied).
+ */
+export function bunLockDiffOk(tagged, head, engine, integrities) {
+  if (!LOCK_VERSION_RE.test(engine ?? '')) return false;
+  const a = parseBunLock(tagged);
+  const b = parseBunLock(head);
+  if (!a || !b) return false;
+  const optA = a.workspaces?.['']?.optionalDependencies;
+  const optB = b.workspaces?.['']?.optionalDependencies;
+  if (!isPlainObject(optA) || !isPlainObject(optB) || !isPlainObject(a.packages) || !isPlainObject(b.packages)) {
+    return false;
+  }
+  for (const pkg of ENGINE_PACKAGES) {
+    if (!Object.hasOwn(optA, pkg) || !Object.hasOwn(optB, pkg)) return false;
+    if (optB[pkg] !== engine) return false;
+    const entryA = a.packages[pkg];
+    const entryB = b.packages[pkg];
+    if (!Array.isArray(entryA) || entryA.length !== 4) return false;
+    if (!Array.isArray(entryB) || entryB.length !== 4) return false;
+    if (entryB[0] !== `${pkg}@${engine}`) return false;
+    if (entryA[1] !== '' || entryB[1] !== '') return false;
+    if (JSON.stringify(entryA[2]) !== JSON.stringify(entryB[2])) return false;
+    if (typeof entryB[3] !== 'string' || !SRI_SHA512.test(entryB[3])) return false;
+    if (integrities && entryB[3] !== integrities[pkg]) return false;
+    optA[pkg] = '<ENGINE>';
+    optB[pkg] = '<ENGINE>';
+    a.packages[pkg] = ['<ENGINE>', '', entryA[2], '<SHA512>'];
+    b.packages[pkg] = ['<ENGINE>', '', entryB[2], '<SHA512>'];
+  }
+  return JSON.stringify(a) === JSON.stringify(b);
+}
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -166,16 +302,70 @@ function parseRemoteTags(output) {
   return byTag;
 }
 
-export function tagsGate(root, version, { engineVersion, allowExistingTagsAtHead = false } = {}) {
+export const CHECKSUM_COPY_RE = /^(?:skill\/|(?:\.[a-z0-9-]+\/|plugin\/|cursor-plugin\/)skills\/impeccable\/|workspace\/custom-skills\/impeccable\/)scripts\/engine-checksums\.txt$/;
+
+/** Fetch published npm dist.integrity (sha512 SRI) for all five @impeccable/cli-<target>@<engine> packages. */
+export async function fetchEngineIntegrities(engine, { fetchImpl = fetch } = {}) {
+  if (!LOCK_VERSION_RE.test(engine ?? '')) throw new Error(`invalid engine version: ${engine}`);
+  const out = {};
+  for (const target of ENGINE_TARGETS) {
+    const pkg = `@impeccable/cli-${target}`;
+    const url = `https://registry.npmjs.org/${encodeURIComponent(pkg)}/${encodeURIComponent(engine)}`;
+    const res = await fetchImpl(url, {
+      redirect: 'error',
+      headers: { 'cache-control': 'no-cache', 'user-agent': 'impeccable-release' },
+    });
+    if (!res.ok) throw new Error(`failed to fetch npm metadata for ${pkg}@${engine}: HTTP ${res.status}`);
+    const doc = await res.json();
+    const expectedTarball = `https://registry.npmjs.org/${pkg}/-/cli-${target}-${engine}.tgz`;
+    if (doc?.name !== pkg || doc?.version !== engine || doc?.dist?.tarball !== expectedTarball) {
+      throw new Error(`unexpected npm metadata for ${pkg}@${engine}`);
+    }
+    const integrity = doc?.dist?.integrity;
+    if (typeof integrity !== 'string' || !SRI_SHA512.test(integrity)) {
+      throw new Error(`missing or invalid dist.integrity for ${pkg}@${engine}`);
+    }
+    out[pkg] = integrity;
+  }
+  return out;
+}
+
+/** Whether `integrities` supplies a valid sha512 SRI hash for every engine package. */
+function hasCompleteIntegrities(integrities) {
+  return isPlainObject(integrities)
+    && ENGINE_PACKAGES.every((pkg) => typeof integrities[pkg] === 'string' && SRI_SHA512.test(integrities[pkg]));
+}
+
+export function tagsGate(root, version, { engineVersion, allowExistingTagsAtHead = false, integrities } = {}) {
   // Two-version mode tags the engine with its own number.
   const tags = [`engine-v${engineVersion ?? version}`, `skill-v${version}`, `cli-v${version}`];
   const head = allowExistingTagsAtHead ? git(root, ['rev-parse', 'HEAD']) : null;
+  const allowedTarget = (tag, target) => {
+    if (!allowExistingTagsAtHead) return false;
+    if (target === head) return true;
+    if (tag !== tags[0]) return false;
+    try {
+      git(root, ['merge-base', '--is-ancestor', target, head]);
+      const changed = git(root, ['diff', '--name-only', '--no-renames', `${target}..${head}`]);
+      const files = changed ? changed.split('\n').filter(Boolean) : [];
+      if (!files.length || !files.every((file) => CHECKSUM_COPY_RE.test(file) || file === 'bun.lock')) return false;
+      if (files.includes('bun.lock')) {
+        if (!hasCompleteIntegrities(integrities)) return false;
+        const before = git(root, ['show', `${target}:bun.lock`]);
+        const after = git(root, ['show', `${head}:bun.lock`]);
+        if (!bunLockDiffOk(before, after, engineVersion ?? version, integrities)) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
   const taken = [];
   const resumed = [];
   for (const tag of tags) {
     try {
       const target = git(root, ['rev-parse', '-q', '--verify', `refs/tags/${tag}^{commit}`]);
-      if (allowExistingTagsAtHead && target === head) resumed.push(`${tag} (local)`);
+      if (allowedTarget(tag, target)) resumed.push(`${tag} (local)`);
       else taken.push(`${tag} (local${allowExistingTagsAtHead ? ` -> ${target.slice(0, 9)}` : ''})`);
     } catch {}
   }
@@ -189,11 +379,11 @@ export function tagsGate(root, version, { engineVersion, allowExistingTagsAtHead
   for (const tag of tags) {
     if (!remoteTags.has(tag)) continue;
     const target = remoteTags.get(tag);
-    if (allowExistingTagsAtHead && target === head) resumed.push(`${tag} (origin)`);
+    if (allowedTarget(tag, target)) resumed.push(`${tag} (origin)`);
     else taken.push(`${tag} (origin${allowExistingTagsAtHead ? ` -> ${target.slice(0, 9)}` : ''})`);
   }
   if (taken.length) return refuse(`already tagged: ${taken.join(', ')}`);
-  if (resumed.length) return pass(`resuming at HEAD ${head.slice(0, 9)}; existing tags match HEAD: ${resumed.join(', ')}`);
+  if (resumed.length) return pass(`resuming at HEAD ${head.slice(0, 9)}; existing tags match the approved release lineage: ${resumed.join(', ')}`);
   return pass(`${tags.join(', ')} are free`);
 }
 
@@ -355,13 +545,13 @@ export function prelaunchCopyGate(text, { offered, allow = false } = {}) {
 }
 
 /** Runs every gate; returns [{ id, ok, detail }]. */
-export function runGates(root, { version, engineVersion, channel = 'stable', cargo, changelog, allowExistingTagsAtHead = false } = {}) {
+export function runGates(root, { version, engineVersion, channel = 'stable', cargo, changelog, allowExistingTagsAtHead = false, integrities } = {}) {
   const gates = [
     ['versions', () => versionsGate(root, version, { engineVersion })],
     ['lock', () => lockGate(root, { cargo })],
     ['pro-keyring', () => proKeyringGate(root)],
     ['changelog', () => changelogGate(root, version, changelog ? { file: changelog } : {})],
-    ['tags', () => tagsGate(root, version, { engineVersion, allowExistingTagsAtHead })],
+    ['tags', () => tagsGate(root, version, { engineVersion, allowExistingTagsAtHead, integrities })],
     ...(channel === 'beta' ? [['branch', () => branchGate(root, version)]] : []),
     ['signed-out', () => signedOutGate(root)],
   ];
@@ -374,7 +564,7 @@ export function runGates(root, { version, engineVersion, channel = 'stable', car
   });
 }
 
-function main(argv) {
+async function main(argv) {
   const value = (name) => {
     const i = argv.findIndex((a) => a === name || a.startsWith(`${name}=`));
     if (i === -1) return undefined;
@@ -401,7 +591,21 @@ function main(argv) {
   const root = value('--root') ? path.resolve(value('--root')) : ROOT;
   const changelog = value('--changelog');
   const allowExistingTagsAtHead = argv.includes('--allow-existing-tags-at-head');
-  const results = runGates(root, { version, engineVersion, channel, changelog: changelog && path.resolve(changelog), allowExistingTagsAtHead });
+  let integrities;
+  if (allowExistingTagsAtHead) {
+    const engineTag = `engine-v${engineVersion ?? version}`;
+    try {
+      const target = git(root, ['rev-parse', '-q', '--verify', `refs/tags/${engineTag}^{commit}`]);
+      const head = git(root, ['rev-parse', 'HEAD']);
+      if (target !== head) {
+        const changed = git(root, ['diff', '--name-only', '--no-renames', `${target}..${head}`]);
+        if (changed.split('\n').includes('bun.lock')) {
+          integrities = await fetchEngineIntegrities(engineVersion ?? version).catch(() => undefined);
+        }
+      }
+    } catch {}
+  }
+  const results = runGates(root, { version, engineVersion, channel, changelog: changelog && path.resolve(changelog), allowExistingTagsAtHead, integrities });
   if (argv.includes('--json')) {
     console.log(JSON.stringify({ version, channel, ok: results.every((r) => r.ok), gates: results }, null, 2));
   } else {
@@ -411,5 +615,5 @@ function main(argv) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exit(main(process.argv.slice(2)));
+  main(process.argv.slice(2)).then((code) => process.exit(code));
 }

@@ -483,9 +483,9 @@ impl EntryRenderer for RemoteEntryRenderer {
 }
 
 /// The kind of capture a spec calls for, read from the spec bytes the service
-/// froze: the raster region ids in spec order, empty for a first viewport drawn
-/// entirely in code.
-fn bound_raster_ids(report: &Value, r: &EntryRequest) -> Result<Vec<String>, String> {
+/// froze: the raster region ids in spec order (empty for a first viewport drawn
+/// entirely in code) and whether the comp is portrait.
+fn bound_spec_raster(report: &Value, r: &EntryRequest) -> Result<(Vec<String>, bool), String> {
     let root = std::fs::canonicalize(&r.root).map_err(|e| e.to_string())?;
     let bytes = std::fs::read(root.join(&r.spec)).map_err(|e| format!("cannot read bound spec: {e}"))?;
     let frozen = report["manifest"]["files"]
@@ -498,13 +498,15 @@ fn bound_raster_ids(report: &Value, r: &EntryRequest) -> Result<Vec<String>, Str
         return Err("native capture binding mismatch: spec changed".into());
     }
     let spec: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    spec["regions"]
+    let portrait = impeccable_comp_verbs::comp_spec::spec_is_portrait(Some(&spec));
+    let ids = spec["regions"]
         .as_array()
         .ok_or("missing spec regions")?
         .iter()
         .filter(|g| g["medium"] == "raster")
         .map(|g| g["id"].as_str().map(str::to_string).ok_or_else(|| "raster region missing id".to_string()))
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((ids, portrait))
 }
 
 /// Validate a service capture against the request and the spec it froze. The
@@ -530,7 +532,7 @@ fn parse_capture(
     {
         return Err("native capture binding mismatch".into());
     }
-    let raster = bound_raster_ids(report, r)?;
+    let (raster, portrait) = bound_spec_raster(report, r)?;
     let text_only = raster.is_empty();
     if text_only != (report["captureMethod"] == "assembled-page-viewport") {
         return Err(if text_only {
@@ -585,8 +587,10 @@ fn parse_capture(
                     return Err("invalid native capture regions".into());
                 }
             } else {
-                // Mobile measures only the first raster region (see entry_capture).
-                let wanted = if name == "mobile" { &raster[..1] } else { &raster[..] };
+                // The reflow frame (mobile for landscape, desktop for portrait) measures
+                // only the first raster region (see entry_capture).
+                let reflow = if portrait { "desktop" } else { "mobile" };
+                let wanted = if name == reflow { &raster[..1] } else { &raster[..] };
                 // Every receipt must name its region: one without an id is malformed, not skipped.
                 let mut got: Vec<Option<&str>> = receipts.iter().map(|g| g["regionId"].as_str()).collect();
                 got.sort_unstable();
@@ -880,5 +884,45 @@ mod parse_tests {
         let (_root, request, report) = root("over", MAX_CAPTURE_REGIONS + 1);
         let e = parse(&request, &report, frame(receipts(MAX_CAPTURE_REGIONS + 1))).unwrap_err();
         assert_eq!(e, "invalid native capture regions");
+    }
+
+    #[test]
+    fn portrait_spec_responsive_validates_all_rasters_on_mobile_and_one_on_desktop() {
+        let (_root, request, mut report) = root("portrait-resp", 2);
+        let spec_bytes = serde_json::to_vec(&json!({
+            "orientation": "portrait",
+            "compSize": {"width": 876, "height": 1898},
+            "regions": [
+                {"id": "art-0", "medium": "raster"},
+                {"id": "art-1", "medium": "raster"}
+            ]
+        }))
+        .unwrap();
+        std::fs::write(request.root.join(SPEC), &spec_bytes).unwrap();
+        report["manifest"]["files"][0]["sha256"] =
+            json!(impeccable_comp_verbs::asset_capture::capture_sha256(&spec_bytes));
+        report["stage"] = json!("responsive");
+        let (_, counts) = parse_frames(
+            &request,
+            &report,
+            "responsive",
+            vec![named("desktop", receipts(1)), named("mobile", receipts(2))],
+        )
+        .unwrap();
+        assert_eq!(counts, [1, 2]);
+        for (desktop, mobile) in [
+            (receipts(2), receipts(1)),
+            (receipts(1), receipts(1)),
+            (receipts(2), receipts(2)),
+            (vec![json!({"regionId": "art-1"})], receipts(2)),
+        ] {
+            assert!(parse_frames(
+                &request,
+                &report,
+                "responsive",
+                vec![named("desktop", desktop), named("mobile", mobile)],
+            )
+            .is_err());
+        }
     }
 }

@@ -349,6 +349,21 @@ describe('agent session', () => {
     assert.equal(tabs.created, 0);
   });
 
+  // A waiting journey's question in the side panel only offers one: the agent's own browser_open takes the browser.
+  it('takes the browser from a waiting journey’s question for the agent’s own, and keeps the agent’s question', async () => {
+    const { current } = await loaded;
+    const { askJourney } = await import('../extension/walks/control.js');
+    const journey = askJourney('https://github.com', 'Your agent');
+    await until(() => current().ask?.what === 'github.com', 'the journey’s question');
+    const opened = call('browser_open', { url: 'https://linear.app/acme' });
+    assert.equal(await journey, 'void');
+    await until(() => current().ask?.what === 'linear.app', 'the agent’s question');
+    await turn();
+    assert.deepEqual([current().state, current().who.name, current().ask?.what], ['waiting', 'Claude Code', 'linear.app']);
+    assert.deepEqual(await press('no'), { ok: true });
+    assert.equal((await opened).isError, true);
+  });
+
   it('opens the tab on Always allow and answers with the tree, each control by ref and no secret field’s value', async () => {
     const { current } = await loaded;
     const opened = call('browser_open', { url: 'https://linear.app/acme' });
@@ -380,6 +395,18 @@ describe('agent session', () => {
     const result = await call('browser_look', { kind: 'screenshot' });
     assert.equal(result.content[0].type, 'image');
     assert.equal(result.content[0].mimeType, 'image/jpeg');
+  });
+
+  it('refuses plainly when the accessibility tree cannot be read instead of showing an empty page', async () => {
+    const prevTree = answers['Accessibility.getFullAXTree'];
+    answers['Accessibility.getFullAXTree'] = () => ({ nodes: [] });
+    try {
+      const result = await call('browser_look', { kind: 'tree' });
+      assert.equal(result.isError, true);
+      assert.match(said(result), /accessibility tree could not be read/);
+    } finally {
+      answers['Accessibility.getFullAXTree'] = prevTree;
+    }
   });
 
   it('measures alignment on its own tab, as compact JSON: twenty findings at most, then counts', async () => {
@@ -950,6 +977,31 @@ describe('agent session', () => {
     } finally {
       globalThis.setTimeout = realSetTimeout;
       panel.openRejects = false;
+    }
+  });
+
+  // Remote approvals: Allow once given where a journey was started opens that journey alone, as its own start, kept in
+  // no list; a later change of the list never stops it.
+  it('starts a journey on a site allowed for it alone, kept in no list, and only as its own start', async () => {
+    const { current } = await loaded;
+    const link = await import('../extension/walks/link.js');
+    const SITE = 'https://shop.example';
+    const block = JSON.stringify({ v: 1, outing: 'o1', socket: 'wss://impeccable.reviews/api/outings/o1/socket', ticket: 'ticket-0123456789', persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, url: `${SITE}/`, allow: [] });
+    const before = (await chrome.storage.local.get('agentSites')).agentSites;
+    await chrome.storage.local.set({ agentSites: [] });
+    try {
+      assert.deepEqual(await link.startAgentJourney(block, undefined, () => true), { ok: false, why: 'url' });
+      assert.deepEqual(await link.startAgentJourney(block, undefined, () => true, 'https://other.example'), { ok: false, why: 'url' });
+      assert.deepEqual(await link.startAgentJourney(block, undefined, () => true, SITE), { ok: true });
+      assert.equal(current().state, 'waiting');
+      await chrome.storage.local.set({ agentSites: ['https://linear.app'] });
+      for (const listener of listeners['storage-changed']) listener({ agentSites: { oldValue: [], newValue: ['https://linear.app'] } }, 'local');
+      await turn();
+      await turn();
+      assert.equal(current().state, 'waiting');
+    } finally {
+      await link.endAgentJourney();
+      await chrome.storage.local.set({ agentSites: before });
     }
   });
 });

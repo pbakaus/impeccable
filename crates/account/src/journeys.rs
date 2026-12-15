@@ -440,7 +440,7 @@ fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
         SessionError::Expired | SessionError::Api(ApiError::Status { status: 401, .. }) => {
             Stop::SignIn(expired(env))
         }
-        SessionError::Api(ApiError::Status { status, code }) => match code.as_deref().filter(|c| !c.is_empty()) {
+        SessionError::Api(ApiError::Status { status, code, .. }) => match code.as_deref().filter(|c| !c.is_empty()) {
             Some("not-signed-in") => Stop::SignIn(expired(env)),
             // A sign-in from before journeys: the grant lacks their scope.
             Some("insufficient_scope") => Stop::SignIn(format!(

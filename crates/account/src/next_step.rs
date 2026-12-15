@@ -91,6 +91,7 @@ mod tests {
         let insufficient = SessionError::Api(crate::http::ApiError::Status {
             status: 403,
             code: Some("insufficient_scope".into()),
+            field: None,
         });
         let lines = [
             ("login", crate::sign_in_failed(&env, "the sign-in was cancelled")),
