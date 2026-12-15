@@ -5159,6 +5159,85 @@ fn ren_3039_html_plus_stylesheet_in_one_patch_fails_open_and_reports_cross_file_
 }
 
 #[test]
+fn non_ui_repo_hooks_are_silent_with_zero_disk_side_effects() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    let home = t.0.join("home");
+    let claim_dir = home.join("claims");
+    let session_dir = home.join("sessions");
+    std::fs::create_dir_all(&home).unwrap();
+    t.write(".git/info/exclude", "# original exclude\n*.log\n");
+    let readme = t.write("README.md", "# Docs repo\n");
+    let sql = t.write("migrations/001_init.sql", "CREATE TABLE users (id INT);\n");
+    let toml = t.write("Cargo.toml", "[package]\nname = \"backend\"\n");
+    let server_ts = t.write("src/server.ts", TS_SLOP);
+
+    let e = env(&[
+        ("HOME", &home.to_string_lossy()),
+        ("USERPROFILE", &home.to_string_lossy()),
+        ("IMPECCABLE_HOOK_CLAIM_DIR", &claim_dir.to_string_lossy()),
+        ("IMPECCABLE_HOOK_SESSION_DIR", &session_dir.to_string_lossy()),
+    ]);
+    let r = rt_with(&cwd, e.clone());
+
+    // 1. SessionStart in a non-UI repo emits nothing and writes nothing.
+    let (mut io, cap) = Io::captured("", t.0.clone(), e.clone());
+    let start_ev = json!({"hook_event_name": "SessionStart", "session_id": "non-ui-1", "cwd": cwd}).to_string();
+    assert_eq!(hook::run(&r, &start_ev, &mut io), 0);
+    assert!(cap.stdout.borrow().is_empty());
+
+    // 2. PostToolUse on non-UI files (docs, SQL, TOML, plain TS without Impeccable context)
+    // skips immediately without creating claim files, caches, or git excludes.
+    for (idx, (file, expected_skip)) in [
+        (&readme, "extension"),
+        (&sql, "extension"),
+        (&toml, "extension"),
+        (&server_ts, "plain-script"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ev = json!({
+            "hook_event_name": "PostToolUse",
+            "session_id": "non-ui-1",
+            "tool_use_id": format!("toolu_{idx}"),
+            "cwd": cwd,
+            "tool_name": "Edit",
+            "tool_input": { "file_path": file },
+        })
+        .to_string();
+        let res = hook::run_hook(&r, &ev);
+        assert!(res.stdout.is_empty(), "{file}: {}", res.stdout);
+        assert_eq!(audit_str(&res.audit, "skipped"), Some(expected_skip), "{file}: {:?}", res.audit);
+        let (mut io, cap) = Io::captured("", t.0.clone(), e.clone());
+        assert_eq!(hook::run(&r, &ev, &mut io), 0);
+        assert!(cap.stdout.borrow().is_empty(), "{file}");
+    }
+
+    // 3. Stop after zero UI edits is a pure no-op.
+    let stop_ev = stop_event(&cwd, "non-ui-1");
+    let stop_res = hook::run_stop_hook(&r, &stop_ev);
+    assert!(stop_res.stdout.is_empty(), "{}", stop_res.stdout);
+    assert_eq!(audit_str(&stop_res.audit, "skipped"), Some("no-touched-files"));
+    let (mut io, cap) = Io::captured("", t.0.clone(), e.clone());
+    assert_eq!(hook::run(&r, &stop_ev, &mut io), 0);
+    assert!(cap.stdout.borrow().is_empty());
+
+    // Zero disk side effects in the repo or anywhere under the temporary home directory.
+    assert!(!t.exists(".impeccable"), "must not create .impeccable/ in non-UI repo");
+    assert_eq!(t.read(".git/info/exclude"), "# original exclude\n*.log\n");
+    assert!(!claim_dir.exists(), "must not write hook claims for non-UI files");
+    assert!(!session_dir.exists(), "must not write hook session state for non-UI repos");
+    let home_entries: Vec<_> = std::fs::read_dir(&home).unwrap().collect();
+    assert!(home_entries.is_empty(), "must not write anything under HOME for non-UI repos: {home_entries:?}");
+
+    // 4. Contrast: a UI file edit still runs the detector normally.
+    let ui_file = t.write("src/Card.tsx", TS_SLOP);
+    let ui_res = hook::run_hook(&r, &edit_event(&cwd, &ui_file, "ui-1"));
+    assert!(ui_res.stdout.contains("[gradient-text]"), "{}", ui_res.stdout);
+}
+
+#[test]
 fn hooks_and_stop_use_nearest_project_config_from_parent_folder() {
     let t = Tmp::new();
     let workspace = t.path();
