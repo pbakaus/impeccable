@@ -208,7 +208,7 @@ export async function movePointer(api, { channel, version, sha256, quiet = false
   const stable = await fileAt(api, SITE, STABLE_POINTER, 'main');
   const stableVersion = stable && JSON.parse(stable.text).skills;
   if (stableVersion && cmp(version, stableVersion) < 0) throw new NeedsPerson(`${channel} ${version} is older than stable ${stableVersion}`);
-  const opts = (m) => ({ timeoutMs: m * 60_000 * minutes, everyMs: 60_000 * minutes, sleep, now });
+  const opts = (m) => ({ timeoutMs: m * 60_000 * minutes, everyMs: 15_000 * minutes, sleep, now });
   const title = `${channel === 'beta' ? 'Beta' : 'Stable'} pointer: ${version}${quiet ? ' (quiet)' : ''}`;
   const onMain = await fileAt(api, SITE, file, 'main');
   if (onMain?.text !== body) {

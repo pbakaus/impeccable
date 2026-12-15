@@ -7,9 +7,11 @@
  * them in place (scripts/lib/archive-patch.mjs), so every other byte, mode
  * and line ending stays as built, then sign.
  *
- *   node scripts/release-publish-skill.mjs patch  --checksums <file> --zip <universal.zip> --tgz <impeccable-X.tgz>
- *   node scripts/release-publish-skill.mjs sign   --version X.Y.Z --zip <universal.zip>
- *   node scripts/release-publish-skill.mjs verify --version X.Y.Z --zip <universal.zip> --sig <universal.zip.sig.json>
+ *   node scripts/release-publish-skill.mjs patch         --checksums <file> --zip <universal.zip> --tgz <impeccable-X.tgz>
+ *   node scripts/release-publish-skill.mjs sign          --version X.Y.Z --zip <universal.zip>
+ *   node scripts/release-publish-skill.mjs verify        --version X.Y.Z --zip <universal.zip> --sig <universal.zip.sig.json>
+ *   node scripts/release-publish-skill.mjs npm-published --version X.Y.Z
+ *   node scripts/release-publish-skill.mjs wait-beta     --version X.Y.Z [--timeout-ms N]
  *
  * patch   replaces every scripts/engine-checksums.txt in the zip (one per
  *         provider copy) and package/skill/scripts/engine-checksums.txt in the
@@ -29,6 +31,9 @@ import { readTrustedKeys, signBundle, signaturePayload } from './sign-bundle.mjs
 import { patchTgz, patchZip } from './lib/archive-patch.mjs';
 
 export const NEEDS_LOCAL_SIGNING = 3;
+export const NPM_NOT_PUBLISHED = 2;
+const NPM_REGISTRY = 'https://registry.npmjs.org';
+const VERSION_RE = /^\d+\.\d+\.\d+$/;
 
 /** Patches the recorded checksums into both archives in place; returns what changed. */
 export function patchArchives({ zipPath, tgzPath, text }) {
@@ -78,6 +83,96 @@ export function verifyEnvelope(bytes, envelope, version, trustedKeys = readTrust
   return envelope.keyId;
 }
 
+/**
+ * Checks whether impeccable@<version> is already on npm without warming the
+ * 300s Cloudflare cache on /impeccable (the per-version route is dynamic).
+ * Returns true on verified 200, false on 404, and throws on any other status.
+ */
+export async function npmVersionPublished(version, {
+  registry = NPM_REGISTRY,
+  fetchImpl = fetch,
+} = {}) {
+  if (!VERSION_RE.test(version ?? '')) throw new Error(`invalid version: ${version}`);
+  const base = registry.replace(/\/$/, '');
+  const url = `${base}/impeccable/${encodeURIComponent(version)}`;
+  const res = await fetchImpl(url, {
+    redirect: 'error',
+    headers: { accept: 'application/json', 'cache-control': 'no-cache' },
+  });
+  if (res.status === 404) return false;
+  if (!res.ok) throw new Error(`registry probe failed for impeccable@${version}: HTTP ${res.status}`);
+  const doc = await res.json();
+  if (doc?.name !== 'impeccable' || doc?.version !== version) {
+    throw new Error(`unexpected registry payload for impeccable@${version}: got ${doc?.name}@${doc?.version}`);
+  }
+  return true;
+}
+
+/**
+ * Waits for npm's beta dist-tag to name `version` while verifying `latest` did
+ * not move to `version`. Uses a cache-busting query string on the abbreviated
+ * packument so the check reads fresh registry state instead of a stale 300s
+ * CDN response warmed before publish.
+ */
+export async function waitForNpmBetaTag(version, {
+  registry = NPM_REGISTRY,
+  fetchImpl = fetch,
+  timeoutMs = 5 * 60_000,
+  intervalMs = 5_000,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  now = Date.now,
+  log = console.log,
+} = {}) {
+  if (!VERSION_RE.test(version ?? '')) throw new Error(`invalid version: ${version}`);
+  const base = registry.replace(/\/$/, '');
+  const deadline = now() + timeoutMs;
+  let attempt = 0;
+  let lastBeta = '';
+  for (;;) {
+    attempt += 1;
+    const url = `${base}/impeccable?t=${now()}-${attempt}`;
+    let doc = null;
+    try {
+      const res = await fetchImpl(url, {
+        redirect: 'error',
+        headers: { accept: 'application/vnd.npm.install-v1+json', 'cache-control': 'no-cache' },
+      });
+      if (res.ok) {
+        doc = await res.json();
+      } else if (res.status < 500 && res.status !== 429) {
+        throw new Error(`registry returned HTTP ${res.status} for impeccable dist-tags`);
+      }
+    } catch (err) {
+      if (/^registry returned HTTP|^unexpected registry payload|a beta release must not move it/.test(err.message)) {
+        throw err;
+      }
+      if (now() >= deadline) throw err;
+    }
+    if (doc !== null) {
+      if (doc?.name !== 'impeccable' || !doc?.['dist-tags'] || typeof doc['dist-tags'] !== 'object') {
+        throw new Error(`unexpected registry payload for impeccable dist-tags: got ${doc?.name}`);
+      }
+      const beta = doc['dist-tags'].beta ?? '';
+      const latest = doc['dist-tags'].latest ?? '';
+      lastBeta = beta;
+      if (!VERSION_RE.test(latest)) {
+        throw new Error(`unexpected registry payload for impeccable dist-tags: invalid latest '${latest}'`);
+      }
+      if (latest === version) {
+        throw new Error(`npm latest moved to ${version}; a beta release must not move it`);
+      }
+      if (beta === version) {
+        return { beta, latest };
+      }
+      log(`waiting for npm beta tag to reflect ${version} (got '${beta}')`);
+    }
+    if (now() >= deadline) {
+      throw new Error(`npm's beta tag names ${lastBeta}, not ${version}`);
+    }
+    await sleep(intervalMs);
+  }
+}
+
 async function main(argv) {
   const [command, ...rest] = argv;
   const value = (name) => {
@@ -100,8 +195,25 @@ async function main(argv) {
   } else if (command === 'verify') {
     const keyId = verifyEnvelope(fs.readFileSync(need('--zip')), JSON.parse(fs.readFileSync(need('--sig'), 'utf8')), need('--version'));
     console.log(`✓ signed by ${keyId} over this run's universal.zip`);
+  } else if (command === 'npm-published') {
+    const version = need('--version');
+    const published = await npmVersionPublished(version);
+    if (published) {
+      console.log(`impeccable@${version} is on npm`);
+      return 0;
+    }
+    return NPM_NOT_PUBLISHED;
+  } else if (command === 'wait-beta') {
+    const version = need('--version');
+    const timeoutRaw = value('--timeout-ms');
+    const timeoutMs = timeoutRaw ? Number(timeoutRaw) : undefined;
+    if (timeoutRaw !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 0)) {
+      throw new Error(`invalid --timeout-ms: ${timeoutRaw}`);
+    }
+    const { beta, latest } = await waitForNpmBetaTag(version, timeoutMs === undefined ? {} : { timeoutMs });
+    console.log(`✓ npm beta tag is ${beta} (latest remains ${latest})`);
   } else {
-    throw new Error('usage: release-publish-skill.mjs <patch|sign|verify> …');
+    throw new Error('usage: release-publish-skill.mjs <patch|sign|verify|npm-published|wait-beta> …');
   }
   return 0;
 }
