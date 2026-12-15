@@ -169,16 +169,13 @@ const HTML_ENTITIES = Object.freeze({
   rsqb: ']', lcub: '{', rcub: '}', dollar: '$', bsol: '\\', hat: '^', tilde: '~', grave: '`', verbar: '|',
 });
 
-/** Remembers a confirmed secret value for the walk's lifetime (in memory only, capped at MAX_WALK_SECRETS). */
+/** Remembers a confirmed secret value for the walk's lifetime (in memory only, capped at MAX_WALK_SECRETS; never evicts, returns 'full' on overflow). */
 export function rememberSecret(store, raw) {
   if (!store || typeof raw !== 'string') return false;
   const v = raw.replace(/\s+/g, ' ').trim();
-  if (v.length < 3 || MASK_ONLY_RE.test(v)) return false;
+  if (v.length < 3 || v.length > 2048 || MASK_ONLY_RE.test(v)) return false;
   if (store.has(v)) return false;
-  if (store.size >= MAX_WALK_SECRETS) {
-    const oldest = store.values().next().value;
-    if (oldest !== undefined) store.delete(oldest);
-  }
+  if (store.size >= MAX_WALK_SECRETS) return 'full';
   store.add(v);
   return true;
 }
@@ -494,8 +491,12 @@ export function compileSecretMatcher(values) {
         const decoded = decodeBase64Utf8(m[0]);
         if (!decoded) continue;
         let inner = scanDirect(decoded);
-        if (!inner.length && (decoded.includes('%') || decoded.includes('+'))) {
-          const pct = decodePercentOnce(decoded, false) ?? decodePercentOnce(decoded, true);
+        if (!inner.length && decoded.includes('%')) {
+          const pct = decodePercentOnce(decoded, false);
+          if (pct) inner = scanDirect(pct.text);
+        }
+        if (!inner.length && decoded.includes('+')) {
+          const pct = decodePercentOnce(decoded, true);
           if (pct) inner = scanDirect(pct.text);
         }
         if (inner.length) {

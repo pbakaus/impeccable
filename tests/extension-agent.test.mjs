@@ -940,6 +940,24 @@ describe('agent session', () => {
         chrome.scripting.executeScript = prevExec;
       }
 
+      // Filmstrip also refuses if a secret is learned after the last capture while bitmaps/sheet are being encoded.
+      const prevTabsGet = chrome.tabs.get;
+      let firedDuringEncode = false;
+      chrome.tabs.get = async (id) => {
+        if (!firedDuringEncode) {
+          firedDuringEncode = true;
+          fire('Runtime.bindingCalled', { name: '__impeccableWalkSecret', executionContextId: 1, payload: JSON.stringify({ id: 'enc1', value: 'encodeRaceSecret7', settled: true }) });
+        }
+        return prevTabsGet(id);
+      };
+      try {
+        const encodeRes = await call('browser_look', { kind: 'filmstrip', seconds: 0.1 });
+        assert.equal(encodeRes.isError, true, 'filmstrip must recheck secret generation after encoding before returning');
+        assert.match(said(encodeRes), /secret appeared/i);
+      } finally {
+        chrome.tabs.get = prevTabsGet;
+      }
+
       await call('browser_end');
       toExtension({ type: 'agent-gone' });
     } finally {

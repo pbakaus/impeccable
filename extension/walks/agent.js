@@ -565,7 +565,7 @@ async function filmstrip(seconds) {
   for (let n = 0; n < FILM_FRAMES; n++) {
     const started = Date.now();
     stills.push((await ops.screenshot({ format: 'jpeg', quality: 70 })).value.data);
-    if (walkSecretGen() !== genBefore) return refused('A secret appeared during capture; take the filmstrip again.');
+    if (walkSecretGen() !== genBefore || walk?.secretStoreFull) return refused('A secret appeared during capture; take the filmstrip again.');
     if (n < FILM_FRAMES - 1) await new Promise((resolve) => setTimeout(resolve, Math.max(0, gap - (Date.now() - started))));
   }
   const bitmaps = await Promise.all(stills.map(async (data) => createImageBitmap(await (await fetch(`data:image/jpeg;base64,${data}`)).blob())));
@@ -579,6 +579,7 @@ async function filmstrip(seconds) {
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   // Chrome pauses motion in a tab nobody is looking at: said, so still frames aren't read as nothing moving.
   const shown = (await chrome.tabs.get(walk.tabId).catch(() => null))?.active === true;
+  if (walkSecretGen() !== genBefore || walk?.secretStoreFull) return refused('A secret appeared during capture; take the filmstrip again.');
   const said = `${FILM_FRAMES} stills over ${seconds}s, left to right then down.${shown ? '' : ' The tab is in the background, where Chrome pauses motion: ask the person to bring it to the front for a true filmstrip.'}`;
   return { content: [{ type: 'text', text: said }, { type: 'image', data: btoa(binary), mimeType: 'image/jpeg' }] };
 }

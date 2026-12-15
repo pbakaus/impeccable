@@ -1374,7 +1374,9 @@ describe('walk worker', () => {
     const { walk: now, coverEchoes } = await import('../extension/walks/driver.js');
     const clearSecrets = () => {
       now.secretValues?.clear();
+      now.liveSecretByField?.clear();
       now.secretByField?.clear();
+      now.secretStoreFull = false;
       now.secretMatcher = null;
     };
     const was = { ...answers };
@@ -1494,16 +1496,34 @@ describe('walk worker', () => {
       // even when the 64-entry walk secret store is already at capacity and evicts the oldest entry.
       clearSecrets();
       const { rememberSecret, compileSecretMatcher } = await import('../extension/walks/redact.js');
-      // Expanding Unicode case-folding (İ -> i\u0307), Greek final sigma (ΚΩΔΙΚΟΣ), and non-BMP letters (𐐀abc).
-      const uniMatcher = compileSecretMatcher(['hunter22', '842', 'ΚΩΔΙΚΟΣ', '𐐀abc']);
+      // Expanding Unicode case-folding (İ -> i\u0307), Greek final sigma (ΚΩΔΙΚΟΣ), non-BMP letters (𐐀abc), and base64 of +-form encoding.
+      const uniMatcher = compileSecretMatcher(['hunter22', '842', 'ΚΩΔΙΚΟΣ', '𐐀abc', 'My Pass&1']);
       assert.equal(uniMatcher.redact('İİİİİİİİ hunter22'), 'İİİİİİİİ (hidden)');
       assert.equal(uniMatcher.redact('İ hun%74er22'), 'İ (hidden)');
       assert.equal(uniMatcher.redact('Code ΚΩΔΙΚΟΣ and κωδικος and 𐐀abc and 𐐨abc'), 'Code (hidden) and (hidden) and (hidden) and (hidden)');
+      assert.equal(uniMatcher.redact(`form ${btoa('My+Pass%261')}`), 'form (hidden)');
       // 3-char hex secrets (direct 6-hex and embedded payload) are redacted while boundary-violating hex ('18429') stays intact.
       assert.equal(uniMatcher.redact('hex 383432 and 7838343278 and 3138343239'), 'hex (number hidden) and (number hidden) and 3138343239');
 
+      // Typing 70 characters one by one into a field keeps 1 live entry (zero prefix spam, never evicts earlier secrets), and settles cleanly.
+      rememberSecret(now.secretValues, 'earlySecret00');
+      let typed = '';
+      for (let i = 0; i < 70; i++) {
+        typed += String.fromCharCode(97 + (i % 26));
+        if (typed.length >= 3) {
+          fire('Runtime.bindingCalled', { name: '__impeccableWalkSecret', executionContextId: 7, payload: JSON.stringify({ id: 'f1', value: typed, settled: false }) });
+        }
+      }
+      assert.equal(now.secretValues.size, 1, 'intermediate typed prefixes must never flood or evict settled secrets');
+      assert.equal(now.secretValues.has('earlySecret00'), true);
+      assert.equal(now.liveSecretByField.size, 1);
+      fire('Runtime.bindingCalled', { name: '__impeccableWalkSecret', executionContextId: 7, payload: JSON.stringify({ id: 'f1', value: typed, settled: true }) });
+      assert.equal(now.secretValues.size, 2);
+      assert.equal(now.liveSecretByField.size, 0);
+      clearSecrets();
+
       // Learning via lookout input/paste binding, numeric spinbutton CVVs, numeric AX values, origin scrubbing, and evaluate keys/numbers/depth.
-      fire('Runtime.bindingCalled', { name: '__impeccableWalkSecret', payload: 'pastedSecret42' });
+      fire('Runtime.bindingCalled', { name: '__impeccableWalkSecret', executionContextId: 7, payload: JSON.stringify({ id: 'p1', value: 'pastedSecret42', settled: true }) });
       const spinTree = [
         { nodeId: 'sr', role: { value: 'RootWebArea' }, name: { value: 'Pay' }, backendDOMNodeId: 3099, childIds: ['scvv', 'ssld', 'stxt'] },
         { nodeId: 'scvv', role: { value: 'spinbutton' }, name: { value: 'CVV' }, value: { type: 'number', value: 749 }, backendDOMNodeId: 491, childIds: [] },
@@ -1530,8 +1550,8 @@ describe('walk worker', () => {
       assert.equal(JSON.stringify(evalObj.value).includes('749'), false, 'evaluate numeric values must be redacted');
       clearSecrets();
 
-      for (let i = 0; i < 64; i++) rememberSecret(now.secretValues, `seedSecret${String(i).padStart(2, '0')}`);
-      assert.equal(now.secretValues.size, 64);
+      for (let i = 0; i < 63; i++) rememberSecret(now.secretValues, `seedSecret${String(i).padStart(2, '0')}`);
+      assert.equal(now.secretValues.size, 63);
       const topEcho = [
         { nodeId: 'tr', role: { value: 'RootWebArea' }, name: { value: 'Host' }, backendDOMNodeId: 3010, childIds: ['tt', 'tf'] },
         { nodeId: 'tt', role: { value: 'StaticText' }, name: { value: 'Echoed iframe token: frmSecret88' }, childIds: [] },
@@ -1585,6 +1605,42 @@ describe('walk worker', () => {
         return prevExec({ func, args });
       };
       await assert.rejects(ops.screenshot({ format: 'png' }), { name: 'NotAllowed' }, 'screenshot fails closed when an echo stays bare');
+
+      // Store overflow (65th distinct secret): never evicts earlier secrets and fails closed across tree, evaluate, URL, and screenshot.
+      chrome.scripting.executeScript = async ({ func, args }) => (func === coverEchoes ? [{ frameId: 0, result: { covered: 0, bare: 0, learned: [] } }] : prevExec({ func, args }));
+      fire('Runtime.bindingCalled', { name: '__impeccableWalkSecret', executionContextId: 7, payload: JSON.stringify({ id: 'p65', value: 'overflowSecret65', settled: true }) });
+      assert.equal(now.secretStoreFull, true);
+      assert.equal(now.secretValues.has('seedSecret00'), true, 'overflow must never evict an earlier secret');
+      const fullTree = await ops.hear({ what: 'tree' });
+      assert.equal(fullTree.value.unavailable, true, 'tree fails closed when secret store overflows');
+      assert.equal((await ops.url()).value, '(hidden)', 'url fails closed when secret store overflows');
+      await assert.rejects(ops.evaluate({ helper: 'documentTitle', args: [] }), { name: 'NotAllowed' }, 'evaluate fails closed on overflow');
+      await assert.rejects(ops.screenshot({ format: 'png' }), { name: 'NotAllowed' }, 'screenshot fails closed on overflow');
+
+      // Adopted tab injects lookout input listeners into already-loaded same-process child frames immediately.
+      clearSecrets();
+      const { hooks: walkHooks } = await import('../extension/walks/driver.js');
+      const childWorlds = [];
+      const prevCreateWorld = answers['Page.createIsolatedWorld'];
+      const prevEval = answers['Runtime.evaluate'];
+      answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-ad', url: `${SITE}/` }, childFrames: [{ frame: { id: 'child-adopted', url: `${SITE}/sub` } }] } });
+      answers['Page.createIsolatedWorld'] = (params) => {
+        childWorlds.push(params);
+        return { executionContextId: params.frameId === 'child-adopted' ? 777 : 776 };
+      };
+      const evalContexts = [];
+      answers['Runtime.evaluate'] = (params) => {
+        evalContexts.push(params.contextId);
+        return prevEval ? prevEval(params) : { result: { value: null } };
+      };
+      try {
+        for (const hook of walkHooks.opened) await hook({ ...now, adopted: true }, false);
+        assert.ok(childWorlds.some((p) => p.frameId === 'child-adopted' && p.worldName === 'impeccable-walk-lookout'), 'adopted tab creates LOOKOUT world in already-loaded child frame');
+        assert.ok(evalContexts.includes(777), 'adopted tab injects feelInput into already-loaded child frame immediately');
+      } finally {
+        if (prevCreateWorld) answers['Page.createIsolatedWorld'] = prevCreateWorld; else delete answers['Page.createIsolatedWorld'];
+        if (prevEval) answers['Runtime.evaluate'] = prevEval; else delete answers['Runtime.evaluate'];
+      }
     } finally {
       clearSecrets();
       now.url = prevUrl;
@@ -1609,6 +1665,7 @@ describe('walk worker', () => {
         <div id="e-slots"><span id="s1">9</span><span id="s2">1</span><span id="s3">8</span><span id="s4">2</span><span id="s5">7</span><span id="s6">3</span></div>
         <div id="e-btns"><button id="btn1">918</button><button id="btn2">273</button></div>
         <div id="e-b64">${btoa('hunter22')}</div>
+        <div id="e-b64-form">${btoa('My+Pass%261')}</div>
         <div id="e-url">hun%74er22</div>
         <div id="e-ent">&#57;&#49;&#56;&#50;&#55;&#51;</div>
         <div id="e-cvv">CVV 842</div>
@@ -1631,12 +1688,12 @@ describe('walk worker', () => {
       });
       await p.waitForFunction(() => Boolean(document.getElementById('inner-frame')?.contentDocument?.getElementById('f-echo')));
 
-      const onRes = await p.evaluate(coverEchoes, true, 5000, ['918273', 'hunter22', '842', 'ΚΩΔΙΚΟΣ', '𐐀abc']);
+      const onRes = await p.evaluate(coverEchoes, true, 5000, ['918273', 'hunter22', '842', 'ΚΩΔΙΚΟΣ', '𐐀abc', 'My Pass&1']);
       assert.equal(onRes.bare, 0);
       assert.ok(onRes.learned.includes('554433'), 'learns live secret input values directly from the page');
       // Simulate allFrames: true also injecting coverEchoes inside the same-origin child frame after the parent ran.
       const childFrame = p.frames().find((f) => f !== p.mainFrame());
-      const childOnRes = await childFrame.evaluate(coverEchoes, true, 5000, ['918273', 'hunter22', '842', 'ΚΩΔΙΚΟΣ', '𐐀abc']);
+      const childOnRes = await childFrame.evaluate(coverEchoes, true, 5000, ['918273', 'hunter22', '842', 'ΚΩΔΙΚΟΣ', '𐐀abc', 'My Pass&1']);
       assert.equal(childOnRes.bare, 0);
 
       const stateOn = await p.evaluate(() => {
@@ -1644,7 +1701,7 @@ describe('walk worker', () => {
           const cs = el.ownerDocument.defaultView.getComputedStyle(el);
           return /brightness\(0\)/.test(cs.filter) && cs.backgroundColor === 'rgb(0, 0, 0)' && /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(cs.webkitTextFillColor);
         };
-        const ids = ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-url', 'e-ent', 'e-cvv', 'e-uni', 'e-uni-pct', 'e-greek', 'e-nonbmp', 'e-hex3', 'e-hex3-wrap', 'p-hex-safe', 'p-a', 'p-b', 'p-order', 'p-safe'];
+        const ids = ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-b64-form', 'e-url', 'e-ent', 'e-cvv', 'e-uni', 'e-uni-pct', 'e-greek', 'e-nonbmp', 'e-hex3', 'e-hex3-wrap', 'p-hex-safe', 'p-a', 'p-b', 'p-order', 'p-safe'];
         const top = Object.fromEntries(ids.map((id) => [id, isCovered(document.getElementById(id))]));
         const sh = document.getElementById('sh-host').shadowRoot;
         const fr = document.getElementById('inner-frame').contentDocument;
@@ -1657,7 +1714,7 @@ describe('walk worker', () => {
           frSafe: isCovered(fr.getElementById('f-safe')),
         };
       });
-      for (const id of ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-url', 'e-ent', 'e-cvv', 'e-uni', 'e-uni-pct', 'e-greek', 'e-nonbmp', 'e-hex3', 'e-hex3-wrap', 'shEcho', 'frEcho']) {
+      for (const id of ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-b64-form', 'e-url', 'e-ent', 'e-cvv', 'e-uni', 'e-uni-pct', 'e-greek', 'e-nonbmp', 'e-hex3', 'e-hex3-wrap', 'shEcho', 'frEcho']) {
         assert.equal(stateOn[id], true, `${id} must be covered`);
       }
       assert.equal(stateOn.uniShadow, 'none', 'displaced text-shadow must be cleared while covered');
@@ -1689,6 +1746,39 @@ describe('walk worker', () => {
         frameColor: 'rgb(12, 34, 56)',
         frameBg: 'rgb(240, 241, 242)',
       });
+
+      // Verify lookout input learning in real headless Chrome: aria-labelledby split OTP group learns on trusted typing,
+      // while synthetic page-dispatched input events (isTrusted === false) are ignored.
+      const p2 = await browser.newPage();
+      const learnedByFeel = [];
+      await p2.exposeFunction('__testSecretSeen', (payload) => learnedByFeel.push(JSON.parse(payload)));
+      await p2.exposeFunction('__testFelt', () => {});
+      await p2.setContent(`<!doctype html><body>
+        <h2 id="otp-lbl">Verification code</h2>
+        <div role="group" aria-labelledby="otp-lbl">
+          <input id="d1" aria-label="Digit 1" /><input id="d2" aria-label="Digit 2" /><input id="d3" aria-label="Digit 3" />
+          <input id="d4" aria-label="Digit 4" /><input id="d5" aria-label="Digit 5" /><input id="d6" aria-label="Digit 6" />
+        </div>
+        <button id="done">Done</button>
+      </body>`);
+      const driverSrc = readFileSync(new URL('../extension/walks/driver.js', import.meta.url), 'utf8');
+      const feelStart = driverSrc.indexOf('function feelInput(');
+      const feelEnd = driverSrc.indexOf('\nhooks.opened.push(', feelStart);
+      await p2.evaluate(`${driverSrc.slice(feelStart, feelEnd)}; feelInput('__testFelt', '__testSecretSeen');`);
+      // Synthetic event dispatched by page script must be ignored (isTrusted === false).
+      await p2.evaluate(() => {
+        const d1 = document.getElementById('d1');
+        d1.value = '999';
+        d1.dispatchEvent(new Event('input', { bubbles: true }));
+        d1.value = '';
+      });
+      assert.equal(learnedByFeel.length, 0, 'synthetic page input events must be ignored');
+      for (const [id, ch] of [['d1', '4'], ['d2', '8'], ['d3', '2'], ['d4', '9'], ['d5', '1'], ['d6', '0']]) {
+        await p2.type(`#${id}`, ch);
+      }
+      await p2.click('#done');
+      assert.ok(learnedByFeel.some((m) => m.value === '482910' && m.settled === true), 'aria-labelledby OTP group must learn settled composite 482910 on trusted input');
+      await p2.close();
     } finally {
       await browser.close();
     }
@@ -4374,6 +4464,25 @@ describe('walk worker', () => {
       assert.equal(reply?.ok, true);
       assert.equal(reply?.url, `${SITE}/done?tok=(hidden)`);
       assert.equal(reply?.value, `${SITE}/done?tok=(hidden)`);
+
+      // Worker socket replies preserve integer Chrome node IDs and fixed keys even when a remembered CVV matches an ID.
+      Object.assign(answers, {
+        'Accessibility.getFullAXTree': () => ({
+          nodes: [
+            { nodeId: 'wr', role: { value: 'RootWebArea' }, name: { value: 'Pay' }, backendDOMNodeId: 4001, childIds: ['wcvv', 'wbtn'] },
+            { nodeId: 'wcvv', role: { value: 'textbox' }, name: { value: 'CVV' }, value: { value: '842' }, backendDOMNodeId: 4002, childIds: [] },
+            { nodeId: 'wbtn', role: { value: 'button' }, name: { value: 'Pay with 842' }, backendDOMNodeId: 842, childIds: [] },
+          ],
+        }),
+        'DOM.describeNode': (params) => ({ node: params.backendNodeId === 4002 ? { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'cvv'] } : { nodeName: 'BUTTON', attributes: [] } }),
+      });
+      ws.onmessage({ data: JSON.stringify({ op: 'hear', what: 'tree', id: 992 }) });
+      for (let turn = 0; turn < 50 && !replySent.some((m) => m.id === 992); turn++) await settle(5);
+      const treeReply = replySent.find((m) => m.id === 992);
+      assert.equal(treeReply?.ok, true);
+      const btnNode = treeReply?.value?.nodes?.find((n) => n.nodeId === 'wbtn');
+      assert.equal(btnNode?.backendDOMNodeId, 842, 'integer backendDOMNodeId must never be mangled by CVV redaction');
+      assert.equal(btnNode?.name?.value, 'Pay with (number hidden)', 'echoed CVV text inside button name must still be redacted');
 
       // Closing the walk clears remembered secrets so the next walk does not carry them over.
       await ops.close();
