@@ -71,6 +71,27 @@ export const answersFor = ({ session, chrome, issuer, wait = (ms) => new Promise
 };
 
 /**
+ * The person's word, given where the walk's journey was started (chat or the terminal), that they signed in at the
+ * sign-in the walk is paused at (walks/control.js `continuesFrom`): asked every `ANSWER_EVERY_MS` while `open()` and
+ * the server in use stays in use, the `at` of the first one that is not `seen`. Null once closed or the journey is gone.
+ * It only asks the walk to go on, as Continue in the side panel does: it types nothing and allows no site.
+ */
+export const continuesFor = ({ session, chrome, issuer, wait = (ms) => new Promise((done) => { setTimeout(done, ms); }) }) => async (open, seen = null) => {
+  const at = issuer();
+  const { handoff } = await chrome.storage.session.get('handoff').catch(() => ({}));
+  if (typeof handoff?.outing !== 'string') return null;
+  const still = () => open() && issuer() === at;
+  while (still()) {
+    await wait(ANSWER_EVERY_MS);
+    if (!still()) return null;
+    const { ok, gone, carryOn } = await session.answer(handoff.outing).catch(() => ({ ok: false }));
+    if (gone) return null;
+    if (ok && carryOn && carryOn.at !== seen && still()) return carryOn.at;
+  }
+  return null;
+};
+
+/**
  * `issuer()` names the server in use; the shown list is that server's alone. `auto`: `{ busy, sites, allow, start, ask, withdraw }`
  * in a build that starts a journey on its own (else null): whether Chrome walks a journey now, the sites the person
  * always allows, adding one, starting one (`start(journey, still, once)`, `once` a site allowed for that start alone),
