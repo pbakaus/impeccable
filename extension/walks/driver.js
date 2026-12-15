@@ -794,19 +794,51 @@ function feelInput(binding, secretBinding) {
   globalThis.__impeccableWalkFeels = true;
   for (const type of ['pointerdown', 'keydown']) addEventListener(type, (event) => { if (event.isTrusted) globalThis[binding]?.(type); }, { capture: true, passive: true });
   const NON_TEXT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/i;
+  const ORDINARY_TYPES = new Set(['email', 'url', 'search']);
+  const ORDINARY_NAME_RE = /\b(?:email|e\s*mail|username|user\s*name|phone|mobile|telephone|search|address|street|city|zip|postal|first\s*name|last\s*name|full\s*name|company|website|url)\b/;
   const SECRET_RE = /\b(?:pass\s*word|pass\s*phrase|pass\s*code|passwd|pwd|card\s*(?:number|num|no)|cc\s*(?:num(?:ber)?|no|code|exp(?:ir(?:y|ation))?|cvv|cvc|csc)|credit\s*card|debit\s*card|payment\s*card|card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|card\s*security|security\s*code|cvv2?|cvc2?|csc|cardholder|one\s*time\s*(?:code|pass(?:word|code)?)|otp|2fa|mfa|totp|verification\s*code|auth(?:entication|orization)?\s*code|login\s*code|sign\s*in\s*code|confirmation\s*code|recovery\s*code|backup\s*code|pin\s*(?:code|number)|security\s*pin|enter\s*(?:your\s*)?pin|api\s*key|secret\s*key|access\s*token|auth\s*token|bearer\s*token|private\s*key|client\s*secret|webhook\s*secret|signing\s*secret|recovery\s*key|seed\s*phrase|social\s*security|ssn|tax\s*id|routing\s*number|bank\s*account(?:\s*number)?|iban)\b|passw/;
   const EXACT = new Set(['pin', 'cc', 'ccv', 'cid', 'cvn', 'pan', 'cvv', 'cvc', 'otp', 'ssn', 'iban']);
   const norm = (s) => String(s ?? '').normalize('NFKC').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  const labelled = (node) => {
-    const out = ['aria-label', 'title', 'aria-description'].map((a) => node.getAttribute?.(a) ?? '');
+  const matchesSecret = (s) => { const n = norm(s); return Boolean(n) && (EXACT.has(n) || SECRET_RE.test(n)); };
+  const refAttrText = (node, refAttr) => {
+    const out = [];
     const root = node.getRootNode?.();
-    for (const refAttr of ['aria-labelledby', 'aria-describedby']) {
-      for (const id of String(node.getAttribute?.(refAttr) ?? '').trim().split(/\s+/)) {
-        const ref = id && (root?.getElementById?.(id) ?? document.getElementById?.(id));
-        if (ref) out.push(ref.textContent ?? '');
-      }
+    for (const id of String(node.getAttribute?.(refAttr) ?? '').trim().split(/\s+/)) {
+      const ref = id && (root?.getElementById?.(id) ?? document.getElementById?.(id));
+      if (ref) out.push(ref.textContent ?? '');
     }
     return out;
+  };
+  const closestGroup = (el) => {
+    for (let cur = el; cur;) {
+      const hit = cur.closest?.('fieldset, [role="group"]');
+      if (hit) return hit;
+      cur = cur.getRootNode?.()?.host ?? null;
+    }
+    return null;
+  };
+  const isSingleCharBox = (el) => {
+    if (!el || String(el.tagName ?? '').toUpperCase() !== 'INPUT') return false;
+    const type = String(el.getAttribute?.('type') ?? '').toLowerCase();
+    if (NON_TEXT.test(type) || ORDINARY_TYPES.has(type)) return false;
+    if (el.getAttribute?.('maxlength') === '1') return true;
+    const lbl = `${el.getAttribute?.('aria-label') ?? ''} ${el.getAttribute?.('name') ?? ''} ${el.getAttribute?.('placeholder') ?? ''}`;
+    return /\b(?:digit|character|char|box)\s*\d+\b/i.test(lbl) && String(el.value ?? '').length <= 1;
+  };
+  const inOtpRun = (el) => {
+    if (!isSingleCharBox(el)) return false;
+    const box = el.parentElement?.parentElement ?? el.parentElement;
+    if (!box?.querySelectorAll) return false;
+    let run = 0;
+    let found = false;
+    for (const peer of Array.from(box.querySelectorAll('input'))) {
+      if (isSingleCharBox(peer) && (peer.parentElement === el.parentElement || peer.parentElement?.parentElement === el.parentElement?.parentElement)) {
+        run += 1;
+        if (peer === el) found = true;
+      } else if (found) break;
+      else run = 0;
+    }
+    return found && run >= 4 && run <= 10;
   };
   const isSecret = (el) => {
     if (!el || el.nodeType !== 1) return false;
@@ -820,16 +852,20 @@ function feelInput(binding, secretBinding) {
     const ac = String(el.getAttribute?.('autocomplete') ?? '').toLowerCase().split(/\s+/);
     if (ac.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return true;
     if (['name', 'id', 'placeholder', 'aria-label'].some((a) => /passw|pwd/i.test(el.getAttribute?.(a) ?? ''))) return true;
-    const parts = ['name', 'id', 'placeholder'].map((a) => el.getAttribute?.(a) ?? '').concat(labelled(el));
-    for (const l of Array.from(el.labels ?? [])) parts.push(l.textContent ?? '');
-    const grp = el.closest?.('fieldset, [role="group"]');
+    const nameParts = ['name', 'id', 'placeholder', 'aria-label', 'title'].map((a) => el.getAttribute?.(a) ?? '').concat(refAttrText(el, 'aria-labelledby'));
+    for (const l of Array.from(el.labels ?? [])) nameParts.push(l.textContent ?? '');
+    const descParts = [el.getAttribute?.('aria-description') ?? ''].concat(refAttrText(el, 'aria-describedby'));
+    const grp = closestGroup(el);
     if (grp) {
-      parts.push(...labelled(grp));
+      nameParts.push(grp.getAttribute?.('aria-label') ?? '', grp.getAttribute?.('title') ?? '', ...refAttrText(grp, 'aria-labelledby'));
       const legend = grp.querySelector?.('legend')?.textContent;
-      if (legend) parts.push(legend);
+      if (legend) nameParts.push(legend);
+      descParts.push(grp.getAttribute?.('aria-description') ?? '', ...refAttrText(grp, 'aria-describedby'));
     }
-    const n = norm(parts.join(' '));
-    return Boolean(n) && (EXACT.has(n) || SECRET_RE.test(n));
+    const nameStr = nameParts.join(' ');
+    if (matchesSecret(nameStr)) return true;
+    if (!ORDINARY_TYPES.has(type) && !ORDINARY_NAME_RE.test(norm(nameStr)) && matchesSecret(descParts.join(' '))) return true;
+    return inOtpRun(el);
   };
   let nextId = 1;
   const ids = new WeakMap();
@@ -1316,11 +1352,13 @@ async function coverFrames(on) {
     for (const r of echoRan) if (r?.result?.overflow) { markSecretStoreFull(walk); return false; }
   }
   const echoOk = new Set(echoRan.filter((r) => r?.result && typeof r.result.bare === 'number' && r.result.bare === 0).map((r) => r.frameId));
-  // Then checked as drawn, in a run of its own right before the picture (`coverHolds`): a frame whose page put a field
-  // back since, or whose fields a site's own style kept uncovered, counts as not covered.
+  // Then checked as drawn, in a run of its own right before the picture (`coverHolds` + `coverEchoesHolds`): a frame
+  // whose page put a field or echo cover back since, or kept it uncovered, counts as not covered.
   const held = await chrome.scripting.executeScript({ target, injectImmediately: true, func: helpers.coverHolds }).catch(() => []);
+  const echoHeld = await chrome.scripting.executeScript({ target, injectImmediately: true, func: coverEchoesHolds }).catch(() => []);
   const holds = new Set(held.filter((r) => r.result === 0).map((r) => r.frameId));
-  const done = new Set(ran.filter((r) => typeof r.result === 'number' && holds.has(r.frameId) && echoOk.has(r.frameId)).map((r) => r.frameId));
+  const echoHolds = new Set(echoHeld.filter((r) => r.result === 0).map((r) => r.frameId));
+  const done = new Set(ran.filter((r) => typeof r.result === 'number' && holds.has(r.frameId) && echoOk.has(r.frameId) && echoHolds.has(r.frameId)).map((r) => r.frameId));
   // The top document's closed roots are opened only by this script (`chrome.dom`): without it, no still. But for
   // Chrome's own error page (a load that failed), which takes no script and holds no page: the walk's own world covered it.
   if (frames.find((f) => f.frameId === 0)?.errorOccurred) done.add(0);
@@ -1407,30 +1445,62 @@ export function coverEchoes(on, forMs, needles) {
 
   const MASK_RE = /^[\u2022\u25cf\u25cb*\s]+$/;
   const NON_TEXT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/i;
+  const ORDINARY_TYPES = new Set(['email', 'url', 'search']);
+  const ORDINARY_NAME_RE = /\b(?:email|e\s*mail|username|user\s*name|phone|mobile|telephone|search|address|street|city|zip|postal|first\s*name|last\s*name|full\s*name|company|website|url)\b/;
   const SECRET_RE = /\b(?:pass\s*word|pass\s*phrase|pass\s*code|passwd|pwd|card\s*(?:number|num|no)|cc\s*(?:num(?:ber)?|no|code|exp(?:ir(?:y|ation))?|cvv|cvc|csc)|credit\s*card|debit\s*card|payment\s*card|card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|card\s*security|security\s*code|cvv2?|cvc2?|csc|cardholder|one\s*time\s*(?:code|pass(?:word|code)?)|otp|2fa|mfa|totp|verification\s*code|auth(?:entication|orization)?\s*code|login\s*code|sign\s*in\s*code|confirmation\s*code|recovery\s*code|backup\s*code|pin\s*(?:code|number)|security\s*pin|enter\s*(?:your\s*)?pin|api\s*key|secret\s*key|access\s*token|auth\s*token|bearer\s*token|private\s*key|client\s*secret|webhook\s*secret|signing\s*secret|recovery\s*key|seed\s*phrase|social\s*security|ssn|tax\s*id|routing\s*number|bank\s*account(?:\s*number)?|iban)\b|passw/;
   const SECRET_EXACT_SET = new Set(['pin', 'cc', 'ccv', 'cid', 'cvn', 'pan', 'cvv', 'cvc', 'otp', 'ssn', 'iban']);
   const normSecret = (s) => String(s ?? '').normalize('NFKC').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const isSecretName = (s) => { const n = normSecret(s); return Boolean(n) && (SECRET_EXACT_SET.has(n) || SECRET_RE.test(n)); };
-  const refText = (node) => {
-    const out = ['aria-label', 'title', 'aria-description'].map((a) => node.getAttribute?.(a) ?? '');
-    const root = node.getRootNode?.();
-    for (const refAttr of ['aria-labelledby', 'aria-describedby']) {
-      for (const id of String(node.getAttribute?.(refAttr) ?? '').trim().split(/\s+/)) {
+  const refCache = new Map();
+  const nodeTexts = (node) => {
+    let cached = refCache.get(node);
+    if (cached) return cached;
+    const readIds = (attrName) => {
+      const out = [];
+      const root = node.getRootNode?.();
+      for (const id of String(node.getAttribute?.(attrName) ?? '').trim().split(/\s+/)) {
         if (id) out.push(root?.getElementById?.(id)?.textContent ?? node.ownerDocument?.getElementById?.(id)?.textContent ?? '');
       }
-    }
-    return out;
+      return out;
+    };
+    cached = {
+      name: [node.getAttribute?.('aria-label') ?? '', node.getAttribute?.('title') ?? '', ...readIds('aria-labelledby')].join(' '),
+      desc: [node.getAttribute?.('aria-description') ?? '', ...readIds('aria-describedby')].join(' '),
+    };
+    refCache.set(node, cached);
+    return cached;
   };
-  const labelText = (el) => {
-    const parts = ['name', 'id', 'placeholder'].map((a) => el.getAttribute?.(a) ?? '').concat(refText(el));
-    for (const l of Array.from(el.labels ?? [])) parts.push(l.textContent ?? '');
-    const grp = el.closest?.('fieldset, [role="group"]');
-    if (grp) {
-      parts.push(...refText(grp));
-      const legend = grp.querySelector?.('legend')?.textContent;
-      if (legend) parts.push(legend);
+  const closestGroup = (el) => {
+    for (let cur = el; cur;) {
+      const hit = cur.closest?.('fieldset, [role="group"]');
+      if (hit) return hit;
+      cur = cur.getRootNode?.()?.host ?? null;
     }
-    return parts.join(' ');
+    return null;
+  };
+  const isSingleCharBox = (el) => {
+    if (String(el.tagName ?? '').toUpperCase() !== 'INPUT') return false;
+    const type = String(el.getAttribute?.('type') ?? '').toLowerCase();
+    if (NON_TEXT.test(type) || ORDINARY_TYPES.has(type)) return false;
+    if (el.getAttribute?.('maxlength') === '1') return true;
+    const lbl = `${el.getAttribute?.('aria-label') ?? ''} ${el.getAttribute?.('name') ?? ''} ${el.getAttribute?.('placeholder') ?? ''}`;
+    return /\b(?:digit|character|char|box)\s*\d+\b/i.test(lbl) && String(el.value ?? '').length <= 1;
+  };
+  const otpRunInputs = new Set();
+  const collectOtpRuns = (root) => {
+    let run = [];
+    const flush = () => {
+      if (run.length >= 4 && run.length <= 10) for (const el of run) otpRunInputs.add(el);
+      run = [];
+    };
+    for (const el of Array.from(root.querySelectorAll('input'))) {
+      if (!isSingleCharBox(el)) { flush(); continue; }
+      const prev = run[run.length - 1];
+      const sameBox = !prev || prev.parentElement === el.parentElement || (prev.parentElement?.parentElement && prev.parentElement.parentElement === el.parentElement?.parentElement);
+      if (!sameBox) flush();
+      run.push(el);
+    }
+    flush();
   };
   const isConfirmedSecretInput = (el) => {
     const tag = String(el.tagName ?? '').toUpperCase();
@@ -1443,7 +1513,23 @@ export function coverEchoes(on, forMs, needles) {
     const ac = String(el.getAttribute?.('autocomplete') ?? '').toLowerCase().split(/\s+/);
     if (ac.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return true;
     if (['name', 'id', 'placeholder', 'aria-label'].some((a) => /passw|pwd/i.test(el.getAttribute?.(a) ?? ''))) return true;
-    return isSecretName(labelText(el));
+    if (otpRunInputs.has(el)) return true;
+    const own = nodeTexts(el);
+    const nameParts = ['name', 'id', 'placeholder'].map((a) => el.getAttribute?.(a) ?? '');
+    nameParts.push(own.name);
+    for (const l of Array.from(el.labels ?? [])) nameParts.push(l.textContent ?? '');
+    const descParts = [own.desc];
+    const grp = closestGroup(el);
+    if (grp) {
+      const gt = nodeTexts(grp);
+      nameParts.push(gt.name);
+      const legend = grp.querySelector?.('legend')?.textContent;
+      if (legend) nameParts.push(legend);
+      descParts.push(gt.desc);
+    }
+    const nameStr = nameParts.join(' ');
+    if (isSecretName(nameStr)) return true;
+    return !ORDINARY_TYPES.has(type) && !ORDINARY_NAME_RE.test(normSecret(nameStr)) && isSecretName(descParts.join(' '));
   };
 
   const given = new Set((Array.isArray(needles) ? needles : []).map((v) => String(v ?? '').replace(/\s+/g, ' ').trim()).filter((v) => v.length >= 3 && !MASK_RE.test(v)));
@@ -1459,6 +1545,7 @@ export function coverEchoes(on, forMs, needles) {
   };
   const secretInputs = new Set();
   walkRoots(g.document, (root) => {
+    collectOtpRuns(root);
     const shortRun = [];
     const flushShort = () => {
       if (shortRun.length >= 2) {
@@ -1739,15 +1826,29 @@ export function coverEchoes(on, forMs, needles) {
 
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE', 'META', 'LINK', 'OPTION', 'OPTGROUP']);
   const BLOCK_TAGS = new Set(['P', 'LI', 'TR', 'TABLE', 'UL', 'OL', 'DL', 'DT', 'DD', 'BLOCKQUOTE', 'ARTICLE', 'SECTION', 'MAIN', 'HEADER', 'FOOTER', 'NAV', 'ASIDE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'DIALOG', 'FORM', 'FIELDSET', 'HR', 'CAPTION', 'FIGCAPTION']);
+  const isDrawnCovered = (el) => {
+    try {
+      const look = el.ownerDocument?.defaultView?.getComputedStyle(el);
+      const drawn = Boolean(look?.display) && look.display !== 'none' && (el.getClientRects?.().length ?? 1) > 0;
+      if (!drawn) return true;
+      if (el.namespaceURI === svgNs) return look.visibility === 'hidden' || look.opacity === '0';
+      const black = look.backgroundColor === 'rgb(0, 0, 0)' || /^rgb\(0, 0, 0\) .*inset/.test(look.boxShadow ?? '');
+      return /brightness\(0\)/.test(look.filter ?? '') && black && /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(look.webkitTextFillColor ?? 'transparent');
+    } catch {
+      return false;
+    }
+  };
+  const coverKept = g[Symbol.for('secret-cover-kept')];
   const hits = new Set();
   for (const el of secretInputs) {
-    // Cover secret inputs that coverSecrets did not already cover (e.g., group-labelled OTP digit boxes or aria-labelledby CVV fields),
-    // without touching inputs already wearing coverSecrets' own inline cover so their original styles stay owned by coverSecrets.
-    const alreadyCovered = el.style?.getPropertyValue('filter') === 'brightness(0)' && el.style.getPropertyPriority('filter') === 'important' && !keptOf(el).has(el);
-    if (!alreadyCovered) hits.add(el);
+    // Only skip elements explicitly owned by coverSecrets (or marked by coverSecrets and verified drawn black); never trust a page's own filter alone.
+    const ownedByCoverSecrets = (coverKept?.has?.(el) === true || el.hasAttribute?.('data-impeccable-secret-field')) && isDrawnCovered(el);
+    if (!ownedByCoverSecrets) hits.add(el);
   }
+  const sheetDone = new Set();
   const ensureSheet = (root, Made) => {
-    if (!root?.adoptedStyleSheets || !Made) return;
+    if (!root?.adoptedStyleSheets || !Made || sheetDone.has(root)) return;
+    sheetDone.add(root);
     const others = root.adoptedStyleSheets.filter((sheet) => !ours(sheet));
     if (others.length === root.adoptedStyleSheets.length) {
       const sheet = new Made();
@@ -1858,24 +1959,62 @@ export function coverEchoes(on, forMs, needles) {
       }
       map.set(el, saved);
     }
+    if (!isDrawnCovered(el)) bare += 1;
+  }
+  g.clearTimeout(g[timer]);
+  if (forMs) g[timer] = g.setTimeout(off, forMs);
+  return { covered: hits.size, bare, learned, ...(overflow ? { overflow: true } : {}) };
+}
+
+/** Run by the extension in each frame right beside coverHolds: verifies every echo- or OTP-covered element still draws black. */
+export function coverEchoesHolds() {
+  const g = globalThis;
+  const keptSym = Symbol.for('secret-echo-kept');
+  const attr = 'data-impeccable-echo-cover';
+  const htmlNs = 'http://www.w3.org/1999/xhtml';
+  const svgNs = 'http://www.w3.org/2000/svg';
+  const shadow = (el) => {
+    if (el.shadowRoot || (el.namespaceURI && el.namespaceURI !== htmlNs)) return el.shadowRoot ?? null;
+    try { return g.chrome?.dom?.openOrClosedShadowRoot?.(el) ?? null; } catch { return null; }
+  };
+  const views = new Set([g]);
+  const els = new Set();
+  const walk = (root) => {
+    const view = root.defaultView ?? root.ownerDocument?.defaultView;
+    if (view) views.add(view);
+    for (const el of Array.from(root.querySelectorAll?.(`[${attr}]`) ?? [])) els.add(el);
+    for (const el of Array.from(root.querySelectorAll?.('*') ?? [])) {
+      const own = shadow(el);
+      if (own) walk(own);
+      if (el.tagName !== 'IFRAME' && el.tagName !== 'FRAME') continue;
+      let inner = null;
+      try { inner = el.contentDocument ?? null; } catch { inner = null; }
+      if (inner?.defaultView) walk(inner);
+    }
+  };
+  walk(g.document);
+  for (const view of views) {
+    const map = view[keptSym];
+    if (map) for (const el of map.keys()) els.add(el);
+  }
+  let bare = 0;
+  for (const el of els) {
+    if (!el?.isConnected) continue;
     try {
       const look = el.ownerDocument?.defaultView?.getComputedStyle(el);
       const drawn = Boolean(look?.display) && look.display !== 'none' && (el.getClientRects?.().length ?? 1) > 0;
-      if (drawn) {
-        if (isSvg) {
-          if (look.visibility !== 'hidden' && look.opacity !== '0') bare += 1;
-        } else {
-          const black = look.backgroundColor === 'rgb(0, 0, 0)' || /^rgb\(0, 0, 0\) .*inset/.test(look.boxShadow ?? '');
-          if (!/brightness\(0\)/.test(look.filter ?? '') || !black || !/^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(look.webkitTextFillColor ?? 'transparent')) bare += 1;
-        }
+      if (!drawn) continue;
+      if (el.namespaceURI === svgNs) {
+        if (look.visibility !== 'hidden' && look.opacity !== '0') bare += 1;
+      } else {
+        const black = look.backgroundColor === 'rgb(0, 0, 0)' || /^rgb\(0, 0, 0\) .*inset/.test(look.boxShadow ?? '');
+        if (!/brightness\(0\)/.test(look.filter ?? '') || !black || !/^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(look.webkitTextFillColor ?? 'transparent')) bare += 1;
       }
     } catch {
       bare += 1;
     }
   }
-  g.clearTimeout(g[timer]);
-  if (forMs) g[timer] = g.setTimeout(off, forMs);
-  return { covered: hits.size, bare, learned, ...(overflow ? { overflow: true } : {}) };
+  return bare;
 }
 
 /** Run by the extension in a frame: its place among the frames around it (`window.frames`), -1 at the top or unlisted. */
