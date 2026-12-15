@@ -18,6 +18,7 @@ mod critique_frames;
 mod shot;
 mod shot_views;
 mod critique_sheet;
+mod critique_snapshot;
 mod font_render;
 mod router;
 pub use router::{is_scan, run, InstalledPack};

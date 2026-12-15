@@ -1,56 +1,103 @@
-//! `impeccable critique-sheet <page or url> [--after <page or url>] [--out <file-or-dir>] [--json]`:
-//! generate a self-contained editorial HTML Visual Critique Sheet with numbered
-//! severity pins, real 1:1 PNG defect crops, 6 deterministic pixel lenses
-//! (Original, Squint, Notan, Weight, Colour-blind, Older eyes), actionable
-//! jump-off buttons (Copy Fix Prompt, Open in Live, Ignore Rule), and an
-//! optional Before / After Proof tab when `--after` is supplied.
+//! `impeccable critique-sheet <snapshot.md | page | url> [--url <page or url>] [--after <page or url>] [--out <file or dir>] [--json]`
+//!
+//! Renders a self-contained offline Visual Critique Sheet in Impeccable's
+//! "Paper and Instruments" (Kinpaku) design system:
+//!
+//! - **Snapshot-first (integrated with `/impeccable critique`):** parses the
+//!   saved `.impeccable/critique/*.md` report in full (Nielsen's 10 heuristics
+//!   table, `/40` score & 5-run trend, Design Specificity Verdict, Overall
+//!   Impression, What's Working, Priority Issues, Persona Red Flags, Cognitive
+//!   Load, Emotional Journey, Since Last Run, Minor Observations, Questions to
+//!   Consider, and All Findings), then pairs it with real browser evidence.
+//! - **Real detector engine:** runs `impeccable_browser::detect_url_evidence`
+//!   at desktop (`1440x900`) and phone (`390x844`), honoring `.impeccable/ignores`,
+//!   producing 1:1 PNG defect crops, clickable numbered pins, 6 pure-Rust
+//!   perception lenses (`Original`, `Squint`, `Notan`, `Weight`, `Colour-blind`,
+//!   `Older eyes`), copyable jump-offs, and optional `--after` before/after proof
+//!   with Hold-Space flip.
+//! - **Direct page/URL mode:** when invoked without a `.md` snapshot, runs the
+//!   deterministic detector scan and marks the sheet clearly as deterministic
+//!   evidence only.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use base64::Engine;
-use impeccable_browser::acquire::{file_url, is_local_target, launch, launch_for_target, settle};
-use impeccable_browser::cdp::{Browser, Viewport};
+use impeccable_browser::acquire::{file_url, is_local_target, launch, launch_for_target};
+use impeccable_browser::cdp::Browser;
+use impeccable_browser::{detect_url_evidence, Evidence, EvidenceRequest};
 use impeccable_common::Io;
 use impeccable_comp::png_io;
 use impeccable_comp::raster::{self, Image};
 use impeccable_comp::views;
+use impeccable_core::findings::Finding;
 use impeccable_detect::config::{find_config_root, read_detection_config};
+use impeccable_detect::engines::ScanOptions;
 use serde_json::{json, Value};
 
-const USAGE: &str = "Usage: impeccable critique-sheet <page or url> [--after <page or url>] [--out <file-or-dir>] [--json]\n";
-const NAV_TIMEOUT: Duration = Duration::from_secs(30);
-const DESKTOP_VP: Viewport = Viewport { width: 1440, height: 900 };
-const PHONE_VP: Viewport = Viewport { width: 390, height: 844 };
+use crate::critique_snapshot::{
+    self, esc_html, render_block_md, render_inline_md, sanitize_display_url, CritiqueSnapshot,
+    PriorityIssue,
+};
+
+const USAGE: &str = "Usage: impeccable critique-sheet <snapshot.md | page | url> [--url <page or url>] [--after <page or url>] [--out <file or dir>] [--json]\n";
+const DESKTOP_W: u32 = 1440;
+const DESKTOP_H: u32 = 900;
+const PHONE_W: u32 = 390;
+const PHONE_H: u32 = 844;
+const MAX_STAGE_WIDTH: usize = 1080;
+const MAX_CROP_WIDTH: usize = 520;
+const MAX_DEFECTS_PER_VIEWPORT: usize = 36;
+
+/// Vendored source-of-truth Kinpaku design tokens (`DESIGN.md` / `impeccable.style`).
+const KINPAKU_TOKENS_CSS: &str = include_str!("../../../ui/component-review/vendor/kinpaku-tokens.css");
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SheetDefect {
     pub id: usize,
-    pub severity: String,
+    pub severity: String, // "P0" | "P1" | "P2" | "P3"
+    pub category: String, // "ai-tell" | "quality"
     pub rule: String,
-    pub viewport: String, // "desktop" or "phone"
+    pub viewport: String, // "desktop" | "phone"
     pub title: String,
     pub selector: String,
+    pub ignore_value: String,
     pub evidence: String,
     pub diagnosis: String,
     pub fix_prompt: String,
-    pub rect: [f64; 4], // x, y, w, h in its viewport's CSS px
-    pub crop_b64: String,
+    pub rect: Option<[f64; 4]>, // x, y, w, h in full-page image coords
+    pub crop_b64: Option<String>,
     pub after_crop_b64: Option<String>,
+    pub after_resolved: Option<bool>,
     pub after_evidence: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ViewportCapture {
+    width: usize,
+    height: usize,
+    stage_original_b64: String,
+    stage_squint_b64: String,
+    stage_notan_b64: String,
+    stage_weight_b64: String,
+    stage_deuteranopia_b64: String,
+    stage_older_eyes_b64: String,
+    after_stage_b64: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Args {
-    page: String,
+    target: String,
+    url: Option<String>,
     after: Option<String>,
     out: Option<String>,
     json: bool,
 }
 
 fn parse_args(rest: &[String]) -> Result<Option<Args>, String> {
-    let mut page: Option<String> = None;
+    let mut target: Option<String> = None;
+    let mut url: Option<String> = None;
     let mut after: Option<String> = None;
     let mut out: Option<String> = None;
     let mut json = false;
@@ -59,6 +106,10 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>, String> {
         match a.as_str() {
             "--help" | "-h" => return Ok(None),
             "--json" => json = true,
+            "--url" => match it.next() {
+                Some(p) if !p.trim().is_empty() && !p.starts_with("--") => url = Some(p.clone()),
+                _ => return Err(format!("--url expects a page path or URL\n{USAGE}")),
+            },
             "--after" => match it.next() {
                 Some(p) if !p.trim().is_empty() && !p.starts_with("--") => after = Some(p.clone()),
                 _ => return Err(format!("--after expects a page path or URL\n{USAGE}")),
@@ -67,14 +118,28 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>, String> {
                 Some(p) if !p.trim().is_empty() && !p.starts_with("--") => out = Some(p.clone()),
                 _ => return Err(format!("--out expects a file or directory path\n{USAGE}")),
             },
-            v if !v.starts_with("--") && page.is_none() => page = Some(v.to_string()),
+            v if !v.starts_with("--") && target.is_none() => target = Some(v.to_string()),
             v => return Err(format!("Unknown argument: {v}\n{USAGE}")),
         }
     }
-    let Some(page) = page else {
+    let Some(target) = target else {
         return Err(USAGE.to_string());
     };
-    Ok(Some(Args { page, after, out, json }))
+    Ok(Some(Args {
+        target,
+        url,
+        after,
+        out,
+        json,
+    }))
+}
+
+fn is_markdown_snapshot_path(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    !lower.starts_with("http://")
+        && !lower.starts_with("https://")
+        && !lower.starts_with("file://")
+        && lower.ends_with(".md")
 }
 
 /// Crop a rectangular region `[x, y, w, h]` (in image pixels) with safe
@@ -100,7 +165,7 @@ pub fn crop_image(img: &Image, x: f64, y: f64, w: f64, h: f64, pad: usize) -> Im
 }
 
 fn encode_data_url(img: &Image, max_w: usize) -> Result<String, String> {
-    let scaled = if img.width > max_w {
+    let scaled = if img.width > max_w && img.width > 0 {
         let scale = max_w as f64 / img.width as f64;
         raster::resize(img, max_w as f64, (img.height as f64 * scale).max(1.0))
     } else {
@@ -113,1170 +178,2186 @@ fn encode_data_url(img: &Image, max_w: usize) -> Result<String, String> {
     ))
 }
 
-/// Deterministic DOM defect collector with exact viewport bounding boxes and
-/// valid, escaped, uniquely-resolvable CSS selectors.
-const DEFECT_PROBE_JS: &str = r#"(() => {
-  const cssEsc = (s) => {
-    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(s);
-    return String(s).replace(/([^a-zA-Z0-9_-])/g, '\\$1');
-  };
-  const isUnique = (selector) => {
-    try { return document.querySelectorAll(selector).length === 1; } catch { return false; }
-  };
-  const sel = (el) => {
-    if (!el || !el.tagName) return 'body';
-    if (el.id) {
-      const idSel = '#' + cssEsc(el.id);
-      if (isUnique(idSel)) return idSel;
+fn decode_evidence_screenshot(ev: &Evidence) -> Result<Option<(Image, f64)>, String> {
+    let Some(shot) = ev.screenshot.as_ref() else {
+        return Ok(None);
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&shot.jpeg_base64)
+        .map_err(|e| format!("Failed to decode capture screenshot: {e}"))?;
+    let img = png_io::decode_source(&bytes)?;
+    Ok(Some((img, shot.origin_x)))
+}
+
+fn resolve_target_url(target: &str, cwd: &Path) -> Result<String, String> {
+    if target.starts_with("http://") || target.starts_with("https://") || target.starts_with("file://")
+    {
+        return Ok(target.to_string());
     }
-    const parts = [];
-    let cur = el;
-    while (cur && cur.nodeType === 1 && cur.tagName !== 'HTML') {
-      const tag = cur.tagName.toLowerCase();
-      if (cur.id) {
-        const idPart = '#' + cssEsc(cur.id);
-        parts.unshift(idPart);
-        const candidate = parts.join(' > ');
-        if (isUnique(candidate)) return candidate;
-      } else {
-        const classes = typeof cur.className === 'string'
-          ? cur.className.trim().split(/\s+/).filter(Boolean).slice(0, 2).map((c) => '.' + cssEsc(c)).join('')
-          : '';
-        let part = tag + classes;
-        if (cur.parentElement) {
-          const sameTag = Array.from(cur.parentElement.children).filter((ch) => ch.tagName === cur.tagName);
-          if (sameTag.length > 1) {
-            part += `:nth-of-type(${sameTag.indexOf(cur) + 1})`;
-          }
+    let p = Path::new(target);
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        cwd.join(p)
+    };
+    if !abs.exists() {
+        return Err(format!("Target does not exist: {}", abs.display()));
+    }
+    Ok(file_url(&abs))
+}
+
+fn resolve_snapshot_viewable_target(
+    snap: &CritiqueSnapshot,
+    explicit_url: Option<&str>,
+    cwd: &Path,
+) -> Result<Option<String>, String> {
+    if let Some(u) = explicit_url {
+        return resolve_target_url(u, cwd).map(Some);
+    }
+    if let Some(u) = snap.url.as_deref() {
+        if u.starts_with("http://") || u.starts_with("https://") {
+            return Ok(Some(u.to_string()));
         }
-        parts.unshift(part);
-        const candidate = parts.join(' > ');
-        if (isUnique(candidate)) return candidate;
-      }
-      if (tag === 'body') break;
-      cur = cur.parentElement;
     }
-    return parts.join(' > ') || el.tagName.toLowerCase();
-  };
-  const colorCanvas = document.createElement('canvas');
-  colorCanvas.width = 1;
-  colorCanvas.height = 1;
-  const colorCtx = colorCanvas.getContext('2d', { willReadFrequently: true });
-  const colorCache = new Map();
-  const parseRgba = (s) => {
-    if (!s) return null;
-    if (colorCache.has(s)) return colorCache.get(s);
-    const trimmed = s.trim();
-    if (trimmed === 'transparent') {
-      const z = [0, 0, 0, 0];
-      colorCache.set(s, z);
-      return z;
+    let t = snap.target.trim();
+    if t.starts_with("http://") || t.starts_with("https://") {
+        return Ok(Some(t.to_string()));
     }
-    const m = trimmed.match(/^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i);
-    if (m) {
-      let a = 1;
-      if (m[4] !== undefined) a = m[4].endsWith('%') ? Number(m[4].slice(0, -1)) / 100 : Number(m[4]);
-      const res = [Number(m[1]), Number(m[2]), Number(m[3]), Math.max(0, Math.min(1, a))];
-      colorCache.set(s, res);
-      return res;
-    }
-    if (!colorCtx || (typeof CSS !== 'undefined' && CSS.supports && !CSS.supports('color', trimmed))) {
-      colorCache.set(s, null);
-      return null;
-    }
-    colorCtx.clearRect(0, 0, 1, 1);
-    colorCtx.fillStyle = trimmed;
-    colorCtx.fillRect(0, 0, 1, 1);
-    const d = colorCtx.getImageData(0, 0, 1, 1).data;
-    const res = [d[0], d[1], d[2], d[3] / 255];
-    colorCache.set(s, res);
-    return res;
-  };
-  const over = (fg, bg) => {
-    const a = fg[3];
-    return [fg[0]*a + bg[0]*(1-a), fg[1]*a + bg[1]*(1-a), fg[2]*a + bg[2]*(1-a), 1];
-  };
-  const effectiveBg = (el) => {
-    const chain = [];
-    let cur = el;
-    while (cur && cur.nodeType === 1) {
-      const cs = getComputedStyle(cur);
-      if (cs.backgroundImage && cs.backgroundImage !== 'none') return null;
-      if (cs.mixBlendMode && cs.mixBlendMode !== 'normal') return null;
-      const c = parseRgba(cs.backgroundColor);
-      if (c === null) return null;
-      if (c[3] > 0.01) chain.push(c);
-      if (c[3] >= 0.999) break;
-      cur = cur.parentElement;
-    }
-    let bg = [255, 255, 255, 1];
-    for (let i = chain.length - 1; i >= 0; i--) bg = over(chain[i], bg);
-    return bg;
-  };
-  const lum = ([r, g, b]) => {
-    const f = (v) => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
-    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
-  };
-  const ratio = (c1, c2) => {
-    const l1 = lum(c1), l2 = lum(c2);
-    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-  };
-  const hex = ([r, g, b]) => '#' + [r, g, b].map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('');
-  const visible = (el, st, r) => {
-    if (!r || r.width < 1 || r.height < 1) return false;
-    if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return false;
-    let effOpacity = 1;
-    let cur = el;
-    while (cur && cur.nodeType === 1) {
-      const cst = cur === el ? st : getComputedStyle(cur);
-      const op = Number(cst.opacity);
-      if (!Number.isNaN(op)) {
-        effOpacity *= op;
-        if (effOpacity < 0.05) return false;
-      }
-      if (cur !== el && (cst.overflow === 'hidden' || cst.overflow === 'clip' || cst.overflowX === 'hidden' || cst.overflowY === 'hidden')) {
-        const ar = cur.getBoundingClientRect();
-        if (ar.width < 1 || ar.height < 1) return false;
-        if (r.right <= ar.left + 0.5 || r.left >= ar.right - 0.5 || r.bottom <= ar.top + 0.5 || r.top >= ar.bottom - 0.5) {
-          return false;
+    let lower = t.to_ascii_lowercase();
+    if lower.ends_with(".html") || lower.ends_with(".htm") {
+        let p = Path::new(t);
+        let abs = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            cwd.join(p)
+        };
+        if abs.exists() {
+            return Ok(Some(file_url(&abs)));
         }
-      }
-      cur = cur.parentElement;
     }
-    return true;
-  };
+    Ok(None)
+}
 
-  const ignored = new Set(__IGNORED_RULES__);
-  const defects = [];
-  const seen = new Set();
-  const push = (d) => {
-    if (ignored.has(String(d.rule || '').toLowerCase())) return;
-    const key = `${d.rule}:${d.selector}`;
-    if (seen.has(key) || defects.length >= 12) return;
-    seen.add(key);
-    defects.push(d);
-  };
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
 
-  const interactive = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY']);
-  const all = document.querySelectorAll('body *');
-  const limit = Math.min(all.length, 1500);
-  for (let i = 0; i < limit; i++) {
-    const el = all[i];
-    const st = getComputedStyle(el);
-    const r = el.getBoundingClientRect();
-    if (!visible(el, st, r) || r.bottom < 0 || r.top > window.innerHeight) continue;
+fn load_ignored_rules(cwd: &Path, env: &HashMap<String, String>) -> Vec<String> {
+    let cwd_s = cwd.to_string_lossy();
+    let home = env.get("HOME").map(String::as_str).unwrap_or("");
+    let root = find_config_root(&cwd_s, &cwd_s, home);
+    read_detection_config(&root).ignore_rules
+}
 
-    let directText = '';
-    for (const n of el.childNodes) {
-      if (n.nodeType === 3 && n.nodeValue && n.nodeValue.trim()) directText += n.nodeValue.trim() + ' ';
+fn map_finding_severity(f: &Finding) -> &'static str {
+    if f.advisory == Some(true) || f.severity.eq_ignore_ascii_case("advisory") {
+        return "P3";
     }
-    directText = directText.trim();
-    const fontSize = parseFloat(st.fontSize) || 16;
+    let rule = f.antipattern.as_str();
+    if f.severity.eq_ignore_ascii_case("error")
+        || matches!(
+            rule,
+            "horizontal-overflow" | "low-contrast" | "text-overflow" | "content-hidden-at-rest"
+        )
+    {
+        return "P1";
+    }
+    if matches!(
+        rule,
+        "touch-target-size" | "tiny-text" | "ai-color-palette" | "gradient-text" | "glow-effect"
+    ) {
+        return "P1";
+    }
+    "P2"
+}
 
-    if (directText.length > 0) {
-      const fgRaw = parseRgba(st.color);
-      const bg = fgRaw && fgRaw[3] > 0.05 ? effectiveBg(el) : null;
-      if (fgRaw && bg) {
-        const fg = over(fgRaw, bg);
-        const cr = ratio(fg, bg);
-        const weight = parseInt(st.fontWeight, 10) || 400;
-        const req = (fontSize >= 24 || (fontSize >= 18.66 && weight >= 700)) ? 3.0 : 4.5;
-        if (cr + 0.02 < req) {
-          const rounded = Math.round(cr * 100) / 100;
-          const s = sel(el);
-          push({
-            severity: rounded < 3.0 ? 'P0' : 'P1',
-            rule: 'low-contrast',
-            viewport: 'desktop',
-            title: `Low-contrast text on ${s}`,
-            selector: s,
-            evidence: `Contrast ${rounded}:1 (needs ${req}:1) · ${hex(fg)} on ${hex(bg)}`,
-            diagnosis: 'Foreground text falls below WCAG 2.2 AA contrast on its rendered background, hurting legibility in bright light and for low-vision readers.',
-            rect: [r.x, r.y, r.width, r.height],
-          });
+fn map_finding_category(f: &Finding) -> &'static str {
+    let cat = f.category.as_deref().unwrap_or("").to_ascii_lowercase();
+    if cat.contains("ai") || cat.contains("slop") || cat.contains("tell") {
+        "ai-tell"
+    } else {
+        "quality"
+    }
+}
+
+fn rect_from_value(v: &Value, origin_x: f64) -> Option<[f64; 4]> {
+    let arr = v.as_array()?;
+    if arr.len() < 4 {
+        return None;
+    }
+    let x = arr[0].as_f64()? - origin_x;
+    let y = arr[1].as_f64()?;
+    let w = arr[2].as_f64()?;
+    let h = arr[3].as_f64()?;
+    if w >= 1.0 && h >= 1.0 {
+        Some([x.max(0.0), y.max(0.0), w, h])
+    } else {
+        None
+    }
+}
+
+fn finding_selector(f: &Finding) -> String {
+    f.extras
+        .get("selector")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("body")
+        .to_string()
+}
+
+fn finding_ignore_value(f: &Finding, selector: &str) -> String {
+    f.extras
+        .get("ignoreValue")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(selector)
+        .to_string()
+}
+
+fn build_defects_from_evidence(
+    viewport_name: &str,
+    findings: &[Finding],
+    ev: &Evidence,
+    shot_img: Option<&Image>,
+    origin_x: f64,
+    ignored_rules: &HashSet<String>,
+    start_id: usize,
+) -> Vec<SheetDefect> {
+    let mut element_shot_map: HashMap<&str, &impeccable_browser::ElementShot> = HashMap::new();
+    for es in &ev.element_shots {
+        element_shot_map.insert(es.selector.as_str(), es);
+    }
+
+    let mut out = Vec::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+
+    for (idx, f) in findings.iter().enumerate() {
+        if ignored_rules.contains(&f.antipattern) {
+            continue;
         }
-      }
-      if (fontSize < 11.5) {
-        const s = sel(el);
-        push({
-          severity: 'P2',
-          rule: 'undersized-text',
-          viewport: 'desktop',
-          title: `Undersized text (${Math.round(fontSize)}px) on ${s}`,
-          selector: s,
-          evidence: `font-size ${Math.round(fontSize * 10) / 10}px (floor >= 12px)`,
-          diagnosis: 'Sub-12px copy forces squinting on standard displays and collapses under presbyopia or mobile scaling.',
-          rect: [r.x, r.y, r.width, r.height],
+        let selector = finding_selector(f);
+        if !seen.insert((f.antipattern.clone(), selector.clone())) {
+            continue;
+        }
+        let rect = ev
+            .element_rects
+            .get(&selector)
+            .and_then(|v| rect_from_value(v, origin_x))
+            .or_else(|| {
+                ev.page_anchors
+                    .get(idx)
+                    .and_then(|a| a.get("rect"))
+                    .and_then(|v| rect_from_value(v, origin_x))
+            });
+
+        // Always produce a tight 1:1 crop around the flagged element — never dump a
+        // full 1440x900 viewport into a defect card.
+        let crop_b64 = if let (Some(img), Some([x, y, w, h])) = (shot_img, rect) {
+            if (y as usize) < img.height && (x as usize) < img.width {
+                let cropped = crop_image(img, x, y, w.min(560.0), h.min(240.0), 32);
+                encode_data_url(&cropped, MAX_CROP_WIDTH).ok()
+            } else if let Some(es) = element_shot_map.get(selector.as_str()) {
+                crop_from_element_shot(es)
+            } else {
+                None
+            }
+        } else if let Some(es) = element_shot_map.get(selector.as_str()) {
+            crop_from_element_shot(es)
+        } else {
+            None
+        };
+
+        let sev = map_finding_severity(f).to_string();
+        let cat = map_finding_category(f).to_string();
+        let ignore_value = finding_ignore_value(f, &selector);
+        let evidence = if f.snippet.trim().is_empty() {
+            f.description.clone()
+        } else {
+            f.snippet.trim().to_string()
+        };
+        let fix_prompt = format!(
+            "Fix [{sev}] {} (`{}`) on `{selector}` ({viewport_name}): {}. Observed: {}.",
+            f.name, f.antipattern, f.description, evidence
+        );
+
+        out.push(SheetDefect {
+            id: start_id + out.len(),
+            severity: sev,
+            category: cat,
+            rule: f.antipattern.clone(),
+            viewport: viewport_name.to_string(),
+            title: f.name.clone(),
+            selector,
+            ignore_value,
+            evidence,
+            diagnosis: f.description.clone(),
+            fix_prompt,
+            rect,
+            crop_b64,
+            after_crop_b64: None,
+            after_resolved: None,
+            after_evidence: None,
         });
-      }
-    }
-
-    const clipX = (st.overflowX === 'hidden' || st.overflowX === 'clip') && el.scrollWidth > el.clientWidth + 2 && el.clientWidth > 2;
-    if (clipX && r.width > 4 && r.height > 4) {
-      let textClipped = false;
-      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      let tn;
-      while ((tn = walker.nextNode())) {
-        if (!tn.nodeValue || !tn.nodeValue.trim()) continue;
-        const range = document.createRange();
-        range.selectNodeContents(tn);
-        const tr = range.getBoundingClientRect();
-        if (tr.width < 1 && tr.height < 1) continue;
-        if (tr.right > r.right + 1.5 || tr.left < r.left - 1.5) {
-          textClipped = true;
-          break;
+        if out.len() >= MAX_DEFECTS_PER_VIEWPORT {
+            break;
         }
-      }
-      if (textClipped) {
-        const dx = Math.round(el.scrollWidth - el.clientWidth);
-        const s = sel(el);
-        push({
-          severity: 'P1',
-          rule: 'clipped-text',
-          viewport: 'desktop',
-          title: `Horizontally clipped content on ${s}`,
-          selector: s,
-          evidence: `Clipped by +${dx}px (${Math.round(el.clientWidth)}px box)`,
-          diagnosis: 'Visible text exceeds its hidden-overflow container and gets cut off silently.',
-          rect: [r.x, r.y, r.width, r.height],
-        });
-      }
     }
-
-    const role = el.getAttribute('role') || '';
-    const isCtrl = interactive.has(el.tagName) || role === 'button' || role === 'tab' || role === 'link';
-    if (isCtrl && (el.tagName !== 'INPUT' || el.type !== 'hidden')) {
-      const isInlineLink = el.tagName === 'A' && st.display === 'inline' && el.closest('p, li');
-      if (!isInlineLink && (r.width < 43.5 || r.height < 43.5)) {
-        const s = sel(el);
-        push({
-          severity: r.width < 32 || r.height < 32 ? 'P0' : 'P1',
-          rule: 'small-tap-target',
-          viewport: 'desktop',
-          title: `Cramped interactive target on ${s}`,
-          selector: s,
-          evidence: `Target ${Math.round(r.width)}x${Math.round(r.height)}px (needs >= 44x44px)`,
-          diagnosis: 'Small controls cause mis-taps on touch devices and slow down pointer acquisition.',
-          rect: [r.x, r.y, r.width, r.height],
-        });
-      }
-    }
-  }
-
-  return {
-    title: document.title || location.pathname || 'Page',
-    overflowPx: Math.max(0, Math.round(document.documentElement.scrollWidth - document.documentElement.clientWidth)),
-    defects,
-  };
-})()"#;
-
-const PHONE_OVERFLOW_PROBE_JS: &str = r#"(() => {
-  const vw = document.documentElement.clientWidth;
-  const overflowPx = Math.max(0, Math.round(document.documentElement.scrollWidth - vw));
-  if (overflowPx <= 0) return { overflowPx: 0 };
-  const cssEsc = (s) => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
-    ? CSS.escape(s)
-    : String(s).replace(/([^a-zA-Z0-9_-])/g, '\\$1');
-  let offender = null;
-  let worstRight = vw;
-  const all = document.querySelectorAll('body *');
-  const limit = Math.min(all.length, 1200);
-  for (let i = 0; i < limit; i++) {
-    const el = all[i];
-    const r = el.getBoundingClientRect();
-    if (r.width < 1 || r.height < 1) continue;
-    if (r.right > worstRight + 1) {
-      worstRight = r.right;
-      const sel = el.id ? ('#' + cssEsc(el.id)) : el.tagName.toLowerCase();
-      offender = {
-        selector: sel,
-        rect: [Math.max(0, r.x), Math.max(0, r.y), Math.min(vw, r.width), Math.min(260, Math.max(48, r.height))],
-      };
-    }
-  }
-  return {
-    overflowPx,
-    selector: offender ? offender.selector : 'body',
-    rect: offender ? offender.rect : [0, 0, vw, 220],
-  };
-})()"#;
-
-struct TrackedAfter {
-    rect: [f64; 4],
-    matched_after_selectors: Vec<String>,
+    out
 }
 
-struct SurfaceCapture {
-    desktop_img: Image,
-    desktop_scale: f64,
-    phone_img: Option<Image>,
-    phone_scale: f64,
-    title: String,
-    defects: Vec<Value>,
-    resolved_after: HashMap<String, TrackedAfter>,
+fn crop_from_element_shot(es: &impeccable_browser::ElementShot) -> Option<String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&es.jpeg_base64)
+        .ok()?;
+    let img = png_io::decode_source(&bytes).ok()?;
+    let [x, y, w, h] = es.rect;
+    let cropped = crop_image(&img, x, y, w.min(560.0), h.min(240.0), 32);
+    encode_data_url(&cropped, MAX_CROP_WIDTH).ok()
 }
 
-fn defect_probe_script(ignored_rules: &HashSet<String>) -> String {
-    let list: Vec<&String> = ignored_rules.iter().collect();
-    let json_list = serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string());
-    DEFECT_PROBE_JS.replace("__IGNORED_RULES__", &json_list)
-}
-
-fn resolve_rects_script(selectors: &[String], after_selectors: &[String]) -> String {
-    let json_sels = serde_json::to_string(selectors).unwrap_or_else(|_| "[]".to_string());
-    let json_after = serde_json::to_string(after_selectors).unwrap_or_else(|_| "[]".to_string());
-    format!(
-        r#"(() => {{
-  const sels = {json_sels};
-  const afterSels = {json_after};
-  const afterEls = afterSels.map((as) => {{
-    try {{ return [as, document.querySelector(as)]; }} catch {{ return [as, null]; }}
-  }}).filter((pair) => pair[1] !== null);
-  const out = {{}};
-  for (const s of sels) {{
-    try {{
-      const el = document.querySelector(s);
-      if (!el) continue;
-      const st = getComputedStyle(el);
-      const r = el.getBoundingClientRect();
-      if (r.width < 1 || r.height < 1 || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) < 0.05) continue;
-      if (r.bottom < 0 || r.top > window.innerHeight) continue;
-      const matched = afterEls.filter(([, ael]) => ael === el).map(([as]) => as);
-      out[s] = {{ rect: [r.x, r.y, r.width, r.height], matched }};
-    }} catch {{}}
-  }}
-  return out;
-}})()"#
-    )
-}
-
-fn capture_surface(
+fn capture_viewport_stage(
     browser: &mut Browser,
     url: &str,
-    ignored_rules: &HashSet<String>,
-    track_selectors: &[String],
-    capture_phone_shot_always: bool,
-) -> Result<SurfaceCapture, String> {
-    // 1. Desktop capture + defect probe (+ optional DOM-identity tracking for --after).
-    let probe_js = defect_probe_script(ignored_rules);
-    let mut page = browser.new_page().map_err(|e| e.message)?;
-    let desktop_res: Result<(Image, f64, Value, HashMap<String, TrackedAfter>), String> = (|| {
-        page.set_viewport(DESKTOP_VP).map_err(|e| e.message)?;
-        page.goto(url, "load", NAV_TIMEOUT).map_err(|e| e.message)?;
-        settle(&mut page);
-        let _ = page.evaluate("window.scrollTo({ left: 0, top: 0, behavior: 'instant' })");
-        let probe = page.evaluate_value(&probe_js).map_err(|e| e.message)?;
-        let after_sels: Vec<String> = probe
-            .get("defects")
-            .and_then(Value::as_array)
-            .map(|arr| arr.iter().map(|d| str_val(d, "selector")).filter(|s| !s.is_empty()).collect())
-            .unwrap_or_default();
-        let mut resolved = HashMap::new();
-        if !track_selectors.is_empty() {
-            let rv = page
-                .evaluate_value(&resolve_rects_script(track_selectors, &after_sels))
-                .map_err(|e| e.message)?;
-            if let Some(obj) = rv.as_object() {
-                for (k, v) in obj {
-                    if let Some(a) = v.get("rect").and_then(Value::as_array) {
-                        if a.len() == 4 {
-                            let matched = v
-                                .get("matched")
-                                .and_then(Value::as_array)
-                                .map(|m| m.iter().filter_map(Value::as_str).map(String::from).collect())
-                                .unwrap_or_default();
-                            resolved.insert(
-                                k.clone(),
-                                TrackedAfter {
-                                    rect: [
-                                        a[0].as_f64().unwrap_or(0.0),
-                                        a[1].as_f64().unwrap_or(0.0),
-                                        a[2].as_f64().unwrap_or(120.0),
-                                        a[3].as_f64().unwrap_or(48.0),
-                                    ],
-                                    matched_after_selectors: matched,
-                                },
-                            );
-                        }
+    after_url: Option<&str>,
+    vp_name: &str,
+    vp_w: u32,
+    vp_h: u32,
+    ignored_rules: &[String],
+    ignored_set: &HashSet<String>,
+    start_id: usize,
+) -> Result<(ViewportCapture, Vec<SheetDefect>), String> {
+    let mut opts = ScanOptions::default();
+    opts.viewport = Some((vp_w, vp_h));
+    opts.unreported_rules = ignored_rules.to_vec();
+    let req = EvidenceRequest {
+        screenshot: true,
+        max_screenshot_height: 4800.0,
+        jpeg_quality: 84,
+    };
+
+    let (findings, ev) = detect_url_evidence(browser, url, &opts, "load", 200, &req)
+        .map_err(|e| format!("Visual capture ({vp_name}) failed: {}", e.message))?;
+
+    let (full_img, origin_x) = match decode_evidence_screenshot(&ev)? {
+        Some(pair) => pair,
+        None => {
+            let blank = raster::create_image(vp_w as usize, vp_h as usize, [249, 249, 249, 255]);
+            (blank, 0.0)
+        }
+    };
+
+    // Compute the 6 pure-Rust perception lenses on the above-the-fold viewport slice
+    // so lenses stay crisp, legible, and fast regardless of document height.
+    let fold_h = full_img.height.min(vp_h as usize).max(1);
+    let fold_img = crop_image(
+        &full_img,
+        0.0,
+        0.0,
+        full_img.width as f64,
+        fold_h as f64,
+        0,
+    );
+    let stage_w = MAX_STAGE_WIDTH.min(fold_img.width).max(1);
+    let stage_h = ((fold_img.height as f64) * (stage_w as f64 / fold_img.width.max(1) as f64)).max(1.0);
+    let stage_base = if fold_img.width > stage_w {
+        raster::resize(&fold_img, stage_w as f64, stage_h)
+    } else {
+        fold_img
+    };
+
+    let stage_original_b64 = encode_data_url(&stage_base, stage_w)?;
+    let stage_squint_b64 = encode_data_url(&views::squint(&stage_base), stage_w)?;
+    let stage_notan_b64 = encode_data_url(&views::notan(&stage_base), stage_w)?;
+    let stage_weight_b64 = encode_data_url(&views::weight(&stage_base), stage_w)?;
+    let stage_deuteranopia_b64 = encode_data_url(&views::deuteranopia(&stage_base), stage_w)?;
+    let stage_older_eyes_b64 = encode_data_url(&views::older_eyes(&stage_base), stage_w)?;
+
+    let mut defects = build_defects_from_evidence(
+        vp_name,
+        &findings,
+        &ev,
+        Some(&full_img),
+        origin_x,
+        ignored_set,
+        start_id,
+    );
+
+    // Optional `--after` proof: re-run real detector on `--after` and match each finding.
+    let mut after_stage_b64 = None;
+    if let Some(a_url) = after_url {
+        let (after_findings, after_ev) = detect_url_evidence(browser, a_url, &opts, "load", 200, &req)
+            .map_err(|e| format!("After capture ({vp_name}) failed: {}", e.message))?;
+        let after_shot = decode_evidence_screenshot(&after_ev)?;
+        if let Some((ref a_img, a_ox)) = after_shot {
+            let a_fold_h = a_img.height.min(vp_h as usize).max(1);
+            let a_fold = crop_image(a_img, 0.0, 0.0, a_img.width as f64, a_fold_h as f64, 0);
+            after_stage_b64 = Some(encode_data_url(&a_fold, stage_w)?);
+
+            let mut after_by_key: HashMap<(String, String), &Finding> = HashMap::new();
+            for af in &after_findings {
+                after_by_key.insert((af.antipattern.clone(), finding_selector(af)), af);
+            }
+            for d in &mut defects {
+                if let Some(still) = after_by_key.get(&(d.rule.clone(), d.selector.clone())) {
+                    d.after_resolved = Some(false);
+                    d.after_evidence = Some(format!("Still flagged: {}", still.snippet.trim()));
+                } else {
+                    d.after_resolved = Some(true);
+                    d.after_evidence = Some("Resolved: no longer flagged by detector".to_string());
+                }
+                let target_rect = after_ev
+                    .element_rects
+                    .get(&d.selector)
+                    .and_then(|v| rect_from_value(v, a_ox))
+                    .or(d.rect);
+                if let Some([x, y, w, h]) = target_rect {
+                    if (y as usize) < a_img.height && (x as usize) < a_img.width {
+                        let c = crop_image(a_img, x, y, w.min(720.0), h.min(360.0), 28);
+                        d.after_crop_b64 = encode_data_url(&c, MAX_CROP_WIDTH).ok();
                     }
                 }
             }
         }
-        let data = page.screenshot_viewport().map_err(|e| e.message)?;
-        let png = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .map_err(|e| e.to_string())?;
-        let image = png_io::decode_png(&png)?.image;
-        let scale = image.width as f64 / DESKTOP_VP.width as f64;
-        Ok((image, scale, probe, resolved))
-    })();
-    page.close();
-    let (desktop_img, desktop_scale, probe, resolved_after) = desktop_res?;
-
-    // 2. Phone overflow check (390x844) + real phone screenshot when needed.
-    let mut phone = browser.new_page().map_err(|e| e.message)?;
-    let phone_res = (|| -> Result<(u32, String, [f64; 4], Option<Image>, f64), String> {
-        phone.set_viewport(PHONE_VP).map_err(|e| e.message)?;
-        phone.goto(url, "load", NAV_TIMEOUT).map_err(|e| e.message)?;
-        settle(&mut phone);
-        let _ = phone.evaluate("window.scrollTo({ left: 0, top: 0, behavior: 'instant' })");
-        let v = phone
-            .evaluate_value(PHONE_OVERFLOW_PROBE_JS)
-            .map_err(|e| e.message)?;
-        let ov = v.get("overflowPx").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let sel = v
-            .get("selector")
-            .and_then(Value::as_str)
-            .unwrap_or("body")
-            .to_string();
-        let rect_arr = v.get("rect").and_then(Value::as_array);
-        let rect = [
-            rect_arr.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(0.0),
-            rect_arr.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0),
-            rect_arr.and_then(|a| a.get(2)).and_then(Value::as_f64).unwrap_or(PHONE_VP.width as f64),
-            rect_arr.and_then(|a| a.get(3)).and_then(Value::as_f64).unwrap_or(220.0),
-        ];
-        let (p_img, p_scale) = if ov > 0 || capture_phone_shot_always {
-            let data = phone.screenshot_viewport().map_err(|e| e.message)?;
-            let png = base64::engine::general_purpose::STANDARD
-                .decode(data)
-                .map_err(|e| e.to_string())?;
-            let img = png_io::decode_png(&png)?.image;
-            let sc = img.width as f64 / PHONE_VP.width as f64;
-            (Some(img), sc)
-        } else {
-            (None, 1.0)
-        };
-        Ok((ov, sel, rect, p_img, p_scale))
-    })();
-    phone.close();
-    let (phone_overflow_px, phone_sel, phone_rect, phone_img, phone_scale) =
-        phone_res.map_err(|e| format!("phone 390x844 check failed: {e}"))?;
-
-    let title = probe
-        .get("title")
-        .and_then(Value::as_str)
-        .unwrap_or("Page")
-        .to_string();
-    let mut defects = probe
-        .get("defects")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    if phone_overflow_px > 0 && !ignored_rules.contains("mobile-overflow") {
-        defects.push(json!({
-            "severity": "P1",
-            "rule": "mobile-overflow",
-            "viewport": "phone",
-            "title": format!("Horizontal overflow at 390px phone width ({phone_sel})"),
-            "selector": phone_sel,
-            "evidence": format!("Phone 390x844 overflow +{phone_overflow_px}px"),
-            "diagnosis": "Fixed-width elements force horizontal scrolling on a 390px phone viewport.",
-            "rect": phone_rect
-        }));
     }
 
-    Ok(SurfaceCapture {
-        desktop_img,
-        desktop_scale,
-        phone_img,
-        phone_scale,
-        title,
-        defects,
-        resolved_after,
-    })
+    let cap = ViewportCapture {
+        width: vp_w as usize,
+        height: fold_h,
+        stage_original_b64,
+        stage_squint_b64,
+        stage_notan_b64,
+        stage_weight_b64,
+        stage_deuteranopia_b64,
+        stage_older_eyes_b64,
+        after_stage_b64,
+    };
+    Ok((cap, defects))
 }
 
-/// POSIX single-quote a string so page-controlled content (such as `$(...)` or
-/// backticks in element IDs) is strictly literal when copied into a shell.
-pub fn shell_single_quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for ch in s.chars() {
-        if ch == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(ch);
+/// Match a design-director Priority Issue to the most relevant captured visual defect
+/// (by selector mention, rule keyword, or domain term) so Priority Issues carry
+/// inline 1:1 PNG crops and jump-to-pin links when evidence exists.
+fn match_priority_to_defect<'a>(
+    issue: &PriorityIssue,
+    defects: &'a [SheetDefect],
+) -> Option<&'a SheetDefect> {
+    let hay = format!("{} {} {}", issue.title, issue.why, issue.fix).to_ascii_lowercase();
+    let mut best: Option<(usize, &SheetDefect)> = None;
+    for d in defects {
+        let mut score = 0usize;
+        let sel_low = d.selector.to_ascii_lowercase();
+        if sel_low.len() >= 3 && sel_low != "body" && hay.contains(&sel_low) {
+            score += 10;
+        }
+        let rule_low = d.rule.to_ascii_lowercase();
+        if hay.contains(&rule_low) {
+            score += 8;
+        }
+        let kw_pairs: &[(&str, &[&str])] = &[
+            ("low-contrast", &["contrast", "opacity", "wcag", "legib", "readab", "faint"]),
+            ("touch-target-size", &["44px", "tap target", "touch target", "undersized", "target size"]),
+            ("tiny-text", &["tiny text", "font size", "10px", "11px", "small text"]),
+            ("horizontal-overflow", &["overflow", "horizontal", "strip", "6,248px", "scroll"]),
+            ("line-length", &["line length", "75ch", "measure", "characters"]),
+            ("layout-transition", &["transition", "width/height", "layout"]),
+            ("bounce-easing", &["bounce", "overshoot", "easing"]),
+            ("gradient-text", &["gradient"]),
+            ("ai-color-palette", &["purple", "palette", "cyan", "neon"]),
+            ("glow-effect", &["glow", "shadow"]),
+        ];
+        for (rule, kws) in kw_pairs {
+            if rule_low == *rule && kws.iter().any(|k| hay.contains(k)) {
+                score += 5;
+            }
+        }
+        if d.crop_b64.is_some() && score > 0 {
+            score += 1;
+        }
+        if score > 0 && best.is_none_or(|(bs, _)| score > bs) {
+            best = Some((score, d));
         }
     }
-    out.push('\'');
+    best.map(|(_, d)| d)
+}
+
+fn severity_rank(s: &str) -> usize {
+    match s {
+        "P0" => 0,
+        "P1" => 1,
+        "P2" => 2,
+        _ => 3,
+    }
+}
+
+fn severity_badge_class(sev: &str) -> &'static str {
+    match sev {
+        "P0" => "cs-sev cs-sev-p0",
+        "P1" => "cs-sev cs-sev-p1",
+        "P2" => "cs-sev cs-sev-p2",
+        _ => "cs-sev cs-sev-p3",
+    }
+}
+
+fn render_score_pips(score: Option<u8>) -> String {
+    let Some(s) = score else {
+        return "<span class=\"cs-na\">n/a</span>".to_string();
+    };
+    let mut out = String::from("<span class=\"cs-pips\" aria-label=\"");
+    out.push_str(&format!("{s} out of 4\">"));
+    for i in 0..4u8 {
+        if i < s {
+            out.push_str("<i class=\"is-on\"></i>");
+        } else {
+            out.push_str("<i></i>");
+        }
+    }
+    out.push_str(&format!("<span class=\"cs-pip-num\">{s}/4</span></span>"));
     out
 }
 
-pub fn build_live_command(selector: &str, target: &str) -> String {
-    let target_flag = if target.starts_with("http://") || target.starts_with("https://") {
-        format!("--dev-url {}", shell_single_quote(target))
-    } else {
-        format!("--target {}", shell_single_quote(target))
-    };
-    format!(
-        "impeccable live-generate --boot --open {target_flag} --selector {} --action polish",
-        shell_single_quote(selector)
-    )
+fn concise_heading_for(display_target: &str, snap: Option<&CritiqueSnapshot>) -> (String, Option<String>) {
+    if let Some(title) = snap.and_then(|s| s.title.as_deref()).filter(|s| !s.is_empty()) {
+        let meta = (!title.eq_ignore_ascii_case(display_target)).then(|| display_target.to_string());
+        return (title.to_string(), meta);
+    }
+    let trimmed = display_target.trim();
+    if trimmed.starts_with('/') && trimmed.matches('/').count() >= 3 {
+        let parts: Vec<&str> = trimmed.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.len() >= 2 {
+            let short = format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+            return (short, Some(trimmed.to_string()));
+        }
+    }
+    (trimmed.to_string(), None)
 }
 
-pub fn build_ignore_command(rule: &str) -> String {
-    format!("impeccable ignores add-rule {}", shell_single_quote(rule))
-}
-
-fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
-
-fn str_val(v: &Value, k: &str) -> String {
-    v.get(k).and_then(Value::as_str).unwrap_or("").to_string()
-}
-
-pub fn render_sheet_html(
-    page_title: &str,
-    target_label: &str,
-    lenses: &[(&str, &str, String)], // (id, label, data_url)
+fn render_html_sheet(
+    display_target: &str,
+    snapshot: Option<&CritiqueSnapshot>,
+    desktop: Option<&ViewportCapture>,
+    phone: Option<&ViewportCapture>,
     defects: &[SheetDefect],
-    after_label: Option<&str>,
-    after_count: Option<usize>,
+    has_after: bool,
+    capture_note: Option<&str>,
 ) -> String {
-    let p0 = defects.iter().filter(|d| d.severity == "P0").count();
-    let p1 = defects.iter().filter(|d| d.severity == "P1").count();
-    let p2 = defects.iter().filter(|d| d.severity == "P2").count();
+    let (page_title, meta_target) = concise_heading_for(display_target, snapshot);
 
-    let lens_buttons: String = lenses
-        .iter()
-        .enumerate()
-        .map(|(idx, (id, lbl, _))| {
-            let active = if idx == 0 { " active" } else { "" };
-            let pressed = if idx == 0 { "true" } else { "false" };
+    let ai_tell_count = defects.iter().filter(|d| d.category == "ai-tell").count();
+    let quality_count = defects.iter().filter(|d| d.category != "ai-tell").count();
+    let resolved_count = defects.iter().filter(|d| d.after_resolved == Some(true)).count();
+    let remaining_count = defects.iter().filter(|d| d.after_resolved == Some(false)).count();
+
+    // Masthead health score + trend block
+    let masthead_score_html = if let Some(snap) = snapshot {
+        let score_val = snap
+            .total_score
+            .map(|n| format!("{n}"))
+            .unwrap_or_else(|| "—".to_string());
+        let band_html = if snap.rating_band.is_empty() {
+            String::new()
+        } else {
+            format!("<span class=\"cs-band\">{}</span>", esc_html(&snap.rating_band))
+        };
+        let trend_html = if snap.trend.len() >= 2 {
+            let steps: Vec<String> = snap
+                .trend
+                .iter()
+                .map(|pt| format!("{}/{}", pt.total_score, pt.max_score))
+                .collect();
             format!(
-                "<button type=\"button\" class=\"lens-btn{active}\" data-lens=\"{id}\" aria-pressed=\"{pressed}\">{lbl}</button>"
+                "<div class=\"cs-trend\"><span class=\"cs-eyebrow\">Trend ({} runs)</span><span class=\"cs-mono\">{}</span></div>",
+                snap.trend.len(),
+                esc_html(&steps.join(" → "))
             )
-        })
-        .collect();
-
-    let lens_json_entries: Vec<String> = lenses
-        .iter()
-        .map(|(id, _, url)| format!("\"{}\":\"{}\"", escape_html(id), url))
-        .collect();
-    let lenses_js = format!("{{{}}}", lens_json_entries.join(","));
-    let first_lens_url = lenses.first().map(|l| l.2.as_str()).unwrap_or("");
-
-    let pins_html: String = defects
-        .iter()
-        .filter(|d| d.viewport != "phone")
-        .map(|d| {
-            let left_pct = ((d.rect[0] / DESKTOP_VP.width as f64) * 100.0).clamp(2.5, 93.0);
-            let top_pct = ((d.rect[1] / DESKTOP_VP.height as f64) * 100.0).clamp(3.5, 92.0);
-            let w_pct = ((d.rect[2] / DESKTOP_VP.width as f64) * 100.0).clamp(2.0, 98.0 - left_pct);
-            let h_pct = ((d.rect[3] / DESKTOP_VP.height as f64) * 100.0).clamp(2.0, 98.0 - top_pct);
-            let sev_cls = d.severity.to_ascii_lowercase();
-            format!(
-                "<div class=\"pin-box {sev_cls}\" data-id=\"{id}\" style=\"left:{left_pct:.2}%;top:{top_pct:.2}%;width:{w_pct:.2}%;height:{h_pct:.2}%\"><button type=\"button\" class=\"pin-dot {sev_cls}\" data-pin=\"{id}\" aria-label=\"Inspect finding {id}: {title}\">{id}</button></div>",
-                id = d.id,
-                title = escape_html(&d.title),
-            )
-        })
-        .collect();
-
-    let cards_html: String = if defects.is_empty() {
-        "<div class=\"empty-card\"><h2>No deterministic defects detected</h2><p>Contrast, tap targets, text clipping, and 390px mobile overflow checks all passed at rest.</p></div>".to_string()
-    } else {
-        defects
-            .iter()
-            .map(|d| {
-                let sev_cls = d.severity.to_ascii_lowercase();
-                let live_cmd = build_live_command(&d.selector, target_label);
-                let ignore_cmd = build_ignore_command(&d.rule);
-                let vp_tag = if d.viewport == "phone" { " · 390px" } else { "" };
-                format!(
-                    r#"<article class="card" id="finding-{id}" data-card="{id}">
-  <div class="card-head">
-    <span class="badge {sev_cls}">#{id} &middot; {sev}{vp_tag}</span>
-    <span class="rule">{rule}</span>
-  </div>
-  <h2>{title}</h2>
-  <div class="crop-frame"><img src="{crop}" alt="Cropped defect {id}: {title}"></div>
-  <div class="evidence">{evidence}</div>
-  <p class="diag">{diagnosis}</p>
-  <div class="actions">
-    <button type="button" class="act act-primary" data-copy="{prompt}">Copy Fix Prompt</button>
-    <button type="button" class="act" data-copy="{live}">Open in Live</button>
-    <button type="button" class="act" data-copy="{ignore}">Ignore Rule</button>
-  </div>
-</article>"#,
-                    id = d.id,
-                    sev = escape_html(&d.severity),
-                    vp_tag = vp_tag,
-                    rule = escape_html(&d.rule),
-                    title = escape_html(&d.title),
-                    crop = d.crop_b64,
-                    evidence = escape_html(&d.evidence),
-                    diagnosis = escape_html(&d.diagnosis),
-                    prompt = escape_html(&d.fix_prompt),
-                    live = escape_html(&live_cmd),
-                    ignore = escape_html(&ignore_cmd),
-                )
-            })
-            .collect()
-    };
-
-    let proof_tab_btn = if let Some(ac) = after_count {
+        } else {
+            String::new()
+        };
         format!(
-            "<button type=\"button\" class=\"tab-btn\" data-tab=\"proof\">Before / After Proof ({} &rarr; {})</button>",
-            defects.len(),
-            ac
+            r#"<div class="cs-score-block">
+  <div class="cs-score-main">
+    <span class="cs-score-num">{score_val}</span>
+    <span class="cs-score-den">/{max}</span>
+    {band_html}
+  </div>
+  <div class="cs-counts" aria-label="Issue counts by severity">
+    <span class="cs-count-chip {p0_cls}">P0 <strong>{p0}</strong></span>
+    <span class="cs-count-chip">P1 <strong>{p1}</strong></span>
+    <span class="cs-count-chip">P2 <strong>{p2}</strong></span>
+    <span class="cs-count-chip">P3 <strong>{p3}</strong></span>
+  </div>
+  {trend_html}
+</div>"#,
+            max = snap.max_score,
+            p0 = snap.p0_count,
+            p1 = snap.p1_count,
+            p2 = snap.p2_count,
+            p3 = snap.p3_count,
+            p0_cls = if snap.p0_count > 0 { "is-p0" } else { "" },
         )
     } else {
-        String::new()
-    };
-
-    let proof_section = if let Some(al) = after_label {
-        let rows: String = defects
-            .iter()
-            .map(|d| {
-                let after_img = d
-                    .after_crop_b64
-                    .as_deref()
-                    .map(|src| format!("<img src=\"{src}\" alt=\"After fix for finding {}\">", d.id))
-                    .unwrap_or_else(|| "<div class=\"muted\">No matching region captured</div>".into());
-                let status = d.after_evidence.as_deref().unwrap_or("Verified after fix");
-                format!(
-                    r#"<div class="proof-row">
-  <div class="proof-meta"><strong>#{id} {title}</strong><span>{before_ev} &rarr; {after_ev}</span></div>
-  <div class="proof-pair">
-    <figure><figcaption>Before</figcaption><img src="{before_src}" alt="Before finding {id}"></figure>
-    <figure><figcaption>After</figcaption>{after_img}</figure>
+        format!(
+            r#"<div class="cs-score-block">
+  <div class="cs-score-main">
+    <span class="cs-score-num">{total}</span>
+    <span class="cs-score-den">findings</span>
+  </div>
+  <div class="cs-counts">
+    <span class="cs-count-chip"><i class="cs-dot is-gold"></i> AI tells <strong>{ai_tell_count}</strong></span>
+    <span class="cs-count-chip"><i class="cs-dot is-patina"></i> Quality <strong>{quality_count}</strong></span>
   </div>
 </div>"#,
-                    id = d.id,
-                    title = escape_html(&d.title),
-                    before_ev = escape_html(&d.evidence),
-                    after_ev = escape_html(status),
-                    before_src = d.crop_b64,
-                )
-            })
-            .collect();
+            total = defects.len()
+        )
+    };
+
+    // Honest mode banner when run without a saved `/impeccable critique` snapshot
+    let mode_banner_html = if snapshot.is_none() {
+        r#"<div class="cs-notice" role="note">
+  <span class="ks-tag is-quiet">Deterministic scan</span>
+  <p>This sheet holds automated detector evidence and perception lenses only. Run <code>/impeccable critique</code> to include Nielsen's 10 heuristics, design specificity verdict, priority issues, and persona red flags.</p>
+</div>"#
+            .to_string()
+    } else if let Some(note) = capture_note {
         format!(
-            "<section id=\"view-proof\" class=\"proof-view\" hidden><h2>Before / After Crop Proof</h2><p class=\"lead\">Paired crops comparing {} against {}.</p>{}</section>",
-            escape_html(target_label),
-            escape_html(al),
-            rows
+            r#"<div class="cs-notice" role="note">
+  <span class="ks-tag is-quiet">Capture note</span>
+  <p>{}</p>
+</div>"#,
+            esc_html(note)
         )
     } else {
         String::new()
     };
 
+    // Render visual stage (desktop + phone captures, 6 lenses, non-overlapping pins, optional before/after flip)
+    let mut placed_pin_ids: HashSet<usize> = HashSet::new();
+    let visual_stage_html = if let Some(d_cap) = desktop {
+        let mut desktop_pins = String::new();
+        let mut phone_pins = String::new();
+        let mut placed_desktop: Vec<(f64, f64)> = Vec::new();
+        let mut placed_phone: Vec<(f64, f64)> = Vec::new();
+        for d in defects {
+            let Some([x, y, w, h]) = d.rect else {
+                continue;
+            };
+            let (cap_w, cap_h, target_buf, placed) = if d.viewport == "phone" {
+                let Some(p_cap) = phone else { continue };
+                (p_cap.width as f64, p_cap.height as f64, &mut phone_pins, &mut placed_phone)
+            } else {
+                (d_cap.width as f64, d_cap.height as f64, &mut desktop_pins, &mut placed_desktop)
+            };
+            if y > cap_h || placed.len() >= 16 {
+                continue;
+            }
+            let cx = (x + w.min(180.0) * 0.5).clamp(16.0, (cap_w - 16.0).max(16.0));
+            let cy = (y + h.min(80.0) * 0.5).clamp(16.0, (cap_h - 16.0).max(16.0));
+            // Skip overlapping pins within 26px so dense tables never turn into pin soup.
+            if placed.iter().any(|(px, py)| (px - cx).hypot(py - cy) < 26.0) {
+                continue;
+            }
+            placed.push((cx, cy));
+            placed_pin_ids.insert(d.id);
+            let left_pct = (cx / cap_w.max(1.0) * 100.0).clamp(2.0, 97.0);
+            let top_pct = (cy / cap_h.max(1.0) * 100.0).clamp(2.0, 96.0);
+            let pin_cls = if d.category == "ai-tell" {
+                "cs-pin is-gold"
+            } else if d.severity == "P0" {
+                "cs-pin is-p0"
+            } else {
+                "cs-pin is-patina"
+            };
+            target_buf.push_str(&format!(
+                "<button type=\"button\" class=\"{pin_cls}\" data-pin-id=\"{id}\" style=\"left:{left_pct:.2}%;top:{top_pct:.2}%\" aria-label=\"Finding {id}: {title}\" title=\"#{id} {title}\">{id}</button>",
+                id = d.id,
+                title = esc_html(&d.title),
+            ));
+        }
+
+        let phone_btn = if phone.is_some() {
+            r#"<button type="button" data-vp="phone" aria-pressed="false">Phone 390</button>"#
+        } else {
+            ""
+        };
+        let phone_stage_html = if let Some(p_cap) = phone {
+            format!(
+                r#"<div class="cs-stage-frame is-phone" id="stage-phone" hidden>
+  <img id="img-phone" src="{orig}" alt="Phone 390px capture"
+    data-original="{orig}" data-squint="{sq}" data-notan="{nt}" data-weight="{wt}" data-deuteranopia="{de}" data-older="{oe}"
+    {after_attr}>
+  <div class="cs-pins" id="pins-phone">{phone_pins}</div>
+</div>"#,
+                orig = p_cap.stage_original_b64,
+                sq = p_cap.stage_squint_b64,
+                nt = p_cap.stage_notan_b64,
+                wt = p_cap.stage_weight_b64,
+                de = p_cap.stage_deuteranopia_b64,
+                oe = p_cap.stage_older_eyes_b64,
+                after_attr = p_cap
+                    .after_stage_b64
+                    .as_deref()
+                    .map(|u| format!("data-after=\"{u}\""))
+                    .unwrap_or_default(),
+            )
+        } else {
+            String::new()
+        };
+
+        let after_control_html = if has_after && d_cap.after_stage_b64.is_some() {
+            format!(
+                r#"<div class="cs-after-bar">
+  <span class="cs-eyebrow">Before / After proof</span>
+  <span class="cs-after-stat"><strong>{resolved_count}</strong> resolved · <strong>{remaining_count}</strong> remaining</span>
+  <button type="button" class="cs-btn-cap" id="btn-flip-after" aria-pressed="false">Show After <kbd class="cs-kbd">Space</kbd></button>
+</div>"#
+            )
+        } else {
+            String::new()
+        };
+
+        format!(
+            r#"<section class="cs-section" id="sec-stage" aria-labelledby="h-stage">
+  <div class="cs-section-head">
+    <div>
+      <span class="cs-eyebrow">Visual stage</span>
+      <h2 id="h-stage">Rendered page and perception lenses</h2>
+    </div>
+    <div class="cs-controls">
+      <div class="cs-seg" role="group" aria-label="Viewport">
+        <button type="button" class="is-active" data-vp="desktop" aria-pressed="true">Desktop 1440</button>
+        {phone_btn}
+      </div>
+      <label class="cs-switch-wrap">
+        <span class="cs-switch-label">Pins</span>
+        <button type="button" class="cs-switch" id="toggle-pins" role="switch" aria-checked="true" aria-label="Show finding pins"></button>
+      </label>
+    </div>
+  </div>
+  <div class="cs-lens-bar">
+    <div class="cs-seg" role="group" aria-label="Perception lens">
+      <button type="button" class="is-active" data-lens="original" aria-pressed="true">Original</button>
+      <button type="button" data-lens="squint" aria-pressed="false">Squint</button>
+      <button type="button" data-lens="notan" aria-pressed="false">Notan</button>
+      <button type="button" data-lens="weight" aria-pressed="false">Weight</button>
+      <button type="button" data-lens="deuteranopia" aria-pressed="false">Colour-blind</button>
+      <button type="button" data-lens="older" aria-pressed="false">Older eyes</button>
+    </div>
+    <p class="cs-lens-caption" id="lens-caption">Original rendered capture with numbered detector pins.</p>
+  </div>
+  {after_control_html}
+  <div class="cs-stage-well">
+    <div class="cs-stage-frame" id="stage-desktop">
+      <img id="img-desktop" src="{d_orig}" alt="Desktop 1440px capture"
+        data-original="{d_orig}" data-squint="{d_sq}" data-notan="{d_nt}" data-weight="{d_wt}" data-deuteranopia="{d_de}" data-older="{d_oe}"
+        {d_after_attr}>
+      <div class="cs-pins" id="pins-desktop">{desktop_pins}</div>
+    </div>
+    {phone_stage_html}
+  </div>
+</section>"#,
+            d_orig = d_cap.stage_original_b64,
+            d_sq = d_cap.stage_squint_b64,
+            d_nt = d_cap.stage_notan_b64,
+            d_wt = d_cap.stage_weight_b64,
+            d_de = d_cap.stage_deuteranopia_b64,
+            d_oe = d_cap.stage_older_eyes_b64,
+            d_after_attr = d_cap
+                .after_stage_b64
+                .as_deref()
+                .map(|u| format!("data-after=\"{u}\""))
+                .unwrap_or_default(),
+        )
+    } else {
+        String::new()
+    };
+
+    // Render full `/impeccable critique` report sections when snapshot is present
+    let mut critique_sections_html = String::new();
+    let mut rendered_slugs: HashSet<&str> = HashSet::new();
+
+    if let Some(snap) = snapshot {
+        // 1. Design Health Score (Nielsen's 10 heuristics table)
+        if !snap.heuristics.is_empty() {
+            rendered_slugs.insert("design-health-score");
+            let mut rows_html = String::new();
+            for h in &snap.heuristics {
+                rows_html.push_str(&format!(
+                    "<tr><td class=\"cs-mono cs-col-num\">{}</td><td class=\"cs-col-name\">{}</td><td class=\"cs-col-score\">{}</td><td class=\"cs-col-issue\">{}</td></tr>",
+                    h.number,
+                    esc_html(&h.name),
+                    render_score_pips(h.score),
+                    render_inline_md(&h.key_issue),
+                ));
+            }
+            let total_str = snap
+                .total_score
+                .map(|n| format!("{n}/{}", snap.max_score))
+                .unwrap_or_else(|| "—".to_string());
+            critique_sections_html.push_str(&format!(
+                r#"<section class="cs-section" id="sec-health" aria-labelledby="h-health">
+  <div class="cs-section-head">
+    <div>
+      <span class="cs-eyebrow">Design health score</span>
+      <h2 id="h-health">Nielsen's 10 usability heuristics</h2>
+    </div>
+    <span class="cs-mono cs-total-pill">{total_str} · {band}</span>
+  </div>
+  <div class="cs-table-wrap">
+    <table class="cs-table cs-heuristics">
+      <thead><tr><th>#</th><th>Heuristic</th><th>Score</th><th>Key issue &amp; next point</th></tr></thead>
+      <tbody>{rows_html}</tbody>
+    </table>
+  </div>
+</section>"#,
+                band = esc_html(&snap.rating_band),
+            ));
+        }
+
+        // 2. Design Specificity Verdict + Overall Impression + What's Working
+        for slug in [
+            "design-specificity-verdict",
+            "anti-patterns-verdict",
+            "overall-impression",
+            "what-s-working",
+            "whats-working",
+        ] {
+            if let Some(sec) = snap.sections.iter().find(|s| s.slug == slug) {
+                rendered_slugs.insert(sec.slug.as_str());
+                critique_sections_html.push_str(&format!(
+                    r#"<section class="cs-section" id="sec-{slug}">
+  <span class="cs-eyebrow">{heading}</span>
+  <div class="cs-prose">{body}</div>
+</section>"#,
+                    slug = esc_html(&sec.slug),
+                    heading = esc_html(&sec.heading),
+                    body = render_block_md(&sec.body_md),
+                ));
+            }
+        }
+
+        // 3. Priority Issues (with inline matched 1:1 defect crops + jump-offs!)
+        if !snap.priority_issues.is_empty() {
+            rendered_slugs.insert("priority-issues");
+            let mut cards = String::new();
+            for (idx, issue) in snap.priority_issues.iter().enumerate() {
+                let matched = match_priority_to_defect(issue, defects);
+                let id_badge = issue
+                    .finding_id
+                    .as_deref()
+                    .map(|fid| format!("<span class=\"cs-mono cs-fid\">{}</span>", esc_html(fid)))
+                    .unwrap_or_default();
+                let fix_prompt = format!(
+                    "Address [{}] {} on {}. Why: {} Fix: {}{}",
+                    issue.severity,
+                    issue.title,
+                    display_target,
+                    issue.why,
+                    issue.fix,
+                    issue
+                        .suggested_command
+                        .as_deref()
+                        .map(|c| format!(" Run {c}."))
+                        .unwrap_or_default()
+                );
+                let cmd_btn = issue
+                    .suggested_command
+                    .as_deref()
+                    .map(|cmd| {
+                        format!(
+                            "<button type=\"button\" class=\"cs-btn-quiet\" data-copy=\"{}\">Copy {}</button>",
+                            esc_html(cmd),
+                            esc_html(cmd),
+                        )
+                    })
+                    .unwrap_or_default();
+                let pin_btn = matched
+                    .filter(|d| placed_pin_ids.contains(&d.id))
+                    .map(|d| {
+                        format!(
+                            "<button type=\"button\" class=\"cs-btn-quiet\" data-jump-pin=\"{}\" data-jump-vp=\"{}\">Show pin #{}</button>",
+                            d.id,
+                            esc_html(&d.viewport),
+                            d.id
+                        )
+                    })
+                    .unwrap_or_default();
+
+                let crop_aside = if let Some(d) = matched.filter(|d| d.crop_b64.is_some()) {
+                    let src = d.crop_b64.as_deref().unwrap_or("");
+                    format!(
+                        r#"<figure class="cs-issue-crop">
+  <img src="{src}" alt="1:1 crop of {sel}">
+  <figcaption><span class="cs-sel">{sel}</span><span>{ev}</span></figcaption>
+</figure>"#,
+                        sel = esc_html(&d.selector),
+                        ev = esc_html(&d.evidence),
+                    )
+                } else {
+                    String::new()
+                };
+
+                let why_html = if !issue.why.is_empty() {
+                    format!(
+                        "<p><strong class=\"cs-field-label\">Why it matters:</strong> {}</p>",
+                        render_inline_md(&issue.why)
+                    )
+                } else {
+                    String::new()
+                };
+                let fix_html = if !issue.fix.is_empty() {
+                    format!(
+                        "<p><strong class=\"cs-field-label\">Fix:</strong> {}</p>",
+                        render_inline_md(&issue.fix)
+                    )
+                } else if !issue.body_md.is_empty() && issue.why.is_empty() {
+                    render_block_md(&issue.body_md)
+                } else {
+                    String::new()
+                };
+
+                cards.push_str(&format!(
+                    r#"<article class="cs-issue-card" data-sev="{sev}" id="priority-{idx}">
+  <div class="cs-issue-body">
+    <div class="cs-issue-meta">
+      <span class="{sev_cls}">{sev}</span>
+      {id_badge}
+      <h3>{title}</h3>
+    </div>
+    <div class="cs-prose">{why_html}{fix_html}</div>
+    <div class="cs-actions">
+      <button type="button" class="cs-btn-secondary" data-copy="{prompt}">Copy fix prompt</button>
+      {cmd_btn}
+      {pin_btn}
+    </div>
+  </div>
+  {crop_aside}
+</article>"#,
+                    sev = esc_html(&issue.severity),
+                    sev_cls = severity_badge_class(&issue.severity),
+                    title = esc_html(&issue.title),
+                    prompt = esc_html(&fix_prompt),
+                ));
+            }
+
+            critique_sections_html.push_str(&format!(
+                r#"<section class="cs-section" id="sec-priority" aria-labelledby="h-priority">
+  <div class="cs-section-head">
+    <div>
+      <span class="cs-eyebrow">Priority issues</span>
+      <h2 id="h-priority">Highest-impact design problems</h2>
+    </div>
+    <span class="cs-mono cs-muted">{count} issues</span>
+  </div>
+  <div class="cs-issue-stack">{cards}</div>
+</section>"#,
+                count = snap.priority_issues.len()
+            ));
+        }
+
+        // 4. Persona Red Flags
+        if !snap.persona_flags.is_empty() {
+            rendered_slugs.insert("persona-red-flags");
+            let mut pcards = String::new();
+            for p in &snap.persona_flags {
+                pcards.push_str(&format!(
+                    "<article class=\"cs-persona-card\"><h3>{}</h3><p>{}</p></article>",
+                    esc_html(&p.persona),
+                    render_inline_md(&p.summary),
+                ));
+            }
+            critique_sections_html.push_str(&format!(
+                r#"<section class="cs-section" id="sec-personas" aria-labelledby="h-personas">
+  <span class="cs-eyebrow">Persona red flags</span>
+  <h2 id="h-personas">Where real users get stuck</h2>
+  <div class="cs-persona-grid">{pcards}</div>
+</section>"#
+            ));
+        }
+
+        // 5. All remaining sections from the snapshot (Cognitive Load, Emotional Journey,
+        //    Since Last Run, Minor Observations, Questions to Consider, All Findings, custom)
+        for sec in &snap.sections {
+            if rendered_slugs.contains(sec.slug.as_str()) || sec.body_md.trim().is_empty() {
+                continue;
+            }
+            critique_sections_html.push_str(&format!(
+                r#"<section class="cs-section" id="sec-{slug}">
+  <span class="cs-eyebrow">{heading}</span>
+  <div class="cs-prose">{body}</div>
+</section>"#,
+                slug = esc_html(&sec.slug),
+                heading = esc_html(&sec.heading),
+                body = render_block_md(&sec.body_md),
+            ));
+        }
+    }
+
+    // Visual Evidence & Detector Crops grid (show top 12 immediately; expand rest on demand)
+    let mut defect_cards_html = String::new();
+    let initial_visible_defects = 12usize;
+    for (d_idx, d) in defects.iter().enumerate() {
+        let extra_attr = if d_idx >= initial_visible_defects {
+            " data-overflow=\"true\" hidden"
+        } else {
+            ""
+        };
+        let cat_tag = if d.category == "ai-tell" {
+            r#"<span class="ks-tag">AI tell</span>"#
+        } else {
+            r#"<span class="ks-tag is-quiet">Quality</span>"#
+        };
+        let ignore_cmd = format!(
+            "impeccable ignores add-rule {} {}",
+            shell_single_quote(&d.rule),
+            shell_single_quote(&d.ignore_value)
+        );
+        let crops_html = if has_after && d.crop_b64.is_some() && d.after_crop_b64.is_some() {
+            let status_badge = match d.after_resolved {
+                Some(true) => r#"<span class="cs-status-resolved">Resolved</span>"#,
+                Some(false) => r#"<span class="cs-status-open">Still open</span>"#,
+                None => "",
+            };
+            format!(
+                r#"<div class="cs-crop-pair">
+  <figure><span class="cs-eyebrow">Before</span><img src="{before}" alt="Before crop for {sel}"></figure>
+  <figure><span class="cs-eyebrow">After {status_badge}</span><img src="{after}" alt="After crop for {sel}"></figure>
+</div>"#,
+                before = d.crop_b64.as_deref().unwrap_or(""),
+                after = d.after_crop_b64.as_deref().unwrap_or(""),
+                sel = esc_html(&d.selector),
+            )
+        } else if let Some(crop) = d.crop_b64.as_deref() {
+            format!(
+                r#"<figure class="cs-crop-single"><img src="{crop}" alt="1:1 crop of {sel}"></figure>"#,
+                sel = esc_html(&d.selector),
+            )
+        } else {
+            String::new()
+        };
+        let pin_jump = if placed_pin_ids.contains(&d.id) {
+            format!(
+                "<button type=\"button\" class=\"cs-btn-quiet\" data-jump-pin=\"{}\" data-jump-vp=\"{}\">Show pin #{}</button>",
+                d.id,
+                esc_html(&d.viewport),
+                d.id
+            )
+        } else {
+            String::new()
+        };
+        let after_note = d
+            .after_evidence
+            .as_deref()
+            .map(|e| format!("<p class=\"cs-after-note\">{}</p>", esc_html(e)))
+            .unwrap_or_default();
+
+        defect_cards_html.push_str(&format!(
+            r#"<article class="cs-defect-card" id="defect-{id}" data-cat="{cat}" data-vp="{vp}" data-sev="{sev}"{extra_attr}>
+  <div class="cs-defect-head">
+    <span class="cs-mono cs-defect-idx">#{id}</span>
+    {cat_tag}
+    <span class="cs-sev cs-sev-quiet">{sev}</span>
+    <span class="cs-mono cs-vp-tag">{vp}</span>
+    <h3>{title}</h3>
+  </div>
+  <div class="cs-sel-row"><code class="cs-sel">{sel}</code><span class="cs-mono cs-rule-id">{rule}</span></div>
+  <p class="cs-evidence">{ev}</p>
+  {after_note}
+  {crops_html}
+  <div class="cs-actions">
+    <button type="button" class="cs-btn-secondary" data-copy="{prompt}">Copy fix prompt</button>
+    <button type="button" class="cs-btn-quiet" data-copy="{ignore}">Ignore rule</button>
+    {pin_jump}
+  </div>
+</article>"#,
+            id = d.id,
+            cat = esc_html(&d.category),
+            vp = esc_html(&d.viewport),
+            sev = esc_html(&d.severity),
+            title = esc_html(&d.title),
+            sel = esc_html(&d.selector),
+            rule = esc_html(&d.rule),
+            ev = esc_html(&d.evidence),
+            prompt = esc_html(&d.fix_prompt),
+            ignore = esc_html(&ignore_cmd),
+        ));
+    }
+
+    let show_more_html = if defects.len() > initial_visible_defects {
+        format!(
+            r#"<div class="cs-more-row"><button type="button" class="cs-btn-secondary" id="btn-show-all-defects">Show all {} findings</button></div>"#,
+            defects.len()
+        )
+    } else {
+        String::new()
+    };
+
+    let evidence_section_html = if !defects.is_empty() {
+        format!(
+            r#"<section class="cs-section" id="sec-evidence" aria-labelledby="h-evidence">
+  <div class="cs-section-head">
+    <div>
+      <span class="cs-eyebrow">Deterministic visual evidence</span>
+      <h2 id="h-evidence">1:1 defect crops and jump-offs</h2>
+    </div>
+    <div class="cs-seg" role="group" aria-label="Filter findings">
+      <button type="button" class="is-active" data-filter="all" aria-pressed="true">All ({total})</button>
+      <button type="button" data-filter="ai-tell" aria-pressed="false">AI tells ({ai_tell_count})</button>
+      <button type="button" data-filter="quality" aria-pressed="false">Quality ({quality_count})</button>
+      <button type="button" data-filter="phone" aria-pressed="false">Phone</button>
+    </div>
+  </div>
+  <div class="cs-defect-grid" id="defect-grid">{defect_cards_html}</div>
+  {show_more_html}
+</section>"#,
+            total = defects.len(),
+        )
+    } else if desktop.is_some() {
+        r#"<section class="cs-section" id="sec-evidence" aria-labelledby="h-evidence">
+  <span class="cs-eyebrow">Deterministic visual evidence</span>
+  <h2 id="h-evidence">Detector findings</h2>
+  <p class="cs-muted">Zero automated detector findings at 1440×900 and 390×844. The detector checks mechanical rules and AI tells; rely on the design critique above for layout, IA, and craft.</p>
+</section>"#
+            .to_string()
+    } else {
+        String::new()
+    };
+
+    // Navigation rail links
+    let mut nav_links = Vec::new();
+    if desktop.is_some() {
+        nav_links.push(("<a href=\"#sec-stage\">Visual stage</a>").to_string());
+    }
+    if snapshot.is_some_and(|s| !s.heuristics.is_empty()) {
+        nav_links.push(("<a href=\"#sec-health\">Health score</a>").to_string());
+    }
+    if snapshot.is_some_and(|s| {
+        s.sections
+            .iter()
+            .any(|sec| sec.slug == "design-specificity-verdict" || sec.slug == "anti-patterns-verdict")
+    }) {
+        let slug = snapshot
+            .and_then(|s| {
+                s.sections.iter().find(|sec| {
+                    sec.slug == "design-specificity-verdict" || sec.slug == "anti-patterns-verdict"
+                })
+            })
+            .map(|sec| sec.slug.as_str())
+            .unwrap_or("design-specificity-verdict");
+        nav_links.push(format!("<a href=\"#sec-{slug}\">Specificity</a>"));
+    }
+    if snapshot.is_some_and(|s| !s.priority_issues.is_empty()) {
+        nav_links.push(("<a href=\"#sec-priority\">Priority issues</a>").to_string());
+    }
+    if desktop.is_some() {
+        nav_links.push(("<a href=\"#sec-evidence\">Defect crops</a>").to_string());
+    }
+    if snapshot.is_some_and(|s| !s.persona_flags.is_empty()) {
+        nav_links.push(("<a href=\"#sec-personas\">Personas</a>").to_string());
+    }
+
+    let provenance_html = snapshot
+        .and_then(|s| s.provenance.as_deref())
+        .map(|p| format!("<span class=\"cs-mono cs-meta-item\">{}</span>", esc_html(p)))
+        .unwrap_or_default();
+    let ts_html = snapshot
+        .map(|s| s.timestamp.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|t| format!("<span class=\"cs-mono cs-meta-item\">{}</span>", esc_html(t)))
+        .unwrap_or_default();
+
+    // Actionable agent handoff payload for "Copy for your agent"
+    let copy_all_text = {
+        let mut lines = Vec::new();
+        if let Some(snap) = snapshot {
+            lines.push(format!(
+                "# Impeccable Critique — {} ({}/{} · {})",
+                display_target,
+                snap.total_score.map(|n| n.to_string()).unwrap_or_else(|| "?".to_string()),
+                snap.max_score,
+                snap.rating_band,
+            ));
+            if !snap.priority_issues.is_empty() {
+                lines.push("\n## Priority Issues".to_string());
+                for issue in &snap.priority_issues {
+                    let cmd = issue
+                        .suggested_command
+                        .as_deref()
+                        .map(|c| format!(" [Command: {c}]"))
+                        .unwrap_or_default();
+                    lines.push(format!(
+                        "- [{}] {}: {}{}",
+                        issue.severity,
+                        issue.title,
+                        if !issue.fix.is_empty() { &issue.fix } else { &issue.why },
+                        cmd
+                    ));
+                }
+            }
+        } else {
+            lines.push(format!("# Deterministic Findings — {display_target}"));
+        }
+        if !defects.is_empty() {
+            lines.push("\n## Visual Detector Findings".to_string());
+            for d in defects {
+                lines.push(format!("- {}", d.fix_prompt));
+            }
+        }
+        lines.join("\n")
+    };
+
     format!(
-        r#"<!doctype html>
+        r#"<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Visual Critique Sheet: {page_title}</title>
-  <style>
-    :root {{
-      --bg: #ffffff;
-      --surface: #f7f7f5;
-      --ink: #121210;
-      --ink-2: #4f4f4a;
-      --rule: #dfdfd9;
-      --gold: #ffba00;
-      --gold-ink: #0b0903;
-      --p0: #b91c1c;
-      --p1: #9a5200;
-      --p2: #1d4ed8;
-      --serif: "Iowan Old Style", Georgia, serif;
-      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-      --mono: ui-monospace, "SF Mono", Menlo, monospace;
-    }}
-    @media (prefers-color-scheme: dark) {{
-      :root {{
-        --bg: #11100d;
-        --surface: #191814;
-        --ink: #f3f1eb;
-        --ink-2: #b8b3a6;
-        --rule: #2e2c26;
-        --p0: #f87171;
-        --p1: #fbbf24;
-        --p2: #93c5fd;
-      }}
-    }}
-    *, *::before, *::after {{ box-sizing: border-box; }}
-    body {{ margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 16px; line-height: 1.5; }}
-    button:focus-visible {{ outline: 2px solid var(--gold); outline-offset: 2px; }}
-    .topbar {{
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-      gap: 12px 20px; padding: 16px 24px; border-bottom: 1px solid var(--rule); background: var(--surface);
-    }}
-    h1 {{ font-family: var(--serif); font-size: 1.5rem; margin: 0; font-weight: 600; }}
-    .sub {{ font-size: 14px; color: var(--ink-2); font-family: var(--mono); }}
-    .tabs {{ display: flex; gap: 8px; flex-wrap: wrap; }}
-    .tab-btn, .lens-btn, .act {{
-      font-family: var(--sans); font-size: 14px; font-weight: 500; min-height: 44px; padding: 8px 14px;
-      border-radius: 8px; border: 1px solid var(--rule); background: var(--bg); color: var(--ink); cursor: pointer;
-    }}
-    .tab-btn.active, .lens-btn.active, .act-primary {{
-      background: var(--ink); color: var(--bg); border-color: var(--ink);
-    }}
-    .counts {{ font-family: var(--mono); font-size: 13px; color: var(--ink-2); }}
-    .toolbar {{
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
-      padding: 12px 24px; border-bottom: 1px solid var(--rule);
-    }}
-    .lenses {{ display: flex; flex-wrap: wrap; gap: 8px; }}
-    .pins-toggle {{ display: inline-flex; align-items: center; gap: 8px; font-size: 14px; min-height: 44px; cursor: pointer; }}
-    .workspace {{ display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr); gap: 24px; padding: 24px; max-width: 1440px; margin: 0 auto; }}
-    .specimen-wrap {{ position: relative; border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; background: var(--surface); align-self: start; }}
-    .specimen-wrap img {{ display: block; width: 100%; height: auto; }}
-    .pins-layer {{ position: absolute; inset: 0; pointer-events: none; }}
-    .pins-layer.hidden {{ display: none; }}
-    .pin-box {{ position: absolute; border: 2px dashed var(--p1); border-radius: 4px; pointer-events: none; }}
-    .pin-box.p0 {{ border-color: var(--p0); }}
-    .pin-box.p2 {{ border-color: var(--p2); }}
-    .pin-dot {{
-      pointer-events: auto; position: absolute; top: -14px; left: -14px; width: 28px; height: 28px; min-height: 28px;
-      padding: 0; border-radius: 999px; border: 2px solid var(--bg); background: var(--p1); color: #ffffff;
-      font-family: var(--mono); font-size: 13px; font-weight: 700; cursor: pointer;
-    }}
-    .pin-dot.p0 {{ background: var(--p0); }}
-    .pin-dot.p2 {{ background: var(--p2); }}
-    .cards {{ display: flex; flex-direction: column; gap: 16px; }}
-    .card, .empty-card {{ border: 1px solid var(--rule); border-radius: 10px; padding: 16px; background: var(--surface); }}
-    .card.focused {{ border-color: var(--gold); box-shadow: 0 0 0 2px var(--gold); }}
-    .card-head {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }}
-    .badge {{ font-family: var(--mono); font-size: 13px; font-weight: 700; padding: 3px 8px; border-radius: 6px; color: #ffffff; background: var(--p1); }}
-    .badge.p0 {{ background: var(--p0); }}
-    .badge.p2 {{ background: var(--p2); }}
-    .rule {{ font-family: var(--mono); font-size: 13px; color: var(--ink-2); }}
-    .card h2 {{ font-family: var(--serif); font-size: 1.15rem; margin: 0 0 10px; }}
-    .crop-frame {{ border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; background: var(--bg); margin-bottom: 10px; padding: 8px; }}
-    .crop-frame img {{ display: block; max-width: 100%; max-height: 180px; width: auto; height: auto; margin: 0 auto; }}
-    .evidence {{ font-family: var(--mono); font-size: 13px; padding: 6px 10px; border-radius: 6px; background: var(--bg); border: 1px solid var(--rule); margin-bottom: 10px; }}
-    .diag {{ margin: 0 0 12px; font-size: 15px; color: var(--ink-2); }}
-    .actions {{ display: flex; flex-wrap: wrap; gap: 8px; }}
-    .proof-view {{ max-width: 1200px; margin: 0 auto; padding: 24px; }}
-    .proof-row {{ border: 1px solid var(--rule); border-radius: 10px; padding: 16px; margin-bottom: 16px; background: var(--surface); }}
-    .proof-meta {{ display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 12px; font-size: 14px; }}
-    .proof-pair {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }}
-    .proof-pair figure {{ margin: 0; border: 1px solid var(--rule); border-radius: 6px; padding: 10px; background: var(--bg); }}
-    .proof-pair figcaption {{ font-family: var(--mono); font-size: 13px; color: var(--ink-2); margin-bottom: 8px; }}
-    .proof-pair img {{ display: block; max-width: 100%; max-height: 180px; width: auto; height: auto; }}
-    .toast {{
-      position: fixed; bottom: 20px; right: 20px; background: var(--ink); color: var(--bg);
-      padding: 12px 16px; border-radius: 8px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity 150ms ease;
-    }}
-    .toast.show {{ opacity: 1; }}
-    @media (max-width: 900px) {{
-      .workspace, .proof-pair {{ grid-template-columns: 1fr; }}
-    }}
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Impeccable Critique: {title_esc}</title>
+<style>
+{KINPAKU_TOKENS_CSS}
+
+:root {{
+  --ks-font: "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --ks-font-wordmark: "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", var(--ks-font);
+  --ks-mono: ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+  --ks-cap-lift: inset 0 1px 0 oklch(100% 0 0 / 0.9), 0 1px 0 oklch(13% 0 0 / 0.14), 0 2px 3px oklch(13% 0 0 / 0.08);
+  --ks-cap-press: inset 0 1px 2px oklch(13% 0 0 / 0.14);
+  --ks-track-recess: inset 0 1px 3px oklch(13% 0 0 / 0.16), inset 0 -1px 0 oklch(100% 0 0 / 0.7);
+  --ks-led: 0 0 0 1px oklch(13% 0 0 / 0.12), 0 0 4px oklch(84% 0.19 80 / 0.6);
+  --ks-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}}
+
+*, *::before, *::after {{ box-sizing: border-box; }}
+html {{ background: var(--ks-paper); color: var(--ks-text); }}
+body {{
+  margin: 0;
+  background: var(--ks-paper);
+  color: var(--ks-text);
+  font-family: var(--ks-font);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}}
+:focus-visible {{ outline: 2px solid var(--ks-patina); outline-offset: 2px; }}
+h1, h2, h3, h4 {{ text-wrap: balance; }}
+
+.cs-shell {{ max-width: 1200px; margin: 0 auto; padding: 24px 28px 72px; }}
+
+/* Brand masthead — Paper and Instruments */
+.cs-masthead {{
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 20px 28px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--ks-rule);
+}}
+.cs-masthead > div {{ min-width: 0; }}
+.cs-brand-row {{ display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }}
+.cs-mark {{ width: 20px; height: 20px; color: var(--ks-ink); flex: none; }}
+.cs-wordmark {{
+  font-family: var(--ks-font-wordmark);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ks-ink);
+}}
+.cs-brand-sep {{ color: var(--ks-text-faint); font-family: var(--ks-mono); font-size: 11px; }}
+.cs-title {{
+  margin: 0;
+  font-family: var(--ks-font);
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+  color: var(--ks-ink);
+  overflow-wrap: anywhere;
+}}
+.cs-meta-row {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 8px;
+  color: var(--ks-text-muted);
+  font-size: 12px;
+}}
+.cs-meta-item {{ overflow-wrap: anywhere; }}
+.cs-mono {{ font-family: var(--ks-mono); font-variant-numeric: tabular-nums; }}
+.cs-eyebrow {{
+  display: inline-block;
+  font-family: var(--ks-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ks-text-muted);
+}}
+
+/* Score & severity block */
+.cs-score-block {{
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 220px;
+}}
+.cs-score-main {{ display: flex; align-items: baseline; gap: 6px; }}
+.cs-score-num {{
+  font-family: "Alumni Sans", var(--ks-font-wordmark);
+  font-size: 48px;
+  font-weight: 300;
+  line-height: 0.95;
+  color: var(--ks-ink);
+  font-variant-numeric: tabular-nums;
+}}
+.cs-score-den {{ font-family: var(--ks-mono); font-size: 14px; color: var(--ks-text-muted); }}
+.cs-band {{
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  background: var(--ks-paper-deep);
+  font-family: var(--ks-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ks-ink);
+}}
+.cs-counts {{ display: flex; flex-wrap: wrap; gap: 6px; }}
+.cs-count-chip {{
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 3px;
+  background: var(--ks-paper-deep);
+  font-family: var(--ks-mono);
+  font-size: 11px;
+  color: var(--ks-text-muted);
+}}
+.cs-count-chip strong {{ color: var(--ks-ink); font-weight: 600; }}
+.cs-count-chip.is-p0 strong {{ color: var(--ks-vermilion); }}
+.cs-trend {{ display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ks-text-muted); }}
+.cs-dot {{ width: 6px; height: 6px; border-radius: 50%; display: inline-block; }}
+.cs-dot.is-gold {{ background: var(--ks-kinpaku); box-shadow: var(--ks-led); }}
+.cs-dot.is-patina {{ background: var(--ks-patina); }}
+
+/* Section jump nav */
+.cs-nav {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--ks-rule);
+}}
+.cs-nav-links {{ display: flex; flex-wrap: wrap; gap: 4px 16px; }}
+.cs-nav-links a {{
+  color: var(--ks-ink);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 6px 0;
+  border-bottom: 2px solid transparent;
+  transition: border-color 120ms var(--ks-ease), color 120ms var(--ks-ease);
+}}
+.cs-nav-links a:hover {{ border-bottom-color: var(--ks-kinpaku); }}
+
+/* Quiet notice banner */
+.cs-notice {{
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-top: 20px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--ks-paper-deep);
+  border: 1px solid var(--ks-rule);
+}}
+.cs-notice p {{ margin: 0; font-size: 13px; color: var(--ks-text); max-width: 68ch; }}
+
+/* Sections */
+.cs-section {{ padding: 28px 0; border-bottom: 1px solid var(--ks-rule); }}
+.cs-section:last-of-type {{ border-bottom: 0; }}
+.cs-section-head {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 20px;
+  margin-bottom: 16px;
+}}
+.cs-section h2 {{
+  margin: 4px 0 0;
+  font-family: var(--ks-font);
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ks-ink);
+}}
+.cs-controls {{ display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }}
+
+/* Kinpaku paper hardware: Segmented control */
+.cs-seg {{
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 4px;
+  background: var(--ks-gray);
+  box-shadow: var(--ks-track-recess);
+}}
+.cs-seg button {{
+  position: relative;
+  min-height: 30px;
+  padding: 4px 10px 4px 18px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--ks-text-muted);
+  font-family: var(--ks-font);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms var(--ks-ease), color 120ms var(--ks-ease), box-shadow 120ms var(--ks-ease);
+}}
+.cs-seg button::before {{
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 7px;
+  transform: translateY(-50%);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ks-gray-2);
+  box-shadow: inset 0 1px 1px oklch(13% 0 0 / 0.18);
+}}
+.cs-seg button:hover {{ color: var(--ks-ink); }}
+.cs-seg button.is-active {{
+  background: var(--ks-paper-raised);
+  color: var(--ks-ink);
+  box-shadow: var(--ks-cap-lift);
+}}
+.cs-seg button.is-active::before {{
+  background: var(--ks-kinpaku);
+  box-shadow: var(--ks-led);
+}}
+.cs-seg button:active {{ box-shadow: var(--ks-cap-press); }}
+
+/* Kinpaku switch */
+.cs-switch-wrap {{ display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }}
+.cs-switch-label {{ font-size: 12px; font-weight: 500; color: var(--ks-text-muted); }}
+.cs-switch {{
+  position: relative;
+  width: 34px;
+  height: 20px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ks-gray-2);
+  box-shadow: var(--ks-track-recess);
+  cursor: pointer;
+}}
+.cs-switch::before {{
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--ks-paper-raised);
+  box-shadow: var(--ks-cap-lift);
+  transition: transform 180ms var(--ks-ease);
+}}
+.cs-switch::after {{
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--ks-gray-2);
+  transition: transform 180ms var(--ks-ease), background-color 120ms var(--ks-ease);
+}}
+.cs-switch[aria-checked="true"]::before,
+.cs-switch[aria-checked="true"]::after {{ transform: translateX(14px); }}
+.cs-switch[aria-checked="true"]::after {{ background: var(--ks-kinpaku); box-shadow: var(--ks-led); }}
+
+/* Tags & severity */
+.ks-tag {{
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--ks-kinpaku);
+  color: var(--ks-on-gold);
+  font-family: var(--ks-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}}
+.ks-tag.is-quiet {{ background: var(--ks-gray); color: var(--ks-text-muted); }}
+.cs-sev {{
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 0 6px;
+  border-radius: 3px;
+  font-family: var(--ks-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}}
+.cs-sev-p0 {{ background: oklch(52% 0.16 35 / 0.12); color: var(--ks-vermilion); }}
+.cs-sev-p1 {{ background: var(--ks-kinpaku); color: var(--ks-on-gold); }}
+.cs-sev-p2 {{ background: var(--ks-paper-deep); color: var(--ks-patina-deep); border: 1px solid var(--ks-rule); }}
+.cs-sev-p3 {{ background: var(--ks-gray); color: var(--ks-text-muted); }}
+.cs-sev-quiet {{ background: var(--ks-paper-deep); color: var(--ks-ink); }}
+.cs-defect-idx {{ font-size: 12px; font-weight: 600; color: var(--ks-text-muted); }}
+
+/* Buttons */
+.cs-actions {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }}
+.cs-btn-primary, .cs-btn-secondary, .cs-btn-quiet {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  font-family: var(--ks-font);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms var(--ks-ease), color 120ms var(--ks-ease);
+}}
+.cs-btn-primary {{
+  background: var(--ks-kinpaku);
+  color: var(--ks-on-gold);
+  box-shadow: inset 0 1px 0 oklch(100% 0 0 / 0.35);
+}}
+.cs-btn-primary:hover {{ background: var(--ks-kinpaku-vivid); }}
+.cs-btn-secondary {{ background: var(--ks-paper-deep); color: var(--ks-ink); }}
+.cs-btn-secondary:hover {{ background: var(--ks-gray); }}
+.cs-btn-quiet {{ background: transparent; color: var(--ks-text-muted); font-weight: 500; }}
+.cs-btn-quiet:hover {{ background: var(--ks-paper-deep); color: var(--ks-ink); }}
+.cs-btn-cap {{
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--ks-rule);
+  border-radius: 6px;
+  background: var(--ks-paper-raised);
+  color: var(--ks-ink);
+  font-family: var(--ks-font);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--ks-cap-lift);
+  transition: background-color 120ms var(--ks-ease), box-shadow 120ms var(--ks-ease);
+}}
+.cs-btn-cap:hover {{ background: var(--ks-paper); }}
+.cs-btn-cap:active {{ box-shadow: var(--ks-cap-press); }}
+.cs-kbd {{
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--ks-paper-deep);
+  border: 1px solid var(--ks-rule);
+  font-family: var(--ks-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ks-text-muted);
+}}
+.cs-more-row {{ margin-top: 16px; display: flex; justify-content: center; }}
+.cs-btn-primary.is-copied, .cs-btn-secondary.is-copied, .cs-btn-quiet.is-copied {{
+  color: var(--ks-patina-deep);
+}}
+
+/* Stage */
+.cs-lens-bar {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }}
+.cs-lens-caption {{ margin: 0; font-size: 13px; color: var(--ks-text-muted); }}
+.cs-after-bar {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--ks-paper-deep);
+}}
+.cs-after-stat {{ font-size: 13px; color: var(--ks-text); }}
+.cs-stage-well {{
+  padding: 0;
+  background: transparent;
+}}
+.cs-stage-frame {{
+  position: relative;
+  width: 100%;
+  border: 1px solid var(--ks-rule);
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--ks-paper-raised);
+}}
+.cs-stage-frame.is-phone {{ max-width: 410px; margin: 0 auto; }}
+.cs-stage-frame img {{ display: block; width: 100%; height: auto; }}
+.cs-pins {{ position: absolute; inset: 0; pointer-events: none; }}
+.cs-pins.is-hidden {{ display: none; }}
+.cs-pin {{
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 5px;
+  border: 1.5px solid var(--ks-paper-raised);
+  border-radius: 999px;
+  font-family: var(--ks-mono);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 2px 6px oklch(13% 0 0 / 0.28);
+  transition: transform 120ms var(--ks-ease);
+}}
+.cs-pin.is-gold {{ background: var(--ks-kinpaku); color: var(--ks-on-gold); }}
+.cs-pin.is-patina {{ background: var(--ks-patina-deep); color: var(--ks-paper-raised); }}
+.cs-pin.is-p0 {{ background: var(--ks-vermilion); color: var(--ks-paper-raised); }}
+.cs-pin:hover, .cs-pin.is-pulse {{ transform: translate(-50%, -50%) scale(1.22); z-index: 4; }}
+
+/* Heuristics & tables */
+.cs-total-pill {{ font-size: 13px; font-weight: 600; color: var(--ks-ink); }}
+.cs-table-wrap {{ width: 100%; overflow-x: auto; }}
+.cs-table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+.cs-table th {{
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--ks-edge);
+  font-family: var(--ks-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ks-text-muted);
+}}
+.cs-table td {{
+  padding: 10px;
+  border-bottom: 1px solid var(--ks-rule);
+  vertical-align: top;
+}}
+.cs-col-num {{ width: 32px; color: var(--ks-text-muted); }}
+.cs-col-name {{ width: 230px; font-weight: 600; color: var(--ks-ink); }}
+.cs-col-score {{ width: 110px; white-space: nowrap; }}
+.cs-pips {{ display: inline-flex; align-items: center; gap: 3px; }}
+.cs-pips i {{
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ks-gray-2);
+  display: inline-block;
+}}
+.cs-pips i.is-on {{ background: var(--ks-ink); }}
+.cs-pip-num {{ margin-left: 6px; font-family: var(--ks-mono); font-size: 12px; color: var(--ks-text-muted); }}
+.cs-na {{ font-family: var(--ks-mono); font-size: 12px; color: var(--ks-text-muted); }}
+
+/* Prose */
+.cs-prose {{ max-width: 68ch; }}
+.cs-prose p {{ margin: 10px 0 0; }}
+.cs-prose p:first-child {{ margin-top: 6px; }}
+.cs-prose code {{
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--ks-paper-deep);
+  font-family: var(--ks-mono);
+  font-size: 12px;
+  color: var(--ks-patina-deep);
+}}
+.cs-prose a {{ color: var(--ks-ink); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--ks-link-on-paper-line); }}
+.cs-prose a:hover {{ text-decoration-color: var(--ks-kinpaku); }}
+.cs-list, .cs-olist {{ margin: 10px 0 0; padding-left: 20px; max-width: 68ch; }}
+.cs-list li, .cs-olist li {{ margin: 6px 0; }}
+.cs-quote {{ margin: 10px 0; padding: 8px 14px; border-left: 2px solid var(--ks-gold-line); color: var(--ks-text-muted); }}
+.cs-pre {{ margin: 10px 0; padding: 12px; border-radius: 6px; background: var(--ks-paper-deep); overflow-x: auto; font-family: var(--ks-mono); font-size: 12px; }}
+.cs-subhead {{ margin: 16px 0 4px; font-size: 15px; font-weight: 600; color: var(--ks-ink); }}
+.cs-field-label {{ color: var(--ks-ink); }}
+.cs-muted {{ color: var(--ks-text-muted); font-size: 13px; }}
+
+/* Priority issue cards */
+.cs-issue-stack {{ display: flex; flex-direction: column; gap: 14px; }}
+.cs-issue-card {{
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 320px);
+  gap: 18px;
+  padding: 18px;
+  border-radius: 10px;
+  background: var(--ks-paper-raised);
+  border: 1px solid var(--ks-rule);
+}}
+.cs-issue-card:not(:has(.cs-issue-crop)) {{ grid-template-columns: minmax(0, 1fr); }}
+.cs-issue-meta {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }}
+.cs-issue-meta h3 {{ margin: 0; font-size: 16px; font-weight: 600; color: var(--ks-ink); }}
+.cs-fid {{ font-size: 12px; color: var(--ks-text-muted); }}
+.cs-issue-crop {{
+  margin: 0;
+  align-self: start;
+}}
+.cs-issue-crop img {{ display: block; width: 100%; height: auto; border-radius: 3px; border: 1px solid var(--ks-rule); }}
+.cs-issue-crop figcaption {{ margin-top: 8px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--ks-text-muted); }}
+
+/* Persona grid */
+.cs-persona-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 12px; }}
+.cs-persona-card {{
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--ks-paper-raised);
+  border: 1px solid var(--ks-rule);
+}}
+.cs-persona-card h3 {{ margin: 0 0 6px; font-size: 14px; font-weight: 600; color: var(--ks-ink); }}
+.cs-persona-card p {{ margin: 0; font-size: 13px; color: var(--ks-text); }}
+
+/* Visual defect crops grid */
+.cs-defect-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; }}
+.cs-defect-card {{
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--ks-paper-raised);
+  border: 1px solid var(--ks-rule);
+  min-width: 0;
+  transition: border-color 140ms var(--ks-ease);
+}}
+.cs-defect-card.is-highlight {{ border-color: var(--ks-patina-deep); }}
+.cs-defect-head {{ display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }}
+.cs-defect-head h3 {{ margin: 0; font-size: 14px; font-weight: 600; color: var(--ks-ink); }}
+.cs-pin-badge {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-family: var(--ks-mono);
+  font-size: 11px;
+  font-weight: 700;
+}}
+.cs-pin-badge.is-gold {{ background: var(--ks-kinpaku); color: var(--ks-on-gold); }}
+.cs-pin-badge.is-patina {{ background: var(--ks-patina-deep); color: var(--ks-paper-raised); }}
+.cs-vp-tag {{ font-size: 11px; color: var(--ks-text-muted); text-transform: uppercase; }}
+.cs-sel-row {{ display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px; margin-bottom: 6px; }}
+.cs-sel {{ font-family: var(--ks-mono); font-size: 12px; color: var(--ks-patina-deep); overflow-wrap: anywhere; }}
+.cs-rule-id {{ font-size: 11px; color: var(--ks-text-muted); }}
+.cs-evidence {{ margin: 0 0 10px; font-size: 13px; color: var(--ks-text); overflow-wrap: anywhere; }}
+.cs-after-note {{ margin: 0 0 10px; font-size: 12px; color: var(--ks-patina-deep); font-weight: 500; }}
+.cs-crop-single {{ margin: 0; }}
+.cs-crop-single img {{ display: block; max-width: 100%; max-height: 220px; width: auto; height: auto; border-radius: 3px; border: 1px solid var(--ks-rule); }}
+.cs-crop-pair {{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }}
+.cs-crop-pair figure {{ margin: 0; }}
+.cs-crop-pair img {{ display: block; width: 100%; height: auto; margin-top: 6px; border-radius: 3px; border: 1px solid var(--ks-rule); }}
+.cs-status-resolved {{ color: var(--ks-patina-deep); margin-left: 4px; }}
+.cs-status-open {{ color: var(--ks-vermilion); margin-left: 4px; }}
+
+@media (max-width: 860px) {{
+  .cs-shell {{ padding: 16px 16px 56px; }}
+  .cs-masthead {{ grid-template-columns: minmax(0, 1fr); }}
+  .cs-score-block {{ align-items: flex-start; }}
+  .cs-issue-card {{ grid-template-columns: minmax(0, 1fr); }}
+  .cs-defect-grid {{ grid-template-columns: minmax(0, 1fr); }}
+  .cs-btn-primary, .cs-btn-secondary, .cs-btn-quiet, .cs-btn-cap {{ min-height: 44px; }}
+}}
+@media (prefers-reduced-motion: reduce) {{
+  *, *::before, *::after {{ transition: none !important; scroll-behavior: auto !important; }}
+}}
+</style>
 </head>
 <body>
-  <header class="topbar">
+<div class="cs-shell">
+  <header class="cs-masthead">
     <div>
-      <h1>Visual Critique Sheet: {page_title}</h1>
-      <div class="sub">{target_label}</div>
+      <div class="cs-brand-row">
+        <svg class="cs-mark" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M5 2.5 L13.5 2.5 L5.5 21.5 L5 21.5 Q2.5 21.5 2.5 19 L2.5 5 Q2.5 2.5 5 2.5 Z"/><path d="M16.5 2.5 L19 2.5 Q21.5 21.5 21.5 5 L21.5 19 Q21.5 21.5 19 21.5 L8.5 21.5 Z"/></svg>
+        <span class="cs-wordmark">Impeccable</span>
+        <span class="cs-brand-sep" aria-hidden="true">/</span>
+        <span class="cs-eyebrow">Critique</span>
+      </div>
+      <h1 class="cs-title">{title_esc}</h1>
+      <div class="cs-meta-row">
+        {meta_target_html}
+        {ts_html}
+        {provenance_html}
+      </div>
     </div>
-    <div class="tabs">
-      <button type="button" class="tab-btn active" data-tab="critique">Critique &amp; Lenses ({total})</button>
-      {proof_tab_btn}
-    </div>
-    <div class="counts">{p0} P0 &middot; {p1} P1 &middot; {p2} P2</div>
+    {masthead_score_html}
   </header>
 
-  <section id="view-critique">
-    <div class="toolbar">
-      <div class="lenses" role="group" aria-label="Visual lenses">{lens_buttons}</div>
-      <label class="pins-toggle"><input type="checkbox" id="pins-check" checked> Show pins</label>
-    </div>
-    <main class="workspace">
-      <div class="specimen-wrap">
-        <img id="specimen-img" src="{first_lens_url}" alt="Page specimen">
-        <div class="pins-layer" id="pins-layer">{pins_html}</div>
-      </div>
-      <div class="cards">{cards_html}</div>
-    </main>
-  </section>
+  <nav class="cs-nav" aria-label="Critique sections">
+    <div class="cs-nav-links">{nav_html}</div>
+    <button type="button" class="cs-btn-primary" data-copy="{copy_all_esc}">Copy for your agent</button>
+  </nav>
 
-  {proof_section}
+  {mode_banner_html}
+  <main>
+    {visual_stage_html}
+    {critique_sections_html}
+    {evidence_section_html}
+  </main>
+</div>
 
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script>
+(() => {{
+  const LENS_COPY = {{
+    original: 'Original rendered capture with numbered detector pins.',
+    squint: 'Squint: removes fine detail to test visual hierarchy and focal dominance.',
+    notan: 'Notan: reduces the page to light and dark masses to check value structure.',
+    weight: 'Weight: maps visual density across the grid to reveal crowding and dead space.',
+    deuteranopia: 'Colour-blind (deuteranopia): checks whether meaning survives without red-green distinction.',
+    older: 'Older eyes: simulates presbyopia blur and lens yellowing to test small or faint copy.',
+  }};
 
-  <script>
-    const LENSES = {lenses_js};
-    const img = document.getElementById('specimen-img');
-    const pinsLayer = document.getElementById('pins-layer');
-    const toast = document.getElementById('toast');
-    let toastTimer = null;
-    function notify(msg) {{
-      toast.textContent = msg;
-      toast.classList.add('show');
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => toast.classList.remove('show'), 2200);
+  let activeVp = 'desktop';
+  let activeLens = 'original';
+  let showingAfter = false;
+
+  const imgFor = (vp) => document.getElementById(vp === 'phone' ? 'img-phone' : 'img-desktop');
+  const applyStage = () => {{
+    const dFrame = document.getElementById('stage-desktop');
+    const pFrame = document.getElementById('stage-phone');
+    if (dFrame) dFrame.hidden = activeVp !== 'desktop';
+    if (pFrame) pFrame.hidden = activeVp !== 'phone';
+    const img = imgFor(activeVp);
+    if (img) {{
+      const key = showingAfter && img.dataset.after ? 'after' : activeLens;
+      if (img.dataset[key]) img.src = img.dataset[key];
     }}
-    document.querySelectorAll('.lens-btn').forEach((btn) => {{
-      btn.addEventListener('click', () => {{
-        const id = btn.dataset.lens;
-        if (LENSES[id]) img.src = LENSES[id];
-        document.querySelectorAll('.lens-btn').forEach((b) => {{
-          const on = b === btn;
-          b.classList.toggle('active', on);
-          b.setAttribute('aria-pressed', on ? 'true' : 'false');
-        }});
+    const cap = document.getElementById('lens-caption');
+    if (cap) {{
+      cap.textContent = showingAfter
+        ? 'Showing After capture (release Space or click to return to Before).'
+        : (LENS_COPY[activeLens] || '');
+    }}
+  }};
+
+  const setVp = (vp) => {{
+    if (vp === 'phone' && !document.getElementById('stage-phone')) return;
+    activeVp = vp;
+    document.querySelectorAll('[data-vp]').forEach((b) => {{
+      const on = b.dataset.vp === vp;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', String(on));
+    }});
+    applyStage();
+  }};
+
+  const setLens = (lens) => {{
+    activeLens = lens;
+    showingAfter = false;
+    document.querySelectorAll('[data-lens]').forEach((b) => {{
+      const on = b.dataset.lens === lens;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', String(on));
+    }});
+    // Keep perception lenses clean by hiding pins automatically outside Original.
+    const showPins = lens === 'original';
+    if (pinsToggle) pinsToggle.setAttribute('aria-checked', String(showPins));
+    document.querySelectorAll('.cs-pins').forEach((el) => el.classList.toggle('is-hidden', !showPins));
+    applyStage();
+  }};
+
+  document.querySelectorAll('[data-vp]').forEach((b) => b.addEventListener('click', () => setVp(b.dataset.vp)));
+  document.querySelectorAll('[data-lens]').forEach((b) => b.addEventListener('click', () => setLens(b.dataset.lens)));
+
+  const LENS_KEYS = ['original', 'squint', 'notan', 'weight', 'deuteranopia', 'older'];
+  window.addEventListener('keydown', (e) => {{
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) return;
+    if (e.key >= '1' && e.key <= '6') {{
+      setLens(LENS_KEYS[Number(e.key) - 1]);
+    }} else if (e.key === 'v' || e.key === 'V') {{
+      setVp(activeVp === 'desktop' ? 'phone' : 'desktop');
+    }} else if ((e.key === 'p' || e.key === 'P') && pinsToggle) {{
+      pinsToggle.click();
+    }}
+  }});
+
+  const pinsToggle = document.getElementById('toggle-pins');
+  if (pinsToggle) {{
+    pinsToggle.addEventListener('click', () => {{
+      const next = pinsToggle.getAttribute('aria-checked') !== 'true';
+      pinsToggle.setAttribute('aria-checked', String(next));
+      document.querySelectorAll('.cs-pins').forEach((el) => el.classList.toggle('is-hidden', !next));
+    }});
+  }}
+
+  const flipBtn = document.getElementById('btn-flip-after');
+  const setFlipLabel = () => {{
+    if (!flipBtn) return;
+    flipBtn.setAttribute('aria-pressed', String(showingAfter));
+    flipBtn.textContent = showingAfter ? 'Showing After (Space)' : 'Show After (Space)';
+  }};
+  if (flipBtn) {{
+    flipBtn.addEventListener('click', () => {{
+      showingAfter = !showingAfter;
+      setFlipLabel();
+      applyStage();
+    }});
+    window.addEventListener('keydown', (e) => {{
+      if (e.code === 'Space' && !e.repeat && !/INPUT|TEXTAREA|BUTTON/.test(document.activeElement?.tagName || '')) {{
+        e.preventDefault();
+        showingAfter = true;
+        setFlipLabel();
+        applyStage();
+      }}
+    }});
+    window.addEventListener('keyup', (e) => {{
+      if (e.code === 'Space' && showingAfter) {{
+        showingAfter = false;
+        setFlipLabel();
+        applyStage();
+      }}
+    }});
+  }}
+
+  const expandAllDefects = () => {{
+    document.querySelectorAll('.cs-defect-card[data-overflow="true"]').forEach((c) => {{
+      c.removeAttribute('data-overflow');
+      c.hidden = false;
+    }});
+    const moreBtn = document.getElementById('btn-show-all-defects');
+    if (moreBtn) moreBtn.hidden = true;
+  }};
+  const moreBtn = document.getElementById('btn-show-all-defects');
+  if (moreBtn) moreBtn.addEventListener('click', expandAllDefects);
+
+  // Click pin -> scroll to defect card
+  document.querySelectorAll('[data-pin-id]').forEach((pin) => {{
+    pin.addEventListener('click', () => {{
+      const card = document.getElementById('defect-' + pin.dataset.pinId);
+      if (!card) return;
+      if (card.hidden) expandAllDefects();
+      card.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
+      card.classList.add('is-highlight');
+      setTimeout(() => card.classList.remove('is-highlight'), 1800);
+    }});
+  }});
+
+  // Click "Show pin" -> scroll to stage and pulse pin
+  document.querySelectorAll('[data-jump-pin]').forEach((btn) => {{
+    btn.addEventListener('click', () => {{
+      if (btn.dataset.jumpVp) setVp(btn.dataset.jumpVp);
+      if (pinsToggle && pinsToggle.getAttribute('aria-checked') !== 'true') pinsToggle.click();
+      const stage = document.getElementById('sec-stage');
+      if (stage) stage.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
+      const pin = document.querySelector('[data-pin-id="' + btn.dataset.jumpPin + '"]');
+      if (pin) {{
+        pin.classList.add('is-pulse');
+        setTimeout(() => pin.classList.remove('is-pulse'), 1600);
+      }}
+    }});
+  }});
+
+  // Filter findings
+  document.querySelectorAll('[data-filter]').forEach((btn) => {{
+    btn.addEventListener('click', () => {{
+      const f = btn.dataset.filter;
+      expandAllDefects();
+      document.querySelectorAll('[data-filter]').forEach((b) => {{
+        const on = b === btn;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', String(on));
+      }});
+      document.querySelectorAll('.cs-defect-card').forEach((card) => {{
+        const show =
+          f === 'all' ||
+          (f === 'ai-tell' && card.dataset.cat === 'ai-tell') ||
+          (f === 'quality' && card.dataset.cat === 'quality') ||
+          (f === 'phone' && card.dataset.vp === 'phone');
+        card.hidden = !show;
       }});
     }});
-    document.getElementById('pins-check').addEventListener('change', (e) => {{
-      pinsLayer.classList.toggle('hidden', !e.target.checked);
+  }});
+
+  // Copy jump-off buttons
+  document.querySelectorAll('[data-copy]').forEach((btn) => {{
+    btn.addEventListener('click', async () => {{
+      const orig = btn.textContent;
+      try {{
+        await navigator.clipboard.writeText(btn.dataset.copy || '');
+        btn.classList.add('is-copied');
+        btn.textContent = 'Copied';
+      }} catch {{
+        btn.textContent = 'Copy unavailable';
+      }}
+      setTimeout(() => {{
+        btn.classList.remove('is-copied');
+        btn.textContent = orig;
+      }}, 1400);
     }});
-    document.querySelectorAll('[data-pin]').forEach((dot) => {{
-      dot.addEventListener('click', () => {{
-        const id = dot.dataset.pin;
-        document.querySelectorAll('.card').forEach((c) => c.classList.remove('focused'));
-        const card = document.getElementById('finding-' + id);
-        if (card) {{
-          card.classList.add('focused');
-          card.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
-        }}
-      }});
-    }});
-    document.querySelectorAll('[data-copy]').forEach((btn) => {{
-      btn.addEventListener('click', async () => {{
-        const text = btn.dataset.copy || '';
-        try {{ await navigator.clipboard.writeText(text); }} catch {{}}
-        notify('Copied to clipboard: ' + text.slice(0, 64));
-      }});
-    }});
-    document.querySelectorAll('.tab-btn').forEach((btn) => {{
-      btn.addEventListener('click', () => {{
-        const tab = btn.dataset.tab;
-        document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
-        document.getElementById('view-critique').hidden = tab !== 'critique';
-        const proof = document.getElementById('view-proof');
-        if (proof) proof.hidden = tab !== 'proof';
-      }});
-    }});
-  </script>
+  }});
+}})();
+</script>
 </body>
 </html>
 "#,
-        page_title = escape_html(page_title),
-        target_label = escape_html(target_label),
-        total = defects.len(),
+        title_esc = esc_html(&page_title),
+        meta_target_html = meta_target
+            .as_deref()
+            .map(|t| format!("<span class=\"cs-mono cs-meta-item\">{}</span>", esc_html(t)))
+            .unwrap_or_default(),
+        nav_html = nav_links.join(""),
+        copy_all_esc = esc_html(&copy_all_text),
     )
 }
 
-fn resolve_target(target: &str, cwd: &Path) -> Result<String, String> {
-    if target.contains("://") {
-        Ok(target.to_string())
-    } else {
-        cwd.join(target)
-            .canonicalize()
-            .map(|p| file_url(&p))
-            .map_err(|_| format!("No page at {target}\n"))
+fn default_out_path(args: &Args, cwd: &Path) -> PathBuf {
+    if let Some(o) = &args.out {
+        let p = Path::new(o);
+        let abs = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            cwd.join(p)
+        };
+        if abs.is_dir() || o.ends_with('/') {
+            return abs.join("critique-sheet.html");
+        }
+        return abs;
     }
-}
-
-fn shown(path: &Path, cwd: &Path) -> String {
-    path.strip_prefix(cwd).unwrap_or(path).display().to_string()
+    if is_markdown_snapshot_path(&args.target) {
+        let p = Path::new(&args.target);
+        let abs = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            cwd.join(p)
+        };
+        return abs.with_extension("html");
+    }
+    cwd.join(".impeccable").join("critique").join("critique-sheet.html")
 }
 
 pub fn run(rest: &[String], io: &mut Io) -> i32 {
     let args = match parse_args(rest) {
         Ok(Some(a)) => a,
         Ok(None) => {
-            io.out(USAGE);
+            let _ = write!(io.stdout, "{USAGE}");
             return 0;
         }
         Err(msg) => {
-            io.err(&msg);
+            let _ = write!(io.stderr, "{msg}");
             return 2;
         }
     };
 
-    let url = match resolve_target(&args.page, &io.cwd) {
-        Ok(u) => u,
-        Err(e) => {
-            io.err(&e);
-            return 2;
+    let cwd = PathBuf::from(&io.cwd);
+    let snapshot: Option<CritiqueSnapshot> = if is_markdown_snapshot_path(&args.target) {
+        let p = Path::new(&args.target);
+        let abs = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            cwd.join(p)
+        };
+        match critique_snapshot::load_snapshot(&abs) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                let _ = writeln!(io.stderr, "{e}");
+                return 1;
+            }
         }
+    } else {
+        None
     };
-    let after_url = match &args.after {
-        Some(a) => match resolve_target(a, &io.cwd) {
+
+    let capture_url = if let Some(ref snap) = snapshot {
+        match resolve_snapshot_viewable_target(snap, args.url.as_deref(), &cwd) {
+            Ok(u) => u,
+            Err(e) => {
+                let _ = writeln!(io.stderr, "{e}");
+                return 1;
+            }
+        }
+    } else {
+        let target_str = args.url.as_deref().unwrap_or(args.target.as_str());
+        match resolve_target_url(target_str, &cwd) {
             Ok(u) => Some(u),
             Err(e) => {
-                io.err(&e);
-                return 2;
+                let _ = writeln!(io.stderr, "{e}");
+                return 1;
+            }
+        }
+    };
+
+    let after_url = match args.after.as_deref() {
+        Some(a) => match resolve_target_url(a, &cwd) {
+            Ok(u) => Some(u),
+            Err(e) => {
+                let _ = writeln!(io.stderr, "{e}");
+                return 1;
             }
         },
         None => None,
     };
 
-    let out_file: PathBuf = match &args.out {
-        Some(o) => {
-            let p = io.cwd.join(o);
-            if p.extension().and_then(|e| e.to_str()) == Some("html") {
-                p
+    let display_target = snapshot
+        .as_ref()
+        .map(|s| {
+            if !s.target.is_empty() {
+                s.target.clone()
             } else {
-                p.join("critique-sheet.html")
+                sanitize_display_url(&args.target)
             }
-        }
-        None => {
-            let d = io.cwd.join(".impeccable").join("critique");
-            impeccable_common::git::ensure_dir_ignored(&d.to_string_lossy(), &["*"]);
-            d.join("critique-sheet.html")
-        }
-    };
-    if let Some(parent) = out_file.parent() {
-        if let Err(e) = std::fs::create_dir_all(parent) {
-            io.err(&format!("Could not create {}: {e}\n", parent.display()));
-            return 1;
-        }
-    }
+        })
+        .unwrap_or_else(|| sanitize_display_url(&args.target));
 
-    let cwd_str = io.cwd.to_string_lossy().into_owned();
-    let home_str = io.env.get("HOME").cloned().unwrap_or_default();
-    let cfg_root = if args.page.contains("://") {
-        cwd_str.clone()
-    } else {
-        find_config_root(&args.page, &cwd_str, &home_str)
-    };
-    let det_cfg = read_detection_config(&cfg_root);
-    let ignored_rules: HashSet<String> = det_cfg
-        .ignore_rules
-        .iter()
-        .map(|r| r.to_ascii_lowercase())
-        .collect();
+    let ignored_rules = load_ignored_rules(&cwd, &io.env);
+    let ignored_set: HashSet<String> = ignored_rules.iter().cloned().collect();
 
-    let all_local = is_local_target(&url) && after_url.as_deref().map_or(true, is_local_target);
-    let mut browser = match if all_local {
-        launch_for_target(&io.env, &url)
-    } else {
-        launch(&io.env)
-    } {
-        Ok(b) => b,
-        Err(e) => {
-            io.err(&format!("critique-sheet needs Chrome or Chromium and found none: {e}\n"));
-            return 1;
-        }
-    };
+    let mut desktop_cap: Option<ViewportCapture> = None;
+    let mut phone_cap: Option<ViewportCapture> = None;
+    let mut defects: Vec<SheetDefect> = Vec::new();
+    let mut capture_note: Option<String> = None;
 
-    let capture_res = (|| -> Result<(SurfaceCapture, Option<SurfaceCapture>), String> {
-        let before = capture_surface(&mut browser, &url, &ignored_rules, &[], false)?;
-        let has_phone_defect = before
-            .defects
-            .iter()
-            .any(|d| str_val(d, "viewport") == "phone");
-        let track_selectors: Vec<String> = before
-            .defects
-            .iter()
-            .filter(|d| str_val(d, "viewport") != "phone")
-            .map(|d| str_val(d, "selector"))
-            .filter(|s| !s.is_empty())
-            .collect();
-        let after_data = if let Some(ref au) = after_url {
-            let after = capture_surface(&mut browser, au, &ignored_rules, &track_selectors, has_phone_defect)?;
-            Some(after)
+    if let Some(ref url) = capture_url {
+        let all_local = is_local_target(url)
+            && after_url.as_deref().is_none_or(is_local_target);
+        let browser_res = if all_local {
+            launch_for_target(&io.env, url)
         } else {
-            None
+            launch(&io.env)
         };
-        Ok((before, after_data))
-    })();
-    browser.close();
-
-    let (before_cap, after_data) = match capture_res {
-        Ok(v) => v,
-        Err(e) => {
-            io.err(&format!("critique-sheet failed: {e}\n"));
-            return 1;
-        }
-    };
-    let base_img = before_cap.desktop_img;
-    let scale = before_cap.desktop_scale;
-    let phone_img = before_cap.phone_img;
-    let phone_scale = before_cap.phone_scale;
-    let title = before_cap.title;
-    let raw_defects = before_cap.defects;
-
-    // Build all 6 deterministic lenses in pure Rust.
-    let lens_images: [(&str, &str, Image); 6] = [
-        ("original", "Original", base_img.clone()),
-        ("squint", "Squint", views::squint(&base_img)),
-        ("notan", "Notan", views::notan(&base_img)),
-        ("weight", "Weight", views::weight(&base_img)),
-        ("deuteranopia", "Colour-blind", views::deuteranopia(&base_img)),
-        ("older-eyes", "Older eyes", views::older_eyes(&base_img)),
-    ];
-    let mut lenses = Vec::with_capacity(6);
-    for (id, label, img) in &lens_images {
-        match encode_data_url(img, 1080) {
-            Ok(url) => lenses.push((*id, *label, url)),
-            Err(e) => {
-                io.err(&format!("Could not encode {id} lens: {e}\n"));
-                return 1;
-            }
-        }
-    }
-
-    let mut defects = Vec::with_capacity(raw_defects.len());
-    let mut ordered_raw = raw_defects;
-    ordered_raw.sort_by_key(|d| match str_val(d, "severity").as_str() {
-        "P0" => 0u8,
-        "P1" => 1u8,
-        _ => 2u8,
-    });
-    for (idx, d) in ordered_raw.iter().enumerate() {
-        let viewport = match str_val(d, "viewport").as_str() {
-            "phone" => "phone".to_string(),
-            _ => "desktop".to_string(),
-        };
-        let arr = d.get("rect").and_then(Value::as_array);
-        let rect = [
-            arr.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(0.0),
-            arr.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0),
-            arr.and_then(|a| a.get(2)).and_then(Value::as_f64).unwrap_or(120.0),
-            arr.and_then(|a| a.get(3)).and_then(Value::as_f64).unwrap_or(48.0),
-        ];
-        let (src_img, src_scale) = if viewport == "phone" {
-            match phone_img.as_ref() {
-                Some(pi) => (pi, phone_scale),
-                None => (&base_img, scale),
-            }
-        } else {
-            (&base_img, scale)
-        };
-        let crop = crop_image(
-            src_img,
-            rect[0] * src_scale,
-            rect[1] * src_scale,
-            rect[2] * src_scale,
-            rect[3] * src_scale,
-            18,
-        );
-        let crop_b64 = match encode_data_url(&crop, 560) {
-            Ok(s) => s,
-            Err(e) => {
-                io.err(&format!("Could not encode crop {}: {e}\n", idx + 1));
-                return 1;
-            }
-        };
-        let selector = str_val(d, "selector");
-        let rule = str_val(d, "rule");
-        let evidence = str_val(d, "evidence");
-
-        let after_crop_b64 = if let Some(ref acap) = after_data {
-            if viewport == "phone" {
-                acap.phone_img.as_ref().and_then(|pimg| {
-                    let ac = crop_image(
-                        pimg,
-                        rect[0] * acap.phone_scale,
-                        rect[1] * acap.phone_scale,
-                        rect[2] * acap.phone_scale,
-                        rect[3] * acap.phone_scale,
-                        18,
-                    );
-                    encode_data_url(&ac, 560).ok()
-                })
-            } else {
-                acap.resolved_after.get(&selector).and_then(|tracked| {
-                    let new_rect = tracked.rect;
-                    let ac = crop_image(
-                        &acap.desktop_img,
-                        new_rect[0] * acap.desktop_scale,
-                        new_rect[1] * acap.desktop_scale,
-                        new_rect[2] * acap.desktop_scale,
-                        new_rect[3] * acap.desktop_scale,
-                        18,
-                    );
-                    encode_data_url(&ac, 560).ok()
-                })
-            }
-        } else {
-            None
-        };
-
-        let after_evidence = after_data.as_ref().map(|acap| {
-            if viewport == "phone" {
-                if let Some(still) = acap.defects.iter().find(|ad| str_val(ad, "rule") == rule) {
-                    format!("Still failing: {}", str_val(still, "evidence"))
-                } else {
-                    "Resolved".to_string()
-                }
-            } else {
-                let tracked = acap.resolved_after.get(&selector);
-                let still = acap.defects.iter().find(|ad| {
-                    if str_val(ad, "rule") != rule {
-                        return false;
+        match browser_res {
+            Ok(mut browser) => {
+                match capture_viewport_stage(
+                    &mut browser,
+                    url,
+                    after_url.as_deref(),
+                    "desktop",
+                    DESKTOP_W,
+                    DESKTOP_H,
+                    &ignored_rules,
+                    &ignored_set,
+                    1,
+                ) {
+                    Ok((d_cap, d_defects)) => {
+                        let next_id = 1 + d_defects.len();
+                        desktop_cap = Some(d_cap);
+                        defects.extend(d_defects);
+                        if let Ok((p_cap, p_defects)) = capture_viewport_stage(
+                            &mut browser,
+                            url,
+                            after_url.as_deref(),
+                            "phone",
+                            PHONE_W,
+                            PHONE_H,
+                            &ignored_rules,
+                            &ignored_set,
+                            next_id,
+                        ) {
+                            phone_cap = Some(p_cap);
+                            defects.extend(p_defects);
+                        }
                     }
-                    let ad_sel = str_val(ad, "selector");
-                    ad_sel == selector
-                        || tracked.is_some_and(|t| t.matched_after_selectors.contains(&ad_sel))
-                });
-                if let Some(s) = still {
-                    format!("Still failing: {}", str_val(s, "evidence"))
-                } else if tracked.is_none() {
-                    "Element removed or moved off-viewport".to_string()
-                } else {
-                    "Resolved".to_string()
+                    Err(e) => {
+                        if snapshot.is_some() {
+                            capture_note = Some(format!(
+                                "Browser capture skipped ({e}); full design critique report rendered below."
+                            ));
+                        } else {
+                            let _ = writeln!(io.stderr, "{e}");
+                            return 1;
+                        }
+                    }
                 }
             }
-        });
-
-        let fix_prompt = format!(
-            "Fix {rule} on {selector} in {}: {evidence}",
-            args.page
+            Err(e) => {
+                if snapshot.is_some() {
+                    capture_note = Some(format!(
+                        "Headless browser unavailable ({e}); full design critique report rendered below."
+                    ));
+                } else {
+                    let _ = writeln!(io.stderr, "Browser launch failed: {e}");
+                    return 1;
+                }
+            }
+        }
+    } else if snapshot.is_some() {
+        capture_note = Some(
+            "No viewable URL or HTML file was passed (--url); full design critique report rendered without browser captures."
+                .to_string(),
         );
-        defects.push(SheetDefect {
-            id: idx + 1,
-            severity: str_val(d, "severity"),
-            rule,
-            viewport,
-            title: str_val(d, "title"),
-            selector,
-            evidence,
-            diagnosis: str_val(d, "diagnosis"),
-            fix_prompt,
-            rect,
-            crop_b64,
-            after_crop_b64,
-            after_evidence,
-        });
     }
 
-    let after_count = after_data.as_ref().map(|acap| acap.defects.len());
-    let html = render_sheet_html(
-        &title,
-        &args.page,
-        &lenses,
+    // Sort deterministic defects by severity then viewport (desktop before phone), then renumber.
+    defects.sort_by(|a, b| {
+        severity_rank(&a.severity)
+            .cmp(&severity_rank(&b.severity))
+            .then_with(|| {
+                let va = if a.viewport == "desktop" { 0 } else { 1 };
+                let vb = if b.viewport == "desktop" { 0 } else { 1 };
+                va.cmp(&vb)
+            })
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    for (i, d) in defects.iter_mut().enumerate() {
+        d.id = i + 1;
+    }
+
+    let html = render_html_sheet(
+        &display_target,
+        snapshot.as_ref(),
+        desktop_cap.as_ref(),
+        phone_cap.as_ref(),
         &defects,
-        args.after.as_deref(),
-        after_count,
+        after_url.is_some(),
+        capture_note.as_deref(),
     );
 
-    if let Err(e) = std::fs::write(&out_file, &html) {
-        io.err(&format!("Could not write {}: {e}\n", out_file.display()));
+    let out_path = default_out_path(&args, &cwd);
+    if let Some(parent) = out_path.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            let _ = writeln!(
+                io.stderr,
+                "Failed to create output directory {}: {e}",
+                parent.display()
+            );
+            return 1;
+        }
+    }
+    if let Err(e) = std::fs::write(&out_path, &html) {
+        let _ = writeln!(
+            io.stderr,
+            "Failed to write critique sheet {}: {e}",
+            out_path.display()
+        );
         return 1;
     }
 
-    let rel = shown(&out_file, &io.cwd);
+    let resolved_count = defects.iter().filter(|d| d.after_resolved == Some(true)).count();
+    let remaining_count = defects.iter().filter(|d| d.after_resolved == Some(false)).count();
+
     if args.json {
         let payload = json!({
-            "sheet": rel,
-            "target": args.page,
-            "after": args.after,
-            "defects": defects.len(),
-            "afterDefects": after_count,
-            "lenses": lenses.iter().map(|(id, _, _)| *id).collect::<Vec<_>>(),
-            "bytes": html.len(),
+            "target": display_target,
+            "sheet": out_path.display().to_string(),
+            "mode": if snapshot.is_some() { "critique-snapshot" } else { "deterministic-only" },
+            "hasVisualCapture": desktop_cap.is_some(),
+            "healthScore": snapshot.as_ref().and_then(|s| s.total_score),
+            "maxScore": snapshot.as_ref().map(|s| s.max_score),
+            "priorityIssues": snapshot.as_ref().map(|s| s.priority_issues.len()).unwrap_or(0),
+            "detectorFindings": defects.len(),
+            "after": after_url.as_ref().map(|_| json!({
+                "resolved": resolved_count,
+                "remaining": remaining_count,
+            })),
         });
-        io.out(&format!("{}\n", serde_json::to_string_pretty(&payload).unwrap()));
+        let _ = writeln!(io.stdout, "{}", serde_json::to_string_pretty(&payload).unwrap());
     } else {
-        io.out(&format!("sheet: {rel}\n"));
-        io.out(&format!("defects: {}\n", defects.len()));
-        if let Some(ac) = after_count {
-            io.out(&format!("after: {ac}\n"));
-        }
+        let _ = writeln!(io.stdout, "Visual sheet: {}", out_path.display());
     }
     0
 }
@@ -1286,178 +2367,246 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_args_validates_flags() {
-        assert_eq!(parse_args(&["--help".into()]).unwrap(), None);
-        let parsed = parse_args(&[
-            "before.html".into(),
+    fn parses_snapshot_and_url_flags() {
+        let args = parse_args(&[
+            "critique.md".into(),
+            "--url".into(),
+            "http://localhost:4321".into(),
             "--after".into(),
             "after.html".into(),
             "--out".into(),
-            "out/sheet.html".into(),
+            "out.html".into(),
             "--json".into(),
         ])
         .unwrap()
         .unwrap();
-        assert_eq!(parsed.page, "before.html");
-        assert_eq!(parsed.after.as_deref(), Some("after.html"));
-        assert_eq!(parsed.out.as_deref(), Some("out/sheet.html"));
-        assert!(parsed.json);
-
-        assert!(parse_args(&[]).is_err());
-        assert!(parse_args(&["before.html".into(), "--after".into()]).is_err());
-        assert!(parse_args(&["before.html".into(), "--unknown".into()]).is_err());
+        assert_eq!(args.target, "critique.md");
+        assert_eq!(args.url.as_deref(), Some("http://localhost:4321"));
+        assert_eq!(args.after.as_deref(), Some("after.html"));
+        assert_eq!(args.out.as_deref(), Some("out.html"));
+        assert!(args.json);
     }
 
     #[test]
-    fn crop_image_clamps_safely_and_preserves_pixels() {
-        let mut img = raster::create_image(100, 80, [10, 20, 30, 255]);
-        raster::fill_rect(&mut img, 40.0, 30.0, 20.0, 15.0, [200.0, 100.0, 50.0, 255.0]);
-        let c = crop_image(&img, 40.0, 30.0, 20.0, 15.0, 5);
-        assert_eq!((c.width, c.height), (30, 25));
-        // Center pixel inside crop should be the painted orange.
-        let o = (12 * c.width + 15) * 4;
-        assert_eq!(&c.data[o..o + 3], &[200, 100, 50]);
+    fn generated_kinpaku_sheet_carries_full_critique_and_passes_static_detector_with_zero_findings() {
+        let md = r#"---
+target: site/pages/index.astro
+title: Impeccable Homepage
+total_score: 31
+max_score: 40
+p0_count: 0
+p1_count: 1
+p2_count: 1
+timestamp: 2026-12-15T18:00:00Z
+slug: site-pages-index-astro
+---
+Method: dual-agent (A: design · B: detector)
 
-        // Out-of-bounds rect clamps cleanly without panic.
-        let edge = crop_image(&img, -20.0, 75.0, 40.0, 50.0, 10);
-        assert!(edge.width >= 1 && edge.height >= 1);
-    }
+## Design Health Score
 
-    #[test]
-    fn generated_sheet_html_passes_detector_with_zero_slop() {
-        let stub_img = raster::create_image(64, 40, [240, 240, 240, 255]);
-        let url = encode_data_url(&stub_img, 64).unwrap();
-        let lenses = vec![
-            ("original", "Original", url.clone()),
-            ("squint", "Squint", url.clone()),
-            ("notan", "Notan", url.clone()),
-            ("weight", "Weight", url.clone()),
-            ("deuteranopia", "Colour-blind", url.clone()),
-            ("older-eyes", "Older eyes", url.clone()),
-        ];
-        let defects = vec![SheetDefect {
-            id: 1,
-            severity: "P0".into(),
-            rule: "low-contrast".into(),
-            viewport: "desktop".into(),
-            title: "Low-contrast subtitle".into(),
-            selector: "#x$(touch /tmp/proof)".into(),
-            evidence: "Contrast 2.3:1 (needs 4.5:1)".into(),
-            diagnosis: "Subtitle fails WCAG AA.".into(),
-            fix_prompt: "Fix low-contrast on #sub".into(),
-            rect: [40.0, 120.0, 420.0, 44.0],
-            crop_b64: url.clone(),
-            after_crop_b64: Some(url),
-            after_evidence: Some("Resolved".into()),
-        }];
-        let html = render_sheet_html("Kestrel", "before.html", &lenses, &defects, Some("after.html"), Some(0));
-        assert!(html.contains("Colour-blind"));
-        assert!(html.contains("Before / After Proof"));
-        assert!(html.contains("Copy Fix Prompt"));
-        // Shell safety & valid CLI commands.
-        let live_cmd = build_live_command("#x$(touch /tmp/proof)", "before.html");
-        assert!(live_cmd.contains("--boot --open --target 'before.html' --selector '#x$(touch /tmp/proof)'"));
-        assert_eq!(build_ignore_command("low-contrast"), "impeccable ignores add-rule 'low-contrast'");
-        assert_eq!(shell_single_quote("a'b$(c)"), "'a'\\''b$(c)'");
+| # | Heuristic | Score | Key Issue |
+|---|-----------|-------|-----------|
+| 1 | Visibility of System Status | 3/4 | Scroll reveal pops late |
+| 6 | Recognition Rather Than Recall | 2/4 | Wheel hides 18 commands |
+| **Total** | | **31/40** | **Good** |
 
-        let findings = impeccable_html::detect_html_source(&html, Path::new("critique-sheet.html"), &Default::default());
+## Design Specificity Verdict
+
+**LLM assessment:** Distinctively authored in Paper and Instruments.
+
+## Overall Impression
+
+Confident page with one readability weak spot in the command wheel.
+
+## What's Working
+
+1. Strong chroma-0 paper hierarchy with gold jewelry accents.
+
+## Priority Issues
+
+### [F1 · P1] Command wheel buries off-focus items at 1.4:1 contrast
+
+**Why it matters:** Off-focus commands fail WCAG AA and hide the vocabulary.
+
+**Fix:** Raise off-focus opacity floor to 0.65 so all items clear 4.5:1.
+
+**Suggested command:** `/impeccable polish`
+
+## Persona Red Flags
+
+**Jordan (First-Timer):** Cannot scan the command wheel on first visit.
+
+## Questions to Consider
+
+- Should the Periodic view be the default?
+"#;
+        let snap = critique_snapshot::parse_snapshot_str(md, "sample.md");
+        let html = render_html_sheet(
+            "site/pages/index.astro",
+            Some(&snap),
+            None,
+            None,
+            &[],
+            false,
+            Some("Test snapshot without capture."),
+        );
+        // Must contain full design-director critique sections
+        assert!(html.contains("Nielsen's 10 usability heuristics"));
+        assert!(html.contains("31"));
+        assert!(html.contains("Command wheel buries off-focus items"));
+        assert!(html.contains("Copy /impeccable polish"));
+        assert!(html.contains("Jordan (First-Timer)"));
+        assert!(html.contains("Should the Periodic view be the default?"));
+        // Must use Kinpaku tokens and zero serif fonts
+        assert!(html.contains("--ks-paper"));
+        assert!(html.contains("--ks-kinpaku"));
+        assert!(!html.contains("Georgia"));
+        assert!(!html.contains("Newsreader"));
+        assert!(!html.contains("Fraunces"));
+
+        // Practice what we preach: 0 findings from Impeccable's static HTML detector
+        let findings = impeccable_html::detect_html_source(
+            &html,
+            Path::new("critique-sheet.html"),
+            &impeccable_html::DetectHtmlOptions::default(),
+        );
         assert!(
             findings.is_empty(),
-            "generated critique-sheet HTML must have 0 detector findings, got: {findings:?}"
+            "Generated critique sheet must pass static detector with 0 findings, got: {:?}",
+            findings.iter().map(|f| (&f.antipattern, &f.snippet)).collect::<Vec<_>>()
         );
     }
 
     #[test]
-    fn real_browser_critique_sheet_builds_crops_lenses_and_proof() {
-        let env: std::collections::HashMap<String, String> = std::env::vars().collect();
-        if impeccable_browser::discovery::find_browser(&env).is_err() {
-            return;
-        }
-        let dir = std::env::temp_dir().join(format!("impeccable-sheet-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    fn shell_single_quote_escapes_embedded_quotes() {
+        assert_eq!(shell_single_quote("a'b"), "'a'\\''b'");
+    }
 
-        let before = r#"<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Before Demo</title><style>
-          body { margin: 0; padding: 24px; background: #ffffff; color: #111111; font-family: sans-serif; }
-          #sub { color: #c8c8c8; font-size: 14px; }
-          .md\:flex { width: 26px; height: 24px; font-size: 10px; padding: 0; }
-          #hero { background: linear-gradient(135deg, #0b0b0d, #1f2430); color: #ffffff; padding: 20px; }
-          #hidden { opacity: 0; }
-          #hidden p { color: #e2e2e2; }
-        </style></head><body>
-          <section id="hero"><h1>White text on dark gradient</h1></section>
-          <p id="sub">Faint low-contrast subtitle</p>
-          <button class="md:flex">A</button>
-          <button class="md:flex">B</button>
-          <div id="hidden"><p>Invisible faint copy</p></div>
-        </body></html>"#;
+    #[test]
+    fn headless_snapshot_plus_after_proof_and_rendered_self_check() {
+        let tmp = std::env::temp_dir().join(format!("impeccable-cs-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let before_html = tmp.join("before.html");
+        let after_html = tmp.join("after.html");
+        let snap_md = tmp.join("2026-12-15T18-00-00Z__demo-page.md");
+        let out_html = tmp.join("2026-12-15T18-00-00Z__demo-page.html");
 
-        let after = r#"<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>After Demo</title><style>
-          body { margin: 0; padding: 24px; background: #ffffff; color: #111111; font-family: sans-serif; }
-          #spacer { height: 140px; }
-          #sub { color: #333333; font-size: 16px; }
-          .md\:flex { min-width: 48px; min-height: 44px; font-size: 14px; padding: 10px 16px; background: #111; color: #fff; border: 0; }
-          #hero { background: linear-gradient(135deg, #0b0b0d, #1f2430); color: #ffffff; padding: 20px; }
-        </style></head><body>
-          <section id="hero"><h1>White text on dark gradient</h1></section>
-          <div id="spacer"></div>
-          <p id="sub">Crisp readable subtitle moved down</p>
-          <button class="md:flex">Continue A</button>
-        </body></html>"#;
+        std::fs::write(
+            &before_html,
+            r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Demo</title><style>
+body{margin:0;font-family:sans-serif;background:#fff;color:#111;padding:24px;}
+.faint{color:#d0d0d0;font-size:10px;}
+.tiny-btn{width:20px;height:20px;font-size:10px;background:#eee;color:#111;border:0;}
+.hero-title{background:linear-gradient(90deg,#7c3aed,#06b6d4);-webkit-background-clip:text;color:transparent;font-size:40px;}
+</style></head><body>
+<h1 class="hero-title">Welcome to the Future</h1>
+<p class="faint">Hard to read low contrast tiny caption text on white paper.</p>
+<button class="tiny-btn">Go</button>
+</body></html>"#,
+        )
+        .unwrap();
 
-        std::fs::write(dir.join("before.html"), before).unwrap();
-        std::fs::write(dir.join("after.html"), after).unwrap();
+        std::fs::write(
+            &after_html,
+            r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Demo</title><style>
+body{margin:0;font-family:sans-serif;background:#f9f9f9;color:#1a1a1a;padding:24px;line-height:1.5;}
+.faint{color:#333;font-size:15px;}
+.tiny-btn{min-width:48px;min-height:44px;padding:0 16px;font-size:14px;background:#1a1a1a;color:#fff;border:0;border-radius:6px;}
+.hero-title{color:#111;font-size:36px;}
+</style></head><body>
+<h1 class="hero-title">Acoustic Console</h1>
+<p class="faint">Clear body copy meeting WCAG AA contrast on neutral paper.</p>
+<button class="tiny-btn">Continue</button>
+</body></html>"#,
+        )
+        .unwrap();
 
-        let out_path = dir.join("sheet.html");
-        let (mut io, cap) = Io::captured("", dir.clone(), env.clone());
+        std::fs::write(
+            &snap_md,
+            r#"---
+target: before.html
+title: Demo Page
+total_score: 22
+max_score: 40
+p0_count: 0
+p1_count: 2
+timestamp: 2026-12-15T18-00-00Z
+slug: demo-page
+---
+Method: dual-agent (A: design · B: detector)
+
+## Design Health Score
+
+| # | Heuristic | Score | Key Issue |
+|---|-----------|-------|-----------|
+| 1 | Visibility of System Status | 3/4 | Clear state |
+| 8 | Aesthetic and Minimalist Design | 2/4 | Gradient hero text and low contrast caption |
+| **Total** | | **22/40** | **Acceptable** |
+
+## Design Specificity Verdict
+
+**LLM assessment:** Generic AI gradient headline paired with unreadable caption text.
+
+## Priority Issues
+
+### [F1 · P1] Low contrast tiny caption text fails WCAG AA
+
+**Why it matters:** Users cannot read `.faint` at 10px `#d0d0d0` on white.
+
+**Fix:** Raise `.faint` to 15px `#333333`.
+
+**Suggested command:** `/impeccable polish`
+
+## Persona Red Flags
+
+**Sam (Accessibility-dependent):** Fails both contrast and touch-target minimums on `.tiny-btn`.
+"#,
+        )
+        .unwrap();
+
+        let (mut io, out) = Io::captured("", tmp.clone(), impeccable_common::process_env());
         let code = run(
             &[
-                "before.html".into(),
+                snap_md.to_string_lossy().to_string(),
+                "--url".into(),
+                before_html.to_string_lossy().to_string(),
                 "--after".into(),
-                "after.html".into(),
-                "--out".into(),
-                out_path.display().to_string(),
+                after_html.to_string_lossy().to_string(),
                 "--json".into(),
             ],
             &mut io,
         );
-        let stderr = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
-        assert_eq!(code, 0, "stderr: {stderr}");
-        let stdout = String::from_utf8_lossy(&cap.stdout.borrow()).into_owned();
-        let val: Value = serde_json::from_str(&stdout).unwrap();
-        // #sub low-contrast + BOTH distinct md:flex buttons (escaped & disambiguated) => >= 3 defects
-        assert!(val["defects"].as_u64().unwrap() >= 3, "expected >=3 distinct defects, got {val}");
-        assert_eq!(val["afterDefects"].as_u64().unwrap(), 0);
-        assert_eq!(val["lenses"].as_array().unwrap().len(), 6);
+        let stderr_s = String::from_utf8_lossy(&out.stderr.borrow()).to_string();
+        let stdout_s = String::from_utf8_lossy(&out.stdout.borrow()).to_string();
+        assert_eq!(code, 0, "stderr: {stderr_s}");
+        assert!(out_html.exists(), "should default output alongside snapshot");
+        let parsed: Value = serde_json::from_str(&stdout_s).expect("valid json output");
+        assert_eq!(parsed["mode"], "critique-snapshot");
+        assert_eq!(parsed["hasVisualCapture"], true);
+        assert_eq!(parsed["healthScore"], 22);
+        assert!(parsed["detectorFindings"].as_u64().unwrap_or(0) >= 2);
+        assert!(parsed["after"]["resolved"].as_u64().unwrap_or(0) >= 2);
 
-        let html = std::fs::read_to_string(&out_path).unwrap();
-        assert!(html.contains("data:image/png;base64,"));
-        assert!(html.contains("Before / After Crop Proof"));
-        assert!(html.contains("impeccable ignores add-rule"));
-        // Second button was removed in after.html -> must render no-matching-region instead of stale coords.
-        assert!(html.contains("No matching region captured"));
+        let rendered = std::fs::read_to_string(&out_html).unwrap();
+        assert!(rendered.contains("data:image/png;base64,"));
+        assert!(rendered.contains("Show After"));
+        assert!(rendered.contains("Resolved"));
+        assert!(rendered.contains("Low contrast tiny caption text fails WCAG AA"));
 
-        // Verify saved .impeccable/config.json ignoreRules actually suppresses matching findings.
-        std::fs::create_dir_all(dir.join(".impeccable")).unwrap();
-        std::fs::write(
-            dir.join(".impeccable").join("config.json"),
-            r#"{"detector":{"ignoreRules":["low-contrast","small-tap-target","undersized-text"]}}"#,
-        )
-        .unwrap();
-        let (mut io2, cap2) = Io::captured("", dir.clone(), env);
-        let code2 = run(
-            &[
-                "before.html".into(),
-                "--out".into(),
-                dir.join("ignored.html").display().to_string(),
-                "--json".into(),
-            ],
-            &mut io2,
-        );
-        assert_eq!(code2, 0, "stderr: {}", String::from_utf8_lossy(&cap2.stderr.borrow()));
-        let val2: Value = serde_json::from_str(&String::from_utf8_lossy(&cap2.stdout.borrow())).unwrap();
-        assert_eq!(val2["defects"].as_u64().unwrap(), 0, "saved ignores should suppress all findings: {val2}");
-
-        let _ = std::fs::remove_dir_all(&dir);
+        // Self-check our own generated sheet in real headless Chrome at 1440px AND 390px!
+        let mut browser = launch_for_target(&io.env, &file_url(&out_html)).expect("browser launch");
+        let req = EvidenceRequest { screenshot: false, ..Default::default() };
+        for (vp_w, vp_h) in [(1440, 900), (390, 844)] {
+            let mut opts = ScanOptions::default();
+            opts.viewport = Some((vp_w, vp_h));
+            let (self_findings, _) = detect_url_evidence(&mut browser, &file_url(&out_html), &opts, "load", 200, &req)
+                .expect("self detect");
+            assert!(
+                self_findings.is_empty(),
+                "Generated Kinpaku critique sheet must pass real headless detector at {vp_w}x{vp_h} with 0 findings, got: {:?}",
+                self_findings.iter().map(|f| (&f.antipattern, &f.snippet)).collect::<Vec<_>>()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

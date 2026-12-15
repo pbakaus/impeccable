@@ -195,6 +195,7 @@ Save the report to `.impeccable/critique/` so `{{command_prefix}}impeccable poli
    > **Trend for `<slug>` (last 5 runs): 24 → 28 → 32 → 29 → 32 (out of 40)**
    > Wrote `.impeccable/critique/<filename>`.
    When entries have different `max_score` values (missing counts as 40), print each denominator (`24/32 → 30/40`) and note the heuristic sets differed. On the first run, say `"First run for this target, no trend yet."` Persistence errors never block closing the run.
+5. **Visual sheet** (web, best effort): if a viewable URL or HTML file was inspected, run `{{scripts_path}}/impeccable critique-sheet '<saved-md>' --url '<url-or-file>'` and echo `Visual sheet: <path>` under `Wrote ...`; skip on error.
 
 ### Ask the User
 
