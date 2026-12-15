@@ -677,6 +677,119 @@ describe('Live pill', () => {
     }, source('content/content-script.js'));
     assert.deepEqual(excluded, [[true, false], [true, false]]);
   });
+
+  it('drops collapsed, hidden, overflowing and no-op variants at 0ms, honors visual drop replies, and excludes secret fields from voice routing', async () => {
+    const res = await pill(async () => {
+      const { render } = globalThis.ImpeccableLive;
+      const geomResults = {
+        healthy: render.checkGeometry({ width: 320, height: 180, clientWidth: 320, scrollWidth: 320 }),
+        collapsed: render.checkGeometry({ width: 0, height: 180, clientWidth: 0, scrollWidth: 0 }),
+        hidden: render.checkGeometry({ width: 320, height: 180, clientWidth: 320, scrollWidth: 320, hidden: true }),
+        overflow: render.checkGeometry({ width: 320, height: 180, clientWidth: 320, scrollWidth: 420 }),
+        scrollableOk: render.checkGeometry({ width: 320, height: 180, clientWidth: 320, scrollWidth: 640, scrollableX: true }),
+        baselineOk: render.checkGeometry({ width: 320, height: 180, clientWidth: 320, scrollWidth: 420, originalOverflowX: 100 }),
+        noOp: render.checkGeometry({ width: 320, height: 180, clientWidth: 320, scrollWidth: 320, matchedEdits: 0, hasCssChange: false }),
+      };
+
+      // Add a secret field and a normal button so collectVoiceElements proves secret exclusion.
+      document.body.insertAdjacentHTML(
+        'beforeend',
+        '<section id="auth-box" style="margin:20px"><input id="secret-pwd" type="password" aria-label="Master password" value="hunter2" style="width:120px;height:24px"><button id="public-cta" style="width:120px;height:32px">Upgrade now</button></section>',
+      );
+      const { elements } = ImpeccableLive.pill.collectVoiceElements();
+      const hasSecretEl = elements.some((e) => e.label.includes('Master password') || e.role === 'input');
+      const ctaEntry = elements.find((e) => e.label === 'Upgrade now');
+
+      // Test routeVoice selects the matched non-secret element via the live port.
+      const voiceRequests = [];
+      let voiceListener = null;
+      ImpeccableLive.connect = () => ({
+        onMessage: { addListener(fn) { voiceListener = fn; } },
+        onDisconnect: { addListener() {} },
+        postMessage(m) {
+          if (m.voiceElement) {
+            voiceRequests.push(m.voiceElement);
+            setTimeout(() => voiceListener({ voiceElement: { id: m.voiceElement.id, ref: ctaEntry.ref, confidence: 0.96 } }), 0);
+          } else if (m.snap) {
+            setTimeout(() => voiceListener({ snap: null }), 0);
+          }
+        },
+        disconnect() {},
+      });
+      ImpeccableLive.pill.close();
+      ImpeccableLive.pill.start();
+      const routed = await ImpeccableLive.pill.routeVoice('the upgrade button');
+      const pickedId = routed.element?.id ?? null;
+      document.getElementById('auth-box')?.remove();
+      return { geomResults, hasSecretEl, ctaFound: Boolean(ctaEntry), voiceCount: voiceRequests.length, pickedId };
+    });
+    assert.deepEqual(res.geomResults, {
+      healthy: null,
+      collapsed: 'collapsed',
+      hidden: 'hidden',
+      overflow: 'horizontal-overflow',
+      scrollableOk: null,
+      baselineOk: null,
+      noOp: 'no-op',
+    });
+    assert.equal(res.hasSecretEl, false, 'secret password fields and wrappers are omitted from voice elements');
+    assert.equal(res.ctaFound, true);
+    assert.equal(res.voiceCount, 1);
+    assert.equal(res.pickedId, 'public-cta');
+  });
+
+  it('drops deterministic broken variants and visual variantCheck drop replies during streaming', async () => {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1024, height: 700 });
+    await page.setRequestInterception(true);
+    page.on('request', (r) => (r.url().startsWith('http://app.test/') ? r.respond({ status: 200, contentType: 'text/html', body: PAGE }) : r.abort()));
+    try {
+      await page.goto('http://app.test/');
+      for (const file of ['sanitize', 'edits', 'capture', 'render', 'outbound', 'pill']) {
+        await page.addScriptTag({ content: source(`account/live/${file}.js`) });
+      }
+      await page.evaluate(() => {
+        window.__onMsg = null;
+        window.__lastDrawId = null;
+        ImpeccableLive.connect = () => ({
+          onMessage: { addListener(fn) { window.__onMsg = fn; } },
+          onDisconnect: { addListener() {} },
+          postMessage(m) {
+            if (m.snap) setTimeout(() => window.__onMsg({ snap: null }), 0);
+            if (m.draw) window.__lastDrawId = m.draw.id;
+          },
+          disconnect() {},
+        });
+        ImpeccableLive.pill.close();
+        ImpeccableLive.pill.start();
+      });
+      const hero = await (await page.$('#hero')).boundingBox();
+      await page.mouse.move(hero.x + 10, hero.y + 10);
+      await page.mouse.click(hero.x + 10, hero.y + 10);
+      await page.keyboard.type('cleaner');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => window.__lastDrawId != null);
+      const out = await page.evaluate(() => {
+        const id = window.__lastDrawId;
+        window.__onMsg({ draw: id, pick: 'p1', sight: true });
+        // Variant 0: collapsed (display:none) -> dropped at 0ms before showing.
+        window.__onMsg({ draw: id, variant: { index: 0, html: '<section class="v-root" style="display:none"></section>', css: '' } });
+        // Variant 1: healthy -> shown as V1.
+        window.__onMsg({ draw: id, variant: { index: 1, html: '<section class="v-root"><h1>First good</h1></section>', css: '' } });
+        // Variant 2: healthy -> shown as V2.
+        window.__onMsg({ draw: id, variant: { index: 2, html: '<section class="v-root"><h1>Second good</h1></section>', css: '' } });
+        const countBeforeDrop = ImpeccableLive.pill.root().querySelectorAll('.pa [data-v]:not([data-v="0"])').length;
+        // Visual check drops variant 1 -> only variant 2 remains and renders on page.
+        window.__onMsg({ variantCheck: { draw: id, index: 1, drop: true, reason: 'broken' } });
+        const countAfterDrop = ImpeccableLive.pill.root().querySelectorAll('.pa [data-v]:not([data-v="0"])').length;
+        const shownText = document.querySelector('[data-live-variant] h1')?.textContent ?? '';
+        return { countBeforeDrop, countAfterDrop, shownText };
+      });
+      assert.deepEqual(out, { countBeforeDrop: 2, countAfterDrop: 1, shownText: 'Second good' });
+    } finally {
+      await page.close();
+    }
+  });
 });
 
 // The worker's half (account/live/worker.js) on a stubbed Chrome: who it hears, and when it asks the server.
@@ -684,7 +797,7 @@ describe('Live worker', () => {
   const wait = () => new Promise((resolve) => setTimeout(resolve, 20));
   // Every storage call answers a little later, as Chrome's does, so writes that overlap really overlap.
   const later = (value) => new Promise((resolve) => setTimeout(() => resolve(value), 2));
-  async function liveWorker({ local = {}, ack = { ok: true }, url = 'http://localhost:5173/' } = {}) {
+  async function liveWorker({ local = {}, ack = { ok: true }, url = 'http://localhost:5173/', liveAnswer = null } = {}) {
     const heard = { connect: [], committed: [] };
     const scripts = [];
     const told = [];
@@ -728,7 +841,11 @@ describe('Live worker', () => {
         async liveOffered() { return true; },
         async holds() { return true; },
         async asks() { return true; },
-        async live(path) { requests.push(path); return new Response('{"pick":"p1"}\n{"done":true}\n', { status: 200 }); },
+        async live(path, body) {
+          requests.push(path);
+          if (liveAnswer) return liveAnswer(path, body);
+          return new Response('{"pick":"p1"}\n{"done":true}\n', { status: 200 });
+        },
       },
     });
     const connect = (sender) => {
@@ -879,6 +996,43 @@ describe('Live worker', () => {
     pill.send({ snap: true });
     await wait();
     assert.deepEqual([pill.posted, w.tabs.captured], [[{ snap: null }, { snap: 'data:image/png;base64,AAAA' }], 1]);
+  });
+
+  it('preserves sight flag on variant stream and forwards variant-check and voice-element requests (failing open on errors)', async () => {
+    const w = await liveWorker({
+      liveAnswer: (path) => {
+        if (path === '/live/variants') return new Response('{"pick":"p1","sight":true}\n{"done":true}\n', { status: 200 });
+        if (path === '/live/variant-check') return new Response(JSON.stringify({ drop: true, reason: 'broken' }), { status: 200 });
+        if (path === '/live/voice-element') return new Response(JSON.stringify({ ref: 'e2', confidence: 0.94 }), { status: 200 });
+        return new Response('err', { status: 500 });
+      },
+    });
+    await w.start(7);
+    const pill = w.connect(pillIn(7));
+    pill.send(draw);
+    await wait();
+    assert.deepEqual(pill.posted[0], { draw: 1, pick: 'p1', sight: true });
+
+    pill.send({ checkVariant: { draw: 1, index: 0, action: 'bolder', variantImage: { mediaType: 'image/jpeg', dataBase64: 'AAAA' } } });
+    pill.send({ voiceElement: { id: 9, phrase: 'second card button', elements: [{ ref: 'e1', role: 'button', label: 'Start' }, { ref: 'e2', role: 'button', label: 'Upgrade' }] } });
+    await wait();
+    assert.deepEqual(w.requests, ['/live/variants', '/live/variant-check', '/live/voice-element']);
+    assert.deepEqual(pill.posted.slice(-2), [
+      { variantCheck: { draw: 1, index: 0, drop: true, reason: 'broken' } },
+      { voiceElement: { id: 9, ref: 'e2', confidence: 0.94 } },
+    ]);
+
+    // Network/server errors fail open without emitting draw failures.
+    const broken = await liveWorker({ liveAnswer: () => new Response('down', { status: 503 }) });
+    await broken.start(7);
+    const p2 = broken.connect(pillIn(7));
+    p2.send({ checkVariant: { draw: 2, index: 1, action: 'bolder', variantImage: { mediaType: 'image/jpeg', dataBase64: 'AAAA' } } });
+    p2.send({ voiceElement: { id: 3, phrase: 'hero', elements: [{ ref: 'e1', role: 'section', label: 'Hero' }] } });
+    await wait();
+    assert.deepEqual(p2.posted, [
+      { variantCheck: { draw: 2, index: 1, drop: false, reason: 'ok' } },
+      { voiceElement: { id: 3, ref: null, confidence: 0 } },
+    ]);
   });
 });
 

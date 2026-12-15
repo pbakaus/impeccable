@@ -138,5 +138,43 @@
     return wrapper;
   }
 
-  (globalThis.ImpeccableLive ??= {}).render = { show, restore };
+  const OVERFLOW_TOLERANCE_PX = 24;
+
+  /** Measures the rendered variant root for deterministic broken-variant geometry checks. */
+  function measure(wrapper, { originalOverflowX = 0, matchedEdits, hasCssChange } = {}) {
+    const root = wrapper?.querySelector?.(':scope > .v-root');
+    if (!root) return { width: 0, height: 0, clientWidth: 0, scrollWidth: 0, hidden: true };
+    const cs = getComputedStyle(root);
+    const rect = root.getBoundingClientRect();
+    const hidden = cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0;
+    const scrollableX = /^(?:auto|scroll)$/.test(cs.overflowX);
+    return {
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+      clientWidth: root.clientWidth,
+      scrollWidth: root.scrollWidth,
+      scrollableX,
+      originalOverflowX: Math.max(0, Math.round(originalOverflowX)),
+      hidden,
+      ...(matchedEdits !== undefined ? { matchedEdits } : {}),
+      ...(hasCssChange !== undefined ? { hasCssChange } : {}),
+    };
+  }
+
+  /**
+   * Deterministic 0 ms geometry check for a rendered Live variant.
+   * Returns null when healthy, or the failure reason (`hidden`, `collapsed`, `horizontal-overflow`, `no-op`).
+   */
+  function checkGeometry(metrics) {
+    if (!metrics || metrics.hidden) return 'hidden';
+    if (!(metrics.width > 0) || !(metrics.height > 0)) return 'collapsed';
+    if (!metrics.scrollableX && metrics.clientWidth > 0) {
+      const baseline = Math.max(0, metrics.originalOverflowX ?? 0);
+      if (metrics.scrollWidth - metrics.clientWidth > baseline + OVERFLOW_TOLERANCE_PX) return 'horizontal-overflow';
+    }
+    if (metrics.matchedEdits === 0 && metrics.hasCssChange === false) return 'no-op';
+    return null;
+  }
+
+  (globalThis.ImpeccableLive ??= {}).render = { show, restore, measure, checkGeometry };
 })();

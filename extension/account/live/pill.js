@@ -315,7 +315,7 @@
   const S = {
     mode: 'off', tool: 'browse', hover: null, el: null, pick: null, action: null, actionsOpen: false, ask: '',
     versions: [], cur: 0, cmp: false, cx: 0.5, streaming: false, line: '', keptMsg: '', keepRefused: false,
-    snap: null, fresh: 0, draw: 0, notice: null, copied: false, theme: null,
+    snap: null, fresh: 0, draw: 0, sight: false, pickOverflowX: 0, notice: null, copied: false, theme: null,
   };
 
   const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -349,9 +349,35 @@
   }
 
   let snapped = null, snapInFlight = false;
+  let voiceSeq = 0;
+  const voiceWaiters = new Map();
+  function parseDataImage(url) {
+    const m = typeof url === 'string' && /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(url);
+    return m && m[2].length <= 350_000 ? { mediaType: m[1], dataBase64: m[2] } : null;
+  }
+  function dropVariant(variantIndex) {
+    const pos = S.versions.findIndex((item) => item.index === variantIndex);
+    if (pos < 0) return;
+    S.versions.splice(pos, 1);
+    if (S.cur > pos + 1) S.cur -= 1;
+    else if (S.cur === pos + 1) S.cur = Math.min(S.cur, S.versions.length);
+    showCurrent();
+    if (!S.versions.length && !S.streaming && S.mode === 'ready') { fail('failed'); return; }
+    settle();
+  }
   function heard(message) {
     if ('snap' in message) { snapped?.(message.snap); return; }
+    if (message.voiceElement) {
+      const resolve = voiceWaiters.get(message.voiceElement.id);
+      if (resolve) { voiceWaiters.delete(message.voiceElement.id); resolve(message.voiceElement); }
+      return;
+    }
+    if (message.variantCheck) {
+      if (message.variantCheck.draw === S.draw && message.variantCheck.drop === true) dropVariant(message.variantCheck.index);
+      return;
+    }
     if (message.draw !== S.draw) return;
+    if (typeof message.pick === 'string') { S.sight = message.sight === true; return; }
     if (message.variant) check(message.variant);
     else if (message.failed) { S.streaming = false; if (S.versions.length) settle(); else fail(message.failed); }
     else if (message.done) { S.streaming = false; settle(); }
@@ -367,12 +393,36 @@
     else L.render.restore();
   }
 
+  const SECRET_AC = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?=\s|$)/i;
+  const SECRET_NAME = /passw|pwd/i;
+  const PLAIN_TYPE = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/i;
+  const isSecretEl = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    if (O()?.isSecret?.(el)) return true;
+    const type = (el.getAttribute('type') ?? '').toLowerCase();
+    return (el.localName === 'input' && type === 'password')
+      || el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe')
+      || SECRET_AC.test(el.getAttribute('autocomplete') ?? '')
+      || (el.localName === 'input' && !PLAIN_TYPE.test(type) && ['name', 'id', 'placeholder', 'aria-label'].some((a) => SECRET_NAME.test(el.getAttribute(a) ?? '')));
+  };
+  const hasSecretDescendant = (el) => Boolean(el && [...el.querySelectorAll('*')].some(isSecretEl));
+
   function check(raw) {
     if (S.mode !== 'working' && S.mode !== 'ready') return;
     let v;
+    let geom = null;
     try {
-      v = { index: raw.index, css: raw.css ?? '', html: raw.edits ? L.edits.apply(S.pick.html, raw.edits).html : raw.html, raw };
-      L.render.show(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
+      const applied = raw.edits ? L.edits.apply(S.pick.html, raw.edits) : null;
+      v = { index: raw.index, css: raw.css ?? '', html: applied ? applied.html : raw.html, raw };
+      const wrapper = L.render.show(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
+      if (typeof L.render.measure === 'function' && typeof L.render.checkGeometry === 'function') {
+        geom = L.render.measure(wrapper, {
+          originalOverflowX: S.pickOverflowX,
+          hasCssChange: Boolean((raw.css ?? '').trim()),
+          ...(applied ? { matchedEdits: applied.applied } : {}),
+        });
+        if (L.render.checkGeometry(geom)) v = null;
+      }
     } catch {
       v = null;
     }
@@ -381,6 +431,34 @@
       S.versions.push(v);
       S.fresh = S.versions.length;
       if (S.mode === 'working') { S.mode = 'ready'; S.cur = 1; showCurrent(); }
+      if (S.sight && !inSecret() && !hasSecretDescendant(S.el)) {
+        const atDraw = S.draw;
+        const idx = v.index;
+        const action = S.action || 'freeform';
+        const label = S.pick?.label;
+        const origSnap = S.snap;
+        void Promise.resolve().then(async () => {
+          if (S.draw !== atDraw || S.versions[S.cur - 1]?.index !== idx || snapInFlight) return;
+          const variantSnap = await takeSnap({ target: shownRoot(), allowVariant: true });
+          if (S.draw !== atDraw || !variantSnap) return;
+          const [variantImage, originalImage] = await Promise.all([
+            cropSnap(variantSnap),
+            origSnap ? cropSnap(origSnap) : Promise.resolve(null),
+          ]);
+          if (S.draw !== atDraw || !variantImage) return;
+          send({
+            checkVariant: {
+              draw: atDraw,
+              index: idx,
+              action,
+              ...(label ? { elementLabel: label } : {}),
+              ...(geom ? { geometry: geom } : {}),
+              variantImage,
+              ...(originalImage ? { originalImage } : {}),
+            },
+          });
+        });
+      }
     }
     settle();
   }
@@ -403,11 +481,37 @@
     return boxA.width > 0 && boxA.height > 0 && boxA.bottom > boxB.top && boxA.top < boxB.bottom && boxA.right > boxB.left && boxA.left < boxB.right;
   }
 
-  /** The element's pixels before any variant shows, for Compare: cropped from the tab capture. */
-  async function takeSnap() {
+  /** Crops a tab snapshot strictly to the element's own bounding box so nothing outside the pick leaves the page. */
+  async function cropSnap(snap) {
+    if (!snap?.url || !(snap.w > 0) || !(snap.h > 0) || !(snap.vw > 0) || !(snap.vh > 0)) return null;
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = reject;
+        i.src = snap.url;
+      });
+      const sx = (snap.x / snap.vw) * img.naturalWidth;
+      const sy = (snap.y / snap.vh) * img.naturalHeight;
+      const sw = (snap.w / snap.vw) * img.naturalWidth;
+      const sh = (snap.h / snap.vh) * img.naturalHeight;
+      if (!(sw > 0) || !(sh > 0)) return null;
+      const scale = Math.min(1, 640 / Math.max(sw, sh));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(sw * scale));
+      canvas.height = Math.max(1, Math.round(sh * scale));
+      canvas.getContext('2d')?.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+      return parseDataImage(canvas.toDataURL('image/jpeg', 0.8));
+    } catch {
+      return null;
+    }
+  }
+
+  /** The element's pixels (before any variant shows by default, or the shown variant when `allowVariant` is set). */
+  async function takeSnap({ target = S.el, allowVariant = false } = {}) {
     const el = S.el;
-    if (!el || !host || !$) return null;
-    const r = el.getBoundingClientRect();
+    if (!el || !target || !host || !$) return null;
+    const r = target.getBoundingClientRect();
     const covers = (!$.pa.hidden && overlaps($.pa.getBoundingClientRect(), r))
       || (!$.gbar.hidden && overlaps($.gbar.getBoundingClientRect(), r))
       || (!$.actPop.hidden && overlaps($.actPop.getBoundingClientRect(), r));
@@ -430,7 +534,7 @@
         $.tag.style.visibility = $.run.style.visibility = $.ring.style.visibility = $.insRail.style.visibility = '';
       }
     }
-    if (!host || !url || S.el !== el || document.querySelector('[data-live-variant]')) return null;
+    if (!host || !url || S.el !== el || (!allowVariant && document.querySelector('[data-live-variant]'))) return null;
     const vis = { left: Math.max(0, r.left), top: Math.max(0, r.top), right: Math.min(innerWidth, r.right), bottom: Math.min(innerHeight, r.bottom) };
     if (vis.right <= vis.left || vis.bottom <= vis.top) return null;
     return { url, vw: innerWidth, vh: innerHeight, dx: vis.left - r.left, dy: vis.top - r.top, x: vis.left, y: vis.top, w: vis.right - vis.left, h: vis.bottom - vis.top };
@@ -443,6 +547,7 @@
     S.action = act; S.ask = ask; S.actionsOpen = false; S.line = ''; S.keepRefused = false;
     S.versions = []; S.cur = 0; S.cmp = false; S.streaming = true;
     L.render.restore();
+    S.sight = false;
     set('working');
     const draw = ++S.draw;
     S.snap = await takeSnap();
@@ -497,6 +602,7 @@
       LP.place = LP.mode === 'insert' ? placeOf(el, at) : null;
     }
     S.el = el;
+    S.pickOverflowX = Math.max(0, (el.scrollWidth ?? 0) - (el.clientWidth ?? 0));
     S.pick = L.capture.capture(el);
     S.action = null; S.actionsOpen = false; S.ask = ''; S.hover = null;
     S.line = ''; S.keptMsg = ''; S.keepRefused = false; S.snap = null;
@@ -1142,6 +1248,7 @@
     S.action = act; S.actionsOpen = false; S.keepRefused = false;
     S.draw++; S.streaming = true; S.versions = []; S.cur = 0; S.cmp = false; S.line = '';
     L.render.restore();
+    S.sight = false;
     set('working');
     const out = O().element(S.pick.html, S.pick.css, { secret: inSecret(), hidden: secretNames() });
     const element = { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css };
@@ -1433,8 +1540,10 @@
     Object.assign(S, {
       mode: 'off', tool: 'browse', hover: null, el: null, pick: null, action: null, actionsOpen: false, ask: '',
       versions: [], cur: 0, cmp: false, streaming: false, line: '', keptMsg: '', keepRefused: false,
-      snap: null, draw: S.draw + 1, notice: null, copied: false,
+      snap: null, draw: S.draw + 1, sight: false, pickOverflowX: 0, notice: null, copied: false,
     });
+    for (const resolve of voiceWaiters.values()) resolve({ ref: null, confidence: 0 });
+    voiceWaiters.clear();
   }
 
   function start() {
@@ -1470,7 +1579,53 @@
     else if (a === 'close') { send({ notice: 'closed', key: n.key }); close(); }
   }
 
-  L.pill = { start, close, notice, setTheme, root: () => $?.root ?? null };
+  const VOICE_SELECTOR = 'button, a[href], input, select, textarea, h1, h2, h3, [role="button"], [role="link"], [role="tab"], section, article, nav, header, footer, aside';
+  function collectVoiceElements() {
+    const out = [];
+    const byRef = new Map();
+    const regionOf = (el) => {
+      const box = el.closest('section, article, nav, header, footer, aside, [role="region"], [role="dialog"]');
+      if (!box || box === el) return undefined;
+      return labelOf(box).slice(0, 60);
+    };
+    const isUnsafe = (el) => {
+      for (let n = el; n; n = n.parentElement) if (isSecretEl(n)) return true;
+      return hasSecretDescendant(el);
+    };
+    for (const el of document.querySelectorAll(VOICE_SELECTOR)) {
+      if (out.length >= 60) break;
+      if (!pickable(el) || isUnsafe(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0) || !(r.height > 0)) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;
+      const ref = `e${out.length + 1}`;
+      const role = (el.getAttribute('role') || el.localName).slice(0, 32);
+      const rawLabel = (el.getAttribute('aria-label') || el.textContent || labelOf(el) || '').replace(/\s+/g, ' ').trim();
+      const label = rawLabel.slice(0, 100);
+      const region = regionOf(el);
+      out.push({ ref, role, label, ...(region ? { region } : {}), badgeNumber: out.length + 1 });
+      byRef.set(ref, el);
+    }
+    return { elements: out, byRef };
+  }
+
+  async function routeVoice(phrase, { select = true } = {}) {
+    const clean = String(phrase ?? '').trim();
+    if (!clean || clean.length > 300) return { ref: null, confidence: 0, element: null };
+    const { elements, byRef } = collectVoiceElements();
+    if (!elements.length) return { ref: null, confidence: 0, element: null };
+    const id = ++voiceSeq;
+    const answer = await new Promise((resolve) => {
+      voiceWaiters.set(id, resolve);
+      send({ voiceElement: { id, phrase: clean, elements } });
+    });
+    const element = answer?.ref ? byRef.get(answer.ref) ?? null : null;
+    if (select && element?.isConnected) pick(element);
+    return { ref: element ? answer.ref : null, confidence: answer?.confidence ?? 0, element };
+  }
+
+  L.pill = { start, close, notice, setTheme, collectVoiceElements, routeVoice, root: () => $?.root ?? null };
   if (L.quiet) delete L.quiet;
   else start();
 })();

@@ -67,7 +67,7 @@ async function* events(response) {
     if (!line || typeof line !== 'object') continue;
     if (line.done === true) { yield { done: true, ...(line.partial === true ? { partial: true } : {}) }; return; }
     if (line.failed) { yield { failed: WHYS.includes(line.why) ? line.why : 'failed' }; return; }
-    if (typeof line.pick === 'string') yield { pick: line.pick };
+    if (typeof line.pick === 'string') yield { pick: line.pick, ...(line.sight === true ? { sight: true } : {}) };
     else if (index(line.direction)) yield { direction: { index: line.direction, text: String(line.text ?? '') } };
     else if (index(line.variant) && (typeof line.html === 'string' || Array.isArray(line.edits))) {
       yield { variant: {
@@ -86,6 +86,28 @@ async function* events(response) {
 export async function* drawVariants({ context, pick }, { request, signal }) {
   const body = { ...context, label: pick.label, url: pick.url };
   yield* events(await request('/live/variants', body, signal).catch(() => null));
+}
+
+/** Content-free visual broken-variant check; fails open on network or server errors. */
+export async function checkVariant(body, { request, signal }) {
+  const res = await request('/live/variant-check', body, signal).catch(() => null);
+  if (!res?.ok) return { drop: false, reason: 'ok' };
+  const json = await res.json().catch(() => null);
+  return {
+    drop: json?.drop === true,
+    reason: typeof json?.reason === 'string' ? json.reason : 'ok',
+  };
+}
+
+/** Content-free voice-to-element routing; fails open to null ref on errors. */
+export async function routeVoice(body, { request, signal }) {
+  const res = await request('/live/voice-element', body, signal).catch(() => null);
+  if (!res?.ok) return { ref: null, confidence: 0 };
+  const json = await res.json().catch(() => null);
+  return {
+    ref: typeof json?.ref === 'string' ? json.ref : null,
+    confidence: typeof json?.confidence === 'number' ? json.confidence : 0,
+  };
 }
 
 /**
@@ -213,6 +235,14 @@ export function serveLive({ session, chosen, signIn }) {
       if (!still()) return;
       const refused = now === 'ready' ? null : now === 'scope' ? 'scope' : now === 'gone' ? 'failed' : 'not-pro';
       if (refused) {
+        if (message?.checkVariant) {
+          post({ variantCheck: { draw: message.checkVariant.draw, index: message.checkVariant.index, drop: false, reason: 'ok' } });
+          return;
+        }
+        if (message?.voiceElement) {
+          post({ voiceElement: { id: message.voiceElement.id, ref: null, confidence: 0 } });
+          return;
+        }
         const tag = { draw: message?.draw?.id };
         post(message?.snap ? { snap: null } : { ...tag, failed: refused });
         return;
@@ -224,6 +254,30 @@ export function serveLive({ session, chosen, signIn }) {
         const shown = tab?.active === true && frame?.documentId === sender.documentId && still();
         const shot = shown ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
         post({ snap: still() ? shot : null });
+        return;
+      }
+      if (message?.checkVariant) {
+        const { draw: drawId, index: variantIndex, ...body } = message.checkVariant;
+        const controller = new AbortController();
+        draws.add(controller);
+        try {
+          const checked = await checkVariant(body, { request, signal: controller.signal });
+          if (!controller.signal.aborted && still()) post({ variantCheck: { draw: drawId, index: variantIndex, ...checked } });
+        } finally {
+          draws.delete(controller);
+        }
+        return;
+      }
+      if (message?.voiceElement) {
+        const { id, ...body } = message.voiceElement;
+        const controller = new AbortController();
+        draws.add(controller);
+        try {
+          const routed = await routeVoice(body, { request, signal: controller.signal });
+          if (!controller.signal.aborted) post({ voiceElement: { id, ...routed } });
+        } finally {
+          draws.delete(controller);
+        }
         return;
       }
       if (message?.draw) {
