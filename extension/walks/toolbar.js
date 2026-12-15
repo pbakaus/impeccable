@@ -1,13 +1,14 @@
-// The toolbar icon opens the side panel, always: the panel is the whole extension in Chrome (the decider, 18 Nov), the
-// detector's Scan, the account, journeys and an agent's questions alike. Firefox has no side panel and keeps the
-// popup (scripts/lib/extension-manifests.js). While a walk is paused at a sign-in, waiting on a Yes/No question, or
-// ended because walks were switched off, its hover text says so (and a waiting question badges the icon in amber):
-// Chrome draws both, so no page can fake them.
+// The toolbar icon opens the side panel for the current tab only, so opening it once never follows the person onto
+// every other tab or new page in the window. Firefox has no side panel and keeps the popup
+// (scripts/lib/extension-manifests.js). While a walk is paused at a sign-in, waiting on a Yes/No question, or ended
+// because walks were switched off, its hover text says so (and a waiting question badges the icon in amber): Chrome
+// draws both, so no page can fake them.
 import { COPY } from './panel/copy.js';
 import { onView, ready } from './store.js';
 
 const MANIFEST = chrome.runtime.getManifest();
 const TITLE = MANIFEST.action?.default_title ?? MANIFEST.name;
+const PANEL_PATH = MANIFEST.side_panel?.default_path ?? 'walks/panel/panel.html';
 const ASK_BADGE = '!';
 // Loud amber with dark ink (~9.7:1 contrast), distinct from Slop check's kinpaku gold finding counts.
 const ASK_BG = '#f59e0b';
@@ -19,8 +20,74 @@ let cleanupNeeded = typeof chrome.action.getBadgeText === 'function';
 /** Tabs whose pre-existing tab-specific badge (from before a worker restart) was temporarily overridden with '!'. */
 const overridden = new Map();
 
-void Promise.resolve(chrome.sidePanel?.setOptions?.({ enabled: true })).catch(() => undefined);
-void Promise.resolve(chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true })).catch(() => undefined);
+/** Open tab-scoped panel ports, keyed by tabId so the toolbar icon toggles cleanly and close disables the tab. */
+const openTabs = new Map();
+
+// Keep the global window-wide side panel disabled so Chrome never carries the panel across every tab and page.
+// Handle toolbar clicks explicitly via action.onClicked to enable and open the panel for the clicked tab alone.
+void Promise.resolve(chrome.sidePanel?.setOptions?.({ enabled: false })).catch(() => undefined);
+void Promise.resolve(chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: false })).catch(() => undefined);
+
+/** Enables and opens the side panel for one tab only, synchronously so Chrome keeps the user gesture. */
+export function openTabPanel(tabId) {
+  if (!Number.isInteger(tabId) || !chrome.sidePanel?.open) return Promise.resolve(false);
+  void Promise.resolve(chrome.sidePanel.setOptions?.({ tabId, path: PANEL_PATH, enabled: true })).catch(() => undefined);
+  return Promise.resolve(chrome.sidePanel.open({ tabId })).then(
+    () => true,
+    () => {
+      if (!openTabs.has(tabId)) void Promise.resolve(chrome.sidePanel?.setOptions?.({ tabId, enabled: false })).catch(() => undefined);
+      return false;
+    },
+  );
+}
+
+/** Disables and closes a tab-scoped side panel, with a port/window fallback for Chrome builds without sidePanel.close. */
+export function closeTabPanel(tabId, windowId = null) {
+  const port = Number.isInteger(tabId) ? openTabs.get(tabId) : null;
+  if (Number.isInteger(tabId)) {
+    openTabs.delete(tabId);
+    void Promise.resolve(chrome.sidePanel?.setOptions?.({ tabId, enabled: false })).catch(() => undefined);
+  }
+  if (typeof chrome.sidePanel?.close === 'function') {
+    const target = Number.isInteger(tabId) ? { tabId } : Number.isInteger(windowId) ? { windowId } : null;
+    if (target) void Promise.resolve(chrome.sidePanel.close(target)).catch(() => undefined);
+    return;
+  }
+  if (port) {
+    try { port.postMessage({ close: true }); } catch { /* already closed */ }
+    return;
+  }
+  if (Number.isInteger(windowId)) void Promise.resolve(chrome.runtime.sendMessage({ agentPanel: 'close', windowId })).catch(() => undefined);
+}
+
+chrome.action?.onClicked?.addListener((tab) => {
+  if (!Number.isInteger(tab?.id)) return;
+  if (openTabs.has(tab.id)) closeTabPanel(tab.id, tab.windowId);
+  else void openTabPanel(tab.id);
+});
+
+chrome.runtime?.onConnect?.addListener((port) => {
+  if (port?.name !== 'panel-tab') return;
+  let tabId = null;
+  port.onMessage?.addListener((message) => {
+    if (!Number.isInteger(message?.tabId)) return;
+    if (tabId !== null && tabId !== message.tabId && openTabs.get(tabId) === port) openTabs.delete(tabId);
+    tabId = message.tabId;
+    openTabs.set(tabId, port);
+  });
+  port.onDisconnect?.addListener(() => {
+    if (tabId === null) return;
+    if (openTabs.get(tabId) === port) {
+      openTabs.delete(tabId);
+      void Promise.resolve(chrome.sidePanel?.setOptions?.({ tabId, enabled: false })).catch(() => undefined);
+    }
+  });
+});
+
+chrome.tabs?.onRemoved?.addListener((tabId) => {
+  openTabs.delete(tabId);
+  overridden.delete(tabId);
+});
 
 const titleFor = (view) => {
   if (view.ask && view.ask.kind !== 'site') {
@@ -64,6 +131,7 @@ async function overrideHiddenTabs(epoch, badge, globalReady) {
       ? await Promise.resolve(chrome.action.getBadgeTextColor({ tabId: tab.id })).catch(() => null)
       : null;
     if (epoch !== askEpoch || !badged) return;
+    if (globalThis.impeccableBadges?.hasTab(tab.id)) continue;
     overridden.set(tab.id, { text, color, textColor });
     paintBadge(badge, tab.id);
   }
@@ -107,6 +175,8 @@ onView((view) => {
 
 // Clear any stale global or per-tab '!' badge left if Chrome terminated the worker mid-ask; if a new question
 // interrupts the sweep before it finishes, cleanupNeeded stays true and resumes once that question settles.
+// Only skip tabs whose badge was genuinely refreshed in this worker (hasBadgedTab), not tabs merely entered via
+// get-state before cleanup ran.
 async function clearStaleAskBadges() {
   if (!cleanupNeeded || badged || typeof chrome.action.getBadgeText !== 'function') return;
   const globalText = await Promise.resolve(chrome.action.getBadgeText({})).catch(() => '');
@@ -118,9 +188,10 @@ async function clearStaleAskBadges() {
     const tabs = await Promise.resolve(chrome.tabs.query({})).catch(() => []);
     for (const tab of tabs ?? []) {
       if (badged) return;
-      if (typeof tab?.id !== 'number' || globalThis.impeccableBadges?.hasTab(tab.id)) continue;
+      if (typeof tab?.id !== 'number' || globalThis.impeccableBadges?.hasBadgedTab?.(tab.id)) continue;
       const tabText = await Promise.resolve(chrome.action.getBadgeText({ tabId: tab.id })).catch(() => '');
       if (badged) return;
+      if (globalThis.impeccableBadges?.hasBadgedTab?.(tab.id)) continue;
       if (tabText === ASK_BADGE) {
         await Promise.resolve(chrome.action.setBadgeText({ text: '', tabId: tab.id })).catch(() => undefined);
       }

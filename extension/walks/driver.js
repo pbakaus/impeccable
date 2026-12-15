@@ -7,6 +7,48 @@ import { helpers, newDocument, noSecrets, pageWorld } from './page-helpers.js';
 import { asksForPassword, isSignInPage, lookInPage, signingIn } from './signin.js';
 import { seenAs } from './sight.js';
 import { INSPECTS } from './inspect.js';
+import { formatConsoleArgs, redactText, redactUrl } from './redact.js';
+
+/** Max buffered console errors / failed network requests per agent session. */
+const LOG_CAP = 50;
+const REQUEST_CAP = 500;
+
+function pushCapped(list, entry) {
+  list.push(entry);
+  if (list.length > LOG_CAP) list.shift();
+}
+
+/** Whether a CDP Runtime execution context is an allowed default page world (never an isolated world or cross-origin frame). */
+function allowedContext(tab, contextId) {
+  if (!tab.contexts?.size || contextId === undefined) return Boolean(tab.url) && onSite(tab.url, tab.allowed, true);
+  const ctx = tab.contexts.get(contextId);
+  if (!ctx || !ctx.isDefault) return false;
+  return Boolean(ctx.origin) && tab.allowed.includes(ctx.origin) && !isOwnPage(`${ctx.origin}/`, true);
+}
+
+function recordConsole(tab, kind, text, sourceUrl, line) {
+  if (!tab?.agent || blind(tab) || !text) return;
+  if (tab.url && isOwnPage(tab.url, true)) return;
+  const entry = { kind, message: text, ...(sourceUrl ? { url: redactUrl(sourceUrl) } : {}), ...(Number.isInteger(line) && line >= 0 ? { line: line + 1 } : {}), page: tab.url };
+  pushCapped(tab.consoleErrors, entry);
+}
+
+function recordNetworkFailure(tab, { method, url, status, statusText, type, error }) {
+  if (!tab?.agent || blind(tab) || !url) return;
+  if (isOwnPage(url, true) || (tab.url && isOwnPage(tab.url, true))) return;
+  const cleanUrl = redactUrl(url);
+  if (!cleanUrl) return;
+  const entry = {
+    method: String(method || 'GET').toUpperCase().slice(0, 16),
+    url: cleanUrl,
+    status: Number.isInteger(status) ? status : null,
+    ...(statusText ? { statusText: redactText(statusText, 80) } : {}),
+    ...(type ? { type: String(type).slice(0, 32) } : {}),
+    ...(error ? { error: redactText(error, 120) } : {}),
+    page: tab.url,
+  };
+  pushCapped(tab.networkFailures, entry);
+}
 
 /** What filming a wait needs, and nothing that closes or steers a target. */
 const CDP_METHODS = new Set(['Page.startScreencast', 'Page.stopScreencast', 'Page.screencastFrameAck']);
@@ -54,10 +96,26 @@ export const hushed = () => hush;
  */
 let fences = 0;
 export const fenced = () => fences;
+/**
+ * Cancels a held mouse press directly, bypassing `control.js`'s pause/takeover wait so a pause, takeover, or aborted
+ * drag never leaves the mouse button held down. Sending `button: 'none', clickCount: 0` clears the press without
+ * firing `mouseup` or `click`.
+ */
+export function releaseMouse(tab = walk) {
+  const m = tab?.mouse;
+  if (!m?.down || tab.lost) return Promise.resolve();
+  m.down = false;
+  return sendTo(tab.tabId)('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'none', buttons: 0, clickCount: 0 }).catch(() => undefined);
+}
+
 export function fence() {
   fences += 1;
+  // A press the person said Yes to never outlives walking: no confirm is accepted for it after this (`pressing`).
+  if (walk) walk.saidYes = walk.pressing = null;
   // Writes opened for a deed close with it: whatever stops the walk walking settles that deed.
   shutWrites();
+  // A held drag never outlives walking: cancel the press right away before the person touches the tab.
+  void releaseMouse();
 }
 
 /**
@@ -436,6 +494,11 @@ function frameEvent(sessionId, method, params) {
       if (root && !heldAtSignIn && isSignInPage(params.frame?.url) && !signInButton(params.frame?.url)) spotted();
       break;
     }
+    case 'Page.windowOpen':
+      // A new tab the walk's own click in the frame opened on its site: the walked tab goes there, never the frame. The
+      // new tab is closed as before (`chrome.tabs.onCreated`).
+      if (follows(params)) void cmd('Page.navigate', { url: params.url }).catch(() => undefined);
+      break;
   }
 }
 
@@ -731,6 +794,13 @@ export function seal(kind = 'sign-in') {
   }
   tab.secret = kind === 'sign-in' || Boolean(tab.withdrawn && tab.secret);
   tab.withdrawn = true;
+  // Clear in-flight request records on any seal so requests started before or during sign-in/takeover never surface after resume.
+  tab.requests?.clear();
+  // Drop any console/network logs recorded on a sign-in page before spotted() sealed it.
+  if (tab.secret && tab.agent && tab.url) {
+    tab.consoleErrors = tab.consoleErrors.filter((entry) => entry.page !== tab.url);
+    tab.networkFailures = tab.networkFailures.filter((entry) => entry.page !== tab.url);
+  }
 }
 
 /** How many times a script is asked off the tab before the walk counts it as maybe still on. */
@@ -1538,6 +1608,7 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       void frameLoads(walk, params.url);
       const seen = popups.announce(params.url);
       if (seen !== null) closePopup(seen.id, params.url, addressOf(seen) !== undefined);
+      if (follows(params)) void cmd('Page.navigate', { url: params.url }).catch(() => undefined);
       break;
     }
     case 'Page.frameNavigated':
@@ -1548,6 +1619,7 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       // What the page before was still loading went with it, and Chrome does not always say so: only what the new
       // document asked for is the network being busy.
       for (const [id, loader] of walk.inflight) if (loader !== params.frame.loaderId) walk.inflight.delete(id);
+      if (walk.requests) for (const [id, req] of walk.requests) if (req.loaderId !== params.frame.loaderId) walk.requests.delete(id);
       if (walk.inflight.size === 0) walk.quietSince = Date.now();
       setUrl(params.frame.url + (params.frame.urlFragment ?? ''));
       tell({ kind: 'navigated', type: params.type, loaderId: params.frame.loaderId });
@@ -1560,25 +1632,92 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
     case 'Page.lifecycleEvent':
       if (params.frameId === walk.mainFrame) tell({ kind: 'lifecycle', name: params.name, loaderId: params.loaderId });
       break;
+    case 'Runtime.executionContextCreated': {
+      const ctx = params.context;
+      if (walk.agent && ctx && Number.isInteger(ctx.id)) {
+        walk.contexts.set(ctx.id, { origin: webOrigin(ctx.origin), isDefault: ctx.auxData?.isDefault !== false });
+      }
+      break;
+    }
+    case 'Runtime.executionContextDestroyed':
+      if (walk.contexts) walk.contexts.delete(params.executionContextId);
+      break;
+    case 'Runtime.executionContextsCleared':
+      walk.contexts?.clear();
+      break;
+    case 'Runtime.consoleAPICalled':
+      if (walk.agent && (params.type === 'error' || params.type === 'assert') && allowedContext(walk, params.executionContextId)) {
+        const frame = params.stackTrace?.callFrames?.[0];
+        recordConsole(walk, params.type, formatConsoleArgs(params.args), frame?.url, frame?.lineNumber);
+      }
+      break;
+    case 'Runtime.exceptionThrown':
+      if (walk.agent && allowedContext(walk, params.exceptionDetails?.executionContextId)) {
+        const d = params.exceptionDetails ?? {};
+        const desc = d.exception?.description ? String(d.exception.description).split('\n')[0] : '';
+        const msg = redactText(desc && (!d.text || desc.includes(d.text)) ? desc : [d.text, desc].filter(Boolean).join(': '));
+        const frame = d.stackTrace?.callFrames?.[0];
+        recordConsole(walk, 'exception', msg, d.url || frame?.url, Number.isInteger(d.lineNumber) ? d.lineNumber : frame?.lineNumber);
+      }
+      break;
     case 'Network.requestWillBeSent':
       walk.inflight.set(params.requestId, params.loaderId);
+      if (walk.agent && !blind(walk) && params.request?.url) {
+        if (walk.requests.size >= REQUEST_CAP) walk.requests.delete(walk.requests.keys().next().value);
+        walk.requests.set(params.requestId, { method: params.request.method, url: params.request.url, type: params.type, loaderId: params.loaderId });
+      }
       break;
     case 'Network.responseReceived':
       if (params.type === 'Document' && params.frameId === walk.mainFrame) {
         walk.statuses.set(params.loaderId, params.response.status);
         if (asksForPassword(params.response)) spotted();
       }
+      if (walk.agent && !blind(walk) && params.response?.status >= 400) {
+        const req = walk.requests?.get(params.requestId);
+        if (req) {
+          recordNetworkFailure(walk, {
+            method: req.method ?? 'GET',
+            url: params.response.url || req.url,
+            status: params.response.status,
+            statusText: params.response.statusText,
+            type: params.type || req.type,
+          });
+        }
+      }
       break;
     case 'Network.loadingFinished':
-    case 'Network.loadingFailed':
       walk.inflight.delete(params.requestId);
+      walk.requests?.delete(params.requestId);
       if (walk.inflight.size === 0) walk.quietSince = Date.now();
       break;
-    case 'Page.javascriptDialogOpening':
-      // A native dialog holds every later command on the tab until it is answered. Dismissed, never accepted.
-      chrome.debugger.sendCommand({ tabId: walk.tabId }, 'Page.handleJavaScriptDialog', { accept: false }).catch(() => undefined);
-      say({ event: 'dialog', type: params.type, message: String(params.message).slice(0, 200) });
+    case 'Network.loadingFailed': {
+      walk.inflight.delete(params.requestId);
+      const req = walk.requests?.get(params.requestId);
+      walk.requests?.delete(params.requestId);
+      if (walk.agent && !blind(walk) && !params.canceled && req?.url) {
+        recordNetworkFailure(walk, {
+          method: req.method,
+          url: req.url,
+          status: null,
+          type: params.type || req.type,
+          error: params.errorText || 'failed',
+        });
+      }
+      if (walk.inflight.size === 0) walk.quietSince = Date.now();
       break;
+    }
+    case 'Page.javascriptDialogOpening': {
+      // A native dialog holds every later command on the tab until it is answered. An alert has only OK. A confirm is
+      // accepted only while the press or key the person just said Yes to is being sent (control.js `saidYes`, `pressing`),
+      // and only once: it is that deed's own "Are you sure?". Any other confirm, every prompt and every leave-page dialog
+      // is dismissed.
+      const yes = params.type === 'confirm' && walk.pressing != null && walk.saidYes === walk.pressing;
+      if (yes) walk.saidYes = null;
+      const accepted = params.type === 'alert' || yes;
+      chrome.debugger.sendCommand({ tabId: walk.tabId }, 'Page.handleJavaScriptDialog', { accept: accepted }).catch(() => undefined);
+      say({ event: 'dialog', type: params.type, message: String(params.message).slice(0, 200), accepted });
+      break;
+    }
   }
 });
 
@@ -1623,6 +1762,8 @@ async function lost(tab) {
   // Its frames' targets went with the debugger: judged afresh when it comes back, never by where they were (cross-model read).
   tab.frames?.clear();
   tab.frameTargets?.clear();
+  tab.contexts?.clear();
+  tab.requests?.clear();
   // Gone with the debugger that added them, as are any `seal` asked off.
   for (const script of tab.newDocument ?? []) script.identifier = null;
   tab.unsealed = new Set();
@@ -1766,6 +1907,16 @@ function closePopup(tabId, url, started) {
   say({ event: 'blocked', what: 'popup', url: String(url).slice(0, 500) });
 }
 
+/**
+ * A new tab the walk's own click or key opened on its own site (a link to a new tab, `window.open`): the walked tab
+ * goes there itself, and the new tab is closed as every popup is. The walk keeps its one tab, so its guard, its film
+ * and its end stay as they were. Never one opened while paused, taken over or going back, nor one to another site.
+ */
+function follows({ url, userGesture }) {
+  if (!walk || hush || driver.by !== null || walk.goingBack || userGesture !== true) return false;
+  return Date.now() - walk.lastInputAt <= ASK_AFTER_INPUT_MS && onSite(url, walk.allowed, walk.agent);
+}
+
 chrome.tabs.onCreated.addListener((tab) => {
   if (!walk || tab.id === walk.tabId) return;
   const url = popups.created(tab, walk.tabId);
@@ -1829,46 +1980,278 @@ const FRAMES_MAX = 5;
 /** Fields checked for a secret one: past it, every field's value and the text inside it are left out. */
 const FIELDS_CHECKED = 200;
 const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
+const TEXT_ROLES = new Set(['textbox', 'searchbox', 'spinbutton']);
+const TREE_ROOTS = new Set(['RootWebArea', 'WebArea']);
+const NON_TEXT_INPUT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/;
+const ORDINARY_TYPES = new Set(['email', 'search', 'url']);
+const ORDINARY_AUTOCOMPLETE = new Set(['email', 'url', 'postal-code', 'street-address', 'address-line1', 'address-line2', 'address-level1', 'address-level2', 'country', 'country-name', 'name', 'given-name', 'family-name', 'organization', 'username', 'nickname']);
+const ADDRESS_AUTOCOMPLETE = new Set(['postal-code', 'street-address', 'address-line1', 'address-line2', 'address-level1', 'address-level2', 'country', 'country-name']);
+const PWD_SUBSTRING_ATTRS = ['name', 'id', 'placeholder', 'aria-label'];
+const SECRET_MARKERS = new Set(['data-impeccable-secret-field', 'data-impeccable-secret-maybe']);
+const TEXT_ATTRS = ['name', 'id', 'placeholder', 'aria-label', 'title', 'aria-description'];
+const SIG_ATTRS = ['type', 'autocomplete', 'name', 'id', 'placeholder', 'aria-label', 'title', 'aria-description', 'data-impeccable-secret-field', 'data-impeccable-secret-maybe'];
+const SECRET_TEXT_RE = /\b(?:pass\s*word|pass\s*phrase|pass\s*code|passwd|pwd|card\s*(?:number|num|no)|cc\s*(?:num(?:ber)?|no|code|exp(?:ir(?:y|ation))?|cvv|cvc|csc)|credit\s*card|debit\s*card|payment\s*card|card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|card\s*security|security\s*code|cvv2?|cvc2?|csc|cardholder|one\s*time\s*(?:code|pass(?:word|code)?)|otp|2fa|mfa|totp|verification\s*code|auth(?:entication|orization)?\s*code|login\s*code|sign\s*in\s*code|confirmation\s*code|recovery\s*code|backup\s*code|pin\s*(?:code|number)|security\s*pin|enter\s*(?:your\s*)?pin|api\s*key|secret\s*key|access\s*token|auth\s*token|bearer\s*token|private\s*key|client\s*secret|webhook\s*secret|signing\s*secret|recovery\s*key|seed\s*phrase|social\s*security|ssn|tax\s*id|routing\s*number|bank\s*account(?:\s*number)?|iban)\b|passw/;
+const SECRET_EXACT = new Set(['pin', 'cc', 'ccv', 'cid', 'cvn', 'pan', 'cvv', 'cvc', 'otp', 'ssn', 'iban']);
+const CARD_EXPIRY_RE = /\b(?:card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|cc\s*exp)\b/;
+const MARKED_EXPR = "(() => { const out = []; const walk = (r) => { if (!r || !r.querySelectorAll) return; for (const el of r.querySelectorAll('[data-impeccable-secret-field],[data-impeccable-secret-maybe]')) out.push(el); for (const el of r.querySelectorAll('*')) if (el.shadowRoot) walk(el.shadowRoot); }; walk(document); return out.length ? out : null; })()";
 /**
  * The states a secret field keeps: Chrome's own booleans and tokens, none the page's text. A field counted as one
  * unread (past the fields checked, or not described) still says whether it is checked, pressed, open or chosen.
  */
 const SECRET_STATES = new Set(['focusable', 'focused', 'disabled', 'required', 'invalid', 'editable', 'readonly', 'hidden', 'multiline', 'checked', 'pressed', 'expanded', 'selected']);
 const isFrameNode = (n) => (n.role?.value === 'Iframe' || n.role?.value === 'IframePresentational') && Number.isInteger(n.backendDOMNodeId);
+const axStr = (v) => (typeof v?.value === 'string' ? v.value.replace(/\s+/g, ' ').trim() : '');
+const axProp = (n, name) => n.properties?.find((p) => p.name === name)?.value?.value;
+const isFieldNode = (n) => FIELD_ROLES.has(axStr(n.role)) || (axProp(n, 'editable') !== undefined && axProp(n, 'focusable') === true);
+const isTextLikeRole = (n) => {
+  const role = axStr(n.role);
+  return TEXT_ROLES.has(role) || (role === 'combobox' && axProp(n, 'editable') !== undefined) || (axProp(n, 'editable') !== undefined && axProp(n, 'focusable') === true);
+};
 
-/** A field that may hold a password, payment card or one-time code, by its element's own attributes: the broad rule the picture cover keeps (`coverSecrets`). */
-function secretField(node) {
+function normalizeSecretText(raw) {
+  return String(raw ?? '')
+    .normalize('NFKC')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+function matchesSecretText(raw) {
+  const norm = normalizeSecretText(raw);
+  return Boolean(norm) && (SECRET_EXACT.has(norm) || SECRET_TEXT_RE.test(norm));
+}
+
+function secretMarker(attrs) {
+  for (let i = 0; i < attrs.length; i += 2) {
+    if (SECRET_MARKERS.has(String(attrs[i]).toLowerCase())) return true;
+  }
+  return false;
+}
+
+function fieldSignature(node) {
   const attrs = node?.attributes ?? [];
-  const attr = (name) => { for (let i = 0; i + 1 < attrs.length; i += 2) if (String(attrs[i]).toLowerCase() === name) return String(attrs[i + 1]).toLowerCase(); return ''; };
-  const tokens = attr('autocomplete').split(/\s+/);
-  const input = String(node?.nodeName ?? '').toUpperCase() === 'INPUT';
-  return (input && attr('type') === 'password') || attrs.some((name, i) => i % 2 === 0 && ['data-impeccable-secret-field', 'data-impeccable-secret-maybe'].includes(String(name).toLowerCase())) || tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-')) || (input && !/^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/.test(attr('type')) && ['name', 'id', 'placeholder', 'aria-label'].some((name) => /passw|pwd/.test(attr(name))));
+  const map = new Map();
+  for (let i = 0; i + 1 < attrs.length; i += 2) {
+    const k = String(attrs[i]).toLowerCase();
+    if (SIG_ATTRS.includes(k)) map.set(k, String(attrs[i + 1]));
+  }
+  return `${String(node?.nodeName ?? '').toUpperCase()}|${SIG_ATTRS.map((k) => `${k}=${map.has(k) ? map.get(k) : '\x00'}`).join('\x01')}`;
+}
+
+/** A field that may hold a password, payment card or one-time code, by its DOM attributes and Chrome's computed accessible name/description. */
+function secretField(node, axName = '', axDescription = '', textLike = false, axGroup = '') {
+  const attrs = node?.attributes ?? [];
+  const attr = (name) => { for (let i = 0; i + 1 < attrs.length; i += 2) if (String(attrs[i]).toLowerCase() === name) return String(attrs[i + 1]); return ''; };
+  if (secretMarker(attrs)) return true;
+  const tag = String(node?.nodeName ?? '').toUpperCase();
+  const type = attr('type').toLowerCase();
+  if (tag === 'INPUT' && type === 'password') return true;
+  const tokens = attr('autocomplete').toLowerCase().split(/\s+/);
+  if (tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return true;
+  const isTextInput = (tag === 'INPUT' && !NON_TEXT_INPUT.test(type)) || tag === 'TEXTAREA' || (textLike && tag !== 'SELECT' && !NON_TEXT_INPUT.test(type));
+  if (isTextInput) {
+    if (PWD_SUBSTRING_ATTRS.some((name) => /passw|pwd/i.test(attr(name)))) return true;
+    if (TEXT_ATTRS.some((name) => matchesSecretText(attr(name)))) return true;
+    if (matchesSecretText(axName)) return true;
+    if (!ORDINARY_TYPES.has(type) && !tokens.some((t) => ORDINARY_AUTOCOMPLETE.has(t)) && matchesSecretText(axDescription)) return true;
+    if (!ORDINARY_TYPES.has(type) && !tokens.some((t) => ADDRESS_AUTOCOMPLETE.has(t)) && matchesSecretText(axGroup)) return true;
+  } else if (tag === 'SELECT') {
+    if ([...TEXT_ATTRS.map((name) => attr(name)), axName, axDescription, axGroup].some((v) => CARD_EXPIRY_RE.test(normalizeSecretText(v)))) return true;
+  }
+  return false;
+}
+
+function parentMapOf(nodes) {
+  const parentOf = new Map();
+  for (const n of nodes) for (const c of n.childIds ?? []) parentOf.set(c, n.nodeId);
+  return parentOf;
+}
+
+function fieldContext(n, byId, parentOf) {
+  const groups = [];
+  let cur = parentOf.get(n.nodeId);
+  for (let depth = 0; cur && depth < 6; depth++) {
+    const p = byId.get(cur);
+    if (!p) break;
+    const role = axStr(p.role);
+    if (TREE_ROOTS.has(role)) break;
+    if (role === 'group' || role === 'fieldset') {
+      const gn = axStr(p.name);
+      if (gn) groups.push(gn);
+    }
+    cur = parentOf.get(cur);
+  }
+  return { name: axStr(n.name), desc: axStr(n.description), group: groups.join(' '), textLike: isTextLikeRole(n) };
+}
+
+const hasSecretRelated = (nodes, secretBackends) => Boolean(nodes?.some((r) => Number.isInteger(r.backendDOMNodeId) && secretBackends.has(r.backendDOMNodeId)));
+
+function valueRefsSecret(v, secretBackends) {
+  if (!v) return false;
+  if (hasSecretRelated(v.relatedNodes, secretBackends)) return true;
+  return Boolean(v.sources?.some((s) => hasSecretRelated(s.relatedNodes, secretBackends) || hasSecretRelated(s.value?.relatedNodes, secretBackends) || hasSecretRelated(s.attributeValue?.relatedNodes, secretBackends) || hasSecretRelated(s.nativeSourceValue?.relatedNodes, secretBackends)));
+}
+
+const nodeLabelRefsSecret = (n, secretBackends) => valueRefsSecret(n.name, secretBackends) || valueRefsSecret(n.description, secretBackends) || valueRefsSecret(n.value, secretBackends);
+const safeProperties = (properties) => properties?.filter((p) => SECRET_STATES.has(p.name) && !p.value?.relatedNodes && typeof p.value?.value !== 'number');
+
+function roleOnly({ nodeId, ignored, role, backendDOMNodeId, properties }) {
+  return { nodeId, ...(ignored !== undefined ? { ignored } : {}), ...(role !== undefined ? { role } : {}), ...(backendDOMNodeId !== undefined ? { backendDOMNodeId } : {}), properties: safeProperties(properties), childIds: [], secret: true };
+}
+
+function scrubWithheld({ nodeId, ignored, role, backendDOMNodeId, properties }, childIds) {
+  return { nodeId, ...(ignored !== undefined ? { ignored } : {}), ...(role !== undefined ? { role } : {}), ...(backendDOMNodeId !== undefined ? { backendDOMNodeId } : {}), properties: safeProperties(properties), ...(childIds !== undefined ? { childIds } : {}), withheld: true };
 }
 
 /**
  * A tree without what a secret field holds: it keeps its role and its states alone. Its name and description go too, as
- * a page may set either from the secret (an aria-label holding a one-time code, REN-2935), and so does the text inside
- * it. Each is marked `secret`, so a reader can say its name was left out rather than that it has none. One that can't
- * be described, or past the fields checked, counts as one: so each is said as one that may hold a secret.
+ * a page may set either from the secret, and so does the text inside it. A field whose element can't be described, or
+ * whose classification changed across the read, counts as secret — hiding that field alone, never the rest of the page.
  */
-async function withoutSecrets(nodes) {
-  // An editable region by its focusable root only: what is inside a rich-text editor is editable too, and no field.
-  const editable = (n) => n.properties?.some((p) => p.name === 'editable') && n.properties?.some((p) => p.name === 'focusable' && p.value?.value === true);
-  const fields = nodes.filter((n) => FIELD_ROLES.has(n.role?.value) || editable(n));
-  const secret = new Set();
-  await Promise.all(fields.map(async (n, i) => {
-    const node = i < FIELDS_CHECKED && Number.isInteger(n.backendDOMNodeId) ? (await cmd('DOM.describeNode', { backendNodeId: n.backendDOMNodeId }).catch(() => null))?.node : null;
-    if (!node || secretField(node)) secret.add(n.nodeId);
-  }));
-  if (!secret.size) return nodes;
+async function withoutSecrets(nodes, { preCheck, markedIds, confirmedSecrets } = {}) {
   const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+  const parentOf = parentMapOf(nodes);
+  const described = new Map();
+  const describe = (backendNodeId) => {
+    let pending = described.get(backendNodeId);
+    if (!pending) {
+      pending = cmd('DOM.describeNode', { backendNodeId }).then((r) => (r?.node?.nodeName ? r.node : null), () => null);
+      described.set(backendNodeId, pending);
+    }
+    return pending;
+  };
+  const secret = new Set();
+  if (markedIds?.size) {
+    for (const n of nodes) if (Number.isInteger(n.backendDOMNodeId) && markedIds.has(n.backendDOMNodeId)) secret.add(n.nodeId);
+  }
+  const fields = nodes.filter(isFieldNode);
+  const ancestorBackends = new Set();
+  await Promise.all(fields.map(async (n, i) => {
+    let cur = parentOf.get(n.nodeId);
+    for (let depth = 0; cur && depth < 12 && ancestorBackends.size < FIELDS_CHECKED; depth++) {
+      const p = byId.get(cur);
+      if (!p || TREE_ROOTS.has(axStr(p.role))) break;
+      if (Number.isInteger(p.backendDOMNodeId)) ancestorBackends.add(p.backendDOMNodeId);
+      cur = parentOf.get(cur);
+    }
+    if (i >= FIELDS_CHECKED || !Number.isInteger(n.backendDOMNodeId)) { secret.add(n.nodeId); return; }
+    const pre = preCheck?.get(n.backendDOMNodeId);
+    const node = await describe(n.backendDOMNodeId);
+    const ctx = fieldContext(n, byId, parentOf);
+    const matched = Boolean(node && secretField(node, ctx.name, ctx.desc, ctx.textLike, ctx.group));
+    if (matched || pre?.confirmed) confirmedSecrets?.add(n.backendDOMNodeId);
+    if (!node || pre?.secret || (pre !== undefined && fieldSignature(node) !== pre.sig) || matched) {
+      secret.add(n.nodeId);
+    }
+  }));
+  if (ancestorBackends.size) {
+    const markedAncestors = new Set();
+    await Promise.all([...ancestorBackends].map(async (backendId) => {
+      const node = await describe(backendId);
+      if (node && secretMarker(node.attributes ?? [])) markedAncestors.add(backendId);
+    }));
+    if (markedAncestors.size) {
+      for (const n of nodes) if (Number.isInteger(n.backendDOMNodeId) && markedAncestors.has(n.backendDOMNodeId)) secret.add(n.nodeId);
+    }
+  }
+  if (!secret.size) return nodes;
   const drop = new Set();
   const under = (id) => { for (const c of byId.get(id)?.childIds ?? []) if (!drop.has(c)) { drop.add(c); under(c); } };
   for (const id of secret) under(id);
-  // Only states named here stay, by name: any other property may carry the page's text, a number (a bound) or other
-  // nodes and their text (Codex on #2002).
-  const roleOnly = ({ name: _name, description: _description, value: _value, properties, ...n }) => ({ ...n, properties: properties?.filter((p) => SECRET_STATES.has(p.name) && !p.value?.relatedNodes && typeof p.value?.value !== 'number'), childIds: [], secret: true });
-  return nodes.filter((n) => !drop.has(n.nodeId)).map((n) => (secret.has(n.nodeId) ? roleOnly(n) : n));
+  const secretBackends = new Set();
+  for (const id of [...secret, ...drop]) {
+    const backend = byId.get(id)?.backendDOMNodeId;
+    if (Number.isInteger(backend)) secretBackends.add(backend);
+  }
+  return nodes
+    .filter((n) => !drop.has(n.nodeId))
+    .map((n) => {
+      if (secret.has(n.nodeId)) return roleOnly(n);
+      const childIds = n.childIds?.some((c) => drop.has(c)) ? n.childIds.filter((c) => !drop.has(c)) : n.childIds;
+      if (secretBackends.size && nodeLabelRefsSecret(n, secretBackends)) return scrubWithheld(n, childIds);
+      const hasSecretProp = secretBackends.size > 0 && Boolean(n.properties?.some((p) => valueRefsSecret(p.value, secretBackends)));
+      if (!hasSecretProp && childIds === n.childIds) return n;
+      return {
+        ...n,
+        ...(childIds !== n.childIds ? { childIds } : {}),
+        ...(hasSecretProp ? { properties: n.properties?.filter((p) => !valueRefsSecret(p.value, secretBackends)) } : {}),
+      };
+    });
+}
+
+async function findMarkedBackends(frameId) {
+  const out = new Set();
+  const tab = walk;
+  let contextId;
+  if (frameId) {
+    contextId = (await cmd('Page.createIsolatedWorld', { frameId, worldName: READER }).catch(() => null))?.executionContextId;
+    if (contextId === undefined) return out;
+  } else if (tab?.mainFrame) {
+    if (tab.reader?.loader !== tab.loader) {
+      const created = await cmd('Page.createIsolatedWorld', { frameId: tab.mainFrame, worldName: READER }).catch(() => null);
+      if (created?.executionContextId !== undefined) tab.reader = { loader: tab.loader, context: created.executionContextId };
+    }
+    contextId = tab.reader?.context;
+  }
+  const evalRes = await cmd('Runtime.evaluate', { expression: MARKED_EXPR, ...(contextId !== undefined ? { contextId } : {}), returnByValue: false }).catch(() => null);
+  const res = evalRes?.result;
+  if (!res?.objectId || res.subtype !== 'array') return out;
+  try {
+    const props = (await cmd('Runtime.getProperties', { objectId: res.objectId, ownProperties: true }).catch(() => null))?.result ?? [];
+    const ids = props.filter((p) => /^\d+$/.test(p.name ?? '') && p.value?.objectId).slice(0, FIELDS_CHECKED).map((p) => p.value.objectId);
+    await Promise.all(ids.map(async (objectId) => {
+      try {
+        const backend = (await cmd('DOM.describeNode', { objectId }).catch(() => null))?.node?.backendNodeId;
+        if (Number.isInteger(backend)) out.add(backend);
+      } finally {
+        await cmd('Runtime.releaseObject', { objectId }).catch(() => undefined);
+      }
+    }));
+  } finally {
+    await cmd('Runtime.releaseObject', { objectId: res.objectId }).catch(() => undefined);
+  }
+  return out;
+}
+
+async function cleanHearFrame(frameId) {
+  const params = frameId ? { frameId } : undefined;
+  const nodesOf = (r) => (Array.isArray(r?.nodes) && r.nodes.length > 0 ? r.nodes : null);
+  const snap1 = nodesOf(await cmd('Accessibility.getFullAXTree', params).catch(() => null));
+  if (!snap1) return null;
+  const tab = walk;
+  if (tab && !frameId) {
+    const root = snap1[0]?.backendDOMNodeId;
+    if (Number.isInteger(root) && root !== tab.secretDocRoot) {
+      tab.secretDocRoot = root;
+      tab.secretFields = new Set();
+    }
+  }
+  const remembered = tab ? (tab.secretFields ??= new Set()) : new Set();
+  const marked1 = await findMarkedBackends(frameId);
+  const fields1 = snap1.filter(isFieldNode);
+  if (!fields1.length && !marked1.size) return snap1;
+  const preCheck = new Map();
+  if (fields1.length) {
+    const byId1 = new Map(snap1.map((n) => [n.nodeId, n]));
+    const parentOf1 = parentMapOf(snap1);
+    await Promise.all(fields1.slice(0, FIELDS_CHECKED).map(async (n) => {
+      if (!Number.isInteger(n.backendDOMNodeId)) return;
+      const node = await cmd('DOM.describeNode', { backendNodeId: n.backendDOMNodeId }).then((r) => (r?.node?.nodeName ? r.node : null), () => null);
+      const ctx = fieldContext(n, byId1, parentOf1);
+      const confirmed = Boolean(node && (remembered.has(n.backendDOMNodeId) || secretField(node, ctx.name, ctx.desc, ctx.textLike, ctx.group)));
+      preCheck.set(n.backendDOMNodeId, {
+        secret: !node || confirmed,
+        confirmed,
+        sig: node ? fieldSignature(node) : '',
+      });
+    }));
+  }
+  const snap2 = nodesOf(await cmd('Accessibility.getFullAXTree', params).catch(() => null));
+  if (!snap2) return null;
+  const marked2 = await findMarkedBackends(frameId);
+  return withoutSecrets(snap2, { preCheck, markedIds: new Set([...marked1, ...marked2, ...remembered]), confirmedSecrets: remembered });
 }
 
 /**
@@ -1882,17 +2265,17 @@ async function hearTree() {
   list(frameTree);
   const home = webOrigin(frameTree.frame.url);
   const ours = (url) => typeof url === 'string' && (url === 'about:blank' || url === 'about:srcdoc' || (home !== null && webOrigin(url) === home));
-  // Frames are found in the tree once it is without secrets: a frame inside a secret field goes with the field (Codex on #2002).
-  const nodes = await withoutSecrets((await cmd('Accessibility.getFullAXTree'))?.nodes ?? []);
+  // Frames are found in the tree once it is without secrets: a frame inside a secret field goes with the field.
+  const nodes = await cleanHearFrame();
+  if (!nodes) return { nodes: [], frames: [], unavailable: true };
   const frames = [];
-  const queue = nodes.filter(isFrameNode);
+  const queue = nodes.filter((n) => !n.secret && isFrameNode(n));
   while (queue.length && frames.length < FRAMES_MAX) {
     const el = queue.shift().backendDOMNodeId;
     const frameId = (await cmd('DOM.describeNode', { backendNodeId: el }).catch(() => null))?.node?.frameId;
-    const read = frameId && ours(urls.get(frameId)) ? (await cmd('Accessibility.getFullAXTree', { frameId }).catch(() => null))?.nodes ?? null : null;
-    const inner = read && (await withoutSecrets(read));
+    const inner = frameId && ours(urls.get(frameId)) ? await cleanHearFrame(frameId) : null;
     frames.push([el, inner]);
-    for (const n of inner ?? []) if (isFrameNode(n)) queue.push(n);
+    for (const n of inner ?? []) if (!n.secret && isFrameNode(n)) queue.push(n);
   }
   return { nodes, frames };
 }
@@ -1918,11 +2301,12 @@ async function focusedNode() {
  */
 function fieldName() {
   // Followed as focus is when a key is checked (`focusHidden`): through open shadow roots and same-origin frames.
+  // A frame's own body only where it is the field, as a rich-text editor's is.
   let el = document.activeElement;
   for (;;) {
     if (el && el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
     const tag = String(el?.localName ?? '').toLowerCase();
-    if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement && inner.activeElement !== inner.body) { el = inner.activeElement; continue; } }
+    if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement && (inner.activeElement !== inner.body || inner.body.isContentEditable === true)) { el = inner.activeElement; continue; } }
     break;
   }
   if (!el || el === document.body) return null;
@@ -1937,6 +2321,42 @@ function fieldName() {
   const byIds = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map((id) => el.ownerDocument?.getElementById(id)?.innerText ?? '').join(' ').trim();
   const label = el.getAttribute('aria-label') || byIds || el.labels?.[0]?.innerText || el.getAttribute('placeholder') || el.getAttribute('name') || '';
   return label.trim().replace(/\s+/g, ' ').slice(0, 40);
+}
+/**
+ * `typeInto` (its `source`, `noSecrets` already set) run in each frame the top document holds and can read, as a key's
+ * check reads focus (`look`), in a world of our own there, until one has the field: the keys that follow go where it
+ * left focus. Its boxes come back in the top viewport. A frame on another origin, sandboxed, or drawn turned or scaled
+ * (as `hitIn` refuses one) is never tried.
+ */
+async function typeInFrames(source, at) {
+  const { frameTree } = await cmd('Page.getFrameTree');
+  for (const { frame } of (frameTree.childFrames ?? []).slice(0, FRAMES_MAX)) {
+    // Paused or taken over meanwhile: nothing of the person's tab is read or focused.
+    if (fences !== at) return null;
+    if (sessionOfFrame(frame.id) || (await inLookout('0')) === null) continue;
+    const owner = await cmd('DOM.getFrameOwner', { frameId: frame.id }).catch(() => null);
+    const element = owner && (await cmd('DOM.resolveNode', { backendNodeId: owner.backendNodeId, executionContextId: walk.lookout.context }).catch(() => null))?.object;
+    if (!element?.objectId) continue;
+    const readable = await cmd('Runtime.callFunctionOn', { objectId: element.objectId, functionDeclaration: 'function () { try { const w = this.contentDocument && this.contentWindow; return w ? [w.innerWidth, w.innerHeight] : null; } catch { return null; } }', returnByValue: true }).catch(() => null);
+    await cmd('Runtime.releaseObject', { objectId: element.objectId }).catch(() => undefined);
+    const size = readable?.result?.value;
+    const drawn = Array.isArray(size) && (await cmd('DOM.getBoxModel', { backendNodeId: owner.backendNodeId }).catch(() => null))?.model?.content;
+    // Upright and its own size, so adding its corner maps its boxes; checked before the helper runs, which types.
+    if (!drawn || drawn[1] !== drawn[3] || drawn[5] !== drawn[7] || drawn[0] !== drawn[6] || drawn[2] !== drawn[4] || Math.abs(drawn[2] - drawn[0] - size[0]) > 1 || Math.abs(drawn[5] - drawn[1] - size[1]) > 1) continue;
+    const world = await cmd('Page.createIsolatedWorld', { frameId: frame.id, worldName: READER }).catch(() => null);
+    if (fences !== at) return null;
+    if (!world) continue;
+    // Its access checked again in the very script that types: the frame may have gone to another origin since.
+    const guarded = `(() => { try { if (!parent.document) return null; } catch { return null; } return ${source}; })()`;
+    const { result } = await cmd('Runtime.evaluate', { expression: guarded, contextId: world.executionContextId, returnByValue: true, awaitPromise: true, userGesture: true }).catch(() => ({}));
+    if (!result?.value) continue;
+    // Read again: the helper scrolls its field into view, which may scroll the top document too.
+    const q = (await cmd('DOM.getBoxModel', { backendNodeId: owner.backendNodeId }).catch(() => null))?.model?.content ?? drawn;
+    const [dx, dy] = [Math.round(q[0]), Math.round(q[1])];
+    const { typed, target, point } = result.value;
+    return { value: { typed, target: { ...target, x: target.x + dx, y: target.y + dy }, point: { x: point.x + dx, y: point.y + dy } } };
+  }
+  return null;
 }
 async function markTyped(at) {
   const tab = walk;
@@ -2079,6 +2499,17 @@ async function typable(key) {
   if (!MOVES.has(key) && !walk.agent && (await focusHidden())) throw fail('NotAllowed', 'a journey types only where it can see the focus');
 }
 
+/**
+ * Sends the press or key of op `req` itself: only while it is sent, and only if `req` is the op the person said Yes to
+ * (control.js `saidYes`), may its confirm be accepted (`Page.javascriptDialogOpening`). Never while the pointer moves
+ * to it or anything is checked, and never for another op sent meanwhile.
+ */
+async function pressing(req, send) {
+  const tab = walk;
+  tab.pressing = req;
+  try { return await send(); } finally { tab.pressing = null; }
+}
+
 async function press(name) {
   const key = keyOf(name);
   await cmd('Input.dispatchKeyEvent', { type: key.text ? 'keyDown' : 'rawKeyDown', ...key });
@@ -2208,7 +2639,7 @@ export const ops = {
       still();
       await chrome.debugger.attach({ tabId: tab.id }, '1.3');
       still();
-      walk = { tabId: tab.id, name, url: 'about:blank', origin: site.origin, allowed: site.allowed, writable: site.allowed, free: free === true, agent, strict: held, named: named === true, signInPage: signInPage === true, mainFrame: undefined, loader: undefined, inflight: new Map(), quietSince: Date.now(), statuses: new Map(), watchers: new Set(), mouse: { x: 0, y: 0, down: false } };
+      walk = { tabId: tab.id, name, url: 'about:blank', origin: site.origin, allowed: site.allowed, writable: site.allowed, free: free === true, agent, strict: held, named: named === true, signInPage: signInPage === true, mainFrame: undefined, loader: undefined, inflight: new Map(), quietSince: Date.now(), statuses: new Map(), watchers: new Set(), mouse: { x: 0, y: 0, down: false }, consoleErrors: [], networkFailures: [], requests: new Map(), contexts: new Map() };
       await cmd('Page.enable');
       await watchNetwork();
       await cmd('Page.setLifecycleEventsEnabled', { enabled: true });
@@ -2330,10 +2761,13 @@ export const ops = {
       tab.reader = null;
       answer = await run();
     }
-    const { result, exceptionDetails } = answer;
+    let { result, exceptionDetails } = answer;
     if (exceptionDetails) throw fail('Error', String(exceptionDetails.exception?.description ?? exceptionDetails.text).slice(0, 500));
+    // No field in the top document: the same helper in its frames, where a rich-text editor keeps its own.
+    if (req.helper === 'typeInto' && result.value == null && fences === at) result = (await typeInFrames(source, at)) ?? result;
     // The page helper that fills a field leaves it focused: its name is kept for the end, as typing's is (Greptile on #1960).
-    if (req.helper === 'typeInto' && result.value) await markTyped(at);
+    // A field it refused (`{ blocked: 'secret' }`) was never filled.
+    if (req.helper === 'typeInto' && typeof result.value?.typed === 'string') await markTyped(at);
     return result.unserializableValue ? { unserializable: result.unserializableValue } : { value: result.value };
   },
 
@@ -2442,7 +2876,8 @@ export const ops = {
   },
 
   // Never while a film's picture is being taken (`pointer`).
-  async mouse({ action, x, y, dx, dy }) {
+  async mouse(req) {
+    const { action, x, y, dx, dy } = req;
     const at = fences;
     return pointer(async () => {
       const m = walk.mouse;
@@ -2483,7 +2918,7 @@ export const ops = {
         overtaken(at);
         m.down = true;
         walk.lastInputAt = Date.now();
-        await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: m.x, y: m.y, button: 'left', buttons: 1, clickCount: 1 });
+        await pressing(req, () => cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: m.x, y: m.y, button: 'left', buttons: 1, clickCount: 1 }));
       }
       if (action === 'up' || action === 'click') {
         if (action === 'up') {
@@ -2502,7 +2937,7 @@ export const ops = {
         }
         // A button pressed is let go of whatever came meanwhile: a pause never leaves it held down.
         m.down = false;
-        await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'left', buttons: 0, clickCount: 1 });
+        await pressing(req, () => cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'left', buttons: 0, clickCount: 1 }));
       }
       return {};
     });
@@ -2510,7 +2945,8 @@ export const ops = {
 
   // Every key is checked first: none reaches a password, card or one-time-code field, or a frame on another origin, but
   // Tab, Shift+Tab and Escape, which only leave it.
-  async keyboard({ action, key, text }) {
+  async keyboard(req) {
+    const { action, key, text } = req;
     const at = fences;
     walk.lastInputAt = Date.now();
     if (action === 'press') {
@@ -2521,7 +2957,7 @@ export const ops = {
       overtaken(at);
       // On a focused native list, its choice steps (`stepList`); on another site, where the walk only looks, it stays.
       const listed = await inLookout(`(${stepList})(${JSON.stringify(String(key))}, ${!lookOnly()})`);
-      if (listed?.value !== true) await press(key);
+      if (listed?.value !== true) await pressing(req, () => press(key));
     } else {
       let first;
       for (const [i, ch] of [...text].entries()) {
@@ -2529,7 +2965,7 @@ export const ops = {
         await typable();
         if (i === 0) first = await markTyped(at);
         overtaken(at);
-        if (ch === '\n' || ch === '\r') await press('Enter');
+        if (ch === '\n' || ch === '\r') await pressing(req, () => press('Enter'));
         // One code point a key where it has one; anything else is put in as text, as an input method would.
         else if (ch.length === 1 && ch >= ' ' && ch <= '~') await press(ch === ' ' ? 'Space' : ch);
         else await cmd('Input.insertText', { text: ch });
@@ -2577,6 +3013,18 @@ export const ops = {
   async hear({ what, node }) {
     if (what === 'tree') return { value: await hearTree() };
     if (what === 'focused') return { value: await focusedNode() };
+    if (what === 'viewport') {
+      const { cssVisualViewport: vis, cssLayoutViewport: lay } = await cmd('Page.getLayoutMetrics');
+      const width = vis?.clientWidth || lay?.clientWidth || 0;
+      const height = vis?.clientHeight || lay?.clientHeight || 0;
+      return { value: width > 0 && height > 0 ? { width, height } : null };
+    }
+    if (what === 'console' || what === 'network') {
+      if (walk?.agent !== true) throw fail('NotSupported', `${what} is the person’s own agent’s`);
+      if (await passwordIn()) throw fail('Paused', 'not read while a password is in a field');
+      const list = what === 'console' ? walk.consoleErrors : walk.networkFailures;
+      return { value: list.map(({ page: _page, ...entry }) => entry) };
+    }
     if (!Number.isInteger(node) || node <= 0) throw fail('Error', 'hear needs a node by its number');
     if (what === 'box') return { value: (await cmd('DOM.getBoxModel', { backendNodeId: node }).catch(() => null))?.model?.border ?? null };
     if (what === 'show') await cmd('DOM.scrollIntoViewIfNeeded', { backendNodeId: node });
@@ -2623,6 +3071,7 @@ export const ops = {
     if (tab) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
     walk = null;
     if (tab) {
+      await releaseMouse(tab);
       await unsize(tab);
       await unhook(tab);
       await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined);

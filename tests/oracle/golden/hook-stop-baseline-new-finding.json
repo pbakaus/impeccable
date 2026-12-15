@@ -7,7 +7,7 @@
       "signal": null
     },
     {
-      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"Stop\",\"additionalContext\":\"[impeccable@1] Design hook findings requiring review in src/new.css (1 issue(s)):\\n- L1 [side-tab] Side-tab accent border. A bar down one side of a rounded box. Use a full border, a background tint, or a leading icon or label instead.\\n\\nFix real issues. For false positives or intentional exceptions, run `<HOOK_ADMIN_CMD> ignore-value <rule> \\\"<value>\\\" --reason \\\"<why>\\\"` (use `\\\"*\\\"` with `--file <path>` if no value shown); ask before `ignore-file`/`ignore-rule`. Unsure: leave as is and note why.\"}}",
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"Stop\",\"additionalContext\":\"[impeccable@1] Design hook findings requiring review in src/new.css (1 issue(s)):\\n- L1 [side-tab] Side-tab accent border. A bar down one side of a rounded box. Use a full border, a background tint, or a leading icon or label instead.\\n\\nFix real issues. For false positives or intentional exceptions, run `<HOOK_ADMIN_CMD> ignore-value <rule> '<value>' --reason '<why>'` (use `'*'` with `--file <path>` if no value shown); ask before `ignore-file`/`ignore-rule`. Unsure: leave as is and note why.\"}}",
       "stderr": "",
       "exit": 0,
       "signal": null

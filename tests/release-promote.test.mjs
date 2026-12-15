@@ -6,7 +6,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { gates, getJson, promotePr, npmTags, fullReleases, packageDiffOk, withoutPublishConfig, bookkeeping, generatedPaths } from '../scripts/release-promote.mjs';
+import { gates, getJson, promotePr, npmTags, fullReleases, packageDiffOk, bunLockDiffOk, withoutPublishConfig, bookkeeping, generatedPaths } from '../scripts/release-promote.mjs';
 import { NeedsPerson } from '../scripts/release-pro.mjs';
 import { signBundle, publicKeyHex } from '../scripts/sign-bundle.mjs';
 import { movePointer, pointerJson } from '../scripts/release-finish.mjs';
@@ -16,6 +16,34 @@ const TAG_SHA = 't'.repeat(40);
 const GEN = ['.claude', '.agents', 'plugin'];
 const PKG = `${JSON.stringify({ name: 'impeccable', version: V, publishConfig: { tag: 'beta' } }, null, 2)}\n`;
 const PKG_STABLE = `${JSON.stringify({ name: 'impeccable', version: V }, null, 2)}\n`;
+const SHA_A = `sha512-${'A'.repeat(86)}==`;
+const SHA_B = `sha512-${'B'.repeat(86)}==`;
+const makeBunLock = (engine, sha = SHA_A, extraPkg = {}) => `{
+  "lockfileVersion": 1,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "impeccable",
+      "optionalDependencies": {
+        "@impeccable/cli-darwin-arm64": "${engine}",
+        "@impeccable/cli-darwin-x64": "${engine}",
+        "@impeccable/cli-linux-arm64": "${engine}",
+        "@impeccable/cli-linux-x64": "${engine}",
+        "@impeccable/cli-windows-x64": "${engine}",
+      },
+    },
+  },
+  "packages": {
+    "@impeccable/cli-darwin-arm64": ["@impeccable/cli-darwin-arm64@${engine}", "", { "os": "darwin", "cpu": "arm64", "bin": { "impeccable-darwin-arm64": "bin/impeccable" } }, "${sha}"],
+    "@impeccable/cli-darwin-x64": ["@impeccable/cli-darwin-x64@${engine}", "", { "os": "darwin", "cpu": "x64", "bin": { "impeccable-darwin-x64": "bin/impeccable" } }, "${sha}"],
+    "@impeccable/cli-linux-arm64": ["@impeccable/cli-linux-arm64@${engine}", "", { "os": "linux", "cpu": "arm64", "bin": { "impeccable-linux-arm64": "bin/impeccable" } }, "${sha}"],
+    "@impeccable/cli-linux-x64": ["@impeccable/cli-linux-x64@${engine}", "", { "os": "linux", "cpu": "x64", "bin": { "impeccable-linux-x64": "bin/impeccable" } }, "${sha}"],
+    "@impeccable/cli-windows-x64": ["@impeccable/cli-windows-x64@${engine}", "", { "os": "win32", "cpu": "x64", "bin": { "impeccable-windows-x64": "bin/impeccable.exe" } }, "${sha}"],
+    "zod": ["zod@4.3.6", "", {}, "${SHA_A}"],${Object.entries(extraPkg).map(([k, v]) => `\n    ${JSON.stringify(k)}: ${JSON.stringify(v)},`).join('')}
+  },
+}\n`;
+const LOCK_OLD = makeBunLock('0.1.42', SHA_A);
+const LOCK_NEW = makeBunLock(V, SHA_B);
 
 let t = 0;
 const quick = { log: () => {}, sleep: async () => { t += 60_000; }, now: () => t };
@@ -33,10 +61,14 @@ function deps(over = {}) {
       if (args[0] === 'rev-parse') { if (over.noTag) throw new Error('no tag'); return TAG_SHA; }
       if (args[0] === 'merge-base') { if (over.notAncestor) throw new Error('no'); return ''; }
       if (args[0] === 'diff') return files.join('\n');
-      if (args[0] === 'show') return args[1].startsWith(TAG_SHA) ? PKG : (over.headPkg ?? PKG_STABLE);
+      if (args[0] === 'show') {
+        if (args[1].endsWith(':bun.lock')) return args[1].startsWith(TAG_SHA) ? LOCK_OLD : (over.headLock ?? LOCK_NEW);
+        return args[1].startsWith(TAG_SHA) ? PKG : (over.headPkg ?? PKG_STABLE);
+      }
       throw new Error(`git ${args.join(' ')}`);
     },
     engineVersion: () => V,
+    ...(over.engineIntegrities ? { engineIntegrities: async () => over.engineIntegrities } : {}),
     generated: () => GEN,
     checkEngine: async () => (over.engineMissing ? { ok: false, missing: [{ what: `engine-checksums.txt line for ${V}` }] } : { ok: true, missing: [] }),
     release: async (tag) => (over.missingRelease === tag ? null : { tag_name: tag }),
@@ -62,6 +94,7 @@ describe('promotion gates', () => {
       [{ noTag: true }, ['tag', 'branch-diff']],
       [{ notAncestor: true }, ['tag']],
       [{ files: ['skill/SKILL.src.md'] }, ['branch-diff']],
+      [{ files: ['bun.lock'], headLock: makeBunLock(V, SHA_B, { evil: ['evil@1.0.0', '', {}, SHA_B] }) }, ['branch-diff']],
       [{ headPkg: `${JSON.stringify({ name: 'impeccable', version: '4.14.1' }, null, 2)}\n` }, ['branch-diff']],
       [{ engineMissing: true }, ['engine']],
       [{ missingRelease: `cli-v${V}` }, ['releases']],
@@ -102,9 +135,35 @@ describe('promotion pieces', () => {
     assert.throws(() => withoutPublishConfig(JSON.stringify({ publishConfig: {} })), NeedsPerson);
   });
 
-  it('bookkeeping is the checksums, package.json and the generated copies, nothing else', () => {
-    for (const f of ['skill/scripts/engine-checksums.txt', 'package.json', '.claude/skills/x.md', 'plugin/skills/impeccable/SKILL.md']) assert.ok(bookkeeping(f, GEN), f);
+  it('bookkeeping is the checksums, package.json, bun.lock and the generated copies, nothing else', () => {
+    for (const f of ['skill/scripts/engine-checksums.txt', 'package.json', 'bun.lock', '.claude/skills/x.md', 'plugin/skills/impeccable/SKILL.md']) assert.ok(bookkeeping(f, GEN), f);
     for (const f of ['skill/SKILL.src.md', 'crates/context/src/lib.rs', '.claudex/a', 'ENGINE_VERSION']) assert.ok(!bookkeeping(f, GEN), f);
+  });
+
+  it('bun.lock may update only the five @impeccable/cli-* entries to the pinned engine', () => {
+    assert.ok(bunLockDiffOk(LOCK_OLD, LOCK_NEW, V));
+    assert.ok(!bunLockDiffOk(LOCK_OLD, LOCK_NEW, '9.9.9'), 'wrong engine version');
+    assert.ok(!bunLockDiffOk(LOCK_OLD, makeBunLock(V, SHA_B, { evil: ['evil@1.0.0', '', {}, SHA_B] }), V), 'added package');
+    assert.ok(!bunLockDiffOk(LOCK_OLD, LOCK_NEW.replace('zod@4.3.6', 'zod@4.3.7'), V), 'unrelated package changed');
+    assert.ok(!bunLockDiffOk(LOCK_OLD, LOCK_NEW.replace(`"@impeccable/cli-linux-x64@${V}", ""`, `"@impeccable/cli-linux-x64@${V}", "https://evil.test/x.tgz"`), V), 'non-empty registry slot');
+    assert.ok(!bunLockDiffOk(LOCK_OLD, LOCK_NEW.replace('"cpu": "arm64"', '"cpu": "arm64", "scripts": { "postinstall": "x" }'), V), 'changed package metadata');
+    assert.ok(!bunLockDiffOk(LOCK_OLD, LOCK_NEW.replace(SHA_B, 'sha512-notvalid'), V), 'malformed integrity');
+    assert.ok(!bunLockDiffOk(LOCK_OLD, `// comment\n${LOCK_NEW}`, V), 'comments rejected');
+    assert.ok(!bunLockDiffOk(LOCK_OLD, LOCK_NEW.replace('"zod":', '"zod": ["zod@4.3.6", "", {}, "' + SHA_A + '"],\n    "zod":'), V), 'duplicate keys rejected');
+    const goodIntegrities = Object.fromEntries(
+      ['darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64', 'windows-x64'].map((t) => [`@impeccable/cli-${t}`, SHA_B]),
+    );
+    assert.ok(bunLockDiffOk(LOCK_OLD, LOCK_NEW, V, goodIntegrities), 'matching npm dist.integrity passes');
+    assert.ok(!bunLockDiffOk(LOCK_OLD, LOCK_NEW, V, { ...goodIntegrities, '@impeccable/cli-linux-x64': SHA_A }), 'mismatched npm dist.integrity fails');
+  });
+
+  it('a branch with a valid @impeccable/cli-* bun.lock update passes gates only when npm dist.integrity matches', async () => {
+    const matching = Object.fromEntries(
+      ['darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64', 'windows-x64'].map((t) => [`@impeccable/cli-${t}`, SHA_B]),
+    );
+    assert.deepEqual(failing(await run({ files: ['package.json', 'bun.lock'], engineIntegrities: matching })), []);
+    const mismatched = { ...matching, '@impeccable/cli-linux-x64': SHA_A };
+    assert.deepEqual(failing(await run({ files: ['package.json', 'bun.lock'], engineIntegrities: mismatched })), ['branch-diff']);
   });
 
   it('reads GENERATED_PATHS from the sync workflow', () => {
@@ -112,7 +171,7 @@ describe('promotion pieces', () => {
     assert.ok(paths.includes('.claude') && paths.includes('.agents'), paths.join(' '));
   });
 
-  it('npm: moves latest and a lower beta, skips what is done, and without a token asks for the one command', () => {
+  it('npm: moves latest and a lower beta, supports OIDC without a token, skips what is done, and asks for the one command when neither is available', () => {
     const calls = [];
     let tags = { latest: '4.13.1', beta: '4.13.2' };
     const npm = (args) => {
@@ -121,21 +180,31 @@ describe('promotion pieces', () => {
       tags = { ...tags, [args[3]]: V };
       return '';
     };
-    assert.throws(() => npmTags(V, { npm, token: '', log: () => {} }), (e) => e instanceof NeedsPerson && /npm dist-tag add impeccable@4\.14\.0 latest/.test(e.message));
-    assert.deepEqual(npmTags(V, { npm, token: 'x', log: () => {} }), ['latest', 'beta']);
-    assert.deepEqual(npmTags(V, { npm, token: '', log: () => {} }), [], 'a rerun needs no token');
+    assert.throws(() => npmTags(V, { npm, token: '', oidc: false, log: () => {} }), (e) => e instanceof NeedsPerson && /npm dist-tag add impeccable@4\.14\.0 latest/.test(e.message));
+    assert.deepEqual(npmTags(V, { npm, token: '', oidc: true, log: () => {} }), ['latest', 'beta']);
+    assert.deepEqual(npmTags(V, { npm, token: '', oidc: false, log: () => {} }), [], 'a rerun needs no token');
     tags = { latest: '4.13.1', beta: '4.15.0' };
-    assert.deepEqual(npmTags(V, { npm, token: 'x', log: () => {} }), ['latest'], 'a newer beta stays');
+    assert.deepEqual(npmTags(V, { npm, token: 'x', oidc: false, log: () => {} }), ['latest'], 'a newer beta stays');
+    tags = { latest: '4.13.1', beta: '4.15.0' };
+    const failingOidc = (args) => {
+      if (args[0] === 'view') return JSON.stringify(tags);
+      throw new Error('E403 dist-tag disabled');
+    };
+    assert.throws(
+      () => npmTags(V, { npm: failingOidc, token: '', oidc: true, log: () => {} }),
+      (e) => e instanceof NeedsPerson && /Allow npm dist-tag/.test(e.message) && /npm dist-tag add impeccable@4\.14\.0 latest/.test(e.message),
+    );
   });
 });
 
 /** An in-memory pbakaus/impeccable for the promote PR and the releases. */
 const PINNED = 'c'.repeat(40);
 const OWN = 'h'.repeat(40);
-function fakeImpeccable({ conflict = false, checks = 'success', extraFile, alreadyMerged = false, moved = false, alreadyDropped = false, headPkg } = {}) {
+function fakeImpeccable({ conflict = false, checks = 'success', extraFile, alreadyMerged = false, moved = false, alreadyDropped = false, headPkg, withLock = false, headLock } = {}) {
   const s = {
     // package.json at each commit: the tag and the pinned head carry the beta publishConfig.
     pkgs: { [TAG_SHA]: PKG, [PINNED]: PKG, ...(alreadyDropped ? { [OWN]: PKG_STABLE } : {}) },
+    locks: { [TAG_SHA]: LOCK_OLD, [PINNED]: headLock ?? LOCK_NEW, [OWN]: headLock ?? LOCK_NEW },
     head: alreadyDropped ? OWN : moved ? 'm'.repeat(40) : PINNED,
     merged: alreadyMerged, prs: [], patches: [], calls: [],
     releases: { [`engine-v${V}`]: { id: 1, prerelease: true }, [`cli-v${V}`]: { id: 2, prerelease: true }, [`skill-v${V}`]: { id: 3, prerelease: true } },
@@ -147,7 +216,7 @@ function fakeImpeccable({ conflict = false, checks = 'success', extraFile, alrea
       return s.head === OWN ? { status: 'ahead', ahead_by: 1, files: [{ filename: 'package.json' }] } : { status: 'diverged', ahead_by: 3, files: [{ filename: 'crates/x.rs' }] };
     }
     if (method === 'GET' && route.startsWith(`/repos/pbakaus/impeccable/compare/${TAG_SHA}...`)) {
-      return { files: ['skill/scripts/engine-checksums.txt', 'package.json', '.claude/skills/impeccable/SKILL.md', ...(extraFile ? [extraFile] : [])].map((filename) => ({ filename })) };
+      return { files: ['skill/scripts/engine-checksums.txt', 'package.json', '.claude/skills/impeccable/SKILL.md', ...(withLock ? ['bun.lock'] : []), ...(extraFile ? [extraFile] : [])].map((filename) => ({ filename })) };
     }
     if (method === 'GET' && route.includes('/git/ref/heads/')) return { object: { sha: s.head } };
     const pkgAt = route.match(/\/contents\/package\.json\?ref=(.+)$/);
@@ -155,6 +224,12 @@ function fakeImpeccable({ conflict = false, checks = 'success', extraFile, alrea
       const text = s.pkgs[decodeURIComponent(pkgAt[1])];
       if (text === undefined) { const e = new Error('404'); e.status = 404; throw e; }
       return { content: Buffer.from(text).toString('base64'), sha: 'blob' };
+    }
+    const lockAt = route.match(/\/contents\/bun\.lock\?ref=(.+)$/);
+    if (method === 'GET' && lockAt) {
+      const text = s.locks[decodeURIComponent(lockAt[1])];
+      if (text === undefined) { const e = new Error('404'); e.status = 404; throw e; }
+      return { content: Buffer.from(text).toString('base64'), sha: 'lock-blob' };
     }
     if (method === 'PUT' && route.endsWith('/contents/package.json')) {
       s.pkgs[OWN] = headPkg ?? Buffer.from(body.content, 'base64').toString('utf8');
@@ -190,12 +265,18 @@ function fakeImpeccable({ conflict = false, checks = 'success', extraFile, alrea
 }
 
 describe('promotion run', () => {
-  const pr = (api, extra = {}) => promotePr(api, { version: V, branch: `release/skill-${V}`, tagSha: TAG_SHA, pinnedSha: PINNED, generated: GEN, ticket: 'REN-2843', ...quick, ...extra });
+  const pr = (api, extra = {}) => promotePr(api, { version: V, engine: V, branch: `release/skill-${V}`, tagSha: TAG_SHA, pinnedSha: PINNED, generated: GEN, ticket: 'REN-2843', ...quick, ...extra });
 
   it('drops publishConfig on the pinned commit, opens the PR and merges exactly that head', async () => {
     const { api, s } = fakeImpeccable();
     await pr(api);
     assert.equal(s.pkgs[OWN], PKG_STABLE);
+    assert.equal(s.merged, true);
+  });
+
+  it('merges a promote PR whose bun.lock updated only the five @impeccable/cli-* entries', async () => {
+    const { api, s } = fakeImpeccable({ withLock: true });
+    await pr(api);
     assert.equal(s.merged, true);
   });
 
@@ -218,6 +299,7 @@ describe('promotion run', () => {
       [{ conflict: true }, /does not merge cleanly/],
       [{ checks: 'failure' }, /checks failed/],
       [{ extraFile: 'crates/x.rs' }, /more than bookkeeping/],
+      [{ withLock: true, headLock: makeBunLock(V, SHA_B, { evil: ['evil@1.0.0', '', {}, SHA_B] }) }, /beyond @impeccable\/cli-\*/],
       [{ headPkg: `${JSON.stringify({ name: 'impeccable', version: V, scripts: { postinstall: 'x' } }, null, 2)}\n` }, /beyond publishConfig/],
     ]) {
       const { api, s } = fakeImpeccable(opts);

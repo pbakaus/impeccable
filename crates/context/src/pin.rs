@@ -8,8 +8,8 @@ use impeccable_common::Io;
 /// keep in sync with the public repo).
 pub const COMMAND_METADATA_JSON: &str = include_str!("command-metadata.json");
 
-const HARNESS_DIRS: [&str; 20] = [
-    ".claude", ".cursor", ".devin", ".dsh", ".gemini", ".codex", ".agents", ".agent", ".github", ".grok", ".hermes", ".trae", ".trae-cn",
+const HARNESS_DIRS: [&str; 19] = [
+    ".claude", ".cursor", ".devin", ".dsh", ".gemini", ".codex", ".agents", ".agent", ".github", ".hermes", ".trae", ".trae-cn",
     ".pi", ".omp", ".opencode", ".kiro", ".rovodev", ".vibe", ".qoder",
 ];
 const CODEX_HARNESSES: [&str; 2] = [".codex", ".agents"];
@@ -52,9 +52,12 @@ fn find_harness_dirs(project_root: &str) -> Vec<String> {
 }
 
 fn command_prefix_for(skills_dir: &str) -> &'static str {
-    let harness = jsp::basename(&jsp::dirname(skills_dir));
+    let parent = jsp::dirname(skills_dir);
+    let harness = jsp::basename(&parent);
     if CODEX_HARNESSES.contains(&harness.as_str()) {
         "$"
+    } else if harness == ".pi" || (harness == "agent" && jsp::basename(&jsp::dirname(&parent)) == ".pi") {
+        "/skill:"
     } else {
         "/"
     }
@@ -340,5 +343,13 @@ mod tests {
         assert_eq!(at(home.join("repo/src")), want(home.join("repo")));
         assert_eq!(at(home.clone()), want(home.clone()));
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn pi_skills_dirs_use_skill_prefix() {
+        assert_eq!(command_prefix_for("/project/.pi/skills"), "/skill:");
+        assert_eq!(command_prefix_for("/home/u/.pi/agent/skills"), "/skill:");
+        assert_eq!(command_prefix_for("/project/.codex/skills"), "$");
+        assert_eq!(command_prefix_for("/project/.claude/skills"), "/");
     }
 }

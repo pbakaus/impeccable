@@ -35,24 +35,32 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     else {
         return 0;
     };
+    // Verify sign-in, opt-outs, and the server-controlled critique-uploads flag before syncing
+    // Settings or launching a browser. Signed-out, CI, opted-out, or flag-off runs exit silently
+    // with zero network requests.
+    let Some(session) = frame_session(io, login, deadline.saturating_duration_since(Instant::now())) else {
+        return 0;
+    };
+    let account = session.account().clone();
+    drop(session);
+    // Pull account Settings before checking the switch so turning screenshots off in Settings
+    // stops capture before any browser opens.
+    impeccable_account::uploads::sync_from_server_for_upload(
+        io,
+        &account,
+        None,
+        deadline.saturating_duration_since(Instant::now()),
+    );
     // Screenshots have their own switch (REN-2530): off, no browser opens and nothing is captured.
     let screenshots = |io: &Io| impeccable_account::uploads::allowed(io, impeccable_account::uploads::Kind::Screenshots, None);
     if !screenshots(io) {
         return 0;
     }
-    // The sign-in the critique uploaded under, or nothing is captured at all.
-    if frame_session(io, login, deadline.saturating_duration_since(Instant::now())).is_none() {
-        return 0;
-    }
     let Ok(exe) = discovery::find_browser(&io.env) else {
         return 0;
     };
-    let dangerous = io
-        .env
-        .get("PUPPETEER_DANGEROUS_NO_SANDBOX")
-        .map(String::as_str)
-        == Some("true");
-    let Ok(mut browser) = Browser::launch_until(&exe, &[], dangerous, deadline) else {
+    let no_sandbox = impeccable_browser::acquire::no_sandbox_for_target(&io.env, Some(url.as_str()));
+    let Ok(mut browser) = Browser::launch_until(&exe, &[], no_sandbox, deadline) else {
         return 0;
     };
     let mut frames = Vec::new();

@@ -303,3 +303,12 @@ export function sendLabel(packet: PlanPacket, draft: PlanDraft) {
   const parts = [notes ? `${notes} ${notes === 1 ? 'note' : 'notes'}` : '', splits ? `${splits} to split` : '', s.reclassify ? `${s.reclassify} to become ${s.reclassify === 1 ? 'an image' : 'images'}` : '', s.missing ? `${s.missing} missing` : ''].filter(Boolean);
   return `Send notes (${parts.join(', ')})`;
 }
+
+/** Persistent status beside the Summary send button: always states decisions are unsent until submitted. */
+export function sendStatusText(packet: PlanPacket, draft: PlanDraft, status?: string | null): { lead: string; detail: string } {
+  if (status) return { lead: '', detail: 'This round can no longer be sent.' };
+  const s = planSummary(packet, draft);
+  if (s.pending && !s.hasChanges) return { lead: 'Not sent yet.', detail: `${s.pending} still to decide.` };
+  if (s.mode === 'approve') return { lead: 'Not sent yet.', detail: 'Approval confirms nothing is missing from the comp.' };
+  return { lead: 'Not sent yet.', detail: `${s.pending ? `${s.pending} undecided stay open. ` : ''}The agent applies your notes and opens a new round.` };
+}

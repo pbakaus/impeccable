@@ -45,6 +45,7 @@ pub mod overlays;
 mod reaper;
 pub mod response_capture;
 pub mod html_snapshot;
+pub mod hover_shift;
 pub mod discovery;
 pub mod fullpage;
 pub mod screenshot_contrast;
@@ -111,10 +112,25 @@ impl BrowserEngine {
             == Some("true")
     }
 
-    /// `launchBrowser()`: discover, then launch headless.
+    fn no_sandbox_for_target(&self, target_url: Option<&str>) -> bool {
+        acquire::allow_no_sandbox_for_target(
+            self.dangerous_no_sandbox(),
+            discovery::in_macos_seatbelt(),
+            target_url,
+        )
+    }
+
+    /// `launchBrowser()`: discover, then launch headless (no target URL -> fail closed on Seatbelt fallback).
     pub fn launch(&self) -> Result<Browser, EngineError> {
+        self.launch_for_target(None)
+    }
+
+    /// Discover and launch headless for `target_url`, permitting the macOS
+    /// Seatbelt nested-sandbox fallback strictly for local `file://` and
+    /// loopback targets.
+    pub fn launch_for_target(&self, target_url: Option<&str>) -> Result<Browser, EngineError> {
         let exe = discovery::find_browser(&self.env).map_err(EngineError::new)?;
-        Browser::launch(&exe, &self.launch_args(), self.dangerous_no_sandbox())
+        Browser::launch(&exe, &self.launch_args(), self.no_sandbox_for_target(target_url))
             .map_err(|e| EngineError::new(e.message))
     }
 }
@@ -141,6 +157,7 @@ impl UrlEngine for BrowserEngine {
         Some(Box::new(SharedBrowserHandle {
             engine: self,
             browser: RefCell::new(None),
+            browser_no_sandbox: std::cell::Cell::new(false),
             launch_error: RefCell::new(None),
         }))
     }
@@ -154,6 +171,7 @@ impl UrlEngine for BrowserEngine {
 pub struct SharedBrowserHandle<'a> {
     engine: &'a BrowserEngine,
     browser: RefCell<Option<Browser>>,
+    browser_no_sandbox: std::cell::Cell<bool>,
     launch_error: RefCell<Option<String>>,
 }
 
@@ -166,11 +184,28 @@ impl SharedBrowser for SharedBrowserHandle<'_> {
         if let Some(msg) = self.launch_error.borrow().as_ref() {
             return Err(EngineError::new(msg.clone()));
         }
+        let (clean_url, _) = split_scan_url(url);
+        let want_no_sandbox = self.engine.no_sandbox_for_target(Some(clean_url.as_str()));
+        // Never reuse a `--no-sandbox` browser launched for a local target to
+        // scan a non-local URL: close it and launch a sandboxed browser instead.
+        if self.browser.borrow().is_some() && self.browser_no_sandbox.get() && !want_no_sandbox {
+            if let Some(b) = self.browser.borrow_mut().take() {
+                b.close();
+            }
+            self.browser_no_sandbox.set(false);
+        }
         if self.browser.borrow().is_none() {
-            match self.engine.launch() {
-                Ok(b) => *self.browser.borrow_mut() = Some(b),
+            match self.engine.launch_for_target(Some(clean_url.as_str())) {
+                Ok(b) => {
+                    *self.browser.borrow_mut() = Some(b);
+                    self.browser_no_sandbox.set(want_no_sandbox);
+                }
                 Err(e) => {
-                    *self.launch_error.borrow_mut() = Some(e.message.clone());
+                    // Don't poison subsequent local targets if a non-local URL failed
+                    // to launch a sandboxed browser inside macOS Seatbelt.
+                    if want_no_sandbox || !discovery::in_macos_seatbelt() {
+                        *self.launch_error.borrow_mut() = Some(e.message.clone());
+                    }
                     return Err(e);
                 }
             }
@@ -186,6 +221,7 @@ impl SharedBrowser for SharedBrowserHandle<'_> {
         if let Some(b) = self.browser.borrow_mut().take() {
             b.close();
         }
+        self.browser_no_sandbox.set(false);
     }
 
     fn ensure_launched(&self) -> Result<(), EngineError> {
@@ -195,9 +231,22 @@ impl SharedBrowser for SharedBrowserHandle<'_> {
         if self.browser.borrow().is_some() {
             return Ok(());
         }
-        match self.engine.launch() {
+        // Inside macOS Seatbelt, `--no-sandbox` depends on whether each target
+        // URL is strictly local; validate browser discovery eagerly here and
+        // defer the actual launch until `detect_url_scan` has the first URL.
+        if discovery::in_macos_seatbelt() && !self.engine.dangerous_no_sandbox() {
+            return discovery::find_browser(&self.engine.env)
+                .map(|_| ())
+                .map_err(|msg| {
+                    *self.launch_error.borrow_mut() = Some(msg.clone());
+                    EngineError::new(msg)
+                });
+        }
+        let want_no_sandbox = self.engine.no_sandbox_for_target(None);
+        match self.engine.launch_for_target(None) {
             Ok(b) => {
                 *self.browser.borrow_mut() = Some(b);
+                self.browser_no_sandbox.set(want_no_sandbox);
                 Ok(())
             }
             Err(e) => {
@@ -296,6 +345,9 @@ pub mod origin {
     /// verdict and which, where they do not, stand as advisory or, if they
     /// measured nothing, drop. Recorded, not replayable.
     pub const VISUAL_CONTRAST: &str = "visual-contrast";
+    /// `hover-layout-shift`, read live with forced `:hover` and `:focus`
+    /// states ([`crate::hover_shift`]). Recorded, not replayable.
+    pub const HOVER_SHIFT: &str = "hover-shift";
 }
 
 /// A pre-registry finding as `detectUrl` accumulates them.
@@ -578,7 +630,11 @@ fn detect_url_impl(
             .map_err(EngineError::new)?;
             step(profile, "setup", "read-browser-script", url, || ());
             let launched = step(profile, "load", "launch-browser", url, || {
-                Browser::launch(&exe, &engine.launch_args(), engine.dangerous_no_sandbox())
+                Browser::launch(
+                    &exe,
+                    &engine.launch_args(),
+                    engine.no_sandbox_for_target(Some(url)),
+                )
             })
             .map_err(cdp_err)?;
             owned.insert(launched)
@@ -1475,6 +1531,16 @@ fn scan_loaded(
     }
     results.extend(visual);
 
+    // hover-layout-shift: forced :hover and :focus on the live page, after
+    // every pass that reads the page at rest. A rule the CLI will not report
+    // costs nothing.
+    if !options.unreported_rules.iter().any(|r| r == hover_shift::RULE) {
+        let shifted = step_findings(profile, "scan", hover_shift::RULE, url, || {
+            Ok::<_, EngineError>(hover_shift_results(page, &base, url, notes))
+        })?;
+        results.extend(shifted);
+    }
+
     if let Some((ev, request)) = evidence {
         // And once more before the screenshot, so the crops match the capture.
         if hide_consent {
@@ -1514,6 +1580,34 @@ fn scan_loaded(
         }
     }
     Ok(results)
+}
+
+/// The `hover-layout-shift` pass ([`hover_shift::run`]) as results, with a
+/// note when it did not reach every control or could not run at all.
+fn hover_shift_results(page: &mut Page<'_>, base: &SnapshotDom, url: &str, notes: &mut Vec<String>) -> Vec<RawResult> {
+    match hover_shift::run(page, base) {
+        Ok(report) => {
+            notes.extend(report.coverage_note(url));
+            report
+                .findings
+                .into_iter()
+                .filter(|f| !f.el.is_some_and(|el| impeccable_core::browser::driver::scoped_ignore_active(base, el, hover_shift::RULE)))
+                .map(|f| RawResult {
+                    selector: Some(f.selector),
+                    scan_el: f.el,
+                    ..RawResult::new(origin::HOVER_SHIFT, hover_shift::RULE.to_string(), f.snippet)
+                })
+                .collect()
+        }
+        Err(e) => {
+            notes.push(format!(
+                "Capture note: {} could not hover and focus the controls on {url} ({}), so layout that moves in those states was not checked.",
+                hover_shift::RULE,
+                e.message
+            ));
+            Vec::new()
+        }
+    }
 }
 
 /// The visual-contrast pass's candidates per scan: text whose reasons say

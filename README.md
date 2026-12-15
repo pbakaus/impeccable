@@ -28,7 +28,7 @@ Inter for everything. Purple-to-blue gradients. Cards nested in cards, gray text
 
 - **Words for what you want.** "Make it pop" leaves your agent to guess. `/impeccable bolder the pricing cards` loads a playbook written for that one move and points it at one target.
 - **A reviewer.** `critique` scores the design against usability heuristics and ranks what to fix first. `audit` checks accessibility, performance, theming, and responsive behavior, with findings ranked P0 (blocking) to P3 (polish).
-- **A slop detector.** 62 deterministic rules flag the tells above, plus quality problems like cramped padding and skipped headings. No LLM, no API key.
+- **A slop detector.** 63 deterministic rules flag the tells above, plus quality problems like cramped padding and skipped headings. No LLM, no API key.
 
 Impeccable is strongest on interfaces that already exist: point it at a page or a component and iterate. It builds new pages too; see [Build something new](https://impeccable.style/docs/new-work) for how to get the most out of that harder mode. To start, pick one component:
 
@@ -120,18 +120,16 @@ npx impeccable install
 
 The installer detects your coding tools, asks whether to install for this project or globally, and offers the design hook where your tool supports one. Accept the hook. Reload your tool afterward. `npx impeccable update` refreshes an existing install. For scripts, pass `--providers=claude,codex,cursor` and `--scope=project|global`.
 
-Three tools need one more step before the hook runs. In Codex, open `/hooks` and approve the project hook (again after an update that changes it). In Grok Build TUI, run `/hooks-trust` or launch with `--trust`. In Hermes Agent, the hook is a plugin: run `hermes plugins enable impeccable-design-hook` once. [Allow the hook in your harness](https://impeccable.style/docs/hooks#allow-the-hook-in-your-harness).
+Two tools need one more step before the hook runs. In Codex, open `/hooks` and approve the project hook (again after an update that changes it). In Hermes Agent, the hook is a plugin: run `hermes plugins enable impeccable-design-hook` once. [Allow the hook in your harness](https://impeccable.style/docs/hooks#allow-the-hook-in-your-harness).
 
 Node is only needed for `npx`. The skill itself runs a self-contained engine binary that ships next to it or downloads once into `~/.impeccable/bin/`.
 
 <details>
-<summary><b>Claude Code, Copilot, and Grok plugins</b></summary>
+<summary><b>Claude Code and Copilot plugins</b></summary>
 
 **Claude Code:** `/plugin marketplace add pbakaus/impeccable`, then open `/plugin` and install Impeccable.
 
 **GitHub Copilot in VS Code:** install [Impeccable from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=renaissance-geek.impeccable) or run `code --install-extension renaissance-geek.impeccable`. Needs VS Code 1.109.3+, Copilot Chat, and a trusted workspace. It installs the skill without the hook. [Details](docs/VSCODE-EXTENSION.md).
-
-**Grok Build TUI:** `grok plugin install pbakaus/impeccable#plugin --trust` installs the skill, agents, and hook.
 
 </details>
 
@@ -162,7 +160,6 @@ Download the ZIP for your tool from [impeccable.style](https://impeccable.style)
 | Gemini CLI | `.gemini/` | |
 | Google Antigravity | `.agent/` | `~/.gemini/config/skills/` |
 | OpenCode | `.opencode/` | |
-| Grok Build TUI | `.grok/` | `~/.grok/skills/` |
 | Hermes Agent | `.hermes/` | `${HERMES_HOME:-$HOME/.hermes}/skills/` |
 | DeepSeek Harness | `.dsh/` | `${DSH_HOME:-$HOME/.dsh}/skills/` |
 | Pi | `.pi/` | |
@@ -188,7 +185,7 @@ Notes:
 
 ## Project files and git
 
-Impeccable writes its working files under `.impeccable/`. A few are shared project artifacts and belong in the repo: `config.json`, `live/config.json`, `design.json`, `surfaces/*.md`, and `critique/ignore.md`. Critique reports stay local unless `reports.commit` is true. Keep `PRODUCT.md` and `DESIGN.md` in the repo too. The rest is screenshots, caches, and runtime state.
+Impeccable writes its working files under `.impeccable/`. A few are shared project artifacts and belong in the repo: `config.json`, `live/config.json`, `design.json`, `design-full.md`, `surfaces/*.md`, `critique/ignore.md`, and `audit/ignore.md`. Critique reports stay local unless `reports.commit` is true. Keep `PRODUCT.md` and `DESIGN.md` in the repo too. The rest is screenshots, caches, and runtime state.
 
 <details>
 <summary><b>Copy the <code>.gitignore</code> entries</b></summary>
@@ -198,7 +195,7 @@ Impeccable writes its working files under `.impeccable/`. A few are shared proje
 # Ephemeral output, runtime state, and per-dev overrides.
 # The **/ prefix covers .impeccable at the repo root or in a nested workspace.
 # Shared artifacts stay tracked: config.json, live/config.json,
-# design.json, surfaces/*.md, critique/ignore.md.
+# design.json, design-full.md, surfaces/*.md, critique/ignore.md, audit/ignore.md.
 **/.impeccable/config.local.json
 **/.impeccable/hook.cache.json
 **/.impeccable/hook.pending.json
@@ -233,7 +230,7 @@ The folders that hold decision-round state (`.impeccable/questions/`, `.impeccab
 
 **Something broken?** `/impeccable doctor` finds stale context files, unused settings, and broken hooks. [Fix setup problems](https://impeccable.style/docs/doctor).
 
-**Telemetry.** When a new design starts, the skill fetches a set of visual directions from the impeccable.style catalog. With telemetry on, it also records anonymously which directions were shown and which one you picked, which is how the catalog learns what works. Turning telemetry off skips the catalog fetch, so new designs get no catalog directions, and it skips the daily update check. Your project name, files, code, and `PRODUCT.md` are never sent. Install and update ask once at a terminal, with yes as the default; if you installed another way, your agent mentions it once without waiting for an answer. Disable telemetry with `npx impeccable telemetry off`, `DO_NOT_TRACK=1`, or `"telemetry": false` in `.impeccable/config.json` for the whole project. The full list of what is sent is on the [privacy page](https://impeccable.style/privacy).
+**Telemetry.** When a new design starts, the skill fetches a set of visual directions from the impeccable.style catalog. With telemetry on, it also records anonymously which directions were shown and which one you picked, which is how the catalog learns what works. Opting out costs nothing: new designs still get catalog directions, and the daily update check still runs separately (turn it off with `IMPECCABLE_NO_UPDATE_CHECK=1`, or skip all network fetches with `IMPECCABLE_OFFLINE=1`). Your project name, files, code, and `PRODUCT.md` are never sent. Your agent asks you once, the first time a new design reaches for the catalog, and nothing is fetched or sent until you answer; installing and updating ask nothing. Disable telemetry with `npx impeccable telemetry off`, `DO_NOT_TRACK=1`, or `"telemetry": false` in `.impeccable/config.json` for the whole project. The full list of what is sent is on the [privacy page](https://impeccable.style/privacy).
 
 ## Community
 

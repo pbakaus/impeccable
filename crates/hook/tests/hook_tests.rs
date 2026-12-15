@@ -536,7 +536,7 @@ fn check_monorepo_design_hook(mode: &str) {
             }
             "stop" => {
                 let mut cache = read_cache(&cwd);
-                touch_file(&mut cache, "s1", &file);
+                bump_edit_count(&mut cache, "s1", &file);
                 persist_cache(&r, &cwd, &cache);
                 hook::run_stop_hook(&r, &stop_event(&cwd, "s1")).stdout
             }
@@ -668,8 +668,8 @@ fn monorepo_design_batch_notes_follow_the_displayed_file() {
                 .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000)).unwrap();
             let out = if mode == "stop" {
                 let mut cache = read_cache(&cwd);
-                touch_file(&mut cache, "s1", &a);
-                touch_file(&mut cache, "s1", &b);
+                bump_edit_count(&mut cache, "s1", &a);
+                bump_edit_count(&mut cache, "s1", &b);
                 persist_cache(&r, &cwd, &cache);
                 hook::run_stop_hook(&r, &stop_event(&cwd, "s1")).stdout
             } else {
@@ -1253,7 +1253,8 @@ fn cache_round_trip_and_gc() {
 fn git_excludes_land_in_info_exclude_not_gitignore() {
     let t = Tmp::new();
     let root = t.path();
-    std::fs::create_dir_all(t.0.join(".git")).unwrap();
+    std::fs::create_dir_all(t.0.join(".git/objects")).unwrap();
+    t.write(".git/HEAD", "ref: refs/heads/main\n");
     t.write(".gitignore", "node_modules\n");
     let r = rt(&root);
     let res = ensure_hook_git_excludes(&r, &root);
@@ -1400,7 +1401,7 @@ fn render_template_caps_and_footers() {
     // single quotes under sh, double quotes on Windows.
     let self_cmd = quote_command_arg("/opt/bin/impeccable", cfg!(windows));
     assert!(text.contains(&format!(
-        "run `{self_cmd} hooks ignore-value <rule> \"<value>\" --reason \"<why>\"`"
+        "run `{self_cmd} hooks ignore-value <rule> '<value>' --reason '<why>'`"
     )));
     assert!(text.contains("ask before `ignore-file`/`ignore-rule`."));
     let short = render_template(
@@ -1484,10 +1485,9 @@ fn render_template_dedupes_descriptions_and_quotes_hints() {
         &c,
         &opts("/x"),
     );
-    assert!(hostile.contains(&format!(
-        "ignore-value overused-font {}",
-        quote_command_arg("$(touch pwned)", cfg!(windows))
-    )));
+    // Windows has no spelling for `$` that every shell keeps literal, so the hint is left out.
+    assert_eq!(hostile.contains("ignore-value overused-font '$(touch pwned)'"), !cfg!(windows));
+    assert_eq!(hostile.contains("ignore-value overused-font"), !cfg!(windows));
     let no_hint = {
         let mut x = f("side-tab", 1.0, "Side tab", "d", "s");
         x.extras.insert("ignoreValue".into(), json!("Inter"));
@@ -1652,9 +1652,6 @@ fn harness_detection_and_github_normalization() {
     );
     let vscode = rt_with("/p", env(&[("IMPECCABLE_HOOK_HARNESS", "vscode")]));
     assert_eq!(resolve_harness(&vscode, None), "vscode");
-    // Grok honors the manifest's `env` too, so its event shape still wins.
-    let grok_shaped: Map<String, Value> = json!({"hookEventName": "PostToolUse", "toolName": "Edit", "toolInput": {}}).as_object().unwrap().clone();
-    assert_eq!(resolve_harness(&vscode, Some(&grok_shaped)), "grok");
     assert_eq!(
         payload("t", "PostToolUse", "cursor"),
         r#"{"additional_context":"t"}"#
@@ -2783,106 +2780,46 @@ fn admin_on_repairs_legacy_mjs_manifests_to_the_launcher_form() {
     assert_eq!(local["permissions"]["allow"], json!(["Bash(ls)"]));
 }
 
-/// A Grok manifest an earlier `hooks on` wrote carried Claude's description
-/// and no guard; a re-run leaves what a fresh install writes (#1307).
+/// Retired `.grok` cleanup: `hooks reset` still removes a leftover Impeccable
+/// hook entry from `.grok/hooks/impeccable.json` without touching other hooks.
 #[test]
-fn admin_on_repairs_an_old_grok_manifest_to_the_installer_form() {
+fn admin_reset_prunes_retired_grok_manifest() {
     let t = Tmp::new();
     let r = rt(&t.path());
-    std::fs::create_dir_all(t.0.join(".grok/skills/impeccable")).unwrap();
-    let bare = "\".grok/skills/impeccable/scripts/impeccable\" hook";
+    let cmd = "\".grok/skills/impeccable/scripts/impeccable\" hook";
     t.write(".grok/hooks/impeccable.json", &json!({
-        "description": impeccable_context::hook_wiring::CLAUDE_MANIFEST_DESCRIPTION,
         "hooks": {
-            "PostToolUse": [{ "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": bare, "timeout": 5, "statusMessage": "Checking UI changes" }] }],
-            "Stop": [{ "hooks": [{ "type": "command", "command": bare, "timeout": 30, "statusMessage": "Design deep pass" }] }]
+            "PostToolUse": [
+                { "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": cmd, "timeout": 5 }] },
+                { "matcher": "Bash", "hooks": [{ "type": "command", "command": "echo keep" }] }
+            ]
         }
     }).to_string());
-    let (out, _, code) = admin_run(&r, &["on"]);
+    let (out, _, code) = admin_run(&r, &["reset"]);
     assert_eq!(code, 0, "{out}");
-    let repaired = t.read(".grok/hooks/impeccable.json");
-    assert!(!repaired.contains("\"description\""), "{repaired}");
-    if !cfg!(windows) {
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/hook-manifests/grok-hooks.json");
-        assert_eq!(repaired.trim_end(), std::fs::read_to_string(fixture).unwrap().trim_end());
-    }
+    assert!(out.contains(".grok"), "{out}");
+    let after = t.read(".grok/hooks/impeccable.json");
+    assert!(!after.contains("impeccable"), "{after}");
+    assert!(after.contains("echo keep"), "{after}");
 }
 
-// ── Grok Build + Codex (#646, #603, upstream 35ae0733/bfe634e2/3c442af7/c9e7cd8a) ──
+// ── Codex + GitHub (#603) ──
 
 const MIXED_CSS: &str = ".title { background: linear-gradient(90deg, #f472b6, #a78bfa); -webkit-background-clip: text; color: transparent; }\n.card { border-left: 4px solid #6366f1; border-radius: 8px; }\n";
 
 #[test]
-fn grok_and_codex_harness_detection() {
+fn codex_and_github_harness_detection() {
     let r = rt("/p");
-    // Grok Build camelCase envelope wins over the old GitHub heuristic.
-    let grok = json!({
-        "hookEventName": "post_tool_use", "sessionId": "g1", "cwd": "/w",
-        "toolName": "str_replace", "toolInput": { "file_path": "src/a.css" },
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-    assert_eq!(resolve_harness(&r, Some(&grok)), "grok");
-    // GitHub Copilot still classifies by toolArgs.
+    // GitHub Copilot classifies by toolArgs.
     let gh = json!({ "toolName": "str_replace_editor", "toolArgs": "{}" }).as_object().cloned().unwrap();
     assert_eq!(resolve_harness(&r, Some(&gh)), "github");
-    // A Stop envelope with only hookEventName is Grok too.
-    let grok_stop = json!({ "hookEventName": "stop", "sessionId": "g1", "cwd": "/w" }).as_object().cloned().unwrap();
-    assert_eq!(resolve_harness(&r, Some(&grok_stop)), "grok");
     // Codex turn-scoped events carry turn_id; Claude Code does not.
     let codex = json!({ "hook_event_name": "Stop", "session_id": "s", "turn_id": "t-1" }).as_object().cloned().unwrap();
     assert_eq!(resolve_harness(&r, Some(&codex)), "codex");
     let claude = json!({ "hook_event_name": "Stop", "session_id": "s" }).as_object().cloned().unwrap();
     assert_eq!(resolve_harness(&r, Some(&claude)), "claude");
-    // Explicit env overrides.
-    let forced = rt_with("/p", env(&[("IMPECCABLE_HOOK_HARNESS", "grok")]));
-    assert_eq!(resolve_harness(&forced, Some(&gh)), "grok");
-    // Stop detection matches both casings, on the raw stdin shape.
-    assert!(is_stop_event(&grok_stop));
+    // Stop detection matches Claude's raw stdin shape.
     assert!(is_stop_event(&claude));
-    assert!(!is_stop_event(&grok));
-}
-
-#[test]
-fn grok_post_tool_use_scans_and_stop_reports_everything() {
-    let t = Tmp::new();
-    let cwd = t.path();
-    let r = rt(&cwd);
-    let css = t.write("src/a.css", MIXED_CSS);
-    // Grok Build PostToolUse: camelCase fields must normalize into a scan,
-    // not skip with no-file-path (#646).
-    let post = json!({
-        "hookEventName": "post_tool_use", "sessionId": "g1", "cwd": cwd,
-        "toolName": "str_replace", "toolInput": { "file_path": css },
-    })
-    .to_string();
-    let one = hook::run_hook(&r, &post);
-    assert!(one.stdout.contains("gradient-text"), "{}", one.stdout);
-    assert_eq!(audit_str(&one.audit, "harness"), Some("grok"));
-
-    // Grok discards PostToolUse stdout, so Stop must re-report the immediate
-    // tier alongside the deferred one: the per-edit pass only touched the
-    // file, remembering nothing.
-    let stop = json!({ "hookEventName": "stop", "sessionId": "g1", "cwd": cwd, "reason": "end_turn" }).to_string();
-    let deep = hook::run_stop_hook(&r, &stop);
-    assert!(
-        deep.stdout.contains("[gradient-text]") && deep.stdout.contains("[side-tab]"),
-        "{}",
-        deep.stdout
-    );
-    assert!(deep.stdout.contains("\"hookEventName\":\"Stop\""), "Grok takes the Claude Stop payload shape");
-
-    // The observe-only shutdown fire never re-emits.
-    let shutdown = json!({ "hookEventName": "stop", "sessionId": "g1", "cwd": cwd, "reason": "shutdown" }).to_string();
-    let second = hook::run_stop_hook(&r, &shutdown);
-    assert_eq!(second.stdout, "");
-    assert_eq!(audit_str(&second.audit, "skipped"), Some("stop-reason"));
-
-    // stopHookActive (camelCase) guards re-entry like stop_hook_active.
-    let active = json!({ "hookEventName": "stop", "sessionId": "g1", "cwd": cwd, "stopHookActive": true }).to_string();
-    let re = hook::run_stop_hook(&r, &active);
-    assert_eq!(audit_str(&re.audit, "skipped"), Some("stop-hook-active"));
 }
 
 #[test]
@@ -4037,7 +3974,8 @@ fn context_restores_a_missing_user_claude_manifest_with_local_consent() {
 fn context_repairs_consented_manifest_at_the_enclosing_repository_root() {
     let t = Tmp::new();
     let cwd = t.path();
-    std::fs::create_dir_all(t.0.join(".git")).unwrap();
+    std::fs::create_dir_all(t.0.join(".git/objects")).unwrap();
+    t.write(".git/HEAD", "ref: refs/heads/main\n");
     std::fs::create_dir_all(t.0.join(".claude/skills/impeccable")).unwrap();
     t.write(".impeccable/config.local.json", r#"{"hook":{"consent":"accepted"},"updateCheck":false}"#);
     t.write("app/PRODUCT.md", "# Product\n\n## Platform\nweb\n");
@@ -4156,6 +4094,56 @@ fn status_and_on_recognize_enabled_hermes_plugins() {
         assert!(out.contains("No design harness is wired"), "{out}");
         assert_eq!(t.read(&config), disabled);
     }
+}
+
+#[test]
+fn status_and_on_recognize_enabled_claude_plugin_and_recent_hook_cache() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    let home = t.0.join("home").to_string_lossy().into_owned();
+    let plugin_hooks = r#"{"hooks":{"PostToolUse":[{"matcher":"Edit|Write","hooks":[{"type":"command","command":"sh \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" hook"}]}]}}"#;
+    t.write("home/.claude/plugins/cache/impeccable/impeccable/4.13.8/hooks/hooks.json", plugin_hooks);
+    t.write(".claude/settings.json", r#"{"enabledPlugins":{"impeccable@impeccable":true}}"#);
+    // Even if a project skill dir exists, hooks on must not double-wire .claude/settings.local.json.
+    std::fs::create_dir_all(t.0.join(".claude/skills/impeccable")).unwrap();
+
+    let e = env(&[("HOME", &home), ("USERPROFILE", &home)]);
+    let r = rt_with(&cwd, e.clone());
+    // Without the plugin launcher script on disk, the plugin must NOT count as active.
+    let (missing_launcher_status, _, _) = admin_run(&r, &["status"]);
+    assert!(missing_launcher_status.contains("not wired in any harness"), "{missing_launcher_status}");
+
+    t.write("home/.claude/plugins/cache/impeccable/impeccable/4.13.8/skills/impeccable/scripts/impeccable", "#!/bin/sh\n");
+    let (status, _, code) = admin_run(&r, &["status"]);
+    assert_eq!(code, 0);
+    assert!(status.contains("wiring .claude: wired (enabled plugin)"), "{status}");
+    assert!(!status.contains("not wired in any harness"), "{status}");
+    assert!(!status.contains("impeccable hooks on"), "{status}");
+
+    let (on_out, _, on_code) = admin_run(&r, &["on"]);
+    assert_eq!(on_code, 0);
+    assert!(on_out.contains("Claude Code design hook plugin is already enabled"), "{on_out}");
+    assert!(!on_out.contains("No design harness is wired"), "{on_out}");
+    assert!(!t.exists(".claude/settings.local.json"), "must not double-wire settings.local.json when plugin is active");
+
+    // Disabling the plugin in settings.local.json makes status report not wired unless recent cache evidence exists.
+    t.write(".claude/settings.local.json", r#"{"enabledPlugins":{"impeccable@impeccable":false}}"#);
+    let (disabled_status, _, _) = admin_run(&r, &["status"]);
+    assert!(disabled_status.contains("not wired in any harness"), "{disabled_status}");
+
+    // Fresh hook.cache.json evidence suppresses the "not wired / hooks on" advice in hooks status (#2137).
+    let fresh = now_ms();
+    t.write(".impeccable/hook.cache.json", &format!(r#"{{"version":1,"sessions":{{"s":{{"updatedAt":{fresh},"files":{{}}}}}}}}"#));
+    let (cached_status, _, _) = admin_run(&r, &["status"]);
+    assert!(cached_status.contains("wiring plugin: active (recent hook activity in hook.cache.json)"), "{cached_status}");
+    assert!(!cached_status.contains("not wired in any harness"), "{cached_status}");
+    assert!(!cached_status.contains("impeccable hooks on"), "{cached_status}");
+
+    // Stale (>7d) cache no longer suppresses the missing-wiring notice.
+    let stale = fresh.saturating_sub(8 * 24 * 60 * 60 * 1000);
+    t.write(".impeccable/hook.cache.json", &format!(r#"{{"version":1,"sessions":{{"s":{{"updatedAt":{stale},"files":{{}}}}}}}}"#));
+    let (stale_status, _, _) = admin_run(&r, &["status"]);
+    assert!(stale_status.contains("not wired in any harness"), "{stale_status}");
 }
 
 // Shell writes (D6): Codex reaches PostToolUse only through apply_patch, and
@@ -5167,5 +5155,277 @@ fn ren_3039_html_plus_stylesheet_in_one_patch_fails_open_and_reports_cross_file_
         res.stdout.contains("[low-contrast]"),
         "HTML+CSS multi-file patch must fail open so cross-file low-contrast is never hidden: {}",
         res.stdout
+    );
+}
+
+#[test]
+fn non_ui_repo_hooks_are_silent_with_zero_disk_side_effects() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    let home = t.0.join("home");
+    let claim_dir = home.join("claims");
+    let session_dir = home.join("sessions");
+    std::fs::create_dir_all(&home).unwrap();
+    t.write(".git/info/exclude", "# original exclude\n*.log\n");
+    let readme = t.write("README.md", "# Docs repo\n");
+    let sql = t.write("migrations/001_init.sql", "CREATE TABLE users (id INT);\n");
+    let toml = t.write("Cargo.toml", "[package]\nname = \"backend\"\n");
+    let server_ts = t.write("src/server.ts", TS_SLOP);
+
+    let e = env(&[
+        ("HOME", &home.to_string_lossy()),
+        ("USERPROFILE", &home.to_string_lossy()),
+        ("IMPECCABLE_HOOK_CLAIM_DIR", &claim_dir.to_string_lossy()),
+        ("IMPECCABLE_HOOK_SESSION_DIR", &session_dir.to_string_lossy()),
+    ]);
+    let r = rt_with(&cwd, e.clone());
+
+    // 1. SessionStart in a non-UI repo emits nothing and writes nothing.
+    let (mut io, cap) = Io::captured("", t.0.clone(), e.clone());
+    let start_ev = json!({"hook_event_name": "SessionStart", "session_id": "non-ui-1", "cwd": cwd}).to_string();
+    assert_eq!(hook::run(&r, &start_ev, &mut io), 0);
+    assert!(cap.stdout.borrow().is_empty());
+
+    // 2. PostToolUse on non-UI files (docs, SQL, TOML, plain TS without Impeccable context)
+    // skips immediately without creating claim files, caches, or git excludes.
+    for (idx, (file, expected_skip)) in [
+        (&readme, "extension"),
+        (&sql, "extension"),
+        (&toml, "extension"),
+        (&server_ts, "plain-script"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ev = json!({
+            "hook_event_name": "PostToolUse",
+            "session_id": "non-ui-1",
+            "tool_use_id": format!("toolu_{idx}"),
+            "cwd": cwd,
+            "tool_name": "Edit",
+            "tool_input": { "file_path": file },
+        })
+        .to_string();
+        let res = hook::run_hook(&r, &ev);
+        assert!(res.stdout.is_empty(), "{file}: {}", res.stdout);
+        assert_eq!(audit_str(&res.audit, "skipped"), Some(expected_skip), "{file}: {:?}", res.audit);
+        let (mut io, cap) = Io::captured("", t.0.clone(), e.clone());
+        assert_eq!(hook::run(&r, &ev, &mut io), 0);
+        assert!(cap.stdout.borrow().is_empty(), "{file}");
+    }
+
+    // 3. Stop after zero UI edits is a pure no-op.
+    let stop_ev = stop_event(&cwd, "non-ui-1");
+    let stop_res = hook::run_stop_hook(&r, &stop_ev);
+    assert!(stop_res.stdout.is_empty(), "{}", stop_res.stdout);
+    assert_eq!(audit_str(&stop_res.audit, "skipped"), Some("no-touched-files"));
+    let (mut io, cap) = Io::captured("", t.0.clone(), e.clone());
+    assert_eq!(hook::run(&r, &stop_ev, &mut io), 0);
+    assert!(cap.stdout.borrow().is_empty());
+
+    // Zero disk side effects in the repo or anywhere under the temporary home directory.
+    assert!(!t.exists(".impeccable"), "must not create .impeccable/ in non-UI repo");
+    assert_eq!(t.read(".git/info/exclude"), "# original exclude\n*.log\n");
+    assert!(!claim_dir.exists(), "must not write hook claims for non-UI files");
+    assert!(!session_dir.exists(), "must not write hook session state for non-UI repos");
+    let home_entries: Vec<_> = std::fs::read_dir(&home).unwrap().collect();
+    assert!(home_entries.is_empty(), "must not write anything under HOME for non-UI repos: {home_entries:?}");
+
+    // 4. Contrast: a UI file edit still runs the detector normally.
+    let ui_file = t.write("src/Card.tsx", TS_SLOP);
+    let ui_res = hook::run_hook(&r, &edit_event(&cwd, &ui_file, "ui-1"));
+    assert!(ui_res.stdout.contains("[gradient-text]"), "{}", ui_res.stdout);
+}
+
+#[test]
+fn hooks_and_stop_use_nearest_project_config_from_parent_folder() {
+    let t = Tmp::new();
+    let workspace = t.path();
+    // Parent workspace has its own .impeccable/config.json (which also makes
+    // resolve_cache_cwd key the session cache at the parent folder) with an
+    // ignore for overused-font only; repo-a has a closer config ignoring both
+    // overused-font and side-tab, while repo-b has no config of its own.
+    t.write(
+        ".impeccable/config.json",
+        r#"{"hook":{"perEditRules":"all"},"detector":{"ignoreRules":["overused-font"]}}"#,
+    );
+    t.write("repo-a/.git/HEAD", "ref: refs/heads/main\n");
+    t.write(
+        "repo-a/.impeccable/config.json",
+        r#"{"detector":{"ignoreRules":["overused-font","side-tab"]}}"#,
+    );
+    t.write("repo-b/.git/HEAD", "ref: refs/heads/main\n");
+
+    let slop = "body { font-family: 'Inter', sans-serif; }\n.card { border-left: 4px solid #6366f1; border-radius: 8px; }\n";
+    let file_a = t.write("repo-a/src/app.css", slop);
+    let file_b = t.write("repo-b/src/app.css", slop);
+    let r = rt(&workspace);
+
+    // PostToolUse from parent folder on repo-a honors repo-a's closer config (no side-tab/overused-font).
+    let res_a = hook::run_hook(&r, &edit_event(&workspace, &file_a, "sess-parent"));
+    assert!(
+        !res_a.stdout.contains("[side-tab]") && !res_a.stdout.contains("[overused-font]"),
+        "PostToolUse must apply repo-a's nearest config: {}",
+        res_a.stdout
+    );
+
+    // PostToolUse from parent folder on repo-b falls back to workspace's config (suppresses overused-font, keeps side-tab).
+    let res_b = hook::run_hook(&r, &edit_event(&workspace, &file_b, "sess-parent"));
+    assert!(
+        res_b.stdout.contains("[side-tab]"),
+        "PostToolUse on repo-b should report side-tab: {}",
+        res_b.stdout
+    );
+    assert!(
+        !res_b.stdout.contains("[overused-font]"),
+        "PostToolUse on repo-b should fall back to parent config for overused-font: {}",
+        res_b.stdout
+    );
+
+    // Stop hook from parent folder (using default tiering so side-tab is deferred to Stop)
+    // also applies each file's nearest config.
+    t.write(
+        ".impeccable/config.json",
+        r#"{"detector":{"ignoreRules":["overused-font"]}}"#,
+    );
+    let res_a2 = hook::run_hook(&r, &edit_event(&workspace, &file_a, "sess-stop"));
+    assert!(
+        !res_a2.stdout.contains("[side-tab]") && !res_a2.stdout.contains("[overused-font]"),
+        "{}",
+        res_a2.stdout
+    );
+    let res_b2 = hook::run_hook(&r, &edit_event(&workspace, &file_b, "sess-stop"));
+    assert!(
+        !res_b2.stdout.contains("[side-tab]") && !res_b2.stdout.contains("[overused-font]"),
+        "{}",
+        res_b2.stdout
+    );
+
+    let stop_res = hook::run_stop_hook(&r, &stop_event(&workspace, "sess-stop"));
+    assert!(
+        !stop_res.stdout.contains("repo-a"),
+        "Stop hook must apply repo-a's nearest config and report nothing for repo-a: {}",
+        stop_res.stdout
+    );
+    assert!(
+        stop_res.stdout.contains("repo-b") && stop_res.stdout.contains("[side-tab]"),
+        "Stop hook must still report unignored findings for repo-b: {}",
+        stop_res.stdout
+    );
+    assert!(
+        !stop_res.stdout.contains("[overused-font]"),
+        "Stop hook on repo-b must fall back to parent config for overused-font: {}",
+        stop_res.stdout
+    );
+}
+
+#[test]
+fn hooks_and_before_edit_from_bare_parent_folder_honor_nested_repo_config() {
+    let t = Tmp::new();
+    let e = home_env(&t);
+    let workspace = jsp::join(&[&t.path(), "work"]);
+    // Exact #2143 shape: bare parent folder with no .git / package.json / .impeccable,
+    // holding multiple git repos where repo-a ignores side-tab and overused-font.
+    t.write("work/repo-a/.git/HEAD", "ref: refs/heads/main\n");
+    t.write(
+        "work/repo-a/.impeccable/config.json",
+        r#"{"detector":{"ignoreRules":["overused-font","side-tab"]}}"#,
+    );
+    t.write("work/repo-b/.git/HEAD", "ref: refs/heads/main\n");
+
+    let slop = "body { font-family: 'Inter', sans-serif; }\n.card { border-left: 4px solid #6366f1; border-radius: 8px; }\n";
+    let file_a = t.write("work/repo-a/src/app.css", slop);
+    let file_b = t.write("work/repo-b/src/app.css", slop);
+    let r = rt_with(&workspace, e);
+
+    let res_a = hook::run_hook(&r, &edit_event(&workspace, &file_a, "bare-sess"));
+    assert!(
+        !res_a.stdout.contains("[side-tab]") && !res_a.stdout.contains("[overused-font]"),
+        "bare parent PostToolUse on repo-a: {}",
+        res_a.stdout
+    );
+    let _ = hook::run_hook(&r, &edit_event(&workspace, &file_b, "bare-sess"));
+
+    let stop_res = hook::run_stop_hook(&r, &stop_event(&workspace, "bare-sess"));
+    assert!(
+        !stop_res.stdout.contains("repo-a"),
+        "bare parent Stop must honor repo-a ignores: {}",
+        stop_res.stdout
+    );
+    assert!(
+        stop_res.stdout.contains("src/app.css") && stop_res.stdout.contains("[side-tab]"),
+        "bare parent Stop must still report repo-b findings: {}",
+        stop_res.stdout
+    );
+
+    // hook-before-edit from the bare parent folder also honors repo-a's nearest config.
+    let before_a = json!({
+        "cwd": workspace,
+        "tool_name": "Write",
+        "tool_input": { "file_path": file_a, "content": slop },
+    })
+    .to_string();
+    let (mut gate_io, gate_cap) = Io::captured("", t.0.clone(), HashMap::new());
+    assert_eq!(before_edit::run(&r, &before_a, &mut gate_io), 0);
+    let gate_out = String::from_utf8(gate_cap.stdout.borrow().clone()).unwrap();
+    assert!(
+        gate_out.contains("\"permission\":\"allow\""),
+        "before-edit must honor repo-a nearest config: {gate_out}"
+    );
+}
+
+#[test]
+fn nested_repo_hook_enabled_and_per_edit_rules_override_parent_config() {
+    let t = Tmp::new();
+    let workspace = t.path();
+    // Parent workspace disables hooks and uses default tiering.
+    t.write(".impeccable/config.json", r#"{"hook":{"enabled":false}}"#);
+
+    // repo-a enables hooks and requests perEditRules: "all".
+    t.write("repo-a/.git/HEAD", "ref: refs/heads/main\n");
+    t.write(
+        "repo-a/.impeccable/config.json",
+        r#"{"hook":{"enabled":true,"perEditRules":"all"}}"#,
+    );
+
+    // repo-c enables hooks with default tiering (side-tab deferred to Stop).
+    t.write("repo-c/.git/HEAD", "ref: refs/heads/main\n");
+    t.write("repo-c/.impeccable/config.json", r#"{"hook":{"enabled":true}}"#);
+
+    // repo-b has no config of its own, so it inherits parent's hook.enabled: false.
+    t.write("repo-b/.git/HEAD", "ref: refs/heads/main\n");
+
+    let slop = ".card { border-left: 4px solid #6366f1; border-radius: 8px; }\n";
+    let file_a = t.write("repo-a/src/app.css", slop);
+    let file_b = t.write("repo-b/src/app.css", slop);
+    let file_c = t.write("repo-c/src/app.css", slop);
+    let r = rt(&workspace);
+
+    // PostToolUse on repo-b inherits parent's hook.enabled: false.
+    let res_b = hook::run_hook(&r, &edit_event(&workspace, &file_b, "sess-ov"));
+    assert!(res_b.stdout.is_empty(), "{}", res_b.stdout);
+    assert_eq!(audit_str(&res_b.audit, "skipped"), Some("config-disabled"));
+
+    // PostToolUse on repo-a honors repo-a's enabled: true AND perEditRules: "all" immediately.
+    let res_a = hook::run_hook(&r, &edit_event(&workspace, &file_a, "sess-ov"));
+    assert!(
+        res_a.stdout.contains("[side-tab]"),
+        "nested perEditRules: all must report side-tab immediately: {}",
+        res_a.stdout
+    );
+
+    // PostToolUse on repo-c honors repo-c's enabled: true with default tiering (defers side-tab),
+    // and Stop still runs for repo-c despite parent's hook.enabled: false.
+    let res_c = hook::run_hook(&r, &edit_event(&workspace, &file_c, "sess-ov-stop"));
+    assert!(
+        !res_c.stdout.contains("[side-tab]"),
+        "repo-c default tiering should defer side-tab: {}",
+        res_c.stdout
+    );
+    let stop_res = hook::run_stop_hook(&r, &stop_event(&workspace, "sess-ov-stop"));
+    assert!(
+        stop_res.stdout.contains("repo-c") && stop_res.stdout.contains("[side-tab]"),
+        "Stop must honor nested repo-c enabled: true even when parent disables hooks: {}",
+        stop_res.stdout
     );
 }

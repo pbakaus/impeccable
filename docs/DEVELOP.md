@@ -199,8 +199,6 @@ The skill-behavior suite runs the models in `DEFAULT_MODELS` (`tests/skill-behav
 - [Pi Skills](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/skills.md)
 - [Qoder Skills](https://docs.qoder.com/extensions/skills)
 - [Mistral Vibe Skills](https://docs.mistral.ai/vibe/code/cli/skills)
-- [Grok Build Skills, Plugins & Marketplaces](https://docs.x.ai/build/features/skills-plugins-marketplaces)
-- [Grok Build Hooks](https://docs.x.ai/build/features/hooks)
 
 ## Repository Structure
 

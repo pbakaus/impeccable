@@ -12,6 +12,7 @@ mod test_fake;
 
 pub mod config;
 pub mod critiques;
+pub mod design_file;
 mod design_read;
 pub mod design_sync;
 pub mod http;
@@ -29,12 +30,11 @@ pub mod setup_status;
 mod sign_in_offer;
 pub use sign_in_offer::{offered_for as sign_in_offered_for, run_refresh as run_sign_in_offer_refresh, sign_in_offered, sign_in_offered_at_boot, sign_in_offered_cached, NEVER_OFFER_SIGN_IN};
 mod next_step;
-pub use next_step::login_command;
+pub use next_step::{cli_prefix, command as cli_command, login_command};
 mod stale_grant;
 pub mod store;
 pub mod switches;
 pub mod taste;
-mod upload_notice;
 pub mod uploads;
 pub mod world;
 
@@ -76,7 +76,7 @@ pub fn login_with_loop(
     loop_opt_in: bool,
 ) -> Result<LoggedIn, String> {
     let account = Account::from_env(env)?;
-    let backend = store::chosen_backend(env)?;
+    let chosen = store::chosen_backend_choice(env)?;
     let client = http::Client::new(&account);
     let store = Store::new(&account);
     // The generation this attempt started from. A logout while the browser
@@ -120,9 +120,22 @@ pub fn login_with_loop(
             }
             return Err("you signed out while this sign-in was waiting".into());
         }
-        let replaced = previous
-            .as_ref()
-            .and_then(|s| Some((s.revocation_endpoint.clone()?, store.secret(s)?)));
+        let replaced = previous.as_ref().and_then(|s| {
+            let endpoint = s.revocation_endpoint.clone()?;
+            // On an unsigned macOS release, read an existing Keychain item
+            // non-interactively so a user running `login` to recover from a
+            // stuck Keychain prompt never hits it again.
+            let secret = if s.backend == store::Backend::Keychain
+                && (chosen.backend == store::Backend::File
+                    || store::macos_unsigned_release()
+                    || store::no_keychain_prompt_in(env))
+            {
+                store.try_secret_noninteractive(s).ok().flatten()?
+            } else {
+                store.secret(s)?
+            };
+            Some((endpoint, secret))
+        });
         // The new sign-in's refresh token goes with the revoke only to the
         // service that issued it, so the old grant's questions move to it.
         let heir = replaced
@@ -139,11 +152,14 @@ pub fn login_with_loop(
             issuer: account.issuer.clone(),
             generation,
             signed_in: true,
-            backend,
+            backend: chosen.backend,
             token_endpoint: meta.token_endpoint.clone(),
             revocation_endpoint: meta.revocation_endpoint.clone(),
             login: generation,
             signed_out_at: previous.as_ref().map(|s| s.signed_out_at).unwrap_or(0),
+            file_until_signed: chosen.file_until_signed,
+            pending_file_cleanup: false,
+            keychain_migration_attempted: false,
         };
         let secret = Secret {
             generation,
@@ -158,6 +174,7 @@ pub fn login_with_loop(
         // sign-in current, with its Pro state intact. Still under the lock.
         pro::reset_holding(&lock, &account);
         plan_hint::clear(&account);
+        design_file::clear(&account);
         (replaced, heir, generation)
     };
     callback.signed_in();
@@ -174,31 +191,155 @@ pub fn login_with_loop(
     })
 }
 
+/// How best-effort server grant revocation ended during [`logout_outcome`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevokeOutcome {
+    /// Grant was revoked at the server.
+    Revoked,
+    /// Server metadata carried no revocation endpoint.
+    NoEndpoint,
+    /// Couldn't read the Keychain secret without prompting, so revocation was not attempted.
+    SkippedKeychainLocked,
+    /// Stored secret was missing locally, so revocation could not run.
+    SkippedNoSecret,
+    /// Revocation HTTP request failed (e.g. offline or server error).
+    Failed,
+}
+
+/// Outcome of signing out locally and attempting best-effort server revocation.
+#[derive(Debug, Clone)]
+pub struct LogoutOutcome {
+    pub account: Account,
+    pub revoke: RevokeOutcome,
+    /// True when a Keychain-backed sign-in's Keychain entry could not be
+    /// removed non-interactively and may still sit in Keychain.
+    pub keychain_delete_skipped: bool,
+}
+
 /// Sign out: tombstone and delete locally under the lock, then revoke the
 /// grant at the service (best effort). Returns whether anyone was signed in.
 pub fn logout(env: &HashMap<String, String>) -> Result<Option<Account>, String> {
+    logout_outcome(env).map(|o| o.map(|x| x.account))
+}
+
+/// Like [`logout`], also reporting server revocation and non-interactive
+/// Keychain cleanup outcomes.
+pub fn logout_outcome(env: &HashMap<String, String>) -> Result<Option<LogoutOutcome>, String> {
     let account = Account::from_env(env)?;
     let store = Store::new(&account);
-    let (was, revoke) = {
+    let no_prompt = store::no_keychain_prompt_in(env);
+    logout_with(
+        &account,
+        &store,
+        None,
+        no_prompt || store::macos_unsigned_release(),
+        |lock, state| {
+            if no_prompt {
+                store.sign_out_noninteractive_report(lock, state, store::Backend::File)
+            } else {
+                store.sign_out_report(lock, state, store::Backend::File)
+            }
+        },
+        |endpoint, refresh_token| {
+            oauth::revoke(&http::Client::new(&account), endpoint, refresh_token, None)
+                .map_err(|e| e.to_string())
+        },
+    )
+}
+
+fn logout_with(
+    account: &Account,
+    store: &Store,
+    state_override: Option<Option<store::State>>,
+    noninteractive_keychain_only: bool,
+    sign_out: impl FnOnce(&store::Lock, Option<&store::State>) -> Result<store::SignOutCleanup, String>,
+    do_revoke: impl FnOnce(&str, &str) -> Result<(), String>,
+) -> Result<Option<LogoutOutcome>, String> {
+    let (was, revoke_req, initial_revoke, sign_out_res) = {
         let lock = store.lock()?;
-        let state = store.state();
-        let secret = state.as_ref().and_then(|s| store.secret(s));
+        let state = match state_override {
+            Some(s) => s,
+            None => store.state(),
+        };
         let was = state.as_ref().is_some_and(|s| s.signed_in);
+        let noninteractive_keychain = state
+            .as_ref()
+            .is_some_and(|s| s.signed_in && s.backend == store::Backend::Keychain && noninteractive_keychain_only);
+        let secret = state.as_ref().and_then(|s| {
+            if noninteractive_keychain {
+                store
+                    .try_secret_noninteractive(s)
+                    .ok()
+                    .flatten()
+                    .or_else(|| store.file_secret_fallback(s))
+            } else {
+                store.secret(s)
+            }
+        });
+        let (revoke_req, initial_revoke) = match state.as_ref().and_then(|s| s.revocation_endpoint.clone()) {
+            None => (None, RevokeOutcome::NoEndpoint),
+            Some(endpoint) => match secret.map(|s| s.refresh_token) {
+                Some(rt) => (Some((endpoint, rt)), RevokeOutcome::Revoked),
+                None if noninteractive_keychain => (None, RevokeOutcome::SkippedKeychainLocked),
+                None => (None, RevokeOutcome::SkippedNoSecret),
+            },
+        };
         // Always a tombstone, even with nothing stored: a sign-in still
-        // waiting in the browser sees the generation move and stops.
-        store.sign_out(&lock, state.as_ref(), store::Backend::File)?;
+        // waiting in the browser sees the generation move and stops. Even if
+        // local secret deletion fails (e.g. a missing keychain), finish
+        // clearing local Pro/upload state and revoking the grant at the
+        // service before returning the error so a retry cannot lose the token.
+        let sign_out_res = sign_out(&lock, state.as_ref());
         // The next sign-in, perhaps someone else's, chooses what's sent again (REN-2530).
-        uploads::clear(&account);
-        pro::reset_holding(&lock, &account);
-        let revoke = state
-            .and_then(|s| s.revocation_endpoint)
-            .zip(secret.map(|s| s.refresh_token));
-        (was, revoke)
+        uploads::clear(account);
+        pro::reset_holding(&lock, account);
+        (was, revoke_req, initial_revoke, sign_out_res)
     };
-    if let Some((endpoint, refresh_token)) = revoke {
-        let _ = oauth::revoke(&http::Client::new(&account), &endpoint, &refresh_token, None);
+    let revoke = match revoke_req {
+        Some((endpoint, refresh_token)) => match do_revoke(&endpoint, &refresh_token) {
+            Ok(()) => RevokeOutcome::Revoked,
+            Err(_) => RevokeOutcome::Failed,
+        },
+        None => initial_revoke,
+    };
+    let cleanup = sign_out_res?;
+    Ok(was.then_some(LogoutOutcome {
+        account: account.clone(),
+        revoke,
+        keychain_delete_skipped: cleanup.keychain_delete_skipped,
+    }))
+}
+
+fn format_logout_stderr(outcome: &LogoutOutcome) -> String {
+    let mut out = format!("Signed out of {}.\n", outcome.account.display_name());
+    let note = match (outcome.revoke, outcome.keychain_delete_skipped) {
+        (RevokeOutcome::SkippedKeychainLocked, true) => Some(
+            "Note: couldn't read or remove the Keychain copy without a Keychain prompt, so this device's grant wasn't revoked at the server. Revoke it in your Impeccable account Settings if needed.\n",
+        ),
+        (RevokeOutcome::SkippedKeychainLocked, false) => Some(
+            "Note: couldn't read the Keychain copy without a Keychain prompt, so this device's grant wasn't revoked at the server. Revoke it in your Impeccable account Settings if needed.\n",
+        ),
+        (RevokeOutcome::Failed, true) => Some(
+            "Note: couldn't reach the server to revoke this device's grant, and couldn't remove the Keychain copy without a Keychain prompt. Revoke this device in your Impeccable account Settings if needed.\n",
+        ),
+        (RevokeOutcome::Failed, false) => Some(
+            "Note: couldn't reach the server to revoke this device's grant. Revoke this device in your Impeccable account Settings if needed.\n",
+        ),
+        (RevokeOutcome::SkippedNoSecret, true) => Some(
+            "Note: couldn't read the stored token to revoke this device's grant, and couldn't remove the Keychain copy without a Keychain prompt. Revoke this device in your Impeccable account Settings if needed.\n",
+        ),
+        (RevokeOutcome::SkippedNoSecret, false) => Some(
+            "Note: couldn't read the stored token to revoke this device's grant at the server. Revoke this device in your Impeccable account Settings if needed.\n",
+        ),
+        (RevokeOutcome::Revoked | RevokeOutcome::NoEndpoint, true) => Some(
+            "Note: couldn't remove the Keychain copy without a Keychain prompt, though this device is signed out locally.\n",
+        ),
+        (RevokeOutcome::Revoked | RevokeOutcome::NoEndpoint, false) => None,
+    };
+    if let Some(note) = note {
+        out.push_str(note);
     }
-    Ok(was.then_some(account))
+    out
 }
 
 fn has_flag(args: &[String], flag: &str) -> bool {
@@ -232,12 +373,13 @@ pub fn run_login(args: &[String], io: &mut Io) -> i32 {
         io.out(LOGIN_USAGE);
         return 0;
     }
-    if unknown_args(args, &["--no-browser", "--force"], io, "login") {
+    if unknown_args(args, &["--no-browser", "--force", "--auth-only"], io, "login") {
         return 1;
     }
     let skip = if has_flag(args, "--force") { Skip::Never } else { Skip::UnlessStale };
+    let auth_only = has_flag(args, "--auth-only");
     plain_for_the_run(args, io);
-    match sign_in(io, has_flag(args, "--no-browser"), skip) {
+    match sign_in_with_options(io, has_flag(args, "--no-browser"), skip, false, auth_only) {
         LoginOutcome::Failed => 1,
         LoginOutcome::Already => 0,
         // The setup lines come from the caller, after its follow-ups (MCP, first scan, Loop), so they
@@ -268,9 +410,10 @@ pub fn login_for_loop(io: &mut Io) -> LoginOutcome {
 }
 
 /// Whether a sign-in is stored here, read offline and silently: `install` asks this
-/// before it offers one.
+/// before it offers one. Uses `load_quietly` so a locked or denied Keychain item
+/// never triggers an interactive prompt during install or login pre-checks.
 pub fn has_sign_in(io: &Io) -> bool {
-    Account::from_env(&io.env).ok().is_some_and(|account| Session::load(&account).is_ok())
+    Account::from_env(&io.env).ok().is_some_and(|account| Session::load_quietly(&account).is_ok())
 }
 
 /// Whether a sign-in is recorded, from the stored state alone: the credential isn't
@@ -281,6 +424,30 @@ pub fn sign_in_recorded(io: &Io) -> bool {
     })
 }
 
+/// Whether the account service's current OAuth metadata advertises `scope` as a scope
+/// `impeccable login` will request (bounded by `within`). Returns `Some(true)` when offered,
+/// `Some(false)` when metadata was read and omits `scope`, or `None` when metadata could not
+/// be read (network error or timeout).
+pub fn scope_offered(account: &config::Account, scope: &str, within: std::time::Duration) -> Option<bool> {
+    stale_grant::offers_checked(account, scope, within)
+}
+
+/// Whether an active sign-in is recorded on this machine and lacks `taste:read`
+/// (pure local state read: no network, no Keychain prompt). Returns `false` when
+/// signed out or when the current sign-in already holds `taste:read`.
+pub fn sign_in_lacks_taste_read(io: &Io) -> bool {
+    Account::from_env(&io.env).ok().is_some_and(|account| {
+        store::Store::new(&account)
+            .try_state()
+            .ok()
+            .flatten()
+            .filter(|s| s.signed_in)
+            .is_some_and(|s| {
+                !s.taste && !s.scopes.iter().any(|sc| sc == oauth::TASTE_READ_SCOPE)
+            })
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Skip {
     Never,
@@ -288,11 +455,17 @@ enum Skip {
     AnyUsable,
 }
 
-fn sign_in(io: &mut Io, no_browser: bool, skip: Skip) -> LoginOutcome {
-    sign_in_with_loop(io, no_browser, skip, false)
+fn sign_in_with_loop(io: &mut Io, no_browser: bool, skip: Skip, loop_opt_in: bool) -> LoginOutcome {
+    sign_in_with_options(io, no_browser, skip, loop_opt_in, false)
 }
 
-fn sign_in_with_loop(io: &mut Io, no_browser: bool, skip: Skip, loop_opt_in: bool) -> LoginOutcome {
+fn sign_in_with_options(
+    io: &mut Io,
+    no_browser: bool,
+    skip: Skip,
+    loop_opt_in: bool,
+    auth_only: bool,
+) -> LoginOutcome {
     if skip != Skip::Never && already_signed_in(io, skip == Skip::UnlessStale) {
         return LoginOutcome::Already;
     }
@@ -320,6 +493,9 @@ fn sign_in_with_loop(io: &mut Io, no_browser: bool, skip: Skip, loop_opt_in: boo
         }
         if no_browser {
             io.out(&format!("{url}\n"));
+            // Flush immediately so callers reading stdout over a pipe receive the
+            // authorization URL before `pending.wait()` blocks on the loopback callback.
+            let _ = io.stdout.flush();
         } else if open_browser(url) {
             io.err(&format!(
                 // The link alone on its line, so a terminal that wraps it never splits it inside a sentence.
@@ -342,10 +518,14 @@ fn sign_in_with_loop(io: &mut Io, no_browser: bool, skip: Skip, loop_opt_in: boo
         };
         return match result {
             Ok(done) => {
-                // The plan's lines under the step, as the plain path prints them.
-                let ((), plan) = steps.held(io, |io| report_after_sign_in(io, &done, &env));
-                finish(io, waiting.take(), &format!("Signed in to {}", done.account.display_name()), true);
-                steps.details(io, &plan);
+                if auth_only {
+                    finish(io, waiting.take(), &format!("Signed in to {}", done.account.display_name()), true);
+                } else {
+                    // The plan's lines under the step, as the plain path prints them.
+                    let ((), plan) = steps.held(io, |io| report_after_sign_in(io, &done, &env));
+                    finish(io, waiting.take(), &format!("Signed in to {}", done.account.display_name()), true);
+                    steps.details(io, &plan);
+                }
                 LoginOutcome::SignedIn(done.account)
             }
             Err(e) => {
@@ -357,7 +537,9 @@ fn sign_in_with_loop(io: &mut Io, no_browser: bool, skip: Skip, loop_opt_in: boo
     match result {
         Ok(done) => {
             io.err(&format!("Signed in to {}.\n", done.account.display_name()));
-            report_after_sign_in(io, &done, &env);
+            if !auth_only {
+                report_after_sign_in(io, &done, &env);
+            }
             LoginOutcome::SignedIn(done.account)
         }
         Err(e) => {
@@ -400,7 +582,28 @@ fn already_signed_in(io: &mut Io, unless_stale: bool) -> bool {
 
 fn already_signed_in_inner(io: &mut Io, unless_stale: bool) -> Option<()> {
     let account = Account::from_env(&io.env).ok()?;
-    let mut session = Session::load(&account).ok()?;
+    // If the person explicitly asked for a credential store (`IMPECCABLE_CREDENTIAL_STORE=file`
+    // or `keychain`), never say "Already signed in" and keep a sign-in stored in the other
+    // backend (or a temporary `file_until_signed` copy when explicit `=file` was asked for):
+    // let `login` proceed and store the fresh sign-in in the requested backend.
+    let explicit_store = io
+        .env
+        .get("IMPECCABLE_CREDENTIAL_STORE")
+        .and_then(|v| store::parse_credential_store_override(v));
+    if let Some(wanted) = explicit_store {
+        let recorded = store::Store::new(&account).try_recorded_state().ok()??;
+        if !recorded.signed_in
+            || recorded.backend != wanted
+            || (wanted == store::Backend::File && recorded.file_until_signed)
+        {
+            return None;
+        }
+    }
+    // Non-interactive read: if an existing Keychain entry would prompt (for example
+    // after a person declined the migration prompt and ran `npx impeccable login`
+    // as advised), skip straight to the fresh browser sign-in instead of repeating
+    // the Keychain dialog.
+    let mut session = Session::load_quietly(&account).ok()?;
     // A sign-in missing a scope the service now offers is the one the "needs a fresh
     // sign-in" notices send here: that one signs in again.
     if unless_stale && stale_grant::fresh_sign_in_adds(&account, &session.state) {
@@ -408,10 +611,11 @@ fn already_signed_in_inner(io: &mut Io, unless_stale: bool) -> Option<()> {
     }
     let login = session.state.login;
     let name = account.display_name();
+    let force_cmd = next_step::command(&io.env, "login --force");
     match session::entitlement(&mut session) {
         Ok(e) => {
             pro::settle(&account, login, e.pro);
-            io.err(&format!("Already signed in to {name}. To sign in again: npx impeccable login --force\n"));
+            io.err(&format!("Already signed in to {name}. To sign in again: {force_cmd}\n"));
             report_entitlement(io, &Ok(e));
             Some(())
         }
@@ -451,9 +655,9 @@ pub fn run_logout(args: &[String], io: &mut Io) -> i32 {
     if unknown_args(args, &[], io, "logout") {
         return 1;
     }
-    match logout(&io.env.clone()) {
-        Ok(Some(account)) => {
-            io.err(&format!("Signed out of {}.\n", account.display_name()));
+    match logout_outcome(&io.env.clone()) {
+        Ok(Some(outcome)) => {
+            io.err(&format_logout_stderr(&outcome));
             0
         }
         Ok(None) => {
@@ -483,7 +687,28 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
         }
     };
     let mut login = None;
-    let result = Session::load(&account).and_then(|mut s| {
+    let load = if json {
+        match Session::load_quietly_or_needed(&account) {
+            Ok(Ok(session)) => Ok(session),
+            Ok(Err(reason)) => {
+                let v = serde_json::json!({
+                    "account_url": account.issuer,
+                    "signed_in": false,
+                    "sign_in_needed": reason.as_str(),
+                    "error": format!(
+                        "Sign-in stored in macOS Keychain needs re-authentication. {}",
+                        next_step::run_login(&io.env)
+                    ),
+                });
+                io.out(&format!("{v}\n"));
+                return 1;
+            }
+            Err(e) => Err(e),
+        }
+    } else {
+        Session::load(&account)
+    };
+    let result = load.and_then(|mut s| {
         login = Some(s.state.login);
         session::entitlement(&mut s)
     });
@@ -517,6 +742,10 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
                 }
             }
             Err(SessionError::NotSignedIn | SessionError::Expired) => {}
+            Err(SessionError::KeychainMigrationRefused(e)) => {
+                v["sign_in_needed"] = session::SignInNeeded::KeychainRefused.as_str().into();
+                v["error"] = e.clone().into();
+            }
             Err(e) => {
                 v["signed_in"] = true.into();
                 v["error"] = e.to_string().into();
@@ -547,6 +776,10 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
             io.err(&format!("Your sign-in expired. {}\n", next_step::run_login(&io.env)));
             1
         }
+        Err(SessionError::KeychainMigrationRefused(msg)) => {
+            io.err(&format!("{msg}\n"));
+            1
+        }
         Err(e) => {
             io.err(&format!(
                 "Signed in to {}, but couldn't reach it: {e}.\n",
@@ -557,7 +790,7 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
     }
 }
 
-const LOGIN_USAGE: &str = "Usage: impeccable login [--no-browser] [--force]
+const LOGIN_USAGE: &str = "Usage: impeccable login [--no-browser] [--force] [--auth-only]
 
 Set up Impeccable: installs the skills for your coding tools first if they aren't
 there yet (as `impeccable install -y` does), then signs in to your Impeccable
@@ -566,6 +799,7 @@ account in the browser. Already signed in, it says so and opens nothing.
 Options:
   --no-browser   Print the sign-in link on stdout instead of opening a browser
   --force        Sign in again even when already signed in
+  --auth-only    Sign in only; skip skill install, MCP setup, and post-login follow-ups
 ";
 
 /// Start the system browser on `url`. Never through a shell: the URL is an
@@ -603,5 +837,351 @@ mod plain_run_tests {
             plain_for_the_run(&args, &mut io);
             assert_eq!(impeccable_common::steps::plain_for(&io), plain, "{args:?}");
         }
+    }
+
+    #[test]
+    fn logout_still_revokes_and_clears_when_local_delete_fails() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let seen = Arc::new(Mutex::new(String::new()));
+        let seen_srv = seen.clone();
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if std::time::Instant::now() >= deadline {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => return,
+                }
+            };
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut req = Vec::new();
+            let mut chunk = [0u8; 1024];
+            let mut expected_total: Option<usize> = None;
+            while std::time::Instant::now() < deadline {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        req.extend_from_slice(&chunk[..n]);
+                        if expected_total.is_none() {
+                            if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let headers = String::from_utf8_lossy(&req[..pos]);
+                                let cl = headers
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        k.eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse::<usize>().ok())
+                                            .flatten()
+                                    })
+                                    .unwrap_or(0);
+                                expected_total = Some(pos + 4 + cl);
+                            }
+                        }
+                        if expected_total.is_some_and(|need| req.len() >= need) {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            *seen_srv.lock().unwrap() = String::from_utf8_lossy(&req).into_owned();
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        });
+
+        let home = std::env::temp_dir().join(format!("logout-revoke-fail-{}", oauth::random_b64(12)));
+        let issuer = format!("http://{addr}");
+        let account = Account {
+            home: home.clone(),
+            issuer: issuer.clone(),
+        };
+        let store = Store::new(&account);
+        let state = store::State {
+            taste: false,
+            scopes: Vec::new(),
+            schema: 1,
+            issuer: issuer.clone(),
+            generation: 1,
+            signed_in: true,
+            backend: store::Backend::File,
+            token_endpoint: format!("{issuer}/oauth/token"),
+            revocation_endpoint: Some(format!("{issuer}/oauth/revoke")),
+            login: 1,
+            signed_out_at: 0,
+            file_until_signed: false,
+            pending_file_cleanup: false,
+            keychain_migration_attempted: false,
+        };
+        let secret = store::Secret {
+            generation: 1,
+            refresh_token: "rt_must_be_revoked_even_on_delete_err".into(),
+            access_token: "at_1".into(),
+            access_expires_at: session::now() + 600,
+        };
+        {
+            let lock = store.lock().unwrap();
+            store.save(&lock, &state, &secret).unwrap();
+        }
+        // Seed an uploads preference file so we can verify logout clears it even on error.
+        let uploads_file = store.dir().join("uploads.json");
+        std::fs::write(&uploads_file, b"{}").unwrap();
+
+        let res = logout_with(
+            &account,
+            &store,
+            None,
+            false,
+            |lock, prev| {
+                store.sign_out(lock, prev, store::Backend::File)?;
+                Err("simulated keychain delete failure".into())
+            },
+            |endpoint, refresh_token| {
+                oauth::revoke(&http::Client::new(&account), endpoint, refresh_token, None)
+                    .map_err(|e| e.to_string())
+            },
+        );
+        server.join().unwrap();
+        let body = seen.lock().unwrap().clone();
+        let uploads_gone = !uploads_file.exists();
+        let _ = std::fs::remove_dir_all(&home);
+
+        assert_eq!(res.unwrap_err(), "simulated keychain delete failure");
+        assert!(uploads_gone, "logout must still clear uploads preference on local delete error");
+        assert!(
+            body.contains("/oauth/revoke") && body.contains("rt_must_be_revoked_even_on_delete_err"),
+            "logout must still revoke the refresh token at the service: {body}"
+        );
+    }
+
+    #[test]
+    fn explicit_credential_store_override_does_not_short_circuit_already_signed_in() {
+        let fake = crate::test_fake::Fake::start();
+        let mut env = fake.env("store-override-relogin");
+        let account = Account::from_env(&env).unwrap();
+        let store = Store::new(&account);
+        let secret = store::Secret {
+            generation: 1,
+            refresh_token: "rt_1".into(),
+            access_token: "at_1".into(),
+            access_expires_at: session::now() + 3600,
+        };
+        let state = store::State {
+            taste: false,
+            scopes: vec!["account:read".into(), "rules:read".into()],
+            schema: 1,
+            issuer: account.issuer.clone(),
+            generation: 1,
+            signed_in: true,
+            backend: store::Backend::Keychain,
+            token_endpoint: format!("{}/oauth/token", account.issuer),
+            revocation_endpoint: None,
+            login: 1,
+            signed_out_at: 0,
+            file_until_signed: false,
+            pending_file_cleanup: false,
+            keychain_migration_attempted: false,
+        };
+        store.write_state(&state).unwrap();
+
+        // 1. Existing Keychain sign-in + IMPECCABLE_CREDENTIAL_STORE=file -> must NOT say "Already signed in".
+        env.insert("IMPECCABLE_CREDENTIAL_STORE".into(), "file".into());
+        let (mut io, cap) = Io::captured("", account.home.clone(), env.clone());
+        assert!(!already_signed_in(&mut io, false));
+        assert!(cap.stderr.borrow().is_empty());
+
+        // 2. Temporary file_until_signed=true + explicit IMPECCABLE_CREDENTIAL_STORE=file -> also re-signs in.
+        let temp_file_state = store::State {
+            backend: store::Backend::File,
+            file_until_signed: true,
+            ..state.clone()
+        };
+        {
+            let lock = store.lock().unwrap();
+            store.save(&lock, &temp_file_state, &secret).unwrap();
+        }
+        let (mut io2, cap2) = Io::captured("", account.home.clone(), env.clone());
+        assert!(!already_signed_in(&mut io2, false));
+        assert!(cap2.stderr.borrow().is_empty());
+
+        // 3. Explicit File sign-in + IMPECCABLE_CREDENTIAL_STORE=keychain -> must NOT say "Already signed in".
+        let file_state = store::State {
+            backend: store::Backend::File,
+            file_until_signed: false,
+            ..state
+        };
+        {
+            let lock = store.lock().unwrap();
+            store.save(&lock, &file_state, &secret).unwrap();
+        }
+        let mut kc_env = env.clone();
+        kc_env.insert("IMPECCABLE_CREDENTIAL_STORE".into(), "keychain".into());
+        let (mut io3, cap3) = Io::captured("", account.home.clone(), kc_env);
+        assert!(!already_signed_in(&mut io3, false));
+        assert!(cap3.stderr.borrow().is_empty());
+
+        // 4. Explicit File sign-in + IMPECCABLE_CREDENTIAL_STORE=file -> matches, says Already signed in with runnable command.
+        crate::login(&env, &mut |u| crate::test_fake::browser(u), Duration::from_secs(10)).unwrap();
+        let (mut io4, cap4) = Io::captured("", account.home.clone(), env);
+        assert!(already_signed_in(&mut io4, false));
+        let err = String::from_utf8(cap4.stderr.borrow().clone()).unwrap();
+        assert!(err.contains("Already signed in"), "{err}");
+        assert!(err.contains("npx impeccable login --force"), "{err}");
+        let _ = std::fs::remove_dir_all(&account.home);
+    }
+
+    #[test]
+    fn noninteractive_keychain_logout_warns_when_revoke_skipped_and_uses_file_copy_when_present() {
+        let home = std::env::temp_dir().join(format!("logout-kc-note-{}", oauth::random_b64(12)));
+        let issuer = "http://127.0.0.1:1".to_string();
+        let account = Account {
+            home: home.clone(),
+            issuer: issuer.clone(),
+        };
+        let store = Store::new(&account);
+        let state = store::State {
+            taste: false,
+            scopes: Vec::new(),
+            schema: 1,
+            issuer: issuer.clone(),
+            generation: 1,
+            signed_in: true,
+            backend: store::Backend::Keychain,
+            token_endpoint: format!("{issuer}/oauth/token"),
+            revocation_endpoint: Some(format!("{issuer}/oauth/revoke")),
+            login: 1,
+            signed_out_at: 0,
+            file_until_signed: false,
+            pending_file_cleanup: false,
+            keychain_migration_attempted: false,
+        };
+        store.write_state(&state).unwrap();
+
+        // 1. Keychain-backed sign-in with non-interactive guard and no file copy:
+        // signs out locally and reports SkippedKeychainLocked + keychain_delete_skipped.
+        let outcome = logout_with(
+            &account,
+            &store,
+            Some(Some(state.clone())),
+            true,
+            |lock, prev| {
+                store.sign_out_noninteractive_report(lock, prev, store::Backend::File)?;
+                Ok(store::SignOutCleanup {
+                    keychain_delete_skipped: true,
+                })
+            },
+            |_, _| panic!("revoke must not run when no secret was read"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(outcome.revoke, RevokeOutcome::SkippedKeychainLocked);
+        assert!(outcome.keychain_delete_skipped);
+        let err = format_logout_stderr(&outcome);
+        assert!(err.contains("Signed out of"), "{err}");
+        assert!(
+            err.contains("couldn't read or remove the Keychain copy"),
+            "expected explicit stderr note when Keychain read and delete are skipped: {err}"
+        );
+        assert!(!store.recorded_state().unwrap().signed_in);
+
+        // 2. Same Keychain state with a matching-generation private file copy:
+        // logout uses the file copy for revocation; if server revoke succeeds and
+        // Keychain delete succeeds, no note is emitted.
+        let secret = store::Secret {
+            generation: 2,
+            refresh_token: "rt_file_fallback".into(),
+            access_token: "at_2".into(),
+            access_expires_at: session::now() + 600,
+        };
+        let file_state = store::State {
+            generation: 2,
+            backend: store::Backend::File,
+            ..state.clone()
+        };
+        {
+            let lock = store.lock().unwrap();
+            store.save(&lock, &file_state, &secret).unwrap();
+        }
+        let kc_state = store::State {
+            generation: 2,
+            backend: store::Backend::Keychain,
+            ..state.clone()
+        };
+        store.write_state(&kc_state).unwrap();
+        let mut revoked_token = String::new();
+        let outcome2 = logout_with(
+            &account,
+            &store,
+            Some(Some(kc_state.clone())),
+            true,
+            |lock, prev| {
+                store.sign_out_noninteractive_report(lock, prev, store::Backend::File)?;
+                Ok(store::SignOutCleanup {
+                    keychain_delete_skipped: false,
+                })
+            },
+            |_, rt| {
+                revoked_token = rt.to_string();
+                Ok(())
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(revoked_token, "rt_file_fallback");
+        assert_eq!(outcome2.revoke, RevokeOutcome::Revoked);
+        assert!(!outcome2.keychain_delete_skipped);
+        let err2 = format_logout_stderr(&outcome2);
+        assert_eq!(err2, format!("Signed out of {}.\n", account.display_name()));
+        assert!(!store.recorded_state().unwrap().signed_in);
+
+        // 3. Offline revoke failure + skipped Keychain delete: stderr clearly
+        // warns about BOTH the unreachable server and the leftover Keychain copy.
+        {
+            let lock = store.lock().unwrap();
+            store.save(&lock, &file_state, &secret).unwrap();
+        }
+        store.write_state(&kc_state).unwrap();
+        let outcome3 = logout_with(
+            &account,
+            &store,
+            Some(Some(kc_state)),
+            true,
+            |lock, prev| {
+                store.sign_out_noninteractive_report(lock, prev, store::Backend::File)?;
+                Ok(store::SignOutCleanup {
+                    keychain_delete_skipped: true,
+                })
+            },
+            |_, _| Err("offline".into()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(outcome3.revoke, RevokeOutcome::Failed);
+        assert!(outcome3.keychain_delete_skipped);
+        let err3 = format_logout_stderr(&outcome3);
+        assert!(err3.contains("couldn't reach the server to revoke"), "{err3}");
+        assert!(err3.contains("couldn't remove the Keychain copy"), "{err3}");
+
+        // 4. Revoke succeeded via file copy, only Keychain delete was skipped:
+        // stderr notes the leftover Keychain copy without claiming revoke failed.
+        let err4 = format_logout_stderr(&LogoutOutcome {
+            account: account.clone(),
+            revoke: RevokeOutcome::Revoked,
+            keychain_delete_skipped: true,
+        });
+        assert!(err4.contains("couldn't remove the Keychain copy"), "{err4}");
+        assert!(!err4.contains("wasn't revoked"), "{err4}");
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

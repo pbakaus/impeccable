@@ -391,6 +391,16 @@ pub static ANTIPATTERNS: &[Antipattern] = &[
         skill_guideline: None,
     },
     Antipattern {
+        id: "hover-layout-shift",
+        category: "quality",
+        scopes: Some(&["layout"]),
+        severity: None,
+        name: "Layout shifts on hover or focus",
+        description: "Hovering or focusing a control moves the things around it: a border, padding, margin or bolder text appears in the state without room reserved at rest, so neighbors jump as the pointer passes. Keep every state the same size as rest; change color, shadow, outline or transform instead. URL scans only.",
+        skill_section: Some("Layout & Space"),
+        skill_guideline: None,
+    },
+    Antipattern {
         id: "gray-on-color",
         category: "quality",
         scopes: None,
@@ -849,7 +859,7 @@ mod tests {
 
     #[test]
     fn registry_shape() {
-        assert_eq!(ANTIPATTERNS.len(), 62);
+        assert_eq!(ANTIPATTERNS.len(), 63);
         assert!(is_advisory_rule("hard-offset-shadow"));
         assert_eq!(get_antipattern("hard-offset-shadow").unwrap().category, "quality");
         assert!(!IMMEDIATE_TIER_RULES.contains(&"hard-offset-shadow"));

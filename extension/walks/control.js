@@ -121,7 +121,7 @@ const overtaken = () => fail('Paused', 'the journey was paused before this was d
 /* ------------------------------ asking the person first ------------------------------ */
 
 /** How long a question waits for the person (the server's `OUTING_ASK_MS`). */
-const ASK_MS = 300_000;
+const ASK_MS = 5 * 60_000;
 /** The question standing, if one is: its answer. */
 let answering = null;
 
@@ -191,6 +191,7 @@ for (const [name, run] of Object.entries(ops)) {
     }
     let ask = askOf(name, req);
     let agreed = ask === null;
+    let saidYes = false;
     // A free walk holds no write: a submit the server did not mark is asked here first, once the walk may act. The
     // person's own agent is trusted at the agent, as their own hands are (REN-2053): it is asked nothing.
     let checked = ask !== null || !ACTS.has(name) || walk?.agent === true;
@@ -218,11 +219,15 @@ for (const [name, run] of Object.entries(ops)) {
           // afresh before it is done: a sign-in that showed meanwhile still pauses it, and closes them.
           await letWrite(asked);
           agreed = true;
+          saidYes = true;
           continue;
         }
         let out;
         let failed = null;
-        try { out = await acting(req); } catch (err) { failed = err; }
+        // The press the person said Yes to may have its own confirm accepted, only as it is sent (driver.js `pressing`).
+        const tab = saidYes ? walk : null;
+        if (tab) tab.saidYes = req;
+        try { out = await acting(req); } catch (err) { failed = err; } finally { if (tab && tab.saidYes === req) tab.saidYes = null; }
         // A look is checked again once done: a script can wait for a password to be filled, so what it found (or its
         // error) never goes out if a sign-in or a filled field shows now, or the page can't be read.
         if (at === fenced() && LOOKING.has(name)) {

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hover and focus states that move the layout</title>
+<style>
+  body { font: 16px/1.5 Arial, Helvetica, sans-serif; margin: 32px; color: #1a1a1a; background: #fff; }
+  h1 { font-size: 24px; margin: 0 0 24px; }
+  h2 { font-size: 18px; margin: 32px 0 12px; }
+  .row { display: flex; gap: 12px; align-items: center; margin: 0 0 16px; }
+  .row span { color: #444; }
+  a { color: #1a1a1a; }
+  button { font: inherit; color: #1a1a1a; background: #eee; border: 0; padding: 8px 14px; }
+
+  /* Should flag: each state changes the element's layout box. */
+  #flag-border-hover:hover { border: 2px solid #1a1a1a; }
+  #flag-padding-hover:hover { padding: 8px 22px; }
+  .nav a { text-decoration: none; }
+  #flag-bold-hover:hover { font-weight: 700; }
+  #flag-focus-border:focus-visible { border: 3px solid #1a5fb4; outline: none; }
+  #flag-margin-hover:hover { margin-left: 10px; }
+  #flag-size-hover:hover { font-size: 19px; }
+
+  /* Should pass: paint-only or transform-only states. */
+  #pass-transform:hover { transform: translateY(-2px) scale(1.06); }
+  #pass-translate:hover { translate: 0 -3px; scale: 1.04; }
+  #pass-paint:hover { color: #fff; background: #1a1a1a; box-shadow: 0 6px 16px rgba(0, 0, 0, 0.25); opacity: 0.92; }
+  #pass-outline:focus-visible { outline: 3px solid #1a5fb4; outline-offset: 4px; }
+  #pass-border-color { border: 2px solid transparent; }
+  #pass-border-color:hover, #pass-border-color:focus-visible { border-color: #1a1a1a; }
+  #pass-underline:hover { text-decoration: underline; color: #1a5fb4; }
+  #pass-role-button { display: inline-block; padding: 8px 14px; background: #eee; cursor: pointer; }
+  #pass-role-button:hover, #pass-role-button:focus-visible { background: #ddd; }
+</style>
+</head>
+<body>
+<h1>Hover and focus states</h1>
+
+<h2>Should flag</h2>
+<div class="row"><button id="flag-border-hover" type="button">Get started</button><span>Border appears on hover</span><span>Neighbor</span></div>
+<div class="row"><button id="flag-padding-hover" type="button">Book a demo</button><span>Padding grows on hover</span><span>Neighbor</span></div>
+<nav class="row nav"><a id="flag-bold-hover" href="#pricing">Pricing</a><a href="#docs">Docs</a><a href="#blog">Blog</a></nav>
+<div class="row"><button id="flag-focus-border" type="button">Subscribe</button><span>Focus ring drawn as a border</span><span>Neighbor</span></div>
+<div class="row"><a id="flag-margin-hover" href="#more">Read more</a><span>Margin changes on hover</span><span>Neighbor</span></div>
+<details><summary id="flag-size-hover">Shipping details</summary><p>Orders leave within two days.</p></details>
+
+<h2>Should pass</h2>
+<div class="row"><button id="pass-transform" type="button">Lift on hover</button><span>Transform only</span><span>Neighbor</span></div>
+<div class="row"><button id="pass-translate" type="button">Translate on hover</button><span>Translate and scale properties</span><span>Neighbor</span></div>
+<div class="row"><button id="pass-paint" type="button">Darken on hover</button><span>Color, shadow and opacity</span><span>Neighbor</span></div>
+<div class="row"><button id="pass-outline" type="button">Outline ring</button><span>Outline with an offset on focus</span><span>Neighbor</span></div>
+<div class="row"><button id="pass-border-color" type="button">Border at rest</button><span>Border color changes on hover</span><span>Neighbor</span></div>
+<div class="row"><a id="pass-underline" href="#about">About us</a><span>Underline and color on hover</span><span>Neighbor</span></div>
+<div class="row"><div id="pass-role-button" role="button" tabindex="0">Custom control</div><span>Background only</span><span>Neighbor</span></div>
+</body>
+</html>

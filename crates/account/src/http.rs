@@ -9,9 +9,13 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiError {
-    /// The service answered with a status; `code` is its `error` field when
-    /// that is a plain identifier.
-    Status { status: u16, code: Option<String> },
+    /// The service answered with a status; `code` is its `error` field and
+    /// `field` is its optional `field` identifier when each is a plain token.
+    Status {
+        status: u16,
+        code: Option<String>,
+        field: Option<String>,
+    },
     /// No answer (DNS, connect, TLS, timeout), or an answer we could not read.
     Network(String),
 }
@@ -23,10 +27,16 @@ impl ApiError {
             ApiError::Network(_) => None,
         }
     }
+    pub fn field(&self) -> Option<&str> {
+        match self {
+            ApiError::Status { field, .. } => field.as_deref(),
+            ApiError::Network(_) => None,
+        }
+    }
     /// A signed-in person with no plan (a lapsed trial, an abandoned Checkout): every CLI
     /// route answers `403 {"error":"not_entitled"}` (REN-3034). Background uploads skip it quietly.
     pub fn not_entitled(&self) -> bool {
-        matches!(self, ApiError::Status { status: 403, code: Some(c) } if c == "not_entitled")
+        matches!(self, ApiError::Status { status: 403, code: Some(c), .. } if c == "not_entitled")
     }
     pub fn status(&self) -> Option<u16> {
         match self {
@@ -42,8 +52,23 @@ impl std::fmt::Display for ApiError {
             ApiError::Status {
                 status,
                 code: Some(code),
+                field: Some(field),
+            } => write!(f, "{code}: {field} (HTTP {status})"),
+            ApiError::Status {
+                status,
+                code: Some(code),
+                field: None,
             } => write!(f, "{code} (HTTP {status})"),
-            ApiError::Status { status, code: None } => write!(f, "HTTP {status}"),
+            ApiError::Status {
+                status,
+                code: None,
+                field: Some(field),
+            } => write!(f, "field {field} (HTTP {status})"),
+            ApiError::Status {
+                status,
+                code: None,
+                field: None,
+            } => write!(f, "HTTP {status}"),
             ApiError::Network(e) => f.write_str(e),
         }
     }
@@ -132,15 +157,56 @@ impl Client {
     pub fn get_taste(
         &self, url: &str, bearer: &str, etag: Option<&str>,
     ) -> Result<(u16, Option<String>, serde_json::Value), ApiError> {
+        self.get_conditional(url, bearer, etag, &[])
+    }
+
+    /// Conditional authenticated GET with optional `If-None-Match` and extra
+    /// headers. A 304 has no JSON body.
+    pub fn get_conditional(
+        &self,
+        url: &str,
+        bearer: &str,
+        etag: Option<&str>,
+        headers: &[(&str, &str)],
+    ) -> Result<(u16, Option<String>, serde_json::Value), ApiError> {
+        self.get_conditional_bounded(url, bearer, etag, headers, MAX_JSON)
+    }
+
+    /// [`Client::get_conditional`] with an explicit response-body byte cap:
+    /// streams at most `max_bytes + 1` bytes and refuses larger answers before
+    /// JSON parsing.
+    pub fn get_conditional_bounded(
+        &self,
+        url: &str,
+        bearer: &str,
+        etag: Option<&str>,
+        headers: &[(&str, &str)],
+        max_bytes: u64,
+    ) -> Result<(u16, Option<String>, serde_json::Value), ApiError> {
         self.checked(url)?;
         let mut req = self.agent.get(url)
             .set("accept", "application/json")
             .set("authorization", &bearer_header(bearer)?);
         if let Some(etag) = etag { req = req.set("if-none-match", etag); }
+        for (name, value) in headers {
+            req = req.set(name, value);
+        }
         let resp = req.call().map_err(classify)?;
         let status = resp.status();
         let etag = resp.header("etag").map(str::to_string);
-        let body = if status == 304 { serde_json::Value::Null } else { json_body(Ok(resp))? };
+        let body = if status == 304 {
+            serde_json::Value::Null
+        } else {
+            let mut buf = Vec::new();
+            resp.into_reader()
+                .take(max_bytes + 1)
+                .read_to_end(&mut buf)
+                .map_err(read_error)?;
+            if buf.len() as u64 > max_bytes {
+                return Err(ApiError::Network("answer too large".into()));
+            }
+            serde_json::from_slice(&buf).map_err(|_| ApiError::Network(NOT_JSON.into()))?
+        };
         Ok((status, etag, body))
     }
 
@@ -263,15 +329,30 @@ fn classify(e: ureq::Error) -> ApiError {
         ureq::Error::Status(status, resp) => {
             let mut buf = Vec::new();
             let _ = resp.into_reader().take(16 * 1024).read_to_end(&mut buf);
-            let code = serde_json::from_slice::<serde_json::Value>(&buf)
-                .ok()
+            let parsed = serde_json::from_slice::<serde_json::Value>(&buf).ok();
+            let code = parsed
+                .as_ref()
                 .and_then(|v| v.get("error").and_then(|c| c.as_str()).map(str::to_string))
                 .filter(|c| {
                     c.len() <= 64
                         && c.bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
                 });
-            ApiError::Status { status, code }
+            let field = parsed
+                .as_ref()
+                .and_then(|v| v.get("field").and_then(|c| c.as_str()).map(str::to_string))
+                .filter(|c| {
+                    !c.is_empty()
+                        && c.len() <= 64
+                        && c.bytes().all(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+                        })
+                });
+            ApiError::Status {
+                status,
+                code,
+                field,
+            }
         }
         // Never the transport's own text: ureq quotes a rejected header
         // line whole, and that line can be `authorization: Bearer <token>`.

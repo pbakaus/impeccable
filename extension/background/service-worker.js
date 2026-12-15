@@ -64,19 +64,27 @@ function cancelTabScans(tabId) {
 
 let askBadge = null;
 
-function updateBadge(tabId) {
-  if (askBadge) {
-    chrome.action.setBadgeText({ text: askBadge.text, tabId }).catch(() => {});
-    chrome.action.setBadgeBackgroundColor({ color: askBadge.color, tabId }).catch(() => {});
-    if (typeof chrome.action.setBadgeTextColor === 'function') {
-      const pending = chrome.action.setBadgeTextColor({ color: askBadge.textColor, tabId });
-      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
-    }
-    return;
+function paintAskBadge(tabId) {
+  chrome.action.setBadgeText({ text: askBadge.text, tabId }).catch(() => {});
+  chrome.action.setBadgeBackgroundColor({ color: askBadge.color, tabId }).catch(() => {});
+  if (typeof chrome.action.setBadgeTextColor === 'function') {
+    const pending = chrome.action.setBadgeTextColor({ color: askBadge.textColor, tabId });
+    if (pending && typeof pending.catch === 'function') pending.catch(() => {});
   }
+}
+
+function updateBadge(tabId) {
   const state = tabState.get(tabId);
   // A pick's check (REN-3145) scans the page again under the person's eyes: the badge waits for its end.
-  if (state?.quietBadge) return;
+  if (state?.quietBadge) {
+    if (askBadge) paintAskBadge(tabId);
+    return;
+  }
+  if (state) state.badgeWritten = true;
+  if (askBadge) {
+    paintAskBadge(tabId);
+    return;
+  }
   // Count total anti-pattern findings (an element may carry several), matching
   // the detector's count rather than the flagged-element count.
   // Without those taken off Slop check's list.
@@ -101,17 +109,24 @@ function updateBadge(tabId) {
 }
 
 // Lets walks/toolbar.js give a waiting Yes/No question priority over per-tab scan badges and restore them afterward
-// without coupling service-worker.js (which also runs standalone in Firefox) to walks/.
+// without coupling service-worker.js (which also runs standalone in Firefox) to walks/. Tabs created only by
+// get-state after a worker restart have badgeWritten = false so stale-badge cleanup still inspects them.
 globalThis.impeccableBadges = {
   setAsk(badge) {
     askBadge = badge || null;
     for (const [id, state] of tabState) {
-      if (!askBadge && state.quietBadge) chrome.action.setBadgeText({ text: '', tabId: id }).catch(() => {});
+      if (!state.badgeWritten && !state.quietBadge) continue;
+      if (askBadge) paintAskBadge(id);
+      else if (state.quietBadge) chrome.action.setBadgeText({ text: '', tabId: id }).catch(() => {});
       else updateBadge(id);
     }
   },
   hasTab(tabId) {
-    return tabState.has(tabId);
+    const state = tabState.get(tabId);
+    return Boolean(state?.badgeWritten || state?.quietBadge);
+  },
+  hasBadgedTab(tabId) {
+    return Boolean(tabState.get(tabId)?.badgeWritten);
   },
 };
 
@@ -352,7 +367,16 @@ async function viewTab(tabId, kind, dataUrl) {
 
 // What the agent's own looks (walks/agent.js, Chrome only: it can't import this classic script) call directly, never
 // through a message any page or panel could send.
-globalThis.impeccableLooks = { align: (tabId) => measureTab(tabId, 'align'), measure: measureTab, view: viewTab, check: (...args) => checkTab(...args) };
+globalThis.impeccableLooks = { align: (tabId) => measureTab(tabId, 'align'), measure: measureTab, view: viewTab, check: (...args) => checkTab(...args),
+  // The tab's newest check, as a number: read just after starting one, it names that check.
+  checkTurn: (tabId) => checkTurns.get(tabId) ?? 0,
+  // Live letting go of the pick's check it started: its answer goes stale, and the page's quiet and marks go.
+  // A newer check (the side panel's) has taken the page over: it is left alone.
+  clearCheck: (tabId, turn) => {
+    if (checkTurns.get(tabId) !== turn) return null;
+    nextCheckTurn(tabId);
+    return alignMarks({ action: 'align-clear', tabId });
+  } };
 
 // The detector's scan of a tab, to its end: its findings, or why it stopped. A scan another one replaced, a failure, or one
 // that runs past DETECTOR_MS (a page far past the capture's caps) is not a result.
@@ -588,6 +612,22 @@ async function tonesOf(dataUrl, { width, height }) {
   return best;
 }
 
+// Chrome MV3 keeps sender.url at the document's initial URL across SPA history.pushState/replaceState navigations,
+// whereas sender.tab.url tracks the live address bar. Prefer a same-origin URL captured with the snapshot (so an SPA
+// navigation mid-scan never relabels the old page's findings), falling back to sender.tab?.url, then sender.url.
+function scanUrlFor(msgUrl, sender) {
+  const trusted = sender.tab?.url || sender.url || '';
+  if (typeof msgUrl !== 'string' || !msgUrl || !trusted) return trusted;
+  try {
+    const reported = new URL(msgUrl);
+    const actual = new URL(trusted);
+    if ((reported.protocol === 'http:' || reported.protocol === 'https:') && reported.origin === actual.origin) {
+      return reported.href;
+    }
+  } catch { /* fall back to browser-supplied URL */ }
+  return trusted;
+}
+
 // Handle messages from content scripts and popup
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Content script <-> offscreen document traffic (snapshots, facts, results)
@@ -627,7 +667,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === 'findings' && tabId) {
     void acceptScanMessage(tabId, msg.scanId, (state) => {
       state.findings = msg.findings || [];
-      state.url = sender.url || sender.tab?.url || '';
+      state.url = scanUrlFor(msg.url, sender);
       state.scanComplete = msg.scanComplete === true;
       state.scanning = !state.scanComplete;
       state.scanError = null;
