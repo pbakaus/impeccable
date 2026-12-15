@@ -40,7 +40,6 @@
 
 use super::dom::{class_attr, composed_parent, has_direct_text_longer_than, tag_lower, Dom, ElId, Rect};
 use super::element_checks::effective_opacity_dom;
-use super::page_checks::is_dialog_el;
 use super::text_geometry::{phrasing_text_extent, runs_a_track_inside};
 use super::BrowserFinding;
 use crate::checks::measures::{clipped_by_inset, clipped_by_rect};
@@ -51,8 +50,8 @@ use crate::js;
 pub enum Unpainted {
     /// `display: none` or `content-visibility: hidden` on an ancestor, or
     /// `visibility: hidden` / `checkVisibility()` false on the element, or
-    /// the element or an ancestor is a dialog switched off with `inert`
-    /// ([`closed_inert_dialog`]).
+    /// the element or an ancestor is an `inert` view buried under an opaque
+    /// overlay ([`buried_inert`]).
     NotRendered,
     /// The element's effective opacity is at or near 0.
     Transparent,
@@ -686,7 +685,7 @@ fn unpainted_walk(
     if turned_away(dom, el) {
         return Some(Unpainted::TurnedAway);
     }
-    if closed_inert_dialog(dom, el) {
+    if buried_inert(dom, el, el) {
         return Some(Unpainted::NotRendered);
     }
 
@@ -775,7 +774,7 @@ fn unpainted_walk(
         if turned_away(dom, p) {
             return Some(Unpainted::TurnedAway);
         }
-        if closed_inert_dialog(dom, p) {
+        if buried_inert(dom, el, p) {
             return Some(Unpainted::NotRendered);
         }
         if masked_out(p) {
@@ -855,71 +854,167 @@ fn unpainted_walk(
     outside_document(dom, &band, vis, viewport_w)
 }
 
-/// Whether `el` is a dialog (a `<dialog>`, `role="dialog"` or
-/// `"alertdialog"`, or `aria-modal="true"`) that carries `inert` itself and
-/// that an opaque layer stacked above it holds whole: a closed off-canvas
-/// menu its script switched off and left laid out under the page. ktk.de's
-/// mmenu.js drawer (`nav#menumobile`, observations-1006 row 1) is fixed at
-/// `z-index: 0` under its sibling `div.mm-page` (`relative`, `z-index: 1`,
-/// white, holding the drawer's whole box). `inert` keeps the drawer out of
-/// every hit-test stack, so neither the paint walk nor the occlusion probe
-/// sees it covered; the stacking and the boxes the capture records do.
-/// An inert dialog nothing buries (a parent dialog a library marks inert
-/// while a nested confirm is open, a panel inert during a transition) is on
-/// screen and keeps its text, and so does `inert` on anything that is not a
-/// dialog (the page behind an open modal).
-fn closed_inert_dialog(dom: &dyn Dom, el: ElId) -> bool {
-    dom.attr(el, "inert").is_some() && is_dialog_el(dom, el) && buried_by_an_opaque_sibling(dom, el)
+/// Whether `root` carries `inert` and an opaque positioned sibling stacked
+/// above `el`'s branch holds both `root`'s visible box and whatever part of
+/// `el` paints outside its overflow clips: a closed off-canvas drawer its
+/// script switched off and left laid out under the page (ktk.de's mmenu.js
+/// `nav#menumobile`, observations-1006 row 1) or a mounted workspace view kept
+/// `inert` beneath a full-page opaque route overlay.
+///
+/// `inert` keeps the subtree out of every hit-test stack, so neither the paint
+/// walk nor the occlusion probe sees it covered; the stacking and the boxes
+/// the capture records do. An inert box nothing opaque buries (the page behind
+/// a modal over a translucent backdrop, a parent dialog marked inert while a
+/// nested confirm is open, a bare inert section on screen) keeps its findings,
+/// and so does a child that overflows past the cover or stacks above it.
+///
+/// Known limits: a cover's `clip-path`/mask and the top layer are not read,
+/// and only the cover's own sibling box is read, not its descendants.
+fn buried_inert(dom: &dyn Dom, el: ElId, root: ElId) -> bool {
+    dom.attr(root, "inert").is_some() && buried_by_an_opaque_sibling(dom, el, root)
 }
 
-/// The z-index a box's branch stacks at among its siblings, read on the way
-/// from `el` up to `branch` (an ancestor-or-self of `el`): the outermost
-/// positioned box with a numeric `z-index` decides; a branch with a
-/// positioned box and no number stacks at 0. `None` for a branch with no
-/// positioned box, or a `z-index` the capture did not record, which no
-/// sibling is known to cover.
+/// The stacking level `el` paints at inside `branch`'s parent stacking
+/// context, read along the composed ancestor chain from `el` up to `branch`
+/// (inclusive).
+///
+/// - A positioned box with a numeric `z-index` opens a stacking context at
+///   that level, trapping every descendant inside it.
+/// - Any other box that [`super::visual::opens_stacking_context`] confirms
+///   opens a stacking context (such as `isolation: isolate`, `position: fixed`,
+///   translucent `opacity`, or `transform`) traps descendants at level `0`.
+/// - When the capture did not record whether a box opens a stacking context
+///   (`None`), a non-zero inner level is left unknown (`None`) so a negative
+///   child inside an isolated wrapper is never falsely buried under a cover
+///   at a higher negative level, and a raised child is never misread.
+/// - A non-positioned box with a numeric `z-index` (which applies if it is a
+///   flex or grid item) leaves the level unknown (`None`).
+/// - An in-flow branch with no positioned box stacks at `0` in tree order.
 fn branch_z(dom: &dyn Dom, el: ElId, branch: ElId) -> Option<f64> {
-    let mut level: Option<f64> = None;
+    let mut level: f64 = 0.0;
     let mut cur = Some(el);
     while let Some(n) = cur {
+        let z = js::trim(&dom.style(n, "zIndex")).to_string();
         if is_positioned(dom, n) {
-            let z = js::trim(&dom.style(n, "zIndex")).to_string();
             if z.is_empty() {
                 return None;
             }
             if z == "auto" {
-                level = level.or(Some(0.0));
+                match super::visual::opens_stacking_context(dom, n) {
+                    Some(true) => level = 0.0,
+                    Some(false) => {}
+                    None if level != 0.0 => return None,
+                    None => {}
+                }
             } else {
                 let v = js::parse_float(&z);
                 if !v.is_finite() {
                     return None;
                 }
-                level = Some(v);
+                level = v;
+            }
+        } else {
+            if !z.is_empty() && z != "auto" {
+                return None;
+            }
+            match super::visual::opens_stacking_context(dom, n) {
+                Some(true) => level = 0.0,
+                Some(false) => {}
+                None if level != 0.0 => return None,
+                None => {}
             }
         }
         if n == branch {
-            break;
+            return Some(level);
         }
-        cur = dom.parent(n);
+        cur = composed_parent(dom, n);
     }
-    level
+    None
 }
 
-/// Whether a sibling of `dialog` or of one of its ancestors covers it for
-/// good: positioned, filled with an opaque `background-color` (alpha 0.95 or
-/// more) at an effective opacity of 0.95 or more, its box holding the
-/// dialog's box within 1px, and stacked above the dialog's branch (a higher
-/// z-index, or the same one later in tree order). Only the siblings
-/// themselves are read, not their descendants; anything unmeasured or
-/// unrecorded covers nothing.
-fn buried_by_an_opaque_sibling(dom: &dyn Dom, dialog: ElId) -> bool {
-    let d = dom.rect(dialog);
-    if !d.all_finite() || d.width <= 0.0 || d.height <= 0.0 {
+/// What part of an element's box can paint on screen after every
+/// overflow-clipping or scrolling ancestor (below `body`) cuts it.
+#[derive(Debug, Clone, Copy)]
+enum ShownBand {
+    Visible(Rect),
+    ClippedEmpty,
+}
+
+fn shown_band(dom: &dyn Dom, el: ElId) -> Option<ShownBand> {
+    let mut b = dom.rect(el);
+    if !b.all_finite() {
+        return None;
+    }
+    for p in clipping_ancestors(dom, el) {
+        if !clips_contents(&dom.style(p, "display")) {
+            continue;
+        }
+        let (ox, oy) = overflow_axes(dom, p);
+        let clip_x = clips(&ox);
+        let clip_y = clips(&oy);
+        if !clip_x && !clip_y {
+            continue;
+        }
+        let pr = dom.rect(p);
+        if !pr.all_finite() {
+            continue;
+        }
+        if clip_x {
+            let left = js::math_max(b.left, pr.left);
+            let right = js::math_min(b.right, pr.right);
+            if right <= left {
+                return Some(ShownBand::ClippedEmpty);
+            }
+            b.left = left;
+            b.right = right;
+            b.width = right - left;
+        }
+        if clip_y {
+            let top = js::math_max(b.top, pr.top);
+            let bottom = js::math_min(b.bottom, pr.bottom);
+            if bottom <= top {
+                return Some(ShownBand::ClippedEmpty);
+            }
+            b.top = top;
+            b.bottom = bottom;
+            b.height = bottom - top;
+        }
+    }
+    Some(ShownBand::Visible(b))
+}
+
+fn holds_rect(outer: &Rect, inner: &Rect) -> bool {
+    outer.left <= inner.left + 1.0
+        && outer.top <= inner.top + 1.0
+        && outer.right >= inner.right - 1.0
+        && outer.bottom >= inner.bottom - 1.0
+}
+
+/// Whether a sibling of `root` or of one of its ancestors covers `root` and
+/// `el` for good: positioned, filled with an opaque `background-color` (alpha
+/// 0.95 or more) at an effective opacity of 0.95 or more, its box holding both
+/// `root`'s visible box and whatever part of `el` shows within 1px, and
+/// stacked above `el`'s branch (a higher z-index, or the same one later in
+/// tree order). Only the siblings themselves are read, not their descendants;
+/// anything unmeasured or unrecorded covers nothing.
+fn buried_by_an_opaque_sibling(dom: &dyn Dom, el: ElId, root: ElId) -> bool {
+    let Some(ShownBand::Visible(root_band)) = shown_band(dom, root) else {
+        return false;
+    };
+    if root_band.width <= 0.0 || root_band.height <= 0.0 {
         return false;
     }
-    let mut branch = dialog;
+    let el_band = if el == root {
+        ShownBand::Visible(root_band)
+    } else {
+        let Some(band) = shown_band(dom, el) else {
+            return false;
+        };
+        band
+    };
+    let mut branch = root;
     while let Some(parent) = dom.parent(branch) {
-        let Some(own) = branch_z(dom, dialog, branch) else {
+        let Some(own) = branch_z(dom, el, branch) else {
             branch = parent;
             continue;
         };
@@ -939,7 +1034,10 @@ fn buried_by_an_opaque_sibling(dom: &dyn Dom, dialog: ElId) -> bool {
                 continue;
             }
             // A hidden panel keeps its fill and its bounds but paints nothing.
-            if hides_by_visibility(dom, sib) || dom.style(sib, "display") == "none" {
+            if hides_by_visibility(dom, sib)
+                || dom.style(sib, "display") == "none"
+                || js::to_lower_case(&dom.style(sib, "contentVisibility")) == "hidden"
+            {
                 continue;
             }
             let r = dom.rect(sib);
@@ -948,10 +1046,11 @@ fn buried_by_an_opaque_sibling(dom: &dyn Dom, dialog: ElId) -> bool {
                 && effective_opacity_dom(dom, sib) >= 0.95;
             if opaque
                 && r.all_finite()
-                && r.left <= d.left + 1.0
-                && r.top <= d.top + 1.0
-                && r.right >= d.right - 1.0
-                && r.bottom >= d.bottom - 1.0
+                && holds_rect(&r, &root_band)
+                && match el_band {
+                    ShownBand::Visible(eb) => holds_rect(&r, &eb),
+                    ShownBand::ClippedEmpty => true,
+                }
             {
                 return true;
             }
@@ -3249,25 +3348,26 @@ mod tests {
             let sheet = d.add(Some(body), "div");
             d.set_styles(sheet, &[("position", "relative"), ("zIndex", "1"), ("backgroundColor", "rgb(255, 255, 255)"), ("opacity", "1")]);
             d.set_rect(sheet, 0.0, 0.0, 1280.0, 5056.0);
-            (d, nav, link, sheet)
+            (d, nav, panel, link, sheet)
         };
-        let (mut d, nav, link, _) = build("nav", Some("dialog"));
+        let (mut d, nav, panel, link, _) = build("nav", Some("dialog"));
         assert_eq!(text(&d, link), Some(Unpainted::NotRendered));
         assert_eq!(why(&d, nav), Some(Unpainted::NotRendered));
         // The same drawer open: no `inert`, and its text is painted.
         d.el_mut(nav).attrs.retain(|(n, _)| n != "inert");
+        d.el_mut(panel).attrs.retain(|(n, _)| n != "inert");
         assert_eq!(text(&d, link), None);
         // A `<dialog>` or `role=alertdialog` switched off the same way.
-        let (d2, _, link2, _) = build("dialog", None);
+        let (d2, _, _, link2, _) = build("dialog", None);
         assert_eq!(text(&d2, link2), Some(Unpainted::NotRendered));
-        let (d3, _, link3, _) = build("div", Some("alertdialog"));
+        let (d3, _, _, link3, _) = build("div", Some("alertdialog"));
         assert_eq!(text(&d3, link3), Some(Unpainted::NotRendered));
 
         // Should-flag twins: an inert dialog on screen. Nothing over it, a
         // translucent sheet, a sheet stacked lower, at the same z-index
         // earlier in tree order, one that holds only part of the drawer, or
         // a z-index the capture did not record.
-        let (mut d, nav, link, sheet) = build("nav", Some("dialog"));
+        let (mut d, nav, _, link, sheet) = build("nav", Some("dialog"));
         d.set_style(sheet, "backgroundColor", "rgba(255, 255, 255, 0.5)");
         assert_eq!(text(&d, link), None, "translucent sheet");
         d.set_style(sheet, "backgroundColor", "rgb(255, 255, 255)");
@@ -3288,13 +3388,13 @@ mod tests {
         assert_eq!(text(&d, link), None, "static sheet paints under");
         // At the same z-index, the sheet has to come later in tree order.
         // A hidden sheet keeps its fill and bounds and buries nothing.
-        let (mut d, _, link, sheet) = build("nav", Some("dialog"));
+        let (mut d, _, _, link, sheet) = build("nav", Some("dialog"));
         d.set_style(sheet, "visibility", "hidden");
         assert_eq!(text(&d, link), None, "hidden sheet");
         d.set_style(sheet, "visibility", "visible");
         d.set_style(sheet, "display", "none");
         assert_eq!(text(&d, link), None, "display none sheet");
-        let (mut d, _, link, sheet) = build("nav", Some("dialog"));
+        let (mut d, _, _, link, sheet) = build("nav", Some("dialog"));
         d.set_style(sheet, "zIndex", "0");
         assert_eq!(text(&d, link), Some(Unpainted::NotRendered), "same z, later sheet");
         let (mut d4, body4) = page();
@@ -3332,8 +3432,8 @@ mod tests {
         d.set_rect(confirm, 950.0, 400.0, 200.0, 120.0);
         assert_eq!(text(&d, copy), None, "a nested confirm over part of it");
 
-        // The page behind an open modal is `inert` and shown, and so is
-        // `inert` on anything that is not a dialog.
+        // The page behind an open modal is `inert` and shown, and any inert
+        // box nothing opaque buries stays painted.
         let main = d.add(Some(body), "main");
         d.set_attr(main, "inert", "");
         d.set_rect(main, 0.0, 0.0, 1280.0, 2000.0);
@@ -3349,6 +3449,126 @@ mod tests {
         d.set_rect(note, 10.0, 2110.0, 280.0, 20.0);
         d.add_text(note, "Related reading");
         assert_eq!(text(&d, note), None);
+    }
+
+    /// Non-dialog `inert` subtrees mounted under an opaque route overlay (#950):
+    /// buried views are not painted; overflowing children, stacking-escaped
+    /// children, isolated negative children over lower-negative covers,
+    /// non-positioned flex/grid z-index items, translucent covers, earlier
+    /// same-z covers, and bare inert views stay painted.
+    #[test]
+    fn an_inert_view_buried_by_an_opaque_overlay_is_not_painted() {
+        let build = || {
+            let (mut d, body) = page();
+            let wrap = d.add(Some(body), "div");
+            d.set_attr(wrap, "inert", "");
+            resolved(&mut d, wrap);
+            d.set_styles(wrap, &[("position", "static"), ("zIndex", "auto"), ("isolation", "auto")]);
+            d.set_rect(wrap, 0.0, 0.0, 1280.0, 800.0);
+            let aside = d.add(Some(wrap), "aside");
+            resolved(&mut d, aside);
+            d.set_styles(aside, &[("position", "static"), ("zIndex", "auto"), ("isolation", "auto")]);
+            d.set_rect(aside, 0.0, 0.0, 260.0, 200.0);
+            let status = d.add(Some(aside), "span");
+            resolved(&mut d, status);
+            d.set_styles(status, &[("position", "static"), ("zIndex", "auto"), ("isolation", "auto")]);
+            d.set_rect(status, 8.0, 80.0, 220.0, 20.0);
+            d.add_text(status, "Status text fully covered");
+            let overlay = d.add(Some(body), "main");
+            d.set_styles(
+                overlay,
+                &[
+                    ("position", "absolute"),
+                    ("zIndex", "40"),
+                    ("backgroundColor", "rgb(255, 255, 255)"),
+                    ("opacity", "1"),
+                ],
+            );
+            d.set_rect(overlay, 0.0, 0.0, 1280.0, 800.0);
+            (d, wrap, aside, status, overlay)
+        };
+
+        // In-flow inert wrapper under an opaque positioned route overlay.
+        let (mut d, wrap, aside, status, _overlay) = build();
+        assert_eq!(text(&d, status), Some(Unpainted::NotRendered));
+        assert_eq!(why(&d, aside), Some(Unpainted::NotRendered));
+        assert_eq!(why(&d, wrap), Some(Unpainted::NotRendered));
+
+        // Same overlay covering live (non-inert) content: still painted.
+        d.el_mut(wrap).attrs.retain(|(n, _)| n != "inert");
+        assert_eq!(text(&d, status), None);
+        assert_eq!(why(&d, aside), None);
+
+        // Translucent overlay does not bury an inert view.
+        let (mut d, _, _, status, overlay) = build();
+        d.set_style(overlay, "backgroundColor", "rgba(255, 255, 255, 0.5)");
+        assert_eq!(text(&d, status), None);
+
+        // Status overflowing below the cover without overflow clipping stays painted.
+        let (mut d, wrap, _, status, overlay) = build();
+        d.set_rect(wrap, 0.0, 0.0, 1280.0, 300.0);
+        d.set_rect(overlay, 0.0, 0.0, 1280.0, 300.0);
+        d.set_rect(status, 8.0, 320.0, 220.0, 20.0);
+        assert_eq!(text(&d, status), None, "overflowing below cover");
+
+        // Same child clipped by overflow: hidden on the inert wrapper IS buried.
+        d.set_styles(wrap, &[("overflowX", "hidden"), ("overflowY", "hidden")]);
+        assert_eq!(text(&d, status), Some(Unpainted::NotRendered), "clipped at cover edge");
+
+        // Same child below the fold of a scrolling inert wrapper IS buried.
+        d.set_styles(wrap, &[("overflowX", "auto"), ("overflowY", "auto")]);
+        assert_eq!(text(&d, status), Some(Unpainted::NotRendered), "clipped by inert scroller");
+
+        // A child fixed above the cover inside a non-isolated inert view stays painted.
+        let (mut d, wrap, _, status, _overlay) = build();
+        d.set_styles(status, &[("position", "fixed"), ("zIndex", "60")]);
+        assert_eq!(text(&d, status), None, "fixed child stacked above cover");
+
+        // Once the inert wrapper opens a stacking context, that child is trapped below the cover.
+        d.set_style(wrap, "isolation", "isolate");
+        assert_eq!(text(&d, status), Some(Unpainted::NotRendered), "trapped by isolation");
+
+        // A child at z-index -2 inside an isolated inert wrapper paints at 0, above a cover at -1.
+        let (mut d, wrap, _, status, overlay) = build();
+        d.set_style(wrap, "isolation", "isolate");
+        d.set_styles(status, &[("position", "relative"), ("zIndex", "-2")]);
+        d.set_style(overlay, "zIndex", "-1");
+        assert_eq!(text(&d, status), None, "child -2 in isolated wrapper over -1 cover");
+
+        // If the wrapper's isolation was not recorded, a non-zero child level stays unknown (painted).
+        d.set_style(wrap, "isolation", "");
+        assert_eq!(text(&d, status), None, "unrecorded isolation with non-zero child level");
+
+        // A non-positioned box with a numeric z-index (e.g. a flex/grid item) stays unknown.
+        let (mut d, _, aside, status, _) = build();
+        d.set_styles(aside, &[("position", "static"), ("zIndex", "50")]);
+        assert_eq!(text(&d, status), None, "non-positioned numeric z-index");
+
+        // Later sibling at z-index auto buries an in-flow inert wrapper; earlier one does not.
+        let (mut d, _, _, status, overlay) = build();
+        d.set_style(overlay, "zIndex", "auto");
+        assert_eq!(text(&d, status), Some(Unpainted::NotRendered), "later auto sibling");
+
+        let (mut d, body) = page();
+        let early = d.add(Some(body), "main");
+        d.set_styles(
+            early,
+            &[
+                ("position", "absolute"),
+                ("zIndex", "auto"),
+                ("backgroundColor", "rgb(255, 255, 255)"),
+                ("opacity", "1"),
+            ],
+        );
+        d.set_rect(early, 0.0, 0.0, 1280.0, 800.0);
+        let wrap = d.add(Some(body), "div");
+        d.set_attr(wrap, "inert", "");
+        resolved(&mut d, wrap);
+        d.set_rect(wrap, 0.0, 0.0, 1280.0, 800.0);
+        let status = d.add(Some(wrap), "span");
+        d.set_rect(status, 8.0, 80.0, 220.0, 20.0);
+        d.add_text(status, "Earlier auto sibling is conservative");
+        assert_eq!(text(&d, status), None, "earlier auto sibling");
     }
 
     /// reachmcp.com (observations-1006 row 18): a logo chip 89% inside a
