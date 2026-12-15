@@ -695,12 +695,15 @@ describe('Live pill', () => {
       document.body.insertAdjacentHTML(
         'beforeend',
         '<section id="auth-box" style="margin:20px">'
-        + '<input id="secret-pwd" type="password" aria-label="Master password" value="hunter2" style="width:120px;height:24px">'
-        + '<input id="secret-card" type="text" name="cardNumber" autocomplete="off" style="width:120px;height:24px">'
-        + '<input id="secret-otp" type="text" inputmode="numeric" style="width:80px;height:24px">'
-        + '<input id="secret-tok" type="text" name="token" autocomplete="off" style="width:80px;height:24px">'
-        + '<input id="secret-camel" type="text" name="otpCode" autocomplete="off" style="width:80px;height:24px">'
-        + '<input id="secret-pin" type="text" name="pin_code" autocomplete="off" style="width:80px;height:24px">'
+        + '<input id="f-pwd" type="password" aria-label="Master password" value="hunter2" style="width:120px;height:24px">'
+        + '<input id="f-card" type="text" name="cardNumber" autocomplete="off" style="width:120px;height:24px">'
+        + '<input id="f-num" type="text" inputmode="numeric" style="width:80px;height:24px">'
+        + '<input id="f-tok" type="text" name="token" autocomplete="off" style="width:80px;height:24px">'
+        + '<input id="f-camel" type="text" name="otpCode" autocomplete="off" style="width:80px;height:24px">'
+        + '<input id="f-acro-otp" type="text" name="OTPCode" autocomplete="off" style="width:80px;height:24px">'
+        + '<input id="f-acro-pin" type="text" name="PINCode" autocomplete="off" style="width:80px;height:24px">'
+        + '<input id="f-pin" type="text" name="pin_code" autocomplete="off" style="width:80px;height:24px">'
+        + '<input id="f-ssn" type="text" name="social_security_number" autocomplete="off" style="width:80px;height:24px">'
         + '<button id="public-cta" style="width:120px;height:32px">Upgrade now<span style="display:none">HIDDEN_TOKEN</span></button>'
         + '<div style="opacity:0"><button id="ghost-btn" style="width:120px;height:32px">GHOST_ANCESTOR</button></div>'
         + '</section>'
@@ -909,6 +912,17 @@ describe('Live pill', () => {
       const checkedWithShadowOverlap = await page.evaluate(async () => {
         await new Promise((r) => setTimeout(r, 120));
         document.getElementById('shadow-secret-host')?.remove();
+        // Verify pinch-zoom (visualViewport.scale !== 1) also refuses visual upload.
+        window.__origVV = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+        Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => ({ scale: 2, offsetLeft: 10, offsetTop: 10 }) });
+        return [...window.__checks];
+      });
+      await page.mouse.click(part1.v1.x, part1.v1.y);
+      await page.mouse.click(part1.v2.x, part1.v2.y);
+      const checkedWithPinchZoom = await page.evaluate(async () => {
+        await new Promise((r) => setTimeout(r, 120));
+        if (window.__origVV) Object.defineProperty(window, 'visualViewport', window.__origVV);
+        else delete window.visualViewport;
         // Hold the next snap so we can inject a transient DOM overlay mid-capture AND send a mismatched stale snapId -> must drop.
         window.__releaseSnap = null;
         window.__holdSnap = (release, snapId) => {
@@ -960,6 +974,7 @@ describe('Live pill', () => {
           checkedAfterPromote: part1.checkedAfterPromote,
           checkedWithContentsSecret,
           checkedWithShadowOverlap,
+          checkedWithPinchZoom,
           checkedAfterTransientMutation,
           checkedAfterMidSwitch: part2.checkedAfterMidSwitch,
           emptyFailureShown: part2.emptyFailureShown,
@@ -973,6 +988,7 @@ describe('Live pill', () => {
           checkedAfterPromote: [1, 2],
           checkedWithContentsSecret: [1, 2],
           checkedWithShadowOverlap: [1, 2],
+          checkedWithPinchZoom: [1, 2],
           checkedAfterTransientMutation: [1, 2],
           checkedAfterMidSwitch: [1, 2],
           emptyFailureShown: true,

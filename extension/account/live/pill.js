@@ -444,8 +444,8 @@
   }
 
   const SECRET_AC = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?=\s|$)/i;
-  const normTokens = (s) => String(s ?? '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ');
-  const SECRET_NAME = /passw|pwd|card\s*(?:num|no|number|holder|exp)|credit\s*card|debit\s*card|\bcc\s*(?:num|no|number|exp|csc|cvc|cvv)\b|\b(?:cvv|cvc|csc|otp|totp|2fa|mfa|pin|ssn|iban)\b|security\s*code|passcode|verif(?:y|ication)\s*code|auth\s*code|one\s*time|\btoken\b|\bsecret\b|api\s*key|private\s*key|credential|routing\s*num|account\s*num/i;
+  const normTokens = (s) => String(s ?? '').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ');
+  const SECRET_NAME = /passw|pwd|card\s*(?:num|no|number|holder|exp)|credit\s*card|debit\s*card|\bcc\s*(?:num|no|number|exp|csc|cvc|cvv)\b|\b(?:cvv|cvc|csc|otp|totp|2fa|mfa|pin|ssn|iban)\b|social\s*sec|security\s*code|passcode|verif(?:y|ication)\s*code|auth\s*code|one\s*time|\btoken\b|\bsecret\b|api\s*key|private\s*key|credential|routing\s*num|account\s*num/i;
   const matchesSecretName = (s) => SECRET_NAME.test(normTokens(s));
   const PLAIN_TYPE = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/i;
   const isOpaqueFrame = (el) => el.localName === 'iframe' || el.localName === 'object' || el.localName === 'embed';
@@ -662,6 +662,11 @@
     if (!el || !target || !host || !$) return null;
     const r = target.getBoundingClientRect();
     const sx0 = scrollX, sy0 = scrollY, vw0 = innerWidth, vh0 = innerHeight;
+    const isZoomed = () => {
+      const vv = globalThis.visualViewport;
+      return Boolean(vv && (vv.scale !== 1 || vv.offsetLeft !== 0 || vv.offsetTop !== 0));
+    };
+    const zoomedBefore = isZoomed();
     const secretBefore = overlapsSecret(r);
     const sigBefore = frameSignature(r, target);
     const covers = (!$.pa.hidden && overlaps($.pa.getBoundingClientRect(), r))
@@ -714,7 +719,7 @@
     }
     if (!host || !url || S.el !== el || (!allowVariant && document.querySelector('[data-live-variant]'))) return null;
     const rNow = target.isConnected ? target.getBoundingClientRect() : null;
-    const moved = !rNow || scrollX !== sx0 || scrollY !== sy0 || innerWidth !== vw0 || innerHeight !== vh0
+    const moved = !rNow || zoomedBefore || isZoomed() || scrollX !== sx0 || scrollY !== sy0 || innerWidth !== vw0 || innerHeight !== vh0
       || document.visibilityState === 'hidden'
       || rNow.left !== r.left || rNow.top !== r.top || rNow.width !== r.width || rNow.height !== r.height;
     const vis = { left: Math.max(0, r.left), top: Math.max(0, r.top), right: Math.min(innerWidth, r.right), bottom: Math.min(innerHeight, r.bottom) };
