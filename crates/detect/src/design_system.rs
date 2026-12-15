@@ -1136,13 +1136,24 @@ fn mtime_ms(p: &str) -> Option<f64> {
 /// JS: design-system.mjs#loadDesignSystemForCwd
 pub fn load_design_system_for_cwd(cwd: &str) -> Option<DesignSystem> {
     let md = resolve_design_md_path(cwd)?;
-    let md_stat = mtime_ms(&md.path);
-    let text = read_text(&md.path)?;
+    // Parse and fingerprint the exact same read; lossy display decoding must
+    // not alter the raw bytes used by the fingerprint contract.
+    let source_bytes = std::fs::read(&md.path).ok()?;
+    let text = crate::util::decode_utf8(&source_bytes);
     let frontmatter = parse_frontmatter(&text)?;
     let sidecar_path = resolve_design_sidecar_path(cwd, &md.context_dir);
     let sidecar = sidecar_path.as_deref().and_then(read_json);
-    let sidecar_stat = sidecar_path.as_deref().and_then(mtime_ms);
-    let md_newer = matches!((md_stat, sidecar_stat), (Some(m), Some(s)) if m > s + 1000.0);
+    // Fingerprints take precedence; legacy unstamped sidecars retain mtime fallback.
+    let md_newer = impeccable_common::design_fingerprint::matches_source(
+        sidecar.as_ref().and_then(|s| s.get("designMdFingerprint")),
+        &source_bytes,
+    )
+    .map(|current| !current)
+    .unwrap_or_else(|| {
+        let md_stat = mtime_ms(&md.path);
+        let sidecar_stat = sidecar_path.as_deref().and_then(mtime_ms);
+        matches!((md_stat, sidecar_stat), (Some(m), Some(s)) if m > s + 1000.0)
+    });
     let mut ds = normalize_design_system(
         Some(&frontmatter),
         sidecar.as_ref(),
@@ -3026,5 +3037,53 @@ const s = 'font-size: 14' + unit;"##;
         assert_eq!(parse_scalar("\"a\\\"b\""), Value::String("a\"b".into()));
         assert_eq!(parse_scalar("'it''s'"), Value::String("it's".into()));
         assert_eq!(js_string(&parse_scalar("007")), "7");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn loaded_design_survives_removal_before_sidecar_read_finishes() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!(
+            "impeccable-ds-single-read-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".impeccable")).unwrap();
+        let design_md = "---\ntypography:\n  body:\n    fontFamily: \"Palatino, Georgia, serif\"\n---\n# Project A Design System\n";
+        let design = dir.join("DESIGN.md");
+        std::fs::write(&design, design_md).unwrap();
+        let sidecar = dir.join(".impeccable/design.json");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&sidecar)
+            .status()
+            .unwrap()
+            .success());
+        let (done, completed) = std::sync::mpsc::channel();
+        let design_for_thread = design.clone();
+        let sidecar_for_thread = sidecar.clone();
+        let writer = std::thread::spawn(move || {
+            let mut pipe = std::fs::OpenOptions::new()
+                .write(true)
+                .open(sidecar_for_thread)
+                .unwrap();
+            std::fs::remove_file(design_for_thread).unwrap();
+            let stamp = impeccable_common::design_fingerprint::fingerprint(design_md.as_bytes());
+            write!(
+                pipe,
+                "{}",
+                serde_json::json!({"schemaVersion": 2, "designMdFingerprint": stamp})
+            )
+            .unwrap();
+            done.send(()).unwrap();
+        });
+        let result = load_design_system_for_cwd(dir.to_str().unwrap());
+        completed
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("loader must consume the sidecar");
+        writer.join().unwrap();
+        let ds = result.expect("single read must not discard the loaded design system");
+        assert!(ds.has_fonts);
+        assert!(!ds.md_newer_than_json);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

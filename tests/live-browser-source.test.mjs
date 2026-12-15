@@ -9,6 +9,18 @@ const PENDING_DOCK_POSITION_SOURCE = SOURCE.match(/function positionPendingDock\
 const CAPTURE_AND_EMIT_SOURCE = SOURCE.match(/async function captureAndEmit\([\s\S]*?\n  \}/)?.[0] || '';
 
 describe('component preview remount parameters', () => {
+  it('offers a refresh for stale sidecars without claiming timestamp ordering', () => {
+    const source = SOURCE.match(/function renderStaleHint\([^]*?\n  \}/)?.[0];
+    assert.ok(source);
+    const render = runInNewContext(`(${source})`, {
+      document: { createElement: () => ({}) },
+      IMPECCABLE_COMMAND: 'impeccable',
+    });
+    assert.match(render().innerHTML, /may be out of date/);
+    assert.match(render().innerHTML, /to refresh the sidecar/);
+    assert.doesNotMatch(render().innerHTML, /DESIGN\.md is newer/);
+  });
+
   it('persists the generation phase for a Svelte session', () => {
     const source = SOURCE.match(/function saveSession\(\) \{[\s\S]*?\n  \}/)?.[0];
     assert.ok(source);

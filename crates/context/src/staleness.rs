@@ -366,7 +366,12 @@ pub fn js_truthy(v: &Value) -> bool {
 }
 
 /// JS: checkDesignSidecar
-pub fn check_design_sidecar(design_path: Option<&str>, sidecar_candidates: &[String], project_root: &str) -> Vec<Finding> {
+pub fn check_design_sidecar(
+    design_path: Option<&str>,
+    design_source: Option<&[u8]>,
+    sidecar_candidates: &[String],
+    project_root: &str,
+) -> Vec<Finding> {
     let mut out = Vec::new();
     let canonical = sidecar_candidates.first();
     let Some(present) = sidecar_candidates.iter().find(|c| exists(c)) else { return out };
@@ -406,21 +411,46 @@ pub fn check_design_sidecar(design_path: Option<&str>, sidecar_candidates: &[Str
         }
     }
     if let Some(dp) = design_path {
-        let dm = mtime_ms(dp);
-        let sm = mtime_ms(present);
-        if let (Some(d), Some(s)) = (dm, sm) {
-            if d > s {
-                out.push(finding(
-                    "design-sidecar-stale",
-                    "design.json",
-                    Some(rel_present.clone()),
-                    "mention",
-                    format!(
-                        "DESIGN.md was edited after {} was generated, so the sidecar's ramps, shadows, motion tokens, and component snippets may contradict it.",
-                        rel_present
-                    ),
-                    "Offer `document` to refresh the sidecar, preserving DESIGN.md.".to_string(),
-                ));
+        // Reuse the DESIGN.md bytes already loaded by boot/doctor without
+        // reopening the file, and avoid hashing for legacy unstamped sidecars.
+        let verified = sidecar
+            .as_ref()
+            .and_then(|s| s.get("designMdFingerprint"))
+            .and_then(|stamp| {
+                design_source
+                    .and_then(|bytes| crate::design_sidecar::matches_source(Some(stamp), bytes))
+            });
+        match verified {
+            Some(true) => {}
+            Some(false) => out.push(finding(
+                "design-sidecar-stale",
+                "design.json",
+                Some(rel_present.clone()),
+                "mention",
+                format!(
+                    "DESIGN.md content differs from the fingerprint recorded in {}, so the sidecar's ramps, shadows, motion tokens, and component snippets may contradict it.",
+                    rel_present
+                ),
+                "Offer `document` to refresh the sidecar, preserving DESIGN.md.".to_string(),
+            )),
+            None => {
+                let dm = mtime_ms(dp);
+                let sm = mtime_ms(present);
+                if let (Some(d), Some(s)) = (dm, sm) {
+                    if d > s {
+                        out.push(finding(
+                            "design-sidecar-stale",
+                            "design.json",
+                            Some(rel_present.clone()),
+                            "mention",
+                            format!(
+                                "DESIGN.md was edited after {} was generated, so the sidecar's ramps, shadows, motion tokens, and component snippets may contradict it.",
+                                rel_present
+                            ),
+                            "Offer `document` to refresh the sidecar, preserving DESIGN.md.".to_string(),
+                        ));
+                    }
+                }
             }
         }
     }
@@ -638,7 +668,12 @@ pub fn collect_boot_finding_groups(ctx: &Ctx, cwd: &str, extras: &BootExtras) ->
         } else {
             Vec::new()
         },
-        design_sidecar: check_design_sidecar(extras.abs_design_path.as_deref(), &extras.sidecar_candidates, &project_root),
+        design_sidecar: check_design_sidecar(
+            extras.abs_design_path.as_deref(),
+            ctx.design_bytes.as_deref(),
+            &extras.sidecar_candidates,
+            &project_root,
+        ),
         design_drift: crate::staleness_deep::check_design_dead_paths(ctx.design.as_deref(), extras.abs_design_path.as_deref(), &project_root, Some(&ctx.repo_root)),
         config: check_config(&project_root, Some(&ctx.repo_root)),
         build_path: check_build_path_unset(&project_root, Some(&ctx.repo_root), ctx.product.as_deref()),
